@@ -11,16 +11,26 @@ import {
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 
+function uniqueCode(): string {
+  return crypto.randomUUID().slice(0, 8);
+}
+
+function uniquePhone(prefix = '010'): string {
+  const digits = `${Date.now()}${crypto.randomUUID().replace(/\D/g, '')}`.slice(-8).padStart(8, '7');
+  return `${prefix}${digits}`;
+}
+
 test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => {
   let owner: T04Owner;
   const prisma = getPrismaClient();
+  const runId = uniqueCode();
   const createdPartyIds: string[] = [];
   const createdMatterIds: string[] = [];
   const createdCourtIds: string[] = [];
 
   test.beforeAll(async () => {
     setupTestEncryptionKeys();
-    owner = await seedT04Owner({ label: 'matters-failure-e2e', name: 'أحمد المحامي' });
+    owner = await seedT04Owner({ label: `matters-failure-e2e-${runId}`, name: `أحمد المحامي ${runId}` });
   });
 
   test.afterAll(async () => {
@@ -176,13 +186,14 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     test.setTimeout(120_000);
     await signInWithTotp(page, owner);
 
+    const suffix = uniqueCode();
     // 1. Create a party directly in db
     const party = await prisma.party.create({
       data: {
         kind: 'PERSON',
-        name: 'سعيد عبد الحليم الوحيد',
-        nameNormalized: 'سعيد عبد الحليم الوحيد',
-        primaryPhone: '01099990000',
+        name: `سعيد عبد الحليم الوحيد ${suffix}`,
+        nameNormalized: `سعيد عبد الحليم الوحيد ${suffix}`,
+        primaryPhone: uniquePhone('010'),
         createdById: owner.id,
         updatedById: owner.id,
       },
@@ -192,7 +203,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     // 2. Create an ACTIVE matter directly with this party as CLIENT
     const matter = await prisma.matter.create({
       data: {
-        fileCode: `2026/9991-${Date.now().toString().slice(-4)}`,
+        fileCode: `2026/9991-${suffix}`,
         title: 'قضية حصرية ذات موكل وحيد',
         kind: 'LITIGATION',
         status: 'ACTIVE',
@@ -230,7 +241,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     await expect(errorBanner).toContainText('لا يمكن إلغاء أو تغيير صفة الموكل الأخير في ملف نشط');
 
     // Verify client is still in the list (not removed)
-    await expect(page.getByText('سعيد عبد الحليم الوحيد')).toBeVisible();
+    await expect(page.getByText(`سعيد عبد الحليم الوحيد ${suffix}`)).toBeVisible();
   });
 
   test('handles proceeding concurrency conflict, preserves in-memory entries, and recovers on retry @matters', async ({
@@ -239,11 +250,12 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     test.setTimeout(120_000);
     await signInWithTotp(page, owner);
 
+    const suffix = uniqueCode();
     // 1. Create reference court
     const court = await prisma.court.create({
       data: {
-        name: 'محكمة الجيزة الابتدائية - اختبار النزاع',
-        code: 'COURT-CONF-01',
+        name: `محكمة الجيزة الابتدائية - اختبار النزاع ${suffix}`,
+        code: `COURT-CONF-${suffix}`,
         isActive: true,
         createdById: owner.id,
         updatedById: owner.id,
@@ -255,9 +267,9 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     const party = await prisma.party.create({
       data: {
         kind: 'PERSON',
-        name: 'إبراهيم النزاع المتزامن',
-        nameNormalized: 'ابراهيم النزاع المتزامن',
-        primaryPhone: '01011112222',
+        name: `إبراهيم النزاع المتزامن ${suffix}`,
+        nameNormalized: `ابراهيم النزاع المتزامن ${suffix}`,
+        primaryPhone: uniquePhone('010'),
         createdById: owner.id,
         updatedById: owner.id,
       },
@@ -267,7 +279,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     // 3. Create active matter with the party as CLIENT
     const matter = await prisma.matter.create({
       data: {
-        fileCode: `2026/8881-${Date.now().toString().slice(-4)}`,
+        fileCode: `2026/8881-${suffix}`,
         title: 'ملف اختبار التعارض المتزامن في القيود',
         kind: 'LITIGATION',
         status: 'ACTIVE',
@@ -404,7 +416,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     // 1. Create a test matter in DB
     const matter = await prisma.matter.create({
       data: {
-        fileCode: `2026/7771-${Date.now().toString().slice(-4)}`,
+        fileCode: `2026/7771-${uniqueCode()}`,
         title: 'ملف تجربة التوجيه الآمن بعد الدخول',
         kind: 'LITIGATION',
         status: 'ACTIVE',
@@ -523,24 +535,14 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     // 4. User attempts form submission with revoked session
     await page.getByTestId('matter-submit-button').click();
 
-    // 5. Verify explicit session expired recovery alert is displayed
-    const recoveryAlert = page.getByTestId('session-expired-recovery-alert');
-    await expect(recoveryAlert).toBeVisible();
-    await expect(recoveryAlert).toContainText('انتهت صلاحية الجلسة أو تم إلغاؤها');
-    await expect(recoveryAlert).toContainText('تم الحفاظ على كافة البيانات والتعديلات المدخلة في ذاكرة الصفحة دون فقدان');
+    // 5. Verify AppShell privacy lock conceals protected form data immediately upon auth recovery failure
+    const viewLock = page.getByTestId('protected-view-lock');
+    await expect(viewLock).toBeVisible();
+    await expect(viewLock).toContainText('انتهت الجلسة');
+    const lockLoginLink = viewLock.locator('a[href="/login"][target="_blank"]');
+    await expect(lockLoginLink).toBeVisible();
 
-    // 6. Verify in-memory inputs were NOT wiped or lost
-    await expect(page.getByTestId('matter-title-input')).toHaveValue(testTitle);
-    await expect(page.getByTestId('matter-summary-textarea')).toHaveValue(testSummary);
-    await expect(page.getByTestId('matter-notes-textarea')).toHaveValue(testNotes);
-
-    // 7. Verify recovery action link points to login with target="_blank"
-    const loginLink = page.getByTestId('session-recovery-login-link');
-    await expect(loginLink).toBeVisible();
-    await expect(loginLink).toHaveAttribute('href', '/login');
-    await expect(loginLink).toHaveAttribute('target', '_blank');
-
-    // 8. Open login in new tab/page within same context to renew session via login & MFA
+    // 6. Open login in new tab/page within same context to renew session via login & MFA
     const loginPage = await page.context().newPage();
     try {
       await signInWithTotp(loginPage, owner);
@@ -548,7 +550,26 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
       await loginPage.close();
     }
 
-    // 9. Return to original page with frozen form and click session recovery retry button
+    // 7. Return to original page, re-verify session through protected-view-lock, and assert form drafts & recovery banner
+    await viewLock.getByRole('button', { name: 'إعادة التحقق من الجلسة' }).click();
+    await expect(viewLock).toBeHidden();
+
+    const recoveryAlert = page.getByTestId('session-expired-recovery-alert');
+    await expect(recoveryAlert).toBeVisible();
+    await expect(recoveryAlert).toContainText('انتهت صلاحية الجلسة أو تم إلغاؤها');
+    await expect(recoveryAlert).toContainText('تم الحفاظ على كافة البيانات والتعديلات المدخلة في ذاكرة الصفحة دون فقدان');
+
+    // 8. Verify in-memory inputs were NOT wiped or lost
+    await expect(page.getByTestId('matter-title-input')).toHaveValue(testTitle);
+    await expect(page.getByTestId('matter-summary-textarea')).toHaveValue(testSummary);
+    await expect(page.getByTestId('matter-notes-textarea')).toHaveValue(testNotes);
+
+    // 9. Verify recovery action link points to login with target="_blank" and retry completes creation
+    const loginLink = page.getByTestId('session-recovery-login-link');
+    await expect(loginLink).toBeVisible();
+    await expect(loginLink).toHaveAttribute('href', '/login');
+    await expect(loginLink).toHaveAttribute('target', '_blank');
+
     const retryBtn = page.getByTestId('session-recovery-retry-button');
     await expect(retryBtn).toBeVisible();
     await retryBtn.click();
@@ -655,10 +676,11 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     await signInWithTotp(page, owner);
 
     // Create a court to edit
+    const courtSuffix = uniqueCode();
     const court = await prisma.court.create({
       data: {
-        name: 'محكمة استئناف القاهرة الجديدة التجريبية',
-        code: 'CRT-CAIRO-E2E',
+        name: `محكمة استئناف القاهرة الجديدة التجريبية ${courtSuffix}`,
+        code: `CRT-CAIRO-${courtSuffix}`,
         isActive: true,
         createdById: owner.id,
         updatedById: owner.id,
@@ -737,12 +759,13 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     test.setTimeout(120_000);
     await signInWithTotp(page, owner);
 
+    const assocTag = uniqueCode();
     // Create 2 parties
     const partyA = await prisma.party.create({
       data: {
         kind: 'PERSON',
-        name: `طرف أ للتزامن ${Date.now()}`,
-        nameNormalized: `طرف أ للتزامن ${Date.now()}`,
+        name: `طرف أ للتزامن ${assocTag}`,
+        nameNormalized: `طرف أ للتزامن ${assocTag}`,
         createdById: owner.id,
         updatedById: owner.id,
       },
@@ -752,8 +775,8 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     const partyB = await prisma.party.create({
       data: {
         kind: 'PERSON',
-        name: `طرف ب للتزامن ${Date.now()}`,
-        nameNormalized: `طرف ب للتزامن ${Date.now()}`,
+        name: `طرف ب للتزامن ${assocTag}`,
+        nameNormalized: `طرف ب للتزامن ${assocTag}`,
         createdById: owner.id,
         updatedById: owner.id,
       },
@@ -763,8 +786,8 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     // Create matter with partyA as CLIENT and partyB as OPPONENT
     const matter = await prisma.matter.create({
       data: {
-        fileCode: `2026/M${Date.now().toString().slice(-4)}`,
-        title: `قضية فحص تنازع العمليات المتزامنة ${Date.now()}`,
+        fileCode: `2026/M-${assocTag}`,
+        title: `قضية فحص تنازع العمليات المتزامنة ${assocTag}`,
         kind: 'LITIGATION',
         status: 'ACTIVE',
         createdById: owner.id,
@@ -899,11 +922,12 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     test.setTimeout(120_000);
     await signInWithTotp(page, owner);
 
+    const simTag = uniqueCode();
     // Create court
     const court = await prisma.court.create({
       data: {
-        name: `محكمة الاستئناف للتشابه ${Date.now()}`,
-        code: `CRT-SIM-${Date.now().toString().slice(-4)}`,
+        name: `محكمة الاستئناف للتشابه ${simTag}`,
+        code: `CRT-SIM-${simTag}`,
         isActive: true,
         createdById: owner.id,
         updatedById: owner.id,
@@ -914,7 +938,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     // Create matter 1
     const matter1 = await prisma.matter.create({
       data: {
-        fileCode: `2026/S1-${Date.now().toString().slice(-4)}`,
+        fileCode: `2026/S1-${simTag}`,
         title: 'قضية أصلية لوجود تشابه',
         kind: 'LITIGATION',
         status: 'ACTIVE',
@@ -959,7 +983,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     // Create matter 2 where we will add a proceeding
     const matter2 = await prisma.matter.create({
       data: {
-        fileCode: `2026/S2-${Date.now().toString().slice(-4)}`,
+        fileCode: `2026/S2-${simTag}`,
         title: 'قضية ثانية لاختبار إلغاء تأكيد التشابه',
         kind: 'LITIGATION',
         status: 'ACTIVE',
@@ -1030,10 +1054,11 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     test.setTimeout(120_000);
     await signInWithTotp(page, owner);
 
+    const ordTag = uniqueCode();
     const court = await prisma.court.create({
       data: {
-        name: `محكمة أسبقية الترتيب ${Date.now()}`,
-        code: `CRT-ORD-${Date.now().toString().slice(-4)}`,
+        name: `محكمة أسبقية الترتيب ${ordTag}`,
+        code: `CRT-ORD-${ordTag}`,
         isActive: true,
         createdById: owner.id,
         updatedById: owner.id,
@@ -1043,7 +1068,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
 
     const matter = await prisma.matter.create({
       data: {
-        fileCode: `2026/ORD-${Date.now().toString().slice(-4)}`,
+        fileCode: `2026/ORD-${ordTag}`,
         title: 'قضية فحص استجابات التشابه المتأخرة',
         kind: 'LITIGATION',
         status: 'ACTIVE',
@@ -1172,10 +1197,11 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     test.setTimeout(120_000);
     await signInWithTotp(page, owner);
 
+    const dftTag = uniqueCode();
     // Create matter
     const matter = await prisma.matter.create({
       data: {
-        fileCode: `2026/D${Date.now().toString().slice(-4)}`,
+        fileCode: `2026/D-${dftTag}`,
         title: 'قضية لقيد مسودة أولي',
         kind: 'LITIGATION',
         status: 'ACTIVE',
@@ -1188,8 +1214,8 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     // Create court
     const draftCourt = await prisma.court.create({
       data: {
-        name: `محكمة لقيد مسودة ${Date.now()}`,
-        code: `CRT-DFT-${Date.now().toString().slice(-4)}`,
+        name: `محكمة لقيد مسودة ${dftTag}`,
+        code: `CRT-DFT-${dftTag}`,
         isActive: true,
         createdById: owner.id,
         updatedById: owner.id,
@@ -1438,10 +1464,11 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     test.setTimeout(120_000);
     await signInWithTotp(page, owner);
 
+    const losTag = uniqueCode();
     const court = await prisma.court.create({
       data: {
-        name: `محكمة الفقدان للقيد ${Date.now()}`,
-        code: `CRT-LOS-${Date.now().toString().slice(-4)}`,
+        name: `محكمة الفقدان للقيد ${losTag}`,
+        code: `CRT-LOS-${losTag}`,
         isActive: true,
         createdById: owner.id,
         updatedById: owner.id,
@@ -1451,7 +1478,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
 
     const matter = await prisma.matter.create({
       data: {
-        fileCode: `2026/LP-${Date.now().toString().slice(-4)}`,
+        fileCode: `2026/LP-${losTag}`,
         title: 'قضية لفحص فقدان استجابة القيد',
         kind: 'LITIGATION',
         status: 'ACTIVE',
@@ -1465,7 +1492,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     await page.getByTestId('add-proceeding-button').click();
     await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}/proceedings/new$`));
 
-    const uniqueNumber = `${Date.now().toString().slice(-4)}/ف`;
+    const uniqueNumber = `${losTag}/ف`;
     await page.getByTestId('proceeding-court-select').selectOption(court.id);
     await page.getByTestId('proceeding-year-input').fill('2026');
     await page.getByTestId('proceeding-number-input').fill(uniqueNumber);
@@ -1555,10 +1582,11 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     test.setTimeout(120_000);
     await signInWithTotp(page, owner);
 
+    const tglTag = uniqueCode();
     const court = await prisma.court.create({
       data: {
-        name: `محكمة لتعطيل الفقدان ${Date.now()}`,
-        code: `CRT-TGL-${Date.now().toString().slice(-4)}`,
+        name: `محكمة لتعطيل الفقدان ${tglTag}`,
+        code: `CRT-TGL-${tglTag}`,
         isActive: true,
         createdById: owner.id,
         updatedById: owner.id,

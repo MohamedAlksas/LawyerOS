@@ -16,10 +16,129 @@ import {
 
 import { MAX_SESSION_LIFETIME_MS, INACTIVITY_TIMEOUT_MS } from '@/modules/identity/session-limits';
 
+const MAX_AUTH_BODY_BYTES = 32 * 1024; // 32 KiB
+const ALLOWED_POST_AUTH_PATHS = new Set([
+  '/api/auth/sign-in/email',
+  '/api/auth/sign-out',
+  '/api/auth/change-password',
+  '/api/auth/two-factor/verify-totp',
+  '/api/auth/two-factor/verify-backup-code',
+  '/api/auth/two-factor/generate-backup-codes',
+]);
+
+function normalizeAuthPath(pathname: string): string {
+  return pathname.replace(/\/+$/, '');
+}
+
 function noStoreJson(body: unknown, init?: ResponseInit): NextResponse {
   const res = NextResponse.json(body, init);
   res.headers.set('Cache-Control', 'private, no-store');
   return res;
+}
+
+function verifyAuthRequestOrigin(request: NextRequest): NextResponse | null {
+  const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
+  if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
+    return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
+  }
+  try {
+    const origin = request.headers.get('origin');
+    if (origin !== null && !getTrustedOrigins().has(origin)) {
+      return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
+    }
+  } catch {
+    return noStoreJson(
+      { error: 'حدث خطأ غير متوقع أثناء التحقق من مصدر الطلب.' },
+      { status: 500 }
+    );
+  }
+  return null;
+}
+
+async function readBoundedAuthBody(
+  request: NextRequest
+): Promise<{ bodyBytes: Buffer | null; errorResponse?: NextResponse }> {
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const trimmedLength = contentLengthHeader.trim();
+    if (/^\d+$/.test(trimmedLength)) {
+      const parsedLength = Number(trimmedLength);
+      if (Number.isSafeInteger(parsedLength) && parsedLength > MAX_AUTH_BODY_BYTES) {
+        return {
+          bodyBytes: null,
+          errorResponse: noStoreJson(
+            { error: 'حجم الطلب يتجاوز الحد الأقصى المسموح به.', code: 'PAYLOAD_TOO_LARGE' },
+            { status: 413 }
+          ),
+        };
+      }
+    }
+  }
+
+  if (!request.body) {
+    return { bodyBytes: null };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_AUTH_BODY_BYTES) {
+        await reader.cancel().catch(() => {});
+        return {
+          bodyBytes: null,
+          errorResponse: noStoreJson(
+            { error: 'حجم الطلب يتجاوز الحد الأقصى المسموح به.', code: 'PAYLOAD_TOO_LARGE' },
+            { status: 413 }
+          ),
+        };
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore already released lock
+    }
+  }
+
+  return { bodyBytes: chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0) };
+}
+
+function buildBoundedNextRequest(request: NextRequest, bodyBytes: Buffer | null): NextRequest {
+  if (bodyBytes === null) {
+    return request;
+  }
+  const nextHeaders = new Headers(request.headers);
+  nextHeaders.delete('content-length');
+  return new NextRequest(request.url, {
+    method: request.method,
+    headers: nextHeaders,
+    body: bodyBytes.byteLength > 0 ? new Uint8Array(bodyBytes) : undefined,
+  });
+}
+
+function parseBoundedJsonObject(bodyBytes: Buffer | null): Record<string, unknown> | null {
+  if (!bodyBytes || bodyBytes.byteLength === 0) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(bodyBytes.toString('utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null;
+    }
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }
 
 function clearAuthCookie(res: NextResponse, name: string): void {
@@ -195,6 +314,30 @@ async function handleAuthSecurityGuards(request: NextRequest): Promise<NextRespo
           clearAuthCookie(response, '__Secure-better-auth.session_token');
           return response;
         }
+
+        const dbUser = await prisma.user.findUnique({
+          where: { id: session.userId },
+          select: {
+            role: true,
+            twoFactorEnabled: true,
+            twoFactors: { select: { verified: true } },
+          },
+        });
+        if (
+          !dbUser ||
+          (dbUser.role === 'OWNER' &&
+            (dbUser.twoFactorEnabled !== true ||
+              dbUser.twoFactors.length === 0 ||
+              dbUser.twoFactors[0]?.verified !== true))
+        ) {
+          const response = noStoreJson(
+            { error: 'المصادقة الثنائية إلزامية لحساب المالك ولا يمكن تعطيلها أو تجاوزها.' },
+            { status: 403 }
+          );
+          clearAuthCookie(response, 'better-auth.session_token');
+          clearAuthCookie(response, '__Secure-better-auth.session_token');
+          return response;
+        }
       }
     } catch {
       // Database not reachable or transient error: fail closed!
@@ -242,45 +385,51 @@ async function privateAuthResponse(response: Response): Promise<Response> {
 }
 
 export async function GET(request: NextRequest) {
-  if (request.headers.get('sec-fetch-site')?.trim().toLowerCase() === 'cross-site') {
-    return noStoreJson({ error: 'غير مصرح بالوصول من مصدر خارجي.' }, { status: 403 });
+  const originBlocked = verifyAuthRequestOrigin(request);
+  if (originBlocked) return originBlocked;
+
+  const normalizedPath = normalizeAuthPath(request.nextUrl.pathname);
+  if (normalizedPath !== '/api/auth/get-session') {
+    return noStoreJson({ error: 'المسار غير موجود.' }, { status: 404 });
   }
-  try {
-    const origin = request.headers.get('origin');
-    if (origin !== null && !getTrustedOrigins().has(origin)) {
-      return noStoreJson({ error: 'مصدر الطلب غير موثوق.' }, { status: 403 });
-    }
-  } catch {
-    return noStoreJson(
-      { error: 'حدث خطأ غير متوقع أثناء التحقق من مصدر الطلب.' },
-      { status: 500 }
-    );
-  }
+
   const blocked = await handleAuthSecurityGuards(request);
   if (blocked) return blocked;
   return privateAuthResponse(await auth.handler(request));
 }
 
 export async function POST(request: NextRequest) {
+  const originBlocked = verifyAuthRequestOrigin(request);
+  if (originBlocked) return originBlocked;
+
+  const normalizedPath = normalizeAuthPath(request.nextUrl.pathname);
   const blocked = await handleAuthSecurityGuards(request);
   if (blocked) return blocked;
 
-  const pathname = request.nextUrl.pathname;
+  if (!ALLOWED_POST_AUTH_PATHS.has(normalizedPath)) {
+    return noStoreJson({ error: 'المسار غير موجود.' }, { status: 404 });
+  }
+
+  const { bodyBytes, errorResponse: bodyError } = await readBoundedAuthBody(request);
+  if (bodyError) return bodyError;
+
+  const boundedRequest = buildBoundedNextRequest(request, bodyBytes);
+  const pathname = boundedRequest.nextUrl.pathname;
 
   // F06 & R11-03: Intercept raw POST /api/auth/two-factor/generate-backup-codes to enforce
   // Pinned Provider Trusted-Origin Parity without Host expansion, identical Identity authorization,
   // password reauthentication, and atomic lockout budget
   if (pathname.includes('/two-factor/generate-backup-codes')) {
     try {
-      const cookieHeader = request.headers.get('cookie');
+      const cookieHeader = boundedRequest.headers.get('cookie');
       if (cookieHeader) {
-        const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
+        const secFetchSite = boundedRequest.headers.get('sec-fetch-site')?.trim().toLowerCase();
         if (secFetchSite === 'cross-site') {
           return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
         }
 
-        const origin = request.headers.get('origin');
-        const referer = request.headers.get('referer');
+        const origin = boundedRequest.headers.get('origin');
+        const referer = boundedRequest.headers.get('referer');
 
         // Cookie-bearing requests strictly require Origin or Referer
         if (!origin && !referer) {
@@ -289,7 +438,7 @@ export async function POST(request: NextRequest) {
 
         const allowedOrigins = getTrustedOrigins();
 
-        const host = request.headers.get('host');
+        const host = boundedRequest.headers.get('host');
         if (host) {
           const isTrustedHost = Array.from(allowedOrigins).some((to) => {
             try {
@@ -306,7 +455,7 @@ export async function POST(request: NextRequest) {
         if (origin === 'null') {
           let reqOrigin: string;
           try {
-            reqOrigin = new URL(request.url).origin;
+            reqOrigin = new URL(boundedRequest.url).origin;
           } catch {
             return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
           }
@@ -343,19 +492,13 @@ export async function POST(request: NextRequest) {
       }
 
       const actor = await requireActor({
-        headers: request.headers,
+        headers: boundedRequest.headers,
         requiredPermission: 'MANAGE_SECURITY',
       });
-      let parsedBody: unknown;
-      try {
-        parsedBody = await request.clone().json();
-      } catch {
+      const body = parseBoundedJsonObject(bodyBytes);
+      if (!body) {
         return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
       }
-      if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
-        return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
-      }
-      const body = parsedBody as Record<string, unknown>;
       const password = body.currentPassword || body.password;
       if (!password || typeof password !== 'string' || password.trim().length === 0) {
         return noStoreJson(
@@ -395,16 +538,17 @@ export async function POST(request: NextRequest) {
   // Fail closed immediately with HTTP 500 if database query throws.
   let signInUserCredentialVersion: number | null = null;
   if (pathname.includes('/sign-in/email')) {
-    const contentType = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
     let email: unknown;
     if (contentType === 'application/x-www-form-urlencoded') {
-      const emailFields = await request.clone().formData().then((body) => body.getAll('email')).catch(() => []);
+      const formParams = new URLSearchParams(bodyBytes ? bodyBytes.toString('utf8') : '');
+      const emailFields = formParams.getAll('email');
       if (emailFields.length > 1) {
         return noStoreJson({ error: 'أدخل عنوان بريد إلكتروني واحداً.' }, { status: 400 });
       }
       email = emailFields[0];
     } else {
-      email = (await request.clone().json().catch(() => null))?.email;
+      email = parseBoundedJsonObject(bodyBytes)?.email;
     }
     if (typeof email === 'string' && email.trim()) {
       try {
@@ -427,7 +571,7 @@ export async function POST(request: NextRequest) {
   if (
     /(?:\/two-factor\/verify-totp|\/two-factor\/verify-backup-code)\/?$/.test(pathname)
   ) {
-    const cookieHeader = request.headers.get('cookie');
+    const cookieHeader = boundedRequest.headers.get('cookie');
     if (cookieHeader) {
       const cookies = cookieHeader.split(';').map((c) => c.trim());
       const standardTfCookies = findNonEmptyCookieEntries(cookies, 'better-auth.two_factor');
@@ -463,8 +607,43 @@ export async function POST(request: NextRequest) {
               challengeCreatedAt = new Date(verifRecord.createdAt);
               targetUserId = verifRecord.value;
 
-              // Load companion 2fa-cred-ver-${rawToken}
-              const companionCandidates = candidateIdentifiers.map((id) => `2fa-cred-ver-${id}`);
+              // Load user-scoped companion 2fa-cred-ver-${targetUserId}-${rawToken}
+              const companionCandidates = candidateIdentifiers.map(
+                (id) => `2fa-cred-ver-${targetUserId}-${id}`
+              );
+
+              const targetUser = await prisma.user.findUnique({
+                where: { id: targetUserId },
+                select: {
+                  twoFactorEnabled: true,
+                  twoFactors: { select: { verified: true } },
+                },
+              });
+              if (
+                !targetUser ||
+                targetUser.twoFactorEnabled !== true ||
+                targetUser.twoFactors.length === 0 ||
+                targetUser.twoFactors[0]?.verified !== true
+              ) {
+                await prisma.verification.deleteMany({
+                  where: {
+                    OR: [
+                      { id: verifRecord.id },
+                      { identifier: { in: candidateIdentifiers } },
+                      { identifier: { in: companionCandidates } },
+                    ],
+                  },
+                }).catch(() => {});
+                const errRes = noStoreJson(
+                  { error: 'حساب التحقق الثنائي غير مفعل أو غير مكتمل التأكيد.' },
+                  { status: 403 }
+                );
+                clearAuthCookie(errRes, 'better-auth.two_factor');
+                clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
+                await auditSignInMfa(targetUserId, false);
+                return errRes;
+              }
+
               const credVerRecord = await prisma.verification.findFirst({
                 where: { identifier: { in: companionCandidates } },
               });
@@ -544,22 +723,21 @@ export async function POST(request: NextRequest) {
   }
 
   // R10-01: Change password pre-handler: ensure Better Auth receives revokeOtherSessions flag
-  let reqToExecute = request;
+  let reqToExecute = boundedRequest;
   let passwordChangeActorId: string | undefined;
 
   if (pathname.includes('/change-password')) {
-    let parsedBody: unknown;
-    try {
-      parsedBody = await request.clone().json();
-    } catch {
+    const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
       return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
     }
-    if (!parsedBody || typeof parsedBody !== 'object' || Array.isArray(parsedBody)) {
+    const parsedBody = parseBoundedJsonObject(bodyBytes);
+    if (!parsedBody) {
       return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
     }
 
     try {
-      const actor = await requireActor({ headers: request.headers, touchSession: false });
+      const actor = await requireActor({ headers: boundedRequest.headers, touchSession: false });
       passwordChangeActorId = actor.id;
     } catch (err) {
       if (err instanceof AuthenticationError) {
@@ -575,12 +753,12 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const nextHeaders = new Headers(request.headers);
+    const nextHeaders = new Headers(boundedRequest.headers);
     nextHeaders.delete('content-length');
-    reqToExecute = new NextRequest(request.url, {
-      method: request.method,
+    reqToExecute = new NextRequest(boundedRequest.url, {
+      method: boundedRequest.method,
       headers: nextHeaders,
-      body: JSON.stringify({ ...(parsedBody as Record<string, unknown>), revokeOtherSessions: true }),
+      body: JSON.stringify({ ...parsedBody, revokeOtherSessions: true }),
     });
   }
 
@@ -592,7 +770,7 @@ export async function POST(request: NextRequest) {
 
   // R11-01 & R12-01: In POST /api/auth/sign-in/email:
   // When Better Auth issues a 2FA challenge cookie, stamp companion record in verification:
-  // identifier: '2fa-cred-ver-' + rawToken, value: String(userCredentialVersion), with matching expiresAt.
+  // identifier: '2fa-cred-ver-' + verifUserId + '-' + rawToken, value: String(userCredentialVersion), with matching expiresAt.
   if (pathname.includes('/sign-in/email')) {
     const setCookies = response.headers.getSetCookie?.() || [
       response.headers.get('set-cookie') || '',
@@ -603,10 +781,10 @@ export async function POST(request: NextRequest) {
     );
     if (tfCookie) {
       const { rawToken, candidateIdentifiers } = extractRawTokens(tfCookie);
-      const companionCandidates = candidateIdentifiers.map((id) => `2fa-cred-ver-${id}`);
       const prisma = getPrismaClient();
       let verifRecordId: string | null = null;
       let verifUserId: string | null = null;
+      let companionCandidates: string[] = [];
       try {
         if (!rawToken) {
           throw new Error('Failed to extract two-factor challenge token');
@@ -619,6 +797,7 @@ export async function POST(request: NextRequest) {
         }
         verifRecordId = verifRecord.id;
         verifUserId = verifRecord.value;
+        companionCandidates = candidateIdentifiers.map((id) => `2fa-cred-ver-${verifUserId}-${id}`);
 
         const expiresAt =
           verifRecord.expiresAt || new Date(Date.now() + 10 * 60 * 1000);
@@ -637,14 +816,14 @@ export async function POST(request: NextRequest) {
         await prisma.verification.create({
           data: {
             id: randomUUID(),
-            identifier: `2fa-cred-ver-${rawToken}`,
+            identifier: `2fa-cred-ver-${verifUserId}-${rawToken}`,
             value: String(credVer),
             expiresAt,
           },
         });
       } catch {
         // R12-01: Prevent companion insert failure suppression!
-        // If inserting 2fa-cred-ver-${rawToken} fails, clean up created verification record,
+        // If inserting 2fa-cred-ver-${verifUserId}-${rawToken} fails, clean up created verification record,
         // clear 2FA cookies, and return HTTP 500 fail-closed
         if (verifRecordId || verifUserId || candidateIdentifiers.length > 0) {
           await prisma.verification.deleteMany({
@@ -653,10 +832,10 @@ export async function POST(request: NextRequest) {
                 ...(verifRecordId ? [{ id: verifRecordId }] : []),
                 ...(verifUserId ? [{ value: verifUserId }] : []),
                 ...(candidateIdentifiers.length > 0
-                  ? [
-                      { identifier: { in: candidateIdentifiers } },
-                      { identifier: { in: companionCandidates } },
-                    ]
+                  ? [{ identifier: { in: candidateIdentifiers } }]
+                  : []),
+                ...(companionCandidates.length > 0
+                  ? [{ identifier: { in: companionCandidates } }]
                   : []),
               ],
             },
@@ -786,13 +965,13 @@ export async function POST(request: NextRequest) {
           return errRes;
         }
 
-        // Clean up companion verification record
-        if (mfaRawToken) {
+        // Clean up user-scoped companion verification record
+        if (mfaRawToken && targetUserId) {
           await prisma.verification.deleteMany({
             where: {
               OR: [
-                { identifier: `2fa-cred-ver-${mfaRawToken}` },
-                { identifier: `2fa-cred-ver-2fa-${mfaRawToken}` },
+                { identifier: `2fa-cred-ver-${targetUserId}-${mfaRawToken}` },
+                { identifier: `2fa-cred-ver-${targetUserId}-2fa-${mfaRawToken}` },
               ],
             },
           }).catch(() => {});

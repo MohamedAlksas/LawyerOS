@@ -347,6 +347,24 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
             </div>
           )}
 
+          {loadError && overview && (
+            <div
+              role="alert"
+              data-testid="header-notifications-load-error"
+              className="px-3.5 py-2 bg-red-50 border-b border-red-200 text-xs text-[#A4262C] font-medium flex items-center justify-between gap-2"
+            >
+              <span className="[overflow-wrap:anywhere]">{loadError}</span>
+              <button
+                type="button"
+                onClick={triggerRefresh}
+                disabled={loading}
+                className="px-2.5 py-1 text-[11px] font-semibold rounded-[6px] bg-[#14566B] text-white hover:bg-[#0F4354] disabled:opacity-50 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                إعادة المحاولة
+              </button>
+            </div>
+          )}
+
           {/* Body */}
           <div className="max-h-[60vh] overflow-y-auto divide-y divide-[#E5ECEE]">
             {!overview && !loadError ? (

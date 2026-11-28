@@ -77,11 +77,20 @@ export const updateOfficeSettingsSchema = z
     officeName: z.string().trim().min(1, 'اسم المكتب مطلوب').max(200, 'اسم المكتب لا يتجاوز 200 حرف'),
     lawyerName: z.string().max(200).nullable().optional(),
     phone: z.string().max(50).nullable().optional(),
-    email: z.string().email('البريد الإلكتروني غير صالح').max(200).nullable().optional(),
+    email: z
+      .string()
+      .trim()
+      .max(200, 'البريد الإلكتروني لا يتجاوز 200 حرف')
+      .refine((val) => val === '' || z.string().email().safeParse(val).success, {
+        message: 'البريد الإلكتروني غير صالح',
+      })
+      .transform((val) => (val === '' ? null : val))
+      .nullable()
+      .optional(),
     address: z.string().max(500).nullable().optional(),
     taxNumber: z.string().max(50).nullable().optional(),
     expectedVersion: z.number().int().positive('رقم النسخة المتوقعة مطلوب لتحديث إعدادات المكتب'),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
   })
   .strict();
 
@@ -90,9 +99,12 @@ export const createReferenceItemSchema = z
     type: z.nativeEnum(ReferenceItemType, { message: 'نوع الجدول المرجعي غير صالح' }),
     name: z.string().trim().min(1, 'اسم العنصر المرجعي مطلوب').max(200, 'الاسم لا يتجاوز 200 حرف'),
     code: z.string().max(50).nullable().optional(),
-    circuitTypes: z.array(z.string().max(100)).max(50, 'الحد الأقصى لأنواع الدوائر هو 50 نوعاً').optional(),
+    circuitTypes: z
+      .array(z.string().trim().min(1, 'نوع الدائرة لا يمكن أن يكون فارغاً').max(100))
+      .max(50, 'الحد الأقصى لأنواع الدوائر هو 50 نوعاً')
+      .optional(),
     notes: z.string().max(1000).nullable().optional(),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
   })
   .strict();
 
@@ -103,10 +115,13 @@ export const updateReferenceItemSchema = z
     expectedVersion: z.number().int().positive('رقم النسخة المتوقعة مطلوب'),
     name: z.string().trim().min(1, 'اسم العنصر المرجعي مطلوب').max(200, 'الاسم لا يتجاوز 200 حرف'),
     code: z.string().max(50).nullable().optional(),
-    circuitTypes: z.array(z.string().max(100)).max(50, 'الحد الأقصى لأنواع الدوائر هو 50 نوعاً').optional(),
+    circuitTypes: z
+      .array(z.string().trim().min(1, 'نوع الدائرة لا يمكن أن يكون فارغاً').max(100))
+      .max(50, 'الحد الأقصى لأنواع الدوائر هو 50 نوعاً')
+      .optional(),
     notes: z.string().max(1000).nullable().optional(),
     isActive: z.boolean(),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
   })
   .strict();
 
@@ -119,14 +134,32 @@ export const listReferenceItemsSchema = z
 
 export function formatZodError(err: z.ZodError): { message: string; fieldErrors: Record<string, string> } {
   const fieldErrors: Record<string, string> = {};
+  let firstMessage: string | undefined;
   for (const issue of err.issues) {
-    const path = issue.path.join('.');
-    if (!fieldErrors[path]) {
-      fieldErrors[path] = issue.message;
+    if (issue.code === 'unrecognized_keys') {
+      const keys = (issue as { keys?: string[] }).keys ?? [];
+      for (const key of keys) {
+        const msg = `الحقل '${key}' غير مدعوم أو غير معترف به.`;
+        if (!fieldErrors[key]) {
+          fieldErrors[key] = msg;
+        }
+        if (!firstMessage) firstMessage = msg;
+      }
+      if (keys.length === 0) {
+        const msg = 'يوجد حقول غير مدعومة أو غير معترف بها.';
+        if (!fieldErrors['root']) fieldErrors['root'] = msg;
+        if (!firstMessage) firstMessage = msg;
+      }
+    } else {
+      const path = issue.path.join('.') || 'root';
+      if (!fieldErrors[path]) {
+        fieldErrors[path] = issue.message;
+      }
+      if (!firstMessage) firstMessage = issue.message;
     }
   }
   return {
-    message: err.issues[0]?.message ?? 'بيانات غير صالحة',
+    message: firstMessage ?? 'بيانات غير صالحة',
     fieldErrors,
   };
 }

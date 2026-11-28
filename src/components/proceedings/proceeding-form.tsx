@@ -303,6 +303,9 @@ export function ProceedingForm({
           setCandidateSnapshotKey(targetSnapshot);
           setSimilarLookupError(null);
         } else {
+          if (isAuthRecoveryCode(res.code)) {
+            window.dispatchEvent(new Event('lawoffice:recheck-session'));
+          }
           setSimilarLookupError(res.error || 'تعذر تنفيذ فحص التشابه.');
         }
       } catch {
@@ -376,18 +379,22 @@ export function ProceedingForm({
             } else {
               const errMsg = simRes.error || 'تعذر تنفيذ فحص التشابه.';
               setSimilarLookupError(errMsg);
-              setGeneralError(errMsg);
-              setIsSaving(false);
-              return;
+              if (isAuthRecoveryCode(simRes.code)) {
+                window.dispatchEvent(new Event('lawoffice:recheck-session'));
+                setGeneralError(errMsg);
+                setIsSaving(false);
+                return;
+              }
+              currentCandidates = [];
+              directMatch = false;
             }
           } catch {
             if (submitGen === similarGenRef.current) {
               const netErr = 'حدث خطأ في الاتصال أثناء فحص تشابه القيود القضائية.';
               setSimilarLookupError(netErr);
-              setGeneralError(netErr);
             }
-            setIsSaving(false);
-            return;
+            currentCandidates = [];
+            directMatch = false;
           } finally {
             if (submitGen === similarGenRef.current) {
               setIsLookingUpSimilar(false);
@@ -512,6 +519,7 @@ export function ProceedingForm({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);
           setOperationPending(true);
           setGeneralError(
@@ -680,7 +688,7 @@ export function ProceedingForm({
           </div>
           <p className="leading-relaxed">
             تم الحفاظ على كافة البيانات والتعديلات المدخلة في ذاكرة الصفحة دون فقدان. يرجى تسجيل الدخول
-            أو إكمال التحقق (MFA) في نافذة جديدة لتجديد الجلسة ثم العودة هنا والضغط على زر
+            أو إكمال التحقق الثنائي في نافذة جديدة لتجديد الجلسة ثم العودة هنا والضغط على زر
             &quot;إعادة محاولة الحفظ&quot; لإتمام العملية الأصلية بنفس المفتاح والبيانات المجمّدة.
           </p>
           <div className="flex items-center gap-3 pt-1">

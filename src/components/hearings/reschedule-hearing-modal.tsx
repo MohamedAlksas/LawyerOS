@@ -101,6 +101,7 @@ export function RescheduleHearingModal({
       if (!res.success) {
         setIsSubmitting(false);
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);
           setIsFrozenRetry(true);
           setError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
@@ -224,7 +225,7 @@ export function RescheduleHearingModal({
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
           {/* New Hearing Date */}
           <div className="space-y-1">
             <label htmlFor="reschedule-new-date" className="block font-bold text-[#172A35]">
@@ -369,7 +370,7 @@ export function RescheduleHearingModal({
                           ? [...taskChanges, { taskId: task.id, expectedVersion: task.version, dueDate: newHearingDate }]
                           : taskChanges.filter(({ taskId }) => taskId !== task.id));
                       }} />
-                      نقل {task.title} (الموعد الحالي: {task.dueDate || 'غير محدد'})
+                      نقل {task.title} (الموعد الحالي: {task.dueDate ? <bdi dir="ltr">{task.dueDate}</bdi> : 'غير محدد'})
                     </label>
                     {selected && (
                       <input

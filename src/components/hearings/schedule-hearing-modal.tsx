@@ -93,6 +93,7 @@ export function ScheduleHearingModal({
       if (!res.success) {
         setIsSubmitting(false);
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);
           setIsFrozenRetry(true);
           setError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
@@ -203,7 +204,7 @@ export function ScheduleHearingModal({
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
           {/* Proceeding details (read-only reference) */}
           {(defaultCourtName || defaultCircuit) && (
             <div className="p-2.5 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] space-y-0.5">

@@ -97,6 +97,7 @@ export function MatterListClient({
   const [clientPickerTotalCount, setClientPickerTotalCount] = useState(clients.length);
   const clientPickerRef = useRef<HTMLDivElement>(null);
   const clientPickerTrigger = useRef<HTMLButtonElement>(null);
+  const clientPickerSearchInputRef = useRef<HTMLInputElement>(null);
   const searchClientsTimeoutRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const clientSearchGenRef = useRef(0);
 
@@ -176,13 +177,19 @@ export function MatterListClient({
 
   useEffect(() => {
     if (!isClientPickerOpen) return;
+    const frameId = requestAnimationFrame(() => {
+      clientPickerSearchInputRef.current?.focus();
+    });
     const handleClickOutside = (event: MouseEvent) => {
       if (clientPickerRef.current && !clientPickerRef.current.contains(event.target as Node)) {
         closeClientPicker();
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    return () => {
+      cancelAnimationFrame(frameId);
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
   }, [closeClientPicker, isClientPickerOpen]);
 
   const syncHistory = useCallback((text: string, filters: MatterView, client?: ClientOption) => {
@@ -523,6 +530,8 @@ export function MatterListClient({
               {isClientPickerOpen && (
                 <div
                   id="matter-client-picker"
+                  role="region"
+                  aria-label="اختيار موكل"
                   data-testid="client-picker-popover"
                   onKeyDown={(event) => {
                     if (event.key === 'Escape') {
@@ -538,13 +547,14 @@ export function MatterListClient({
                       data-testid="close-client-picker-button"
                       aria-label="إغلاق اختيار الموكل"
                       onClick={dismissClientPicker}
-                      className="text-[#4D606A] hover:text-[#172A35] text-sm p-1 min-h-[44px] min-w-[44px] flex items-center justify-center rounded"
+                      className="text-[#4D606A] hover:text-[#172A35] text-sm p-1 min-h-[44px] min-w-[44px] flex items-center justify-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                     >
                       ✕
                     </button>
                   </div>
 
                   <input
+                    ref={clientPickerSearchInputRef}
                     type="search"
                     data-testid="filter-client-search-input"
                     aria-label="ابحث عن موكل بالاسم أو الهاتف"

@@ -1,14 +1,16 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import path from 'path';
-import { readFileSync } from 'node:fs';
+import os from 'os';
+import fs, { readFileSync } from 'node:fs';
 import { decryptPartyIdentity, encryptPartyIdentity } from '@/lib/crypto/party-identity';
 import { spawnSync } from 'child_process';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
 import { setupTestEncryptionKeys } from '../helpers/party-test-helper';
 
-function runPrismaMigrateDeploy(dbUrl: string) {
+function runPrismaMigrateDeploy(dbUrl: string, schemaPath?: string) {
   const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
-  const res = spawnSync(process.execPath, [prismaJs, 'migrate', 'deploy'], {
+  const args = [prismaJs, 'migrate', 'deploy', ...(schemaPath ? ['--schema', schemaPath] : [])];
+  const res = spawnSync(process.execPath, args, {
     env: {
       ...process.env,
       DATABASE_URL: dbUrl,
@@ -99,8 +101,31 @@ describe('T05-10: Schema Migrations & Upgrade Safety (Integration)', () => {
 
   it('redacts legacy identity metadata while keeping encrypted identifiers readable', async () => {
     const dedicated = await createDedicatedTestDatabase();
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-party-redact-'));
     try {
-      runPrismaMigrateDeploy(dedicated.url);
+      const migrationsSrc = path.resolve(process.cwd(), 'prisma/migrations');
+      const preRedactDir = path.join(tempDir, 'migrations');
+      fs.mkdirSync(preRedactDir, { recursive: true });
+      fs.copyFileSync(
+        path.join(migrationsSrc, 'migration_lock.toml'),
+        path.join(preRedactDir, 'migration_lock.toml')
+      );
+      for (const entry of fs.readdirSync(migrationsSrc)) {
+        if (
+          entry === 'migration_lock.toml' ||
+          entry >= '20261121000000_redact_legacy_identity_metadata'
+        ) {
+          continue;
+        }
+        const full = path.join(migrationsSrc, entry);
+        if (fs.statSync(full).isDirectory()) {
+          fs.cpSync(full, path.join(preRedactDir, entry), { recursive: true });
+        }
+      }
+      const tempSchema = path.join(tempDir, 'schema.prisma');
+      fs.copyFileSync(path.resolve(process.cwd(), 'prisma/schema.prisma'), tempSchema);
+
+      runPrismaMigrateDeploy(dedicated.url, tempSchema);
       const partyId = crypto.randomUUID();
       const actorId = 'synthetic-migration-owner';
       const identificationType = 'PASSPORT';
@@ -128,6 +153,7 @@ describe('T05-10: Schema Migrations & Upgrade Safety (Integration)', () => {
         'prisma/migrations/20261121000000_redact_legacy_identity_metadata/migration.sql',
       ), 'utf8');
       await dedicated.pool.query(migration);
+      runPrismaMigrateDeploy(dedicated.url);
 
       const [stored] = (await dedicated.pool.query(
         'SELECT * FROM "party_identity" WHERE "partyId" = $1', [partyId],
@@ -142,6 +168,7 @@ describe('T05-10: Schema Migrations & Upgrade Safety (Integration)', () => {
         { id: 'legacy-reveal', userId: actorId, changedFields: { type: identificationType }, reason: 'Authoritative identity view' },
       ]);
     } finally {
+      fs.rmSync(tempDir, { recursive: true, force: true });
       await dedicated.drop();
     }
   }, 60_000);

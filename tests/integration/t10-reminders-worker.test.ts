@@ -582,7 +582,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
     // Force job back to RUNNING for worker-recheck proof
     const jobB = await prisma.jobRun.update({
       where: { deduplicationKey: `deadline_reminder_${dlB.id}_v${confB.version}` },
-      data: { status: 'RUNNING', lockedBy: 'worker-recheck-b', leaseUntil: new Date('2027-10-10T00:00:00Z') },
+      data: { status: 'RUNNING', attemptCount: 1, lockedBy: 'worker-recheck-b', leaseUntil: new Date('2027-10-10T00:00:00Z') },
     });
     const outcomeB = await processClaimedReminderJob(
       prisma,
@@ -622,7 +622,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
     });
     const hJob = await prisma.jobRun.update({
       where: { deduplicationKey: `hearing_reminder_${hCancel.id}` },
-      data: { status: 'RUNNING', lockedBy: 'worker-recheck-h', leaseUntil: new Date('2027-10-15T00:00:00Z') },
+      data: { status: 'RUNNING', attemptCount: 1, lockedBy: 'worker-recheck-h', leaseUntil: new Date('2027-10-15T00:00:00Z') },
     });
     const outcomeH = await processClaimedReminderJob(
       prisma,
@@ -1366,7 +1366,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       expect(runningAfterRuleUpdate.availableAt.getTime()).toBe(runningJobBefore.availableAt.getTime());
       expect(runningAfterRuleUpdate.deduplicationKey).toBe(runningPrimaryKey);
 
-      // Tick 2: 5 days before 2028-02-20 => rule7 already delivered at offset_7 so delivery is skipped (dedup by ruleId:recipientUserId), while chaining r3 without dropping it
+      // Tick 2: 5 days before 2028-02-20 => rule7 shifted to offset_5 (distinct ruleKey) delivers offset_5 and chains r3 without dropping it
       await runReminderWorkerTick({
         now: new Date('2028-02-15T07:05:00.000Z'),
         workerId: 'worker-resched-r5',
@@ -1397,8 +1397,8 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
         where: { sourceType: 'Hearing', sourceId: h1.id },
         orderBy: { scheduledAt: 'asc' },
       });
-      // Wave 1 deduplication by ruleId:recipientUserId ensures rule7 is not delivered twice after being updated
-      expect(deliveries.map((d) => d.ruleKey)).toEqual(['offset_7', 'offset_3']);
+      // Dedup keys on ruleKey:recipientUserId (without ruleId fallback), so shifting offset 7 -> 5 delivers offset_5 cleanly
+      expect(deliveries.map((d) => d.ruleKey)).toEqual(['offset_7', 'offset_5', 'offset_3']);
 
       const runningAfterTicks = await prisma.jobRun.findUniqueOrThrow({ where: { id: runningJobBefore.id } });
       expect(runningAfterTicks.status).toBe('RUNNING');
@@ -1857,6 +1857,49 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       await upgraded.pool.end().catch(() => {});
       await upgraded.drop().catch(() => {});
       fs.rmSync(stageDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Partial default rule seeding: preserves existing event type rules and backfills only missing event types', async () => {
+    const partialDb = await createDedicatedTestDatabase();
+    let partialPrisma: PrismaClient | null = null;
+    try {
+      runPrismaMigrateDeploy(partialDb.url);
+      partialPrisma = new PrismaClient({
+        adapter: new PrismaPg(partialDb.pool),
+      });
+
+      // Remove HEARING and DEADLINE rules, leaving only 1 customized TASK rule
+      await partialPrisma.reminderRule.deleteMany({
+        where: { eventType: { in: ['HEARING', 'DEADLINE'] } },
+      });
+      await partialPrisma.reminderRule.updateMany({
+        where: { eventType: 'TASK' },
+        data: { enabled: false, dayOffset: 2 },
+      });
+
+      expect(await partialPrisma.reminderRule.count()).toBe(1);
+
+      const { ensureDefaultReminderRules } = await import('@/modules/reminders/reminder-outbox');
+      await ensureDefaultReminderRules(partialPrisma);
+
+      const allRules = await partialPrisma.reminderRule.findMany({
+        orderBy: [{ eventType: 'asc' }, { dayOffset: 'desc' }],
+      });
+      expect(allRules.filter((r) => r.eventType === 'HEARING')).toHaveLength(3);
+      expect(allRules.filter((r) => r.eventType === 'DEADLINE')).toHaveLength(3);
+
+      // Existing TASK rule preference (enabled=false, dayOffset=2) is preserved untouched
+      const taskRules = allRules.filter((r) => r.eventType === 'TASK');
+      expect(taskRules).toHaveLength(1);
+      expect(taskRules[0]?.enabled).toBe(false);
+      expect(taskRules[0]?.dayOffset).toBe(2);
+    } finally {
+      if (partialPrisma) {
+        await partialPrisma.$disconnect().catch(() => {});
+      }
+      await partialDb.pool.end().catch(() => {});
+      await partialDb.drop().catch(() => {});
     }
   }, 60_000);
 });

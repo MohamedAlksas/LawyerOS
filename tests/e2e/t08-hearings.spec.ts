@@ -136,7 +136,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
       },
     });
 
-    const date = formatCairoOffsetYmd(150);
+    const date = '2027-04-30';
     await signInWithTotp(page, owner);
     await page.goto(`/matters/${matter.id}/proceedings/${proceeding.id}`);
     await expect(page.getByText('الرقم غير مستكمل').first()).toBeVisible();
@@ -389,12 +389,38 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     await page.getByTestId(`correct-result-button-${hearing.id}`).click();
     await page.getByTestId('record-result-retry-btn').click();
     await expect(page.getByTestId('save-success-banner')).toBeVisible();
+    await page.unroute('**/api/scheduling/hearings/*/result');
     expect(bodies).toHaveLength(2);
     expect(bodies[1]).toBe(bodies[0]);
     const results = await prisma.hearingResult.findMany({ where: { hearingId: hearing.id } });
     expect(results.map(({ id }) => id)).toEqual([firstResultId]);
     expect(await prisma.hearingLink.count({ where: { fromHearingId: hearing.id } })).toBe(1);
     expect(await prisma.task.count({ where: { hearingId: hearing.id } })).toBe(1);
+
+    const parsedBody = JSON.parse(bodies[0]!) as {
+      expectedVersion: number;
+      decisionText: string;
+      nextDateDisposition: string;
+      nextHearingDate?: string;
+      tasks: Array<{ title: string; dueDate?: string | null; priority?: string }>;
+      idempotencyKey: string;
+    };
+    const mismatchRes = await page.request.post(`/api/scheduling/hearings/${hearing.id}/result`, {
+      headers: {
+        Origin: new URL(page.url()).origin,
+        'Content-Type': 'application/json',
+      },
+      data: {
+        ...parsedBody,
+        tasks: parsedBody.tasks.map((t, idx) =>
+          idx === 0 ? { ...t, title: `${t.title} - معدل` } : t
+        ),
+      },
+    });
+    expect(mismatchRes.status()).toBe(409);
+    const mismatchJson = (await mismatchRes.json()) as { success: boolean; code: string };
+    expect(mismatchJson.success).toBe(false);
+    expect(mismatchJson.code).toBe('IDEMPOTENCY_PAYLOAD_MISMATCH');
   });
 
   /**

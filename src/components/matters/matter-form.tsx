@@ -299,6 +299,7 @@ export function MatterForm({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);
           setOperationPending(true);
           setGeneralError(

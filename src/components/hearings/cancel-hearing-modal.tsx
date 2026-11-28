@@ -83,6 +83,7 @@ export function CancelHearingModal({
       if (!res.success) {
         setIsSubmitting(false);
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);
           setIsFrozenRetry(true);
           setError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
@@ -202,7 +203,7 @@ export function CancelHearingModal({
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
           <div className="space-y-1">
             <label htmlFor="cancel-hearing-reason" className="block font-bold text-[#172A35]">
               سبب إلغاء الجلسة <span className="text-red-600">*</span>

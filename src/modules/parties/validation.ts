@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { normalizeArabicDigits } from '@/lib/normalization';
+import { MAX_SEARCH_PAGE } from '@/lib/search-params';
 
 export class ValidationError extends Error {
   public readonly fieldErrors: Record<string, string>;
@@ -121,19 +122,6 @@ export function isValidIsoInstant(val: string): boolean {
   return !isNaN(parsed);
 }
 
-const UNSUPPORTED_RELATIONSHIP_FIELDS = [
-  'matterId',
-  'documentId',
-  'proceedingId',
-  'hearingId',
-  'taskJobId',
-  'invoiceId',
-];
-
-const UNSUPPORTED_POA_RELATIONSHIP_FIELDS = UNSUPPORTED_RELATIONSHIP_FIELDS.filter(
-  (field) => field !== 'documentId'
-);
-
 export const partyKindSchema = z.enum(['PERSON', 'ORGANIZATION'], {
   message: 'نوع الطرف يجب أن يكون فرداً أو منشأة/شركة.',
 });
@@ -254,16 +242,6 @@ export const savePartySchema = z
         message: 'رقم الإصدار المتوقع (expectedVersion) مطلوب عند تعديل بيانات الطرف.',
       });
     }
-    // Check unsupported relationship fields
-    for (const field of UNSUPPORTED_RELATIONSHIP_FIELDS) {
-      if (field in (data as Record<string, unknown>)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [field],
-          message: `الحقل '${field}' غير مدعوم في هذا الإصدار (T05 لا يدعم ربط القضايا أو المستندات).`,
-        });
-      }
-    }
   });
 
 export const addCommunicationNoteSchema = z
@@ -297,18 +275,7 @@ export const addCommunicationNoteSchema = z
       .min(1, 'مفتاح التكرار مطلوب.')
       .max(100, 'مفتاح التكرار طويل جداً.'),
   })
-  .strict()
-  .superRefine((data, ctx) => {
-    for (const field of UNSUPPORTED_RELATIONSHIP_FIELDS) {
-      if (field in (data as Record<string, unknown>)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [field],
-          message: `الحقل '${field}' غير مدعوم في هذا الإصدار (T05 لا يدعم ربط القضايا أو المستندات).`,
-        });
-      }
-    }
-  });
+  .strict();
 
 export const savePowerOfAttorneySchema = z
   .object({
@@ -364,19 +331,44 @@ export const savePowerOfAttorneySchema = z
         message: 'رقم الإصدار المتوقع (expectedVersion) مطلوب عند تعديل التوكيل.',
       });
     }
-    for (const field of UNSUPPORTED_POA_RELATIONSHIP_FIELDS) {
-      if (field in (data as Record<string, unknown>)) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [field],
-          message: `الحقل '${field}' غير مدعوم في هذا الإصدار (لا يدعم ربط هذا الكيان بالتوكيل).`,
-        });
-      }
-    }
   })
   .transform((data) => data.id || data.humanReviewStatus !== undefined
     ? data
     : { ...data, humanReviewStatus: 'UNREVIEWED' as const });
+
+export const searchPartiesSchema = z
+  .object({
+    query: z.string().max(200, 'نص البحث لا يمكن أن يتجاوز 200 حرف.').optional(),
+    kind: partyKindSchema.optional(),
+    includeArchived: z.boolean().optional(),
+    page: z.preprocess(
+      (val) =>
+        typeof val === 'number'
+          ? Number.isFinite(val)
+            ? Math.min(MAX_SEARCH_PAGE, Math.max(1, Math.trunc(val)))
+            : 1
+          : val,
+      z.number().int().min(1).max(MAX_SEARCH_PAGE).optional()
+    ),
+    limit: z.preprocess(
+      (val) =>
+        typeof val === 'number'
+          ? Number.isFinite(val)
+            ? Math.min(100, Math.max(1, Math.trunc(val)))
+            : 20
+          : val,
+      z.number().int().min(1).max(100).optional()
+    ),
+  })
+  .strict();
+
+export const checkPartyDuplicatesSchema = z
+  .object({
+    name: z.string().max(200, 'اسم الطرف لا يمكن أن يتجاوز 200 حرف.'),
+    primaryPhone: z.string().max(50, 'رقم الهاتف لا يمكن أن يتجاوز 50 حرفاً.').nullable().optional(),
+    excludePartyId: z.string().uuid('معرف الطرف المستبعد غير صالح.').optional(),
+  })
+  .strict();
 
 /**
  * Validates input against a schema and throws a structured ValidationError with Arabic messages.
@@ -385,21 +377,29 @@ export function validateInput<T>(schema: z.ZodSchema<T>, data: unknown): T {
   const result = schema.safeParse(data);
   if (!result.success) {
     const fieldErrors: Record<string, string> = {};
+    let firstMessage: string | undefined;
     for (const issue of result.error.issues) {
       if (issue.code === 'unrecognized_keys') {
         const keys = (issue as { keys?: string[] }).keys || [];
         for (const key of keys) {
-          fieldErrors[key] = `الحقل '${key}' غير مدعوم أو غير معترف به.`;
+          const msg = `الحقل '${key}' غير مدعوم أو غير معترف به.`;
+          fieldErrors[key] = msg;
+          if (!firstMessage) firstMessage = msg;
+        }
+        if (keys.length === 0) {
+          const msg = 'يوجد حقول غير مدعومة أو غير معترف بها.';
+          if (!fieldErrors['root']) fieldErrors['root'] = msg;
+          if (!firstMessage) firstMessage = msg;
         }
       } else {
         const field = issue.path.join('.') || 'root';
         if (!fieldErrors[field]) {
           fieldErrors[field] = issue.message;
         }
+        if (!firstMessage) firstMessage = issue.message;
       }
     }
-    const firstMessage = result.error.issues[0]?.message || 'بيانات المدخلات غير صالحة.';
-    throw new ValidationError(firstMessage, fieldErrors);
+    throw new ValidationError(firstMessage || 'بيانات المدخلات غير صالحة.', fieldErrors);
   }
   return result.data;
 }

@@ -78,6 +78,7 @@ export function TasksView({
   const [proceedingId, setProceedingId] = useState(createDraft.restored?.proceedingId ?? '');
   const [isSubmittingCreate, setIsSubmittingCreate] = useState(false);
   const [isFrozenCreateRetry, setIsFrozenCreateRetry] = useState(Boolean(createDraft.restored));
+  const [frozenUpdateTaskId, setFrozenUpdateTaskId] = useState<string | null>(null);
   const [createSessionExpired, setCreateSessionExpired] = useState(false);
   const [createError, setCreateError] = useState<string | null>(
     createDraft.restored ? 'تعذر تأكيد حفظ المهمة على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.' : null
@@ -102,16 +103,17 @@ export function TasksView({
 
   const createDirty =
     isFrozenCreateRetry ||
-    (isCreateOpen && Boolean(title || details || dueDate || dueTime));
+    (isCreateOpen && Boolean(title || details || dueDate || dueTime)) ||
+    (Boolean(cancelTarget) && Boolean(cancelReason));
   useLeaveGuard(createDirty, isSubmittingCreate || isSubmittingCancel || Boolean(mutatingTaskId));
 
   const closeCreateModal = () => {
     if (isSubmittingCreate) return;
     setIsCreateOpen(false);
     setEditingTask(null);
-    pendingUpdateRef.current = undefined;
-    if (!pendingCreateRef.current) {
+    if (!pendingCreateRef.current && !pendingUpdateRef.current) {
       setIsFrozenCreateRetry(false);
+      setFrozenUpdateTaskId(null);
       setCreateSessionExpired(false);
     }
     setCreateError(null);
@@ -191,7 +193,6 @@ export function TasksView({
     setActionError(null);
     setStatusNotice(null);
     setEditingTask(null);
-    pendingUpdateRef.current = undefined;
     if (!pendingCreateRef.current) {
       setTitle('');
       setDetails('');
@@ -223,7 +224,26 @@ export function TasksView({
     setStatusNotice(null);
     setConflictNotice(null);
     setEditingTask(task);
+    const pendingUpdate = pendingUpdateRef.current;
+    if (pendingUpdate && pendingUpdate.taskId === task.id) {
+      setTitle(pendingUpdate.title ?? task.title);
+      setDetails(pendingUpdate.details ?? '');
+      setDueDate(pendingUpdate.dueDate ?? '');
+      setDueTime(pendingUpdate.dueTime ?? '');
+      setPriority(pendingUpdate.priority ?? task.priority);
+      setEditStatus(pendingUpdate.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'OPEN');
+      setCreateError(
+        createSessionExpired
+          ? 'انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت تعديلات المهمة مجمّدة؛ سجّل الدخول ثم أعد المحاولة.'
+          : 'تعذر استلام تأكيد التعديل من الخادم. يمكنك إعادة المحاولة بنفس المفتاح دون تكرار.'
+      );
+      setFieldErrors({});
+      setIsFrozenCreateRetry(true);
+      setIsCreateOpen(true);
+      return;
+    }
     pendingUpdateRef.current = undefined;
+    setFrozenUpdateTaskId(null);
     setTitle(task.title);
     setDetails(task.details ?? '');
     setDueDate(task.dueDate ?? '');
@@ -297,11 +317,13 @@ export function TasksView({
             }
             setCreateSessionExpired(true);
             setIsFrozenCreateRetry(true);
+            setFrozenUpdateTaskId(editingTask.id);
             setCreateError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت تعديلات المهمة مجمّدة؛ سجّل الدخول ثم أعد المحاولة.');
             return;
           }
           const uncertain = isUncertainMutationOutcome(res.code);
           setIsFrozenCreateRetry(uncertain);
+          setFrozenUpdateTaskId(uncertain ? editingTask.id : null);
           if (!uncertain) {
             pendingUpdateRef.current = undefined;
           }
@@ -318,6 +340,7 @@ export function TasksView({
 
         pendingUpdateRef.current = undefined;
         setIsFrozenCreateRetry(false);
+        setFrozenUpdateTaskId(null);
         setCreateSessionExpired(false);
         setTasks((prev) => prev.map((t) => (t.id === res.data.id ? res.data : t)));
         setIsCreateOpen(false);
@@ -327,6 +350,7 @@ export function TasksView({
         router.refresh();
       } catch {
         setIsFrozenCreateRetry(true);
+        setFrozenUpdateTaskId(editingTask.id);
         setCreateError('تعذر استلام تأكيد التعديل من الخادم. يمكنك إعادة المحاولة بنفس المفتاح دون تكرار.');
       } finally {
         setIsSubmittingCreate(false);
@@ -557,7 +581,7 @@ export function TasksView({
               onClick={openNewTaskModal}
               className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] flex items-center gap-1.5 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
             >
-              <span>{isFrozenCreateRetry ? 'إعادة محاولة حفظ المهمة' : 'مهمة جديدة'}</span>
+              <span>{isFrozenCreateRetry && !frozenUpdateTaskId ? 'إعادة محاولة حفظ المهمة' : 'مهمة جديدة'}</span>
             </button>
           )}
         </div>
@@ -811,7 +835,7 @@ export function TasksView({
                         <span>{formatCairoDateArabic(task.dueDate)}</span>
                         <span>(<bdi dir="ltr">{task.dueDate}</bdi>)</span>
                         <span className="bg-[#F4F6F7] px-2 py-0.5 rounded border border-[#D5DFE3]">
-                          {task.timeLabel}
+                          <bdi dir="ltr">{task.timeLabel}</bdi>
                         </span>
                       </>
                     ) : (
@@ -826,7 +850,7 @@ export function TasksView({
                       <button
                         type="button"
                         data-testid={`complete-task-button-${task.id}`}
-                        disabled={isBusy}
+                        disabled={Boolean(mutatingTaskId)}
                         onClick={() => handleCompleteTask(task)}
                         className="px-4 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-sm font-bold rounded-[6px] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#176449] focus:ring-offset-2"
                       >
@@ -835,7 +859,7 @@ export function TasksView({
                       <button
                         type="button"
                         data-testid={`edit-task-button-${task.id}`}
-                        disabled={isBusy}
+                        disabled={Boolean(mutatingTaskId)}
                         onClick={() => openEditTaskModal(task)}
                         className="px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
                       >
@@ -844,7 +868,7 @@ export function TasksView({
                       <button
                         type="button"
                         data-testid={`cancel-task-button-${task.id}`}
-                        disabled={isBusy}
+                        disabled={Boolean(mutatingTaskId)}
                         onClick={() => {
                           setCancelTarget(task);
                           setCancelReason('');

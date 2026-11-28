@@ -56,7 +56,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   const [regenError, setRegenError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [isMutatingSession, setIsMutatingSession] = useState(false);
+  const [isRegeneratingCodes, setIsRegeneratingCodes] = useState(false);
 
   // Focus and accessibility refs
   const triggerButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -64,10 +65,13 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
   const dismissCodesButtonRef = useRef<HTMLButtonElement | null>(null);
   const generationRef = useRef<number>(0);
+  const sessionMutationRef = useRef(false);
+  const regeneratingRef = useRef(false);
 
   const closeRegenModal = useCallback(() => {
     generationRef.current += 1;
-    setIsProcessing(false);
+    regeneratingRef.current = false;
+    setIsRegeneratingCodes(false);
     setShowRegenModal(false);
     setPasswordForCodes('');
     setNewCodes(null);
@@ -130,11 +134,13 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   }, [showRegenModal, newCodes, closeRegenModal]);
 
   const handleLogoutCurrentSession = async () => {
+    if (sessionMutationRef.current) return;
     if (!confirm('هل ترغب في تسجيل الخروج من هذا الجهاز؟')) {
       return;
     }
 
-    setIsProcessing(true);
+    sessionMutationRef.current = true;
+    setIsMutatingSession(true);
     setActionError(null);
     setActionSuccess(null);
 
@@ -144,7 +150,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
         setActionError(
           'فشل تسجيل الخروج من الخادم. جلستك الحالية ما زالت نشطة، يرجى التحقق من الاتصال والمحاولة مجدداً.'
         );
-        setIsProcessing(false);
+        sessionMutationRef.current = false;
+        setIsMutatingSession(false);
         return;
       }
 
@@ -152,16 +159,19 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       setActionError(
         'تعذر الاتصال بالخادم لإتمام تسجيل الخروج. جلستك الحالية ما زالت نشطة، يرجى المحاولة مجدداً.'
       );
-      setIsProcessing(false);
+      sessionMutationRef.current = false;
+      setIsMutatingSession(false);
     }
   };
 
   const handleRevoke = async (sessionId: string) => {
+    if (sessionMutationRef.current) return;
     if (!confirm('هل أنت متأكد من رغبتك في إنهاء هذه الجلسة؟ سيتم تسجيل خروج الجهاز فوراً.')) {
       return;
     }
 
-    setIsProcessing(true);
+    sessionMutationRef.current = true;
+    setIsMutatingSession(true);
     setActionError(null);
     setActionSuccess(null);
     try {
@@ -179,16 +189,19 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     } catch {
       setActionError('تعذر الاتصال بالخادم لإنهاء الجلسة. يرجى المحاولة لاحقاً.');
     } finally {
-      setIsProcessing(false);
+      sessionMutationRef.current = false;
+      setIsMutatingSession(false);
     }
   };
 
   const handleRevokeOthers = async () => {
+    if (sessionMutationRef.current) return;
     if (!confirm('هل أنت متأكد من رغبتك في إنهاء جميع الجلسات الأخرى؟')) {
       return;
     }
 
-    setIsProcessing(true);
+    sessionMutationRef.current = true;
+    setIsMutatingSession(true);
     setActionError(null);
     setActionSuccess(null);
     try {
@@ -206,14 +219,17 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     } catch {
       setActionError('تعذر الاتصال بالخادم لإنهاء الجلسات. يرجى المحاولة لاحقاً.');
     } finally {
-      setIsProcessing(false);
+      sessionMutationRef.current = false;
+      setIsMutatingSession(false);
     }
   };
 
   const handleRegenerateCodes = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (regeneratingRef.current) return;
+    regeneratingRef.current = true;
     setRegenError(null);
-    setIsProcessing(true);
+    setIsRegeneratingCodes(true);
     const currentGen = ++generationRef.current;
 
     try {
@@ -238,7 +254,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       setRegenError('حدث خطأ في الاتصال بالخادم. يرجى المحاولة مجدداً.');
     } finally {
       if (currentGen === generationRef.current) {
-        setIsProcessing(false);
+        regeneratingRef.current = false;
+        setIsRegeneratingCodes(false);
       }
     }
   };
@@ -325,9 +342,11 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
 
         {/* MFA Management Section */}
         <section className="bg-white rounded-lg border border-[#D5DFE3] p-5 sm:p-6 shadow-sm">
-          <h2 className="text-lg font-bold text-[#172A35] mb-2">المصادقة الثنائية (MFA / 2FA)</h2>
+          <h2 className="text-lg font-bold text-[#172A35] mb-2">
+            المصادقة الثنائية (<bdi dir="ltr">MFA / 2FA</bdi>)
+          </h2>
           <p className="text-sm text-[#4D606A] mb-4">
-            حساب المالك محمي بواسطة تطبيق المصادقة الثنائية (TOTP). يلزم إدخال رمز التحقق عند كل عملية تسجيل دخول جديدة.
+            حساب المالك محمي بواسطة تطبيق المصادقة الثنائية (<bdi dir="ltr">TOTP</bdi>). يلزم إدخال رمز التحقق عند كل عملية تسجيل دخول جديدة.
           </p>
 
           <div className="flex flex-wrap items-center justify-between gap-4 p-4 bg-[#F4F6F7] rounded border border-[#D5DFE3]">
@@ -348,7 +367,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                     : `حالة الحماية: قيد الإعداد (${actor.name})`}
                 </div>
                 <div className="text-xs text-[#4D606A]">
-                  الحساب: <bdi dir="ltr" className="break-all">{actor.email}</bdi> • تطبيق المصادقة (TOTP) + رموز الاسترداد
+                  الحساب: <bdi dir="ltr" className="break-all">{actor.email}</bdi> • تطبيق المصادقة (<bdi dir="ltr">TOTP</bdi>) + رموز الاسترداد
                 </div>
               </div>
             </div>
@@ -358,7 +377,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
               type="button"
               onClick={() => {
                 generationRef.current += 1;
-                setIsProcessing(false);
+                regeneratingRef.current = false;
+                setIsRegeneratingCodes(false);
                 setActionError(null);
                 setActionSuccess(null);
                 setNewCodes(null);
@@ -386,7 +406,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
             {sessions.filter((s) => !s.isCurrent).length > 0 && (
               <button
                 type="button"
-                disabled={isProcessing}
+                disabled={isMutatingSession}
                 onClick={handleRevokeOthers}
                 className="px-3.5 py-2 text-sm font-medium text-[#A4262C] bg-red-50 hover:bg-red-100 border border-red-200 rounded transition-colors focus:outline-none focus:ring-2 focus:ring-[#A4262C] min-h-[44px]"
               >
@@ -420,7 +440,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                       المتصفح: <bdi dir="ltr" className="break-all">{session.userAgent}</bdi>
                     </span>
                     <span className="min-w-0 break-all">
-                      عنوان IP: <bdi dir="ltr" className="break-all">{session.ipAddress}</bdi>
+                      عنوان <bdi dir="ltr">IP</bdi>: <bdi dir="ltr" className="break-all">{session.ipAddress}</bdi>
                     </span>
                     <span>
                       آخر نشاط (توقيت القاهرة): <bdi>{formatCairoDate(session.updatedAt)}</bdi>
@@ -431,7 +451,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                 {session.isCurrent ? (
                   <button
                     type="button"
-                    disabled={isProcessing}
+                    disabled={isMutatingSession}
                     onClick={handleLogoutCurrentSession}
                     className="px-3 py-2 text-xs font-medium text-[#A4262C] hover:bg-red-50 border border-[#D5DFE3] hover:border-red-300 rounded transition-colors focus:outline-none focus:ring-2 focus:ring-[#A4262C] min-h-[44px]"
                   >
@@ -440,7 +460,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                 ) : (
                   <button
                     type="button"
-                    disabled={isProcessing}
+                    disabled={isMutatingSession}
                     onClick={() => handleRevoke(session.id)}
                     className="px-3 py-2 text-xs font-medium text-[#A4262C] hover:bg-red-50 border border-[#D5DFE3] hover:border-red-300 rounded transition-colors focus:outline-none focus:ring-2 focus:ring-[#A4262C] min-h-[44px]"
                   >
@@ -493,6 +513,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
 
             {regenError && (
               <div
+                id="regen-codes-error"
                 role="alert"
                 aria-live="assertive"
                 className="p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2"
@@ -502,7 +523,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
             )}
 
             {!newCodes ? (
-              <form onSubmit={handleRegenerateCodes} className="space-y-4">
+              <form onSubmit={handleRegenerateCodes} noValidate className="space-y-4">
                 <p id="regen-dialog-desc" className="text-sm text-[#4D606A]">
                   لأسباب أمنية، يلزم تأكيد كلمة المرور الحالية قبل إلغاء الرموز السابقة وإصدار رموز جديدة.
                 </p>
@@ -519,6 +540,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                     autoFocus={!newCodes}
                     value={passwordForCodes}
                     onChange={(e) => setPasswordForCodes(e.target.value)}
+                    aria-invalid={Boolean(regenError)}
+                    aria-describedby={regenError ? 'regen-codes-error' : undefined}
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
                 </div>
@@ -533,10 +556,10 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                   </button>
                   <button
                     type="submit"
-                    disabled={isProcessing}
+                    disabled={isRegeneratingCodes}
                     className="px-4 py-2 text-sm text-white bg-[#14566B] hover:bg-[#0f4354] disabled:opacity-50 font-medium rounded min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   >
-                    {isProcessing ? 'جارٍ التحقق...' : 'توليد رموز جديدة'}
+                    {isRegeneratingCodes ? 'جارٍ التحقق...' : 'توليد رموز جديدة'}
                   </button>
                 </div>
               </form>

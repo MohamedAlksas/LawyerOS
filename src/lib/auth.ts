@@ -74,6 +74,25 @@ function createAuthInstance() {
       '/revoke-other-sessions',
       '/two-factor/get-totp-uri',
       '/two-factor/disable',
+      '/two-factor/enable',
+      '/two-factor/send-otp',
+      '/two-factor/verify-otp',
+      '/verify-password',
+      '/update-user',
+      '/list-accounts',
+      '/update-session',
+      '/unlink-account',
+      '/link-social',
+      '/sign-in/social',
+      '/request-password-reset',
+      '/reset-password',
+      '/change-email',
+      '/delete-user',
+      '/send-verification-email',
+      '/verify-email',
+      '/account-info',
+      '/get-access-token',
+      '/refresh-token',
     ],
     emailAndPassword: {
       enabled: true,
@@ -83,6 +102,7 @@ function createAuthInstance() {
     session: {
       expiresIn: 12 * 3600, // Maximum session lifetime: 12 hours
       updateAge: 300,       // Session timestamp updated every 5 minutes when active
+      disableSessionRefresh: true,
       cookieCache: {
         enabled: false,     // Authoritative server-side database session validation
       },

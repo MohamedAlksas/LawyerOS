@@ -4,19 +4,20 @@ import { seedT04Owner, deleteT04Owner, signInWithTotp, T04Owner } from '../helpe
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
 
+function uniqueMobilePhone(prefix = '010'): string {
+  const digits = `${Date.now()}${crypto.randomUUID().replace(/\D/g, '')}`.slice(-8).padStart(8, '7');
+  return `${prefix}${digits}`;
+}
+
 test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
   let owner: T04Owner;
   const prisma = getPrismaClient();
+  const runId = crypto.randomUUID().slice(0, 8);
   const createdPartyIds: string[] = [];
 
   test.beforeAll(async () => {
     setupTestEncryptionKeys();
-    owner = await seedT04Owner({ label: 'parties-e2e', name: 'أحمد المحامي الشريك' });
-    await prisma.party.deleteMany({
-      where: {
-        primaryPhone: { in: ['01012345678', '01022223333', '01033334444', '01055556666'] },
-      },
-    });
+    owner = await seedT04Owner({ label: `parties-e2e-${runId}`, name: `أحمد المحامي الشريك ${runId}` });
   });
 
   test.afterAll(async () => {
@@ -75,17 +76,19 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
 
     // 4. Fill Party Creation Form (PERSON with synthetic identity)
     await page.getByTestId('kind-person').click();
-    const testPartyName = 'محمود عبد العزيز الشربيني';
-    const testPhone = '01012345678';
+    const testPartyBaseName = `شربيني اختبار ${runId}`;
+    const testPartyName = `أحمد ${testPartyBaseName}`;
+    const testPhone = uniqueMobilePhone('010');
     await page.getByTestId('party-name-input').fill(testPartyName);
     await page.getByTestId('party-phone-input').fill(testPhone);
-    await page.getByTestId('party-email-input').fill('mahmoud@client.test');
+    await page.getByTestId('party-email-input').fill(`party.${runId}@client.test`);
     await page.getByTestId('party-address-input').fill('15 شارع قصر النيل، وسط البلد، القاهرة');
 
     // Toggle optional identity fields
     await page.getByTestId('toggle-identity-fields').click();
     await page.getByTestId('identity-type-select').selectOption('NATIONAL_ID');
-    const syntheticIdNumber = '29001011234567';
+    const idTail = crypto.randomUUID().replace(/\D/g, '').slice(0, 4).padEnd(4, '9');
+    const syntheticIdNumber = `2900101123${idTail}`;
     await page.getByTestId('identity-number-input').fill(syntheticIdNumber);
 
     let firstSave: unknown;
@@ -124,7 +127,7 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
     await expect(page.getByTestId('party-summary-card')).toBeVisible();
     await expect(page.locator('h1')).toContainText(testPartyName);
     await expect(page.getByTestId('party-summary-card')).toContainText(testPhone);
-    await expect(page.getByTestId('party-summary-card')).toContainText('4567');
+    await expect(page.getByTestId('party-summary-card')).toContainText(idTail);
 
     // 6. Reveal Identity Mask Test (R05-07)
     const revealBtn = page.getByTestId('reveal-identity-button');
@@ -246,7 +249,7 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
     await expect(page.getByTestId('party-search-input')).toBeVisible();
 
     // Normalized search: Alef without hamza matches original with hamza
-    await page.getByTestId('party-search-input').fill('محمود عبد العزيز');
+    await page.getByTestId('party-search-input').fill(`احمد ${testPartyBaseName}`);
     await page.getByTestId('party-search-submit').click();
 
     const partyEntry = page
@@ -269,7 +272,7 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
 
     await page.goto('/parties/new');
     await page.getByTestId('kind-person').click();
-    await page.getByTestId('party-name-input').fill('محمود عبد العزيز');
+    await page.getByTestId('party-name-input').fill(`احمد ${testPartyBaseName}`);
     await page.getByTestId('party-phone-input').fill(testPhone);
 
     await page.getByTestId('submit-party-button').click();
@@ -296,7 +299,7 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
     // 11b. Deliberate distinct creation: clicking "حفظ كطرف مستقل" inserts exactly one record
     await page.goto('/parties/new');
     await page.getByTestId('kind-person').click();
-    await page.getByTestId('party-name-input').fill('محمود عبد العزيز');
+    await page.getByTestId('party-name-input').fill(`احمد ${testPartyBaseName}`);
     await page.getByTestId('party-phone-input').fill(testPhone);
 
     await page.getByTestId('submit-party-button').click();
@@ -348,14 +351,18 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
   test('controlled search race discards late out-of-order response via request generation @parties', async ({ page }) => {
     await signInWithTotp(page, owner);
 
+    const raceTag = crypto.randomUUID().slice(0, 6);
+    const slowPhone = uniqueMobilePhone('010');
+    const fastPhone = uniqueMobilePhone('011');
+
     // Seed two distinct parties for testing out-of-order search responses
     const slowParty = await prisma.party.create({
       data: {
         kind: 'PERSON',
-        name: 'طرف استعلام بطيء للتأكد من السباق',
-        nameNormalized: 'طرف استعلام بطيء للتاكد من السباق',
-        primaryPhone: '01011112222',
-        primaryPhoneNormalized: '01011112222',
+        name: `طرف استعلام بطيء للتأكد من السباق ${raceTag}`,
+        nameNormalized: `طرف استعلام بطيء للتاكد من السباق ${raceTag}`,
+        primaryPhone: slowPhone,
+        primaryPhoneNormalized: slowPhone,
         createdById: owner.id,
         updatedById: owner.id,
         version: 1,
@@ -366,10 +373,10 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
     const fastParty = await prisma.party.create({
       data: {
         kind: 'PERSON',
-        name: 'طرف استعلام سريع للتأكد من السباق',
-        nameNormalized: 'طرف استعلام سريع للتاكد من السباق',
-        primaryPhone: '01033334444',
-        primaryPhoneNormalized: '01033334444',
+        name: `طرف استعلام سريع للتأكد من السباق ${raceTag}`,
+        nameNormalized: `طرف استعلام سريع للتاكد من السباق ${raceTag}`,
+        primaryPhone: fastPhone,
+        primaryPhoneNormalized: fastPhone,
         createdById: owner.id,
         updatedById: owner.id,
         version: 1,
@@ -499,6 +506,22 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
   });
 
   test('search handles transport failures with accessible retry banner @parties', async ({ page }) => {
+    const searchPartyTag = crypto.randomUUID().slice(0, 8);
+    const searchPartyPhone = uniqueMobilePhone('012');
+    const searchParty = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `طرف فحص تعطل البحث ${searchPartyTag}`,
+        nameNormalized: `طرف فحص تعطل البحث ${searchPartyTag}`,
+        primaryPhone: searchPartyPhone,
+        primaryPhoneNormalized: searchPartyPhone,
+        createdById: owner.id,
+        updatedById: owner.id,
+        version: 1,
+      },
+    });
+    createdPartyIds.push(searchParty.id);
+
     await signInWithTotp(page, owner);
     await page.goto('/parties');
 
@@ -506,9 +529,9 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
     await expect(searchInput).toBeVisible();
 
     // Fast sequential searches: latest query result must remain in view
-    await searchInput.fill('محمود');
+    await searchInput.fill(searchPartyTag);
     await page.getByTestId('party-search-submit').click();
-    await expect(page.getByTestId('party-total-count')).toBeVisible();
+    await expect(page.getByTestId('party-total-count')).toContainText('1');
 
     // Simulate transport failure
     await page.route('**/parties**', async (route) => {
@@ -544,14 +567,15 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
       const page = await context.newPage();
       await signInWithTotp(page, owner);
 
+      const tzPhone = uniqueMobilePhone('015');
       // Create a temporary party for this test
       const timeParty = await prisma.party.create({
         data: {
           kind: 'PERSON',
-          name: 'طرف فحص توقيت القاهرة الخارجي',
-          nameNormalized: 'طرف فحص توقيت القاهرة الخارجي',
-          primaryPhone: '01055556666',
-          primaryPhoneNormalized: '01055556666',
+          name: `طرف فحص توقيت القاهرة الخارجي ${runId}`,
+          nameNormalized: `طرف فحص توقيت القاهرة الخارجي ${runId}`,
+          primaryPhone: tzPhone,
+          primaryPhoneNormalized: tzPhone,
           createdById: owner.id,
           updatedById: owner.id,
           version: 1,

@@ -68,6 +68,26 @@ async function waitForPortClosed(port: number, timeoutMs = 5000, host = '127.0.0
   return false;
 }
 
+async function waitForExit(child: ChildProcess, timeoutMs = 5000): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      child.off('exit', onExit);
+      child.off('close', onExit);
+      resolve();
+    }, timeoutMs);
+    timer.unref();
+    const onExit = () => {
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      child.off('close', onExit);
+      resolve();
+    };
+    child.once('exit', onExit);
+    child.once('close', onExit);
+  });
+}
+
 async function killOwnedProcess(child: ChildProcess): Promise<void> {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
@@ -84,6 +104,7 @@ async function killOwnedProcess(child: ChildProcess): Promise<void> {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
     }
   }
+  await waitForExit(child);
 }
 
 async function generateTotpCode(secret: string): Promise<string> {
@@ -269,6 +290,7 @@ describe('T05-R3-04: Real Server Action HTTP Transport Authorization & Wire Veri
     }
 
     // 4. Ensure production build exists
+    const testSecret = process.env.BETTER_AUTH_SECRET || 'synthetic_development_secret_32_bytes_minimum_length_required';
     const buildIdPath = path.resolve(process.cwd(), '.next/BUILD_ID');
     if (!fs.existsSync(buildIdPath)) {
       await new Promise<void>((resolve, reject) => {
@@ -279,6 +301,8 @@ describe('T05-R3-04: Real Server Action HTTP Transport Authorization & Wire Veri
             ...process.env,
             NODE_ENV: 'production',
             DATABASE_URL: dedicatedDb.url,
+            BETTER_AUTH_URL: process.env.BETTER_AUTH_URL || 'http://127.0.0.1:3000',
+            BETTER_AUTH_SECRET: testSecret,
           },
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -317,7 +341,6 @@ describe('T05-R3-04: Real Server Action HTTP Transport Authorization & Wire Veri
     serverPort = await getFreeLoopbackPort();
     trustedOrigin = `http://127.0.0.1:${serverPort}`;
 
-    const testSecret = process.env.BETTER_AUTH_SECRET || 'synthetic_development_secret_32_bytes_minimum_length_required';
     const childEnv: Record<string, string | undefined> = { ...process.env };
     delete childEnv.VITEST;
     delete childEnv.VITEST_POOL_ID;
@@ -471,7 +494,7 @@ describe('T05-R3-04: Real Server Action HTTP Transport Authorization & Wire Veri
     if (dedicatedDb) {
       await dedicatedDb.drop().catch(() => {});
     }
-  });
+  }, 15000);
 
   async function postServerAction(
     actionName: string,

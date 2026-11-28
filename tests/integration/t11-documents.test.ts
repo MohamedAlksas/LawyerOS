@@ -396,8 +396,7 @@ describe('T11 Integration Tests: Private Upload, ADR 0003 Validation, Atomic Fin
       for (const entry of fs.readdirSync(migrationsSrc)) {
         if (
           entry === 'migration_lock.toml' ||
-          entry === '20261124120000_t11_private_documents_and_uploads' ||
-          entry >= '20261126000000'
+          entry >= '20261124120000'
         ) {
           continue;
         }
@@ -454,11 +453,17 @@ describe('T11 Integration Tests: Private Upload, ADR 0003 Validation, Atomic Fin
       ).rejects.toThrow(/document_matter_scope_check/);
 
       // Verify CHECK 3: expected_size_bytes range (1..26214400) on upload_attempt
+      const badSizeIdempId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO "idempotency_record" ("id", "actorId", "commandType", "key", "payloadHash", "status")
+         VALUES ($1, $2, 'beginUpload', $3, 'hash-bad-size', 'IN_PROGRESS')`,
+        [badSizeIdempId, seedUserId, crypto.randomUUID()]
+      );
       await expect(
         db.pool.query(
           `INSERT INTO "upload_attempt" ("id", "idempotency_record_id", "actor_id", "matter_id", "title", "document_type", "original_filename", "declared_mime", "expected_size_bytes", "quarantine_key", "expires_at")
            VALUES ($1, $2, $3, $4, 'تجاوز الحد', 'OTHER', 'big.pdf', 'application/pdf', 26214401, 'q/big.pdf', NOW() + interval '1 day')`,
-          [crypto.randomUUID(), crypto.randomUUID(), seedUserId, seedMatterId]
+          [crypto.randomUUID(), badSizeIdempId, seedUserId, seedMatterId]
         )
       ).rejects.toThrow(/upload_attempt_expected_size_range_check/);
 
@@ -967,7 +972,7 @@ describe('T11 Integration Tests: Private Upload, ADR 0003 Validation, Atomic Fin
 
     await prisma.matter.update({
       where: { id: tempMatter.matter.id },
-      data: { archivedAt: new Date() },
+      data: { status: 'ARCHIVED', archivedAt: new Date() },
     });
 
     await expect(
@@ -1662,6 +1667,17 @@ describe('T11 Integration Tests: Private Upload, ADR 0003 Validation, Atomic Fin
     });
 
     const pinnedExpiredAttemptId = crypto.randomUUID();
+    const pinnedIdemId = crypto.randomUUID();
+    await prisma.idempotencyRecord.create({
+      data: {
+        id: pinnedIdemId,
+        actorId: owner.id,
+        commandType: 'beginUpload',
+        key: `t11-pinned-attempt-${pinnedExpiredAttemptId}`,
+        payloadHash: 'synthetic-hash',
+        status: 'COMPLETED',
+      },
+    });
     const pinnedQKey = storage.generateQuarantineKey(pinnedExpiredAttemptId, '.pdf', now);
     const pinnedAttemptBytes = buildSyntheticPdf('PINNED-ATTEMPT');
     await storage.writeQuarantineStream(pinnedQKey, pinnedAttemptBytes);
@@ -1670,7 +1686,7 @@ describe('T11 Integration Tests: Private Upload, ADR 0003 Validation, Atomic Fin
         id: pinnedExpiredAttemptId,
         documentId: pinnedQuarantineDocId,
         targetDocumentVersionId: pinnedQuarantineVerId,
-        idempotencyRecordId: crypto.randomUUID(),
+        idempotencyRecordId: pinnedIdemId,
         actorId: owner.id,
         matterId: matterAId,
         title: 'محاولة مرتبطة بنسخة مثبتة',

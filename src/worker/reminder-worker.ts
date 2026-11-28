@@ -469,6 +469,64 @@ async function evaluateLiveSourceEligibility(
   return { eligible: false, reason: 'source_ineligible' };
 }
 
+/**
+ * Acquires parent locks in canonical Matter -> Proceeding -> Source order (FOR KEY SHARE)
+ * before locking job_run FOR UPDATE to prevent lock-order inversions and EvalPlanQual/TOCTOU races.
+ */
+async function lockSourceHierarchyForReminder(
+  tx: Prisma.TransactionClient,
+  sourceType: string,
+  sourceId: string
+): Promise<void> {
+  if (sourceType === 'Hearing') {
+    const hearing = await tx.hearing.findUnique({
+      where: { id: sourceId },
+      select: {
+        id: true,
+        proceedingId: true,
+        proceeding: { select: { matterId: true } },
+      },
+    });
+    if (!hearing) return;
+    await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${hearing.proceeding.matterId} FOR KEY SHARE`;
+    await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${hearing.proceedingId} FOR KEY SHARE`;
+    await tx.$queryRaw`SELECT "id" FROM "hearing" WHERE "id" = ${hearing.id} FOR KEY SHARE`;
+    return;
+  }
+
+  if (sourceType === 'Deadline') {
+    const deadline = await tx.deadline.findUnique({
+      where: { id: sourceId },
+      select: { id: true, matterId: true },
+    });
+    if (!deadline) return;
+    await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${deadline.matterId} FOR KEY SHARE`;
+    const [authoritative] = await tx.$queryRaw<Array<{ proceeding_id: string | null }>>`
+      SELECT "proceeding_id" FROM "deadline" WHERE "id" = ${deadline.id}
+    `;
+    if (authoritative?.proceeding_id) {
+      await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${authoritative.proceeding_id} FOR KEY SHARE`;
+    }
+    await tx.$queryRaw`SELECT "id" FROM "deadline" WHERE "id" = ${deadline.id} FOR KEY SHARE`;
+    return;
+  }
+
+  if (sourceType === 'Task') {
+    const task = await tx.task.findUnique({
+      where: { id: sourceId },
+      select: { id: true, matterId: true, proceedingId: true },
+    });
+    if (!task) return;
+    if (task.matterId) {
+      await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${task.matterId} FOR KEY SHARE`;
+    }
+    if (task.proceedingId) {
+      await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${task.proceedingId} FOR KEY SHARE`;
+    }
+    await tx.$queryRaw`SELECT "id" FROM "task" WHERE "id" = ${task.id} FOR KEY SHARE`;
+  }
+}
+
 export async function processClaimedReminderJob(
   prisma: PrismaClient,
   claimed: ClaimedReminderJob,
@@ -484,11 +542,14 @@ export async function processClaimedReminderJob(
   const now = options.now ?? new Date();
 
   const txResult = await prisma.$transaction(async (tx) => {
+    await lockSourceHierarchyForReminder(tx, claimed.sourceType, claimed.sourceId);
+
     const [lockedJob] = await tx.$queryRaw<
       Array<{
         id: string;
         status: string;
         locked_by: string | null;
+        attempt_count: number;
         source_type: string;
         source_id: string;
         source_version: number;
@@ -500,6 +561,7 @@ export async function processClaimedReminderJob(
         "id",
         "status"::text AS "status",
         "locked_by",
+        "attempt_count",
         "source_type",
         "source_id",
         "source_version",
@@ -510,11 +572,12 @@ export async function processClaimedReminderJob(
       FOR UPDATE
     `;
 
-    // Fence stale or cancelled workers before touching deliveries
+    // Fence stale, reclaimed, or cancelled workers before touching deliveries
     if (
       !lockedJob ||
       lockedJob.status !== 'RUNNING' ||
-      lockedJob.locked_by !== claimed.lockedBy
+      lockedJob.locked_by !== claimed.lockedBy ||
+      lockedJob.attempt_count !== claimed.attemptCount
     ) {
       return { outcome: 'skipped' as const, deliveredIds: [] as string[] };
     }
@@ -589,52 +652,82 @@ export async function processClaimedReminderJob(
       },
     });
     const deliveriesByRuleKey = new Map(existingDeliveries.map((d) => [d.ruleKey, d]));
-    const deliveriesByRuleAndRecipient = new Map(
-      existingDeliveries.map((d) => [`${d.ruleId}:${d.recipientUserId}`, d])
-    );
 
     const deliveredIds: string[] = [];
     for (const { rule, instant } of dueRules) {
       const ruleKey = `offset_${rule.dayOffset}`;
-      const existing =
-        deliveriesByRuleKey.get(ruleKey) ??
-        deliveriesByRuleAndRecipient.get(`${rule.id}:${recipientUserId}`);
+      const existing = deliveriesByRuleKey.get(ruleKey);
 
       if (!existing) {
-        const created = await tx.reminderDelivery.create({
-          data: {
+        const deliveryId = crypto.randomUUID();
+        const insertResult = await tx.reminderDelivery.createMany({
+          data: [
+            {
+              id: deliveryId,
+              sourceType: lockedJob.source_type,
+              sourceId: lockedJob.source_id,
+              sourceVersion: lockedJob.source_version,
+              ruleId: rule.id,
+              ruleKey,
+              scheduledAt: instant,
+              channel: 'IN_APP',
+              recipientUserId,
+              status: 'SENT',
+              title: live.title!,
+              body: live.body!,
+              matterId: live.matterId ?? null,
+              deliveredAt: now,
+              readAt: null,
+              jobRunId: lockedJob.id,
+            },
+          ],
+          skipDuplicates: true,
+        });
+
+        if (insertResult.count === 1) {
+          deliveredIds.push(deliveryId);
+          deliveriesByRuleKey.set(ruleKey, {
+            id: deliveryId,
             sourceType: lockedJob.source_type,
             sourceId: lockedJob.source_id,
             sourceVersion: lockedJob.source_version,
             ruleId: rule.id,
             ruleKey,
-            scheduledAt: instant,
             channel: 'IN_APP',
             recipientUserId,
             status: 'SENT',
-            title: live.title!,
-            body: live.body!,
-            matterId: live.matterId ?? null,
-            deliveredAt: now,
-            readAt: null,
-            jobRunId: lockedJob.id,
-          },
-          select: { id: true },
-        });
-        deliveredIds.push(created.id);
-        const savedRecord = {
-          id: created.id,
-          sourceType: lockedJob.source_type,
-          sourceId: lockedJob.source_id,
-          sourceVersion: lockedJob.source_version,
-          ruleId: rule.id,
-          ruleKey,
-          channel: 'IN_APP',
-          recipientUserId,
-          status: 'SENT',
-        } as unknown as (typeof existingDeliveries)[number];
-        deliveriesByRuleKey.set(ruleKey, savedRecord);
-        deliveriesByRuleAndRecipient.set(`${rule.id}:${recipientUserId}`, savedRecord);
+          } as unknown as (typeof existingDeliveries)[number]);
+        } else {
+          const winner = await tx.reminderDelivery.findFirst({
+            where: {
+              sourceType: lockedJob.source_type,
+              sourceId: lockedJob.source_id,
+              sourceVersion: lockedJob.source_version,
+              ruleKey,
+              channel: 'IN_APP',
+              recipientUserId,
+            },
+          });
+          if (winner) {
+            deliveriesByRuleKey.set(ruleKey, winner);
+            if (winner.status === 'PENDING' || winner.status === 'PROCESSING') {
+              await tx.reminderDelivery.update({
+                where: { id: winner.id },
+                data: {
+                  status: 'SENT',
+                  deliveredAt: now,
+                  jobRunId: lockedJob.id,
+                  title: live.title!,
+                  body: live.body!,
+                  scheduledAt: instant,
+                  ruleId: rule.id,
+                  matterId: live.matterId ?? null,
+                },
+              });
+              deliveredIds.push(winner.id);
+            }
+          }
+        }
       } else if (existing.status === 'PENDING' || existing.status === 'PROCESSING') {
         await tx.reminderDelivery.update({
           where: { id: existing.id },
@@ -672,9 +765,7 @@ export async function processClaimedReminderJob(
     // Chain the next future enabled rule that has not yet been delivered
     for (const { rule, instant } of futureRules) {
       const ruleKey = `offset_${rule.dayOffset}`;
-      const alreadySent =
-        deliveriesByRuleKey.get(ruleKey) ??
-        deliveriesByRuleAndRecipient.get(`${rule.id}:${recipientUserId}`);
+      const alreadySent = deliveriesByRuleKey.get(ruleKey);
       if (alreadySent) continue;
 
       const nextDedupKey = `reminder_${lockedJob.source_type}_${lockedJob.source_id}_v${lockedJob.source_version}_r${rule.dayOffset}`;
@@ -762,16 +853,18 @@ export async function recordWorkerJobFailure(
     baseBackoffMs?: number;
     maxBackoffMs?: number;
   }
-): Promise<{ terminal: boolean; redactedError: string }> {
+): Promise<{ recorded: boolean; terminal: boolean; redactedError: string }> {
   const redactedError = redactErrorMessage(params.error);
   const terminal = params.attemptCount >= params.maxAttempts;
 
+  let result: { count: number };
   if (terminal) {
-    await prisma.jobRun.updateMany({
+    result = await prisma.jobRun.updateMany({
       where: {
         id: params.jobId,
         status: 'RUNNING',
         lockedBy: params.workerId,
+        attemptCount: params.attemptCount,
       },
       data: {
         status: 'FAILED',
@@ -788,11 +881,12 @@ export async function recordWorkerJobFailure(
       params.maxBackoffMs
     );
     const nextAttemptAt = new Date(params.now.getTime() + delayMs);
-    await prisma.jobRun.updateMany({
+    result = await prisma.jobRun.updateMany({
       where: {
         id: params.jobId,
         status: 'RUNNING',
         lockedBy: params.workerId,
+        attemptCount: params.attemptCount,
       },
       data: {
         status: 'PENDING',
@@ -804,7 +898,7 @@ export async function recordWorkerJobFailure(
     });
   }
 
-  return { terminal, redactedError };
+  return { recorded: result.count === 1, terminal, redactedError };
 }
 
 async function upsertHeartbeat(
@@ -849,7 +943,7 @@ export async function runReminderWorkerTick(
   options: WorkerTickOptions = {}
 ): Promise<WorkerTickResult> {
   const prisma = options.prismaClient ?? getPrismaClient();
-  const now = options.now ?? new Date();
+  const getNow = () => options.now ?? new Date();
   const workerId =
     options.workerId ?? `worker-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
   const pollLimit = Math.max(1, options.pollLimit ?? DEFAULT_POLL_LIMIT);
@@ -858,7 +952,7 @@ export async function runReminderWorkerTick(
   if (restoreMode) {
     await upsertHeartbeat(prisma, {
       workerId,
-      lastPollAt: now,
+      lastPollAt: getNow(),
       restoreMode: true,
     });
     return {
@@ -888,7 +982,7 @@ export async function runReminderWorkerTick(
   const maxScans = pollLimit + MAX_EXPIRED_LEASE_RETIRES_PER_TICK;
   for (let scan = 0; scan < maxScans && claimedCount < pollLimit; scan++) {
     const attempt = await claimOrRetireNextReminderJob(prisma, {
-      now,
+      now: getNow(),
       workerId,
       leaseDurationMs: options.leaseDurationMs,
     });
@@ -911,7 +1005,7 @@ export async function runReminderWorkerTick(
 
     try {
       const outcome = await processClaimedReminderJob(prisma, claimed, {
-        now,
+        now: getNow(),
         _faultInject: options._faultInject,
         _faultErrorMessage: options._faultErrorMessage,
       });
@@ -929,10 +1023,11 @@ export async function runReminderWorkerTick(
         process.env.NODE_ENV === 'test' &&
         options._faultInject === 'afterCommit'
       ) {
+        const errNow = getNow();
         await upsertHeartbeat(prisma, {
           workerId,
-          lastPollAt: now,
-          lastSuccessAt: now,
+          lastPollAt: errNow,
+          lastSuccessAt: errNow,
           restoreMode: false,
         });
         throw error;
@@ -944,31 +1039,36 @@ export async function runReminderWorkerTick(
         attemptCount: claimed.attemptCount,
         maxAttempts: claimed.maxAttempts,
         error,
-        now,
+        now: getNow(),
         baseBackoffMs: options.baseBackoffMs,
         maxBackoffMs: options.maxBackoffMs,
       });
-      failedCount += 1;
-      if (failure.terminal) {
-        terminalFailedCount += 1;
+      if (failure.recorded) {
+        failedCount += 1;
+        if (failure.terminal) {
+          terminalFailedCount += 1;
+        }
+        lastRedactedError = failure.redactedError;
+      } else {
+        skippedCount += 1;
       }
-      lastRedactedError = failure.redactedError;
     }
   }
 
+  const endNow = getNow();
   if (failedCount > 0) {
     await upsertHeartbeat(prisma, {
       workerId,
-      lastPollAt: now,
-      lastErrorAt: now,
+      lastPollAt: endNow,
+      lastErrorAt: endNow,
       lastError: lastRedactedError ?? 'Reminder delivery job failed',
       restoreMode: false,
     });
   } else {
     await upsertHeartbeat(prisma, {
       workerId,
-      lastPollAt: now,
-      lastSuccessAt: now,
+      lastPollAt: endNow,
+      lastSuccessAt: endNow,
       restoreMode: false,
     });
   }

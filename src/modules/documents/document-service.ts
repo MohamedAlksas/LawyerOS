@@ -1045,7 +1045,7 @@ export async function uploadAttemptBytes(
     const written = await storage.writeQuarantineStream(
       newQuarantineKey,
       source,
-      MAX_DOCUMENT_BYTES
+      Math.min(MAX_DOCUMENT_BYTES, attempt.expectedSizeBytes + 1)
     );
 
     if (written.bytesWritten !== attempt.expectedSizeBytes) {
@@ -1174,7 +1174,69 @@ export async function finalizeUpload(
     );
   }
 
+  const attemptId = attempt.id;
+  const attemptActorId = attempt.actorId;
+
+  async function tryResolveValidatingReplay(): Promise<DocumentDTO | null> {
+    if (attemptActorId !== actor.id) {
+      return null;
+    }
+    const maxPolls = 8;
+    const pollDelayMs = 100;
+    for (let i = 0; i < maxPolls; i++) {
+      const resolved = await resolveConcurrentIdempotency(db, {
+        actorId: actor.id,
+        commandType: 'finalizeDocumentUpload',
+        key: idemKey,
+        payload: payloadForIdempotency,
+      });
+      if (resolved?.resultId) {
+        const existingDoc = await db.document.findUnique({
+          where: { id: resolved.resultId },
+          include: documentInclude,
+        });
+        if (existingDoc) {
+          return mapDocumentToDTO(existingDoc);
+        }
+      }
+
+      const currentAttempt = await db.uploadAttempt.findUnique({
+        where: { id: attemptId },
+        select: { status: true, failureReason: true },
+      });
+      if (!currentAttempt || currentAttempt.status !== 'VALIDATING') {
+        if (currentAttempt?.status === 'FINALIZED') {
+          const finalResolved = await resolveConcurrentIdempotency(db, {
+            actorId: actor.id,
+            commandType: 'finalizeDocumentUpload',
+            key: idemKey,
+            payload: payloadForIdempotency,
+          });
+          if (finalResolved?.resultId) {
+            const existingDoc = await db.document.findUnique({
+              where: { id: finalResolved.resultId },
+              include: documentInclude,
+            });
+            if (existingDoc) {
+              return mapDocumentToDTO(existingDoc);
+            }
+          }
+        }
+        break;
+      }
+
+      if (i < maxPolls - 1) {
+        await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
+      }
+    }
+    return null;
+  }
+
   if (attempt.status === 'VALIDATING') {
+    const replayedDoc = await tryResolveValidatingReplay();
+    if (replayedDoc) {
+      return replayedDoc;
+    }
     throw new ConcurrencyConflictError('محاولة الرفع قيد التحقق والاعتماد حالياً، يرجى الانتظار.');
   }
 
@@ -1212,23 +1274,9 @@ export async function finalizeUpload(
   });
 
   if (claimValidating.count === 0) {
-    const replayAfterRace = await db.idempotencyRecord.findUnique({
-      where: {
-        actorId_commandType_key: {
-          actorId: actor.id,
-          commandType: 'finalizeDocumentUpload',
-          key: idemKey,
-        },
-      },
-    });
-    if (replayAfterRace?.status === 'COMPLETED' && replayAfterRace.resultId && replayAfterRace.payloadHash === expectedHash) {
-      const existingDoc = await db.document.findUnique({
-        where: { id: replayAfterRace.resultId },
-        include: documentInclude,
-      });
-      if (existingDoc) {
-        return mapDocumentToDTO(existingDoc);
-      }
+    const replayedDoc = await tryResolveValidatingReplay();
+    if (replayedDoc) {
+      return replayedDoc;
     }
     throw new ConcurrencyConflictError('محاولة الرفع قيد المعالجة أو تم اعتمادها في طلب متزامن.');
   }

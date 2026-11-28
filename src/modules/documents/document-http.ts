@@ -20,12 +20,15 @@ export function documentHttpErrorResponse(error: unknown) {
   });
 }
 
-function isCrossSiteRequest(request: Request): boolean {
-  return request.headers.get('sec-fetch-site')?.trim().toLowerCase() === 'cross-site';
+const MAX_JSON_MUTATION_BYTES = 128 * 1024; // 128 KiB
+
+function isDisallowedFetchSite(request: Request): boolean {
+  const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
+  return secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none';
 }
 
 export function verifyDocumentReadOrigin(request: Request): NextResponse | null {
-  if (isCrossSiteRequest(request)) {
+  if (isDisallowedFetchSite(request)) {
     return NextResponse.json(
       { success: false, code: 'FORBIDDEN', error: 'غير مصرح بالوصول من مصدر خارجي.' },
       { status: 403, headers: DOCUMENT_NO_STORE_HEADERS }
@@ -46,7 +49,7 @@ export function verifyDocumentMutationOrigin(request: Request): NextResponse | n
   if (
     !origin ||
     !getTrustedOrigins().has(origin) ||
-    isCrossSiteRequest(request)
+    isDisallowedFetchSite(request)
   ) {
     return NextResponse.json(
       { success: false, code: 'FORBIDDEN', error: 'مصدر الطلب غير موثوق.' },
@@ -71,7 +74,61 @@ export async function parseJsonMutationBody(request: Request): Promise<Record<st
   if (contentType !== 'application/json') {
     throw new DocumentValidationError('صيغة البيانات غير صحيحة (يجب إرسال JSON).');
   }
-  const body: unknown = await request.json().catch(() => null);
+
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const trimmedLength = contentLengthHeader.trim();
+    if (/^\d+$/.test(trimmedLength)) {
+      const parsedLength = Number(trimmedLength);
+      if (Number.isSafeInteger(parsedLength) && parsedLength > MAX_JSON_MUTATION_BYTES) {
+        throw new DocumentValidationError(
+          'حجم بيانات الطلب يتجاوز الحد الأقصى المسموح به (128 كيلوبايت).',
+          undefined,
+          'PAYLOAD_TOO_LARGE'
+        );
+      }
+    }
+  }
+
+  if (!request.body) {
+    throw new DocumentValidationError('بيانات الطلب غير صالحة.');
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_JSON_MUTATION_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new DocumentValidationError(
+          'حجم بيانات الطلب يتجاوز الحد الأقصى المسموح به (128 كيلوبايت).',
+          undefined,
+          'PAYLOAD_TOO_LARGE'
+        );
+      }
+      chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore already released lock
+    }
+  }
+
+  let body: unknown = null;
+  try {
+    const rawText = Buffer.concat(chunks).toString('utf8');
+    body = JSON.parse(rawText);
+  } catch {
+    body = null;
+  }
+
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new DocumentValidationError('بيانات الطلب غير صالحة.');
   }

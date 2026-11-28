@@ -243,6 +243,7 @@ export async function enqueueMissingSourceReminderJobsBatch(
     }
   }
 
+  const jobsToCreate: Prisma.JobRunCreateManyInput[] = [];
   for (const item of eligibleItems) {
     if (activeSourceIds.has(item.sourceId)) continue;
 
@@ -311,22 +312,27 @@ export async function enqueueMissingSourceReminderJobsBatch(
           }
         : item.payload;
 
-    await tx.jobRun.create({
-      data: {
-        jobType: 'REMINDER_DELIVERY',
-        sourceType,
-        sourceId: item.sourceId,
-        sourceVersion: effectiveSourceVersion,
-        payloadVersion: 1,
-        scheduledAt: earliestInstant,
-        availableAt: earliestInstant,
-        maxAttempts: item.maxAttempts ?? 5,
-        status: 'PENDING',
-        deduplicationKey: item.deduplicationKey,
-        payload: jobPayload,
-      },
+    jobsToCreate.push({
+      jobType: 'REMINDER_DELIVERY',
+      sourceType,
+      sourceId: item.sourceId,
+      sourceVersion: effectiveSourceVersion,
+      payloadVersion: 1,
+      scheduledAt: earliestInstant,
+      availableAt: earliestInstant,
+      maxAttempts: item.maxAttempts ?? 5,
+      status: 'PENDING',
+      deduplicationKey: item.deduplicationKey,
+      payload: jobPayload,
     });
     activeSourceIds.add(item.sourceId);
+  }
+
+  if (jobsToCreate.length > 0) {
+    await tx.jobRun.createMany({
+      data: jobsToCreate,
+      skipDuplicates: true,
+    });
   }
 }
 

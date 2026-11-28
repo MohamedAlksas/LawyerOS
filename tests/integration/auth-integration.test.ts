@@ -129,19 +129,15 @@ async function applyAllTestMigrations(pool: Pool): Promise<void> {
       });
     }
 
-    await client
-      .query(
-        'ALTER TABLE "twoFactor" ADD COLUMN IF NOT EXISTS "failedVerificationCount" INTEGER NOT NULL DEFAULT 0;'
-      )
-      .catch(() => {});
-    await client
-      .query(
-        'ALTER TABLE "twoFactor" ADD COLUMN IF NOT EXISTS "lockedUntil" TIMESTAMP(3);'
-      )
-      .catch(() => {});
+    await client.query(
+      'ALTER TABLE "twoFactor" ADD COLUMN IF NOT EXISTS "failedVerificationCount" INTEGER NOT NULL DEFAULT 0;'
+    );
+    await client.query(
+      'ALTER TABLE "twoFactor" ADD COLUMN IF NOT EXISTS "lockedUntil" TIMESTAMP(3);'
+    );
 
     if (credSql) {
-      await client.query(credSql).catch(() => {});
+      await client.query(credSql);
     }
   } finally {
     client.release();
@@ -3889,6 +3885,348 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       await prisma.session.deleteMany({ where: { userId: maintainerId } });
       await prisma.account.deleteMany({ where: { userId: maintainerId } });
       await prisma.user.deleteMany({ where: { id: maintainerId } });
+    }
+  });
+
+  it('blocks /two-factor/enable, /verify-password, and /update-user POST routes fail-closed', async () => {
+    const origin = new URL(getEnv().BETTER_AUTH_URL).origin;
+    const sessionCookie = `better-auth.session_token=${signSessionTokenCookie(activeSessionToken, getEnv().BETTER_AUTH_SECRET)}`;
+
+    for (const blockedPath of ['/two-factor/enable', '/verify-password', '/update-user']) {
+      const res = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth${blockedPath}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin,
+            cookie: sessionCookie,
+          },
+          body: JSON.stringify({ password: 'StrongOwnerSecret2026!', name: 'Tampered' }),
+        })
+      );
+      expect(res.status, `Expected blocked status for ${blockedPath}`).toBe(404);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+    }
+  });
+
+  it('rejects /api/auth/two-factor/verify-backup-code when twoFactor.verified is false', async () => {
+    const prisma = getPrismaClient();
+    const env = getEnv();
+    const origin = new URL(env.BETTER_AUTH_URL).origin;
+
+    const unverifiedId = crypto.randomUUID();
+    const unverifiedEmail = `unverified.backup.${unverifiedId.slice(0, 8)}@office.eg`;
+    const password = 'UnverifiedBackupSecret2026!';
+    const hashed = await hashPassword(password);
+    const { symmetricEncrypt } = await import('better-auth/crypto');
+    const backupCode = 'UNVERIFIED-BACKUP-0001';
+    const encSecret = await symmetricEncrypt({
+      key: env.BETTER_AUTH_SECRET,
+      data: 'base32:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+    });
+    const encBackup = await symmetricEncrypt({
+      key: env.BETTER_AUTH_SECRET,
+      data: JSON.stringify([backupCode]),
+    });
+
+    await prisma.user.create({
+      data: {
+        id: unverifiedId,
+        name: 'Unverified 2FA User',
+        email: unverifiedEmail,
+        emailVerified: true,
+        role: 'OWNER',
+        twoFactorEnabled: true,
+        credentialVersion: 1,
+      },
+    });
+    await prisma.account.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId: unverifiedId,
+        accountId: unverifiedId,
+        providerId: 'credential',
+        password: hashed,
+      },
+    });
+    await prisma.twoFactor.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId: unverifiedId,
+        secret: encSecret,
+        backupCodes: encBackup,
+        verified: false,
+      },
+    });
+
+    const rawTfToken = crypto.randomBytes(24).toString('hex');
+    const tfIdentifier = `2fa-${rawTfToken}`;
+    await prisma.verification.createMany({
+      data: [
+        {
+          id: crypto.randomUUID(),
+          identifier: tfIdentifier,
+          value: unverifiedId,
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+        {
+          id: crypto.randomUUID(),
+          identifier: `2fa-cred-ver-${unverifiedId}-${tfIdentifier}`,
+          value: '1',
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+      ],
+    });
+
+    try {
+      const signedTfCookie = `better-auth.two_factor=${signSessionTokenCookie(tfIdentifier, env.BETTER_AUTH_SECRET)}`;
+      const res = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/two-factor/verify-backup-code`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin,
+            cookie: signedTfCookie,
+          },
+          body: JSON.stringify({ code: backupCode }),
+        })
+      );
+      expect(res.status).toBe(403);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+
+      expect(await prisma.session.count({ where: { userId: unverifiedId } })).toBe(0);
+      const rejectAudits = await prisma.auditEvent.count({
+        where: { userId: unverifiedId, action: 'REJECT_SIGN_IN_MFA' },
+      });
+      expect(rejectAudits).toBeGreaterThanOrEqual(1);
+    } finally {
+      await prisma.auditEvent.deleteMany({ where: { userId: unverifiedId } }).catch(() => {});
+      await prisma.verification
+        .deleteMany({
+          where: {
+            OR: [
+              { identifier: tfIdentifier },
+              { identifier: { startsWith: `2fa-cred-ver-${unverifiedId}-` } },
+            ],
+          },
+        })
+        .catch(() => {});
+      await prisma.session.deleteMany({ where: { userId: unverifiedId } }).catch(() => {});
+      await prisma.twoFactor.deleteMany({ where: { userId: unverifiedId } }).catch(() => {});
+      await prisma.account.deleteMany({ where: { userId: unverifiedId } }).catch(() => {});
+      await prisma.user.deleteMany({ where: { id: unverifiedId } }).catch(() => {});
+    }
+  });
+
+  it('GET /api/auth/get-session does not extend session expiresAt or updatedAt', async () => {
+    const prisma = getPrismaClient();
+    const env = getEnv();
+    const origin = new URL(env.BETTER_AUTH_URL).origin;
+
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+    const fixedExpiresAt = new Date(Date.now() + 11 * 3600 * 1000);
+    const probeToken = crypto.randomBytes(24).toString('hex');
+    const probeSession = await prisma.session.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId: provisionedOwner.userId,
+        token: probeToken,
+        createdAt: new Date(),
+        updatedAt: tenMinutesAgo,
+        expiresAt: fixedExpiresAt,
+      },
+    });
+
+    try {
+      const signedCookie = `better-auth.session_token=${signSessionTokenCookie(probeToken, env.BETTER_AUTH_SECRET)}`;
+      const res = await authRouteGET(
+        new NextRequest(`${origin}/api/auth/get-session`, {
+          method: 'GET',
+          headers: {
+            origin,
+            cookie: signedCookie,
+          },
+        })
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      const body = await res.json();
+      expect(body?.user?.id).toBe(provisionedOwner.userId);
+
+      const after = await prisma.session.findUniqueOrThrow({ where: { id: probeSession.id } });
+      expect(after.updatedAt.getTime()).toBe(probeSession.updatedAt.getTime());
+      expect(after.expiresAt.getTime()).toBe(probeSession.expiresAt.getTime());
+    } finally {
+      await prisma.session.deleteMany({ where: { id: probeSession.id } }).catch(() => {});
+    }
+  });
+
+  it('isolates 2fa-cred-ver companion records across users when another user changes password', async () => {
+    const prisma = getPrismaClient();
+    const env = getEnv();
+    const origin = new URL(env.BETTER_AUTH_URL).origin;
+    const { symmetricEncrypt } = await import('better-auth/crypto');
+
+    const userAId = crypto.randomUUID();
+    const userBId = crypto.randomUUID();
+    const secretA = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+    const secretB = 'KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU';
+    const passA = 'IsolationUserAPass2026!';
+    const passB = 'IsolationUserBPass2026!';
+    const newPassB = 'IsolationUserBPass2026!New';
+
+    await prisma.user.createMany({
+      data: [
+        {
+          id: userAId,
+          name: 'Isolation User A',
+          email: `iso.a.${userAId.slice(0, 8)}@office.eg`,
+          emailVerified: true,
+          role: 'OWNER',
+          twoFactorEnabled: true,
+          credentialVersion: 1,
+        },
+        {
+          id: userBId,
+          name: 'Isolation User B',
+          email: `iso.b.${userBId.slice(0, 8)}@office.eg`,
+          emailVerified: true,
+          role: 'MAINTAINER',
+          twoFactorEnabled: true,
+          credentialVersion: 1,
+        },
+      ],
+    });
+    await prisma.account.createMany({
+      data: [
+        {
+          id: crypto.randomUUID(),
+          userId: userAId,
+          accountId: userAId,
+          providerId: 'credential',
+          password: await hashPassword(passA),
+        },
+        {
+          id: crypto.randomUUID(),
+          userId: userBId,
+          accountId: userBId,
+          providerId: 'credential',
+          password: await hashPassword(passB),
+        },
+      ],
+    });
+    await prisma.twoFactor.createMany({
+      data: [
+        {
+          id: crypto.randomUUID(),
+          userId: userAId,
+          secret: await symmetricEncrypt({ key: env.BETTER_AUTH_SECRET, data: `base32:${secretA}` }),
+          backupCodes: await symmetricEncrypt({ key: env.BETTER_AUTH_SECRET, data: JSON.stringify(['A-1']) }),
+          verified: true,
+        },
+        {
+          id: crypto.randomUUID(),
+          userId: userBId,
+          secret: await symmetricEncrypt({ key: env.BETTER_AUTH_SECRET, data: `base32:${secretB}` }),
+          backupCodes: await symmetricEncrypt({ key: env.BETTER_AUTH_SECRET, data: JSON.stringify(['B-1']) }),
+          verified: true,
+        },
+      ],
+    });
+
+    try {
+      // User A initiates sign-in -> gets 2FA challenge + 2fa-cred-ver-${userAId}-...
+      const signInARes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: `iso.a.${userAId.slice(0, 8)}@office.eg`, password: passA }),
+        })
+      );
+      expect(signInARes.status).toBe(200);
+      const tfCookieA = (signInARes.headers.getSetCookie?.() || [])
+        .find((c) => c.includes('better-auth.two_factor='))!
+        .split(';')[0];
+
+      // User B completes sign-in + MFA and also holds a separate pending 2FA challenge
+      const signInB1Res = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: `iso.b.${userBId.slice(0, 8)}@office.eg`, password: passB }),
+        })
+      );
+      expect(signInB1Res.status).toBe(200);
+      const tfCookieB1 = (signInB1Res.headers.getSetCookie?.() || [])
+        .find((c) => c.includes('better-auth.two_factor='))!
+        .split(';')[0];
+
+      const verifyBRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/two-factor/verify-totp`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin, cookie: tfCookieB1 },
+          body: JSON.stringify({ code: await generateTotpCode(secretB) }),
+        })
+      );
+      expect(verifyBRes.status).toBe(200);
+      const sessionCookieB = (verifyBRes.headers.getSetCookie?.() || [])
+        .find((c) => c.includes('better-auth.session_token='))!
+        .split(';')[0];
+
+      const signInB2Res = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: `iso.b.${userBId.slice(0, 8)}@office.eg`, password: passB }),
+        })
+      );
+      expect(signInB2Res.status).toBe(200);
+
+      // User B changes password -> must purge ONLY User B's 2fa-cred-ver records, leaving User A's intact
+      const changePwBRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/change-password`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin, cookie: sessionCookieB },
+          body: JSON.stringify({ currentPassword: passB, newPassword: newPassB }),
+        })
+      );
+      expect(changePwBRes.status).toBe(200);
+
+      const userACompCount = await prisma.verification.count({
+        where: { identifier: { startsWith: `2fa-cred-ver-${userAId}-` } },
+      });
+      const userBCompCount = await prisma.verification.count({
+        where: { identifier: { startsWith: `2fa-cred-ver-${userBId}-` } },
+      });
+      expect(userACompCount).toBe(1);
+      expect(userBCompCount).toBe(0);
+
+      // User A completes its pending 2FA challenge cleanly
+      const verifyARes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/two-factor/verify-totp`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin, cookie: tfCookieA },
+          body: JSON.stringify({ code: await generateTotpCode(secretA) }),
+        })
+      );
+      expect(verifyARes.status).toBe(200);
+    } finally {
+      await prisma.auditEvent.deleteMany({ where: { userId: { in: [userAId, userBId] } } }).catch(() => {});
+      await prisma.verification
+        .deleteMany({
+          where: {
+            OR: [
+              { value: { in: [userAId, userBId] } },
+              { identifier: { startsWith: `2fa-cred-ver-${userAId}-` } },
+              { identifier: { startsWith: `2fa-cred-ver-${userBId}-` } },
+            ],
+          },
+        })
+        .catch(() => {});
+      await prisma.session.deleteMany({ where: { userId: { in: [userAId, userBId] } } }).catch(() => {});
+      await prisma.twoFactor.deleteMany({ where: { userId: { in: [userAId, userBId] } } }).catch(() => {});
+      await prisma.account.deleteMany({ where: { userId: { in: [userAId, userBId] } } }).catch(() => {});
+      await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } }).catch(() => {});
     }
   });
 

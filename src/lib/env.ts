@@ -257,6 +257,61 @@ function parseTrustedProxyEntries(raw: string): { entries: string[]; hasInvalid:
   return { entries, hasInvalid };
 }
 
+function isValidPartyIdentityKeyFormat(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
+    return true;
+  }
+  if (/^[A-Za-z0-9+/]{43}=?$/.test(trimmed) || /^[A-Za-z0-9+/]{44}$/.test(trimmed)) {
+    const buf = Buffer.from(trimmed, 'base64');
+    if (buf.length === 32) {
+      const canonical = buf.toString('base64');
+      if (trimmed === canonical || trimmed === canonical.replace(/=+$/, '')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isValidPartyPreviousKeysFormat(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+
+  if (trimmed.startsWith('{')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return false;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return false;
+    }
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!k.trim() || typeof v !== 'string' || !v.trim() || !isValidPartyIdentityKeyFormat(v)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  for (const part of trimmed.split(',')) {
+    const entry = part.trim();
+    if (!entry) continue;
+    const colonIdx = entry.indexOf(':');
+    if (colonIdx <= 0) {
+      return false;
+    }
+    const cleanId = entry.slice(0, colonIdx).trim();
+    const keyVal = entry.slice(colonIdx + 1).trim();
+    if (!cleanId || !keyVal || !isValidPartyIdentityKeyFormat(keyVal)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Server-only environment schema for LawOffice OS.
  * Validates presence, formatting, and safety of operational variables.
@@ -344,6 +399,32 @@ const baseEnvSchema = z.object({
           'TRUSTED_PROXY_IPS must be a comma-separated list of valid IPv4/IPv6 addresses or CIDR blocks (e.g. 127.0.0.1,::1,10.0.0.0/8)',
       });
     }
+  }
+
+  if (
+    env.PARTY_IDENTITY_ENCRYPTION_KEY !== undefined &&
+    env.PARTY_IDENTITY_ENCRYPTION_KEY.trim().length > 0 &&
+    !isValidPartyIdentityKeyFormat(env.PARTY_IDENTITY_ENCRYPTION_KEY)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['PARTY_IDENTITY_ENCRYPTION_KEY'],
+      message:
+        'PARTY_IDENTITY_ENCRYPTION_KEY must be a valid 32-byte key encoded as 64 hex characters or canonical 44-character base64.',
+    });
+  }
+
+  if (
+    env.PARTY_IDENTITY_PREVIOUS_KEYS !== undefined &&
+    env.PARTY_IDENTITY_PREVIOUS_KEYS.trim().length > 0 &&
+    !isValidPartyPreviousKeysFormat(env.PARTY_IDENTITY_PREVIOUS_KEYS)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['PARTY_IDENTITY_PREVIOUS_KEYS'],
+      message:
+        'PARTY_IDENTITY_PREVIOUS_KEYS must be a valid JSON object or comma-separated keyId:key list of 32-byte keys.',
+    });
   }
 });
 

@@ -106,6 +106,7 @@ test.describe('T10 E2E: In-App Reminder Inbox, Worker Failures & Arabic RTL Stat
 
   test.beforeAll(async () => {
     setupTestEncryptionKeys();
+    await prisma.workerHeartbeat.deleteMany({ where: { id: 'reminder-worker' } });
     owner = await seedT04Owner({ label: `t10-${runId}`, name: `أحمد المحامي T10 ${runId}` });
 
     const court = await prisma.court.create({

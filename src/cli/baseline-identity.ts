@@ -1060,12 +1060,22 @@ export async function verifySchemaEquivalence(client: Client): Promise<{ equival
     },
   };
 
-  // Use the shipped migration as the body contract. Compare text conservatively:
-  // changing whitespace inside a SQL string/comment can change behavior, so only
-  // line endings and outer whitespace are normalized. Unknown rewrites fail closed.
+  // Use the shipped migration as the body contract (and allow the post-audit
+  // hardening replacement of trg_account_password_sync_credential_version when
+  // 20261126020000_t01_t12_audit_hardening is present on disk). Compare text
+  // conservatively: changing whitespace inside a SQL string/comment can change
+  // behavior, so only line endings and outer whitespace are normalized. Unknown
+  // rewrites fail closed.
   const canonicalSql = fs.readFileSync(
     path.resolve(process.cwd(), 'prisma/migrations/20261114000000_credential_version/migration.sql'), 'utf8'
   );
+  const auditHardeningMigrationPath = path.resolve(
+    process.cwd(),
+    'prisma/migrations/20261126020000_t01_t12_audit_hardening/migration.sql'
+  );
+  const auditHardeningSql = fs.existsSync(auditHardeningMigrationPath)
+    ? fs.readFileSync(auditHardeningMigrationPath, 'utf8')
+    : null;
   const normalizeBody = (body: string) => body.replace(/\r\n/g, '\n').trim();
   for (const [trgName, expected] of Object.entries(expectedTriggers)) {
     const found = foundTriggers.get(trgName);
@@ -1104,11 +1114,19 @@ export async function verifySchemaEquivalence(client: Client): Promise<{ equival
       );
     }
     const definition = found.definition;
-    const canonicalBody = canonicalSql.match(new RegExp(
+    const functionBodyRegex = new RegExp(
       `CREATE OR REPLACE FUNCTION public\\.${expected.functionName}\\(\\)[\\s\\S]*?AS \\$\\$([\\s\\S]*?)\\$\\$;`
-    ))?.[1];
-    if (!canonicalBody || typeof definition.function_body !== 'string' ||
-        normalizeBody(definition.function_body) !== normalizeBody(canonicalBody)) {
+    );
+    const canonicalBody = canonicalSql.match(functionBodyRegex)?.[1];
+    const hardenedBody =
+      expected.functionName === 'trg_account_password_sync_credential_version' && auditHardeningSql
+        ? auditHardeningSql.match(functionBodyRegex)?.[1]
+        : undefined;
+    const normalizedActualBody =
+      typeof definition.function_body === 'string' ? normalizeBody(definition.function_body) : null;
+    const matchesCanonical = Boolean(canonicalBody && normalizedActualBody === normalizeBody(canonicalBody));
+    const matchesHardened = Boolean(hardenedBody && normalizedActualBody === normalizeBody(hardenedBody));
+    if (!matchesCanonical && !matchesHardened) {
       errors.push(`Trigger function '${expected.functionName}' body differs from canonical migration`);
     }
     if (definition.function_language !== 'plpgsql' || definition.provolatile !== 'v' ||

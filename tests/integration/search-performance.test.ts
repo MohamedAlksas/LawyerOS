@@ -59,7 +59,7 @@ describe('T07 Search Performance Benchmark against PRD NFR-04 (P50, P90, P95 < 2
     `);
 
     await prisma.$executeRawUnsafe(`
-      INSERT INTO "matter" ("id", "fileCode", "title", "titleNormalized", "kind", "status", "version", "createdById", "updatedById", "createdAt", "updatedAt")
+      INSERT INTO "matter" ("id", "fileCode", "title", "titleNormalized", "kind", "status", "archivedAt", "version", "createdById", "updatedById", "createdAt", "updatedAt")
       SELECT
         'perf-matter-' || i,
         '2026/P' || lpad(i::text, 5, '0'),
@@ -67,6 +67,7 @@ describe('T07 Search Performance Benchmark against PRD NFR-04 (P50, P90, P95 < 2
         'قضيه اداء المعاملات والبحث ' || i || ' نزاع استثماري تجاري الفهد',
         'LITIGATION'::"MatterKind",
         CASE WHEN i % 5 = 0 THEN 'ARCHIVED'::"MatterStatus" ELSE 'ACTIVE'::"MatterStatus" END,
+        CASE WHEN i % 5 = 0 THEN now() ELSE NULL END,
         1,
         '${actor.id}', '${actor.id}', now(), now()
       FROM generate_series(1, 2000) AS s(i);

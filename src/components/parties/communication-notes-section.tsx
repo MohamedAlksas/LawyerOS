@@ -124,6 +124,9 @@ export function CommunicationNotesSection({
           draft.clear();
         }
         const expired = isAuthRecoveryCode(result.code);
+        if (expired) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
         setSessionExpired(expired);
         setError(expired
           ? 'انتهت الجلسة أو يلزم استكمال التحقق. سجّل الدخول في نافذة جديدة ثم أعد محاولة الحفظ الأصلي.'
@@ -192,6 +195,7 @@ export function CommunicationNotesSection({
       {!readOnly && isFormOpen && (
         <form
           onSubmit={handleSubmit}
+          noValidate
           data-testid="add-note-form"
           className="p-4 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] space-y-4"
         >

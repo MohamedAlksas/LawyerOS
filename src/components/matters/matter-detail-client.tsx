@@ -509,6 +509,7 @@ export function MatterDetailClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setAssocSessionExpired(true);
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
             setPendingAssocOp(op);
@@ -617,6 +618,7 @@ export function MatterDetailClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setAssocSessionExpired(true);
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
             setPendingAssocOp(op);
@@ -717,6 +719,7 @@ export function MatterDetailClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setAssocSessionExpired(true);
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
             setPendingAssocOp(op);
@@ -846,6 +849,7 @@ export function MatterDetailClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setAssocSessionExpired(true);
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
             setPendingAssocOp(op);
@@ -946,6 +950,7 @@ export function MatterDetailClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setAssocSessionExpired(true);
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
             setPendingAssocOp(op);
@@ -1058,6 +1063,7 @@ export function MatterDetailClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           updatePendingLifecycleOp(op);
           setLifecycleSessionExpired(true);
           setLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس المفتاح.');
@@ -1145,6 +1151,7 @@ export function MatterDetailClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           updatePendingLifecycleOp(op);
           setLifecycleSessionExpired(true);
           setLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس المفتاح.');
@@ -1232,6 +1239,7 @@ export function MatterDetailClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           updatePendingLifecycleOp(op);
           setLifecycleSessionExpired(true);
           setProceedingLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس المفتاح.');
@@ -1328,6 +1336,7 @@ export function MatterDetailClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           updatePendingLifecycleOp(op);
           setLifecycleSessionExpired(true);
           setProceedingLifecycleError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة بنفس المفتاح.');

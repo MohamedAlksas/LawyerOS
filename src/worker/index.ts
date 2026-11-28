@@ -5,6 +5,57 @@ import { isWorkerDispatchDisabled, redactErrorMessage, validateStartupEnv } from
 import { runReminderWorkerTick } from './reminder-worker';
 
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
+const SHUTDOWN_TIMEOUT_MS = 15_000;
+const DISCONNECT_TIMEOUT_MS = 5_000;
+
+let activeShutdown: ((signal: string, exitCode?: number) => Promise<void>) | null = null;
+
+process.on('unhandledRejection', (reason) => {
+  process.stderr.write(
+    `[ReminderWorker] unhandledRejection: ${redactErrorMessage(reason)}\n`
+  );
+  if (activeShutdown) {
+    void activeShutdown('unhandledRejection', 1);
+  } else {
+    process.exitCode = 1;
+  }
+});
+
+process.on('uncaughtException', (error) => {
+  process.stderr.write(
+    `[ReminderWorker] uncaughtException: ${redactErrorMessage(error)}\n`
+  );
+  if (activeShutdown) {
+    void activeShutdown('uncaughtException', 1);
+  } else {
+    process.exit(1);
+  }
+});
+
+async function withTimeout(
+  promise: Promise<unknown>,
+  timeoutMs: number,
+  onTimeout: () => void
+): Promise<boolean> {
+  let guardTimer: NodeJS.Timeout | undefined;
+  let timedOut = false;
+  try {
+    await Promise.race([
+      promise.catch(() => {}),
+      new Promise<void>((resolve) => {
+        guardTimer = setTimeout(() => {
+          timedOut = true;
+          onTimeout();
+          resolve();
+        }, timeoutMs);
+        guardTimer.unref();
+      }),
+    ]);
+  } finally {
+    if (guardTimer) clearTimeout(guardTimer);
+  }
+  return timedOut;
+}
 
 async function main() {
   const env = validateStartupEnv();
@@ -48,37 +99,40 @@ async function main() {
     }, intervalMs);
   };
 
-  const SHUTDOWN_TIMEOUT_MS = 15_000;
-
-  const shutdown = async (signal: string) => {
+  const shutdown = async (signal: string, exitCode = 0) => {
     if (stopping) return;
     stopping = true;
     if (timer) clearTimeout(timer);
     process.stdout.write(`[ReminderWorker] shutting down (${signal})...\n`);
+
+    let timedOut = false;
     if (activeTick) {
-      let guardTimer: NodeJS.Timeout | undefined;
-      try {
-        await Promise.race([
-          activeTick.catch(() => {}),
-          new Promise<void>((resolve) => {
-            guardTimer = setTimeout(() => {
-              process.stderr.write(
-                `[ReminderWorker] shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms waiting for active tick; forcing disconnect.\n`
-              );
-              resolve();
-            }, SHUTDOWN_TIMEOUT_MS);
-            guardTimer.unref();
-          }),
-        ]);
-      } finally {
-        if (guardTimer) clearTimeout(guardTimer);
-      }
+      const tickTimedOut = await withTimeout(activeTick, SHUTDOWN_TIMEOUT_MS, () => {
+        process.stderr.write(
+          `[ReminderWorker] shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms waiting for active tick; forcing disconnect.\n`
+        );
+      });
+      if (tickTimedOut) timedOut = true;
     }
-    await getPrismaClient().$disconnect().catch(() => {});
-    await closeDbPool().catch(() => {});
-    process.exit(0);
+
+    const disconnectTimedOut = await withTimeout(
+      (async () => {
+        await getPrismaClient().$disconnect().catch(() => {});
+        await closeDbPool().catch(() => {});
+      })(),
+      DISCONNECT_TIMEOUT_MS,
+      () => {
+        process.stderr.write(
+          `[ReminderWorker] database disconnect timed out after ${DISCONNECT_TIMEOUT_MS}ms; exiting.\n`
+        );
+      }
+    );
+    if (disconnectTimedOut) timedOut = true;
+
+    process.exit(timedOut || exitCode !== 0 ? 1 : 0);
   };
 
+  activeShutdown = shutdown;
   process.on('SIGINT', () => void shutdown('SIGINT'));
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
 

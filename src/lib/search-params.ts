@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 export const MAX_SEARCH_PAGE = 1000;
 export const DEFAULT_SEARCH_LIMIT = 20;
 
@@ -37,7 +39,7 @@ export function matterSearchFilters(read: ReadParam) {
   const status = (['ACTIVE', 'DRAFT', 'ON_HOLD', 'CLOSED', 'ARCHIVED'] as const)
     .find((value) => value === statusValue);
   const court = read('courtId');
-  const isCourtId = court && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(court);
+  const isCourtId = Boolean(court && z.string().uuid().safeParse(court).success);
   return {
     kind: (['LITIGATION', 'CONSULTATION', 'CONTRACT', 'OTHER'] as const).find((value) => kind === value),
     status,

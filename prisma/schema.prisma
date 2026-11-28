@@ -204,8 +204,10 @@ model CommunicationNote {
   createdById        String
 
   party              Party                @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  matter             Matter?              @relation(fields: [matterId], references: [id], onDelete: SetNull)
 
   @@index([partyId, communicationAt])
+  @@index([matterId])
   @@map("communication_note")
 }
 
@@ -266,6 +268,8 @@ model IdempotencyRecord {
   resultPayload      Json?             // Redacted result summary (never raw secrets)
   createdAt          DateTime          @default(now()) @db.Timestamptz(3)
   completedAt        DateTime?         @db.Timestamptz(3)
+
+  uploadAttempt      UploadAttempt?
 
   @@unique([actorId, commandType, key])
   @@index([createdAt])
@@ -354,6 +358,7 @@ model Matter {
   noteRevisions   MatterNoteRevision[]
   reminderDeliveries ReminderDelivery[]
   documents       Document[]
+  communicationNotes CommunicationNote[]
 
   @@index([status])
   @@index([status, updatedAt])
@@ -657,6 +662,7 @@ model Hearing {
   @@index([proceedingId, hearingDate])
   @@index([status, hearingDate])
   @@index([hearingDate])
+  @@index([supersedesHearingId])
   @@map("hearing")
 }
 
@@ -679,12 +685,13 @@ model HearingResult {
   updatedById          String              @map("updated_by_id")
 
   hearing              Hearing             @relation(fields: [hearingId], references: [id], onDelete: Cascade)
-  decisionDocument     Document?           @relation("HearingResultDecisionDocument", fields: [decisionDocumentId], references: [id], onDelete: SetNull)
+  decisionDocument     Document?           @relation("HearingResultDecisionDocument", fields: [decisionDocumentId], references: [id], onDelete: Restrict)
   supersededBy         HearingResult[]     @relation("HearingResultSupersedes")
   supersedesResult     HearingResult?      @relation("HearingResultSupersedes", fields: [supersedesResultId], references: [id])
 
   @@index([hearingId])
   @@index([decisionDocumentId])
+  @@index([supersedesResultId])
   @@unique([hearingId, revision])
   @@map("hearing_result")
 }
@@ -818,7 +825,7 @@ model ReminderRule {
   enabled      Boolean            @default(true) @map("enabled")
   version      Int                @default(1) @map("version")
   createdAt    DateTime           @default(now()) @db.Timestamptz(3) @map("created_at")
-  updatedAt    DateTime           @updatedAt @db.Timestamptz(3) @map("updated_at")
+  updatedAt    DateTime           @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
 
   deliveries   ReminderDelivery[]
 
@@ -845,7 +852,7 @@ model ReminderDelivery {
   readAt          DateTime?              @db.Timestamptz(3) @map("read_at")
   jobRunId        String?                @map("job_run_id")
   createdAt       DateTime               @default(now()) @db.Timestamptz(3) @map("created_at")
-  updatedAt       DateTime               @updatedAt @db.Timestamptz(3) @map("updated_at")
+  updatedAt       DateTime               @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
 
   rule            ReminderRule?          @relation(fields: [ruleId], references: [id], onDelete: SetNull)
   jobRun          JobRun?                @relation(fields: [jobRunId], references: [id], onDelete: SetNull)
@@ -856,6 +863,8 @@ model ReminderDelivery {
   @@index([recipientUserId, status, deliveredAt])
   @@index([status, scheduledAt])
   @@index([matterId])
+  @@index([ruleId])
+  @@index([jobRunId])
   @@map("reminder_delivery")
 }
 
@@ -867,7 +876,7 @@ model WorkerHeartbeat {
   lastErrorAt   DateTime? @db.Timestamptz(3) @map("last_error_at")
   lastError     String?   @map("last_error")
   restoreMode   Boolean   @default(false) @map("restore_mode")
-  updatedAt     DateTime  @updatedAt @db.Timestamptz(3) @map("updated_at")
+  updatedAt     DateTime  @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
 
   @@map("worker_heartbeat")
 }
@@ -943,7 +952,7 @@ model Document {
   archivedAt       DateTime?                @db.Timestamptz(3) @map("archived_at")
   version          Int                      @default(1) @map("version")
   createdAt        DateTime                 @default(now()) @db.Timestamptz(3) @map("created_at")
-  updatedAt        DateTime                 @updatedAt @db.Timestamptz(3) @map("updated_at")
+  updatedAt        DateTime                 @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
   createdById      String                   @map("created_by_id")
   updatedById      String                   @map("updated_by_id")
 
@@ -1027,8 +1036,9 @@ model UploadAttempt {
   expiresAt               DateTime                 @db.Timestamptz(3) @map("expires_at")
   finalizedAt             DateTime?                @db.Timestamptz(3) @map("finalized_at")
   createdAt               DateTime                 @default(now()) @db.Timestamptz(3) @map("created_at")
-  updatedAt               DateTime                 @updatedAt @db.Timestamptz(3) @map("updated_at")
+  updatedAt               DateTime                 @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
 
+  idempotencyRecord       IdempotencyRecord        @relation(fields: [idempotencyRecordId], references: [id], onDelete: Restrict)
   document                Document?                @relation(fields: [documentId], references: [id], onDelete: SetNull)
   targetDocumentVersion   DocumentVersion?         @relation(fields: [targetDocumentVersionId], references: [id], onDelete: SetNull)
 

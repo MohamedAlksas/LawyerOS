@@ -926,20 +926,29 @@ export async function listTasks(
   if (params.deadlineId) andClauses.push({ deadlineId: params.deadlineId });
   if (params.priority) andClauses.push({ priority: params.priority });
 
+  if (params.overdueOnly && params.undatedOnly) {
+    return [];
+  }
+
   if (params.overdueOnly) {
-    andClauses.push({ status: { in: ['OPEN', 'IN_PROGRESS'] } });
+    if (params.status) {
+      if (params.status !== 'OPEN' && params.status !== 'IN_PROGRESS') {
+        return [];
+      }
+      andClauses.push({ status: params.status });
+    } else {
+      andClauses.push({ status: { in: ['OPEN', 'IN_PROGRESS'] } });
+    }
     andClauses.push({ dueDate: { lt: todayUtc } });
-  } else if (params.undatedOnly) {
-    andClauses.push({ dueDate: null });
+  } else {
+    if (params.undatedOnly) {
+      andClauses.push({ dueDate: null });
+    }
     if (params.status) {
       andClauses.push({ status: params.status });
     } else if (!params.includeCompleted) {
       andClauses.push({ status: { in: ['OPEN', 'IN_PROGRESS'] } });
     }
-  } else if (params.status) {
-    andClauses.push({ status: params.status });
-  } else if (!params.includeCompleted) {
-    andClauses.push({ status: { in: ['OPEN', 'IN_PROGRESS'] } });
   }
 
   const limit = params.limit ?? 100;
@@ -1026,7 +1035,102 @@ export async function listAgenda(
   const includeCompleted = Boolean(params.includeCompleted);
   const courtFilterId = params.courtId;
 
-  const [availableCourts, rawHearings, rawDeadlines, rawTasks] = await Promise.all([
+  const hearingInclude = {
+    proceeding: {
+      select: {
+        id: true,
+        courtId: true,
+        circuit: true,
+        numberText: true,
+        yearLabel: true,
+        court: { select: { id: true, name: true } },
+        matter: {
+          select: {
+            id: true,
+            fileCode: true,
+            title: true,
+            paperLocation: { select: { name: true } },
+            parties: {
+              where: { role: 'CLIENT' as const },
+              select: { party: { select: { name: true } } },
+              orderBy: { isPrimaryContact: 'desc' as const },
+            },
+          },
+        },
+      },
+    },
+  };
+
+  const hearingProceedingWhere: Prisma.ProceedingWhereInput = {
+    archivedAt: null,
+    ...(courtFilterId ? { courtId: courtFilterId } : {}),
+    matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
+  };
+
+  const deadlineInclude = {
+    matter: {
+      select: {
+        fileCode: true,
+        title: true,
+        paperLocation: { select: { name: true } },
+        parties: {
+          where: { role: 'CLIENT' as const },
+          select: { party: { select: { name: true } } },
+          orderBy: { isPrimaryContact: 'desc' as const },
+        },
+      },
+    },
+    proceeding: {
+      select: {
+        id: true,
+        courtId: true,
+        numberText: true,
+        yearLabel: true,
+        court: { select: { id: true, name: true } },
+      },
+    },
+  };
+
+  const deadlineBaseWhere: Prisma.DeadlineWhereInput = {
+    matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
+    AND: [
+      { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+      ...(courtFilterId ? [{ proceeding: { courtId: courtFilterId } }] : []),
+    ],
+  };
+
+  const taskBaseAnd: Prisma.TaskWhereInput[] = [
+    {
+      OR: [
+        { matterId: null },
+        { matter: { archivedAt: null, status: { not: 'ARCHIVED' } } },
+      ],
+    },
+    { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+    ...(courtFilterId
+      ? [
+          {
+            OR: [
+              { proceeding: { courtId: courtFilterId } },
+              { hearing: { proceeding: { courtId: courtFilterId } } },
+              { deadline: { proceeding: { courtId: courtFilterId } } },
+            ],
+          },
+        ]
+      : []),
+  ];
+
+  const [
+    availableCourts,
+    inWindowHearings,
+    pastUnrecordedHearings,
+    inWindowDeadlines,
+    overdueBucketDeadlines,
+    draftBucketDeadlines,
+    inWindowTasks,
+    overdueBucketTasks,
+    undatedBucketTasks,
+  ] = await Promise.all([
     prisma.court.findMany({
       where: { isActive: true },
       select: { id: true, name: true },
@@ -1041,37 +1145,21 @@ export async function listAgenda(
               view === 'list'
                 ? { gte: rangeStartUtc }
                 : { gte: rangeStartUtc, lte: rangeEndUtc },
-            proceeding: {
-              archivedAt: null,
-              ...(courtFilterId ? { courtId: courtFilterId } : {}),
-              matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
-            },
+            proceeding: hearingProceedingWhere,
           },
-          include: {
-            proceeding: {
-              select: {
-                id: true,
-                courtId: true,
-                circuit: true,
-                numberText: true,
-                yearLabel: true,
-                court: { select: { id: true, name: true } },
-                matter: {
-                  select: {
-                    id: true,
-                    fileCode: true,
-                    title: true,
-                    paperLocation: { select: { name: true } },
-                    parties: {
-                      where: { role: 'CLIENT' },
-                      select: { party: { select: { name: true } } },
-                      orderBy: { isPrimaryContact: 'desc' },
-                    },
-                  },
-                },
-              },
-            },
+          include: hearingInclude,
+          orderBy: [{ hearingDate: 'asc' }, { hearingTime: 'asc' }, { id: 'asc' }],
+          take: 200,
+        })
+      : Promise.resolve([]),
+    includeHearings && view === 'list'
+      ? prisma.hearing.findMany({
+          where: {
+            status: 'SCHEDULED',
+            hearingDate: { lt: cairoTodayUtc },
+            proceeding: hearingProceedingWhere,
           },
+          include: hearingInclude,
           orderBy: [{ hearingDate: 'asc' }, { hearingTime: 'asc' }, { id: 'asc' }],
           take: 200,
         })
@@ -1079,93 +1167,103 @@ export async function listAgenda(
     includeDeadlines
       ? prisma.deadline.findMany({
           where: {
-            status: includeCompleted
-              ? { in: ['DRAFT', 'CONFIRMED', 'COMPLETED'] }
-              : { in: ['DRAFT', 'CONFIRMED'] },
-            matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
-            AND: [
-              { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
-              ...(courtFilterId ? [{ proceeding: { courtId: courtFilterId } }] : []),
-              {
-                OR: [
-                  view === 'today' || view === 'list'
-                    ? { status: 'DRAFT' }
-                    : { status: 'DRAFT', dueDate: null },
-                  { status: 'CONFIRMED', dueDate: { lt: cairoTodayUtc } },
-                  view === 'list'
-                    ? { dueDate: { gte: rangeStartUtc } }
-                    : { dueDate: { gte: rangeStartUtc, lte: rangeEndUtc } },
-                ],
-              },
-            ],
+            ...deadlineBaseWhere,
+            status: includeCompleted ? { in: ['CONFIRMED', 'COMPLETED'] } : 'CONFIRMED',
+            dueDate:
+              view === 'list'
+                ? { gte: rangeStartUtc }
+                : { gte: rangeStartUtc, lte: rangeEndUtc },
           },
-          include: {
-            matter: {
-              select: {
-                fileCode: true,
-                title: true,
-                paperLocation: { select: { name: true } },
-                parties: {
-                  where: { role: 'CLIENT' },
-                  select: { party: { select: { name: true } } },
-                  orderBy: { isPrimaryContact: 'desc' },
-                },
-              },
-            },
-            proceeding: {
-              select: {
-                id: true,
-                courtId: true,
-                numberText: true,
-                yearLabel: true,
-                court: { select: { id: true, name: true } },
-              },
-            },
-          },
+          include: deadlineInclude,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 250,
+          take: 200,
+        })
+      : Promise.resolve([]),
+    includeDeadlines
+      ? prisma.deadline.findMany({
+          where: {
+            ...deadlineBaseWhere,
+            status: 'CONFIRMED',
+            dueDate: { lt: cairoTodayUtc },
+          },
+          include: deadlineInclude,
+          orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
+          take: 200,
+        })
+      : Promise.resolve([]),
+    includeDeadlines
+      ? prisma.deadline.findMany({
+          where: {
+            ...deadlineBaseWhere,
+            status: 'DRAFT',
+            ...(view === 'today' || view === 'list'
+              ? {}
+              : {
+                  OR: [
+                    { dueDate: null },
+                    { dueDate: { gte: rangeStartUtc, lte: rangeEndUtc } },
+                  ],
+                }),
+          },
+          include: deadlineInclude,
+          orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
+          take: 200,
         })
       : Promise.resolve([]),
     includeTasks
       ? prisma.task.findMany({
           where: {
             status: includeCompleted ? { in: ['OPEN', 'IN_PROGRESS', 'DONE'] } : { in: ['OPEN', 'IN_PROGRESS'] },
-            AND: [
-              {
-                OR: [
-                  { matterId: null },
-                  { matter: { archivedAt: null, status: { not: 'ARCHIVED' } } },
-                ],
-              },
-              { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
-              {
-                OR: [
-                  { status: { in: ['OPEN', 'IN_PROGRESS'] }, dueDate: null },
-                  { status: { in: ['OPEN', 'IN_PROGRESS'] }, dueDate: { lt: cairoTodayUtc } },
-                  view === 'list'
-                    ? { dueDate: { gte: rangeStartUtc } }
-                    : { dueDate: { gte: rangeStartUtc, lte: rangeEndUtc } },
-                ],
-              },
-              ...(courtFilterId
-                ? [
-                    {
-                      OR: [
-                        { proceeding: { courtId: courtFilterId } },
-                        { hearing: { proceeding: { courtId: courtFilterId } } },
-                        { deadline: { proceeding: { courtId: courtFilterId } } },
-                      ],
-                    },
-                  ]
-                : []),
-            ],
+            dueDate:
+              view === 'list'
+                ? { gte: rangeStartUtc }
+                : { gte: rangeStartUtc, lte: rangeEndUtc },
+            AND: taskBaseAnd,
           },
           include: agendaTaskIncludeConfig,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 250,
+          take: 200,
+        })
+      : Promise.resolve([]),
+    includeTasks
+      ? prisma.task.findMany({
+          where: {
+            status: { in: ['OPEN', 'IN_PROGRESS'] },
+            dueDate: { lt: cairoTodayUtc },
+            AND: taskBaseAnd,
+          },
+          include: agendaTaskIncludeConfig,
+          orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
+          take: 200,
+        })
+      : Promise.resolve([]),
+    includeTasks
+      ? prisma.task.findMany({
+          where: {
+            status: { in: ['OPEN', 'IN_PROGRESS'] },
+            dueDate: null,
+            AND: taskBaseAnd,
+          },
+          include: agendaTaskIncludeConfig,
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+          take: 200,
         })
       : Promise.resolve([]),
   ]);
+
+  const rawHearings = Array.from(
+    new Map([...pastUnrecordedHearings, ...inWindowHearings].map((h) => [h.id, h])).values()
+  );
+  const rawDeadlines = Array.from(
+    new Map(
+      [...overdueBucketDeadlines, ...inWindowDeadlines, ...draftBucketDeadlines].map((d) => [d.id, d])
+    ).values()
+  );
+  const rawTasks = Array.from(
+    new Map(
+      [...overdueBucketTasks, ...inWindowTasks, ...undatedBucketTasks].map((t) => [t.id, t])
+    ).values()
+  );
 
   const hearings: AgendaHearingItemDTO[] = rawHearings.map((h) => {
     const hearingDate = formatUtcDateToIsoDate(h.hearingDate)!;
@@ -1196,7 +1294,9 @@ export async function listAgenda(
 
   const timedHearings = hearings.filter((h) => Boolean(h.hearingTime));
   const untimedHearings = hearings.filter((h) => !h.hearingTime);
-  const sameDayCourtConflicts = buildCourtConflictWarnings(hearings);
+  const sameDayCourtConflicts = buildCourtConflictWarnings(
+    view === 'list' ? hearings.filter((h) => h.hearingDate >= rangeStart) : hearings
+  );
 
   // Pending reminder counts for deadlines
   const pendingCountMap = new Map<string, number>();
@@ -1361,6 +1461,7 @@ export async function getTodayOverview(
 
   const now = opts?.now ?? new Date();
   const cairoToday = getCairoTodayDateString(now);
+  const cairoTodayUtc = parseCalendarDateToUtcDate(cairoToday)!;
   const weekRange = getCairoWeekRange(cairoToday);
   const weekStartUtc = parseCalendarDateToUtcDate(weekRange.startDate)!;
   const weekEndUtc = parseCalendarDateToUtcDate(weekRange.endDate)!;
@@ -1370,6 +1471,10 @@ export async function getTodayOverview(
     hearingsCount,
     confirmedDeadlinesCount,
     tasksCount,
+    draftDeadlinesCount,
+    overdueDeadlinesCount,
+    overdueTasksCount,
+    unrecordedPastHearingsCount,
     unreadRemindersCount,
     failedRemindersCount,
     workerHeartbeat,
@@ -1408,6 +1513,46 @@ export async function getTodayOverview(
         ],
       },
     }),
+    prisma.deadline.count({
+      where: {
+        status: 'DRAFT',
+        matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
+        OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
+      },
+    }),
+    prisma.deadline.count({
+      where: {
+        status: 'CONFIRMED',
+        dueDate: { lt: cairoTodayUtc },
+        matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
+        OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
+      },
+    }),
+    prisma.task.count({
+      where: {
+        status: { in: ['OPEN', 'IN_PROGRESS'] },
+        dueDate: { lt: cairoTodayUtc },
+        AND: [
+          {
+            OR: [
+              { matterId: null },
+              { matter: { archivedAt: null, status: { not: 'ARCHIVED' } } },
+            ],
+          },
+          { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+        ],
+      },
+    }),
+    prisma.hearing.count({
+      where: {
+        status: 'SCHEDULED',
+        hearingDate: { lt: cairoTodayUtc },
+        proceeding: {
+          archivedAt: null,
+          matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
+        },
+      },
+    }),
     prisma.reminderDelivery.count({
       where: {
         recipientUserId: actor.id,
@@ -1426,13 +1571,13 @@ export async function getTodayOverview(
     }),
   ]);
 
-  const draftDeadlinesCount = agenda.draftDeadlines.length;
-  const overdueDeadlinesCount = agenda.overdueDeadlines.length;
-  const overdueTasksCount = agenda.overdueTasks.length;
   const sameDayCourtConflictsCount = agenda.sameDayCourtConflicts.length;
   const workerHealth = computeWorkerHealth(workerHeartbeat, failedRemindersCount, now);
 
   const notes: string[] = [];
+  if (unrecordedPastHearingsCount > 0) {
+    notes.push(`يوجد ${unrecordedPastHearingsCount} جلسة قضائية سابقة بحالة مجدولة لم تُسجل نتيجتها بعد.`);
+  }
   if (draftDeadlinesCount > 0) {
     notes.push(`يوجد ${draftDeadlinesCount} موعداً قانونياً في حالة مسودة تحتاج مراجعة واعتماداً يدوياً.`);
   }

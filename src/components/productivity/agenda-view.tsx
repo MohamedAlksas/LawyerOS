@@ -282,7 +282,9 @@ export function AgendaView({
               )}
               <span className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">{d.title}</span>
             </div>
-            <span className="text-xs font-medium text-[#4D606A]">{d.timeLabel}</span>
+            <span className="text-xs font-medium text-[#4D606A]">
+              <bdi dir="ltr">{d.timeLabel}</bdi>
+            </span>
           </div>
 
           <div className="text-sm text-[#4D606A] flex flex-wrap items-center gap-2">
@@ -329,7 +331,7 @@ export function AgendaView({
             <span className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">{t.title}</span>
           </div>
           <span className="text-xs text-[#4D606A]">
-            {t.dueDate ? t.timeLabel : 'بدون تاريخ'} • {TASK_PRIORITY_LABELS[t.priority]}
+            {t.dueDate ? <bdi dir="ltr">{t.timeLabel}</bdi> : 'بدون تاريخ'} • {TASK_PRIORITY_LABELS[t.priority]}
           </span>
         </div>
 
@@ -525,7 +527,9 @@ export function AgendaView({
                       <td className="border border-black px-2 py-1.5 text-center font-mono">{idx + 1}</td>
                       <td className="border border-black px-2 py-1.5">
                         <div>{formatCairoDateArabic(h.hearingDate)}</div>
-                        <div className="font-semibold">{h.timeLabel}</div>
+                        <div className="font-semibold">
+                          <bdi dir="ltr">{h.timeLabel}</bdi>
+                        </div>
                       </td>
                       <td className="border border-black px-2 py-1.5">
                         <div className="font-semibold">{h.courtName}</div>
@@ -576,7 +580,9 @@ export function AgendaView({
                         {d.dueDate ? (
                           <>
                             <div>{formatCairoDateArabic(d.dueDate)}</div>
-                            <div>{d.timeLabel}</div>
+                            <div>
+                              <bdi dir="ltr">{d.timeLabel}</bdi>
+                            </div>
                           </>
                         ) : (
                           'غير محدد'
@@ -626,7 +632,13 @@ export function AgendaView({
                     <tr key={`print-t-${t.id}`} className="break-inside-avoid">
                       <td className="border border-black px-2 py-1.5 text-center font-mono">{idx + 1}</td>
                       <td className="border border-black px-2 py-1.5">
-                        {t.dueDate ? `${formatCairoDateArabic(t.dueDate)} (${t.timeLabel})` : 'بدون تاريخ محدد'}
+                        {t.dueDate ? (
+                          <>
+                            {formatCairoDateArabic(t.dueDate)} (<bdi dir="ltr">{t.timeLabel}</bdi>)
+                          </>
+                        ) : (
+                          'بدون تاريخ محدد'
+                        )}
                       </td>
                       <td className="border border-black px-2 py-1.5">
                         {TASK_PRIORITY_LABELS[t.priority]} — {TASK_STATUS_LABELS[t.status]}
@@ -1140,7 +1152,7 @@ function AgendaResultsSection({
                               <div className="font-bold [overflow-wrap:anywhere]">جلسة: {h.matterTitle}</div>
                               <div className="text-[#4D606A]">
                                 {h.hearingTime ? (
-                                  h.timeLabel
+                                  <bdi dir="ltr">{h.timeLabel}</bdi>
                                 ) : (
                                   <span data-testid={`hearing-unknown-time-${h.id}`}>
                                     {h.timeLabel}

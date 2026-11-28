@@ -83,6 +83,11 @@ async function cleanupScopedT09Data(opts: {
       where: { sourceType: 'Deadline', sourceId: { in: allDeadlineIds } },
     });
   }
+  if (allTaskIds.length > 0) {
+    await prisma.jobRun.deleteMany({
+      where: { sourceType: 'Task', sourceId: { in: allTaskIds } },
+    });
+  }
   if (allHearingIds.length > 0) {
     await prisma.jobRun.deleteMany({
       where: { sourceType: 'Hearing', sourceId: { in: allHearingIds } },
@@ -281,6 +286,8 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
     const confirmBtn = page.getByTestId('confirm-deadline-button');
     await expect(confirmBtn).toHaveText('راجعت الموعد واعتمدته');
 
+    const targetDueDate = formatCairoOffsetYmd(30);
+
     // Missing date -> rejected
     await confirmBtn.click();
     await expect(page.getByTestId('deadline-form-error')).toContainText(
@@ -288,7 +295,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
     );
 
     // Fill date, missing source -> rejected
-    await page.getByTestId('deadline-date-input').fill(formatCairoOffsetYmd(30));
+    await page.getByTestId('deadline-date-input').fill(targetDueDate);
     await confirmBtn.click();
     await expect(page.getByTestId('deadline-form-error')).toContainText(
       'مصدر الموعد القانوني مطلوب للاعتماد'
@@ -332,7 +339,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
 
     const updated = await prisma.deadline.findUniqueOrThrow({ where: { id: draftDeadline.id } });
     expect(updated.status).toBe('CONFIRMED');
-    expect(updated.dueDate?.toISOString().slice(0, 10)).toBe(formatCairoOffsetYmd(30));
+    expect(updated.dueDate?.toISOString().slice(0, 10)).toBe(targetDueDate);
     expect(updated.confirmedById).toBe(owner.id);
     expect(updated.confirmedByName).toBe(owner.name);
     expect(updated.confirmedAt).not.toBeNull();
@@ -367,12 +374,15 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
     });
     createdMatterIds.push(matter.id);
 
+    const confirmedDueDate = formatCairoOffsetYmd(40);
+    const targetCompletionDate = formatCairoOffsetYmd(35);
+
     const confirmedDeadline = await prisma.deadline.create({
       data: {
         matterId: matter.id,
         proceedingId: proceeding.id,
         title: `تقديم مذكرة الرد النهائية ${runId}`,
-        dueDate: new Date(`${formatCairoOffsetYmd(40)}T00:00:00.000Z`),
+        dueDate: new Date(`${confirmedDueDate}T00:00:00.000Z`),
         dueTime: null,
         source: 'قرار المحكمة بالجلسة السابقة',
         basisNotes: 'أجل مسجل بمحضر الجلسة',
@@ -391,7 +401,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
         jobType: 'REMINDER_DELIVERY',
         sourceType: 'Deadline',
         sourceId: confirmedDeadline.id,
-        scheduledAt: new Date(`${formatCairoOffsetYmd(40)}T00:00:00.000Z`),
+        scheduledAt: new Date(`${confirmedDueDate}T00:00:00.000Z`),
         status: 'PENDING',
         deduplicationKey: `t09_tc03_${confirmedDeadline.id}`,
         payload: { deadlineId: confirmedDeadline.id },
@@ -463,7 +473,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       'تاريخ تنفيذ الإجراء القانوني مطلوب'
     );
 
-    await page.getByTestId('deadline-completion-date-input').fill(formatCairoOffsetYmd(35));
+    await page.getByTestId('deadline-completion-date-input').fill(targetCompletionDate);
     await page.getByTestId('deadline-completion-submit-button').click();
 
     await expect(completedSection.getByTestId(`deadline-card-${confirmedDeadline.id}`)).toBeVisible();
@@ -475,7 +485,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       where: { id: confirmedDeadline.id },
     });
     expect(finalDeadline.status).toBe('COMPLETED');
-    expect(finalDeadline.completedDate?.toISOString().slice(0, 10)).toBe(formatCairoOffsetYmd(35));
+    expect(finalDeadline.completedDate?.toISOString().slice(0, 10)).toBe(targetCompletionDate);
     expect(finalDeadline.completionDescription).toBe('تم إيداع المذكرة بالسكرتارية برقم 412');
     expect(finalDeadline.completedById).toBe(owner.id);
 
@@ -1104,11 +1114,33 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       await expect(dialog).toBeVisible();
       await expect(page.getByTestId('deadline-title-input')).toBeFocused();
 
-      // Tab inside modal does not escape to #app-shell-content
-      await page.keyboard.press('Tab');
-      await page.keyboard.press('Tab');
-      const stillInsideDialog = await dialog.evaluate((el) => el.contains(document.activeElement));
-      expect(stillInsideDialog).toBe(true);
+      // Tab inside modal wraps around and never escapes to #app-shell-content
+      const focusableCount = await dialog.evaluate((el) => {
+        const selector =
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+        return Array.from(el.querySelectorAll<HTMLElement>(selector)).filter(
+          (node) => node.offsetParent !== null || window.getComputedStyle(node).position === 'fixed'
+        ).length;
+      });
+      expect(focusableCount).toBeGreaterThan(1);
+
+      let wrappedToTitle = false;
+      // Native date/time inputs expose multiple internal spinbuttons on Tab in Chromium
+      const maxTabs = focusableCount * 2 + 8;
+      for (let i = 0; i < maxTabs; i++) {
+        await page.keyboard.press('Tab');
+        const state = await dialog.evaluate((el) => ({
+          inside: el.contains(document.activeElement),
+          isTitleInput:
+            document.activeElement?.getAttribute('data-testid') === 'deadline-title-input',
+        }));
+        expect(state.inside, `Tab step ${i + 1} escaped modal`).toBe(true);
+        if (state.isTitleInput) {
+          wrappedToTitle = true;
+          break;
+        }
+      }
+      expect(wrappedToTitle, 'Modal focus trap must wrap back to initial input').toBe(true);
 
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();

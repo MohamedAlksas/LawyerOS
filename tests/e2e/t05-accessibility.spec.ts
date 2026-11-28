@@ -6,16 +6,12 @@ import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-
 test.describe('T05 Arabic RTL UI & Accessibility Verification', () => {
   let owner: T04Owner;
   const prisma = getPrismaClient();
+  const runId = crypto.randomUUID().slice(0, 8);
   const createdPartyIds: string[] = [];
 
   test.beforeAll(async () => {
     setupTestEncryptionKeys();
-    owner = await seedT04Owner({ label: 'a11y-e2e', name: 'أحمد المحامي' });
-    await prisma.party.deleteMany({
-      where: {
-        name: { startsWith: 'خالد عبد الله محمود' },
-      },
-    });
+    owner = await seedT04Owner({ label: `a11y-e2e-${runId}`, name: `أحمد المحامي ${runId}` });
   });
 
   test.afterAll(async () => {
@@ -73,8 +69,9 @@ test.describe('T05 Arabic RTL UI & Accessibility Verification', () => {
     await signInWithTotp(page, owner);
     await page.goto('/parties/new');
 
-    const syntheticSecretNationalId = '29911223344556';
-    const uniquePartyName = `خالد عبد الله محمود ${crypto.randomUUID().slice(0, 5)}`;
+    const numericSuffix = runId.replace(/\D/g, '').padEnd(11, '4').slice(0, 11);
+    const syntheticSecretNationalId = `299${numericSuffix}`;
+    const uniquePartyName = `خالد عبد الله فحص ${runId}`;
 
     // Fill and submit party with secret national ID
     await page.getByTestId('kind-person').click();

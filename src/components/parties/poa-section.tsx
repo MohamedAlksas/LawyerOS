@@ -72,8 +72,10 @@ export function PoaSection({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorField, setErrorField] = useState<'poaNumberText' | 'poaYearLabel' | 'notarizationOffice' | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
 
+  const savingRef = useRef(false);
   const idempotencyKeyRef = useRef<string | null>(null);
   const [pending, setPending] = useState<SavePowerOfAttorneyInput | null>(restored?.pending ?? null);
   const fields = { editing, poaNumberText, poaYearLabel, notarizationOffice, poaType, issueDate, documentId, humanReviewStatus, notes };
@@ -106,6 +108,7 @@ export function PoaSection({
     setHumanReviewStatus(record?.humanReviewStatus ?? 'UNREVIEWED');
     setNotes(record?.notes ?? '');
     setError(null);
+    setErrorField(null);
     setSessionExpired(false);
     idempotencyKeyRef.current = null;
     setPending(null);
@@ -128,6 +131,7 @@ export function PoaSection({
     setHumanReviewStatus('UNREVIEWED');
     setNotes('');
     setError(null);
+    setErrorField(null);
     setSessionExpired(false);
     idempotencyKeyRef.current = null;
     setPending(null);
@@ -137,25 +141,33 @@ export function PoaSection({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting || !draft.isCurrent()) return;
+    if (savingRef.current || isSubmitting || !draft.isCurrent()) return;
     setError(null);
+    setErrorField(null);
     setSessionExpired(false);
 
     if (!poaNumberText.trim()) {
       setError('رقم التوكيل مطلوب.');
+      setErrorField('poaNumberText');
+      document.getElementById('poaNumberText')?.focus();
       return;
     }
 
     if (!poaYearLabel.trim()) {
       setError('سنة التوكيل مطلوبة.');
+      setErrorField('poaYearLabel');
+      document.getElementById('poaYearLabel')?.focus();
       return;
     }
 
     if (!notarizationOffice.trim()) {
       setError('مكتب التوثيق (الشهر العقاري) مطلوب.');
+      setErrorField('notarizationOffice');
+      document.getElementById('notarizationOffice')?.focus();
       return;
     }
 
+    savingRef.current = true;
     setIsSubmitting(true);
 
     const payload: SavePowerOfAttorneyInput = pending ?? {
@@ -178,12 +190,12 @@ export function PoaSection({
       const result = await savePowerOfAttorneyAction(payload);
 
       if (!draft.isCurrent()) {
-        setIsSubmitting(false);
         return;
       }
 
       if (!result.success) {
         if (isAuthRecoveryCode(result.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setPending(payload);
           setSessionExpired(true);
           setError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة محاولة الحفظ الأصلي.');
@@ -196,7 +208,6 @@ export function PoaSection({
             idempotencyKeyRef.current = null;
           }
         }
-        setIsSubmitting(false);
         return;
       }
 
@@ -223,11 +234,12 @@ export function PoaSection({
       setHumanReviewStatus('UNREVIEWED');
       setIsFormOpen(false);
       idempotencyKeyRef.current = null;
-      setIsSubmitting(false);
       router.refresh();
     } catch {
       setPending(payload);
       setError('تعذر تأكيد الحفظ. أعد المحاولة بنفس البيانات.');
+    } finally {
+      savingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -275,6 +287,7 @@ export function PoaSection({
       {!readOnly && isFormOpen && (
         <form
           onSubmit={handleSubmit}
+          noValidate
           onChange={() => setIsDirty(true)}
           data-testid="add-poa-form"
           className="p-4 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] space-y-4"
@@ -284,6 +297,7 @@ export function PoaSection({
           <fieldset disabled={isSubmitting || !!pending} className="min-w-0 space-y-4">
           {error && (
             <div
+              id="poa-form-error"
               role="alert"
               data-testid="poa-form-error"
               className="p-2.5 bg-red-50 border border-red-200 rounded text-xs text-[#A4262C]"
@@ -303,7 +317,12 @@ export function PoaSection({
                 type="text"
                 required
                 value={poaNumberText}
-                onChange={(e) => setPoaNumberText(e.target.value)}
+                onChange={(e) => {
+                  setPoaNumberText(e.target.value);
+                  if (errorField === 'poaNumberText') setErrorField(null);
+                }}
+                aria-invalid={errorField === 'poaNumberText'}
+                aria-describedby={errorField === 'poaNumberText' ? 'poa-form-error' : undefined}
                 placeholder="0045"
                 dir="ltr"
                 className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right font-mono"
@@ -320,7 +339,12 @@ export function PoaSection({
                 type="text"
                 required
                 value={poaYearLabel}
-                onChange={(e) => setPoaYearLabel(e.target.value)}
+                onChange={(e) => {
+                  setPoaYearLabel(e.target.value);
+                  if (errorField === 'poaYearLabel') setErrorField(null);
+                }}
+                aria-invalid={errorField === 'poaYearLabel'}
+                aria-describedby={errorField === 'poaYearLabel' ? 'poa-form-error' : undefined}
                 placeholder="2026"
                 dir="ltr"
                 className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right font-mono"
@@ -358,7 +382,12 @@ export function PoaSection({
                 type="text"
                 required
                 value={notarizationOffice}
-                onChange={(e) => setNotarizationOffice(e.target.value)}
+                onChange={(e) => {
+                  setNotarizationOffice(e.target.value);
+                  if (errorField === 'notarizationOffice') setErrorField(null);
+                }}
+                aria-invalid={errorField === 'notarizationOffice'}
+                aria-describedby={errorField === 'notarizationOffice' ? 'poa-form-error' : undefined}
                 placeholder="مثال: مكتب توثيق الأهرام النموذجي"
                 className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
               />

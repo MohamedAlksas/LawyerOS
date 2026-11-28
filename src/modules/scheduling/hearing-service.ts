@@ -1139,11 +1139,23 @@ export async function rescheduleHearing(
         replacementHearingId: replacementHearing.id,
         newHearingDate: input.newHearingDate,
         newHearingTime: normTime,
+        taskChanges,
       },
     });
 
+    const existingSameDay = await tx.hearing.findFirst({
+      where: {
+        id: { not: replacementHearing.id },
+        proceedingId: hearing.proceedingId,
+        hearingDate: newDateUtc,
+        status: 'SCHEDULED',
+      },
+      select: { id: true },
+    });
+    const duplicateWarning = Boolean(existingSameDay);
+
     const originalDTO = mapHearingToDTO(updatedOriginal, false, canReadDocuments);
-    const replacementDTO = mapHearingToDTO(replacementHearing, false, canReadDocuments);
+    const replacementDTO = mapHearingToDTO(replacementHearing, duplicateWarning, canReadDocuments);
 
     const result: RescheduleHearingResult = {
       originalHearing: originalDTO,

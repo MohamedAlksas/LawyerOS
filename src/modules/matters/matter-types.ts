@@ -536,7 +536,7 @@ export const openMatterSchema = z
     notes: z.string().max(5000, 'الملاحظات لا تتجاوز 5000 حرف').nullable().optional(),
     paperLocationId: z.string().uuid('معرف مكان الحفظ غير صالح').nullable().optional(),
     initialClientId: z.string().uuid('معرف الموكل غير صالح').nullable().optional(),
-    idempotencyKey: z.string().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
+    idempotencyKey: z.string().trim().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
   })
   .strict();
 
@@ -553,7 +553,7 @@ export const updateMatterSchema = z
     summary: z.string().max(2000, 'الملخص لا يتجاوز 2000 حرف').nullable().optional(),
     notes: z.string().max(5000, 'الملاحظات لا تتجاوز 5000 حرف').nullable().optional(),
     paperLocationId: z.string().uuid('معرف مكان الحفظ غير صالح').nullable().optional(),
-    idempotencyKey: z.string().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
+    idempotencyKey: z.string().trim().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
   })
   .strict()
   .refine(
@@ -577,7 +577,7 @@ export const linkMatterPartySchema = z
     isPrimaryContact: z.boolean().optional(),
     billingEnabled: z.boolean().optional(),
     notes: z.string().max(1000).nullable().optional(),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -590,7 +590,7 @@ export const updateMatterPartySchema = z
     isPrimaryContact: z.boolean().optional(),
     billingEnabled: z.boolean().optional(),
     notes: z.string().max(1000).nullable().optional(),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -599,7 +599,7 @@ export const unlinkMatterPartySchema = z
     id: z.string().uuid('معرف صلة الطرف غير صالح'),
     matterId: z.string().uuid('معرف الملف غير صالح'),
     expectedVersion: z.number().int().positive('رقم النسخة المتوقعة مطلوب'),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -632,7 +632,7 @@ export const addProceedingSchema = z
     matterId: z.string().uuid('معرف الملف غير صالح'),
     courtId: z.string().uuid('المحكمة مطلوبة لإضافة قيد قضائي'),
     instance: z.nativeEnum(ProceedingInstance, { message: 'درجة التقاضي غير صالحة' }),
-    parentProceedingId: z.string().uuid().nullable().optional(),
+    parentProceedingId: z.string().uuid('معرف القيد القضائي الأصلي غير صالح').nullable().optional(),
     registerType: z.string().max(100).nullable().optional(),
     circuit: z.string().max(100).nullable().optional(),
     numberText: z.string().max(100).nullable().optional(),
@@ -641,7 +641,7 @@ export const addProceedingSchema = z
     claimAmount: z.string().max(50).nullable().optional(),
     status: z.nativeEnum(ProceedingStatus).optional(),
     parties: proceedingPartiesSchema.optional(),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -652,7 +652,7 @@ export const updateProceedingSchema = z
     expectedVersion: z.number().int().positive('رقم النسخة المتوقعة مطلوب'),
     courtId: z.string().uuid('المحكمة مطلوبة للقيد القضائي'),
     instance: z.nativeEnum(ProceedingInstance, { message: 'درجة التقاضي غير صالحة' }),
-    parentProceedingId: z.string().uuid().nullable().optional(),
+    parentProceedingId: z.string().uuid('معرف القيد القضائي الأصلي غير صالح').nullable().optional(),
     registerType: z.string().max(100).nullable().optional(),
     circuit: z.string().max(100).nullable().optional(),
     numberText: z.string().max(100).nullable().optional(),
@@ -661,7 +661,7 @@ export const updateProceedingSchema = z
     claimAmount: z.string().max(50).nullable().optional(),
     status: z.nativeEnum(ProceedingStatus, { message: 'حالة القيد القضائي غير صالحة' }),
     parties: proceedingPartiesSchema.optional(),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -673,7 +673,7 @@ export const linkProceedingPartySchema = z
     legalCapacity: z.nativeEnum(ProceedingLegalCapacity).nullable().optional(),
     notes: z.string().max(1000).nullable().optional(),
     expectedVersion: z.number().int().positive('رقم النسخة المتوقعة للقيد القضائي مطلوب'),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict()
   .refine(
@@ -689,7 +689,7 @@ export const unlinkProceedingPartySchema = z
     id: z.string().uuid('معرف صفة الطرف بالقيد غير صالح'),
     proceedingId: z.string().uuid('معرف القيد القضائي غير صالح'),
     expectedVersion: z.number().int().positive('رقم النسخة المتوقعة للقيد القضائي مطلوب'),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -697,7 +697,7 @@ export const linkMatterAuthorizationSchema = z
   .object({
     matterId: z.string().uuid('معرف الملف غير صالح'),
     powerOfAttorneyId: z.string().uuid('معرف التوكيل غير صالح'),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -705,7 +705,7 @@ export const unlinkMatterAuthorizationSchema = z
   .object({
     id: z.string().uuid('معرف ارتباط التوكيل غير صالح'),
     matterId: z.string().uuid('معرف الملف غير صالح'),
-    idempotencyKey: z.string().min(1).max(128),
+    idempotencyKey: z.string().trim().min(1).max(128),
   })
   .strict();
 
@@ -714,11 +714,11 @@ export const searchMattersParamsSchema = z
     query: z.string().max(200).optional(),
     kind: z.nativeEnum(MatterKind).optional(),
     status: z.nativeEnum(MatterStatus).optional(),
-    clientId: z.string().uuid().optional(),
-    partyId: z.string().uuid().optional(),
+    clientId: z.string().uuid('معرف الموكل غير صالح').optional(),
+    partyId: z.string().uuid('معرف الطرف غير صالح').optional(),
     role: z.nativeEnum(MatterPartyRole).optional(),
-    courtId: z.string().uuid().optional(),
-    practiceAreaId: z.string().uuid().optional(),
+    courtId: z.string().uuid('معرف المحكمة غير صالح').optional(),
+    practiceAreaId: z.string().uuid('معرف دائرة التخصص غير صالح').optional(),
     includeArchived: z.boolean().optional(),
     page: z.number().int().min(1).max(MAX_SEARCH_PAGE).optional(),
     limit: z.number().int().min(1).max(100).optional(),
@@ -730,18 +730,18 @@ export const searchMattersParamsSchema = z
 export const archiveMatterSchema = z
   .object({
     matterId: z.string().uuid('معرف ملف القضية غير صالح.'),
-    reason: z.string().trim().min(3, 'سبب الأرشفة مطلوب ويجب ألا يقل عن 3 أحرف.'),
+    reason: z.string().trim().min(3, 'سبب الأرشفة مطلوب ويجب ألا يقل عن 3 أحرف.').max(1000, 'سبب الأرشفة لا يتجاوز 1000 حرف.'),
     expectedVersion: z.number().int().min(1, 'رقم الإصدار المتوقع غير صالح.'),
-    idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.'),
+    idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.').max(128),
   })
   .strict();
 
 export const reopenMatterSchema = z
   .object({
     matterId: z.string().uuid('معرف ملف القضية غير صالح.'),
-    reason: z.string().trim().min(3, 'سبب إلغاء الأرشفة مطلوب ويجب ألا يقل عن 3 أحرف.'),
+    reason: z.string().trim().min(3, 'سبب إلغاء الأرشفة مطلوب ويجب ألا يقل عن 3 أحرف.').max(1000, 'سبب إلغاء الأرشفة لا يتجاوز 1000 حرف.'),
     expectedVersion: z.number().int().min(1, 'رقم الإصدار المتوقع غير صالح.'),
-    idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.'),
+    idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.').max(128),
   })
   .strict();
 
@@ -749,9 +749,9 @@ export const archiveProceedingSchema = z
   .object({
     proceedingId: z.string().uuid('معرف القيد القضائي غير صالح.'),
     matterId: z.string().uuid('معرف ملف القضية غير صالح.'),
-    reason: z.string().trim().min(3, 'سبب الأرشفة مطلوب ويجب ألا يقل عن 3 أحرف.'),
+    reason: z.string().trim().min(3, 'سبب الأرشفة مطلوب ويجب ألا يقل عن 3 أحرف.').max(1000, 'سبب الأرشفة لا يتجاوز 1000 حرف.'),
     expectedVersion: z.number().int().min(1, 'رقم الإصدار المتوقع غير صالح.'),
-    idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.'),
+    idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.').max(128),
   })
   .strict();
 
@@ -759,19 +759,19 @@ export const reopenProceedingSchema = z
   .object({
     proceedingId: z.string().uuid('معرف القيد القضائي غير صالح.'),
     matterId: z.string().uuid('معرف ملف القضية غير صالح.'),
-    reason: z.string().trim().min(3, 'سبب إلغاء الأرشفة مطلوب ويجب ألا يقل عن 3 أحرف.'),
+    reason: z.string().trim().min(3, 'سبب إلغاء الأرشفة مطلوب ويجب ألا يقل عن 3 أحرف.').max(1000, 'سبب إلغاء الأرشفة لا يتجاوز 1000 حرف.'),
     expectedVersion: z.number().int().min(1, 'رقم الإصدار المتوقع غير صالح.'),
-    idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.'),
+    idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.').max(128),
   })
   .strict();
 
 export const searchProceedingsParamsSchema = z
   .object({
     query: z.string().max(200).optional(),
-    courtId: z.string().uuid().optional(),
+    courtId: z.string().uuid('معرف المحكمة غير صالح').optional(),
     instance: z.nativeEnum(ProceedingInstance).optional(),
     status: z.nativeEnum(ProceedingStatus).optional(),
-    matterId: z.string().uuid().optional(),
+    matterId: z.string().uuid('معرف الملف غير صالح').optional(),
     includeArchived: z.boolean().optional(),
     page: z.number().int().min(1).max(MAX_SEARCH_PAGE).optional(),
     limit: z.number().int().min(1).max(100).optional(),
@@ -805,7 +805,7 @@ export const findSimilarProceedingsSchema = z
     yearLabel: z.string().trim().max(20).nullable().optional(),
     registerType: z.string().trim().max(100).nullable().optional(),
     circuit: z.string().trim().max(100).nullable().optional(),
-    excludeProceedingId: z.string().uuid().nullable().optional(),
+    excludeProceedingId: z.string().uuid('معرف القيد القضائي المستبعد غير صالح').nullable().optional(),
     limit: z.number().int().min(1).max(20).optional(),
   })
   .strict();

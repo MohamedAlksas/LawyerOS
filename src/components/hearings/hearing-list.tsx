@@ -53,12 +53,15 @@ export function HearingList({
   };
 
   const closeAndRestoreFocus = (callback: () => void) => {
+    const trigger = lastTriggerRef.current;
     callback();
-    if (lastTriggerRef.current && typeof lastTriggerRef.current.focus === 'function') {
-      requestAnimationFrame(() => {
-        lastTriggerRef.current?.focus();
-      });
-    }
+    requestAnimationFrame(() => {
+      if (trigger?.isConnected) {
+        trigger.focus();
+      } else {
+        document.getElementById('main-content')?.focus();
+      }
+    });
   };
 
   const refreshHearings = () => router.refresh();

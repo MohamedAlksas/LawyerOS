@@ -365,11 +365,14 @@ test.describe('LawOffice OS — Authentication & Security Journeys (T03)', () =>
     await page.setViewportSize({ width: 720, height: 450 });
     await page.goto('/login');
 
+    await expect(page.locator('h1')).toBeVisible();
+
     // Baseline font size inspection
     const baselineHeadingSize = await page.evaluate(() => {
       const h1 = document.querySelector('h1');
-      return h1 ? parseFloat(window.getComputedStyle(h1).fontSize) : 24;
+      return h1 ? parseFloat(window.getComputedStyle(h1).fontSize) : null;
     });
+    expect(baselineHeadingSize).not.toBeNull();
 
     // Apply 200% text scaling via root style
     await page.evaluate(() => {
@@ -378,11 +381,12 @@ test.describe('LawOffice OS — Authentication & Security Journeys (T03)', () =>
 
     const scaledHeadingSize = await page.evaluate(() => {
       const h1 = document.querySelector('h1');
-      return h1 ? parseFloat(window.getComputedStyle(h1).fontSize) : 48;
+      return h1 ? parseFloat(window.getComputedStyle(h1).fontSize) : null;
     });
+    expect(scaledHeadingSize).not.toBeNull();
 
     // Verify actual font size scaling occurred (at least 1.8x baseline to accommodate rounding)
-    expect(scaledHeadingSize).toBeGreaterThanOrEqual(baselineHeadingSize * 1.8);
+    expect(scaledHeadingSize!).toBeGreaterThanOrEqual(baselineHeadingSize! * 1.8);
 
     await expect(page.locator('#email')).toBeVisible();
     await expect(page.locator('#password')).toBeVisible();

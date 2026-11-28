@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { getDbPool, closeDbPool, checkDatabaseReadiness } from '@/lib/db';
+import { getEnv } from '@/lib/env';
 import { Pool, PoolClient } from 'pg';
 
 describe('Database Connection Pool Lifecycle & Timeout Bounds (R03, R04)', () => {
@@ -14,6 +15,7 @@ describe('Database Connection Pool Lifecycle & Timeout Bounds (R03, R04)', () =>
   afterEach(async () => {
     await closeDbPool();
     process.env = { ...originalEnv };
+    getEnv(true);
   });
 
   it('reuses the exact same singleton pool instance across multiple calls in production mode (R03)', async () => {

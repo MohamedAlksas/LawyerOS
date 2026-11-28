@@ -665,7 +665,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                         </div>
                         {d.dueDate && (
                           <div>
-                            {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.timeLabel}
+                            {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — <bdi dir="ltr">{d.timeLabel}</bdi>
                           </div>
                         )}
                       </div>
@@ -734,13 +734,13 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                           </div>
                           {t.dueDate && (
                             <div>
-                              {formatCairoDateArabic(t.dueDate)} ({t.timeLabel})
+                              {formatCairoDateArabic(t.dueDate)} (<bdi dir="ltr">{t.timeLabel}</bdi>)
                             </div>
                           )}
                         </div>
                         <button
                           type="button"
-                          disabled={completingTaskId === t.id}
+                          disabled={Boolean(completingTaskId)}
                           onClick={() => handleCompleteTask(t)}
                           className="w-full px-3 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-xs font-bold rounded-[6px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
                         >
@@ -781,7 +781,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                           </div>
                           <button
                             type="button"
-                            disabled={completingTaskId === t.id}
+                            disabled={Boolean(completingTaskId)}
                             onClick={() => handleCompleteTask(t)}
                             className="w-full px-3 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-xs font-bold rounded-[6px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
                           >

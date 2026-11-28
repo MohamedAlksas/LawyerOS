@@ -5,10 +5,21 @@ import type { Actor } from '@/modules/identity/types';
 import { hearingError } from './hearing-errors';
 import { SchedulingValidationError, type ActionResult } from './deadline-types';
 
-const PRIVATE_NO_STORE_HEADERS = {
+export const PRIVATE_NO_STORE_HEADERS = {
   'Cache-Control': 'private, no-store',
   'X-Content-Type-Options': 'nosniff',
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
 };
+
+export const MAX_SCHEDULING_JSON_BYTES = 128 * 1024; // 128 KiB
+const ALLOWED_FETCH_SITES = new Set(['same-origin', 'none']);
+
+export class PayloadTooLargeError extends Error {
+  constructor(message = 'حجم بيانات الطلب يتجاوز الحد الأقصى المسموح به (128 كيلوبايت).') {
+    super(message);
+    this.name = 'PayloadTooLargeError';
+  }
+}
 
 export function statusFromErrorCode(code: string | undefined): number {
   if (code === 'FORBIDDEN' || code === 'CROSS_MATTER_LINK_FORBIDDEN') return 403;
@@ -26,11 +37,18 @@ export function statusFromErrorCode(code: string | undefined): number {
     return 409;
   }
   if (code === 'NOT_FOUND') return 404;
+  if (code === 'PAYLOAD_TOO_LARGE') return 413;
   if (code === 'INTERNAL_ERROR') return 500;
   return 400;
 }
 
 export function schedulingHttpErrorResponse(error: unknown, mapper: (err: unknown) => ActionResult<never> = hearingError) {
+  if (error instanceof PayloadTooLargeError) {
+    return NextResponse.json(
+      { success: false, code: 'PAYLOAD_TOO_LARGE', error: error.message },
+      { status: 413, headers: PRIVATE_NO_STORE_HEADERS }
+    );
+  }
   const problem = mapper(error);
   const code = !problem.success ? problem.code : 'INTERNAL_ERROR';
   return NextResponse.json(problem, {
@@ -40,7 +58,71 @@ export function schedulingHttpErrorResponse(error: unknown, mapper: (err: unknow
 }
 
 export function isCrossSiteRequest(request: Request): boolean {
-  return request.headers.get('sec-fetch-site')?.trim().toLowerCase() === 'cross-site';
+  const secFetchSite = request.headers.get('sec-fetch-site');
+  if (secFetchSite === null) return false;
+  return !ALLOWED_FETCH_SITES.has(secFetchSite.trim().toLowerCase());
+}
+
+export async function parseBoundedJsonBody(
+  request: Request,
+  invalidBodyMessage = 'بيانات الطلب غير صالحة.'
+): Promise<Record<string, unknown>> {
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const parsedLength = Number(contentLengthHeader.trim());
+    if (Number.isFinite(parsedLength) && parsedLength > MAX_SCHEDULING_JSON_BYTES) {
+      throw new PayloadTooLargeError();
+    }
+  }
+
+  if (!request.body) {
+    throw new SchedulingValidationError(invalidBodyMessage);
+  }
+
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: false });
+  let totalBytes = 0;
+  let text = '';
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+
+      totalBytes += value.byteLength;
+      if (totalBytes > MAX_SCHEDULING_JSON_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new PayloadTooLargeError();
+      }
+
+      text += decoder.decode(value, { stream: true });
+    }
+    text += decoder.decode();
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore already released lock
+    }
+  }
+
+  if (totalBytes === 0) {
+    throw new SchedulingValidationError(invalidBodyMessage);
+  }
+
+  let body: unknown = null;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    body = null;
+  }
+
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new SchedulingValidationError(invalidBodyMessage);
+  }
+
+  return body as Record<string, unknown>;
 }
 
 export function parseQueryIntegerParam(sp: URLSearchParams, name: string): number | undefined {
@@ -131,12 +213,8 @@ export async function writeSchedulingFromRequest<T, R>(
       throw new SchedulingValidationError('صيغة البيانات غير صحيحة (يجب إرسال JSON).');
     }
 
-    const body: unknown = await request.json().catch(() => null);
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new SchedulingValidationError('بيانات الطلب غير صالحة.');
-    }
-
-    const payload: Record<string, unknown> = { ...(body as Record<string, unknown>) };
+    const body = await parseBoundedJsonBody(request, 'بيانات الطلب غير صالحة.');
+    const payload: Record<string, unknown> = { ...body };
     if (options.pathIdKey && options.pathIdValue) {
       if (options.pathIdKey in payload && payload[options.pathIdKey] !== options.pathIdValue) {
         throw new SchedulingValidationError('معرف السجل في الطلب لا يطابق المسار.');

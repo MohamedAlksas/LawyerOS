@@ -315,7 +315,7 @@ export async function listReferenceItems(
   if (!type || type === 'COURT') {
     const courts = await prisma.court.findMany({
       where: includeInactive ? undefined : { isActive: true },
-      orderBy: { name: 'asc' },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
       take: 500,
     });
     for (const c of courts) {
@@ -337,7 +337,7 @@ export async function listReferenceItems(
   if (!type || type === 'PRACTICE_AREA') {
     const areas = await prisma.practiceArea.findMany({
       where: includeInactive ? undefined : { isActive: true },
-      orderBy: { name: 'asc' },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
       take: 500,
     });
     for (const a of areas) {
@@ -358,7 +358,7 @@ export async function listReferenceItems(
   if (!type || type === 'STORAGE_LOCATION') {
     const locations = await prisma.storageLocation.findMany({
       where: includeInactive ? undefined : { isActive: true },
-      orderBy: { name: 'asc' },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
       take: 500,
     });
     for (const l of locations) {
@@ -628,7 +628,7 @@ export async function updateReferenceItem(
         if (claim.isReplay) {
           const resourceId = extractResourceId(claim);
           const dto = await getReferenceItemDTO(tx, input.type, resourceId);
-          const opVersion = extractOperationVersion(claim.resultPayload, 1);
+          const opVersion = extractOperationVersion(claim.resultPayload, dto.version);
           return { ...dto, operationVersion: opVersion };
         }
 

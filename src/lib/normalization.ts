@@ -51,10 +51,13 @@ export function normalizePhone(input: string | null | undefined): string {
   let digits = normalizeArabicDigits(input).replace(/\D/g, '');
   if (digits.startsWith('0020')) {
     const rest = digits.slice(4);
+    if (!rest) return '';
     digits = rest.startsWith('0') ? rest : '0' + rest;
-  } else if (digits.startsWith('20') && digits.length >= 11) {
+  } else if (digits.startsWith('20') && digits.length >= 10) {
     const rest = digits.slice(2);
-    digits = rest.startsWith('0') ? rest : '0' + rest;
+    if (rest.length >= 8) {
+      digits = rest.startsWith('0') ? rest : '0' + rest;
+    }
   }
   return digits;
 }

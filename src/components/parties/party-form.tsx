@@ -165,6 +165,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
           setFieldErrors(result.fieldErrors);
           setGeneralError('يرجى مراجعة الأخطاء الموضحة أدناه.');
         } else if (isAuthRecoveryCode(result.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);
           setGeneralError('انتهت الجلسة أو يلزم استكمال التحقق. سجّل الدخول في نافذة جديدة ثم أعد محاولة الحفظ الأصلي.');
         } else {
@@ -190,7 +191,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (savingRef.current || isSubmitting) return;
     if (pending) {
       await doSaveParty();
       return;
@@ -208,6 +209,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
     // In create mode: if duplicates haven't been acknowledged, perform pre-save duplicate check
     if (!isEdit && !acknowledgedDuplicates) {
+      savingRef.current = true;
       setIsSubmitting(true);
       try {
         const dupRes = await checkPartyDuplicatesAction(
@@ -216,18 +218,21 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         );
         if (dupRes.success && dupRes.data.length > 0) {
           setDuplicateWarnings(dupRes.data);
+          savingRef.current = false;
           setIsSubmitting(false);
           return;
         }
       } catch {
         // Continue to save if duplicate check fails
       }
+      savingRef.current = false;
     }
 
     await doSaveParty();
   };
 
   const handleConfirmDuplicate = async () => {
+    if (savingRef.current || isSubmitting) return;
     setAcknowledgedDuplicates(true);
     setDuplicateWarnings([]);
     await doSaveParty();
@@ -626,7 +631,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                   وثيقة إثبات الهوية (اختياري)
                 </span>
                 <p className="text-xs text-[#4D606A] mt-0.5">
-                  تُشفر بيانات الهوية الحساسة خادمياً بخوارزمية AES-256-GCM ولا تُخزن نصاً صريحاً.
+                  تُشفر بيانات الهوية الحساسة خادمياً بخوارزمية <bdi dir="ltr">AES-256-GCM</bdi> ولا تُخزن نصاً صريحاً.
                 </p>
               </div>
 
