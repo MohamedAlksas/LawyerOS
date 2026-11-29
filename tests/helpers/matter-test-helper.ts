@@ -151,50 +151,47 @@ export async function cleanupMatterFixtures(
           'ALTER TABLE public."money_transaction" DISABLE TRIGGER trg_money_transaction_balanced'
         );
 
-        try {
-          if (receipts.length > 0) {
-            await tx.receipt.deleteMany({ where: { id: { in: receipts.map((r) => r.id) } } });
-          }
-          if (allocs.length > 0) {
-            await tx.moneyAllocation.deleteMany({ where: { id: { in: allocs.map((r) => r.id) } } });
-          }
-          if (charges.length > 0) {
-            await tx.feeCharge.deleteMany({ where: { id: { in: charges.map((r) => r.id) } } });
-          }
-          if (agreements.length > 0) {
-            await tx.feeAgreement.deleteMany({ where: { id: { in: agreements.map((r) => r.id) } } });
-          }
-          await tx.$executeRaw`
-            DELETE FROM public."money_line"
-            WHERE "matter_id" = ANY(${validIds}::text[])
-               OR "transaction_id" IN (SELECT "id" FROM public."money_transaction" WHERE "matter_id" = ANY(${validIds}::text[]))
-          `;
-          if (txIds.length > 0) {
-            await tx.moneyTransaction.deleteMany({ where: { id: { in: txIds } } });
-          }
-          await tx.moneyAccount.deleteMany({ where: { matterId: { in: validIds } } });
-          await tx.$executeRawUnsafe('SET CONSTRAINTS ALL IMMEDIATE');
-        } finally {
-          await tx.$executeRawUnsafe(
-            'ALTER TABLE public."money_transaction" ENABLE TRIGGER trg_money_transaction_balanced'
-          );
-          await tx.$executeRawUnsafe('ALTER TABLE public."money_line" ENABLE TRIGGER trg_money_line_balanced');
-          await tx.$executeRawUnsafe(
-            'ALTER TABLE public."money_account" ENABLE TRIGGER trg_money_account_immutable'
-          );
-          await tx.$executeRawUnsafe(
-            'ALTER TABLE public."money_transaction" ENABLE TRIGGER trg_money_transaction_immutable'
-          );
-          await tx.$executeRawUnsafe(
-            'ALTER TABLE public."fee_agreement" ENABLE TRIGGER trg_fee_agreement_approved_immutable'
-          );
-          await tx.$executeRawUnsafe('ALTER TABLE public."money_line" ENABLE TRIGGER trg_money_line_immutable');
-          await tx.$executeRawUnsafe('ALTER TABLE public."fee_charge" ENABLE TRIGGER trg_fee_charge_immutable');
-          await tx.$executeRawUnsafe(
-            'ALTER TABLE public."money_allocation" ENABLE TRIGGER trg_money_allocation_immutable'
-          );
-          await tx.$executeRawUnsafe('ALTER TABLE public."receipt" ENABLE TRIGGER trg_receipt_immutable');
+        if (receipts.length > 0) {
+          await tx.receipt.deleteMany({ where: { id: { in: receipts.map((r) => r.id) } } });
         }
+        if (allocs.length > 0) {
+          await tx.moneyAllocation.deleteMany({ where: { id: { in: allocs.map((r) => r.id) } } });
+        }
+        if (charges.length > 0) {
+          await tx.feeCharge.deleteMany({ where: { id: { in: charges.map((r) => r.id) } } });
+        }
+        if (agreements.length > 0) {
+          await tx.feeAgreement.deleteMany({ where: { id: { in: agreements.map((r) => r.id) } } });
+        }
+        await tx.$executeRaw`
+          DELETE FROM public."money_line"
+          WHERE "matter_id" = ANY(${validIds}::text[])
+             OR "transaction_id" IN (SELECT "id" FROM public."money_transaction" WHERE "matter_id" = ANY(${validIds}::text[]))
+        `;
+        if (txIds.length > 0) {
+          await tx.moneyTransaction.deleteMany({ where: { id: { in: txIds } } });
+        }
+        await tx.moneyAccount.deleteMany({ where: { matterId: { in: validIds } } });
+        await tx.$executeRawUnsafe('SET CONSTRAINTS ALL IMMEDIATE');
+        await tx.$executeRawUnsafe(
+          'ALTER TABLE public."money_transaction" ENABLE TRIGGER trg_money_transaction_balanced'
+        );
+        await tx.$executeRawUnsafe('ALTER TABLE public."money_line" ENABLE TRIGGER trg_money_line_balanced');
+        await tx.$executeRawUnsafe(
+          'ALTER TABLE public."money_account" ENABLE TRIGGER trg_money_account_immutable'
+        );
+        await tx.$executeRawUnsafe(
+          'ALTER TABLE public."money_transaction" ENABLE TRIGGER trg_money_transaction_immutable'
+        );
+        await tx.$executeRawUnsafe(
+          'ALTER TABLE public."fee_agreement" ENABLE TRIGGER trg_fee_agreement_approved_immutable'
+        );
+        await tx.$executeRawUnsafe('ALTER TABLE public."money_line" ENABLE TRIGGER trg_money_line_immutable');
+        await tx.$executeRawUnsafe('ALTER TABLE public."fee_charge" ENABLE TRIGGER trg_fee_charge_immutable');
+        await tx.$executeRawUnsafe(
+          'ALTER TABLE public."money_allocation" ENABLE TRIGGER trg_money_allocation_immutable'
+        );
+        await tx.$executeRawUnsafe('ALTER TABLE public."receipt" ENABLE TRIGGER trg_receipt_immutable');
 
         return [
           ...agreements.map((r) => r.id),

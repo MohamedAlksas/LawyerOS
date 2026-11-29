@@ -173,7 +173,7 @@ export function useAccessibleModal(options: {
     if (!isOpen || !hasPending || isSubmitting) return;
     const frameId = requestAnimationFrame(() => {
       const submitBtn = dialogRef.current?.querySelector<HTMLButtonElement>(
-        'button[type="submit"]:not([disabled]), button[data-modal-retry="true"]:not([disabled])'
+        'button[type="submit"]:not(:disabled), button[data-modal-retry="true"]:not(:disabled)'
       );
       submitBtn?.focus();
     });
@@ -195,7 +195,7 @@ export function useAccessibleModal(options: {
         const dialog = dialogRef.current;
         if (!dialog) return;
         const focusables = dialog.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
         );
         if (focusables.length === 0) return;
         const first = focusables[0];

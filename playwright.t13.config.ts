@@ -27,7 +27,7 @@ const T13_E2E_STORAGE_ROOT = (process.env.T13_E2E_STORAGE_ROOT ??= path.join(
   os.tmpdir(),
   `lawoffice-t13-e2e-${process.pid}-${Date.now()}`
 ));
-process.env.LAWOFFICE_E2E_STORAGE_ROOT ??= T13_E2E_STORAGE_ROOT;
+process.env.LAWOFFICE_E2E_STORAGE_ROOT = T13_E2E_STORAGE_ROOT;
 
 const env = validateTestEnvironment();
 Object.assign(process.env, {

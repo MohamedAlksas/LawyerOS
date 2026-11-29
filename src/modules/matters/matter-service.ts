@@ -1409,7 +1409,12 @@ export async function updateMatterParty(
 
         if (matter.status === 'ACTIVE') {
           const otherClients = await tx.matterParty.count({
-            where: { matterId: input.matterId, role: 'CLIENT', id: { not: input.id } },
+            where: {
+              matterId: input.matterId,
+              role: 'CLIENT',
+              id: { not: input.id },
+              party: { archivedAt: null },
+            },
           });
           if (otherClients === 0) {
             throw new LastClientRequiredError();
@@ -1610,7 +1615,12 @@ export async function unlinkMatterParty(
 
       if (existing.role === 'CLIENT' && matter.status === 'ACTIVE') {
         const otherClients = await tx.matterParty.count({
-          where: { matterId: input.matterId, role: 'CLIENT', id: { not: input.id } },
+          where: {
+            matterId: input.matterId,
+            role: 'CLIENT',
+            id: { not: input.id },
+            party: { archivedAt: null },
+          },
         });
         if (otherClients === 0) {
           throw new LastClientRequiredError();

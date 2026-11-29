@@ -1,6 +1,20 @@
 import crypto from 'node:crypto';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { Prisma } from '@prisma/client';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({
+    push: vi.fn(),
+    replace: vi.fn(),
+    refresh: vi.fn(),
+    prefetch: vi.fn(),
+  }),
+  usePathname: () => '/parties/party-1',
+}));
+import { authorize } from '@/modules/identity/authorize';
+import { PartyProfileClient } from '@/components/parties/party-profile-client';
 import {
   approveFeeAgreement,
   getClientStatement,
@@ -648,5 +662,48 @@ describe('T13 Unit Tests: Finance Validation, Arabic/Latin Digits & BigInt Piast
       const msgs = Object.values((caught as FinanceValidationError).fieldErrors ?? {});
       assertArabicMessages(msgs, 'service formatZodIssues');
     }
+  });
+
+  it('gates party-finance-link by canReadFinance and authorize READ_FINANCE', () => {
+    const owner = createSyntheticActor({ role: 'OWNER' });
+    const maintainer = createSyntheticActor({ role: 'MAINTAINER' });
+    expect(authorize(owner, 'READ_FINANCE')).toBe(true);
+    expect(authorize(maintainer, 'READ_FINANCE')).toBe(false);
+
+    const sampleParty = {
+      id: crypto.randomUUID(),
+      kind: 'PERSON' as const,
+      name: 'موكل تجريبي',
+      primaryPhone: null,
+      additionalPhones: [],
+      email: null,
+      address: null,
+      notes: null,
+      identityMask: null,
+      archivedAt: null,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      version: 1,
+      powersOfAttorney: [],
+      communicationNotes: [],
+    };
+
+    const htmlHidden = renderToStaticMarkup(
+      React.createElement(PartyProfileClient, {
+        ownerId: owner.id,
+        party: sampleParty,
+        canReadFinance: false,
+      })
+    );
+    expect(htmlHidden).not.toContain('data-testid="party-finance-link"');
+
+    const htmlVisible = renderToStaticMarkup(
+      React.createElement(PartyProfileClient, {
+        ownerId: owner.id,
+        party: sampleParty,
+        canReadFinance: true,
+      })
+    );
+    expect(htmlVisible).toContain('data-testid="party-finance-link"');
   });
 });

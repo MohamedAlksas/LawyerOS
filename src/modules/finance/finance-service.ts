@@ -640,7 +640,9 @@ export async function saveFeeAgreementDraft(
     totalAmountPiastres: input.totalAmountPiastres,
     agreementDate: input.agreementDate,
     chargingMethod: input.chargingMethod,
-    agreementDocumentId: input.agreementDocumentId ?? null,
+    ...(input.agreementDocumentId !== undefined
+      ? { agreementDocumentId: input.agreementDocumentId }
+      : {}),
     notes: input.notes ?? null,
   };
 
@@ -737,17 +739,30 @@ export async function saveFeeAgreementDraft(
         }
       }
 
-      if (input.agreementDocumentId) {
+      if (
+        existing &&
+        existing.agreement_document_id !== null &&
+        input.agreementDocumentId !== existing.agreement_document_id
+      ) {
+        assertAuthorized(actor, 'READ_DOCUMENTS');
+      }
+
+      const resolvedAgreementDocumentId =
+        input.agreementDocumentId === undefined
+          ? (existing?.agreement_document_id ?? null)
+          : input.agreementDocumentId;
+
+      if (resolvedAgreementDocumentId) {
         await assertLinkableDocument(
           tx,
-          input.agreementDocumentId,
+          resolvedAgreementDocumentId,
           {
             kind: 'MATTER',
             matterId: input.matterId,
           },
           {
             allowExistingArchived:
-              existing !== null && input.agreementDocumentId === existing.agreement_document_id,
+              existing !== null && resolvedAgreementDocumentId === existing.agreement_document_id,
           }
         );
       }
@@ -765,7 +780,7 @@ export async function saveFeeAgreementDraft(
             totalAmountPiastres: totalAmount,
             agreementDate: agreementDateUtc,
             chargingMethod: input.chargingMethod,
-            agreementDocumentId: input.agreementDocumentId ?? null,
+            agreementDocumentId: resolvedAgreementDocumentId,
             notes: input.notes ?? null,
             version: nextVersion,
             updatedById: actor.id,
@@ -782,7 +797,7 @@ export async function saveFeeAgreementDraft(
             currency: EGP_CURRENCY,
             agreementDate: agreementDateUtc,
             chargingMethod: input.chargingMethod,
-            agreementDocumentId: input.agreementDocumentId ?? null,
+            agreementDocumentId: resolvedAgreementDocumentId,
             status: 'DRAFT',
             notes: input.notes ?? null,
             version: 1,
@@ -805,7 +820,7 @@ export async function saveFeeAgreementDraft(
             clientMatterPartyId: input.clientMatterPartyId,
             totalAmountPiastres: totalAmount.toString(),
             chargingMethod: input.chargingMethod,
-            agreementDocumentId: input.agreementDocumentId ?? null,
+            agreementDocumentId: resolvedAgreementDocumentId,
             status: 'DRAFT',
             version: nextVersion,
           },
@@ -1276,44 +1291,34 @@ export async function postTransaction(
         throw new FinanceValidationError('الطرف المخصص له السداد يجب أن يكون موكلاً في الملف.');
       }
 
-      const clientPartyRows = await tx.$queryRaw<
+      const sortedPartyIds = Array.from(
+        new Set([clientLink.partyId, ...(input.payerPartyId ? [input.payerPartyId] : [])])
+      ).sort();
+      const partyRows = await tx.$queryRaw<
         Array<{ id: string; name: string; archivedAt: Date | null }>
       >`
         SELECT "id", "name", "archivedAt"
         FROM public."party"
-        WHERE "id" = ${clientLink.partyId}
-        FOR NO KEY UPDATE
+        WHERE "id" = ANY(${sortedPartyIds}::text[])
+        ORDER BY "id" ASC
+        FOR SHARE
       `;
-      const clientParty = clientPartyRows[0];
+      const partyById = new Map(partyRows.map((row) => [row.id, row]));
+      const clientParty = partyById.get(clientLink.partyId);
       if (!clientParty) {
         throw new NotFoundError('الموكل المحدد غير موجود.');
       }
 
       let payerParty: { id: string; name: string };
       if (input.payerPartyId) {
-        if (input.payerPartyId === clientLink.partyId) {
-          if (clientParty.archivedAt !== null) {
-            throw new FinanceValidationError('طرف الدافع المحدد مؤرشف ولا يمكن تسجيل سداد باسمه.');
-          }
-          payerParty = { id: clientParty.id, name: clientParty.name };
-        } else {
-          const payerRows = await tx.$queryRaw<
-            Array<{ id: string; name: string; archivedAt: Date | null }>
-          >`
-            SELECT "id", "name", "archivedAt"
-            FROM public."party"
-            WHERE "id" = ${input.payerPartyId}
-            FOR NO KEY UPDATE
-          `;
-          const foundPayer = payerRows[0];
-          if (!foundPayer) {
-            throw new NotFoundError('طرف الدافع المحدد غير موجود.');
-          }
-          if (foundPayer.archivedAt !== null) {
-            throw new FinanceValidationError('طرف الدافع المحدد مؤرشف ولا يمكن تسجيل سداد باسمه.');
-          }
-          payerParty = { id: foundPayer.id, name: foundPayer.name };
+        const foundPayer = partyById.get(input.payerPartyId);
+        if (!foundPayer) {
+          throw new NotFoundError('طرف الدافع المحدد غير موجود.');
         }
+        if (foundPayer.archivedAt !== null) {
+          throw new FinanceValidationError('طرف الدافع المحدد مؤرشف ولا يمكن تسجيل سداد باسمه.');
+        }
+        payerParty = { id: foundPayer.id, name: foundPayer.name };
       } else {
         if (clientParty.archivedAt !== null) {
           throw new FinanceValidationError('الموكل المحدد مؤرشف ولا يمكن تسجيل سداد باسمه تلقائياً.');
@@ -1965,8 +1970,14 @@ export async function listFinanceOverview(
       const qOrConditions: Prisma.FeeAgreementWhereInput[] = [];
       if (qRaw) {
         qOrConditions.push({ description: { contains: qRaw, mode: 'insensitive' } });
+        qOrConditions.push({
+          charges: { some: { description: { contains: qRaw, mode: 'insensitive' } } },
+        });
         if (qDigits && qDigits !== qRaw) {
           qOrConditions.push({ description: { contains: qDigits, mode: 'insensitive' } });
+          qOrConditions.push({
+            charges: { some: { description: { contains: qDigits, mode: 'insensitive' } } },
+          });
         }
         if (qDigits) {
           qOrConditions.push({ matter: { fileCode: { contains: qDigits, mode: 'insensitive' } } });

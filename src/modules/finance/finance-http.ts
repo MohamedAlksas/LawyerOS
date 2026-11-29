@@ -50,8 +50,11 @@ export function financeHttpErrorResponse(error: unknown) {
 }
 
 export function isCrossSiteRequest(request: Request): boolean {
-  const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
-  return Boolean(secFetchSite && !ALLOWED_FETCH_SITES.has(secFetchSite));
+  const secFetchSite = request.headers.get('sec-fetch-site');
+  if (secFetchSite !== null) {
+    return !ALLOWED_FETCH_SITES.has(secFetchSite.trim().toLowerCase());
+  }
+  return false;
 }
 
 export function verifyFinanceReadOrigin(request: Request): NextResponse | null {
@@ -82,9 +85,22 @@ export function verifyFinanceMutationOrigin(request: Request): NextResponse | nu
   return null;
 }
 
+export function getSingleFinanceQueryParam(
+  sp: URLSearchParams,
+  name: string
+): string | undefined {
+  const values = sp.getAll(name);
+  if (values.length > 1) {
+    throw new FinanceValidationError('معاملات البحث أو العرض غير صالحة.', {
+      [name]: 'لا يمكن تكرار نفس معامل الاستعلام أكثر من مرة.',
+    });
+  }
+  return values[0];
+}
+
 export function parseFinanceIntegerParam(sp: URLSearchParams, name: string): number | undefined {
-  const raw = sp.get(name);
-  if (raw === null) return undefined;
+  const raw = getSingleFinanceQueryParam(sp, name);
+  if (raw === undefined) return undefined;
   const trimmed = raw.trim();
   if (trimmed === '') return undefined;
   if (!/^\d{1,9}$/.test(trimmed)) {
@@ -117,8 +133,12 @@ export async function readFinanceFromRequest<R>(
 async function readJsonBodyWithLimit(request: Request, maxBytes: number): Promise<unknown> {
   const contentLengthRaw = request.headers.get('content-length');
   if (contentLengthRaw !== null) {
-    const contentLength = Number(contentLengthRaw);
-    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    const trimmedLength = contentLengthRaw.trim();
+    if (!/^\d+$/.test(trimmedLength)) {
+      throw new FinanceValidationError('قيمة طول المحتوى غير صالحة.');
+    }
+    const contentLength = Number(trimmedLength);
+    if (!Number.isSafeInteger(contentLength) || contentLength > maxBytes) {
       throw new FinanceValidationError(
         'حجم بيانات الطلب المالي كبير جداً.',
         undefined,
@@ -127,11 +147,14 @@ async function readJsonBodyWithLimit(request: Request, maxBytes: number): Promis
     }
   }
 
-  let rawText: string;
-  if (request.body) {
-    const reader = request.body.getReader();
-    const chunks: Uint8Array[] = [];
-    let totalBytes = 0;
+  if (!request.body) {
+    throw new FinanceValidationError('بيانات الطلب غير صالحة.');
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -148,23 +171,19 @@ async function readJsonBodyWithLimit(request: Request, maxBytes: number): Promis
         chunks.push(value);
       }
     }
-    const combined = new Uint8Array(totalBytes);
-    let offset = 0;
-    for (const chunk of chunks) {
-      combined.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    rawText = new TextDecoder('utf-8').decode(combined);
-  } else {
-    rawText = await request.text();
-    if (Buffer.byteLength(rawText, 'utf8') > maxBytes) {
-      throw new FinanceValidationError(
-        'حجم بيانات الطلب المالي كبير جداً.',
-        undefined,
-        'PAYLOAD_TOO_LARGE'
-      );
-    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {}
   }
+
+  const combined = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const rawText = new TextDecoder('utf-8').decode(combined);
 
   try {
     return JSON.parse(rawText) as unknown;

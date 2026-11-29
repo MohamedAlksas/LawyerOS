@@ -111,10 +111,6 @@ function formatEgpNumber(piastresInput: bigint | string): string {
   return `${neg ? '-' : ''}${grouped}${fracStr}`;
 }
 
-function formatEgp(piastresInput: bigint | string): string {
-  return `${formatEgpNumber(piastresInput)} ج.م.`;
-}
-
 function EgpAmount({ piastres }: { piastres: bigint | string }) {
   return (
     <span className="whitespace-nowrap">
@@ -128,9 +124,16 @@ function isAuthErrorResponse(status: number, code?: string): boolean {
     status === 401 ||
     code === 'UNAUTHENTICATED' ||
     code === 'SESSION_EXPIRED' ||
+    code === 'SESSION_INACTIVE' ||
     code === 'MFA_REQUIRED'
   );
 }
+
+type FinancePromptModalState =
+  | { kind: 'pendingOpAlert' }
+  | { kind: 'confirmMatterChange'; nextMatterId: string }
+  | { kind: 'confirmCancelFrozenPayment' }
+  | null;
 
 interface DraftInstallmentRow {
   key: string;
@@ -173,10 +176,11 @@ export function FinanceWorkspace({
     lockedMatterId || initialOverview.selectedMatterSummary?.matterId || ''
   );
   const [isLoadingOverview, setIsLoadingOverview] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<React.ReactNode | null>(null);
+  const [actionNotice, setActionNotice] = useState<React.ReactNode | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [promptModal, setPromptModal] = useState<FinancePromptModalState>(null);
 
   // Draft fee agreement form (supports create & DRAFT update)
   const [showDraftForm, setShowDraftForm] = useState(false);
@@ -251,8 +255,15 @@ export function FinanceWorkspace({
   const errorBannerRef = useRef<HTMLDivElement>(null);
   const receiptModalRef = useRef<HTMLDivElement>(null);
   const closeReceiptBtnRef = useRef<HTMLButtonElement>(null);
+  const promptModalRef = useRef<HTMLDivElement>(null);
+  const promptDismissBtnRef = useRef<HTMLButtonElement>(null);
+  const promptReturnFocusRef = useRef<HTMLElement | null>(null);
   const submitBtnRef = useRef<HTMLButtonElement>(null);
   const lastFocusRef = useRef<HTMLElement | null>(null);
+
+  const saveDraftSubmittingRef = useRef(false);
+  const approveSubmittingRef = useRef(false);
+  const paymentSubmittingRef = useRef(false);
 
   const overviewGenRef = useRef(0);
   const statementGenRef = useRef(0);
@@ -293,6 +304,17 @@ export function FinanceWorkspace({
     dialogRef: receiptModalRef,
     initialFocusRef: closeReceiptBtnRef,
     returnFocusRef: lastFocusRef,
+  });
+
+  useAccessibleModal({
+    isOpen: Boolean(promptModal),
+    hasPending: false,
+    onClose: () => {
+      setPromptModal(null);
+    },
+    dialogRef: promptModalRef,
+    initialFocusRef: promptDismissBtnRef,
+    returnFocusRef: promptReturnFocusRef,
   });
 
   const focusFirstErrorTarget = (errors: Record<string, string>) => {
@@ -478,6 +500,8 @@ export function FinanceWorkspace({
   };
 
   const submitDraftRequest = async (payload: Record<string, unknown>) => {
+    if (saveDraftSubmittingRef.current) return;
+    saveDraftSubmittingRef.current = true;
     setIsSavingDraft(true);
     setActionError(null);
     setActionNotice(null);
@@ -533,13 +557,14 @@ export function FinanceWorkspace({
       setFrozenDraftPayload(payload);
       setActionError('انقطع الاتصال أثناء حفظ مسودة الاتفاق. أعد المحاولة بنفس البيانات دون تكرار.');
     } finally {
+      saveDraftSubmittingRef.current = false;
       setIsSavingDraft(false);
     }
   };
 
   const handleSaveDraft = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteFinance || effectiveReadOnly || isSavingDraft) return;
+    if (!canWriteFinance || effectiveReadOnly || saveDraftSubmittingRef.current || isSavingDraft) return;
     if (frozenDraftPayload) {
       await submitDraftRequest(frozenDraftPayload);
       return;
@@ -635,6 +660,8 @@ export function FinanceWorkspace({
     installments: Array<{ description: string; dueDate: string | null; amountPiastres: string }>;
     idempotencyKey: string;
   }) => {
+    if (approveSubmittingRef.current) return;
+    approveSubmittingRef.current = true;
     setIsApproving(true);
     setActionError(null);
     setActionNotice(null);
@@ -688,12 +715,13 @@ export function FinanceWorkspace({
       setFrozenApprovePayload(payload);
       setActionError('انقطع الاتصال أثناء اعتماد الاتفاق. يمكنك إعادة المحاولة بنفس الطلب دون تكرار.');
     } finally {
+      approveSubmittingRef.current = false;
       setIsApproving(false);
     }
   };
 
   const handleApproveAgreement = async (ag: FeeAgreementDTO) => {
-    if (!canWriteFinance || effectiveReadOnly || isApproving) return;
+    if (!canWriteFinance || effectiveReadOnly || approveSubmittingRef.current || isApproving) return;
     if (frozenApprovePayload && frozenApprovePayload.feeAgreementId === ag.id) {
       await submitApproveRequest(frozenApprovePayload);
       return;
@@ -732,7 +760,10 @@ export function FinanceWorkspace({
 
     if (sum !== BigInt(ag.totalAmountPiastres)) {
       setActionError(
-        `مجموع الأقساط (${formatEgp(sum)}) يجب أن يساوي إجمالي الاتفاق (${formatEgp(ag.totalAmountPiastres)}).`
+        <>
+          مجموع الأقساط (<EgpAmount piastres={sum} />) يجب أن يساوي إجمالي الاتفاق (
+          <EgpAmount piastres={ag.totalAmountPiastres} />).
+        </>
       );
       focusFirstErrorTarget({});
       return;
@@ -796,6 +827,8 @@ export function FinanceWorkspace({
     parsedPaymentAmount !== null ? totalEligibleDue - parsedPaymentAmount : null;
 
   const submitPaymentRequest = async (payload: Record<string, unknown>) => {
+    if (paymentSubmittingRef.current) return;
+    paymentSubmittingRef.current = true;
     setIsPostingPayment(true);
     setActionError(null);
     setActionNotice(null);
@@ -849,7 +882,11 @@ export function FinanceWorkspace({
       setPayDate(getCairoTodayDateString());
       setChargeAllocations({});
       setActionNotice(
-        `تم تحصيل ${formatEgp(data.receipt.amountPiastres)} وإصدار الإيصال رقم ${data.receipt.receiptNumber}. باقي الأتعاب: ${formatEgp(data.matterSummary.feesDuePiastres)}.`
+        <>
+          تم تحصيل <EgpAmount piastres={data.receipt.amountPiastres} /> وإصدار الإيصال رقم{' '}
+          <bdi dir="ltr">{data.receipt.receiptNumber}</bdi>. باقي الأتعاب:{' '}
+          <EgpAmount piastres={data.matterSummary.feesDuePiastres} />.
+        </>
       );
       receiptGenRef.current += 1;
       setActiveReceipt(data.receipt);
@@ -859,13 +896,14 @@ export function FinanceWorkspace({
       setFrozenPaymentPayload(payload);
       setActionError('انقطع الاتصال قبل تأكيد الحفظ. اضغط "إعادة المحاولة بنفس الطلب" لضمان عدم التكرار.');
     } finally {
+      paymentSubmittingRef.current = false;
       setIsPostingPayment(false);
     }
   };
 
   const handleSubmitPayment = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteFinance || effectiveReadOnly || isPostingPayment) return;
+    if (!canWriteFinance || effectiveReadOnly || paymentSubmittingRef.current || isPostingPayment) return;
 
     if (frozenPaymentPayload) {
       await submitPaymentRequest(frozenPaymentPayload);
@@ -913,7 +951,10 @@ export function FinanceWorkspace({
     if (!parsedPaymentAmount || effectiveAllocTotal !== parsedPaymentAmount) {
       setFieldErrors({ 'pay-amount-egp-input': 'لا يطابق مجموع التوزيعات' });
       setActionError(
-        `مجموع التوزيع على البنود (${formatEgp(effectiveAllocTotal)}) يجب أن يطابق مبلغ الدفعة (${formatEgp(parsedPaymentAmount ?? 0n)}).`
+        <>
+          مجموع التوزيع على البنود (<EgpAmount piastres={effectiveAllocTotal} />) يجب أن يطابق مبلغ الدفعة (
+          <EgpAmount piastres={parsedPaymentAmount ?? 0n} />).
+        </>
       );
       focusFirstErrorTarget({ 'pay-amount-egp-input': 'لا يطابق مجموع التوزيعات' });
       return;
@@ -1019,6 +1060,36 @@ export function FinanceWorkspace({
     }
   };
 
+  const applyMatterFilterChange = (nextId: string) => {
+    setSelectedMatterId(nextId);
+    setStatementClientKey('');
+    setLoadedStatement(null);
+    setChargeAllocations({});
+    setApprovingAgreementId(null);
+    if (hasUnsavedInput) {
+      resetDraftFormState();
+      setPayAmountEgp('');
+      setPayReference('');
+      setPayDescription('');
+      setFieldErrors({});
+      setActionError(null);
+      setActionNotice(null);
+    }
+    if (nextId) {
+      setPayMatterId(nextId);
+      if (editingAgreementId === null || hasUnsavedInput) {
+        setDraftMatterId(nextId);
+      }
+      const m = matterOptions.find((item) => item.matterId === nextId);
+      const firstCid = m?.clients[0]?.clientMatterPartyId || '';
+      setPayClientId(firstCid);
+      if (editingAgreementId === null || hasUnsavedInput) {
+        setDraftClientId(firstCid);
+      }
+    }
+    void refreshOverview(nextId, null);
+  };
+
   return (
     <div className="space-y-6" data-testid="finance-workspace">
       {/* Scope Filter Bar */}
@@ -1038,47 +1109,16 @@ export function FinanceWorkspace({
                   frozenDraftPayload !== null ||
                   frozenApprovePayload !== null
                 ) {
-                  window.alert(
-                    'توجد عملية معلقة لم تتأكد نتيجتها بعد. يرجى إعادة المحاولة أو بدء طلب جديد أولاً.'
-                  );
+                  promptReturnFocusRef.current = e.currentTarget;
+                  setPromptModal({ kind: 'pendingOpAlert' });
                   return;
                 }
-                if (
-                  hasUnsavedInput &&
-                  !window.confirm(
-                    'توجد تعديلات أو مسودات غير محفوظة. هل تريد متابعة تغيير الملف وتجاهل التعديلات الحالية؟'
-                  )
-                ) {
-                  return;
-                }
-                const nextId = e.target.value;
-                setSelectedMatterId(nextId);
-                setStatementClientKey('');
-                setLoadedStatement(null);
-                setChargeAllocations({});
-                setApprovingAgreementId(null);
                 if (hasUnsavedInput) {
-                  resetDraftFormState();
-                  setPayAmountEgp('');
-                  setPayReference('');
-                  setPayDescription('');
-                  setFieldErrors({});
-                  setActionError(null);
-                  setActionNotice(null);
+                  promptReturnFocusRef.current = e.currentTarget;
+                  setPromptModal({ kind: 'confirmMatterChange', nextMatterId: e.target.value });
+                  return;
                 }
-                if (nextId) {
-                  setPayMatterId(nextId);
-                  if (editingAgreementId === null || hasUnsavedInput) {
-                    setDraftMatterId(nextId);
-                  }
-                  const m = matterOptions.find((item) => item.matterId === nextId);
-                  const firstCid = m?.clients[0]?.clientMatterPartyId || '';
-                  setPayClientId(firstCid);
-                  if (editingAgreementId === null || hasUnsavedInput) {
-                    setDraftClientId(firstCid);
-                  }
-                }
-                void refreshOverview(nextId, null);
+                applyMatterFilterChange(e.target.value);
               }}
               className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
             >
@@ -1143,16 +1183,9 @@ export function FinanceWorkspace({
                   type="button"
                   data-testid="cancel-frozen-payment-button"
                   disabled={isPostingPayment}
-                  onClick={() => {
-                    if (
-                      window.confirm(
-                        'قد تكون الدفعة السابقة قيد المعالجة أو نُفذت على الخادم. هل تريد فعلاً إلغاء إعادة المحاولة وتعديل البيانات بمفتاح طلب جديد؟'
-                      )
-                    ) {
-                      setFrozenPaymentPayload(null);
-                      setPaymentIdempotencyKey(createClientIdempotencyKey());
-                      setActionError(null);
-                    }
+                  onClick={(e) => {
+                    promptReturnFocusRef.current = e.currentTarget;
+                    setPromptModal({ kind: 'confirmCancelFrozenPayment' });
                   }}
                   className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
                 >
@@ -1864,7 +1897,7 @@ export function FinanceWorkspace({
                             قسط #{ch.installmentNumber}: {ch.description}
                           </span>
                           {ch.dueDate && (
-                            <span className="text-[#4D606A] mr-2">
+                            <span className="text-[#4D606A] ms-2">
                               (استحقاق: <bdi dir="ltr">{ch.dueDate}</bdi>)
                             </span>
                           )}
@@ -2355,8 +2388,8 @@ export function FinanceWorkspace({
                         قسط #{ch.installmentNumber}: {ch.description}
                       </span>
                       {ch.dueDate && (
-                        <span className="text-[#4D606A] mr-2">
-                          (استحقاق: <bdi dir="ltr">{ch.dueDate}</bdi>)
+                        <span className="text-[#4D606A] ms-2">
+                          (استحقاق: {formatCairoDateArabic(ch.dueDate)})
                         </span>
                       )}
                     </div>
@@ -2394,7 +2427,7 @@ export function FinanceWorkspace({
                       <p className="text-[#4D606A] [overflow-wrap:anywhere]">
                         <span>{tx.description}</span>
                         <span aria-hidden="true"> • </span>
-                        <span>التاريخ: <bdi dir="ltr">{tx.transactionDate}</bdi></span>
+                        <span>التاريخ: {formatCairoDateArabic(tx.transactionDate)}</span>
                         {tx.paymentMethod && (
                           <>
                             <span aria-hidden="true"> • </span>
@@ -2544,6 +2577,7 @@ export function FinanceWorkspace({
         renderModalPortal(
           <div
             role="presentation"
+            data-printable-modal="true"
             onClick={(e) => {
               if (e.target === e.currentTarget) {
                 setActiveReceipt(null);
@@ -2690,6 +2724,94 @@ export function FinanceWorkspace({
                   <IconDocument className="w-4 h-4" />
                   <span>طباعة الإيصال</span>
                 </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+      {/* Accessible Arabic Notice / Confirmation Modal */}
+      {promptModal &&
+        renderModalPortal(
+          <div
+            role="presentation"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setPromptModal(null);
+              }
+            }}
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
+          >
+            <div
+              ref={promptModalRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="finance-prompt-dialog-title"
+              aria-describedby="finance-prompt-dialog-desc"
+              data-testid="finance-prompt-dialog"
+              dir="rtl"
+              lang="ar-EG"
+              className="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md w-full p-5 shadow-xl space-y-4 my-auto"
+            >
+              <h2 id="finance-prompt-dialog-title" className="text-base font-bold text-[#172A35]">
+                {promptModal.kind === 'pendingOpAlert'
+                  ? 'عملية معلقة قيد الانتظار'
+                  : promptModal.kind === 'confirmMatterChange'
+                  ? 'تجاهل التعديلات غير المحفوظة'
+                  : 'إلغاء إعادة المحاولة وتعديل الدفعة'}
+              </h2>
+              <p id="finance-prompt-dialog-desc" className="text-sm text-[#4D606A] leading-relaxed">
+                {promptModal.kind === 'pendingOpAlert'
+                  ? 'توجد عملية معلقة لم تتأكد نتيجتها بعد. يرجى إعادة المحاولة أو بدء طلب جديد أولاً.'
+                  : promptModal.kind === 'confirmMatterChange'
+                  ? 'توجد تعديلات أو مسودات غير محفوظة. هل تريد متابعة تغيير الملف وتجاهل التعديلات الحالية؟'
+                  : 'قد تكون الدفعة السابقة قيد المعالجة أو نُفذت على الخادم. هل تريد فعلاً إلغاء إعادة المحاولة وتعديل البيانات بمفتاح طلب جديد؟'}
+              </p>
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
+                {promptModal.kind === 'pendingOpAlert' ? (
+                  <button
+                    ref={promptDismissBtnRef}
+                    type="button"
+                    data-testid="finance-prompt-dismiss-button"
+                    onClick={() => setPromptModal(null)}
+                    className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                  >
+                    حسناً
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      ref={promptDismissBtnRef}
+                      type="button"
+                      data-testid="finance-prompt-cancel-button"
+                      onClick={() => setPromptModal(null)}
+                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] border border-[#D5DFE3] text-[#172A35] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                    >
+                      {promptModal.kind === 'confirmMatterChange'
+                        ? 'البقاء في الملف الحالي'
+                        : 'العودة والاحتفاظ بالطلب'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="finance-prompt-confirm-button"
+                      onClick={() => {
+                        const current = promptModal;
+                        setPromptModal(null);
+                        if (current.kind === 'confirmMatterChange') {
+                          applyMatterFilterChange(current.nextMatterId);
+                        } else if (current.kind === 'confirmCancelFrozenPayment') {
+                          setFrozenPaymentPayload(null);
+                          setPaymentIdempotencyKey(createClientIdempotencyKey());
+                          setActionError(null);
+                        }
+                      }}
+                      className="px-4 py-2 bg-[#A4262C] hover:bg-[#8A1F24] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                    >
+                      {promptModal.kind === 'confirmMatterChange'
+                        ? 'متابعة وتجاهل التعديلات'
+                        : 'إلغاء وتعديل الدفعة'}
+                    </button>
+                  </>
+                )}
               </div>
             </div>
           </div>

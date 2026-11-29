@@ -74,6 +74,7 @@ export default async function PartyDetailPage({ params }: PartyDetailPageProps) 
   }
 
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+  const canReadFinance = authorize(actor, 'READ_FINANCE');
   let availablePoaDocuments: LinkableDocumentSummary[] = [];
   let poaDocumentsError: string | undefined;
   if (!party.archivedAt && canReadDocuments) {
@@ -132,6 +133,7 @@ export default async function PartyDetailPage({ params }: PartyDetailPageProps) 
         party={party}
         ownerId={actor.id}
         canReadDocuments={canReadDocuments}
+        canReadFinance={canReadFinance}
         availablePoaDocuments={availablePoaDocuments}
         poaDocumentsError={poaDocumentsError}
       />

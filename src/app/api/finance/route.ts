@@ -1,4 +1,5 @@
 import {
+  getSingleFinanceQueryParam,
   parseFinanceIntegerParam,
   readFinanceFromRequest,
 } from '@/modules/finance/finance-http';
@@ -9,10 +10,12 @@ export async function GET(request: Request) {
     const sp = new URL(request.url).searchParams;
     const page = parseFinanceIntegerParam(sp, 'page');
     const limit = parseFinanceIntegerParam(sp, 'limit');
+    const matterId = getSingleFinanceQueryParam(sp, 'matterId');
+    const q = getSingleFinanceQueryParam(sp, 'q');
 
     return listFinanceOverview(actor, {
-      ...(sp.get('matterId') ? { matterId: sp.get('matterId')! } : {}),
-      ...(sp.get('q') ? { q: sp.get('q')! } : {}),
+      ...(matterId ? { matterId } : {}),
+      ...(q ? { q } : {}),
       ...(page !== undefined ? { page } : {}),
       ...(limit !== undefined ? { limit } : {}),
     });

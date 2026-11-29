@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { NextRequest } from 'next/server';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import * as identityAuthorize from '@/modules/identity/authorize';
+import { AuthorizationError } from '@/modules/identity/types';
 import { getAuth, getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { getEnv } from '@/lib/env';
@@ -255,7 +257,9 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     }
     getEnv(true);
     if (dedicated) {
-      await dedicated.drop().catch(() => {});
+      await dedicated.drop().catch((err) => {
+        console.warn('[t13-finance-ledger.test] dedicated.drop() failed:', err);
+      });
     }
   }, 30000);
   it('T13-TC-01..03: 15,000 draft -> no balance -> 6,000+9,000 approval -> 5,000 payment (10,000 due) -> replay/mismatch/reprint', async () => {
@@ -1324,24 +1328,53 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       getClientStatement(owner, { clientMatterPartyId: opponentMp.id })
     ).rejects.toThrow(ScopeMismatchError);
 
-    // Create a non-CLIENT-linked FeeAgreement row via SQL (bypassing service role check) to prove unlinkMatterParty guards non-CLIENT against P2003 too
+    // DB trigger prevents creating a FeeAgreement directly on a non-CLIENT party link
     const oppAgId = crypto.randomUUID();
-    await prisma.feeAgreement.create({
-      data: {
-        id: oppAgId,
-        matterId: guardMatterId,
-        clientMatterPartyId: opponentMp.id,
-        description: 'ربط مباشر لاختبار حراسة فك الارتباط',
-        totalAmountPiastres: 10000n,
-        currency: 'EGP',
-        agreementDate: new Date('2026-11-27T00:00:00.000Z'),
-        chargingMethod: 'FIXED',
-        status: 'DRAFT',
-        version: 1,
-        createdById: owner.id,
-        updatedById: owner.id,
-      },
-    });
+    await expect(
+      prisma.feeAgreement.create({
+        data: {
+          id: oppAgId,
+          matterId: guardMatterId,
+          clientMatterPartyId: opponentMp.id,
+          description: 'ربط مرفوض على خصم',
+          totalAmountPiastres: 10000n,
+          currency: 'EGP',
+          agreementDate: new Date('2026-11-27T00:00:00.000Z'),
+          chargingMethod: 'FIXED',
+          status: 'DRAFT',
+          version: 1,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      })
+    ).rejects.toThrow(/does not belong to a CLIENT/i);
+
+    // Simulate a legacy non-CLIENT-linked FeeAgreement row (bypassing trigger once) to prove unlinkMatterParty guards non-CLIENT against P2003 too
+    await prisma.$executeRawUnsafe(
+      'ALTER TABLE public."fee_agreement" DISABLE TRIGGER trg_fee_agreement_integrity'
+    );
+    try {
+      await prisma.feeAgreement.create({
+        data: {
+          id: oppAgId,
+          matterId: guardMatterId,
+          clientMatterPartyId: opponentMp.id,
+          description: 'ربط مباشر لاختبار حراسة فك الارتباط',
+          totalAmountPiastres: 10000n,
+          currency: 'EGP',
+          agreementDate: new Date('2026-11-27T00:00:00.000Z'),
+          chargingMethod: 'FIXED',
+          status: 'DRAFT',
+          version: 1,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+    } finally {
+      await prisma.$executeRawUnsafe(
+        'ALTER TABLE public."fee_agreement" ENABLE TRIGGER trg_fee_agreement_integrity'
+      );
+    }
     await expect(
       unlinkMatterParty(owner, {
         matterId: guardMatterId,
@@ -2216,8 +2249,8 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     await expect(
       dedicated.pool.query(
         `INSERT INTO public."money_transaction"
-           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","created_by_id")
-         VALUES ($1, 'REVERSAL', 'DRAFT', CURRENT_DATE, 'EGP', 10000, 'عكس بدون مرجع', $2)`,
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","created_by_id")
+         VALUES ($1, 'REVERSAL', 'DRAFT', CURRENT_DATE, 'EGP', 10000, 'عكس بدون مرجع', 'سبب عكس تجريبي', $2)`,
         [crypto.randomUUID(), owner.id]
       )
     ).rejects.toThrow(/money_transaction_reversal_kind_check/i);
@@ -2225,18 +2258,30 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     await expect(
       dedicated.pool.query(
         `INSERT INTO public."money_transaction"
-           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reversal_of_id","created_by_id")
-         VALUES ($1, 'FEE_PAYMENT', 'DRAFT', CURRENT_DATE, 'EGP', 10000, 'نوع غير عكسي بمرجع عكس', $2, $3)`,
-        [crypto.randomUUID(), m1Pay.transaction.id, owner.id]
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","matter_id","description","reversal_of_id","created_by_id")
+         VALUES ($1, 'FEE_PAYMENT', 'DRAFT', CURRENT_DATE, 'EGP', $2, $3, 'نوع غير عكسي بمرجع عكس', $4, $5)`,
+        [
+          crypto.randomUUID(),
+          m1Pay.transaction.totalAmountPiastres,
+          m1Pay.transaction.matterId,
+          m1Pay.transaction.id,
+          owner.id,
+        ]
       )
     ).rejects.toThrow(/money_transaction_reversal_kind_check/i);
 
     await expect(
       dedicated.pool.query(
         `INSERT INTO public."money_transaction"
-           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","refund_of_id","created_by_id")
-         VALUES ($1, 'FEE_PAYMENT', 'DRAFT', CURRENT_DATE, 'EGP', 10000, 'مرجع رد على غير رد', $2, $3)`,
-        [crypto.randomUUID(), m1Pay.transaction.id, owner.id]
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","matter_id","description","refund_of_id","created_by_id")
+         VALUES ($1, 'FEE_PAYMENT', 'DRAFT', CURRENT_DATE, 'EGP', $2, $3, 'مرجع رد على غير رد', $4, $5)`,
+        [
+          crypto.randomUUID(),
+          m1Pay.transaction.totalAmountPiastres,
+          m1Pay.transaction.matterId,
+          m1Pay.transaction.id,
+          owner.id,
+        ]
       )
     ).rejects.toThrow(/money_transaction_refund_kind_check/i);
 
@@ -2251,9 +2296,9 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     await expect(
       dedicated.pool.query(
         `INSERT INTO public."money_transaction"
-           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reversal_of_id","created_by_id")
-         VALUES ($1, 'REVERSAL', 'DRAFT', CURRENT_DATE, 'EGP', 50000, 'عكس مسودة', $2, $3)`,
-        [crypto.randomUUID(), draftTxId, owner.id]
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","matter_id","reversal_of_id","created_by_id")
+         VALUES ($1, 'REVERSAL', 'DRAFT', CURRENT_DATE, 'EGP', 50000, 'عكس مسودة', 'سبب عكس مسودة', $2, $3, $4)`,
+        [crypto.randomUUID(), guardM1Id, draftTxId, owner.id]
       )
     ).rejects.toThrow(/Cannot reverse a non-POSTED money_transaction/i);
 
@@ -2264,8 +2309,8 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       await reversalClient.query('BEGIN');
       await reversalClient.query(
         `INSERT INTO public."money_transaction"
-           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","reversal_of_id","posted_by_id","posted_at","created_by_id")
-         VALUES ($1, 'REVERSAL', 'POSTED', CURRENT_DATE, 'EGP', 200000, 'قيد عكسي أول', $2, $3, $4, NOW(), $4)`,
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","matter_id","reversal_of_id","posted_by_id","posted_at","created_by_id")
+         VALUES ($1, 'REVERSAL', 'POSTED', CURRENT_DATE, 'EGP', 200000, 'قيد عكسي أول', 'سبب عكس قيد أول', $2, $3, $4, NOW(), $4)`,
         [rev1Id, guardM1Id, m1Pay.transaction.id, owner.id]
       );
       await reversalClient.query(
@@ -2286,8 +2331,8 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       await expect(
         reversalClient.query(
           `INSERT INTO public."money_transaction"
-             ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","reversal_of_id","created_by_id")
-           VALUES ($1, 'REVERSAL', 'DRAFT', CURRENT_DATE, 'EGP', 200000, 'عكس العكس', $2, $3, $4)`,
+             ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","matter_id","reversal_of_id","created_by_id")
+           VALUES ($1, 'REVERSAL', 'DRAFT', CURRENT_DATE, 'EGP', 200000, 'عكس العكس', 'سبب عكس العكس', $2, $3, $4)`,
           [crypto.randomUUID(), guardM1Id, rev1Id, owner.id]
         )
       ).rejects.toThrow(/Cannot reverse a REVERSAL money_transaction/i);
@@ -2621,5 +2666,524 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       '2027-03-01',
       null,
     ]);
+  });
+
+  it('T13-AUDIT-FOLLOWUP-GUARDS: Enforces 20261128020000 DB triggers/checks and Track A service/HTTP guards', async () => {
+    const prisma = getPrismaClient();
+
+    // Seed isolated matters + non-CLIENT matter_party + approved agreements + payment
+    const m1 = await openMatter(owner, {
+      title: 'ملف تدقيق الترحيل أ',
+      kind: 'LITIGATION',
+      initialClientId: clientAPartyId,
+      idempotencyKey: `af-m1-${crypto.randomUUID()}`,
+    });
+    const m1Id = m1.matter.id;
+    const m1ClientMpId = m1.matter.parties!.find((p) => p.partyId === clientAPartyId)!.id;
+    const m1OpponentMp = await linkMatterParty(owner, {
+      matterId: m1Id,
+      partyId: thirdPartyPayerId,
+      role: 'OPPONENT',
+      idempotencyKey: `af-m1-opp-${crypto.randomUUID()}`,
+    });
+
+    const m2 = await openMatter(owner, {
+      title: 'ملف تدقيق الترحيل ب',
+      kind: 'CONSULTATION',
+      initialClientId: clientBPartyId,
+      idempotencyKey: `af-m2-${crypto.randomUUID()}`,
+    });
+    const m2Id = m2.matter.id;
+    const m2ClientMpId = m2.matter.parties!.find((p) => p.partyId === clientBPartyId)!.id;
+
+    const ag1Draft = await saveFeeAgreementDraft(owner, {
+      matterId: m1Id,
+      clientMatterPartyId: m1ClientMpId,
+      description: 'اتفاق تدقيق المتابعة الأول',
+      totalAmountPiastres: '300000',
+      agreementDate: '2026-11-28',
+      chargingMethod: 'INSTALLMENTS',
+      idempotencyKey: `af-d1-${crypto.randomUUID()}`,
+    });
+    const ag1App = await approveFeeAgreement(owner, {
+      feeAgreementId: ag1Draft.id,
+      expectedVersion: ag1Draft.version,
+      installments: [
+        { description: 'قسط محكمة الاستئناف المميز', dueDate: '2026-12-20', amountPiastres: '300000' },
+      ],
+      idempotencyKey: `af-a1-${crypto.randomUUID()}`,
+    });
+    const ag1Charge = ag1App.charges[0];
+    const m1RecvAcctId = ag1App.transaction.lines.find((l) => l.accountType === 'FEE_RECEIVABLE')!.accountId;
+
+    const m1Pay = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId: m1Id,
+      clientMatterPartyId: m1ClientMpId,
+      transactionDate: '2026-11-28',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '100000',
+      allocations: [{ feeChargeId: ag1Charge.id, amountPiastres: '100000' }],
+      idempotencyKey: `af-p1-${crypto.randomUUID()}`,
+    });
+    const m1CashAcctId = m1Pay.transaction.lines.find((l) => l.accountType === 'CASH_CLEARING')!.accountId;
+    const m1CreditRecvLine = m1Pay.transaction.lines.find((l) => l.accountType === 'FEE_RECEIVABLE')!;
+    const m1ApplyAlloc = m1Pay.transaction.allocations[0];
+
+    const ag2Draft = await saveFeeAgreementDraft(owner, {
+      matterId: m2Id,
+      clientMatterPartyId: m2ClientMpId,
+      description: 'اتفاق تدقيق المتابعة الثاني',
+      totalAmountPiastres: '100000',
+      agreementDate: '2026-11-28',
+      chargingMethod: 'FIXED',
+      idempotencyKey: `af-d2-${crypto.randomUUID()}`,
+    });
+    const ag2App = await approveFeeAgreement(owner, {
+      feeAgreementId: ag2Draft.id,
+      expectedVersion: ag2Draft.version,
+      idempotencyKey: `af-a2-${crypto.randomUUID()}`,
+    });
+    const m2RecvAcctId = ag2App.transaction.lines.find((l) => l.accountType === 'FEE_RECEIVABLE')!.accountId;
+    const m2BasisAcctId = ag2App.transaction.lines.find((l) => l.accountType === 'FEE_BASIS')!.accountId;
+
+    // 1. trg_assert_fee_agreement_charges: DRAFT or mismatched approved_transaction_id rejected
+    const draftChargeTxId = crypto.randomUUID();
+    const draftChargeLineId = crypto.randomUUID();
+    await dedicated.pool.query(
+      `INSERT INTO public."money_transaction"
+         ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","created_by_id")
+       VALUES ($1, 'FEE_CHARGE', 'DRAFT', CURRENT_DATE, 'EGP', 100000, 'مسودة قيد أتعاب', $2, $3)`,
+      [draftChargeTxId, m1Id, owner.id]
+    );
+    await dedicated.pool.query(
+      `INSERT INTO public."money_line"
+         ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id")
+       VALUES ($1, $2, $3, 'DEBIT', 100000, 'EGP', $4, $5)`,
+      [draftChargeLineId, draftChargeTxId, m1RecvAcctId, m1Id, m1ClientMpId]
+    );
+
+    const agBadTxClient = await dedicated.pool.connect();
+    try {
+      await agBadTxClient.query('BEGIN');
+      const badAgId = crypto.randomUUID();
+      await agBadTxClient.query(
+        `INSERT INTO public."fee_agreement"
+           ("id","matter_id","client_matter_party_id","description","total_amount_piastres","currency","agreement_date","charging_method","status","approved_transaction_id","approved_at","approved_by_id","version","created_by_id","updated_by_id","updated_at")
+         VALUES ($1, $2, $3, 'اتفاق بقيد مسودة', 100000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+        [badAgId, m1Id, m1ClientMpId, draftChargeTxId, owner.id]
+      );
+      await agBadTxClient.query(
+        `INSERT INTO public."fee_charge"
+           ("id","fee_agreement_id","matter_id","client_matter_party_id","installment_number","description","amount_piastres","currency","receivable_line_id","created_by_id")
+         VALUES ($1, $2, $3, $4, 1, 'قسط مسودة', 100000, 'EGP', $5, $6)`,
+        [crypto.randomUUID(), badAgId, m1Id, m1ClientMpId, draftChargeLineId, owner.id]
+      );
+      await expect(agBadTxClient.query('COMMIT')).rejects.toThrow(
+        /must be a POSTED FEE_CHARGE for matching matter_id and total_amount_piastres/i
+      );
+    } finally {
+      await agBadTxClient.query('ROLLBACK').catch(() => {});
+      agBadTxClient.release();
+    }
+
+    const otherMatterPostTxId = crypto.randomUUID();
+    const otherMatterClient = await dedicated.pool.connect();
+    try {
+      await otherMatterClient.query('BEGIN');
+      await otherMatterClient.query(
+        `INSERT INTO public."money_transaction"
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","posted_by_id","posted_at","created_by_id")
+         VALUES ($1, 'FEE_CHARGE', 'POSTED', CURRENT_DATE, 'EGP', 100000, 'قيد أتعاب ملف آخر', $2, $3, NOW(), $3)`,
+        [otherMatterPostTxId, m2Id, owner.id]
+      );
+      await otherMatterClient.query(
+        `INSERT INTO public."money_line"
+           ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id")
+         VALUES ($1, $3, $4, 'DEBIT', 100000, 'EGP', $5, $6),
+                ($2, $3, $7, 'CREDIT', 100000, 'EGP', $5, $6)`,
+        [
+          crypto.randomUUID(),
+          crypto.randomUUID(),
+          otherMatterPostTxId,
+          m2RecvAcctId,
+          m2Id,
+          m2ClientMpId,
+          m2BasisAcctId,
+        ]
+      );
+      await otherMatterClient.query('COMMIT');
+    } catch (err) {
+      await otherMatterClient.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      otherMatterClient.release();
+    }
+
+    const agMismatchTxClient = await dedicated.pool.connect();
+    try {
+      await agMismatchTxClient.query('BEGIN');
+      const badAgId = crypto.randomUUID();
+      await agMismatchTxClient.query(
+        `INSERT INTO public."fee_agreement"
+           ("id","matter_id","client_matter_party_id","description","total_amount_piastres","currency","agreement_date","charging_method","status","approved_transaction_id","approved_at","approved_by_id","version","created_by_id","updated_by_id","updated_at")
+         VALUES ($1, $2, $3, 'اتفاق بقيد ملف آخر', 100000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+        [badAgId, m1Id, m1ClientMpId, otherMatterPostTxId, owner.id]
+      );
+      await expect(agMismatchTxClient.query('COMMIT')).rejects.toThrow(
+        /must be a POSTED FEE_CHARGE for matching matter_id and total_amount_piastres/i
+      );
+    } finally {
+      await agMismatchTxClient.query('ROLLBACK').catch(() => {});
+      agMismatchTxClient.release();
+    }
+
+    // 2. trg_money_allocation_integrity: DRAFT lines & invalid adjustment_transaction_id rejected
+    const draftPayTxId = crypto.randomUUID();
+    const draftPayRecvLineId = crypto.randomUUID();
+    await dedicated.pool.query(
+      `INSERT INTO public."money_transaction"
+         ("id","kind","status","transaction_date","currency","total_amount_piastres","payment_method","description","matter_id","created_by_id")
+       VALUES ($1, 'FEE_PAYMENT', 'DRAFT', CURRENT_DATE, 'EGP', 50000, 'CASH', 'مسودة تحصيل', $2, $3)`,
+      [draftPayTxId, m1Id, owner.id]
+    );
+    await dedicated.pool.query(
+      `INSERT INTO public."money_line"
+         ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id")
+       VALUES ($1, $2, $3, 'CREDIT', 50000, 'EGP', $4, $5)`,
+      [draftPayRecvLineId, draftPayTxId, m1RecvAcctId, m1Id, m1ClientMpId]
+    );
+    await expect(
+      dedicated.pool.query(
+        `INSERT INTO public."money_allocation"
+           ("id","settlement_line_id","receivable_line_id","amount_piastres","currency","action","created_by_id")
+         VALUES ($1, $2, $3, 50000, 'EGP', 'APPLY', $4)`,
+        [crypto.randomUUID(), draftPayRecvLineId, ag1Charge.receivableLineId, owner.id]
+      )
+    ).rejects.toThrow(/must belong to a POSTED money_transaction/i);
+
+    await expect(
+      dedicated.pool.query(
+        `INSERT INTO public."money_allocation"
+           ("id","settlement_line_id","receivable_line_id","amount_piastres","currency","action","releases_allocation_id","adjustment_transaction_id","created_by_id")
+         VALUES ($1, $2, $3, 50000, 'EGP', 'RELEASE', $4, $5, $6)`,
+        [crypto.randomUUID(), m1CreditRecvLine.id, ag1Charge.receivableLineId, m1ApplyAlloc.id, m1Pay.transaction.id, owner.id]
+      )
+    ).rejects.toThrow(/must be a POSTED REVERSAL, REFUND, or FEE_ADJUSTMENT/i);
+
+    const m2AdjTxId = crypto.randomUUID();
+    const m2AdjClient = await dedicated.pool.connect();
+    try {
+      await m2AdjClient.query('BEGIN');
+      await m2AdjClient.query(
+        `INSERT INTO public."money_transaction"
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","posted_by_id","posted_at","created_by_id")
+         VALUES ($1, 'FEE_ADJUSTMENT', 'POSTED', CURRENT_DATE, 'EGP', 50000, 'تسوية على ملف آخر', $2, $3, NOW(), $3)`,
+        [m2AdjTxId, m2Id, owner.id]
+      );
+      await m2AdjClient.query(
+        `INSERT INTO public."money_line"
+           ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id")
+         VALUES ($1, $3, $4, 'DEBIT', 50000, 'EGP', $6, $7),
+                ($2, $3, $5, 'CREDIT', 50000, 'EGP', $6, $7)`,
+        [crypto.randomUUID(), crypto.randomUUID(), m2AdjTxId, m2RecvAcctId, m2BasisAcctId, m2Id, m2ClientMpId]
+      );
+      await expect(
+        m2AdjClient.query(
+          `INSERT INTO public."money_allocation"
+             ("id","settlement_line_id","receivable_line_id","amount_piastres","currency","action","releases_allocation_id","adjustment_transaction_id","created_by_id")
+           VALUES ($1, $2, $3, 50000, 'EGP', 'RELEASE', $4, $5, $6)`,
+          [crypto.randomUUID(), m1CreditRecvLine.id, ag1Charge.receivableLineId, m1ApplyAlloc.id, m2AdjTxId, owner.id]
+        )
+      ).rejects.toThrow(/matter_id .* does not match allocation matter_id/i);
+    } finally {
+      await m2AdjClient.query('ROLLBACK').catch(() => {});
+      m2AdjClient.release();
+    }
+
+    // 3. trg_receipt_transaction_guard: FEE_CHARGE and NULL payment_method rejected
+    await expect(
+      dedicated.pool.query(
+        `INSERT INTO public."receipt"
+           ("id","transaction_id","receipt_number","year","payment_method","payer_name","amount_piastres","currency","issued_by_id","header_snapshot")
+         VALUES ($1, $2, 'RCP-2026-9101', 2026, 'CASH', 'اختبار', 300000, 'EGP', $3, '{}'::jsonb)`,
+        [crypto.randomUUID(), ag1App.transaction.id, owner.id]
+      )
+    ).rejects.toThrow(/receipt requires a collection money_transaction kind/i);
+
+    const nullPmTxId = crypto.randomUUID();
+    const nullPmClient = await dedicated.pool.connect();
+    try {
+      await nullPmClient.query('BEGIN');
+      await nullPmClient.query(
+        `INSERT INTO public."money_transaction"
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","payment_method","description","matter_id","posted_by_id","posted_at","created_by_id")
+         VALUES ($1, 'FEE_PAYMENT', 'POSTED', CURRENT_DATE, 'EGP', 40000, NULL, 'تحصيل بلا طريقة دفع', $2, $3, NOW(), $3)`,
+        [nullPmTxId, m1Id, owner.id]
+      );
+      await nullPmClient.query(
+        `INSERT INTO public."money_line"
+           ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id")
+         VALUES ($1, $3, $4, 'DEBIT', 40000, 'EGP', NULL, NULL),
+                ($2, $3, $5, 'CREDIT', 40000, 'EGP', $6, $7)`,
+        [crypto.randomUUID(), crypto.randomUUID(), nullPmTxId, m1CashAcctId, m1RecvAcctId, m1Id, m1ClientMpId]
+      );
+      await expect(
+        nullPmClient.query(
+          `INSERT INTO public."receipt"
+             ("id","transaction_id","receipt_number","year","payment_method","payer_name","amount_piastres","currency","issued_by_id","header_snapshot")
+           VALUES ($1, $2, 'RCP-2026-9102', 2026, 'CASH', 'اختبار', 40000, 'EGP', $3, '{}'::jsonb)`,
+          [crypto.randomUUID(), nullPmTxId, owner.id]
+        )
+      ).rejects.toThrow(/receipt payment_method .* must match money_transaction payment_method/i);
+    } finally {
+      await nullPmClient.query('ROLLBACK').catch(() => {});
+      nullPmClient.release();
+    }
+
+    // 4. Non-CLIENT matter_party rejection & trg_matter_party_finance_immutable
+    await expect(
+      dedicated.pool.query(
+        `INSERT INTO public."money_account" ("id","type","matter_id","client_matter_party_id","currency")
+         VALUES ($1, 'FEE_RECEIVABLE', $2, $3, 'EGP')`,
+        [crypto.randomUUID(), m1Id, m1OpponentMp.id]
+      )
+    ).rejects.toThrow(/does not belong to a CLIENT on matter_id/i);
+
+    await expect(
+      dedicated.pool.query(
+        `UPDATE public."matter_party" SET "role" = 'OPPONENT' WHERE "id" = $1`,
+        [m1ClientMpId]
+      )
+    ).rejects.toThrow(/Cannot modify matterId or role of matter_party .* while referenced by financial records/i);
+
+    // 5. refund_of_id validation in trg_money_transaction_reversal_guard
+    await expect(
+      dedicated.pool.query(
+        `INSERT INTO public."money_transaction"
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","refund_of_id","created_by_id")
+         VALUES ($1, 'REFUND', 'DRAFT', CURRENT_DATE, 'EGP', 50000, 'رد على مسودة', $2, $3, $4)`,
+        [crypto.randomUUID(), m1Id, draftPayTxId, owner.id]
+      )
+    ).rejects.toThrow(/Cannot refund a non-POSTED money_transaction/i);
+
+    await expect(
+      dedicated.pool.query(
+        `INSERT INTO public."money_transaction"
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","refund_of_id","created_by_id")
+         VALUES ($1, 'REFUND', 'DRAFT', CURRENT_DATE, 'EGP', 50000, 'رد على ملف مختلف', $2, $3, $4)`,
+        [crypto.randomUUID(), m2Id, m1Pay.transaction.id, owner.id]
+      )
+    ).rejects.toThrow(/Refund money_transaction matter_id .* must match original matter_id/i);
+
+    const revForRefundClient = await dedicated.pool.connect();
+    try {
+      const revId = crypto.randomUUID();
+      await revForRefundClient.query('BEGIN');
+      await revForRefundClient.query(
+        `INSERT INTO public."money_transaction"
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","matter_id","reversal_of_id","posted_by_id","posted_at","created_by_id")
+         VALUES ($1, 'REVERSAL', 'POSTED', CURRENT_DATE, 'EGP', 100000, 'عكس لاختبار الرد', 'سبب عكس', $2, $3, $4, NOW(), $4)`,
+        [revId, m1Id, m1Pay.transaction.id, owner.id]
+      );
+      await revForRefundClient.query(
+        `INSERT INTO public."money_line"
+           ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id")
+         VALUES ($1, $3, $4, 'DEBIT', 100000, 'EGP', $6, $7),
+                ($2, $3, $5, 'CREDIT', 100000, 'EGP', NULL, NULL)`,
+        [crypto.randomUUID(), crypto.randomUUID(), revId, m1RecvAcctId, m1CashAcctId, m1Id, m1ClientMpId]
+      );
+      await expect(
+        revForRefundClient.query(
+          `INSERT INTO public."money_transaction"
+             ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","refund_of_id","created_by_id")
+           VALUES ($1, 'REFUND', 'DRAFT', CURRENT_DATE, 'EGP', 100000, 'رد على عكس', $2, $3, $4)`,
+          [crypto.randomUUID(), m1Id, revId, owner.id]
+        )
+      ).rejects.toThrow(/Cannot refund a REVERSAL money_transaction/i);
+    } finally {
+      await revForRefundClient.query('ROLLBACK').catch(() => {});
+      revForRefundClient.release();
+    }
+
+    // 6. money_line.matter_id parity vs money_transaction.matter_id
+    await expect(
+      dedicated.pool.query(
+        `INSERT INTO public."money_line"
+           ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id")
+         VALUES ($1, $2, $3, 'DEBIT', 50000, 'EGP', $4, $5)`,
+        [crypto.randomUUID(), ag2App.transaction.id, m1RecvAcctId, m1Id, m1ClientMpId]
+      )
+    ).rejects.toThrow(/money_line matter_id .* does not match money_transaction matter_id/i);
+
+    // 7. receipt_year_prefix_check & blank reason / posted_by_id CHECK constraints
+    await expect(
+      dedicated.pool.query(
+        `INSERT INTO public."receipt"
+           ("id","transaction_id","receipt_number","year","payment_method","payer_name","amount_piastres","currency","issued_by_id","header_snapshot")
+         VALUES ($1, $2, 'RCP-2025-9999', 2026, 'CASH', 'اختبار', 100000, 'EGP', $3, '{}'::jsonb)`,
+        [crypto.randomUUID(), m1Pay.transaction.id, owner.id]
+      )
+    ).rejects.toThrow(/receipt_year_prefix_check/i);
+
+    await expect(
+      dedicated.pool.query(
+        `INSERT INTO public."money_transaction"
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","matter_id","reversal_of_id","created_by_id")
+         VALUES ($1, 'REVERSAL', 'DRAFT', CURRENT_DATE, 'EGP', 100000, 'عكس بلا سبب', '   ', $2, $3, $4)`,
+        [crypto.randomUUID(), m1Id, m1Pay.transaction.id, owner.id]
+      )
+    ).rejects.toThrow(/money_transaction_reversal_reason_check/i);
+
+    await expect(
+      dedicated.pool.query(
+        `INSERT INTO public."money_transaction"
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","payment_method","description","matter_id","posted_by_id","posted_at","created_by_id")
+         VALUES ($1, 'FEE_PAYMENT', 'POSTED', CURRENT_DATE, 'EGP', 10000, 'CASH', 'مرحل بلا معرف', $2, '   ', NOW(), $3)`,
+        [crypto.randomUUID(), m1Id, owner.id]
+      )
+    ).rejects.toThrow(/money_transaction_posted_by_not_blank_check/i);
+
+    // 8. Service & HTTP guards: saveFeeAgreementDraft document preservation & READ_DOCUMENTS on unlink
+    const afDocId = crypto.randomUUID();
+    await prisma.document.create({
+      data: {
+        id: afDocId,
+        matterId: m1Id,
+        title: 'عقد أتعاب للتجربة',
+        titleNormalized: 'عقد اتعاب للتجربه',
+        documentType: 'CONTRACT',
+        sensitivity: 'CONFIDENTIAL',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const afDocVerId = crypto.randomUUID();
+    await prisma.documentVersion.create({
+      data: {
+        id: afDocVerId,
+        documentId: afDocId,
+        versionNumber: 1,
+        objectKey: `synthetic/${afDocId}/v1.pdf`,
+        originalFilename: 'fee-doc.pdf',
+        declaredMime: 'application/pdf',
+        detectedMime: 'application/pdf',
+        sizeBytes: 256,
+        sha256: crypto.createHash('sha256').update('fee-doc').digest('hex'),
+        uploadStatus: 'READY',
+        scanStatus: 'NOT_SCANNED_POLICY',
+        createdById: owner.id,
+      },
+    });
+    await prisma.document.update({ where: { id: afDocId }, data: { currentVersionId: afDocVerId } });
+
+    const linkedDraft = await saveFeeAgreementDraft(owner, {
+      matterId: m1Id,
+      clientMatterPartyId: m1ClientMpId,
+      description: 'مسودة مرتبطة بمستند',
+      totalAmountPiastres: '150000',
+      agreementDate: '2026-11-28',
+      chargingMethod: 'FIXED',
+      agreementDocumentId: afDocId,
+      idempotencyKey: `af-doc-create-${crypto.randomUUID()}`,
+    });
+    expect(linkedDraft.agreementDocumentId).toBe(afDocId);
+
+    const preservedDraft = await saveFeeAgreementDraft(owner, {
+      feeAgreementId: linkedDraft.id,
+      expectedVersion: linkedDraft.version,
+      matterId: m1Id,
+      clientMatterPartyId: m1ClientMpId,
+      description: 'مسودة محدثة دون المساس بالمستند',
+      totalAmountPiastres: '150000',
+      agreementDate: '2026-11-28',
+      chargingMethod: 'FIXED',
+      idempotencyKey: `af-doc-preserve-${crypto.randomUUID()}`,
+    });
+    expect(preservedDraft.agreementDocumentId).toBe(afDocId);
+
+    const realAssertAuthorized = identityAuthorize.assertAuthorized;
+    const assertSpy = vi
+      .spyOn(identityAuthorize, 'assertAuthorized')
+      .mockImplementation((actorArg, perm) => {
+        if (perm === 'READ_DOCUMENTS') {
+          throw new AuthorizationError('غير مصرح بقراءة المستندات.');
+        }
+        return realAssertAuthorized(actorArg, perm);
+      });
+    try {
+      await expect(
+        saveFeeAgreementDraft(owner, {
+          feeAgreementId: preservedDraft.id,
+          expectedVersion: preservedDraft.version,
+          matterId: m1Id,
+          clientMatterPartyId: m1ClientMpId,
+          description: 'محاولة فك الارتباط بلا صلاحية',
+          totalAmountPiastres: '150000',
+          agreementDate: '2026-11-28',
+          chargingMethod: 'FIXED',
+          agreementDocumentId: null,
+          idempotencyKey: `af-doc-unlink-deny-${crypto.randomUUID()}`,
+        })
+      ).rejects.toThrow(AuthorizationError);
+    } finally {
+      assertSpy.mockRestore();
+    }
+    const stillLinked = await prisma.feeAgreement.findUniqueOrThrow({ where: { id: preservedDraft.id } });
+    expect(stillLinked.agreementDocumentId).toBe(afDocId);
+
+    // 9. listFinanceOverview q matching installment charges.description
+    const chargeSearchOv = await listFinanceOverview(owner, { q: 'الاستئناف المميز' });
+    expect(chargeSearchOv.agreements.some((a) => a.id === ag1App.feeAgreement.id)).toBe(true);
+
+    // 10. HTTP guards: duplicate query params -> 400, empty Sec-Fetch-Site -> 403, malformed Content-Length -> 400
+    const dupOverviewRes = await getFinanceOverviewRoute(
+      new NextRequest(`${trustedOrigin}/api/finance?matterId=${m1Id}&matterId=${m2Id}`, {
+        headers: { cookie: ownerCookie },
+      })
+    );
+    expect(dupOverviewRes.status).toBe(400);
+
+    const dupStatementRes = await getStatementRoute(
+      new NextRequest(`${trustedOrigin}/api/finance/statement?matterId=${m1Id}&matterId=${m2Id}`, {
+        headers: { cookie: ownerCookie },
+      })
+    );
+    expect(dupStatementRes.status).toBe(400);
+
+    const emptyFetchSiteGetRes = await getFinanceOverviewRoute(
+      new NextRequest(`${trustedOrigin}/api/finance`, {
+        headers: { cookie: ownerCookie, 'sec-fetch-site': '' },
+      })
+    );
+    expect(emptyFetchSiteGetRes.status).toBe(403);
+
+    const emptyFetchSitePostRes = await postAgreementDraftRoute(
+      new NextRequest(`${trustedOrigin}/api/finance/agreements`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: trustedOrigin,
+          cookie: ownerCookie,
+          'sec-fetch-site': '',
+        },
+        body: JSON.stringify({}),
+      })
+    );
+    expect(emptyFetchSitePostRes.status).toBe(403);
+
+    const badLenRes = await postAgreementDraftRoute(
+      new NextRequest(`${trustedOrigin}/api/finance/agreements`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          origin: trustedOrigin,
+          cookie: ownerCookie,
+          'content-length': 'abc',
+        },
+        body: JSON.stringify({}),
+      })
+    );
+    expect(badLenRes.status).toBe(400);
   });
 });

@@ -285,7 +285,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
   afterAll(async () => {
     await clearGlobalSingletons();
     if (dedicated) {
-      await dedicated.drop().catch(() => {});
+      await dedicated.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
     if (originalTestDatabaseUrl) {
       process.env.TEST_DATABASE_URL = originalTestDatabaseUrl;
@@ -546,8 +548,12 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(ambientSentinel.rows.length).toBe(1);
       expect(ambientSentinel.rows[0].note).toBe('SHOULD_REMAIN_UNMUTATED');
     } finally {
-      await targetDb.drop().catch(() => {});
-      await ambientFixtureDb.drop().catch(() => {});
+      await targetDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
+      await ambientFixtureDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 120000);
 
@@ -633,7 +639,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentFinal.rows.length).toBe(1);
       expect(sentFinal.rows[0].note).toBe('SENTINEL_SURVIVES_POST_DDL_FAILURE');
     } finally {
-      await recoveryDb.drop().catch(() => {});
+      await recoveryDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 90000);
 
@@ -677,7 +685,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
         expect(historyRows.rows.length).toBe(0);
       }
     } finally {
-      await mismatchedDb.drop().catch(() => {});
+      await mismatchedDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -724,7 +734,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_A_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -765,7 +777,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_B_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -810,7 +824,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_C_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -852,7 +868,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_R10_1_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -894,7 +912,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_R10_2_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -936,7 +956,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_R10_3_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -978,7 +1000,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_R11_DOMAIN_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -1032,7 +1056,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       } else {
         process.env.PGOPTIONS = origPgOptions;
       }
-      await ambientDb.drop().catch(() => {});
+      await ambientDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 90000);
 
@@ -1165,7 +1191,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(newSession.rows.length).toBe(1);
       expect(newSession.rows[0].credentialVersion).toBe(2);
     } finally {
-      await upgradeDb.drop().catch(() => {});
+      await upgradeDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 90000);
 
@@ -1226,7 +1254,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_R12_ICU_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -1294,7 +1324,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
         runIdentityBaseline({ targetUrl: reproDb.url, silent: true })
       ).rejects.toThrow(/Trigger 'trg_session_set_credential_version' is not enabled/);
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -1356,7 +1388,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
         await decoyClient.end();
       }
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 });
@@ -1375,7 +1409,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         .sort();
 
       expect(priorMigrations.length).toBeGreaterThanOrEqual(20);
-      expect(priorMigrations[priorMigrations.length - 1]).toBe('20261126010000_t12_fk_index_hygiene');
+      expect(priorMigrations).toContain('20261126010000_t12_fk_index_hygiene');
 
       for (const name of priorMigrations) {
         const sql = fs.readFileSync(path.join(migrationsRoot, name, 'migration.sql'), 'utf-8');
@@ -1415,12 +1449,13 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const deployRes = runPrismaCli(['migrate', 'deploy'], db.url);
       expect(deployRes.status, deployRes.stderr).toBe(0);
 
-      // Verify ALL FOUR T13 migrations recorded with finished_at IS NOT NULL (25 migrations total)
+      // Verify ALL FIVE T13 migrations recorded with finished_at IS NOT NULL
       const expectedT13Migrations = [
         '20261127000000_t13_balanced_ledger_fees_receipts',
         '20261127010000_t13_fee_agreement_status_guard',
         '20261128000000_t13_ledger_integrity_and_indexes',
         '20261128010000_t13_ledger_allocation_agreement_guards',
+        '20261128020000_t13_audit_hardening_followup',
       ];
       const migRows = await db.pool.query(
         `SELECT migration_name, finished_at
@@ -1429,7 +1464,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
          ORDER BY migration_name`,
         [expectedT13Migrations]
       );
-      expect(migRows.rows).toHaveLength(4);
+      expect(migRows.rows).toHaveLength(expectedT13Migrations.length);
       expect(migRows.rows.map((r: { migration_name: string }) => r.migration_name)).toEqual(
         expectedT13Migrations
       );
@@ -1439,7 +1474,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const totalMigRes = await db.pool.query(
         `SELECT COUNT(*)::int AS total FROM _prisma_migrations WHERE finished_at IS NOT NULL`
       );
-      expect(totalMigRes.rows[0].total).toBe(25);
+      expect(totalMigRes.rows[0].total).toBe(priorMigrations.length + expectedT13Migrations.length);
 
       // Verify pre-existing synthetic T12 records preserved
       const preservedMp = await db.pool.query(
@@ -1494,6 +1529,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         'trg_fee_charge_immutable',
         'trg_fee_charge_integrity',
         'trg_fee_charge_no_truncate',
+        'trg_matter_party_finance_immutable',
         'trg_money_account_immutable',
         'trg_money_account_integrity',
         'trg_money_account_no_truncate',
@@ -1631,20 +1667,21 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         await mismatchClient.query(
           `INSERT INTO public."money_transaction"
              (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, posted_by_id, posted_at, created_by_id)
-           VALUES ($1, 'FEE_CHARGE', 'POSTED', CURRENT_DATE, 'EGP', 50000, 'قيد غير مطابق', $2, $3, NOW(), $3)`,
+           VALUES ($1, 'FEE_CHARGE', 'POSTED', CURRENT_DATE, 'EGP', 60000, 'قيد غير مطابق', $2, $3, NOW(), $3)`,
           [mismatchTxId, matterId, userId]
         );
         await mismatchClient.query(
           `INSERT INTO public."money_line"
              (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
-           VALUES ($1, $3, $4, 'DEBIT', 50000, 'EGP', $6, $7),
-                  ($2, $3, $5, 'CREDIT', 50000, 'EGP', $6, $7)`,
-          [mismatchRecvLineId, crypto.randomUUID(), mismatchTxId, recvAcctId, basisAcctId, matterId, mpId]
+           VALUES ($1, $4, $5, 'DEBIT', 50000, 'EGP', $7, $8),
+                  ($2, $4, $5, 'DEBIT', 10000, 'EGP', $7, $8),
+                  ($3, $4, $6, 'CREDIT', 60000, 'EGP', $7, $8)`,
+          [mismatchRecvLineId, crypto.randomUUID(), crypto.randomUUID(), mismatchTxId, recvAcctId, basisAcctId, matterId, mpId]
         );
         await mismatchClient.query(
           `INSERT INTO public."fee_agreement"
              (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, approved_transaction_id, approved_at, approved_by_id, version, created_by_id, updated_by_id, updated_at)
-           VALUES ($1, $2, $3, 'اتفاق غير مطابق', 100000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+           VALUES ($1, $2, $3, 'اتفاق غير مطابق', 60000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
           [mismatchAgId, matterId, mpId, mismatchTxId, userId]
         );
         await mismatchClient.query(
@@ -1733,7 +1770,9 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         deferredClient.release();
       }
     } finally {
-      await db.drop().catch(() => {});
+      await db.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 90000);
 });

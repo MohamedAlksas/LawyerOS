@@ -252,6 +252,9 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
     await expect(statementSummary).toContainText('15,000 ج.م.');
     await expect(statementSummary).toContainText('6,000 ج.م.');
     await expect(statementSummary).toContainText('9,000 ج.م.');
+    const statementText = await statementSummary.innerText();
+    expect(statementText).not.toMatch(/\b\d{4}-\d{2}-\d{2}\b/);
+    expect(statementText).toContain('التاريخ:');
 
     // Visiting /finance?matterId=<missing-uuid> and non-RFC4122 UUID must render clean 404 (not 500)
     const missingRes = await page.goto(`/finance?matterId=${randomUUID()}`);
@@ -513,6 +516,10 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
 
     const apiRes = await page.request.get('/api/finance');
     expect(apiRes.status()).toBe(403);
+
+    await page.goto(`/parties/${randomUUID()}`);
+    await expect(page.getByRole('heading', { name: 'وصول مرفوض' })).toBeVisible();
+    await expect(page.getByTestId('party-finance-link')).toHaveCount(0);
   });
 
   test('T13-TC-07: Matter Finance tab, 390/768/1440px responsive reflow, print media CSS, 200% zoom, keyboard Escape, and storage privacy @t13 @finance @responsive @a11y', async ({
@@ -618,5 +625,184 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
       ...sensitiveNeedles(fixture.owner, rawCookies),
       { label: 'client name', value: fixture.clientName },
     ]);
+  });
+
+  test('T13-PROMPT-PRINT-AND-SESSION-INACTIVE: Arabic prompt dialog, non-printable modal print scoping, and SESSION_INACTIVE handling @t13 @finance', async ({
+    page,
+  }) => {
+    const fixture = await seedOwnerAndMatter(randomUUID().slice(0, 6));
+    const actor = createSyntheticActor({
+      id: fixture.owner.id,
+      name: fixture.owner.name,
+      email: fixture.owner.email,
+    });
+    const matter2 = await openMatter(actor, {
+      title: `قضية ثانية للتبديل ${randomUUID().slice(0, 6)}`,
+      kind: 'CONSULTATION',
+      initialClientId: fixture.partyId,
+      idempotencyKey: randomUUID(),
+    });
+    createdMatters.push(matter2.matter.id);
+
+    await signInWithTotp(page, fixture.owner);
+    await expectShellReady(page);
+    await page.goto('/finance');
+
+    const matterFilter = page.getByTestId('finance-matter-filter');
+    const filter1Resp = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/finance?matterId=${fixture.matterId}`) &&
+        res.request().method() === 'GET' &&
+        res.status() === 200
+    );
+    await matterFilter.selectOption(fixture.matterId);
+    await filter1Resp;
+
+    // Create & approve 5,000 EGP agreement with installment dueDate for statement/payment checks
+    await page.getByTestId('toggle-draft-agreement-button').click();
+    await page.getByTestId('draft-description-input').fill('اتفاق اختبار الحوارات');
+    await page.getByTestId('draft-total-egp-input').fill('5000');
+    const afterDraftResp = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/finance?matterId=${fixture.matterId}`) &&
+        res.request().method() === 'GET' &&
+        res.status() === 200
+    );
+    await page.getByTestId('save-draft-agreement-button').click();
+    await afterDraftResp;
+
+    const agCard = page.locator('[data-testid^="fee-agreement-card-"]').first();
+    const agId = (await agCard.getAttribute('data-testid'))!.replace('fee-agreement-card-', '');
+    await page.getByTestId(`open-approve-agreement-${agId}`).click();
+    await page.locator('[id^="inst-due-"]').first().fill('2026-12-25');
+    await page.getByTestId(`confirm-approve-agreement-${agId}`).click();
+    await expect(page.getByTestId('fees-due-value')).toContainText('5,000 ج.م.');
+
+    // Verify statement formats installment dueDate in Arabic without raw YYYY-MM-DD
+    await page.getByRole('button', { name: /عرض الكشف المفصل/ }).first().click();
+    const statementSummary = page.getByTestId('client-statement-summary');
+    await expect(statementSummary).toBeVisible();
+    const stmtText = await statementSummary.innerText();
+    expect(stmtText).toContain('استحقاق:');
+    expect(stmtText).not.toMatch(/\b\d{4}-\d{2}-\d{2}\b/);
+
+    // 1. Accessible Arabic prompt dialog when changing #finance-matter-filter with unsaved draft
+    await page.getByTestId('toggle-draft-agreement-button').click();
+    await page.getByTestId('draft-description-input').fill('مسودة غير محفوظة');
+    await matterFilter.selectOption(matter2.matter.id);
+
+    const promptDialog = page.getByTestId('finance-prompt-dialog');
+    await expect(promptDialog).toBeVisible();
+    await expect(promptDialog).toContainText('تجاهل التعديلات غير المحفوظة');
+
+    // @media print scoping: prompt dialog has NO data-printable-modal, so #app-shell-content remains visible
+    try {
+      await page.emulateMedia({ media: 'print' });
+      await expect(page.locator('#app-shell-content')).toBeVisible();
+      await expect(promptDialog).toBeHidden();
+    } finally {
+      await page.emulateMedia({ media: 'screen' });
+    }
+
+    // Cancel keeps current matter and unsaved input
+    await page.getByTestId('finance-prompt-cancel-button').click();
+    await expect(promptDialog).toBeHidden();
+    await expect(matterFilter).toHaveValue(fixture.matterId);
+    await expect(page.getByTestId('draft-description-input')).toHaveValue('مسودة غير محفوظة');
+
+    // Confirm switches matter and discards unsaved input
+    await matterFilter.selectOption(matter2.matter.id);
+    await expect(promptDialog).toBeVisible();
+    const switchResp = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/finance?matterId=${matter2.matter.id}`) &&
+        res.request().method() === 'GET' &&
+        res.status() === 200
+    );
+    await page.getByTestId('finance-prompt-confirm-button').click();
+    await switchResp;
+    await expect(promptDialog).toBeHidden();
+    await expect(matterFilter).toHaveValue(matter2.matter.id);
+
+    // Switch back to fixture.matterId (clean form -> no prompt)
+    const switchBackResp = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/finance?matterId=${fixture.matterId}`) &&
+        res.request().method() === 'GET' &&
+        res.status() === 200
+    );
+    await matterFilter.selectOption(fixture.matterId);
+    await switchBackResp;
+
+    // 2. Accessible Arabic prompt dialog when cancelling frozen payment
+    await page.getByTestId('pay-amount-egp-input').fill('1000');
+    await page.getByTestId('allocation-amount-0').fill('1000');
+
+    await page.route('**/api/finance/transactions', async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.abort('failed');
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByTestId('submit-payment-button').click();
+    await expect(page.getByTestId('retry-payment-button')).toBeVisible();
+    await expect(page.getByTestId('cancel-frozen-payment-button')).toBeVisible();
+    await page.unroute('**/api/finance/transactions');
+
+    // Cancel prompt preserves frozen retry state
+    await page.getByTestId('cancel-frozen-payment-button').click();
+    await expect(promptDialog).toBeVisible();
+    await expect(promptDialog).toContainText('إلغاء إعادة المحاولة وتعديل الدفعة');
+    await page.getByTestId('finance-prompt-cancel-button').click();
+    await expect(promptDialog).toBeHidden();
+    await expect(page.getByTestId('retry-payment-button')).toBeVisible();
+
+    // Confirm prompt clears frozen state
+    await page.getByTestId('cancel-frozen-payment-button').click();
+    await expect(promptDialog).toBeVisible();
+    await page.getByTestId('finance-prompt-confirm-button').click();
+    await expect(promptDialog).toBeHidden();
+    await expect(page.getByTestId('retry-payment-button')).toBeHidden();
+
+    // 3. SESSION_INACTIVE response triggers FinanceWorkspace session-expired recovery & recheck-session
+    await page.evaluate(() => {
+      (window as unknown as { __recheckFired?: boolean }).__recheckFired = false;
+      window.addEventListener(
+        'lawoffice:recheck-session',
+        () => {
+          (window as unknown as { __recheckFired?: boolean }).__recheckFired = true;
+        },
+        { once: true }
+      );
+    });
+
+    await page.route('**/api/finance/transactions', async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            success: false,
+            code: 'SESSION_INACTIVE',
+            error: 'انتهت الجلسة.',
+          }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByTestId('submit-payment-button').click();
+    await page.unroute('**/api/finance/transactions');
+
+    const errBanner = page.getByTestId('finance-error-banner');
+    await expect(errBanner).toBeVisible();
+    await expect(errBanner).toContainText('انتهت الجلسة');
+    await expect(errBanner.getByRole('link', { name: 'تسجيل الدخول في نافذة جديدة' })).toBeVisible();
+    await expect
+      .poll(() =>
+        page.evaluate(() => Boolean((window as unknown as { __recheckFired?: boolean }).__recheckFired))
+      )
+      .toBe(true);
   });
 });
