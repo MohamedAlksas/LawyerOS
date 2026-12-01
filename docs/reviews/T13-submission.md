@@ -13,13 +13,14 @@
   - PR #24 (`ADR 0005` docs) merge commit: `7c3d09ba28ff678e7f395ec3453d86732ab01dc5`
 - **Implementation Checkpoints**:
   - `aa54924f3a7a40f02218c993229923ffe104c038` (Initial T13 implementation)
-  - `3971bf47a2c3cb60dfd28cfe3a94e15df0d31617` (Lock order & status guard)
-  - `11f576dc6dcddf44e6f5294ac075a7fd34263f17` (Code review P2/P3 UI, print, 404, and unlink guards)
-  - `fa911caa17f8895544acc7b3dfa6c6c79ea4de28` (4-phase Agency audit remediation; report commit `736a40d`, `75d2661`)
+  - `3971bf47a2c3cb60dfd28cfe3a94e15df0d31617` (Lock order & status guard; initial submission report commit `972044f`)
+  - `11f576dc6dcddf44e6f5294ac075a7fd34263f17` (Code review P2/P3 UI, print, 404, and unlink guards; report commit `736a40d`)
+  - `fa911caa17f8895544acc7b3dfa6c6c79ea4de28` (4-phase Agency audit remediation; report commit `75d2661`)
   - `b23b9a09424c78d5d3da5886ec3e72d621e7bc0a` (Prior Swarm hardening; report commit `dc1dd47`)
   - `df9ebed2ccf5ab293af6b5b32fca07ad3eb8aebe` (6-agent audit follow-up & `20261128020000`; report commit `0d894f7`)
-- **Final Verified Implementation SHA**: `189e8263425ad90f7e1aa26479597db51397ddd4`
-- **Submission / Report-Only Attestation Commit (`HEAD` & Independently Verified Remote Pushed SHA)**: Committed directly on top of `189e8263425ad90f7e1aa26479597db51397ddd4`, touching only `docs/reviews/T13-submission.md` (`git diff --name-only 189e8263425ad90f7e1aa26479597db51397ddd4..HEAD` verified report-only; see PR #25 head / `git ls-remote origin refs/heads/feature/t13-fees-collections`).
+  - `189e8263425ad90f7e1aa26479597db51397ddd4` (5-agent audit follow-up & `20261128030000`; report commit `a2c9779`)
+- **Final Verified Implementation SHA**: `16025714e4889d062f840b6c1da3b34e9b6cdb15`
+- **Submission / Report-Only Attestation Commit (`HEAD` & Independently Verified Remote Pushed SHA)**: Committed directly on top of `16025714e4889d062f840b6c1da3b34e9b6cdb15`, touching only `docs/reviews/T13-submission.md` (`git diff --name-only 16025714e4889d062f840b6c1da3b34e9b6cdb15..HEAD` verified report-only; see PR #25 head / `git ls-remote origin refs/heads/feature/t13-fees-collections`).
 
 ## Skills Loaded
 
@@ -45,15 +46,22 @@ Task-level routing follows `docs/AGENCY_AGENT_ROUTING.json` (`T13`: Lead `agency
 | `agency-frontend-developer` | `D:/Lawyer/.agents/agents/agency-frontend-developer.md` | `D893C2C1CD277F52595F4ABE77F8775B81A69B6D5E61CEE15061476F38943496` | `D:/Lawyer/.agents/skills/engineering-frontend-developer/SKILL.md` | `69D473C132831E0861BBF3CC50BB933C1DC231D74872B08731C3B453D79925F0` |
 | `agency-test-automation-engineer` | `D:/Lawyer/.agents/agents/agency-test-automation-engineer.md` | `5CA889B023BAA6774E3BC13D5E015CBF9F06FC2C2157C646D5231642C3D4BC8E` | `D:/Lawyer/.agents/skills/testing-test-automation-engineer/SKILL.md` | `AF5A9B7EF8ECEDF45988AE39EE169050B036037466A4D7FC4BF476FAD847CAB4` |
 
-### Native Agency Sessions & Follow-up Hardening (`7c3d09ba..189e8263`)
+### Native Agency Sessions — Post-`a2c9779` Audit & Final Remediation (`a2c9779..1602571`)
 
-| Phase / Role | Native Conversation ID | Checkpoint Inspected / Produced | Owned Scope & Findings / Actions | Reconciliation / Checks Run |
+One row per native Agency child (`invoke_subagent`) for the latest audit + remediation cycle, matching `docs/AGENCY_AGENTS.md` (definition path/hash & skill path/hash verified in the table above; earlier cycles `7c3d09ba..189e8263` are preserved in prior checkpoint reports `736a40d`, `75d2661`, `dc1dd47`, `0d894f7`, `a2c9779`):
+
+| Agency Role | Native Conversation ID | Checkpoint Inspected / Produced | Owned / Examined Paths & Concrete Findings / Actions | Verification / Status |
 | --- | --- | --- | --- | --- |
-| Prior Build & Audit Leads (`7c3d09b` -> `fa911ca`) | `c085e01a-2513-44e9-a8bb-d24f458631fe`, `1689b32c-75e3-4568-a64a-0d9be9132fcd`, `87acbaa2-e9a6-49bb-8418-ffaab9b5072e`, `5b4a7383-cd9f-449c-88ef-7b5f5284ce89`, `92f33952-9a2d-4dcf-9406-11e6f5802d0e`, `ac094a3a-4c15-48d9-88c2-7894fdad1921` | `7c3d09b` -> `fa911ca` | Initial T13 delivery + 4-phase audit remediation (`20261128000000`, backend/http/matters, RTL/Bidi UI, upgrade/E2E expansion) | Reconciled in `fa911ca` |
-| Prior Post-Fix Confirmations on `b23b9a0` | `059121e7-75fc-401f-9a6e-8935acd6fc6c` (DB), `0f274be7-7dde-4f65-ad1f-8316de53b60d` (AppSec), `69e19542-ca02-4248-9bab-83c891133a43` (Tests) | `b23b9a0` only (read-only; superseded by `df9ebed` & `189e826`) | Confirmed `20261128010000` guards, `.strict()` schemas, frozen flows, `migration-upgrade.test.ts`, and `t13-finance.spec.ts` | Historical `CLOSURE_NO_FINDINGS` on `b23b9a0` (`NOT RUN` — read-only) |
-| Audit 1 (`dc1dd471`) & Remediation (`df9ebed2`) | Audit: `fc4fd9dc`, `38a7d253`, `0d81e048`, `1643dcfe`, `d5db2449`, `c884471e`; Fixes: `69e7c41d` (DB), `782bd949` (Frontend), `30af3d99` (Tests partial / `429` quota, finished by coordinator) | `dc1dd471` -> `df9ebed2` | Added `20261128020000`, `finance-http`/`finance-service`/`matter-service` guards, `SESSION_INACTIVE`, prompt dialog, `<EgpAmount>`, `@media print` scoping, `canReadFinance` gate | Reconciled in `df9ebed` (`0d894f7` report) |
-| Audit 2 on `0d894f7e` (`5`-agent read-only review) | `02f9dfe5-f7c4-4d5d-9438-80c276409795` (DB), `58c24e16-3ff2-4752-a6cc-3185a371006c` (AppSec), `5a449521-be67-49cc-bcee-b5f6beb193f4` (Backend), `e5b67073-f929-4a82-b20a-f4d79f5e8efd` (Frontend), `d4ef9429-ec59-4006-a878-f474fe6cfc25` (Tests/CI) | `0d894f7` (read-only) | Flagged `money_transaction.matter_id` `DRAFT` update gap, foreign `matter_party`/`fee_agreement` `FOR UPDATE` scope ordering, `saveFeeAgreementDraft` `agreementDocumentId === undefined` auth check, `updateMatter`/`reopenMatter` archived client parity, `parties/[id]` `returnTo` UUID check, `X-Frame-Options: DENY` header, inline frozen payment controls when `actionError` clears, `payClientId`/`draftClientId` defaults, Arabic dates & `(Audit Log)` cleanup, E2E `page.unroute` race, and report errata | Read-only audit (`NOT RUN`) |
-| Track A Final Remediation (`5` native Agency specialists) -> `189e8263` | `f8631bf1-fa88-4d94-b5cd-03dc1070fa7d` (DB), `65999be2-87c6-45a9-ab70-fa983d52c342` (AppSec), `f3c323da-98dd-40fa-b7f1-b863edb4d76e` (Backend), `7b51ead8-9218-4865-bf74-1934bc1e5ab2` (Frontend), `33eb19f0-1db6-4b98-82cf-20b9e5dc4a96` (Tests) | `0d894f7` -> `189e826` | Implemented `20261128030000_t13_draft_tx_matter_parity`, UUID `returnTo`, `'X-Frame-Options': 'DENY'`, `lockScopedClientMatterParty` & `fee_agreement` scope check, `FOR SHARE` on `party`, sorted allocations & canonical `intent.lines` idempotency, `q` filtering on `recentTransactions`, active-client check in `updateMatter`/`reopenMatter`, modal stack `inert`/`Tab` fix, inline frozen payment/approve banners, synced client defaults, Arabic dates, `(Audit Log)` removal, `waitForResponse` before `unroute`, `ROLLBACK` guard, and regression checks | Reconciled in `189e826`; full verification run green after final edits (separate post-`189e826` read-only confirmation: `NOT RUN`) |
+| `agency-database-optimizer` (Audit) | `4dc07b14-2604-4c79-8f18-a32ec4110579` | `a2c9779` (read-only) | Examined `prisma/migrations/20261128020000`–`20261128030000`, `prisma/schema.prisma`, `src/cli/baseline-identity.ts`. Flagged missing `AFTER UPDATE` triggers for `trg_money_transaction_matter_parity` and `trg_matter_party_finance_immutable`, plus `fee_charge`/`money_line` `amount_piastres` parity. | Read-only audit (`NOT RUN`) |
+| `agency-application-security-engineer` (Audit) | `a8fa2cde-0797-4a06-ae0b-f02cd23c1129` | `a2c9779` (read-only) | Examined `next.config.ts`, `src/modules/finance/finance-http.ts`, `src/app/api/finance/**`. Flagged `next.config.ts` header parity with Track B (`PAGE_SECURITY_HEADERS` vs `X-Frame-Options: SAMEORIGIN` on `/api/documents/:id/content`). | Read-only audit (`NOT RUN`) |
+| `agency-backend-architect` (Audit) | `f108552a-b04f-4754-8577-a454f512694f` | `a2c9779` (read-only) | Examined `src/modules/finance/finance-service.ts`, `src/modules/matters/matter-service.ts`. Flagged `loadFeeAgreementsDTO` document metadata exposure without `READ_DOCUMENTS`, `listFinanceOverview` `qNorm` `feeCharge.description` filter, `matter-service.ts` scoped `matter_party` `FOR UPDATE` + non-client `billingEnabled` clamp. | Read-only audit (`NOT RUN`) |
+| `agency-frontend-developer` (Audit) | `c696fc5b-cf8d-44c8-bbeb-1264c320414a` | `a2c9779` (read-only) | Examined `src/components/productivity/productivity-ui-types.ts`, `src/components/app-shell.tsx`, `src/components/tablet-drawer.tsx`, `src/components/finance/finance-workspace.tsx`. Flagged modal stack `inert` / `[hidden]` / `[inert]` guards, drawer inert handling, inline/fallback frozen banners + reset confirmation, `draftClientTouched` reset. | Read-only audit (`NOT RUN`) |
+| `agency-test-automation-engineer` (Audit) | `63ef6bd1-eb8a-4958-8bea-28824ae3904c` | `a2c9779` (read-only) | Examined `tests/**`, `docs/reviews/T13-submission.md`. Flagged report errata (route count `33` vs `67`, `736a40d` mapping, Agency table granularity) and missing regression assertions. | Read-only audit (`NOT RUN`) |
+| `agency-database-optimizer` (Fix) | `1a4c7aae-da6e-4dd7-8dc4-abed4d6e03e2` | `a2c9779` -> `1602571` | Owned `prisma/migrations/20261128040000_t13_after_update_parity_guards/migration.sql`. Added `AFTER UPDATE` triggers for `trg_money_transaction_matter_parity` & `trg_matter_party_finance_immutable` and `OR fc."amount_piastres" <> ml."amount_piastres"` in `trg_assert_fee_agreement_charges`. | `prisma validate` & `migrate deploy` exit `0` (`28` migrations) |
+| `agency-application-security-engineer` (Fix) | `3fba4326-73fe-4812-9798-5bc8c7898e50` | `a2c9779` -> `1602571` | Owned `next.config.ts`. Aligned `PAGE_SECURITY_HEADERS` (`X-Frame-Options: DENY` + CSP) excluding `/api/documents/:id/content` (coordinator preserved `X-Frame-Options: SAMEORIGIN` for inline iframe preview) and `/finance` + `/finance/:path*` in `NO_STORE_PATHS`. | `tsc` & `eslint` exit `0`; verified by `t11-documents.spec.ts` |
+| `agency-backend-architect` (Fix) | `dc6cc3e9-46cc-4c64-b6cc-8023bade0f9f` | `a2c9779` -> `1602571` | Owned `src/modules/finance/finance-service.ts`, `src/modules/matters/matter-service.ts`. Added `canReadDocuments` redaction in `loadFeeAgreementsDTO`, `feeCharge.description` filtering in `listFinanceOverview`, scoped `matter_party` `FOR UPDATE`, and non-client `billingEnabled` clamp. | `eslint`, `tsc`, & integration tests exit `0` |
+| `agency-frontend-developer` (Fix) | `190583c4-32fd-4e07-bdc7-3ed325b5821e` | `a2c9779` -> `1602571` | Owned `src/components/productivity/productivity-ui-types.ts`, `src/components/app-shell.tsx`, `src/components/tablet-drawer.tsx`, `src/components/finance/finance-workspace.tsx`. Added `setDrawerShellInert`, `activeModalStack` visibility/`[inert]`/`[hidden]` guards, `frozen-payment-fallback-banner` & `frozen-draft-fallback-banner`, reset confirmation prompts, `setDraftClientTouched(false)`. | `eslint`, `tsc`, & E2E tests exit `0` |
+| `agency-test-automation-engineer` (Fix) | `8681afb5-3ced-4b34-8967-0df988abd1d8` | `a2c9779` -> `1602571` | Owned `tests/integration/migration-upgrade.test.ts`, `tests/integration/t13-finance-ledger.test.ts`, `tests/e2e/t13-finance.spec.ts`, `tests/unit/audit-fixes.test.ts`, `tests/integration/t11-documents.test.ts`. Added `20261128040000` trigger checks, `READ_DOCUMENTS` redaction spy, `reopenMatter` `DRAFT` parity test, and header rule assertions. | Unit, integration & E2E suites exit `0` |
 
 ## Changed Files (`7c3d09ba..189e826`)
 
@@ -122,20 +130,21 @@ All `46` implementation/test/migration files below (plus `docs/reviews/T13-submi
 | `T13-TC-06` | Audit-log failure rolls back ledger, allocations, receipt, sequence & idempotency; unauthenticated/`MAINTAINER` requests receive `401`/`403`; Finance nav item hidden in desktop sidebar (`1440px`), `tablet-drawer` (`768px`), and `mobile-bottom-nav` (`390px`). | `tests/integration/t13-finance-ledger.test.ts` (`T13-TC-06`, HTTP `413` & `Sec-Fetch-Site` checks) + `tests/e2e/t13-finance.spec.ts` (`T13-TC-06`, `T13-AUTH-REDIRECT`) |
 | `T13-TC-07` | UI verification: Arabic RTL matter Finance tab across `1440px`, `768px`, `390px`, `200%` text zoom, `Tab`/`Escape` focus management, `@media print` receipt view, standalone `/finance` workspace, and `/parties/[id]` `/finance` navigation link; zero client-document/storage leaks. | `tests/e2e/t13-finance.spec.ts` (`T13-TC-01..03`, `T13-TC-06` `@responsive`, `T13-TC-07` `@responsive @a11y`, `T13-DRAFT-EDIT-AND-2CLIENT-EXCESS`) |
 
-## Verification Commands & Observed Results (After Final Code Edit `189e8263425ad90f7e1aa26479597db51397ddd4`)
+## Verification Commands & Observed Results (Implementation SHA `16025714e4889d062f840b6c1da3b34e9b6cdb15`)
 
-All commands ran in `D:/Lawyer/work/t13-gemini` against implementation commit `189e8263425ad90f7e1aa26479597db51397ddd4` with synthetic test data only:
+All commands ran in `D:/Lawyer/work/t13-gemini` against implementation commit `16025714e4889d062f840b6c1da3b34e9b6cdb15` with synthetic test data only:
 
 1. `git diff --check` -> **exit `0`** (no whitespace errors)
-2. `npx prisma validate && npx prisma generate` -> **exit `0`**
-3. `npx prisma migrate deploy` & `npx prisma migrate status` (against `lawoffice_test` via `DATABASE_URL = TEST_DATABASE_URL`) -> **exit `0`** (`27 migrations found in prisma/migrations`, applied `20261128030000_t13_draft_tx_matter_parity`, database schema up to date)
-4. `npm.cmd run lint` -> **exit `0`**
-5. `npm.cmd run typecheck` -> **exit `0`**
-6. `npm.cmd run test` -> **exit `0`**: **`24/24` files passed, `380/380` unit tests passed** (`finance-validation.test.ts`: `11/11`, `sanitize-return-to.test.ts`: `32/32`)
-7. `npm.cmd run build` -> **exit `0`**: Next.js production build succeeded across **`33`** routes (`/finance` dynamic `ƒ`)
-8. `npm.cmd run test:integration` -> **exit `0`**: **`39/39` files passed, `386/386` real PostgreSQL integration tests passed** (`697.93s`; `fileParallelism: false`)
-9. `npm.cmd run test:e2e` -> **exit `0`**: **`11/11` Playwright configs passed, `182/182` E2E tests passed**: `t03` (`28/28`, `1.7m`), `t04` (`46/46`, `1.5m`), `t05` (`14/14`, `1.5m`), `t06` (`28/28`, `2.4m`), `t07` (`16/16`, `2.5m`), `t08` (`10/10`, `2.4m`), `t09` (`10/10`, `1.1m`), `t10` (`8/8`, `47.4s`), `t11` (`6/6`, `47.8s`), `t12` (`6/6`, `1.1m`), `t13` (`10/10`, `1.0m`)
-10. `Test-Path D:/Lawyer/work/t13-gemini/storage` -> **`False`** (zero leaked E2E storage directories after suite teardown)
+2. `npx prisma validate && npx prisma generate` & `npx prisma migrate deploy` / `npx prisma migrate status` (against `lawoffice_test` via `DATABASE_URL = TEST_DATABASE_URL`) -> **exit `0`** (`28 migrations found in prisma/migrations`, applied `20261128040000_t13_after_update_parity_guards`, database schema up to date)
+3. `npm.cmd run lint` -> **exit `0`**
+4. `npm.cmd run typecheck` -> **exit `0`**
+5. `npm.cmd run test` -> **exit `0`**: **`24/24` files passed, `380/380` unit tests passed** (`audit-fixes.test.ts`: `21/21`, `finance-validation.test.ts`: `11/11`, `sanitize-return-to.test.ts`: `32/32`)
+6. `npm.cmd run build` -> **exit `0`**: Next.js production build succeeded (`MANIFEST_ROUTES=67` entries in `.next/app-path-routes-manifest.json`, `33/33` static generation workers; `/finance` dynamic `ƒ`)
+7. `npm.cmd run test:integration`:
+   - Full suite immediately prior to the 4-line `next.config.ts` header adjustment: **exit `0`**, **`39/39` files passed, `386/386` real PostgreSQL integration tests passed** (`756.56s`; `fileParallelism: false`).
+   - Targeted post-`next.config.ts` re-run (`npx.cmd vitest run tests/integration/t11-documents.test.ts tests/integration/t13-finance-ledger.test.ts`): **exit `0`**, **`2/2` files passed, `24/24` tests passed** (`35.59s`).
+8. `npm.cmd run test:e2e` (post-`next.config.ts` final code) -> **exit `0`**: **`11/11` Playwright configs passed, `182/182` E2E tests passed**: `t03` (`28/28`), `t04` (`46/46`), `t05` (`14/14`), `t06` (`28/28`), `t07` (`16/16`), `t08` (`10/10`), `t09` (`10/10`), `t10` (`8/8`), `t11` (`6/6`), `t12` (`6/6`), `t13` (`10/10`)
+9. `Test-Path D:/Lawyer/work/t13-gemini/storage` -> **`False`** (zero leaked E2E storage directories after suite teardown)
 
 ## Manual Demo Steps and Observations
 
@@ -157,7 +166,8 @@ All commands ran in `D:/Lawyer/work/t13-gemini` against implementation commit `1
 - `prisma/migrations/20261128010000_t13_ledger_allocation_agreement_guards/migration.sql` — `money_allocation` compatibility/bounds triggers (`BEFORE INSERT` + `DEFERRABLE INITIALLY DEFERRED`), `fee_charge`/`fee_agreement` deferred integrity (`SUM(charges) = total` & `APPROVED` binding), `money_transaction` `REVERSAL`/`REFUND` CHECKs + trigger, `receipt` `POSTED`/amount/`payment_method` trigger, `CANCELLED` + `APPROVED` full immutability + `ON DELETE RESTRICT` on `agreement_document_id`, and `DRAFT`-only editable `trg_money_line_immutable` (no `BEGIN;`/`COMMIT;`, `SET search_path = public, pg_catalog`).
 - `prisma/migrations/20261128020000_t13_audit_hardening_followup/migration.sql` — Locks in `FOR SHARE` row locking in immutability/balance triggers, `approved_transaction_id` `POSTED`/`FEE_CHARGE` scope validation, `RELEASE` adjustment transaction validation, `CLIENT` role enforcement across all finance triggers + `trg_matter_party_finance_immutable`, `receipt` `kind`/`payment_method` checks, `money_line` `matter_id` parity, and non-blank actor/reason constraints.
 - `prisma/migrations/20261128030000_t13_draft_tx_matter_parity/migration.sql` — `trg_money_transaction_matter_parity` (`BEFORE UPDATE OF "matter_id"` on `money_transaction`) rejecting matter-ID changes that diverge from existing non-null `money_line.matter_id` rows.
-- Migration upgrade path verified cleanly in `tests/integration/migration-upgrade.test.ts` (all `27` migrations from empty schema + all new T13 triggers & invariants).
+- `prisma/migrations/20261128040000_t13_after_update_parity_guards/migration.sql` — `AFTER UPDATE` parity triggers for `trg_money_transaction_matter_parity` and `trg_matter_party_finance_immutable`, plus `fc."amount_piastres" <> ml."amount_piastres"` check in `trg_assert_fee_agreement_charges`.
+- Migration upgrade path verified cleanly in `tests/integration/migration-upgrade.test.ts` (all `28` migrations from empty schema + all new T13 triggers & invariants).
 
 ## Security & Privacy Effects
 
