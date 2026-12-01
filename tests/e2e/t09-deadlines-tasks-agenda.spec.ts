@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { hashPassword } from 'better-auth/crypto';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
 import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
@@ -230,6 +231,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       deadlineIds: createdDeadlineIds,
     });
     await deleteT04Owner(owner.id);
+    await closeDbPool();
   });
 
   /**
@@ -1010,7 +1012,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       // Printable agenda check on desktop 1440
       if (width === 1440) {
         await page.emulateMedia({ media: 'print' });
-        await expect(page.getByText('مكتب المحامي — أجندة العمل اليومية')).toBeVisible();
+        await expect(page.getByText('مكتب المحامي — كشف الأجندة التفصيلي')).toBeVisible();
         await expect(page.getByTestId('desktop-sidebar')).toBeHidden();
         const printScreenshotPath = testInfo.outputPath('t09-agenda-print.png');
         await page.screenshot({

@@ -318,7 +318,7 @@ function isValidPartyPreviousKeysFormat(raw: string): boolean {
  */
 const baseEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().int().positive().default(3000),
+  PORT: z.coerce.number().int().positive().max(65535).default(3000),
   HOST: z.string().min(1).default('127.0.0.1'),
   DATABASE_URL: z
     .string()
@@ -345,10 +345,17 @@ const baseEnvSchema = z.object({
     })
     .optional(),
   CI: z.string().optional(),
-  PARTY_IDEMPOTENCY_SECRET: z.string().min(32).optional(),
+  PARTY_IDEMPOTENCY_SECRET: z
+    .string()
+    .refine((val) => val.trim().length >= 32, {
+      message: 'PARTY_IDEMPOTENCY_SECRET must be at least 32 characters',
+    })
+    .optional(),
   BETTER_AUTH_SECRET: z
     .string()
-    .min(32, 'BETTER_AUTH_SECRET must be at least 32 characters'),
+    .refine((val) => val.trim().length >= 32, {
+      message: 'BETTER_AUTH_SECRET must be at least 32 characters',
+    }),
   BETTER_AUTH_URL: z
     .string()
     .url('BETTER_AUTH_URL must be a valid URL')
@@ -383,7 +390,7 @@ const baseEnvSchema = z.object({
   TRUSTED_PROXY_IPS: z.string().optional(),
   RESTORE_MODE: z.string().optional(),
   REMINDER_DISPATCH_DISABLED: z.string().optional(),
-  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().positive().optional(),
+  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).max(86_400_000).optional(),
   DOCUMENTS_STORAGE_ROOT: z.string().trim().min(1).optional(),
   DOCUMENT_SCAN_POLICY_MODE: z
     .enum(['INITIAL_DEFERRED', 'REQUIRED'])
@@ -651,13 +658,13 @@ export function redactErrorMessage(error: unknown, maxLength = 300): string {
   let sanitized = raw.replace(/[\r\n\t\u0000-\u001f\u007f]+/g, ' ').trim();
   sanitized = sanitized
     // Full URLs / PostgreSQL connection strings (may contain user:pass@host)
-    .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s]+/g, '[REDACTED_URL]')
+    .replace(/[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/\S+/g, '[REDACTED_URL]')
     // Basic user:pass@host fragments without protocol
-    .replace(/[^\s/:@]+:[^\s/@]+@[^\s/:]+/g, '[REDACTED_CREDENTIALS]')
+    .replace(/[^\s/:@]{1,128}:[^\s/@]{1,128}@[^\s/:]{1,255}/g, '[REDACTED_CREDENTIALS]')
     // Windows and POSIX system/app paths
     .replace(/\b[A-Za-z]:\\[^\s"'`<>|*?]+/g, '[REDACTED_PATH]')
     .replace(
-      /(?:^|(?<=[\s"'(=:,]))\/(?:var|home|srv|app|tmp|opt|etc)(?:\/[^\s"'`<>|*),;\]}]+)+/g,
+      /(?:^|(?<=[\s"'(=:,]))\/(?:var|home|srv|app|tmp|opt|etc|root|Users|mnt|data|usr|run)(?:\/[^\s"'`<>|*),;\]}/]+)+\/?/g,
       '[REDACTED_PATH]'
     )
     // Bearer / Basic / JWT tokens

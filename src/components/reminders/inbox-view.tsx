@@ -17,8 +17,9 @@ import type {
   WorkerHealthState,
 } from '@/modules/reminders/reminder-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
+import { normalizeArabicDigits } from '@/lib/normalization';
 import { EmptyStateContainer, ErrorContainer, LoadingIndicator } from '@/components/presentation-state';
-import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import {
   formatCairoInstantArabic,
   isUncertainMutationOutcome,
@@ -169,10 +170,10 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
         cache: 'no-store',
         signal: controller.signal,
       });
-      if (res.status === 401 && typeof window !== 'undefined') {
+      const body = (await res.json().catch(() => null)) as ActionResult<InboxOverviewDTO> | null;
+      if (isAuthFailureResponse(res, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
       }
-      const body = (await res.json().catch(() => null)) as ActionResult<InboxOverviewDTO> | null;
       if (seq !== refreshSeqRef.current) return;
       if (!res.ok || !body || !body.success) {
         throw new Error(
@@ -295,7 +296,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
     setActionError(null);
     setActionNotice(null);
 
-    const trimmedOffset = draft.dayOffset.trim();
+    const trimmedOffset = normalizeArabicDigits(draft.dayOffset).trim();
     if (!/^\d+$/.test(trimmedOffset)) {
       setActionError('عدد الأيام يجب أن يكون رقماً صحيحاً بين 0 و 365.');
       return;
@@ -780,7 +781,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                       <span className="inline-flex items-center gap-1">
                         <IconClock className="w-3.5 h-3.5 text-[#14566B]" />
                         <span>
-                          تاريخ الواقعة: {formatCairoDateArabic(item.eventDate)} (<bdi dir="ltr">{item.timeLabel}</bdi>)
+                          تاريخ الواقعة: {formatCairoDateArabic(item.eventDate)} ({item.eventTime ? <bdi dir="ltr">{item.timeLabel}</bdi> : item.timeLabel})
                         </span>
                       </span>
                     )}
@@ -876,10 +877,9 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                   <label className="flex items-center gap-1.5 text-xs font-medium text-[#172A35]">
                     <span>قبل الموعد بـ</span>
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       dir="ltr"
-                      min={0}
-                      max={365}
                       value={draft.dayOffset}
                       onChange={(e) =>
                         setRuleDrafts((prev) => ({

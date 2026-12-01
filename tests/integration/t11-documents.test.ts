@@ -1216,7 +1216,8 @@ describe('T11 Integration Tests: Private Upload, ADR 0003 Validation, Atomic Fin
     const streamedBytes = Buffer.from(await ownerInlineRes.arrayBuffer());
     expect(streamedBytes).toEqual(pdfBytes);
 
-    // Attachment download keeps sandbox CSP, and next.config.ts scopes X-Frame-Options: SAMEORIGIN solely to /api/documents/:id/content
+    // Attachment download enforces stricter frame-ancestors 'none' + X-Frame-Options: DENY,
+    // while next.config.ts scopes page X-Frame-Options: DENY outside /api/documents/:id/content
     const ownerAttachmentRes = await getDocumentContentRoute(
       new Request(`${trustedOrigin}/api/documents/${readyDoc.id}/content?disposition=attachment`, {
         headers: { cookie: ownerCookie },
@@ -1225,15 +1226,19 @@ describe('T11 Integration Tests: Private Upload, ADR 0003 Validation, Atomic Fin
     );
     expect(ownerAttachmentRes.status).toBe(200);
     expect(ownerAttachmentRes.headers.get('content-security-policy')).toBe(
-      "default-src 'none'; sandbox; frame-ancestors 'self'"
+      "default-src 'none'; sandbox; frame-ancestors 'none'"
     );
+    expect(ownerAttachmentRes.headers.get('x-frame-options')).toBe('DENY');
     expect(ownerAttachmentRes.headers.get('content-disposition')).toContain('attachment;');
 
     const headerRules = await nextConfig.headers!();
     const globalRule = headerRules.find((r) => r.source === '/(.*)');
-    const contentFrameRule = headerRules.find((r) => r.source === '/api/documents/:id/content');
-    expect(globalRule?.headers.find((h) => h.key === 'X-Frame-Options')?.value).toBe('DENY');
-    expect(contentFrameRule?.headers.find((h) => h.key === 'X-Frame-Options')?.value).toBe('SAMEORIGIN');
+    const frameDenyRule = headerRules.find((r) =>
+      r.headers.some((h) => h.key === 'X-Frame-Options' && h.value === 'DENY')
+    );
+    expect(globalRule?.headers.find((h) => h.key === 'Cross-Origin-Resource-Policy')?.value).toBe('same-origin');
+    expect(frameDenyRule?.source).toContain('!api/documents/[^/]+/content');
+    expect(headerRules.some((r) => r.source === '/api/documents/:id/content')).toBe(false);
     expect(headerRules.some((r) => r.source === '/documents')).toBe(true);
     expect(headerRules.some((r) => r.source === '/documents/:path*')).toBe(true);
 

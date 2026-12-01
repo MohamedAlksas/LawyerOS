@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
+import { ConfirmModal } from '@/components/confirm-modal';
 import { renderModalPortal, useAccessibleModal } from '@/components/productivity/productivity-ui-types';
 import {
   MatterDTO,
@@ -294,6 +295,14 @@ export function MatterDetailClient({
   const [pendingAssocOp, setPendingAssocOp] = useState<AssociationOp | null>(null);
   const [assocSessionExpired, setAssocSessionExpired] = useState(false);
   const [isAssocSubmitting, setIsAssocSubmitting] = useState(false);
+  const assocSubmittingRef = useRef(false);
+  const lifecycleSubmittingRef = useRef(false);
+  const procLifecycleSubmittingRef = useRef(false);
+  const [confirmUnlinkTarget, setConfirmUnlinkTarget] = useState<
+    | { kind: 'party'; partyLink: MatterPartySummaryDTO }
+    | { kind: 'poa'; auth: MatterAuthorizationSummaryDTO }
+    | null
+  >(null);
 
   const parties = matter.parties || [];
   const proceedings = matter.proceedings || [];
@@ -481,6 +490,9 @@ export function MatterDetailClient({
         if (res.success) {
           setSearchedParties(res.data.parties.map((p) => ({ id: p.id, name: p.name })));
         } else {
+          if (isAuthRecoveryCode(res.code) && typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('lawoffice:recheck-session'));
+          }
           setPartySearchError(res.error || 'تعذر البحث عن الأطراف.');
         }
       } catch {
@@ -497,7 +509,8 @@ export function MatterDetailClient({
 
   // Execute Link Party (U1/U3 frozen recovery)
   const executeLinkParty = async (op: Extract<AssociationOp, { kind: 'linkParty' }>) => {
-    if (isAssocSubmitting) return;
+    if (assocSubmittingRef.current || isAssocSubmitting) return;
+    assocSubmittingRef.current = true;
     setIsAssocSubmitting(true);
     setIsSubmittingParty(true);
     setPartyActionError(null);
@@ -564,6 +577,7 @@ export function MatterDetailClient({
       }
       setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
     } finally {
+      assocSubmittingRef.current = false;
       setIsSubmittingParty(false);
       setIsAssocSubmitting(false);
     }
@@ -607,7 +621,8 @@ export function MatterDetailClient({
 
   // Execute Unlink Party (U1/U3 frozen recovery)
   const executeUnlinkParty = async (op: Extract<AssociationOp, { kind: 'unlinkParty' }>) => {
-    if (isAssocSubmitting) return;
+    if (assocSubmittingRef.current || isAssocSubmitting) return;
+    assocSubmittingRef.current = true;
     setIsAssocSubmitting(true);
     setPartyActionError(null);
     try {
@@ -665,28 +680,12 @@ export function MatterDetailClient({
       }
       setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
     } finally {
+      assocSubmittingRef.current = false;
       setIsAssocSubmitting(false);
     }
   };
 
-  const handleUnlinkParty = async (partyLink: MatterPartySummaryDTO) => {
-    if (isAssocSubmitting) return;
-
-    if (
-      pendingAssocOpRef.current &&
-      (pendingAssocOpRef.current.kind !== 'unlinkParty' ||
-        pendingAssocOpRef.current.targetId !== partyLink.id)
-    ) {
-      setPartyActionError(
-        'توجد عملية سابقة قيد الانتظار أو لم يتأكد اكتمالها بعد. يرجى إعادة محاولة أو حسم العملية العالقة أولاً قبل بدء عملية جديدة.'
-      );
-      return;
-    }
-
-    if (!confirm(`هل أنت متأكد من إزالة الطرف "${partyLink.partyName}" من هذا الملف؟`)) {
-      return;
-    }
-
+  const startConfirmedUnlinkParty = async (partyLink: MatterPartySummaryDTO) => {
     let op = pendingAssocOpRef.current;
     if (!op || op.kind !== 'unlinkParty' || op.targetId !== partyLink.id) {
       op = {
@@ -706,9 +705,27 @@ export function MatterDetailClient({
     await executeUnlinkParty(op as Extract<AssociationOp, { kind: 'unlinkParty' }>);
   };
 
+  const handleUnlinkParty = (partyLink: MatterPartySummaryDTO) => {
+    if (assocSubmittingRef.current || isAssocSubmitting) return;
+
+    if (
+      pendingAssocOpRef.current &&
+      (pendingAssocOpRef.current.kind !== 'unlinkParty' ||
+        pendingAssocOpRef.current.targetId !== partyLink.id)
+    ) {
+      setPartyActionError(
+        'توجد عملية سابقة قيد الانتظار أو لم يتأكد اكتمالها بعد. يرجى إعادة محاولة أو حسم العملية العالقة أولاً قبل بدء عملية جديدة.'
+      );
+      return;
+    }
+
+    setConfirmUnlinkTarget({ kind: 'party', partyLink });
+  };
+
   // Execute Toggle Primary Contact (U1/U3 frozen recovery)
   const executeTogglePrimary = async (op: Extract<AssociationOp, { kind: 'togglePrimary' }>) => {
-    if (isAssocSubmitting) return;
+    if (assocSubmittingRef.current || isAssocSubmitting) return;
+    assocSubmittingRef.current = true;
     setIsAssocSubmitting(true);
     setPartyActionError(null);
     try {
@@ -766,12 +783,13 @@ export function MatterDetailClient({
       }
       setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
     } finally {
+      assocSubmittingRef.current = false;
       setIsAssocSubmitting(false);
     }
   };
 
   const handleTogglePrimary = async (partyLink: MatterPartySummaryDTO) => {
-    if (isAssocSubmitting) return;
+    if (assocSubmittingRef.current || isAssocSubmitting) return;
 
     if (
       pendingAssocOpRef.current &&
@@ -819,8 +837,14 @@ export function MatterDetailClient({
     try {
       const res = await listMatterAuthorizationOptionsAction(matter.id);
       if (gen !== poaLoadGenRef.current) return;
-      if (res.success) setAvailablePoas(res.data);
-      else setPoaActionError(res.error || 'تعذر تحميل التوكيلات. يمكنك إعادة المحاولة.');
+      if (res.success) {
+        setAvailablePoas(res.data);
+      } else {
+        if (isAuthRecoveryCode(res.code) && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        setPoaActionError(res.error || 'تعذر تحميل التوكيلات. يمكنك إعادة المحاولة.');
+      }
       setIsLoadingPoas(false);
     } catch {
       if (gen !== poaLoadGenRef.current) return;
@@ -837,7 +861,8 @@ export function MatterDetailClient({
 
   // Execute Link POA (U1/U3 frozen recovery)
   const executeLinkPoa = async (op: Extract<AssociationOp, { kind: 'linkPoa' }>) => {
-    if (isAssocSubmitting) return;
+    if (assocSubmittingRef.current || isAssocSubmitting) return;
+    assocSubmittingRef.current = true;
     setIsAssocSubmitting(true);
     setIsSubmittingPoa(true);
     setPoaActionError(null);
@@ -899,6 +924,7 @@ export function MatterDetailClient({
       }
       setPoaActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
     } finally {
+      assocSubmittingRef.current = false;
       setIsSubmittingPoa(false);
       setIsAssocSubmitting(false);
     }
@@ -906,7 +932,7 @@ export function MatterDetailClient({
 
   const handleLinkPoa = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedPoaId || isAssocSubmitting) return;
+    if (!selectedPoaId || assocSubmittingRef.current || isAssocSubmitting) return;
 
     if (
       pendingAssocOpRef.current &&
@@ -938,7 +964,8 @@ export function MatterDetailClient({
 
   // Execute Unlink POA (U1/U3 frozen recovery)
   const executeUnlinkPoa = async (op: Extract<AssociationOp, { kind: 'unlinkPoa' }>) => {
-    if (isAssocSubmitting) return;
+    if (assocSubmittingRef.current || isAssocSubmitting) return;
+    assocSubmittingRef.current = true;
     setIsAssocSubmitting(true);
     setActionError(null);
     setActionMessage(null);
@@ -997,26 +1024,12 @@ export function MatterDetailClient({
       }
       setActionError('حدث خطأ أثناء إلغاء الربط.');
     } finally {
+      assocSubmittingRef.current = false;
       setIsAssocSubmitting(false);
     }
   };
 
-  const handleUnlinkPoa = async (auth: MatterAuthorizationSummaryDTO) => {
-    if (isAssocSubmitting) return;
-
-    if (
-      pendingAssocOpRef.current &&
-      (pendingAssocOpRef.current.kind !== 'unlinkPoa' ||
-        pendingAssocOpRef.current.targetId !== auth.id)
-    ) {
-      setActionError(
-        'توجد عملية سابقة قيد الانتظار أو لم يتأكد اكتمالها بعد. يرجى إعادة محاولة أو حسم العملية العالقة أولاً قبل بدء عملية جديدة.'
-      );
-      return;
-    }
-
-    if (!confirm('هل ترغب في إلغاء ربط هذا التوكيل من هذا الملف؟')) return;
-
+  const startConfirmedUnlinkPoa = async (auth: MatterAuthorizationSummaryDTO) => {
     let op = pendingAssocOpRef.current;
     if (!op || op.kind !== 'unlinkPoa' || op.targetId !== auth.id) {
       op = {
@@ -1032,6 +1045,23 @@ export function MatterDetailClient({
       pendingAssocOpRef.current = op;
     }
     await executeUnlinkPoa(op as Extract<AssociationOp, { kind: 'unlinkPoa' }>);
+  };
+
+  const handleUnlinkPoa = (auth: MatterAuthorizationSummaryDTO) => {
+    if (assocSubmittingRef.current || isAssocSubmitting) return;
+
+    if (
+      pendingAssocOpRef.current &&
+      (pendingAssocOpRef.current.kind !== 'unlinkPoa' ||
+        pendingAssocOpRef.current.targetId !== auth.id)
+    ) {
+      setActionError(
+        'توجد عملية سابقة قيد الانتظار أو لم يتأكد اكتمالها بعد. يرجى إعادة محاولة أو حسم العملية العالقة أولاً قبل بدء عملية جديدة.'
+      );
+      return;
+    }
+
+    setConfirmUnlinkTarget({ kind: 'poa', auth });
   };
 
   const handleRetryPendingAssoc = async () => {
@@ -1053,6 +1083,8 @@ export function MatterDetailClient({
   const isMatterArchived = matter.status === 'ARCHIVED' || Boolean(matter.archivedAt);
 
   const executeArchiveMatter = async (op: Extract<LifecycleOp, { kind: 'archiveMatter' }>) => {
+    if (lifecycleSubmittingRef.current) return;
+    lifecycleSubmittingRef.current = true;
     setIsLifecycleSubmitting(true);
     setLifecycleError(null);
     try {
@@ -1104,13 +1136,14 @@ export function MatterDetailClient({
       updatePendingLifecycleOp(op);
       setLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
     } finally {
+      lifecycleSubmittingRef.current = false;
       setIsLifecycleSubmitting(false);
     }
   };
 
   const handleArchiveMatter = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isLifecycleSubmitting) return;
+    if (lifecycleSubmittingRef.current || isLifecycleSubmitting) return;
 
     if (pendingLifecycleOpRef.current) {
       if (pendingLifecycleOpRef.current.kind === 'archiveMatter') {
@@ -1141,6 +1174,8 @@ export function MatterDetailClient({
   };
 
   const executeReopenMatter = async (op: Extract<LifecycleOp, { kind: 'reopenMatter' }>) => {
+    if (lifecycleSubmittingRef.current) return;
+    lifecycleSubmittingRef.current = true;
     setIsLifecycleSubmitting(true);
     setLifecycleError(null);
     try {
@@ -1192,13 +1227,14 @@ export function MatterDetailClient({
       updatePendingLifecycleOp(op);
       setLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
     } finally {
+      lifecycleSubmittingRef.current = false;
       setIsLifecycleSubmitting(false);
     }
   };
 
   const handleReopenMatter = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isLifecycleSubmitting) return;
+    if (lifecycleSubmittingRef.current || isLifecycleSubmitting) return;
 
     if (pendingLifecycleOpRef.current) {
       if (pendingLifecycleOpRef.current.kind === 'reopenMatter') {
@@ -1229,6 +1265,8 @@ export function MatterDetailClient({
   };
 
   const executeArchiveProceeding = async (op: Extract<LifecycleOp, { kind: 'archiveProceeding' }>) => {
+    if (procLifecycleSubmittingRef.current) return;
+    procLifecycleSubmittingRef.current = true;
     setIsProceedingLifecycleSubmitting(true);
     setProceedingLifecycleError(null);
     try {
@@ -1284,13 +1322,14 @@ export function MatterDetailClient({
       updatePendingLifecycleOp(op);
       setProceedingLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
     } finally {
+      procLifecycleSubmittingRef.current = false;
       setIsProceedingLifecycleSubmitting(false);
     }
   };
 
   const handleArchiveProceeding = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedProceedingForLifecycle || isProceedingLifecycleSubmitting) return;
+    if (!selectedProceedingForLifecycle || procLifecycleSubmittingRef.current || isProceedingLifecycleSubmitting) return;
 
     if (pendingLifecycleOpRef.current) {
       if (
@@ -1326,6 +1365,8 @@ export function MatterDetailClient({
   };
 
   const executeReopenProceeding = async (op: Extract<LifecycleOp, { kind: 'reopenProceeding' }>) => {
+    if (procLifecycleSubmittingRef.current) return;
+    procLifecycleSubmittingRef.current = true;
     setIsProceedingLifecycleSubmitting(true);
     setProceedingLifecycleError(null);
     try {
@@ -1380,13 +1421,14 @@ export function MatterDetailClient({
       updatePendingLifecycleOp(op);
       setProceedingLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
     } finally {
+      procLifecycleSubmittingRef.current = false;
       setIsProceedingLifecycleSubmitting(false);
     }
   };
 
   const handleReopenProceeding = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedProceedingForLifecycle || isProceedingLifecycleSubmitting) return;
+    if (!selectedProceedingForLifecycle || procLifecycleSubmittingRef.current || isProceedingLifecycleSubmitting) return;
 
     if (pendingLifecycleOpRef.current) {
       if (
@@ -1515,31 +1557,48 @@ export function MatterDetailClient({
               لم يتأكد اكتمال العملية على الخادم. أُبقيت العملية مجمّدة بنفس المفتاح والسبب الأصلي.
             </p>
           </div>
-          <button
-            type="button"
-            data-testid="reopen-unresolved-lifecycle-button"
-            onClick={() => {
-              if (pendingLifecycleOp.kind === 'archiveMatter') {
-                setShowArchiveMatterModal(true);
-              } else if (pendingLifecycleOp.kind === 'reopenMatter') {
-                setShowReopenMatterModal(true);
-              } else if (
-                pendingLifecycleOp.kind === 'archiveProceeding' ||
-                pendingLifecycleOp.kind === 'reopenProceeding'
-              ) {
-                const proc = matter.proceedings?.find((p) => p.id === pendingLifecycleOp.proceedingId);
-                if (proc) {
-                  setSelectedProceedingForLifecycle(proc);
-                  setProceedingLifecycleAction(
-                    pendingLifecycleOp.kind === 'archiveProceeding' ? 'archive' : 'reopen'
-                  );
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="reopen-unresolved-lifecycle-button"
+              onClick={() => {
+                if (pendingLifecycleOp.kind === 'archiveMatter') {
+                  setShowArchiveMatterModal(true);
+                } else if (pendingLifecycleOp.kind === 'reopenMatter') {
+                  setShowReopenMatterModal(true);
+                } else if (
+                  pendingLifecycleOp.kind === 'archiveProceeding' ||
+                  pendingLifecycleOp.kind === 'reopenProceeding'
+                ) {
+                  const proc = matter.proceedings?.find((p) => p.id === pendingLifecycleOp.proceedingId);
+                  if (proc) {
+                    setSelectedProceedingForLifecycle(proc);
+                    setProceedingLifecycleAction(
+                      pendingLifecycleOp.kind === 'archiveProceeding' ? 'archive' : 'reopen'
+                    );
+                  } else {
+                    setActionError('القيد القضائي المرتبط بهذه العملية المعلّقة لم يعد ظاهراً في بيانات الملف. يمكنك بدء طلب جديد بعد تحديث الصفحة.');
+                  }
                 }
-              }
-            }}
-            className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded-[6px] transition-colors whitespace-nowrap min-h-[44px]"
-          >
-            متابعة وإعادة المحاولة
-          </button>
+              }}
+              className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded-[6px] transition-colors whitespace-nowrap min-h-[44px]"
+            >
+              متابعة وإعادة المحاولة
+            </button>
+            <button
+              type="button"
+              data-testid="reset-unresolved-lifecycle-button"
+              onClick={() => {
+                updatePendingLifecycleOp(null);
+                setLifecycleSessionExpired(false);
+                setLifecycleError(null);
+                setProceedingLifecycleError(null);
+              }}
+              className="px-3.5 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-400 font-semibold rounded-[6px] transition-colors whitespace-nowrap min-h-[44px]"
+            >
+              بدء طلب جديد
+            </button>
+          </div>
         </div>
       )}
 
@@ -1591,12 +1650,12 @@ export function MatterDetailClient({
             aria-label="إغلاق رسالة الخطأ"
             className="text-red-700 hover:text-red-900 font-bold px-2 py-0.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded"
           >
-            ✕
+            <span aria-hidden="true">✕</span>
           </button>
         </div>
       )}
 
-      {partyActionError && (
+      {partyActionError && !showAddPartyModal && (
         <div
           role="alert"
           data-testid="party-action-error"
@@ -1609,7 +1668,7 @@ export function MatterDetailClient({
             aria-label="إغلاق رسالة خطأ الأطراف"
             className="text-red-700 hover:text-red-900 font-bold px-2 py-0.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded"
           >
-            ✕
+            <span aria-hidden="true">✕</span>
           </button>
         </div>
       )}
@@ -1635,7 +1694,7 @@ export function MatterDetailClient({
               data-testid="assoc-session-login-link"
               className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
             >
-              فتح شاشة تسجيل الدخول في نافذة جديدة ↗
+              فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
             </a>
             <button
               type="button"
@@ -1644,6 +1703,20 @@ export function MatterDetailClient({
               className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px]"
             >
               إعادة محاولة العملية
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                pendingAssocOpRef.current = null;
+                setPendingAssocOp(null);
+                setAssocSessionExpired(false);
+                setPartyActionError(null);
+                setPoaActionError(null);
+              }}
+              data-testid="assoc-session-reset-button"
+              className="px-3 py-1.5 border border-amber-400 text-amber-900 bg-white text-xs font-semibold rounded-[6px] hover:bg-amber-100 transition-colors min-h-[44px]"
+            >
+              بدء طلب جديد
             </button>
           </div>
         </div>
@@ -1670,6 +1743,20 @@ export function MatterDetailClient({
               className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px]"
             >
               إعادة محاولة العملية الأصلية
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                pendingAssocOpRef.current = null;
+                setPendingAssocOp(null);
+                setAssocSessionExpired(false);
+                setPartyActionError(null);
+                setPoaActionError(null);
+              }}
+              data-testid="assoc-operation-reset-button"
+              className="px-3 py-1.5 bg-white border border-sky-400 text-sky-900 text-xs font-semibold rounded-[6px] min-h-[44px]"
+            >
+              بدء طلب جديد
             </button>
           </div>
         </div>
@@ -1901,11 +1988,29 @@ export function MatterDetailClient({
                   onClick={closePartyModal}
                   className="text-xs text-[#4D606A] hover:text-[#172A35] px-2 py-1 min-h-[44px] flex items-center"
                 >
-                  ✕ إغلاق
+                  <span aria-hidden="true">✕</span> إغلاق
                 </button>
               </div>
 
-              <form onSubmit={handleLinkParty} className="space-y-4 text-xs">
+              {partyActionError && (
+                <div
+                  role="alert"
+                  data-testid="party-action-error"
+                  className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs flex items-center justify-between"
+                >
+                  <span>{partyActionError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setPartyActionError(null)}
+                    aria-label="إغلاق رسالة خطأ الأطراف"
+                    className="text-red-700 hover:text-red-900 font-bold px-2 py-0.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded"
+                  >
+                    <span aria-hidden="true">✕</span>
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handleLinkParty} noValidate className="space-y-4 text-xs">
                 {/* Search / Select Party */}
                 <div className="space-y-1">
                   <label htmlFor="link-party-search-input" className="block font-bold text-[#172A35]">
@@ -1994,7 +2099,7 @@ export function MatterDetailClient({
                           className="w-4 h-4 text-[#14566B] rounded border-[#D5DFE3]"
                         />
                         <span className="font-bold text-[#172A35]">
-                          تعيين كجهة اتصال أساسية لهذا الملف ⭐
+                          تعيين كجهة اتصال أساسية لهذا الملف <span aria-hidden="true">⭐</span>
                         </span>
                       </label>
                     </div>
@@ -2059,7 +2164,7 @@ export function MatterDetailClient({
                     className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-2 relative"
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
                         <Link
                           href={`/parties/${c.partyId}`}
                           className="font-bold text-sm text-[#14566B] hover:underline"
@@ -2071,7 +2176,7 @@ export function MatterDetailClient({
                             data-testid={`primary-badge-${c.id}`}
                             className="inline-flex items-center gap-1 text-[11px] font-bold text-amber-800 bg-amber-50 px-2 py-0.5 rounded border border-amber-200"
                           >
-                            <span>⭐</span>
+                            <span aria-hidden="true">⭐</span>
                             <span>جهة الاتصال الأساسية</span>
                           </span>
                         )}
@@ -2084,26 +2189,26 @@ export function MatterDetailClient({
                             data-testid={`toggle-primary-${c.id}`}
                             onClick={() => handleTogglePrimary(c)}
                             disabled={isAssocSubmitting || !!pendingAssocOp}
-                            title={c.isPrimaryContact ? 'إلغاء التعيين كأساسي' : 'تعيين كأساسي'}
-                            aria-label={c.isPrimaryContact ? 'إلغاء التعيين كجهة اتصال أساسية' : 'تعيين كجهة اتصال أساسية'}
-                            className={`text-xs text-[#4D606A] hover:text-amber-700 p-1 rounded min-h-[44px] min-w-[44px] inline-flex items-center justify-center ${
+                            title={c.isPrimaryContact ? `إلغاء تعيين ${c.partyName} كجهة اتصال أساسية` : `تعيين ${c.partyName} كجهة اتصال أساسية`}
+                            aria-label={c.isPrimaryContact ? `إلغاء تعيين ${c.partyName} كجهة اتصال أساسية` : `تعيين ${c.partyName} كجهة اتصال أساسية`}
+                            className={`text-xs text-[#4D606A] hover:text-amber-700 p-1 rounded min-h-[44px] min-w-[44px] inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
                               isAssocSubmitting || !!pendingAssocOp ? 'opacity-50 cursor-not-allowed' : ''
                             }`}
                           >
-                            {c.isPrimaryContact ? '⭐' : '☆'}
+                            <span aria-hidden="true">{c.isPrimaryContact ? '⭐' : '☆'}</span>
                           </button>
                           <button
                             type="button"
                             data-testid={`unlink-party-${c.id}`}
                             onClick={() => handleUnlinkParty(c)}
                             disabled={isAssocSubmitting || !!pendingAssocOp}
-                            className={`text-xs text-red-600 hover:text-red-800 p-1 rounded min-h-[44px] min-w-[44px] inline-flex items-center justify-center ${
+                            className={`text-xs text-red-600 hover:text-red-800 p-1 rounded min-h-[44px] min-w-[44px] inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] ${
                               isAssocSubmitting || !!pendingAssocOp ? 'opacity-50 cursor-not-allowed' : ''
                             }`}
-                            title="إزالة الطرف من الملف"
-                            aria-label="إزالة الطرف من الملف"
+                            title={`إزالة ${c.partyName} من الملف`}
+                            aria-label={`إزالة ${c.partyName} من الملف`}
                           >
-                            ✕
+                            <span aria-hidden="true">✕</span>
                           </button>
                         </div>
                       )}
@@ -2151,13 +2256,13 @@ export function MatterDetailClient({
                           data-testid={`unlink-opponent-${op.id}`}
                           onClick={() => handleUnlinkParty(op)}
                           disabled={isAssocSubmitting || !!pendingAssocOp}
-                          className={`text-xs text-red-600 hover:text-red-800 p-1 rounded min-h-[44px] min-w-[44px] inline-flex items-center justify-center ${
+                          className={`text-xs text-red-600 hover:text-red-800 p-1 rounded min-h-[44px] min-w-[44px] inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] ${
                             isAssocSubmitting || !!pendingAssocOp ? 'opacity-50 cursor-not-allowed' : ''
                           }`}
-                          title="إزالة الخصم"
-                          aria-label="إزالة الخصم من الملف"
+                          title={`إزالة الخصم ${op.partyName}`}
+                          aria-label={`إزالة الخصم ${op.partyName} من الملف`}
                         >
-                          ✕
+                          <span aria-hidden="true">✕</span>
                         </button>
                       )}
                     </div>
@@ -2196,13 +2301,13 @@ export function MatterDetailClient({
                           type="button"
                           onClick={() => handleUnlinkParty(oth)}
                           disabled={isAssocSubmitting || !!pendingAssocOp}
-                          title="إزالة الطرف"
-                          aria-label="إزالة الطرف من الملف"
-                          className={`text-xs text-red-600 hover:text-red-800 p-1 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded ${
+                          title={`إزالة ${oth.partyName}`}
+                          aria-label={`إزالة الطرف ${oth.partyName} من الملف`}
+                          className={`text-xs text-red-600 hover:text-red-800 p-1 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] ${
                             isAssocSubmitting || !!pendingAssocOp ? 'opacity-50 cursor-not-allowed' : ''
                           }`}
                         >
-                          ✕
+                          <span aria-hidden="true">✕</span>
                         </button>
                       )}
                     </div>
@@ -2237,7 +2342,6 @@ export function MatterDetailClient({
               data-testid="empty-proceedings-container"
               className="bg-white rounded-[6px] border border-[#D5DFE3] p-8 text-center space-y-3 shadow-xs"
             >
-              <div className="text-3xl"></div>
               <h3 className="text-base font-bold text-[#172A35]">لا توجد قيود قضائية مسجلة</h3>
               <p className="text-xs text-[#4D606A] max-w-md mx-auto leading-relaxed">
                 لم يتم قيد أي دعوى أو استئناف في المحاكم لهذا الملف حتى الآن. يمكنك تسجيل أول قيد قضائي بالمحكمة لتنظيم الجلسات.
@@ -2467,11 +2571,11 @@ export function MatterDetailClient({
                   onClick={closePoaModal}
                   className="text-xs text-[#4D606A] hover:text-[#172A35] px-2 py-1 min-h-[44px] flex items-center"
                 >
-                  ✕ إغلاق
+                  <span aria-hidden="true">✕</span> إغلاق
                 </button>
               </div>
 
-              {poaActionError && (
+              {poaActionError && availablePoas.length > 0 && (
                 <p
                   role="alert"
                   data-testid="poa-load-error"
@@ -2481,17 +2585,18 @@ export function MatterDetailClient({
                 </p>
               )}
 
-              <form onSubmit={handleLinkPoa} className="space-y-4 text-xs">
+              <form onSubmit={handleLinkPoa} noValidate className="space-y-4 text-xs">
                 {isLoadingPoas ? (
                   <p className="text-[#4D606A]">جارٍ تحميل التوكيلات المتاحة للموكلين...</p>
                 ) : availablePoas.length === 0 ? (
                   poaActionError ? (
                     <div
+                      role="alert"
                       data-testid="poa-load-failure"
                       className="p-3 bg-red-50 rounded border border-red-200 text-red-900 space-y-2"
                     >
-                      <p className="font-bold">تعذر تحميل قائمة التوكيلات بالكامل.</p>
-                      <p>هذا ليس فراغاً مؤكداً؛ لم نتمكن من قراءة بيانات كل الموكلين. أعد المحاولة.</p>
+                      <p data-testid="poa-load-error" className="font-bold">{poaActionError}</p>
+                      <p>تعذر قراءة قائمة التوكيلات بالكامل؛ أعد المحاولة للتحقق.</p>
                       <button
                         type="button"
                         onClick={handleOpenPoaModal}
@@ -2557,7 +2662,6 @@ export function MatterDetailClient({
               data-testid="empty-authorizations-container"
               className="bg-white rounded-[6px] border border-[#D5DFE3] p-8 text-center space-y-3 shadow-xs"
             >
-              <div className="text-3xl"></div>
               <h3 className="text-base font-bold text-[#172A35]">لا توجد توكيلات مرتبطة بهذا الملف</h3>
               <p className="text-xs text-[#4D606A] max-w-md mx-auto leading-relaxed">
                 لم يتم إسناد أي توكيل رسمي لهذا الملف بعد. يمكنك ربط توكيل موثق صادر من أحد الموكلين بالملف.
@@ -2590,12 +2694,13 @@ export function MatterDetailClient({
                         data-testid={`unlink-poa-${auth.id}`}
                         onClick={() => handleUnlinkPoa(auth)}
                         disabled={isAssocSubmitting || !!pendingAssocOp}
-                        className={`text-xs text-red-600 hover:text-red-800 px-2 py-1 min-h-[44px] flex items-center ${
+                        className={`text-xs text-red-600 hover:text-red-800 px-2 py-1 min-h-[44px] flex items-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] ${
                           isAssocSubmitting || !!pendingAssocOp ? 'opacity-50 cursor-not-allowed' : ''
                         }`}
-                        title="إلغاء ربط التوكيل"
+                        title={`إلغاء ربط التوكيل ${auth.poaNumberText}`}
+                        aria-label={`إلغاء ربط التوكيل رقم ${auth.poaNumberText} الخاص بالموكل ${auth.partyName}`}
                       >
-                        ✕ إلغاء الربط
+                        <span aria-hidden="true">✕</span> إلغاء الربط
                       </button>
                     )}
                   </div>
@@ -2749,7 +2854,7 @@ export function MatterDetailClient({
                 onClick={closeArchiveMatterModal}
                 className="text-xs text-[#4D606A] hover:text-[#172A35] px-2 py-1 min-h-[44px] flex items-center rounded disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                ✕ إغلاق
+                <span aria-hidden="true">✕</span> إغلاق
               </button>
             </div>
 
@@ -2758,47 +2863,55 @@ export function MatterDetailClient({
             </p>
 
             {lifecycleError && (
-              <div role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
+              <div id="archive-matter-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
                 {lifecycleError}
               </div>
             )}
 
             {!isLifecycleSubmitting && pendingLifecycleOp?.kind === 'archiveMatter' && (
-              <div className="space-y-2">
-                <div
-                  data-testid="frozen-reason-notice"
-                  className="p-2.5 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 font-medium"
-                >
-                  العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-amber-50 border border-amber-200 rounded-[6px] text-xs text-amber-900">
-                  <span>العملية مجمّدة بمفتاح الطلب نفسه لضمان عدم التكرار.</span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {lifecycleSessionExpired && (
-                      <NextLink
-                        href="/login"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] inline-flex items-center"
-                      >
-                        فتح شاشة تسجيل الدخول في نافذة جديدة ↗
-                      </NextLink>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="retry-archive-matter-button"
-                      disabled={isLifecycleSubmitting}
-                      onClick={() => executeArchiveMatter(pendingLifecycleOp)}
-                      className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
+              <div
+                data-testid="frozen-reason-notice"
+                className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 font-medium"
+              >
+                <span>العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {lifecycleSessionExpired && (
+                    <NextLink
+                      href="/login"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] inline-flex items-center"
                     >
-                      {isLifecycleSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}
-                    </button>
-                  </div>
+                      فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
+                    </NextLink>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="retry-archive-matter-button"
+                    disabled={isLifecycleSubmitting}
+                    onClick={() => executeArchiveMatter(pendingLifecycleOp)}
+                    className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {isLifecycleSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="reset-archive-matter-button"
+                    disabled={isLifecycleSubmitting}
+                    onClick={() => {
+                      updatePendingLifecycleOp(null);
+                      setLifecycleSessionExpired(false);
+                      setLifecycleError(null);
+                    }}
+                    className="px-3 py-1.5 bg-white border border-amber-400 text-amber-900 font-semibold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    بدء طلب جديد
+                  </button>
                 </div>
               </div>
             )}
 
-            <form onSubmit={handleArchiveMatter} className="space-y-4">
+            <form onSubmit={handleArchiveMatter} noValidate className="space-y-4">
               <div className="space-y-1">
                 <label htmlFor="archive-matter-reason" className="block text-xs font-bold text-[#172A35]">
                   سبب الأرشفة (مطلوب — 3 أحرف على الأقل) <span className="text-red-600">*</span>
@@ -2818,6 +2931,8 @@ export function MatterDetailClient({
                   minLength={3}
                   required
                   disabled={isLifecycleSubmitting}
+                  aria-invalid={Boolean(lifecycleError)}
+                  aria-describedby={lifecycleError ? 'archive-matter-error' : undefined}
                   className={`w-full p-2 text-xs border rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60 ${
                     !isLifecycleSubmitting && pendingLifecycleOp?.kind === 'archiveMatter' ? 'bg-[#F4F6F7] text-[#4D606A] border-amber-300 cursor-not-allowed' : 'border-[#D5DFE3]'
                   }`}
@@ -2884,7 +2999,7 @@ export function MatterDetailClient({
                 onClick={closeReopenMatterModal}
                 className="text-xs text-[#4D606A] hover:text-[#172A35] px-2 py-1 min-h-[44px] flex items-center rounded disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                ✕ إغلاق
+                <span aria-hidden="true">✕</span> إغلاق
               </button>
             </div>
 
@@ -2893,47 +3008,55 @@ export function MatterDetailClient({
             </p>
 
             {lifecycleError && (
-              <div role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
+              <div id="reopen-matter-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
                 {lifecycleError}
               </div>
             )}
 
             {!isLifecycleSubmitting && pendingLifecycleOp?.kind === 'reopenMatter' && (
-              <div className="space-y-2">
-                <div
-                  data-testid="frozen-reason-notice"
-                  className="p-2.5 bg-sky-50 border border-sky-300 rounded-[6px] text-xs text-sky-900 font-medium"
-                >
-                  العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.
-                </div>
-                <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-sky-50 border border-sky-200 rounded-[6px] text-xs text-sky-900">
-                  <span>العملية مجمّدة بمفتاح الطلب نفسه لضمان عدم التكرار.</span>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {lifecycleSessionExpired && (
-                      <NextLink
-                        href="/login"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] inline-flex items-center"
-                      >
-                        فتح شاشة تسجيل الدخول في نافذة جديدة ↗
-                      </NextLink>
-                    )}
-                    <button
-                      type="button"
-                      data-testid="retry-reopen-matter-button"
-                      disabled={isLifecycleSubmitting}
-                      onClick={() => executeReopenMatter(pendingLifecycleOp)}
-                      className="px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-bold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
+              <div
+                data-testid="frozen-reason-notice"
+                className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-sky-50 border border-sky-300 rounded-[6px] text-xs text-sky-900 font-medium"
+              >
+                <span>العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  {lifecycleSessionExpired && (
+                    <NextLink
+                      href="/login"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] inline-flex items-center"
                     >
-                      {isLifecycleSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}
-                    </button>
-                  </div>
+                      فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
+                    </NextLink>
+                  )}
+                  <button
+                    type="button"
+                    data-testid="retry-reopen-matter-button"
+                    disabled={isLifecycleSubmitting}
+                    onClick={() => executeReopenMatter(pendingLifecycleOp)}
+                    className="px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-bold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {isLifecycleSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="reset-reopen-matter-button"
+                    disabled={isLifecycleSubmitting}
+                    onClick={() => {
+                      updatePendingLifecycleOp(null);
+                      setLifecycleSessionExpired(false);
+                      setLifecycleError(null);
+                    }}
+                    className="px-3 py-1.5 bg-white border border-sky-400 text-sky-900 font-semibold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
+                  >
+                    بدء طلب جديد
+                  </button>
                 </div>
               </div>
             )}
 
-            <form onSubmit={handleReopenMatter} className="space-y-4">
+            <form onSubmit={handleReopenMatter} noValidate className="space-y-4">
               <div className="space-y-1">
                 <label htmlFor="reopen-matter-reason" className="block text-xs font-bold text-[#172A35]">
                   سبب إعادة الفتح (مطلوب — 3 أحرف على الأقل) <span className="text-red-600">*</span>
@@ -2953,6 +3076,8 @@ export function MatterDetailClient({
                   minLength={3}
                   required
                   disabled={isLifecycleSubmitting}
+                  aria-invalid={Boolean(lifecycleError)}
+                  aria-describedby={lifecycleError ? 'reopen-matter-error' : undefined}
                   className={`w-full p-2 text-xs border rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60 ${
                     !isLifecycleSubmitting && pendingLifecycleOp?.kind === 'reopenMatter' ? 'bg-[#F4F6F7] text-[#4D606A] border-sky-300 cursor-not-allowed' : 'border-[#D5DFE3]'
                   }`}
@@ -3020,7 +3145,7 @@ export function MatterDetailClient({
                 onClick={closeProceedingLifecycleModal}
                 className="text-xs text-[#4D606A] hover:text-[#172A35] px-2 py-1 min-h-[44px] flex items-center rounded disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                ✕ إغلاق
+                <span aria-hidden="true">✕</span> إغلاق
               </button>
             </div>
 
@@ -3031,7 +3156,7 @@ export function MatterDetailClient({
             </p>
 
             {proceedingLifecycleError && (
-              <div role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
+              <div id="proceeding-lifecycle-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
                 {proceedingLifecycleError}
               </div>
             )}
@@ -3040,48 +3165,57 @@ export function MatterDetailClient({
               pendingLifecycleOp &&
               (pendingLifecycleOp.kind === 'archiveProceeding' || pendingLifecycleOp.kind === 'reopenProceeding') &&
               pendingLifecycleOp.proceedingId === selectedProceedingForLifecycle.id && (
-                <div className="space-y-2">
-                  <div
-                    data-testid="frozen-reason-notice"
-                    className="p-2.5 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 font-medium"
-                  >
-                    العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.
-                  </div>
-                  <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-amber-50 border border-amber-200 rounded-[6px] text-xs text-amber-900">
-                    <span>العملية مجمّدة بمفتاح الطلب نفسه لضمان عدم التكرار.</span>
-                    <div className="flex flex-wrap items-center gap-2">
-                      {lifecycleSessionExpired && (
-                        <NextLink
-                          href="/login"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] inline-flex items-center"
-                        >
-                          فتح شاشة تسجيل الدخول في نافذة جديدة ↗
-                        </NextLink>
-                      )}
-                      <button
-                        type="button"
-                        data-testid="retry-proceeding-lifecycle-button"
-                        disabled={isProceedingLifecycleSubmitting}
-                        onClick={() => {
-                          if (!pendingLifecycleOp) return;
-                          if (pendingLifecycleOp.kind === 'archiveProceeding') {
-                            executeArchiveProceeding(pendingLifecycleOp);
-                          } else if (pendingLifecycleOp.kind === 'reopenProceeding') {
-                            executeReopenProceeding(pendingLifecycleOp);
-                          }
-                        }}
-                        className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
+                <div
+                  data-testid="frozen-reason-notice"
+                  className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 font-medium"
+                >
+                  <span>العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {lifecycleSessionExpired && (
+                      <NextLink
+                        href="/login"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] inline-flex items-center"
                       >
-                        {isProceedingLifecycleSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}
-                      </button>
-                    </div>
+                        فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
+                      </NextLink>
+                    )}
+                    <button
+                      type="button"
+                      data-testid="retry-proceeding-lifecycle-button"
+                      disabled={isProceedingLifecycleSubmitting}
+                      onClick={() => {
+                        if (!pendingLifecycleOp) return;
+                        if (pendingLifecycleOp.kind === 'archiveProceeding') {
+                          executeArchiveProceeding(pendingLifecycleOp);
+                        } else if (pendingLifecycleOp.kind === 'reopenProceeding') {
+                          executeReopenProceeding(pendingLifecycleOp);
+                        }
+                      }}
+                      className="px-3 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {isProceedingLifecycleSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="reset-proceeding-lifecycle-button"
+                      disabled={isProceedingLifecycleSubmitting}
+                      onClick={() => {
+                        updatePendingLifecycleOp(null);
+                        setLifecycleSessionExpired(false);
+                        setProceedingLifecycleError(null);
+                      }}
+                      className="px-3 py-1.5 bg-white border border-amber-400 text-amber-900 font-semibold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
+                    >
+                      بدء طلب جديد
+                    </button>
                   </div>
                 </div>
               )}
 
             <form
+              noValidate
               onSubmit={proceedingLifecycleAction === 'archive' ? handleArchiveProceeding : handleReopenProceeding}
               className="space-y-4"
             >
@@ -3121,6 +3255,8 @@ export function MatterDetailClient({
                   minLength={3}
                   required
                   disabled={isProceedingLifecycleSubmitting}
+                  aria-invalid={Boolean(proceedingLifecycleError)}
+                  aria-describedby={proceedingLifecycleError ? 'proceeding-lifecycle-error' : undefined}
                   className={`w-full p-2 text-xs border rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60 ${
                     !isProceedingLifecycleSubmitting &&
                     pendingLifecycleOp &&
@@ -3174,6 +3310,30 @@ export function MatterDetailClient({
           </div>
         </div>
         )}
+
+      <ConfirmModal
+        isOpen={Boolean(confirmUnlinkTarget)}
+        title={
+          confirmUnlinkTarget?.kind === 'party'
+            ? 'تأكيد إزالة الطرف من الملف'
+            : 'تأكيد إلغاء ربط التوكيل'
+        }
+        message={
+          confirmUnlinkTarget?.kind === 'party'
+            ? `هل أنت متأكد من إزالة الطرف "${confirmUnlinkTarget.partyLink.partyName}" من هذا الملف؟`
+            : 'هل ترغب في إلغاء ربط هذا التوكيل من هذا الملف؟'
+        }
+        confirmLabel={confirmUnlinkTarget?.kind === 'party' ? 'إزالة الطرف' : 'إلغاء الربط'}
+        isSubmitting={isAssocSubmitting}
+        onCancel={() => setConfirmUnlinkTarget(null)}
+        onConfirm={() => {
+          const target = confirmUnlinkTarget;
+          setConfirmUnlinkTarget(null);
+          if (!target) return;
+          if (target.kind === 'party') void startConfirmedUnlinkParty(target.partyLink);
+          else void startConfirmedUnlinkPoa(target.auth);
+        }}
+      />
     </div>
   );
 }

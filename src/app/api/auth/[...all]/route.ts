@@ -26,13 +26,15 @@ const ALLOWED_POST_AUTH_PATHS = new Set([
   '/api/auth/two-factor/generate-backup-codes',
 ]);
 
-function normalizeAuthPath(pathname: string): string {
-  return pathname.replace(/\/+$/, '');
+function isMalformedAuthPath(pathname: string): boolean {
+  return pathname.includes('//') || pathname.endsWith('/');
 }
 
 function noStoreJson(body: unknown, init?: ResponseInit): NextResponse {
   const res = NextResponse.json(body, init);
   res.headers.set('Cache-Control', 'private, no-store');
+  res.headers.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  res.headers.set('X-Content-Type-Options', 'nosniff');
   return res;
 }
 
@@ -42,8 +44,45 @@ function verifyAuthRequestOrigin(request: NextRequest): NextResponse | null {
     return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
   }
   try {
+    const trustedOrigins = getTrustedOrigins();
+    const host = request.headers.get('host');
+    if (host) {
+      const isTrustedHost =
+        !/[\s@/?#\\]/.test(host) &&
+        Array.from(trustedOrigins).some((to) => {
+          try {
+            const parsedTo = new URL(to);
+            const parsedHost = new URL(`${parsedTo.protocol}//${host}`);
+            if (
+              parsedHost.username ||
+              parsedHost.password ||
+              parsedHost.pathname !== '/' ||
+              parsedHost.search ||
+              parsedHost.hash
+            ) {
+              return false;
+            }
+            const defaultPort = parsedTo.protocol === 'https:' ? '443' : '80';
+            const toPort = parsedTo.port || defaultPort;
+            const hostPort = parsedHost.port || defaultPort;
+            return (
+              parsedHost.hostname.toLowerCase() === parsedTo.hostname.toLowerCase() &&
+              hostPort === toPort
+            );
+          } catch {
+            return false;
+          }
+        });
+      if (!isTrustedHost) {
+        return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
+      }
+    }
     const origin = request.headers.get('origin');
-    if (origin !== null && !getTrustedOrigins().has(origin)) {
+    if (request.method === 'POST') {
+      if (!origin || !trustedOrigins.has(origin)) {
+        return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
+      }
+    } else if (origin !== null && !trustedOrigins.has(origin)) {
       return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
     }
   } catch {
@@ -61,17 +100,24 @@ async function readBoundedAuthBody(
   const contentLengthHeader = request.headers.get('content-length');
   if (contentLengthHeader !== null) {
     const trimmedLength = contentLengthHeader.trim();
-    if (/^\d+$/.test(trimmedLength)) {
-      const parsedLength = Number(trimmedLength);
-      if (Number.isSafeInteger(parsedLength) && parsedLength > MAX_AUTH_BODY_BYTES) {
-        return {
-          bodyBytes: null,
-          errorResponse: noStoreJson(
-            { error: 'حجم الطلب يتجاوز الحد الأقصى المسموح به.', code: 'PAYLOAD_TOO_LARGE' },
-            { status: 413 }
-          ),
-        };
-      }
+    if (!/^\d+$/.test(trimmedLength)) {
+      return {
+        bodyBytes: null,
+        errorResponse: noStoreJson(
+          { error: 'ترويسة طول المحتوى (Content-Length) غير صالحة.', code: 'BAD_REQUEST' },
+          { status: 400 }
+        ),
+      };
+    }
+    const parsedLength = Number(trimmedLength);
+    if (!Number.isSafeInteger(parsedLength) || parsedLength > MAX_AUTH_BODY_BYTES) {
+      return {
+        bodyBytes: null,
+        errorResponse: noStoreJson(
+          { error: 'حجم الطلب يتجاوز الحد الأقصى المسموح به.', code: 'PAYLOAD_TOO_LARGE' },
+          { status: 413 }
+        ),
+      };
     }
   }
 
@@ -204,27 +250,12 @@ function auditSignInMfa(userId: string, accepted: boolean) {
   return auditIdentityOutcome(userId, accepted ? 'VERIFY_SIGN_IN_MFA' : 'REJECT_SIGN_IN_MFA');
 }
 
-async function handleAuthSecurityGuards(request: NextRequest): Promise<NextResponse | null> {
-  const pathname = request.nextUrl.pathname;
-
-  // R02: Block public sign-up unconditionally
-  if (pathname.includes('/sign-up')) {
-    return noStoreJson(
-      { error: 'التسجيل العام محظور في نظام LawOffice OS.' },
-      { status: 403 }
-    );
-  }
-
-  // R02: Block two-factor disable unconditionally for all clients
-  if (pathname.includes('/two-factor/disable')) {
-    return noStoreJson(
-      { error: 'تعطيل المصادقة الثنائية محظور في نظام LawOffice OS لحماية حساب المالك.' },
-      { status: 403 }
-    );
-  }
-
+async function handleAuthSecurityGuards(
+  request: NextRequest,
+  normalizedPath: string
+): Promise<NextResponse | null> {
   // R02: Strip trusted device cookies on sign-in
-  if (pathname.includes('/sign-in')) {
+  if (normalizedPath === '/api/auth/sign-in/email') {
     const cookieHeader = request.headers.get('cookie');
     if (cookieHeader) {
       const cleaned = cookieHeader
@@ -244,7 +275,7 @@ async function handleAuthSecurityGuards(request: NextRequest): Promise<NextRespo
 
   const isSignOutOrSignIn =
     request.method === 'POST' &&
-    /(?:\/sign-out|\/sign-in(?:\/[^/]+)?)\/?$/.test(pathname);
+    (normalizedPath === '/api/auth/sign-out' || normalizedPath === '/api/auth/sign-in/email');
 
   // B1 / B2: Resolve verified session authoritatively through provider without refresh/cache
   const cookieHeader = request.headers.get('cookie');
@@ -323,15 +354,20 @@ async function handleAuthSecurityGuards(request: NextRequest): Promise<NextRespo
             twoFactors: { select: { verified: true } },
           },
         });
-        if (
-          !dbUser ||
-          (dbUser.role === 'OWNER' &&
-            (dbUser.twoFactorEnabled !== true ||
-              dbUser.twoFactors.length === 0 ||
-              dbUser.twoFactors[0]?.verified !== true))
-        ) {
+        const twoFactorRecord = dbUser?.twoFactors[0];
+        const mfaRequiredForOwner =
+          dbUser?.role === 'OWNER' && dbUser.twoFactorEnabled !== true;
+        const mfaIncomplete =
+          dbUser?.twoFactorEnabled === true &&
+          (!twoFactorRecord || twoFactorRecord.verified !== true);
+
+        if (!dbUser || mfaRequiredForOwner || mfaIncomplete) {
           const response = noStoreJson(
-            { error: 'المصادقة الثنائية إلزامية لحساب المالك ولا يمكن تعطيلها أو تجاوزها.' },
+            {
+              error: mfaRequiredForOwner
+                ? 'المصادقة الثنائية إلزامية لحساب المالك ولا يمكن تعطيلها أو تجاوزها.'
+                : 'يلزم استكمال التحقق الثنائي (TOTP) للوصول.',
+            },
             { status: 403 }
           );
           clearAuthCookie(response, 'better-auth.session_token');
@@ -354,6 +390,8 @@ async function handleAuthSecurityGuards(request: NextRequest): Promise<NextRespo
 async function privateAuthResponse(response: Response): Promise<Response> {
   const headers = new Headers(response.headers);
   headers.set('Cache-Control', 'private, no-store');
+  headers.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
+  headers.set('X-Content-Type-Options', 'nosniff');
   if (
     response.status === 204 ||
     !response.body ||
@@ -388,12 +426,12 @@ export async function GET(request: NextRequest) {
   const originBlocked = verifyAuthRequestOrigin(request);
   if (originBlocked) return originBlocked;
 
-  const normalizedPath = normalizeAuthPath(request.nextUrl.pathname);
-  if (normalizedPath !== '/api/auth/get-session') {
+  const normalizedPath = request.nextUrl.pathname;
+  if (isMalformedAuthPath(normalizedPath) || normalizedPath !== '/api/auth/get-session') {
     return noStoreJson({ error: 'المسار غير موجود.' }, { status: 404 });
   }
 
-  const blocked = await handleAuthSecurityGuards(request);
+  const blocked = await handleAuthSecurityGuards(request, normalizedPath);
   if (blocked) return blocked;
   return privateAuthResponse(await auth.handler(request));
 }
@@ -402,95 +440,46 @@ export async function POST(request: NextRequest) {
   const originBlocked = verifyAuthRequestOrigin(request);
   if (originBlocked) return originBlocked;
 
-  const normalizedPath = normalizeAuthPath(request.nextUrl.pathname);
-  const blocked = await handleAuthSecurityGuards(request);
-  if (blocked) return blocked;
+  const normalizedPath = request.nextUrl.pathname;
+  if (isMalformedAuthPath(normalizedPath)) {
+    return noStoreJson({ error: 'المسار غير موجود.' }, { status: 404 });
+  }
+
+  // R02: Block public sign-up unconditionally
+  if (
+    normalizedPath === '/api/auth/sign-up' ||
+    normalizedPath.startsWith('/api/auth/sign-up/')
+  ) {
+    return noStoreJson(
+      { error: 'التسجيل العام محظور في نظام LawOffice OS.' },
+      { status: 403 }
+    );
+  }
+
+  // R02: Block two-factor disable unconditionally for all clients
+  if (normalizedPath === '/api/auth/two-factor/disable') {
+    return noStoreJson(
+      { error: 'تعطيل المصادقة الثنائية محظور في نظام LawOffice OS لحماية حساب المالك.' },
+      { status: 403 }
+    );
+  }
 
   if (!ALLOWED_POST_AUTH_PATHS.has(normalizedPath)) {
     return noStoreJson({ error: 'المسار غير موجود.' }, { status: 404 });
   }
 
+  const blocked = await handleAuthSecurityGuards(request, normalizedPath);
+  if (blocked) return blocked;
+
   const { bodyBytes, errorResponse: bodyError } = await readBoundedAuthBody(request);
   if (bodyError) return bodyError;
 
   const boundedRequest = buildBoundedNextRequest(request, bodyBytes);
-  const pathname = boundedRequest.nextUrl.pathname;
 
   // F06 & R11-03: Intercept raw POST /api/auth/two-factor/generate-backup-codes to enforce
-  // Pinned Provider Trusted-Origin Parity without Host expansion, identical Identity authorization,
-  // password reauthentication, and atomic lockout budget
-  if (pathname.includes('/two-factor/generate-backup-codes')) {
+  // Identity authorization, password reauthentication, and atomic lockout budget
+  if (normalizedPath === '/api/auth/two-factor/generate-backup-codes') {
     try {
-      const cookieHeader = boundedRequest.headers.get('cookie');
-      if (cookieHeader) {
-        const secFetchSite = boundedRequest.headers.get('sec-fetch-site')?.trim().toLowerCase();
-        if (secFetchSite === 'cross-site') {
-          return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
-        }
-
-        const origin = boundedRequest.headers.get('origin');
-        const referer = boundedRequest.headers.get('referer');
-
-        // Cookie-bearing requests strictly require Origin or Referer
-        if (!origin && !referer) {
-          return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
-        }
-
-        const allowedOrigins = getTrustedOrigins();
-
-        const host = boundedRequest.headers.get('host');
-        if (host) {
-          const isTrustedHost = Array.from(allowedOrigins).some((to) => {
-            try {
-              return new URL(to).host === host;
-            } catch {
-              return false;
-            }
-          });
-          if (!isTrustedHost) {
-            return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
-          }
-        }
-
-        if (origin === 'null') {
-          let reqOrigin: string;
-          try {
-            reqOrigin = new URL(boundedRequest.url).origin;
-          } catch {
-            return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
-          }
-
-          // R12-04: Validate complete inferred destination origin (scheme, host, port) from request.url
-          // Reject untrusted scheme/destination even if Host header matches a trusted host,
-          // and reject untrusted Host header even if request.url was constructed with trusted base
-          if (
-            !allowedOrigins.has(reqOrigin) ||
-            secFetchSite !== 'same-origin'
-          ) {
-            return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
-          }
-        } else if (origin !== null) {
-          if (!allowedOrigins.has(origin)) {
-            return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
-          }
-        } else {
-          let refererOrigin: string | null = null;
-          if (referer) {
-            try {
-              refererOrigin = new URL(referer).origin;
-            } catch {
-              refererOrigin = null;
-            }
-          }
-
-          // Do NOT synthesize origin from request.nextUrl.origin
-          // Do NOT add request Host or forwarded headers (x-forwarded-proto) to allowed origins
-          if (!refererOrigin || !allowedOrigins.has(refererOrigin)) {
-            return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
-          }
-        }
-      }
-
       const actor = await requireActor({
         headers: boundedRequest.headers,
         requiredPermission: 'MANAGE_SECURITY',
@@ -537,7 +526,7 @@ export async function POST(request: NextRequest) {
   // Capture user's current credentialVersion before Better Auth executes.
   // Fail closed immediately with HTTP 500 if database query throws.
   let signInUserCredentialVersion: number | null = null;
-  if (pathname.includes('/sign-in/email')) {
+  if (normalizedPath === '/api/auth/sign-in/email') {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
     let email: unknown;
     if (contentType === 'application/x-www-form-urlencoded') {
@@ -569,7 +558,8 @@ export async function POST(request: NextRequest) {
   let mfaRawToken: string | null = null;
 
   if (
-    /(?:\/two-factor\/verify-totp|\/two-factor\/verify-backup-code)\/?$/.test(pathname)
+    normalizedPath === '/api/auth/two-factor/verify-totp' ||
+    normalizedPath === '/api/auth/two-factor/verify-backup-code'
   ) {
     const cookieHeader = boundedRequest.headers.get('cookie');
     if (cookieHeader) {
@@ -726,7 +716,7 @@ export async function POST(request: NextRequest) {
   let reqToExecute = boundedRequest;
   let passwordChangeActorId: string | undefined;
 
-  if (pathname.includes('/change-password')) {
+  if (normalizedPath === '/api/auth/change-password') {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
     if (contentType !== 'application/json') {
       return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
@@ -771,7 +761,7 @@ export async function POST(request: NextRequest) {
   // R11-01 & R12-01: In POST /api/auth/sign-in/email:
   // When Better Auth issues a 2FA challenge cookie, stamp companion record in verification:
   // identifier: '2fa-cred-ver-' + verifUserId + '-' + rawToken, value: String(userCredentialVersion), with matching expiresAt.
-  if (pathname.includes('/sign-in/email')) {
+  if (normalizedPath === '/api/auth/sign-in/email') {
     const setCookies = response.headers.getSetCookie?.() || [
       response.headers.get('set-cookie') || '',
     ];
@@ -907,7 +897,8 @@ export async function POST(request: NextRequest) {
   // When MFA succeeds, assert user's version hasn't rotated while completing;
   // verify newly issued session.credentialVersion in PostgreSQL matches expectedCredVer.
   if (
-    /(?:\/two-factor\/verify-totp|\/two-factor\/verify-backup-code)\/?$/.test(pathname) &&
+    (normalizedPath === '/api/auth/two-factor/verify-totp' ||
+      normalizedPath === '/api/auth/two-factor/verify-backup-code') &&
     response.status === 200
   ) {
     let newSessionId: string | null = null;
@@ -994,7 +985,11 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  if (targetUserId && /(verify-totp|verify-backup-code)\/?$/.test(pathname)) {
+  if (
+    targetUserId &&
+    (normalizedPath === '/api/auth/two-factor/verify-totp' ||
+      normalizedPath === '/api/auth/two-factor/verify-backup-code')
+  ) {
     await auditSignInMfa(targetUserId, response.ok);
   }
   return privateAuthResponse(response);

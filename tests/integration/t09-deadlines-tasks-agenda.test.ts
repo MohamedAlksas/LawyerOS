@@ -341,6 +341,34 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
       reason: 'تنظيف حالة الاختبار TC-01',
       idempotencyKey: crypto.randomUUID(),
     });
+
+    // Confirming a draft that already has dueTime without passing dueTime preserves existing dueTime
+    const draftWithTime = await createDeadline(owner, {
+      matterId: matterAId,
+      proceedingId: proceedingAId,
+      title: 'ميعاد يحتفظ بالساعة عند التأكيد',
+      dueDate: '2027-07-20',
+      dueTime: '14:15',
+      source: 'محضر الجلسة',
+      basisNotes: 'لاحتفاظ ساعة الانتهاء',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const confirmedPreservingTime = await confirmDeadline(owner, {
+      deadlineId: draftWithTime.id,
+      expectedVersion: draftWithTime.version,
+      dueDate: '2027-07-20',
+      source: 'محضر الجلسة',
+      basisNotes: 'لاحتفاظ ساعة الانتهاء',
+      confirmationAccepted: true,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(confirmedPreservingTime.dueTime).toBe('14:15');
+    await cancelDeadline(owner, {
+      deadlineId: confirmedPreservingTime.id,
+      expectedVersion: confirmedPreservingTime.version,
+      reason: 'تنظيف حالة الاختبار TC-01 (حفظ الساعة)',
+      idempotencyKey: crypto.randomUUID(),
+    });
   });
 
   it('T09-TC-02: Changing a confirmed deadline date clears confirmation, cancels old reminders, rejects stale versions, and supports reapproval', async () => {

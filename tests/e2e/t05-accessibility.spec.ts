@@ -1,11 +1,12 @@
 import { test, expect } from '@playwright/test';
+import crypto from 'node:crypto';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, T04Owner } from '../helpers/t04-auth';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 
 test.describe('T05 Arabic RTL UI & Accessibility Verification', () => {
   let owner: T04Owner;
-  const prisma = getPrismaClient();
   const runId = crypto.randomUUID().slice(0, 8);
   const createdPartyIds: string[] = [];
 
@@ -16,11 +17,12 @@ test.describe('T05 Arabic RTL UI & Accessibility Verification', () => {
 
   test.afterAll(async () => {
     if (createdPartyIds.length > 0) {
-      await cleanupPartyFixtures(prisma, createdPartyIds);
+      await cleanupPartyFixtures(getPrismaClient(), createdPartyIds);
     }
     if (owner?.id) {
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   test('strict RTL, lang=ar-EG, and LTR isolation @a11y', async ({ page }) => {
@@ -69,7 +71,7 @@ test.describe('T05 Arabic RTL UI & Accessibility Verification', () => {
     await signInWithTotp(page, owner);
     await page.goto('/parties/new');
 
-    const numericSuffix = runId.replace(/\D/g, '').padEnd(11, '4').slice(0, 11);
+    const numericSuffix = String(crypto.randomInt(10_000_000_000, 99_999_999_999));
     const syntheticSecretNationalId = `299${numericSuffix}`;
     const uniquePartyName = `خالد عبد الله فحص ${runId}`;
 

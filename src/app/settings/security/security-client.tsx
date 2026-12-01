@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
+import { ConfirmModal } from '@/components/confirm-modal';
 import {
   revokeSessionAction,
   revokeOtherSessionsAction,
@@ -58,6 +59,12 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   const [actionError, setActionError] = useState<string | null>(null);
   const [isMutatingSession, setIsMutatingSession] = useState(false);
   const [isRegeneratingCodes, setIsRegeneratingCodes] = useState(false);
+  const [confirmSessionAction, setConfirmSessionAction] = useState<
+    | { kind: 'logoutCurrent' }
+    | { kind: 'revokeOne'; sessionId: string }
+    | { kind: 'revokeOthers' }
+    | null
+  >(null);
 
   // Focus and accessibility refs
   const triggerButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -133,11 +140,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     };
   }, [showRegenModal, newCodes, closeRegenModal]);
 
-  const handleLogoutCurrentSession = async () => {
+  const executeLogoutCurrentSession = async () => {
     if (sessionMutationRef.current) return;
-    if (!confirm('هل ترغب في تسجيل الخروج من هذا الجهاز؟')) {
-      return;
-    }
 
     sessionMutationRef.current = true;
     setIsMutatingSession(true);
@@ -164,11 +168,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     }
   };
 
-  const handleRevoke = async (sessionId: string) => {
+  const executeRevoke = async (sessionId: string) => {
     if (sessionMutationRef.current) return;
-    if (!confirm('هل أنت متأكد من رغبتك في إنهاء هذه الجلسة؟ سيتم تسجيل خروج الجهاز فوراً.')) {
-      return;
-    }
 
     sessionMutationRef.current = true;
     setIsMutatingSession(true);
@@ -194,11 +195,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     }
   };
 
-  const handleRevokeOthers = async () => {
+  const executeRevokeOthers = async () => {
     if (sessionMutationRef.current) return;
-    if (!confirm('هل أنت متأكد من رغبتك في إنهاء جميع الجلسات الأخرى؟')) {
-      return;
-    }
 
     sessionMutationRef.current = true;
     setIsMutatingSession(true);
@@ -222,6 +220,21 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       sessionMutationRef.current = false;
       setIsMutatingSession(false);
     }
+  };
+
+  const handleLogoutCurrentSession = () => {
+    if (sessionMutationRef.current) return;
+    setConfirmSessionAction({ kind: 'logoutCurrent' });
+  };
+
+  const handleRevoke = (sessionId: string) => {
+    if (sessionMutationRef.current) return;
+    setConfirmSessionAction({ kind: 'revokeOne', sessionId });
+  };
+
+  const handleRevokeOthers = () => {
+    if (sessionMutationRef.current) return;
+    setConfirmSessionAction({ kind: 'revokeOthers' });
   };
 
   const handleRegenerateCodes = async (e: React.FormEvent) => {
@@ -352,6 +365,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
           <div className="flex flex-wrap items-center justify-between gap-4 p-4 bg-[#F4F6F7] rounded border border-[#D5DFE3]">
             <div className="flex items-center gap-3">
               <span
+                aria-hidden="true"
                 className={`inline-flex items-center justify-center w-8 h-8 rounded-full ${
                   actor.twoFactorVerified
                     ? 'bg-green-100 text-[#176449]'
@@ -507,7 +521,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                 aria-label="إغلاق النافذة"
                 className="text-[#4D606A] hover:text-[#172A35] rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B]"
               >
-                ✕
+                <span aria-hidden="true">✕</span>
               </button>
             </div>
 
@@ -566,7 +580,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
             ) : (
               <div className="space-y-4">
                 <p id="regen-dialog-desc" className="text-sm text-[#176449] font-medium">
-                  تم إلغاء الرموز القديمة وتوليد 10 رموز جديدة صالحة للاستخدام مرة واحدة:
+                  تم إلغاء الرموز القديمة وتوليد {newCodes.length} رموز جديدة صالحة للاستخدام مرة واحدة:
                 </p>
 
                 <div
@@ -606,6 +620,34 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
         </div>,
         document.getElementById('app-shell-modal-root') ?? document.body
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(confirmSessionAction)}
+        title={
+          confirmSessionAction?.kind === 'logoutCurrent'
+            ? 'تأكيد تسجيل الخروج'
+            : confirmSessionAction?.kind === 'revokeOthers'
+            ? 'إنهاء جميع الجلسات الأخرى'
+            : 'تأكيد إنهاء الجلسة'
+        }
+        message={
+          confirmSessionAction?.kind === 'logoutCurrent'
+            ? 'هل ترغب في تسجيل الخروج من هذا الجهاز؟'
+            : confirmSessionAction?.kind === 'revokeOthers'
+            ? 'هل أنت متأكد من رغبتك في إنهاء جميع الجلسات الأخرى؟'
+            : 'هل أنت متأكد من رغبتك في إنهاء هذه الجلسة؟ سيتم تسجيل خروج الجهاز فوراً.'
+        }
+        confirmLabel={confirmSessionAction?.kind === 'logoutCurrent' ? 'تسجيل الخروج' : 'إنهاء'}
+        onCancel={() => setConfirmSessionAction(null)}
+        onConfirm={() => {
+          const pending = confirmSessionAction;
+          setConfirmSessionAction(null);
+          if (!pending) return;
+          if (pending.kind === 'logoutCurrent') void executeLogoutCurrentSession();
+          else if (pending.kind === 'revokeOthers') void executeRevokeOthers();
+          else void executeRevoke(pending.sessionId);
+        }}
+      />
     </>
   );
 }

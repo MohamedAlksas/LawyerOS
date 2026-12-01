@@ -10,6 +10,8 @@ import {
 import { validateEnv, EnvironmentValidationError, getEnv } from '@/lib/env';
 import { getAuth } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
+import { NextRequest } from 'next/server';
+import { POST as authRoutePost } from '@/app/api/auth/[...all]/route';
 import { GET as viewSessionGet } from '@/app/api/auth/view-session/route';
 
 describe('Identity & Authorization Unit Tests', () => {
@@ -159,6 +161,7 @@ describe('Identity & Authorization Unit Tests', () => {
         'postgresql://lawoffice_user:synthetic@127.0.0.1:5432/lawoffice_unit_test?schema=public';
       process.env.BETTER_AUTH_SECRET = '0123456789abcdef0123456789abcdef';
       process.env.BETTER_AUTH_URL = 'http://127.0.0.1:3000';
+      getEnv(true);
 
       try {
         const disabled = getAuth().options.disabledPaths ?? [];
@@ -219,14 +222,59 @@ describe('Identity & Authorization Unit Tests', () => {
       }
     });
 
-    it('rejects cross-site GET /api/auth/view-session requests fail-closed with private no-store headers', async () => {
-      const response = await viewSessionGet(
-        new Request('http://127.0.0.1:3000/api/auth/view-session', {
-          headers: { 'sec-fetch-site': 'cross-site' },
+    it('rejects cross-site and same-site GET /api/auth/view-session requests fail-closed with private no-store headers', async () => {
+      for (const site of ['cross-site', 'same-site', '   ']) {
+        const response = await viewSessionGet(
+          new Request('http://127.0.0.1:3000/api/auth/view-session', {
+            headers: { 'sec-fetch-site': site },
+          })
+        );
+        expect(response.status).toBe(403);
+        expect(response.headers.get('cache-control')).toBe('private, no-store');
+        expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; frame-ancestors 'none'");
+      }
+    });
+
+    it('rejects malformed auth paths, missing POST Origin, and >32 KiB auth JSON payloads cleanly', async () => {
+      const trustedOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+
+      const slashRes = await authRoutePost(
+        new NextRequest(`${trustedOrigin}/api/auth/sign-in/email/`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: trustedOrigin },
+          body: '{}',
         })
       );
-      expect(response.status).toBe(403);
-      expect(response.headers.get('cache-control')).toBe('private, no-store');
+      expect(slashRes.status).toBe(404);
+
+      const doubleSlashRes = await authRoutePost(
+        new NextRequest(`${trustedOrigin}/api/auth//sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: trustedOrigin },
+          body: '{}',
+        })
+      );
+      expect(doubleSlashRes.status).toBe(404);
+
+      const noOriginRes = await authRoutePost(
+        new NextRequest(`${trustedOrigin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: '{"email":"a@b.c","password":"x"}',
+        })
+      );
+      expect(noOriginRes.status).toBe(403);
+
+      const oversizedBody = JSON.stringify({ email: 'a@b.c', password: 'x'.repeat(33 * 1024) });
+      const tooLargeRes = await authRoutePost(
+        new NextRequest(`${trustedOrigin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin: trustedOrigin },
+          body: oversizedBody,
+        })
+      );
+      expect(tooLargeRes.status).toBe(413);
+      expect((await tooLargeRes.json()).code).toBe('PAYLOAD_TOO_LARGE');
     });
   });
 

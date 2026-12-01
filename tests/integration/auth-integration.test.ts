@@ -353,10 +353,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
   let activeSessionId: string;
 
   it('performs password login and requires two-factor verification', async () => {
+    const authOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
     // 1. Invalid credentials test (generic failure via protocol endpoint)
-    const badLoginReq = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const badLoginReq = new NextRequest(`${authOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: authOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: 'WrongPassword123!',
@@ -366,9 +367,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(badLoginRes.status).not.toBe(200);
 
     // 2. Valid password login returns twoFactorRedirect: true and two-factor challenge cookie
-    const validLoginReq = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const validLoginReq = new NextRequest(`${authOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: authOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: 'StrongOwnerSecret2026!',
@@ -418,10 +419,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(await serverVerifier.verify(currentCode)).toBe(true);
 
     // Test protocol rejection of invalid code via /api/auth/two-factor/verify-totp
-    const invalidTotpReq = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const invalidTotpReq = new NextRequest(`${authOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: authOrigin,
         cookie: tfCookieHeader,
       },
       body: JSON.stringify({ code: currentCode === '000000' ? '111111' : '000000' }),
@@ -430,10 +432,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(invalidTotpRes.status).not.toBe(200);
 
     // Complete authentication via authentic protocol /api/auth/two-factor/verify-totp with valid RFC 6238 code
-    const verifyTotpReq = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const verifyTotpReq = new NextRequest(`${authOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: authOrigin,
         cookie: tfCookieHeader,
       },
       body: JSON.stringify({ code: currentCode }),
@@ -533,7 +536,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     // Step A: Initial password challenge on prior provider
     const signInPriorReq = new Request(`${currentHttpOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: currentHttpOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: 'StrongOwnerSecret2026!',
@@ -556,6 +559,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: currentHttpOrigin,
         cookie: twoFactorCookie!.split(';')[0],
       },
       body: JSON.stringify({
@@ -601,6 +605,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: currentHttpOrigin,
         cookie: sessionCookieHeader,
       },
     });
@@ -627,6 +632,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: currentHttpOrigin,
           cookie: trustCookieHeader,
         },
         body: JSON.stringify({
@@ -680,7 +686,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
       const signInHttpsReq = new Request('https://office.lawoffice.internal:3000/api/auth/sign-in/email', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', origin: 'https://office.lawoffice.internal:3000' },
         body: JSON.stringify({
           email: provisionedOwner.email,
           password: 'StrongOwnerSecret2026!',
@@ -701,6 +707,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: 'https://office.lawoffice.internal:3000',
           cookie: tfCookieHttps!.split(';')[0],
         },
         body: JSON.stringify({
@@ -746,6 +753,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: 'https://office.lawoffice.internal:3000',
           cookie: sessionCookieHeaderHttps,
         },
       });
@@ -771,6 +779,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: 'https://office.lawoffice.internal:3000',
           cookie: secureTrustCookieHeader,
         },
         body: JSON.stringify({
@@ -945,10 +954,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       },
     });
 
+    const testOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
     // Log in Context A via genuine wire sign-in and TOTP completion
-    const signInReqA = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReqA = new NextRequest(`${testOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: testOrigin },
       body: JSON.stringify({ email: fcEmail, password: fcPassword }),
     });
     const signInResA = await authRoutePOST(signInReqA);
@@ -960,10 +970,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(tfCookieA).toBeDefined();
 
     const codeA = await generateTotpCode(rawTotpSecret);
-    const verifyTotpReqA = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const verifyTotpReqA = new NextRequest(`${testOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: tfCookieA!.split(';')[0],
       },
       body: JSON.stringify({ code: codeA }),
@@ -979,9 +990,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const sessionACookie = sessionCookieHeaderA!.split(';')[0];
 
     // Log in Context B via genuine wire sign-in and TOTP completion
-    const signInReqB = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReqB = new NextRequest(`${testOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: testOrigin },
       body: JSON.stringify({ email: fcEmail, password: fcPassword }),
     });
     const signInResB = await authRoutePOST(signInReqB);
@@ -993,10 +1004,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(tfCookieB).toBeDefined();
 
     const codeB = await generateTotpCode(rawTotpSecret);
-    const verifyTotpReqB = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const verifyTotpReqB = new NextRequest(`${testOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: tfCookieB!.split(';')[0],
       },
       body: JSON.stringify({ code: codeB }),
@@ -1054,11 +1066,12 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     try {
       // 1. Password change with OMITTED client revocation preference
-      const pwChangeReqOmitted = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+      const pwChangeReqOmitted = new NextRequest(`${testOrigin}/api/auth/change-password`, {
         method: 'POST',
         headers: {
           cookie: sessionACookie,
           'content-type': 'application/json',
+          origin: testOrigin,
         },
         body: JSON.stringify({
           currentPassword: fcPassword,
@@ -1099,11 +1112,12 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
       // 2. Password change with EXPLICIT FALSE client revocation preference (revokeOtherSessions: false)
       // Must still attempt full revocation per security requirements and fail closed
-      const pwChangeReqFalse = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+      const pwChangeReqFalse = new NextRequest(`${testOrigin}/api/auth/change-password`, {
         method: 'POST',
         headers: {
           cookie: sessionACookie,
           'content-type': 'application/json',
+          origin: testOrigin,
         },
         body: JSON.stringify({
           currentPassword: fcPassword,
@@ -1153,11 +1167,12 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       }
 
       // 3. Retry password change from Context A after fault removal (including stale content-length header)
-      const pwChangeRetryReq = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+      const pwChangeRetryReq = new NextRequest(`${testOrigin}/api/auth/change-password`, {
         method: 'POST',
         headers: {
           cookie: sessionACookie,
           'content-type': 'application/json',
+          origin: testOrigin,
           'content-length': '2',
         },
         body: JSON.stringify({
@@ -1258,14 +1273,15 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
   it('enforces single-use for backup recovery codes via authentic protocol verification (R01 & R10)', async () => {
     const prisma = getPrismaClient();
     const env = getEnv();
+    const authOrigin = new URL(env.BETTER_AUTH_URL).origin;
 
     const backupCodeToUse = provisionedOwner.backupCodes[0];
     expect(backupCodeToUse).toBeDefined();
 
     // 1. Initiate first sign-in challenge
-    const signInReq1 = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReq1 = new NextRequest(`${authOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: authOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: 'StrongOwnerSecret2026!',
@@ -1280,10 +1296,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const tfCookieHeader1 = tfCookie1!.split(';')[0];
 
     // 2. Consume backup code via /api/auth/two-factor/verify-backup-code protocol endpoint
-    const verifyReq1 = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-backup-code', {
+    const verifyReq1 = new NextRequest(`${authOrigin}/api/auth/two-factor/verify-backup-code`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: authOrigin,
         cookie: tfCookieHeader1,
       },
       body: JSON.stringify({
@@ -1300,9 +1317,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(actor1.role).toBe('OWNER');
 
     // 3. Initiate second sign-in challenge and attempt to replay the consumed backup code
-    const signInReq2 = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReq2 = new NextRequest(`${authOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: authOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: 'StrongOwnerSecret2026!',
@@ -1317,10 +1334,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const tfCookieHeader2 = tfCookie2!.split(';')[0];
 
     // Replay attempt must fail closed (status >= 400, INVALID_BACKUP_CODE)
-    const verifyReq2 = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-backup-code', {
+    const verifyReq2 = new NextRequest(`${authOrigin}/api/auth/two-factor/verify-backup-code`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: authOrigin,
         cookie: tfCookieHeader2,
       },
       body: JSON.stringify({
@@ -1456,8 +1474,10 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
   it('blocks two-factor disable endpoint and enforces mandatory MFA for OWNER (R02)', async () => {
     // 1. Calling /api/auth/two-factor/disable returns 403 Forbidden
-    const disableReq = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/disable', {
+    const authOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+    const disableReq = new NextRequest(`${authOrigin}/api/auth/two-factor/disable`, {
       method: 'POST',
+      headers: { origin: authOrigin },
     });
     const disableRes = await authRoutePOST(disableReq);
     expect(disableRes.status).toBe(403);
@@ -1776,12 +1796,14 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     // Execute password change request from Context A with properly signed cookie
     const env = getEnv();
+    const authOrigin = new URL(env.BETTER_AUTH_URL).origin;
     const signedCookieA = signSessionTokenCookie(sessionAToken, env.BETTER_AUTH_SECRET);
-    const pwChangeReq = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+    const pwChangeReq = new NextRequest(`${authOrigin}/api/auth/change-password`, {
       method: 'POST',
       headers: {
         cookie: `better-auth.session_token=${signedCookieA}`,
         'content-type': 'application/json',
+        origin: authOrigin,
       },
       body: JSON.stringify({
         currentPassword: 'StrongOwnerSecret2026!',
@@ -2791,12 +2813,13 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
   it('invalidates prior-password unfinished MFA challenges upon password rotation (F10)', async () => {
     // 1. Establish an active session (Context A) for the owner with current password
+    const testOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
     const currentPassword = 'BrandNewPassword2026!#';
 
     // Context A sign-in:
-    const signInReqA = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReqA = new NextRequest(`${testOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: testOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: currentPassword,
@@ -2809,10 +2832,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(tfCookieA).toBeDefined();
 
     const codeA = await generateTotpCode(provisionedOwner.totpSecret);
-    const verifyReqA = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const verifyReqA = new NextRequest(`${testOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: tfCookieA!.split(';')[0],
       },
       body: JSON.stringify({ code: codeA }),
@@ -2829,9 +2853,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     // 2. Client initiates a SECOND login attempt with current password (Context B),
     // receiving twoFactorRedirect and a two_factor challenge cookie, but does NOT complete MFA yet.
-    const signInReqB = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReqB = new NextRequest(`${testOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: testOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: currentPassword,
@@ -2849,10 +2873,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     // 3. Now, in session Context A, owner rotates password to a newer password
     const rotatedPassword = 'RotatedPassword2026!@#';
-    const pwChangeReq = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+    const pwChangeReq = new NextRequest(`${testOrigin}/api/auth/change-password`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: sessionCookieHeaderA,
       },
       body: JSON.stringify({
@@ -2866,10 +2891,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     // 4. The pending challenge (Context B) based on the OLD password credential is now submitted with valid TOTP
     const codeB = await generateTotpCode(provisionedOwner.totpSecret);
-    const finishOldChallengeReq = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const finishOldChallengeReq = new NextRequest(`${testOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: pendingChallengeHeader,
       },
       body: JSON.stringify({ code: codeB }),
@@ -2887,9 +2913,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(hasIssuedSession).toBe(false);
 
     // 5. Subsequent sign-in with the NEW password and fresh TOTP succeeds cleanly
-    const freshSignInReq = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const freshSignInReq = new NextRequest(`${testOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: testOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: rotatedPassword,
@@ -2902,10 +2928,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(freshTfCookie).toBeDefined();
 
     const freshCode = await generateTotpCode(provisionedOwner.totpSecret);
-    const freshVerifyReq = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const freshVerifyReq = new NextRequest(`${testOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: freshTfCookie!.split(';')[0],
       },
       body: JSON.stringify({ code: freshCode }),
@@ -2915,10 +2942,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const freshVerifyJsonToken = await browserSessionToken(freshVerifyRes);
 
     // Reset password back for subsequent tests if any
-    const resetPwReq = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+    const resetPwReq = new NextRequest(`${testOrigin}/api/auth/change-password`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: `better-auth.session_token=${signSessionTokenCookie(freshVerifyJsonToken, getEnv().BETTER_AUTH_SECRET)}`,
       },
       body: JSON.stringify({

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { hashPassword } from 'better-auth/crypto';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
 import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
 import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-test-helper';
@@ -142,6 +143,7 @@ test.describe('T10 E2E: In-App Reminder Inbox, Worker Failures & Arabic RTL Stat
       courtIds: createdCourtIds,
     });
     await deleteT04Owner(owner.id);
+    await closeDbPool();
   });
 
   test('T10-TC-05: Terminal failure retry in browser, mark-read without completing Task/Deadline, filter tabs, and rule save @t10 @inbox', async ({

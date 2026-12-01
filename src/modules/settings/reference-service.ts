@@ -254,6 +254,9 @@ export async function updateOfficeSettings(
             lawyerName: updated.lawyerName,
             phone: updated.phone,
             email: updated.email,
+            address: updated.address,
+            taxNumber: updated.taxNumber,
+            version: updated.version,
           },
         });
 
@@ -733,7 +736,16 @@ export async function updateReferenceItem(
           action: `UPDATE_${input.type}`,
           entityType: input.type,
           entityId: updatedDTO.id,
-          changedFields: { name: updatedDTO.name, isActive: updatedDTO.isActive },
+          changedFields: {
+            name: updatedDTO.name,
+            code: updatedDTO.code ?? null,
+            ...(updatedDTO.type === 'COURT'
+              ? { circuitTypes: updatedDTO.circuitTypes ?? [] }
+              : {}),
+            notes: updatedDTO.notes ?? null,
+            isActive: updatedDTO.isActive,
+            version: updatedDTO.version,
+          },
         });
 
         await completeIdempotencyKey(tx, {

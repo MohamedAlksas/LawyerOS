@@ -4,12 +4,20 @@ import { twoFactor } from 'better-auth/plugins';
 import { createAuthMiddleware } from 'better-auth/api';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { getDbPool } from './db';
+import { getDbPool, registerDbPoolCloseHook } from './db';
 import { getEnv, parseTrustedProxyIps } from './env';
 
 declare global {
   var __lawoffice_prisma: PrismaClient | undefined;
   var __lawoffice_auth: ReturnType<typeof createAuthInstance> | undefined;
+  var __lawoffice_auth_close_hook_registered: boolean | undefined;
+}
+
+if (!global.__lawoffice_auth_close_hook_registered) {
+  registerDbPoolCloseHook(() => {
+    globalThis.__lawoffice_auth = undefined;
+  });
+  global.__lawoffice_auth_close_hook_registered = true;
 }
 
 /**
@@ -108,9 +116,8 @@ function createAuthInstance() {
       },
     },
     advanced: {
-      ...(env.NODE_ENV === 'production'
-        ? { disableOriginCheck: false, disableCSRFCheck: false }
-        : {}),
+      disableOriginCheck: false,
+      disableCSRFCheck: false,
       ipAddress: {
         trustedProxies: parseTrustedProxyIps(env.TRUSTED_PROXY_IPS),
       },

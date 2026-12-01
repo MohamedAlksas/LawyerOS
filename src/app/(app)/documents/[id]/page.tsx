@@ -16,6 +16,8 @@ export const metadata = {
   title: 'تفاصيل المستند — LawOffice OS',
 };
 
+const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+
 interface DocumentDetailPageProps {
   params: Promise<{ id: string }>;
 }
@@ -40,7 +42,7 @@ export default async function DocumentDetailPage({ params }: DocumentDetailPageP
     actor = await requireActor({ requiredPermission: 'READ_DOCUMENTS' });
   } catch (error) {
     if (error instanceof AuthenticationError) {
-      await redirectOnAuthError(error, `/documents/${id}`);
+      await redirectOnAuthError(error, UUID_REGEX.test(id) ? `/documents/${id}` : undefined);
     }
     if (error instanceof AuthorizationError) {
       return renderForbidden();

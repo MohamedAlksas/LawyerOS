@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, T04Owner } from '../helpers/t04-auth';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
@@ -11,7 +12,6 @@ function uniqueMobilePhone(prefix = '010'): string {
 
 test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
   let owner: T04Owner;
-  const prisma = getPrismaClient();
   const runId = crypto.randomUUID().slice(0, 8);
   const createdPartyIds: string[] = [];
 
@@ -22,11 +22,12 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
 
   test.afterAll(async () => {
     if (createdPartyIds.length > 0) {
-      await cleanupPartyFixtures(prisma, createdPartyIds);
+      await cleanupPartyFixtures(getPrismaClient(), createdPartyIds);
     }
     if (owner?.id) {
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   test('guards unsaved Party edits through sidebar and account navigation and restores on Back @desktop', async ({ page }) => {
@@ -59,6 +60,7 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
 
   test('full operational party lifecycle journey @parties', async ({ page }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     // 1. Authenticate with real TOTP
     await signInWithTotp(page, owner);
 
@@ -349,6 +351,7 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
   });
 
   test('controlled search race discards late out-of-order response via request generation @parties', async ({ page }) => {
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const raceTag = crypto.randomUUID().slice(0, 6);
@@ -506,6 +509,7 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
   });
 
   test('search handles transport failures with accessible retry banner @parties', async ({ page }) => {
+    const prisma = getPrismaClient();
     const searchPartyTag = crypto.randomUUID().slice(0, 8);
     const searchPartyPhone = uniqueMobilePhone('012');
     const searchParty = await prisma.party.create({
@@ -558,6 +562,7 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
   });
 
   test('communication notes parse Cairo wall-time correctly from non-Cairo client timezone @parties', async ({ browser }) => {
+    const prisma = getPrismaClient();
     // Non-Cairo browser timezone (America/New_York)
     const context = await browser.newContext({
       timezoneId: 'America/New_York',

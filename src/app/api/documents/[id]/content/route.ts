@@ -21,6 +21,7 @@ export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  let authorized: Awaited<ReturnType<typeof authorizeDownload>> | null = null;
   try {
     const originRejection = verifyDocumentReadOrigin(request);
     if (originRejection) return originRejection;
@@ -47,7 +48,7 @@ export async function GET(
       }
       versionId = trimmedVersionId;
     }
-    const authorized = await authorizeDownload(actor, id, versionId, {
+    authorized = await authorizeDownload(actor, id, versionId, {
       disposition,
       requestId: sanitizeRequestId(request.headers.get('x-request-id')),
     });
@@ -60,6 +61,7 @@ export async function GET(
       headers: authorized.headers,
     });
   } catch (error) {
+    await authorized?.close?.().catch(() => {});
     return documentHttpErrorResponse(error);
   }
 }

@@ -12,9 +12,11 @@ import {
   NextDateDisposition,
   TaskPriority,
   HEARING_STATUS_LABELS,
+  formatHearingDateDisplay,
+  formatHearingTimeDisplay,
   formatRecordResultSummary,
 } from '@/components/hearings/hearing-ui-types';
-import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 
 interface FollowUpTaskItem {
   id: string;
@@ -59,7 +61,22 @@ async function saveHearing<T>(url: string, payload: unknown): Promise<ActionResu
     body: JSON.stringify(payload),
     signal: AbortSignal.timeout(15_000),
   });
-  return response.json();
+  const body = (await response.json().catch(() => null)) as ActionResult<T> | null;
+  if (isAuthFailureResponse(response, body && !body.success ? body.code : undefined)) {
+    return {
+      success: false,
+      code: body && !body.success && body.code ? body.code : 'UNAUTHENTICATED',
+      error: (body && !body.success && body.error) || 'انتهت صلاحية الجلسة أو يلزم استكمال التحقق.',
+    };
+  }
+  if (!body) {
+    return {
+      success: false,
+      code: 'INTERNAL_ERROR',
+      error: 'تعذر قراءة استجابة الخادم.',
+    };
+  }
+  return body;
 }
 
 export function HearingResultClient({
@@ -187,8 +204,29 @@ export function HearingResultClient({
     setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, dueDate } : t)));
   };
 
-  const handleSaveResult = async () => {
+  const handleStartNewResult = () => {
     if (isSubmitting) return;
+    pendingResult.current = undefined;
+    resultDraft.clear();
+    setIsFrozenRetry(false);
+    setUncertaintyError(null);
+    setSessionExpiredFor((prev) => (prev === 'result' ? null : prev));
+  };
+
+  const handleStartNewCorrection = () => {
+    if (correctionSubmitting) return;
+    pendingCorrection.current = undefined;
+    correctionDraft.clear();
+    setCorrectionFrozen(false);
+    setCorrectionError(null);
+    setSessionExpiredFor((prev) => (prev === 'correction' ? null : prev));
+  };
+
+  const submitResultRef = useRef(false);
+  const submitCorrectionRef = useRef(false);
+
+  const handleSaveResult = async () => {
+    if (submitResultRef.current || isSubmitting) return;
     if (!pendingResult.current) {
       if (!decision.trim()) {
         setValidationField('decision');
@@ -230,6 +268,7 @@ export function HearingResultClient({
     setUncertaintyError(null);
     setConflictError(null);
     setSessionExpiredFor(null);
+    submitResultRef.current = true;
     setIsSubmitting(true);
     try {
       const response = await saveHearing<RecordHearingResultResult>(`${endpoint}/result`, pendingResult.current);
@@ -271,12 +310,13 @@ export function HearingResultClient({
       setIsFrozenRetry(true);
       setUncertaintyError(unknownOutcome);
     } finally {
+      submitResultRef.current = false;
       setIsSubmitting(false);
     }
   };
 
   const handleSaveCorrection = async () => {
-    if (correctionSubmitting) return;
+    if (submitCorrectionRef.current || correctionSubmitting) return;
     if (!pendingCorrection.current) {
       if (!latestResult || !correctionReason.trim() || !correctedDecision.trim()) {
         setCorrectionError('سبب التصحيح والمنطوق المصحح مطلوبان');
@@ -300,6 +340,7 @@ export function HearingResultClient({
     }
     setCorrectionError(null);
     setSessionExpiredFor(null);
+    submitCorrectionRef.current = true;
     setCorrectionSubmitting(true);
     try {
       const response = await saveHearing<HearingResultDTO>(`${endpoint}/correct`, pendingCorrection.current);
@@ -336,6 +377,7 @@ export function HearingResultClient({
       setCorrectionFrozen(true);
       setCorrectionError(unknownOutcome);
     } finally {
+      submitCorrectionRef.current = false;
       setCorrectionSubmitting(false);
     }
   };
@@ -359,13 +401,13 @@ export function HearingResultClient({
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
-      if (res.status === 401 && typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('lawoffice:recheck-session'));
-      }
       const body = (await res.json().catch(() => null)) as
         | { success: true; data: { documents: DocumentDTO[] } }
-        | { success: false; error?: string }
+        | { success: false; code?: string; error?: string }
         | null;
+      if (isAuthFailureResponse(res, body && !body.success ? body.code : undefined) && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+      }
       if (controller.signal.aborted) {
         if (timedOut && isMountedRef.current) {
           setDocsError('انتهت مهلة تحميل مستندات الملف. يرجى المحاولة مرة أخرى.');
@@ -450,7 +492,7 @@ export function HearingResultClient({
         </Link>
         <span aria-hidden="true">/</span>
         <Link href={`/hearings/${hearingId}`} className="hover:text-[#14566B] hover:underline">
-          جلسة <bdi dir="ltr">{hearingDate}</bdi>
+          جلسة {formatHearingDateDisplay(hearingDate)}
         </Link>
         <span aria-hidden="true">/</span>
         <span className="text-[#172A35] font-semibold">تسجيل النتيجة</span>
@@ -464,10 +506,10 @@ export function HearingResultClient({
               <span>تسجيل قرار ونتيجة الجلسة</span>
             </h1>
             <p className="text-xs text-[#4D606A]">
-              جلسة يوم <bdi dir="ltr" className="font-semibold text-[#172A35] font-mono">{hearingDate}</bdi>
+              جلسة يوم <span className="font-semibold text-[#172A35]">{formatHearingDateDisplay(hearingDate)}</span>
               {' • '}
               {hearingTime ? (
-                <bdi dir="ltr" className="font-mono">{hearingTime}</bdi>
+                <span>{formatHearingTimeDisplay(hearingTime)}</span>
               ) : (
                 <span data-testid="hearing-unknown-time" className="italic text-[#4D606A]">
                   الساعة غير محددة
@@ -533,7 +575,7 @@ export function HearingResultClient({
               data-testid="hearing-session-login-link"
               className="px-3 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
-              فتح شاشة تسجيل الدخول في نافذة جديدة ↗
+              فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
             </a>
             <button
               type="button"
@@ -543,6 +585,15 @@ export function HearingResultClient({
               className="px-3 py-2 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
               إعادة المحاولة بنفس المفتاح
+            </button>
+            <button
+              type="button"
+              onClick={sessionExpiredFor === 'correction' ? handleStartNewCorrection : handleStartNewResult}
+              disabled={isSubmitting || correctionSubmitting}
+              data-testid="hearing-session-start-new-btn"
+              className="px-3 py-2 border border-[#D5DFE3] text-[#172A35] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            >
+              بدء طلب جديد
             </button>
           </div>
         </div>
@@ -561,7 +612,7 @@ export function HearingResultClient({
           <p className="leading-relaxed">
             {uncertaintyError}
           </p>
-          <div className="pt-2 flex items-center gap-2">
+          <div className="pt-2 flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={handleSaveResult}
@@ -570,6 +621,15 @@ export function HearingResultClient({
               className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white font-bold rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
               <span>إعادة المحاولة وحفظ النتيجة</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleStartNewResult}
+              disabled={isSubmitting}
+              data-testid="record-result-start-new-btn"
+              className="px-4 py-2 bg-white border border-[#D5DFE3] text-[#172A35] font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            >
+              بدء طلب جديد
             </button>
           </div>
         </div>
@@ -626,7 +686,7 @@ export function HearingResultClient({
       {linkedNext && (
         <div className="rounded-[8px] border border-[#D5DFE3] bg-white p-4 text-sm flex flex-wrap items-center gap-2">
           <Link href={`/hearings/${linkedNext.id}`} data-testid="linked-next-hearing" className="font-bold text-[#14566B] underline inline-flex items-center min-h-[44px]">
-            الجلسة المرتبطة <bdi dir="ltr">{linkedNext.date}</bdi> ({HEARING_STATUS_LABELS[linkedNext.status]})
+            الجلسة المرتبطة {formatHearingDateDisplay(linkedNext.date)} ({HEARING_STATUS_LABELS[linkedNext.status]})
           </Link>
           <span aria-hidden="true">·</span>
           <Link href={`/matters/${matterId}/proceedings/${proceedingId}`} className="text-[#14566B] underline inline-flex items-center min-h-[44px]">
@@ -824,15 +884,29 @@ export function HearingResultClient({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-2">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
+                {correctionFrozen && !correctionSubmitting && (
+                  <button
+                    type="button"
+                    onClick={handleStartNewCorrection}
+                    data-testid="correction-start-new-btn"
+                    className="px-4 py-2 bg-white border border-[#D5DFE3] hover:bg-[#F4F6F7] text-[#172A35] text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  >
+                    بدء طلب جديد
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
+                    pendingCorrection.current = undefined;
+                    correctionDraft.clear();
+                    setCorrectionFrozen(false);
+                    setSessionExpiredFor((prev) => (prev === 'correction' ? null : prev));
                     setIsCorrecting(false);
                     setCorrectionReason('');
                     setCorrectionError(null);
                   }}
-                  disabled={correctionFieldsDisabled}
+                  disabled={correctionSubmitting}
                   className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
                   إلغاء
@@ -1094,9 +1168,9 @@ export function HearingResultClient({
                         type="button"
                         onClick={() => handleRemoveTask(task.id)}
                         disabled={resultFieldsDisabled}
-                        className="text-red-600 hover:text-red-800 text-xs font-semibold p-1 min-h-[44px] flex items-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
+                        className="text-red-600 hover:text-red-800 text-xs font-semibold p-1 min-h-[44px] flex items-center gap-1 rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600"
                       >
-                        ✕ حذف
+                        <span aria-hidden="true">✕</span> حذف
                       </button>
                     </div>
 

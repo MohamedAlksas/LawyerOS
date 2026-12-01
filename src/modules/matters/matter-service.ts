@@ -560,8 +560,12 @@ function expandSearchVariants(query: string): string[] {
   variants.add(asciiDigits);
   const easternDigits = toEasternArabicDigits(asciiDigits);
   variants.add(easternDigits);
+  const normalizedText = normalizeArabicText(q);
+  if (normalizedText) {
+    variants.add(normalizedText);
+  }
 
-  for (const base of [q, asciiDigits, easternDigits]) {
+  for (const base of [q, asciiDigits, easternDigits, ...(normalizedText ? [normalizedText] : [])]) {
     variants.add(normalizeArabicLetters(base));
     const words = base.split(/\s+/);
     const alefVariants = ['ا', 'أ', 'إ', 'آ'];
@@ -1814,10 +1818,14 @@ export async function addProceeding(
         for (const partyInput of input.parties) {
           const matterParty = await tx.matterParty.findUnique({
             where: { id: partyInput.matterPartyId },
+            include: { party: { select: { archivedAt: true } } },
           });
           if (!matterParty) throw new NotFoundError('طرف الملف غير موجود.');
           if (matterParty.matterId !== input.matterId) {
             throw new CrossMatterLinkForbiddenError('لا يمكن ربط صفة تقاضي لطرف غير منضم لنفس ملف القضية.');
+          }
+          if (matterParty.party.archivedAt !== null) {
+            throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
           }
           const capacityVal = resolveDefaultCapacityText(partyInput.capacityText, partyInput.legalCapacity);
           if (!capacityVal) {
@@ -2095,6 +2103,7 @@ export async function updateProceeding(
         for (const partyInput of input.parties) {
           const matterParty = await tx.matterParty.findUnique({
             where: { id: partyInput.matterPartyId },
+            include: { party: { select: { archivedAt: true } } },
           });
           if (!matterParty) throw new NotFoundError('طرف الملف غير موجود.');
           if (matterParty.matterId !== input.matterId) {
@@ -2133,6 +2142,9 @@ export async function updateProceeding(
               },
             });
           } else {
+            if (matterParty.party.archivedAt !== null) {
+              throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
+            }
             const createdParty = await tx.proceedingParty.create({
               data: {
                 proceedingId: input.id,
@@ -2314,7 +2326,8 @@ export async function linkProceedingParty(
           where: { id: existing.id },
           data: {
             capacityText: capacityVal,
-            legalCapacity: input.legalCapacity ?? null,
+            legalCapacity:
+              input.legalCapacity !== undefined ? input.legalCapacity : existing.legalCapacity,
             notes: input.notes !== undefined ? (input.notes?.trim() || null) : existing.notes,
           },
         });
@@ -2356,7 +2369,7 @@ export async function linkProceedingParty(
         entityId: partyRecord.id,
         changedFields: {
           capacityText: capacityVal,
-          legalCapacity: input.legalCapacity,
+          legalCapacity: partyRecord.legalCapacity,
           ...(input.notes !== undefined ? { hasNotes: Boolean(input.notes?.trim()) } : {}),
         },
       });
@@ -2501,6 +2514,12 @@ export async function unlinkProceedingParty(
         action: 'UNLINK_PROCEEDING_PARTY',
         entityType: 'ProceedingParty',
         entityId: input.id,
+        changedFields: {
+          proceedingId: existing.proceedingId,
+          matterPartyId: existing.matterPartyId,
+          capacityText: existing.capacityText,
+          legalCapacity: existing.legalCapacity,
+        },
       });
 
       await completeIdempotencyKey(tx, {
@@ -2747,6 +2766,10 @@ export async function unlinkMatterAuthorization(
         action: 'UNLINK_MATTER_AUTHORIZATION',
         entityType: 'MatterAuthorization',
         entityId: input.id,
+        changedFields: {
+          matterId: existing.matterId,
+          powerOfAttorneyId: existing.powerOfAttorneyId,
+        },
       });
 
       await completeIdempotencyKey(tx, {
@@ -2934,7 +2957,7 @@ export async function searchMatters(
   if (params.incompleteData) {
     const incompleteClauses: Prisma.MatterWhereInput[] = [
       { status: 'ACTIVE', paperLocationId: null },
-      { parties: { none: { role: 'CLIENT' } } },
+      { parties: { none: { role: 'CLIENT', party: { archivedAt: null } } } },
       { proceedings: { some: { status: 'DRAFT', archivedAt: null } } },
     ];
     if (where.AND) {
@@ -2950,11 +2973,15 @@ export async function searchMatters(
 
   const limit = Math.min(Math.max(params.limit ?? 20, 1), 100);
   const hasExplicitOffset = params.page === undefined && params.offset !== undefined;
-  const requestedPage = params.page ?? (params.offset !== undefined ? Math.floor(params.offset / limit) + 1 : 1);
   const total = await prisma.matter.count({ where });
   const totalPages = Math.min(MAX_SEARCH_PAGE, Math.ceil(total / limit) || 1);
-  const page = Math.min(Math.max(1, requestedPage), totalPages);
-  const skip = hasExplicitOffset ? Math.max(0, params.offset!) : (page - 1) * limit;
+  const maxSkip = (totalPages - 1) * limit;
+  const skip = hasExplicitOffset
+    ? Math.min(Math.max(0, params.offset!), maxSkip)
+    : (Math.min(Math.max(1, params.page ?? 1), totalPages) - 1) * limit;
+  const page = hasExplicitOffset
+    ? Math.min(Math.floor(skip / limit) + 1, totalPages)
+    : Math.min(Math.max(1, params.page ?? 1), totalPages);
 
   const matters = await prisma.matter.findMany({
       where,
@@ -4102,6 +4129,7 @@ export async function searchProceedings(
     for (const v of variants) {
       orClauses.push({ numberText: { contains: v, mode: 'insensitive' } });
       orClauses.push({ circuit: { contains: v, mode: 'insensitive' } });
+      orClauses.push({ registerType: { contains: v, mode: 'insensitive' } });
       orClauses.push({ court: { name: { contains: v, mode: 'insensitive' } } });
     }
 
@@ -4110,12 +4138,17 @@ export async function searchProceedings(
 
   const limit = Math.min(Math.max(params.limit ?? 20, 1), 100);
   const hasExplicitOffset = params.page === undefined && params.offset !== undefined;
-  const rawPage = params.page ?? (params.offset !== undefined ? Math.floor(params.offset / limit) + 1 : 1);
-  const requestedPage = Number.isFinite(rawPage) ? Math.min(MAX_SEARCH_PAGE, Math.max(1, Math.trunc(rawPage))) : 1;
   const total = await prisma.proceeding.count({ where });
   const totalPages = Math.min(MAX_SEARCH_PAGE, Math.ceil(total / limit) || 1);
-  const page = Math.min(requestedPage, totalPages);
-  const skip = hasExplicitOffset ? Math.max(0, params.offset!) : (page - 1) * limit;
+  const maxSkip = (totalPages - 1) * limit;
+  const rawPage = params.page ?? 1;
+  const clampedPage = Number.isFinite(rawPage) ? Math.min(totalPages, Math.max(1, Math.trunc(rawPage))) : 1;
+  const skip = hasExplicitOffset
+    ? Math.min(Math.max(0, Math.trunc(params.offset!)), maxSkip)
+    : (clampedPage - 1) * limit;
+  const page = hasExplicitOffset
+    ? Math.min(Math.floor(skip / limit) + 1, totalPages)
+    : clampedPage;
 
   const proceedings = await prisma.proceeding.findMany({
     where,
@@ -4416,6 +4449,7 @@ export async function unifiedSearch(
     for (const v of variants) {
       orClauses.push({ numberText: { contains: v, mode: 'insensitive' } });
       orClauses.push({ circuit: { contains: v, mode: 'insensitive' } });
+      orClauses.push({ registerType: { contains: v, mode: 'insensitive' } });
       orClauses.push({ court: { name: { contains: v, mode: 'insensitive' } } });
     }
 

@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { IdempotencyPayloadMismatchError, IdempotencyConcurrentConflictError } from '@/lib/idempotency';
 import { CalendarValidationError } from '@/lib/cairo-date';
@@ -11,6 +12,42 @@ import {
   SchedulingValidationError, ConcurrencyConflictError, NotFoundError, UnsupportedTransitionError,
   MatterArchivedError, ProceedingArchivedError, ActiveObligationError, UnauthorizedError, type ActionResult,
 } from './hearing-types';
+
+const SERIALIZATION_OR_DEADLOCK_SQLSTATES = new Set(['40P01', '40001']);
+
+export function isSerializationOrDeadlockError(error: unknown): boolean {
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    if (error.code === 'P2034') return true;
+    const meta = error.meta as
+      | { code?: unknown; driverAdapterError?: { cause?: { originalCode?: unknown } } }
+      | undefined;
+    if (typeof meta?.code === 'string' && SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(meta.code)) {
+      return true;
+    }
+    const adapterCode = meta?.driverAdapterError?.cause?.originalCode;
+    if (typeof adapterCode === 'string' && SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(adapterCode)) {
+      return true;
+    }
+  }
+  if (error && typeof error === 'object') {
+    const rec = error as { code?: unknown; cause?: { code?: unknown; originalCode?: unknown } };
+    if (
+      rec.code === 'P2034' ||
+      (typeof rec.code === 'string' && SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(rec.code))
+    ) {
+      return true;
+    }
+    if (
+      (typeof rec.cause?.code === 'string' &&
+        SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(rec.cause.code)) ||
+      (typeof rec.cause?.originalCode === 'string' &&
+        SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(rec.cause.originalCode))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function hearingError(error: unknown): ActionResult<never> {
   if (
@@ -42,10 +79,13 @@ export function hearingError(error: unknown): ActionResult<never> {
     };
   }
 
-  if (error instanceof ConcurrencyConflictError) {
+  if (error instanceof ConcurrencyConflictError || isSerializationOrDeadlockError(error)) {
     return {
       success: false,
-      error: error.message,
+      error:
+        error instanceof ConcurrencyConflictError
+          ? error.message
+          : new ConcurrencyConflictError().message,
       code: 'CONCURRENCY_CONFLICT',
     };
   }

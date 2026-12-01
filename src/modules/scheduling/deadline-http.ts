@@ -8,6 +8,7 @@ import { SchedulingValidationError, type ActionResult } from './deadline-types';
 export const PRIVATE_NO_STORE_HEADERS = {
   'Cache-Control': 'private, no-store',
   'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
 };
 
@@ -32,6 +33,10 @@ export function statusFromErrorCode(code: string | undefined): number {
       'IDEMPOTENCY_PAYLOAD_MISMATCH',
       'IDEMPOTENCY_CONCURRENT_CONFLICT',
       'DOCUMENT_NOT_READY',
+      'UNSUPPORTED_TRANSITION',
+      'MATTER_ARCHIVED',
+      'PROCEEDING_ARCHIVED',
+      'ACTIVE_OBLIGATION',
     ].includes(code ?? '')
   ) {
     return 409;
@@ -69,8 +74,12 @@ export async function parseBoundedJsonBody(
 ): Promise<Record<string, unknown>> {
   const contentLengthHeader = request.headers.get('content-length');
   if (contentLengthHeader !== null) {
-    const parsedLength = Number(contentLengthHeader.trim());
-    if (Number.isFinite(parsedLength) && parsedLength > MAX_SCHEDULING_JSON_BYTES) {
+    const trimmedLength = contentLengthHeader.trim();
+    if (!/^\d+$/.test(trimmedLength)) {
+      throw new SchedulingValidationError(invalidBodyMessage);
+    }
+    const parsedLength = Number(trimmedLength);
+    if (!Number.isSafeInteger(parsedLength) || parsedLength > MAX_SCHEDULING_JSON_BYTES) {
       throw new PayloadTooLargeError();
     }
   }
@@ -126,7 +135,13 @@ export async function parseBoundedJsonBody(
 }
 
 export function parseQueryIntegerParam(sp: URLSearchParams, name: string): number | undefined {
-  const raw = sp.get(name);
+  const values = sp.getAll(name);
+  if (values.length > 1) {
+    throw new SchedulingValidationError('معاملات البحث أو العرض غير صالحة.', {
+      [name]: 'لا يمكن تكرار نفس المعامل في الطلب.',
+    });
+  }
+  const raw = values[0] ?? null;
   if (raw === null) return undefined;
   const trimmed = raw.trim();
   if (trimmed === '') return undefined;
@@ -139,7 +154,13 @@ export function parseQueryIntegerParam(sp: URLSearchParams, name: string): numbe
 }
 
 export function parseQueryBooleanParam(sp: URLSearchParams, name: string): boolean | undefined {
-  const raw = sp.get(name);
+  const values = sp.getAll(name);
+  if (values.length > 1) {
+    throw new SchedulingValidationError('معاملات البحث أو العرض غير صالحة.', {
+      [name]: 'لا يمكن تكرار نفس المعامل في الطلب.',
+    });
+  }
+  const raw = values[0] ?? null;
   if (raw === null) return undefined;
   const trimmed = raw.trim();
   if (trimmed === '') return undefined;

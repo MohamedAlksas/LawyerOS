@@ -212,8 +212,12 @@ export async function enqueueMissingSourceReminderJobsBatch(
     string,
     Array<{ sourceVersion: number; dueDate: string | null }>
   >();
+  const taskAuditsBySource = new Map<
+    string,
+    Array<{ version: number; dueDate: string | null }>
+  >();
   if (sourceType === 'Task' && eligibleSourceIds.length > 0) {
-    // Sequentially fetch existing Task JobRun rows on tx so non-date edits align with the active version
+    // Sequentially fetch existing Task JobRun + UPDATE_TASK audit rows on tx so non-date edits align with the active version
     const existingTaskJobs = await tx.jobRun.findMany({
       where: {
         jobType: 'REMINDER_DELIVERY',
@@ -240,6 +244,43 @@ export async function enqueueMissingSourceReminderJobsBatch(
         existingTaskJobsBySource.set(job.sourceId, list);
       }
       list.push({ sourceVersion: job.sourceVersion, dueDate: payloadDueDate });
+    }
+
+    const taskUpdateAudits = await tx.auditEvent.findMany({
+      where: {
+        entityType: 'Task',
+        entityId: { in: eligibleSourceIds },
+        action: 'UPDATE_TASK',
+      },
+      select: {
+        entityId: true,
+        changedFields: true,
+      },
+    });
+    for (const audit of taskUpdateAudits) {
+      if (
+        audit.changedFields !== null &&
+        typeof audit.changedFields === 'object' &&
+        !Array.isArray(audit.changedFields)
+      ) {
+        const cf = audit.changedFields as { version?: unknown; dueDate?: unknown };
+        if (typeof cf.version === 'number') {
+          const auditDueDate =
+            typeof cf.dueDate === 'string'
+              ? cf.dueDate
+              : cf.dueDate === null
+                ? null
+                : undefined;
+          if (auditDueDate !== undefined) {
+            let list = taskAuditsBySource.get(audit.entityId);
+            if (!list) {
+              list = [];
+              taskAuditsBySource.set(audit.entityId, list);
+            }
+            list.push({ version: cf.version, dueDate: auditDueDate });
+          }
+        }
+      }
     }
   }
 
@@ -272,7 +313,18 @@ export async function enqueueMissingSourceReminderJobsBatch(
           matchingMaxSourceVersion !== undefined &&
           matchingMaxSourceVersion === overallMaxSourceVersion
         ) {
-          effectiveSourceVersion = matchingMaxSourceVersion;
+          const audits = taskAuditsBySource.get(item.sourceId);
+          const hasInterveningDateChange = Boolean(
+            audits?.some(
+              (a) =>
+                a.version > matchingMaxSourceVersion! &&
+                a.version <= item.sourceVersion &&
+                a.dueDate !== item.eventDateYmd
+            )
+          );
+          if (!hasInterveningDateChange) {
+            effectiveSourceVersion = matchingMaxSourceVersion;
+          }
         }
       }
     }

@@ -196,14 +196,9 @@ test.describe('LawOffice OS — Round 11 Browser Journeys & Regression Evidence 
       }
     });
 
-    // Handle the window.confirm confirmation dialog
-    page.once('dialog', async (dialog) => {
-      expect(dialog.message()).toContain('تسجيل الخروج');
-      await dialog.accept();
-    });
-
-    // Click "تسجيل الخروج" for the current session
+    // Click "تسجيل الخروج" for the current session and confirm in ConfirmModal
     await page.click('button:has-text("تسجيل الخروج")');
+    await page.getByTestId('confirm-modal-confirm').click();
 
     // Assert user remains on /settings/security
     await expect(page).toHaveURL(/\/settings\/security/);
@@ -213,11 +208,8 @@ test.describe('LawOffice OS — Round 11 Browser Journeys & Regression Evidence 
     await expect(errorAlert).toBeVisible();
 
     // Now retry logout
-    page.once('dialog', async (dialog) => {
-      await dialog.accept();
-    });
-
     await page.click('button:has-text("تسجيل الخروج")');
+    await page.getByTestId('confirm-modal-confirm').click();
 
     // Assert navigation to /login succeeds
     await page.waitForURL('**/login*');

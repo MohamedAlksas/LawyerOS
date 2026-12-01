@@ -12,9 +12,11 @@ import {
   getScanStatusBadgeClassFromLabel,
 } from '@/components/documents/document-ui-helpers';
 import {
+  parseJsonMutationBody,
   verifyDocumentReadOrigin,
   verifyDocumentMutationOrigin,
 } from '@/modules/documents/document-http';
+import { hasActivePdfFeatures } from '@/modules/documents/content-validator';
 import {
   ADR_0003_POLICY_CODE,
   ADR_0003_POLICY_VERSION,
@@ -414,6 +416,12 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
           declaredMime: 'application/pdf',
         })
       ).toThrow(DocumentValidationError);
+
+      // Active PDF feature detector flags NUL-delimited and compressed-stream tokens while allowing clean PDFs
+      expect(hasActivePdfFeatures(buildSyntheticPdf())).toBe(false);
+      for (const token of ['/OpenAction\x00', '/ObjStm', '/AA', '/AcroForm', '/XFA', '/URI']) {
+        expect(hasActivePdfFeatures(Buffer.from(`%PDF-1.4\n1 0 obj\n<<${token} 2 0 R>>\nendobj\n`, 'latin1'))).toBe(true);
+      }
     });
 
     it('accepts exact 25 MiB (26,214,400 bytes) and rejects 25 MiB + 1 byte (26,214,401 bytes)', () => {
@@ -524,6 +532,31 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
       }
       if (linkCreated) {
         expect(() => resolveSafeStorageRoot(linkToPublic)).toThrow(DocumentStoragePathError);
+      }
+    });
+
+    it('rejects intra-zone symlinks inside readyDir fail-closed', async () => {
+      // Intra-zone symlink inside readyDir must also be rejected fail-closed
+      const intraStorage = createLocalDocumentStorage(makeTempStorageRoot());
+      const realReadyKey = intraStorage.generateReadyKey(crypto.randomUUID(), 1, '.pdf');
+      await intraStorage.writeReadyBytes(realReadyKey, buildSyntheticPdf());
+      const aliasReadyKey = intraStorage.generateReadyKey(crypto.randomUUID(), 1, '.pdf');
+      const aliasReadyPath = path.resolve(intraStorage.readyDir, ...aliasReadyKey.split('/'));
+      const realReadyPath = path.resolve(intraStorage.readyDir, ...realReadyKey.split('/'));
+      fs.mkdirSync(path.dirname(aliasReadyPath), { recursive: true });
+      let intraLinkCreated = false;
+      try {
+        fs.symlinkSync(realReadyPath, aliasReadyPath, 'file');
+        intraLinkCreated = true;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== 'EPERM' && code !== 'EACCES') {
+          throw err;
+        }
+      }
+      if (intraLinkCreated) {
+        await expect(intraStorage.openReadyHandle(aliasReadyKey)).rejects.toThrow(DocumentStoragePathError);
+        await expect(intraStorage.readReadyBytes(aliasReadyKey)).rejects.toThrow(DocumentStoragePathError);
       }
     });
 
@@ -687,7 +720,7 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
       }
     });
 
-    it('verifies sec-fetch-site whitespace and case normalization in document HTTP helpers', () => {
+    it('verifies sec-fetch-site whitespace and case normalization in document HTTP helpers', async () => {
       // Read origin checks
       const crossSitePadded = new Request('http://127.0.0.1:3000/api/documents/1', {
         headers: { 'sec-fetch-site': ' Cross-Site ' },
@@ -727,6 +760,61 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
         headers: { origin: trustedOrigin, 'sec-fetch-site': ' same-origin ' },
       });
       expect(verifyDocumentMutationOrigin(mutSameOriginPadded)).toBeNull();
+
+      // Same-site must also be rejected (allowlist is strictly same-origin / none)
+      expect(
+        verifyDocumentReadOrigin(
+          new Request(`${trustedOrigin}/api/documents/1`, { headers: { 'sec-fetch-site': 'same-site' } })
+        )?.status
+      ).toBe(403);
+      expect(
+        verifyDocumentMutationOrigin(
+          new Request(`${trustedOrigin}/api/documents`, {
+            method: 'POST',
+            headers: { origin: trustedOrigin, 'sec-fetch-site': 'same-site' },
+          })
+        )?.status
+      ).toBe(403);
+
+      // 128 KiB JSON mutation cap + malformed Content-Length rejection
+      await expect(
+        parseJsonMutationBody(
+          new Request(`${trustedOrigin}/api/documents`, {
+            method: 'POST',
+            headers: { origin: trustedOrigin, 'content-type': 'application/json' },
+            body: JSON.stringify({ title: 'x'.repeat(130 * 1024) }),
+          })
+        )
+      ).rejects.toSatisfy((err: unknown) => {
+        if (!(err instanceof DocumentValidationError)) return false;
+        const mapped = documentError(err);
+        return (
+          !mapped.success &&
+          mapped.code === 'PAYLOAD_TOO_LARGE' &&
+          documentStatusFromErrorCode(mapped.code) === 413
+        );
+      });
+
+      await expect(
+        parseJsonMutationBody(
+          new Request(`${trustedOrigin}/api/documents`, {
+            method: 'POST',
+            headers: {
+              origin: trustedOrigin,
+              'content-type': 'application/json',
+              'content-length': 'not-a-number',
+            },
+            body: '{}',
+          })
+        )
+      ).rejects.toSatisfy((err: unknown) => {
+        if (!(err instanceof DocumentValidationError)) return false;
+        const mapped = documentError(err);
+        return !mapped.success && documentStatusFromErrorCode(mapped.code) === 400;
+      });
+
+      expect(hasActivePdfFeatures(Buffer.from('%PDF-1.4\n1 0 obj << /OpenAction 2 0 R >>'))).toBe(true);
+      expect(hasActivePdfFeatures(Buffer.from('%PDF-1.4\n1 0 obj << /Type /Catalog >>'))).toBe(false);
     });
   });
 

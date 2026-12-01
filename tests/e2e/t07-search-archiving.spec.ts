@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, T04Owner } from '../helpers/t04-auth';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
@@ -7,7 +8,6 @@ import { normalizeArabicText } from '@/lib/normalization';
 
 test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () => {
   let owner: T04Owner;
-  const prisma = getPrismaClient();
   const runId = crypto.randomUUID().slice(0, 8);
 
   const createdPartyIds: string[] = [];
@@ -28,6 +28,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
   const pageRunId = `pg_${crypto.randomUUID().slice(0, 5)}`;
 
   test.beforeAll(async () => {
+    const prisma = getPrismaClient();
     setupTestEncryptionKeys();
     owner = await seedT04Owner({ label: 't07-e2e', name: 'أحمد المحامي' });
 
@@ -264,6 +265,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
   });
 
   test.afterAll(async () => {
+    const prisma = getPrismaClient();
     if (createdMatterIds.length > 0) {
       await cleanupMatterFixtures(prisma, createdMatterIds);
     }
@@ -276,6 +278,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
     if (owner?.id) {
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   // =========================================================================
@@ -325,6 +328,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
     page,
   }) => {
     test.setTimeout(90_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const total = await prisma.matter.count({ where: { archivedAt: null, status: { not: 'ARCHIVED' } } });
@@ -415,6 +419,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
   });
 
   test('moves the current-session controls to the replacement after same-account sign-in @t07', async ({ page, context }) => {
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
     const sessionId = () => page.evaluate(async () => (await (await fetch('/api/auth/view-session')).json()).sessionId as string);
     const oldId = await sessionId();
@@ -970,6 +975,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
     page,
   }) => {
     test.setTimeout(90_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     // Dedicated retry matter
@@ -1012,8 +1018,10 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
 
     // Assert alert and amber frozen key banner appear
     await expect(page.locator('[role="alert"]').first()).toBeVisible();
-    await expect(page.locator('text=العملية مجمّدة بمفتاح الطلب نفسه لضمان عدم التكرار')).toBeVisible();
     await expect(page.getByTestId('frozen-reason-notice')).toBeVisible();
+    await expect(page.getByTestId('frozen-reason-notice')).toContainText(
+      'العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار'
+    );
 
     // Verify reason textarea is readOnly
     await expect(page.getByTestId('archive-matter-reason-input')).toHaveAttribute('readonly', '');

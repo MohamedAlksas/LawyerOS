@@ -26,7 +26,7 @@ import type { SelectableMatterOptionDTO } from '@/modules/productivity/productiv
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
-import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import {
   DEADLINE_STATUS_CLASSES,
   DEADLINE_STATUS_LABELS,
@@ -102,6 +102,13 @@ export function DeadlinesView({
   );
 
   const [deadlines, setDeadlines] = useState<DeadlineDTO[]>(initialDeadlines);
+  const prevInitialDeadlinesRef = useRef(initialDeadlines);
+  useEffect(() => {
+    if (prevInitialDeadlinesRef.current !== initialDeadlines) {
+      prevInitialDeadlinesRef.current = initialDeadlines;
+      setDeadlines(initialDeadlines);
+    }
+  }, [initialDeadlines]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -268,12 +275,23 @@ export function DeadlinesView({
   const pendingCompleteOpRef = useRef<PendingCompleteOp | undefined>(completeDraft.restored);
 
   // Cancel Modal State
+  type FrozenCancelDeadlineRequest = {
+    deadlineId: string;
+    expectedVersion: number;
+    reason: string;
+    idempotencyKey: string;
+  };
   const [cancelTarget, setCancelTarget] = useState<DeadlineDTO | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [cancelConflict, setCancelConflict] = useState<string | null>(null);
   const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
-  const pendingCancelKeysRef = useRef<Map<string, string>>(new Map());
+  const [frozenCancelRequest, setFrozenCancelRequest] = useState<FrozenCancelDeadlineRequest | null>(null);
+  const [cancelSessionExpired, setCancelSessionExpired] = useState(false);
+  const draftModalSubmittingRef = useRef(false);
+  const dateChangeSubmittingRef = useRef(false);
+  const completeSubmittingRef = useRef(false);
+  const cancelSubmittingRef = useRef(false);
 
   // Refs for accessibility
   const draftDialogRef = useRef<HTMLDivElement>(null);
@@ -304,6 +322,7 @@ export function DeadlinesView({
     isFrozenDraftRetry ||
     isFrozenDateRetry ||
     isFrozenCompleteRetry ||
+    Boolean(frozenCancelRequest) ||
     (isDraftModalOpen && Boolean(title || dueDate || dueTime || source || basisNotes || sourceDocumentId)) ||
     (Boolean(changeDateTarget) && Boolean(dateChangeReason)) ||
     (Boolean(completeTarget) && Boolean(completionNotes)) ||
@@ -336,10 +355,12 @@ export function DeadlinesView({
   const closeCancelModal = useCallback(() => {
     if (isSubmittingCancel) return;
     setCancelTarget(null);
-    setCancelReason('');
+    if (!frozenCancelRequest) {
+      setCancelReason('');
+    }
     setCancelError(null);
     setCancelConflict(null);
-  }, [isSubmittingCancel]);
+  }, [isSubmittingCancel, frozenCancelRequest]);
 
   useAccessibleModal({
     isOpen: isDraftModalOpen,
@@ -371,7 +392,7 @@ export function DeadlinesView({
   useAccessibleModal({
     isOpen: Boolean(cancelTarget),
     isSubmitting: isSubmittingCancel,
-    hasPending: false,
+    hasPending: Boolean(frozenCancelRequest),
     onClose: closeCancelModal,
     dialogRef: cancelDialogRef,
     initialFocusRef: cancelReasonInputRef,
@@ -405,10 +426,10 @@ export function DeadlinesView({
       const sp = new URLSearchParams({ includeClosed: 'true' });
       if (lockedMatterId) sp.set('matterId', lockedMatterId);
       const res = await fetch(`/api/deadlines?${sp.toString()}`, { cache: 'no-store', signal: controller.signal });
-      if (res.status === 401 && typeof window !== 'undefined') {
+      const body = (await res.json().catch(() => null)) as ActionResult<DeadlineDTO[]> | null;
+      if (isAuthFailureResponse(res, body && !body.success ? body.code : undefined) && typeof window !== 'undefined') {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
       }
-      const body = (await res.json().catch(() => null)) as ActionResult<DeadlineDTO[]> | null;
       if (seq !== refreshSeqRef.current) return;
       if (!res.ok || !body || !body.success) {
         throw new Error(body && !body.success ? body.error : 'تعذر تحميل قائمة المواعيد القانونية.');
@@ -448,17 +469,18 @@ export function DeadlinesView({
       signal: controller.signal,
     })
       .then(async (res) => {
-        if (res.status === 401 && typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('lawoffice:recheck-session'));
-        }
         const body = (await res.json().catch(() => null)) as
           | { success: true; data: { documents: DocumentDTO[] } }
-          | { success: false; error?: string }
+          | { success: false; code?: string; error?: string }
           | null;
+        const isAuthFailure = isAuthFailureResponse(res, body && !body.success ? body.code : undefined);
+        if (isAuthFailure && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
         if (controller.signal.aborted) return;
         if (!res.ok || !body || !body.success) {
           const message =
-            res.status === 401
+            isAuthFailure
               ? 'انتهت الجلسة. يرجى إعادة تسجيل الدخول ثم إعادة تحميل مستندات القضية.'
               : (body && !body.success && body.error) || 'تعذر تحميل مستندات القضية المرتبطة.';
           setDocsLoadErrorByMatter((prev) => ({ ...prev, [activeMatterId]: message }));
@@ -616,6 +638,8 @@ export function DeadlinesView({
       : scopedMatterDocs;
 
   const executePendingDraftOp = async (op: PendingDeadlineDraftOp) => {
+    if (draftModalSubmittingRef.current) return;
+    draftModalSubmittingRef.current = true;
     setIsSubmittingDraftModal(true);
     try {
       let activeOp: PendingDeadlineDraftOp = op;
@@ -725,12 +749,13 @@ export function DeadlinesView({
       setIsFrozenDraftRetry(true);
       setDraftFormError('تعذر تأكيد الحفظ من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
     } finally {
+      draftModalSubmittingRef.current = false;
       setIsSubmittingDraftModal(false);
     }
   };
 
   const handleSaveDraft = async () => {
-    if (isSubmittingDraftModal) return;
+    if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
     setDraftFormError(null);
     setDraftConflictError(null);
     setDraftSessionExpired(false);
@@ -802,7 +827,7 @@ export function DeadlinesView({
   };
 
   const handleConfirmDeadline = async () => {
-    if (isSubmittingDraftModal) return;
+    if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
     setDraftFormError(null);
     setDraftConflictError(null);
     setDraftSessionExpired(false);
@@ -955,7 +980,7 @@ export function DeadlinesView({
 
   const handleSubmitDateChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!changeDateTarget || isSubmittingDateChange) return;
+    if (!changeDateTarget || dateChangeSubmittingRef.current || isSubmittingDateChange) return;
 
     setDateChangeError(null);
     setDateChangeErrorField(null);
@@ -992,6 +1017,7 @@ export function DeadlinesView({
       changeDateDraft.keep(op);
     }
 
+    dateChangeSubmittingRef.current = true;
     setIsSubmittingDateChange(true);
     try {
       const res = await changeDeadlineDateAction(pendingDateOpRef.current);
@@ -1031,6 +1057,7 @@ export function DeadlinesView({
       setIsFrozenDateRetry(true);
       setDateChangeError('تعذر استلام تأكيد التعديل من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
     } finally {
+      dateChangeSubmittingRef.current = false;
       setIsSubmittingDateChange(false);
     }
   };
@@ -1065,7 +1092,7 @@ export function DeadlinesView({
 
   const handleSubmitComplete = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!completeTarget || isSubmittingComplete) return;
+    if (!completeTarget || completeSubmittingRef.current || isSubmittingComplete) return;
 
     setCompleteError(null);
     setCompleteErrorField(null);
@@ -1099,6 +1126,7 @@ export function DeadlinesView({
       completeDraft.keep(op);
     }
 
+    completeSubmittingRef.current = true;
     setIsSubmittingComplete(true);
     try {
       const res = await completeDeadlineAction(pendingCompleteOpRef.current);
@@ -1138,44 +1166,74 @@ export function DeadlinesView({
       setIsFrozenCompleteRetry(true);
       setCompleteError('تعذر استلام تأكيد الإتمام من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
     } finally {
+      completeSubmittingRef.current = false;
       setIsSubmittingComplete(false);
     }
   };
 
+  const openCancelModal = (deadline: DeadlineDTO) => {
+    setStatusNotice(null);
+    if (frozenCancelRequest && frozenCancelRequest.deadlineId === deadline.id) {
+      setCancelTarget(deadline);
+      setCancelReason(frozenCancelRequest.reason);
+      setCancelError(
+        cancelSessionExpired
+          ? 'انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإلغاء مجمّداً بنفس المفتاح.'
+          : 'تعذر تأكيد إلغاء الموعد على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+      );
+      setCancelConflict(null);
+      return;
+    }
+    setCancelTarget(deadline);
+    setCancelReason('');
+    setCancelError(null);
+    setCancelConflict(null);
+    setCancelSessionExpired(false);
+    setFrozenCancelRequest(null);
+  };
+
   const handleConfirmCancelDeadline = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cancelTarget || isSubmittingCancel) return;
+    if (!cancelTarget || cancelSubmittingRef.current || isSubmittingCancel) return;
 
     setCancelError(null);
     setCancelConflict(null);
-    const trimmedReason = cancelReason.trim();
-    if (!trimmedReason) {
-      setCancelError('سبب إلغاء الموعد القانوني مطلوب.');
-      cancelReasonInputRef.current?.focus();
-      return;
-    }
+    setCancelSessionExpired(false);
 
-    const opKey = `cancel:${cancelTarget.id}:${cancelTarget.version}`;
-    const idempotencyKey = pendingCancelKeysRef.current.get(opKey) ?? generateClientRequestId('dl-cancel');
-    pendingCancelKeysRef.current.set(opKey, idempotencyKey);
-
-    setIsSubmittingCancel(true);
-    try {
-      const res = await cancelDeadlineAction({
+    let requestToSend: FrozenCancelDeadlineRequest;
+    if (frozenCancelRequest && frozenCancelRequest.deadlineId === cancelTarget.id) {
+      requestToSend = frozenCancelRequest;
+    } else {
+      const trimmedReason = cancelReason.trim();
+      if (!trimmedReason) {
+        setCancelError('سبب إلغاء الموعد القانوني مطلوب.');
+        cancelReasonInputRef.current?.focus();
+        return;
+      }
+      requestToSend = {
         deadlineId: cancelTarget.id,
         expectedVersion: cancelTarget.version,
         reason: trimmedReason,
-        idempotencyKey,
-      });
+        idempotencyKey: generateClientRequestId('dl-cancel'),
+      };
+    }
+
+    cancelSubmittingRef.current = true;
+    setIsSubmittingCancel(true);
+    try {
+      const res = await cancelDeadlineAction(requestToSend);
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new Event('lawoffice:recheck-session'));
           }
+          setCancelSessionExpired(true);
+          setFrozenCancelRequest(requestToSend);
+          setCancelError('انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإلغاء مجمّداً بنفس المفتاح.');
+          return;
         }
-        if (!isUncertainMutationOutcome(res.code)) {
-          pendingCancelKeysRef.current.delete(opKey);
-        }
+        const uncertain = isUncertainMutationOutcome(res.code);
+        setFrozenCancelRequest(uncertain ? requestToSend : null);
         if (res.code === 'CONCURRENCY_CONFLICT') {
           setCancelConflict('تم تعديل البيانات من شاشة أخرى. يرجى تحديث البيانات أولاً.');
         } else {
@@ -1184,7 +1242,8 @@ export function DeadlinesView({
         return;
       }
 
-      pendingCancelKeysRef.current.delete(opKey);
+      setFrozenCancelRequest(null);
+      setCancelSessionExpired(false);
       upsertDeadline(res.data);
       setCancelTarget(null);
       setCancelReason('');
@@ -1192,8 +1251,10 @@ export function DeadlinesView({
       onDataChanged?.();
       router.refresh();
     } catch {
-      setCancelError('تعذر تأكيد الإلغاء بسبب انقطاع الاتصال. يمكنك إعادة المحاولة.');
+      setFrozenCancelRequest(requestToSend);
+      setCancelError('تعذر تأكيد الإلغاء بسبب انقطاع الاتصال. يمكنك إعادة المحاولة بنفس المفتاح.');
     } finally {
+      cancelSubmittingRef.current = false;
       setIsSubmittingCancel(false);
     }
   };
@@ -1250,7 +1311,7 @@ export function DeadlinesView({
           <span className="font-semibold text-[#4D606A]">التاريخ والوقت: </span>
           {d.dueDate ? (
             <span className="font-bold text-[#172A35]">
-              {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — <bdi dir="ltr">{d.timeLabel}</bdi>
+              {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? <bdi dir="ltr">{d.timeLabel}</bdi> : d.timeLabel}
             </span>
           ) : (
             <span className="font-semibold text-[#7A4A00]">لم يُحدد التاريخ بعد</span>
@@ -1309,7 +1370,7 @@ export function DeadlinesView({
           className="text-sm text-[#176449] bg-emerald-50/60 px-3 py-2 rounded-[6px] border border-emerald-200 flex flex-wrap items-center justify-between gap-2"
         >
           <span>
-            ✓ راجعه واعتمده: <strong>{d.confirmedByName}</strong> بتاريخ{' '}
+            <span aria-hidden="true">✓</span> راجعه واعتمده: <strong>{d.confirmedByName}</strong> بتاريخ{' '}
             {formatCairoInstantArabic(d.confirmedAt)}
           </span>
           {d.pendingReminderCount > 0 && (
@@ -1355,7 +1416,7 @@ export function DeadlinesView({
               onClick={() => openExistingDraftModal(d)}
               className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
             >
-              ✓ مراجعة واعتماد الموعد
+              <span aria-hidden="true">✓</span> مراجعة واعتماد الموعد
             </button>
           )}
 
@@ -1366,7 +1427,7 @@ export function DeadlinesView({
               onClick={() => openCompleteModal(d)}
               className="px-4 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#176449] focus:ring-offset-2"
             >
-              ✓ تسجيل تمام الإجراء
+              <span aria-hidden="true">✓</span> تسجيل تمام الإجراء
             </button>
           )}
 
@@ -1382,12 +1443,7 @@ export function DeadlinesView({
           <button
             type="button"
             data-testid={`cancel-deadline-button-${d.id}`}
-            onClick={() => {
-              setCancelTarget(d);
-              setCancelReason('');
-              setCancelError(null);
-              setCancelConflict(null);
-            }}
+            onClick={() => openCancelModal(d)}
             className="px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] text-sm font-semibold rounded-[6px] border border-red-200 min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
           >
             إلغاء الموعد
@@ -1469,7 +1525,7 @@ export function DeadlinesView({
               <span className="text-xs text-[#4D606A]">معلقة الاعتماد</span>
             </div>
           </div>
-          <span className="w-10 h-10 rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] flex items-center justify-center text-[#7A4A00] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] flex items-center justify-center text-[#7A4A00] font-bold text-sm">
             {draftList.length}
           </span>
         </div>
@@ -1482,7 +1538,7 @@ export function DeadlinesView({
               <span className="text-xs text-[#4D606A]">مواعيد حاسمة قيد السريان</span>
             </div>
           </div>
-          <span className="w-10 h-10 rounded-[6px] bg-[#E9F2F5] border border-[#C2D9E2] flex items-center justify-center text-[#14566B] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#E9F2F5] border border-[#C2D9E2] flex items-center justify-center text-[#14566B] font-bold text-sm">
             {confirmedList.length}
           </span>
         </div>
@@ -1495,7 +1551,7 @@ export function DeadlinesView({
               <span className="text-xs text-[#4D606A]">مقيدة بمحاضر التنفيذ</span>
             </div>
           </div>
-          <span className="w-10 h-10 rounded-[6px] bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#176449] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#176449] font-bold text-sm">
             {closedList.length}
           </span>
         </div>
@@ -1507,14 +1563,14 @@ export function DeadlinesView({
           data-testid="deadline-status-notice"
           className="p-3 bg-emerald-50 border border-emerald-200 text-[#176449] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2"
         >
-          <span>✓ {statusNotice}</span>
+          <span><span aria-hidden="true">✓</span> {statusNotice}</span>
           <button
             type="button"
             onClick={() => setStatusNotice(null)}
             aria-label="إغلاق التنبيه"
             className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#176449]"
           >
-            ✕
+            <span aria-hidden="true">✕</span>
           </button>
         </div>
       )}
@@ -1539,6 +1595,7 @@ export function DeadlinesView({
         <ErrorContainer
           title="تعذر تحميل المواعيد القانونية"
           message={loadError}
+          headingLevel={lockedMatterId ? 'h3' : 'h2'}
           onRetry={refreshDeadlines}
           isRetrying={isLoading}
         />
@@ -1637,7 +1694,7 @@ export function DeadlinesView({
                   aria-label="إغلاق النافذة"
                   className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
-                  ✕
+                  <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
@@ -1650,7 +1707,7 @@ export function DeadlinesView({
                     rel="noopener noreferrer"
                     className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >
-                    فتح تسجيل الدخول في نافذة جديدة ↗
+                    فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
                 </div>
               )}
@@ -1986,6 +2043,24 @@ export function DeadlinesView({
                   const isFrozenConfirmOp = isFrozenDraftRetry && !isFrozenDraftSaveOp;
                   return (
                     <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8EEF1]">
+                      {isFrozenDraftRetry && !isSubmittingDraftModal && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            pendingDraftOpRef.current = undefined;
+                            draftModalDraft.clear();
+                            setIsFrozenDraftRetry(false);
+                            setFrozenDraftKind(null);
+                            setDraftSessionExpired(false);
+                            setDraftFormError(null);
+                            setDraftFieldErrors({});
+                          }}
+                          data-testid="deadline-draft-start-new-button"
+                          className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        >
+                          بدء طلب جديد
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={closeDraftModal}
@@ -2066,7 +2141,7 @@ export function DeadlinesView({
                   aria-label="إغلاق النافذة"
                   className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
-                  ✕
+                  <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
@@ -2085,7 +2160,7 @@ export function DeadlinesView({
                     rel="noopener noreferrer"
                     className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >
-                    فتح تسجيل الدخول في نافذة جديدة ↗
+                    فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
                 </div>
               )}
@@ -2177,7 +2252,24 @@ export function DeadlinesView({
                   />
                 </div>
 
-                <div className="flex justify-end gap-2 pt-2">
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
+                  {isFrozenDateRetry && !isSubmittingDateChange && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingDateOpRef.current = undefined;
+                        changeDateDraft.clear();
+                        setIsFrozenDateRetry(false);
+                        setDateChangeSessionExpired(false);
+                        setDateChangeError(null);
+                        setDateChangeErrorField(null);
+                      }}
+                      data-testid="deadline-date-start-new-button"
+                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    >
+                      بدء طلب جديد
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={closeChangeDateModal}
@@ -2227,7 +2319,7 @@ export function DeadlinesView({
             >
               <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
                 <h2 id="complete-deadline-title" className="text-lg font-bold text-[#172A35]">
-                  ✓ تسجيل تمام تنفيذ الموعد القانوني
+                  <span aria-hidden="true">✓</span> تسجيل تمام تنفيذ الموعد القانوني
                 </h2>
                 <button
                   type="button"
@@ -2236,7 +2328,7 @@ export function DeadlinesView({
                   aria-label="إغلاق النافذة"
                   className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
-                  ✕
+                  <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
@@ -2253,7 +2345,7 @@ export function DeadlinesView({
                     rel="noopener noreferrer"
                     className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >
-                    فتح تسجيل الدخول في نافذة جديدة ↗
+                    فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
                 </div>
               )}
@@ -2328,7 +2420,24 @@ export function DeadlinesView({
                   />
                 </div>
 
-                <div className="flex justify-end gap-2 pt-2">
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
+                  {isFrozenCompleteRetry && !isSubmittingComplete && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingCompleteOpRef.current = undefined;
+                        completeDraft.clear();
+                        setIsFrozenCompleteRetry(false);
+                        setCompleteSessionExpired(false);
+                        setCompleteError(null);
+                        setCompleteErrorField(null);
+                      }}
+                      data-testid="deadline-complete-start-new-button"
+                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    >
+                      بدء طلب جديد
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={closeCompleteModal}
@@ -2387,13 +2496,27 @@ export function DeadlinesView({
                   aria-label="إغلاق النافذة"
                   className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
-                  ✕
+                  <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
               <p className="text-sm text-[#4D606A]">
                 إلغاء الموعد: <strong className="text-[#172A35]">{cancelTarget.title}</strong>
               </p>
+
+              {cancelSessionExpired && (
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                  <p className="font-bold">انتهت صلاحية الجلسة أو يلزم التحقق</p>
+                  <a
+                    href="/login"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  >
+                    فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
+                  </a>
+                </div>
+              )}
 
               {cancelConflict && (
                 <div
@@ -2433,7 +2556,7 @@ export function DeadlinesView({
                     rows={3}
                     value={cancelReason}
                     onChange={(e) => setCancelReason(e.target.value)}
-                    disabled={isSubmittingCancel}
+                    disabled={isSubmittingCancel || Boolean(frozenCancelRequest)}
                     aria-invalid={Boolean(cancelError)}
                     aria-describedby={cancelError ? 'deadline-cancel-error' : undefined}
                     placeholder="اكتب سبب إلغاء الموعد القانوني..."
@@ -2441,7 +2564,22 @@ export function DeadlinesView({
                   />
                 </div>
 
-                <div className="flex justify-end gap-2 pt-2">
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
+                  {frozenCancelRequest && !isSubmittingCancel && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFrozenCancelRequest(null);
+                        setCancelSessionExpired(false);
+                        setCancelError(null);
+                        setCancelConflict(null);
+                      }}
+                      data-testid="deadline-cancel-start-new-button"
+                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    >
+                      بدء طلب جديد
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={closeCancelModal}
@@ -2456,7 +2594,11 @@ export function DeadlinesView({
                     disabled={isSubmittingCancel}
                     className="px-5 py-2 bg-[#A4262C] hover:bg-[#881D22] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] focus-visible:ring-offset-2"
                   >
-                    {isSubmittingCancel ? 'جارٍ الإلغاء...' : 'تأكيد إلغاء الموعد'}
+                    {isSubmittingCancel
+                      ? 'جارٍ الإلغاء...'
+                      : frozenCancelRequest
+                      ? 'إعادة المحاولة بنفس المفتاح'
+                      : 'تأكيد إلغاء الموعد'}
                   </button>
                 </div>
               </form>

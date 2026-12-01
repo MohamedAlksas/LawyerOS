@@ -17,7 +17,17 @@ import {
   searchProceedingsParamsSchema,
   getPartyMatterAssociationsSchema,
 } from '@/modules/matters/matter-types';
-import { parseQueryBooleanParam, parseQueryIntegerParam } from '@/modules/scheduling/deadline-http';
+import {
+  isCrossSiteRequest,
+  parseBoundedJsonBody,
+  parseQueryBooleanParam,
+  parseQueryIntegerParam,
+  PayloadTooLargeError,
+  statusFromErrorCode,
+} from '@/modules/scheduling/deadline-http';
+import { hearingError } from '@/modules/scheduling/hearing-errors';
+import { reminderError } from '@/modules/reminders/reminder-errors';
+import { addCairoDays, CalendarValidationError } from '@/lib/cairo-date';
 import { SchedulingValidationError } from '@/modules/scheduling/hearing-types';
 
 describe('Audit fixes unit regressions', () => {
@@ -372,11 +382,69 @@ describe('Audit fixes unit regressions', () => {
       expect(pageCspRule!.source).toContain('!api/documents/[^/]+/content');
       expect(pageCspRule!.source).not.toBe('/(.*)');
 
-      const contentFrameRule = rules.find((r) => r.source === '/api/documents/:id/content');
-      expect(contentFrameRule?.headers).toContainEqual({
-        key: 'X-Frame-Options',
-        value: 'SAMEORIGIN',
+      const frameDenyRule = rules.find((r) =>
+        r.headers.some((h) => h.key === 'X-Frame-Options' && h.value === 'DENY')
+      );
+      expect(frameDenyRule).toBeDefined();
+      expect(frameDenyRule!.source).toContain('!api/documents/[^/]+/content');
+      expect(rules.some((r) => r.source === '/api/documents/:id/content')).toBe(false);
+    });
+
+    it('enforces Sec-Fetch-Site allowlist and bounded 128 KiB JSON limits in deadline-http', async () => {
+      expect(
+        isCrossSiteRequest(
+          new Request('http://127.0.0.1:3000/api/deadlines', {
+            headers: { 'sec-fetch-site': 'same-site' },
+          })
+        )
+      ).toBe(true);
+      expect(
+        isCrossSiteRequest(
+          new Request('http://127.0.0.1:3000/api/deadlines', {
+            headers: { 'sec-fetch-site': '   ' },
+          })
+        )
+      ).toBe(true);
+      expect(
+        isCrossSiteRequest(
+          new Request('http://127.0.0.1:3000/api/deadlines', {
+            headers: { 'sec-fetch-site': 'same-origin' },
+          })
+        )
+      ).toBe(false);
+
+      const largeJson = JSON.stringify({ title: 'أ'.repeat(70 * 1024) });
+      const reqWithoutLength = new Request('http://127.0.0.1:3000/api/deadlines', {
+        method: 'POST',
+        body: largeJson,
       });
+      await expect(parseBoundedJsonBody(reqWithoutLength)).rejects.toThrowError(PayloadTooLargeError);
+
+      // Duplicate query parameters must fail closed
+      expect(() => parseQueryIntegerParam(new URLSearchParams('page=1&page=2'), 'page')).toThrow(
+        SchedulingValidationError
+      );
+      expect(() =>
+        parseQueryBooleanParam(new URLSearchParams('includeArchived=true&includeArchived=false'), 'includeArchived')
+      ).toThrow(SchedulingValidationError);
+
+      // Calendar bounds and SQLSTATE/Prisma concurrency mapping
+      expect(() => addCairoDays('1000-01-01', -1)).toThrow(CalendarValidationError);
+      const p2034Err = new Prisma.PrismaClientKnownRequestError('Write conflict', {
+        code: 'P2034',
+        clientVersion: '6.0.0',
+      });
+      const pg40p01Err = { code: '40P01' };
+      for (const mapper of [hearingError, reminderError]) {
+        for (const err of [p2034Err, pg40p01Err]) {
+          const mapped = mapper(err);
+          expect(mapped.success).toBe(false);
+          if (!mapped.success) {
+            expect(mapped.code).toBe('CONCURRENCY_CONFLICT');
+            expect(statusFromErrorCode(mapped.code)).toBe(409);
+          }
+        }
+      }
     });
   });
 });

@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import {
   seedT04Owner,
   deleteT04Owner,
@@ -22,7 +23,6 @@ function uniquePhone(prefix = '010'): string {
 
 test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => {
   let owner: T04Owner;
-  const prisma = getPrismaClient();
   const runId = uniqueCode();
   const createdPartyIds: string[] = [];
   const createdMatterIds: string[] = [];
@@ -34,6 +34,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
   });
 
   test.afterAll(async () => {
+    const prisma = getPrismaClient();
     if (createdMatterIds.length > 0) {
       await cleanupMatterFixtures(prisma, createdMatterIds);
     }
@@ -46,11 +47,13 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     if (owner?.id) {
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   test('retries the requested linked-matter page and recovers from an empty offset @desktop', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const party = await prisma.party.create({
       data: {
         kind: 'PERSON',
@@ -184,6 +187,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const suffix = uniqueCode();
@@ -227,13 +231,11 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     await page.goto(`/matters/${matter.id}`);
     await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}$`));
 
-    // Handle browser dialog confirm
-    page.on('dialog', (dialog) => dialog.accept());
-
-    // 4. Try unlinking the only client
+    // 4. Try unlinking the only client (confirmed via ConfirmModal)
     const unlinkBtn = page.locator('[data-testid^="unlink-party-"]').first();
     await expect(unlinkBtn).toBeVisible();
     await unlinkBtn.click();
+    await page.getByTestId('confirm-modal-confirm').click();
 
     // 5. Verify LAST_CLIENT_REQUIRED error banner is displayed
     const errorBanner = page.getByTestId('party-action-error');
@@ -248,6 +250,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const suffix = uniqueCode();
@@ -412,6 +415,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     browser,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
 
     // 1. Create a test matter in DB
     const matter = await prisma.matter.create({
@@ -513,6 +517,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     // 1. Navigate to matter create form
@@ -592,6 +597,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     // 1. Navigate to matter create form
@@ -673,6 +679,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(90_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     // Create a court to edit
@@ -744,9 +751,9 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     await page.keyboard.press('Tab'); // moves to first form input (name input)
     await expect(nameInput).toBeFocused();
 
-    // Close via cancel button (confirm discard of unsaved changes)
-    page.once('dialog', (d) => d.accept());
+    // Close via cancel button (confirm discard of unsaved changes in ConfirmModal)
     await cancelBtn.click();
+    await page.getByTestId('confirm-modal-confirm').click();
     await expect(modal).toBeHidden();
 
     // Focus restoration: closing the modal restores focus to the triggering edit button
@@ -757,6 +764,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const assocTag = uniqueCode();
@@ -823,9 +831,6 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     await page.goto(`/matters/${matter.id}`);
     await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}$`));
 
-    // Handle any window dialogs (e.g. confirm on unlink)
-    page.on('dialog', (d) => d.accept());
-
     // Intercept POST request for unlinking party B to simulate lost response
     let abortedOnce = false;
     await page.route('**/matters/**', async (route) => {
@@ -838,10 +843,11 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
       }
     });
 
-    // Click unlink on opponent party B
+    // Click unlink on opponent party B and confirm in ConfirmModal
     const unlinkBtnB = page.getByTestId(`unlink-opponent-${mpB.id}`);
     await expect(unlinkBtnB).toBeVisible();
     await unlinkBtnB.click();
+    await page.getByTestId('confirm-modal-confirm').click();
 
     // Verify operation pending banner appears for the association operation
     const assocPendingBanner = page.getByTestId('assoc-operation-pending-banner');
@@ -920,6 +926,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const simTag = uniqueCode();
@@ -1052,6 +1059,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const ordTag = uniqueCode();
@@ -1195,6 +1203,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const dftTag = uniqueCode();
@@ -1266,6 +1275,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     const tabA = page;
     await signInWithTotp(tabA, owner);
     await tabA.goto('/settings/reference');
@@ -1360,6 +1370,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
     await page.goto('/settings/reference');
     await expect(page.getByTestId('office-name-input')).toBeVisible();
@@ -1462,6 +1473,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const losTag = uniqueCode();
@@ -1580,6 +1592,7 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     page,
   }) => {
     test.setTimeout(120_000);
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const tglTag = uniqueCode();

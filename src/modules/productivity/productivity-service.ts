@@ -617,7 +617,8 @@ export async function updateTask(
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
 
   const input = parseOrThrow(updateTaskSchema, rawInput, 'بيانات تحديث المهمة غير صالحة.');
-  const cairoToday = getCairoTodayDateString(opts?.now);
+  const now = opts?.now ?? new Date();
+  const cairoToday = getCairoTodayDateString(now);
 
   const intent = {
     taskId: input.taskId,
@@ -679,7 +680,7 @@ export async function updateTask(
 
       const previousDueDateStr = formatUtcDateToIsoDate(locked.due_date);
       if (nextDueDateStr !== previousDueDateStr) {
-        await cancelSourceReminderJobs(tx, 'Task', locked.id);
+        await cancelSourceReminderJobs(tx, 'Task', locked.id, now);
         if (nextDueDateStr) {
           await enqueueSourceReminderJob(tx, {
             sourceType: 'Task',
@@ -815,7 +816,8 @@ export async function cancelTask(
 
   const input = parseOrThrow(cancelTaskSchema, rawInput, 'بيانات إلغاء المهمة غير صالحة.');
   const reason = input.reason?.trim() || null;
-  const cairoToday = getCairoTodayDateString(opts?.now);
+  const now = opts?.now ?? new Date();
+  const cairoToday = getCairoTodayDateString(now);
 
   const intent = {
     taskId: input.taskId,
@@ -850,7 +852,7 @@ export async function cancelTask(
         throw new ConcurrencyConflictError();
       }
 
-      await cancelSourceReminderJobs(tx, 'Task', locked.id);
+      await cancelSourceReminderJobs(tx, 'Task', locked.id, now);
 
       await recordAuditEvent(
         tx,
@@ -921,6 +923,13 @@ export async function listTasks(
     andClauses.push({
       OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
     });
+    andClauses.push({
+      OR: [
+        { deadlineId: null },
+        { deadline: { proceedingId: null } },
+        { deadline: { proceeding: { archivedAt: null } } },
+      ],
+    });
   }
 
   if (params.deadlineId) andClauses.push({ deadlineId: params.deadlineId });
@@ -978,6 +987,25 @@ function getDateWindow(view: AgendaView, anchorDate: string): { rangeStart: stri
     return { rangeStart: startDate, rangeEnd: endDate };
   }
   return { rangeStart: anchorDate, rangeEnd: addCairoDays(anchorDate, 30) };
+}
+
+function compareAgendaDatedItems(
+  aDate: string | null,
+  aTime: string | null,
+  aId: string,
+  bDate: string | null,
+  bTime: string | null,
+  bId: string
+): number {
+  const ad = aDate ?? '';
+  const bd = bDate ?? '';
+  if (ad !== bd) return ad < bd ? -1 : 1;
+  if (aTime !== bTime) {
+    if (aTime === null) return 1;
+    if (bTime === null) return -1;
+    return aTime < bTime ? -1 : 1;
+  }
+  return aId < bId ? -1 : aId > bId ? 1 : 0;
 }
 
 function buildCourtConflictWarnings(hearings: AgendaHearingItemDTO[]): CourtConflictWarningDTO[] {
@@ -1107,6 +1135,13 @@ export async function listAgenda(
       ],
     },
     { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+    {
+      OR: [
+        { deadlineId: null },
+        { deadline: { proceedingId: null } },
+        { deadline: { proceeding: { archivedAt: null } } },
+      ],
+    },
     ...(courtFilterId
       ? [
           {
@@ -1292,6 +1327,10 @@ export async function listAgenda(
     };
   });
 
+  hearings.sort((a, b) =>
+    compareAgendaDatedItems(a.hearingDate, a.hearingTime, a.id, b.hearingDate, b.hearingTime, b.id)
+  );
+
   const timedHearings = hearings.filter((h) => Boolean(h.hearingTime));
   const untimedHearings = hearings.filter((h) => !h.hearingTime);
   const sameDayCourtConflicts = buildCourtConflictWarnings(
@@ -1420,6 +1459,13 @@ export async function listAgenda(
     }
   }
 
+  confirmedDeadlines.sort((a, b) =>
+    compareAgendaDatedItems(a.dueDate, a.dueTime, a.id, b.dueDate, b.dueTime, b.id)
+  );
+  datedTasks.sort((a, b) =>
+    compareAgendaDatedItems(a.dueDate, a.dueTime, a.id, b.dueDate, b.dueTime, b.id)
+  );
+
   let effectiveRangeEnd = rangeEnd;
   if (view === 'list') {
     for (const h of hearings) {
@@ -1510,6 +1556,13 @@ export async function getTodayOverview(
             ],
           },
           { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+          {
+            OR: [
+              { deadlineId: null },
+              { deadline: { proceedingId: null } },
+              { deadline: { proceeding: { archivedAt: null } } },
+            ],
+          },
         ],
       },
     }),
@@ -1540,6 +1593,13 @@ export async function getTodayOverview(
             ],
           },
           { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+          {
+            OR: [
+              { deadlineId: null },
+              { deadline: { proceedingId: null } },
+              { deadline: { proceeding: { archivedAt: null } } },
+            ],
+          },
         ],
       },
     }),
@@ -1592,7 +1652,8 @@ export async function getTodayOverview(
   }
   if (failedRemindersCount > 0) {
     notes.push(`تنبيه تشغيل: يوجد ${failedRemindersCount} مهمة تذكير متعثرة في صندوق التنبيهات.`);
-  } else if (unreadRemindersCount > 0) {
+  }
+  if (unreadRemindersCount > 0) {
     notes.push(`يوجد ${unreadRemindersCount} تنبيه غير مقروء في صندوق التنبيهات.`);
   }
 

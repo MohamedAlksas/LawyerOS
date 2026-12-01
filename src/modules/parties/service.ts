@@ -165,6 +165,7 @@ export async function findDuplicateWarnings(
       ...(excludePartyId ? { id: { not: excludePartyId } } : {}),
       OR: orConditions,
     },
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     take: 10,
   });
 
@@ -450,7 +451,12 @@ export async function saveParty(
             kind: input.kind,
             name: input.name,
             primaryPhone: input.primaryPhone,
+            ...(input.additionalPhones !== undefined
+              ? { additionalPhones: resultingParty.additionalPhones }
+              : {}),
             email: input.email,
+            ...(input.address !== undefined ? { address: resultingParty.address } : {}),
+            ...(input.notes !== undefined ? { hasNotes: Boolean(resultingParty.notes) } : {}),
             version: resultingParty.version,
             ...(input.identity
               ? {
@@ -522,7 +528,10 @@ export async function saveParty(
             kind: input.kind,
             name: input.name,
             primaryPhone: input.primaryPhone,
+            additionalPhones: resultingParty.additionalPhones,
             email: input.email,
+            address: resultingParty.address,
+            ...(resultingParty.notes ? { hasNotes: true } : {}),
             version: 1,
             ...(input.identity
               ? {
@@ -1050,10 +1059,15 @@ export async function savePowerOfAttorney(
               entityType: 'PowerOfAttorney',
               entityId: poaRecord.id,
               changedFields: {
+                partyId: poaRecord.partyId,
                 poaNumberText: poaRecord.poaNumberText,
                 poaYearLabel: poaRecord.poaYearLabel,
+                notarizationOffice: poaRecord.notarizationOffice,
+                poaType: poaRecord.poaType,
+                issueDate: poaRecord.issueDate ? poaRecord.issueDate.toISOString().slice(0, 10) : null,
                 documentId: poaRecord.documentId,
                 humanReviewStatus: poaRecord.humanReviewStatus,
+                hasNotes: Boolean(poaRecord.notes),
                 version: poaRecord.version,
               },
             },
@@ -1097,10 +1111,15 @@ export async function savePowerOfAttorney(
               entityType: 'PowerOfAttorney',
               entityId: poaRecord.id,
               changedFields: {
+                partyId: poaRecord.partyId,
                 poaNumberText: poaRecord.poaNumberText,
                 poaYearLabel: poaRecord.poaYearLabel,
+                notarizationOffice: poaRecord.notarizationOffice,
+                poaType: poaRecord.poaType,
+                issueDate: poaRecord.issueDate ? poaRecord.issueDate.toISOString().slice(0, 10) : null,
                 documentId: poaRecord.documentId,
                 humanReviewStatus: poaRecord.humanReviewStatus,
+                ...(poaRecord.notes ? { hasNotes: true } : {}),
                 version: 1,
               },
             },

@@ -374,6 +374,50 @@ function isValidPngBytes(buffer: Buffer): boolean {
 
   return false;
 }
+const ACTIVE_PDF_DICTIONARY_NAMES = new Set([
+  '/JavaScript',
+  '/JS',
+  '/OpenAction',
+  '/Launch',
+  '/AA',
+  '/AcroForm',
+  '/XFA',
+  '/RichMedia',
+  '/SubmitForm',
+  '/GoToR',
+  '/GoToE',
+  '/ImportData',
+  '/URI',
+  '/EmbeddedFile',
+  '/ObjStm',
+]);
+
+function decodePdfNameToken(rawToken: string): string {
+  return rawToken.replace(/#([0-9A-Fa-f]{2})/g, (_m, hex: string) =>
+    String.fromCharCode(Number.parseInt(hex, 16))
+  );
+}
+
+/**
+ * Detects active or compressed-object-stream PDF dictionary keys
+ * (including #XX hex-escaped names and NUL delimiters) so risky PDFs fail closed as attachments.
+ */
+export function hasActivePdfFeatures(buffer: Buffer): boolean {
+  if (!Buffer.isBuffer(buffer) || buffer.byteLength === 0) {
+    return false;
+  }
+  const text = buffer.toString('latin1');
+  const nameTokenRe = /\/[A-Za-z0-9#]{2,64}(?=[\x00\s/<>\[\]()%{}]|$)/g;
+  let match: RegExpExecArray | null;
+  while ((match = nameTokenRe.exec(text)) !== null) {
+    const decoded = decodePdfNameToken(match[0]);
+    if (ACTIVE_PDF_DICTIONARY_NAMES.has(decoded)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function detectDocumentMimeFromBytes(buffer: Buffer): AllowedDocumentMime | null {
   if (isValidPdfBytes(buffer)) {
     return 'application/pdf';

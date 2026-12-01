@@ -8,6 +8,7 @@ import { DocumentValidationError, MAX_DOCUMENT_BYTES } from './document-types';
 export const DOCUMENT_NO_STORE_HEADERS = {
   'Cache-Control': 'private, no-store',
   'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
 };
 
@@ -78,15 +79,16 @@ export async function parseJsonMutationBody(request: Request): Promise<Record<st
   const contentLengthHeader = request.headers.get('content-length');
   if (contentLengthHeader !== null) {
     const trimmedLength = contentLengthHeader.trim();
-    if (/^\d+$/.test(trimmedLength)) {
-      const parsedLength = Number(trimmedLength);
-      if (Number.isSafeInteger(parsedLength) && parsedLength > MAX_JSON_MUTATION_BYTES) {
-        throw new DocumentValidationError(
-          'حجم بيانات الطلب يتجاوز الحد الأقصى المسموح به (128 كيلوبايت).',
-          undefined,
-          'PAYLOAD_TOO_LARGE'
-        );
-      }
+    if (!/^\d+$/.test(trimmedLength)) {
+      throw new DocumentValidationError('ترويسة طول المحتوى (Content-Length) غير صالحة.');
+    }
+    const parsedLength = Number(trimmedLength);
+    if (!Number.isSafeInteger(parsedLength) || parsedLength > MAX_JSON_MUTATION_BYTES) {
+      throw new DocumentValidationError(
+        'حجم بيانات الطلب يتجاوز الحد الأقصى المسموح به (128 كيلوبايت).',
+        undefined,
+        'PAYLOAD_TOO_LARGE'
+      );
     }
   }
 

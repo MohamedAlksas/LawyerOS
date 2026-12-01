@@ -35,6 +35,7 @@ export function CancelHearingModal({
 
   const draft = useFormDraft<CancelHearingInput>(hearingDraftOwner(actorId, 'cancel', hearing.id), `/matters/${hearing.matterId}/proceedings/${proceedingId}`);
   const pending = useRef(draft.restored);
+  const submittingRef = useRef(false);
   const [reason, setReason] = useState(() => draft.restored?.reason ?? '');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -57,7 +58,7 @@ export function CancelHearingModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (submittingRef.current || isSubmitting) return;
 
     if (!pending.current && !reason.trim()) {
       setFieldErrors({ reason: 'سبب إلغاء الجلسة مطلوب للتوثيق القضائي والإداري' });
@@ -67,6 +68,7 @@ export function CancelHearingModal({
     setError(null);
     setSessionExpired(false);
     setFieldErrors({});
+    submittingRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -81,7 +83,6 @@ export function CancelHearingModal({
       const res = await cancelHearingAction(input);
 
       if (!res.success) {
-        setIsSubmitting(false);
         if (isAuthRecoveryCode(res.code)) {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);
@@ -99,16 +100,26 @@ export function CancelHearingModal({
         return;
       }
 
-      setIsSubmitting(false);
       pending.current = undefined;
       draft.clear();
       onSuccess(res.data);
       onClose();
     } catch {
-      setIsSubmitting(false);
       setIsFrozenRetry(true);
       setError('تعذر تأكيد الحفظ. يمكنك إعادة محاولة نفس الطلب.');
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
     }
+  };
+
+  const handleStartNewRequest = () => {
+    if (isSubmitting) return;
+    pending.current = undefined;
+    draft.clear();
+    setIsFrozenRetry(false);
+    setSessionExpired(false);
+    setError(null);
   };
 
   return renderHearingModalPortal(
@@ -140,9 +151,9 @@ export function CancelHearingModal({
             onClick={onClose}
             disabled={isSubmitting}
             aria-label="إغلاق النافذة"
-            className="p-1.5 text-[#4D606A] hover:text-[#172A35] hover:bg-gray-100 rounded-[6px] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center"
+            className="p-1.5 text-[#4D606A] hover:text-[#172A35] hover:bg-gray-100 rounded-[6px] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           >
-            ✕
+            <span aria-hidden="true">✕</span>
           </button>
         </div>
 
@@ -164,14 +175,25 @@ export function CancelHearingModal({
           >
             <p className="font-bold">انتهت صلاحية الجلسة أو يلزم استكمال التحقق</p>
             <p>أُبقيت بيانات إلغاء الجلسة ومفتاح الطلب مجمّدة لمنع التكرار. سجّل الدخول ثم أعد المحاولة.</p>
-            <a
-              href="/login"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] hover:bg-[#114252] min-h-[44px]"
-            >
-              فتح شاشة تسجيل الدخول في نافذة جديدة ↗
-            </a>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="/login"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] hover:bg-[#114252] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
+              </a>
+              <button
+                type="button"
+                onClick={handleStartNewRequest}
+                disabled={isSubmitting}
+                data-testid="cancel-hearing-start-new-button"
+                className="px-3 py-1.5 bg-white border border-[#D5DFE3] text-[#172A35] font-semibold rounded-[6px] hover:bg-[#F4F6F7] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                بدء طلب جديد
+              </button>
+            </div>
           </div>
         )}
 
@@ -180,7 +202,7 @@ export function CancelHearingModal({
           <div
             role="alert"
             data-testid="cancel-hearing-retry-banner"
-            className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 space-y-1.5"
+            className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 space-y-2"
           >
             <div className="flex items-center gap-1.5 font-bold">
               <span>تعذر استلام تأكيد الخادم</span>
@@ -188,6 +210,17 @@ export function CancelHearingModal({
             <p>
               مدخلاتك محفوظة في الذاكرة. يرجى الضغط على زر إعادة المحاولة لإعادة الإرسال بنفس مفتاح الطلب.
             </p>
+            <div>
+              <button
+                type="button"
+                onClick={handleStartNewRequest}
+                disabled={isSubmitting}
+                data-testid="cancel-hearing-start-new-button"
+                className="px-3 py-1.5 bg-white border border-[#D5DFE3] text-[#172A35] font-semibold rounded-[6px] hover:bg-[#F4F6F7] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                بدء طلب جديد
+              </button>
+            </div>
           </div>
         )}
 
@@ -239,7 +272,7 @@ export function CancelHearingModal({
               onClick={onClose}
               disabled={isSubmitting}
               data-testid="cancel-hearing-back-button"
-              className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px]"
+              className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
               رجوع
             </button>
@@ -247,7 +280,7 @@ export function CancelHearingModal({
               type="submit"
               disabled={isSubmitting}
               data-testid="cancel-hearing-confirm-button"
-              className="px-5 py-2 bg-red-600 hover:bg-red-700 disabled:bg-gray-400 text-white font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2"
+              className="px-5 py-2 bg-red-600 hover:bg-red-700 disabled:bg-gray-400 text-white font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-red-600 focus-visible:ring-offset-1"
             >
               {isSubmitting ? (
                 <>

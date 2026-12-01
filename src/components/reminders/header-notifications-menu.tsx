@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { GuardedLink } from '@/components/navigation-guard';
 import { IconBell, IconCheck, IconClock, IconRefresh, IconWarning } from '@/components/stitch-icons';
-import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { markReminderReadAction } from '@/modules/reminders/reminder-actions';
 import type {
@@ -45,10 +45,10 @@ async function fetchInboxPreview(signal: AbortSignal): Promise<InboxOverviewDTO>
     cache: 'no-store',
     signal,
   });
-  if (res.status === 401 && typeof window !== 'undefined') {
+  const body = (await res.json().catch(() => null)) as ActionResult<InboxOverviewDTO> | null;
+  if (isAuthFailureResponse(res, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
     window.dispatchEvent(new Event('lawoffice:recheck-session'));
   }
-  const body = (await res.json().catch(() => null)) as ActionResult<InboxOverviewDTO> | null;
   if (!res.ok || !body || !body.success) {
     throw new Error(body && !body.success ? body.error : 'تعذر تحميل التنبيهات من الخادم.');
   }

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { hashPassword } from 'better-auth/crypto';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import {
   ADR_0003_POLICY_CODE,
   ADR_0003_POLICY_VERSION,
@@ -210,6 +211,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
     if (owner?.id) {
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   test('T11-TC-01 & T11-TC-07: Valid PDF and PNG upload -> NOT_SCANNED_POLICY -> preview, matching SHA-256 download, and duplicate confirm @t11 @documents', async ({
@@ -813,7 +815,17 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
         expect(readyContentRes.status()).toBe(200);
         expect(readyContentRes.headers()['cache-control']).toBe('private, no-store, max-age=0');
         expect(readyContentRes.headers()['x-content-type-options']).toBe('nosniff');
+        expect(readyContentRes.headers()['x-frame-options']).toBe('DENY');
         expect(readyContentRes.headers()['content-security-policy']).toContain(
+          "frame-ancestors 'none'"
+        );
+
+        const readyInlineRes = await ownerPage.request.get(
+          `/api/documents/${readyId}/content?disposition=inline`
+        );
+        expect(readyInlineRes.status()).toBe(200);
+        expect(readyInlineRes.headers()['x-frame-options']).toBe('SAMEORIGIN');
+        expect(readyInlineRes.headers()['content-security-policy']).toContain(
           "frame-ancestors 'self'"
         );
 

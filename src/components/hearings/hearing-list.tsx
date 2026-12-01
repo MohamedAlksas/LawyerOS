@@ -108,8 +108,6 @@ export function HearingList({
           data-testid="empty-hearings-container"
           className="bg-white rounded-[6px] border border-dashed border-[#D5DFE3] p-8 text-center space-y-3"
         >
-          <div className="text-3xl" aria-hidden="true">
-            </div>
           <div className="space-y-1">
             <p className="font-bold text-sm text-[#172A35]">
               لا توجد جلسات مسجلة لهذا القيد القضائي بعد

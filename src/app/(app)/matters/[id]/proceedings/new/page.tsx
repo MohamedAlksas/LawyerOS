@@ -27,7 +27,7 @@ export default async function NewProceedingPage({ params }: NewProceedingPagePro
     actor = await requireActor({ requiredPermission: 'WRITE_CLIENT_DATA' });
   } catch (error) {
     if (error instanceof AuthenticationError) {
-      await redirectOnAuthError(error, `/matters/${id}/proceedings/new`);
+      await redirectOnAuthError(error, UUID_REGEX.test(id) ? `/matters/${id}/proceedings/new` : undefined);
     }
     if (error instanceof AuthorizationError) {
       return (

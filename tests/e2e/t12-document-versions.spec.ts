@@ -6,6 +6,7 @@ import type { DocumentType } from '@prisma/client';
 import { test, expect } from '@playwright/test';
 import { hashPassword } from 'better-auth/crypto';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { normalizeArabicText } from '@/lib/normalization';
 import {
   ADR_0003_POLICY_CODE,
@@ -289,6 +290,7 @@ test.describe('T12 E2E: Document Versions, Paper Originals, Links & Search', () 
     if (owner?.id) {
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   test('T12-TC-01 & T12-TC-03: Add v2, download v1 from history, preserve dirty metadata, retry duplicate confirm, and toggle originalPresent @t12 @documents', async ({

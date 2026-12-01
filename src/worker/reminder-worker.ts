@@ -470,7 +470,7 @@ async function evaluateLiveSourceEligibility(
 }
 
 /**
- * Acquires parent locks in canonical Matter -> Proceeding -> Source order (FOR KEY SHARE)
+ * Acquires parent locks in canonical Matter -> Proceeding -> Source order (FOR SHARE)
  * before locking job_run FOR UPDATE to prevent lock-order inversions and EvalPlanQual/TOCTOU races.
  */
 async function lockSourceHierarchyForReminder(
@@ -488,9 +488,9 @@ async function lockSourceHierarchyForReminder(
       },
     });
     if (!hearing) return;
-    await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${hearing.proceeding.matterId} FOR KEY SHARE`;
-    await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${hearing.proceedingId} FOR KEY SHARE`;
-    await tx.$queryRaw`SELECT "id" FROM "hearing" WHERE "id" = ${hearing.id} FOR KEY SHARE`;
+    await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${hearing.proceeding.matterId} FOR SHARE`;
+    await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${hearing.proceedingId} FOR SHARE`;
+    await tx.$queryRaw`SELECT "id" FROM "hearing" WHERE "id" = ${hearing.id} FOR SHARE`;
     return;
   }
 
@@ -500,30 +500,38 @@ async function lockSourceHierarchyForReminder(
       select: { id: true, matterId: true },
     });
     if (!deadline) return;
-    await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${deadline.matterId} FOR KEY SHARE`;
+    await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${deadline.matterId} FOR SHARE`;
     const [authoritative] = await tx.$queryRaw<Array<{ proceeding_id: string | null }>>`
       SELECT "proceeding_id" FROM "deadline" WHERE "id" = ${deadline.id}
     `;
     if (authoritative?.proceeding_id) {
-      await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${authoritative.proceeding_id} FOR KEY SHARE`;
+      await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${authoritative.proceeding_id} FOR SHARE`;
     }
-    await tx.$queryRaw`SELECT "id" FROM "deadline" WHERE "id" = ${deadline.id} FOR KEY SHARE`;
+    await tx.$queryRaw`SELECT "id" FROM "deadline" WHERE "id" = ${deadline.id} FOR SHARE`;
     return;
   }
 
   if (sourceType === 'Task') {
     const task = await tx.task.findUnique({
       where: { id: sourceId },
-      select: { id: true, matterId: true, proceedingId: true },
+      select: { id: true, matterId: true },
     });
     if (!task) return;
     if (task.matterId) {
-      await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${task.matterId} FOR KEY SHARE`;
+      await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${task.matterId} FOR SHARE`;
     }
-    if (task.proceedingId) {
-      await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${task.proceedingId} FOR KEY SHARE`;
+    const [authoritative] = await tx.$queryRaw<
+      Array<{ matter_id: string | null; proceeding_id: string | null }>
+    >`
+      SELECT "matter_id", "proceeding_id" FROM "task" WHERE "id" = ${task.id}
+    `;
+    if (authoritative?.matter_id && !task.matterId) {
+      await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${authoritative.matter_id} FOR SHARE`;
     }
-    await tx.$queryRaw`SELECT "id" FROM "task" WHERE "id" = ${task.id} FOR KEY SHARE`;
+    if (authoritative?.proceeding_id) {
+      await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${authoritative.proceeding_id} FOR SHARE`;
+    }
+    await tx.$queryRaw`SELECT "id" FROM "task" WHERE "id" = ${task.id} FOR SHARE`;
   }
 }
 
@@ -766,7 +774,7 @@ export async function processClaimedReminderJob(
     for (const { rule, instant } of futureRules) {
       const ruleKey = `offset_${rule.dayOffset}`;
       const alreadySent = deliveriesByRuleKey.get(ruleKey);
-      if (alreadySent) continue;
+      if (alreadySent && alreadySent.status === 'SENT') continue;
 
       const nextDedupKey = `reminder_${lockedJob.source_type}_${lockedJob.source_id}_v${lockedJob.source_version}_r${rule.dayOffset}`;
       const existingNextJob = await tx.jobRun.findUnique({
@@ -796,32 +804,28 @@ export async function processClaimedReminderJob(
           select: { id: true },
         });
         if (!activeSibling) {
-          const fallbackChainKey = `${nextDedupKey}_chain_${lockedJob.id}`;
-          const existingFallback = await tx.jobRun.findUnique({
-            where: { deduplicationKey: fallbackChainKey },
-            select: { id: true },
-          });
-          if (!existingFallback) {
-            targetDedupKey = fallbackChainKey;
-          }
+          targetDedupKey = `${nextDedupKey}_chain_${lockedJob.id}`;
         }
       }
 
       if (targetDedupKey) {
-        await tx.jobRun.create({
-          data: {
-            jobType: 'REMINDER_DELIVERY',
-            sourceType: lockedJob.source_type,
-            sourceId: lockedJob.source_id,
-            sourceVersion: lockedJob.source_version,
-            payloadVersion: 1,
-            scheduledAt: instant,
-            availableAt: instant,
-            maxAttempts: lockedJob.max_attempts,
-            status: 'PENDING',
-            deduplicationKey: targetDedupKey,
-            payload: (lockedJob.payload ?? {}) as Prisma.InputJsonValue,
-          },
+        await tx.jobRun.createMany({
+          data: [
+            {
+              jobType: 'REMINDER_DELIVERY',
+              sourceType: lockedJob.source_type,
+              sourceId: lockedJob.source_id,
+              sourceVersion: lockedJob.source_version,
+              payloadVersion: 1,
+              scheduledAt: instant,
+              availableAt: instant,
+              maxAttempts: lockedJob.max_attempts,
+              status: 'PENDING',
+              deduplicationKey: targetDedupKey,
+              payload: (lockedJob.payload ?? {}) as Prisma.InputJsonValue,
+            },
+          ],
+          skipDuplicates: true,
         });
       }
       break;

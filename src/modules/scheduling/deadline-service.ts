@@ -239,6 +239,7 @@ interface DeadlineAcknowledgment {
   dueTime: string | null;
   confirmedAt: string | null;
   confirmedById: string | null;
+  confirmedByName?: string | null;
   completedDate: string | null;
   completedAt: string | null;
   cancelledAt: string | null;
@@ -254,6 +255,7 @@ function buildDeadlineAck(dto: DeadlineDTO): DeadlineAcknowledgment {
     dueTime: dto.dueTime,
     confirmedAt: dto.confirmedAt,
     confirmedById: dto.confirmedById,
+    confirmedByName: dto.confirmedByName,
     completedDate: dto.completedDate,
     completedAt: dto.completedAt,
     cancelledAt: dto.cancelledAt,
@@ -276,6 +278,12 @@ async function replayDeadline(
   });
   const baseDto = mapDeadlineToDTO(row, pendingReminderCount, cairoToday, canReadDocuments);
   const isOverdue = ack.status === 'CONFIRMED' && isCairoDateOverdue(ack.dueDate, cairoToday);
+  const ackConfirmedByName =
+    ack.status === 'DRAFT'
+      ? null
+      : ack.confirmedByName !== undefined
+        ? ack.confirmedByName
+        : baseDto.confirmedByName;
   return {
     ...baseDto,
     version: ack.version,
@@ -287,8 +295,8 @@ async function replayDeadline(
     needsReview: ack.status === 'DRAFT',
     confirmedAt: ack.confirmedAt,
     confirmedById: ack.confirmedById,
-    confirmedByName: ack.status === 'DRAFT' ? null : baseDto.confirmedByName,
-    reviewedByName: ack.status === 'DRAFT' ? null : baseDto.reviewedByName,
+    confirmedByName: ackConfirmedByName,
+    reviewedByName: ackConfirmedByName,
     completedDate: ack.completedDate,
     completedAt: ack.completedAt,
     cancelledAt: ack.cancelledAt,
@@ -675,6 +683,21 @@ export async function updateDeadlineDraft(
         throw new ConcurrencyConflictError();
       }
 
+      if (input.proceedingId !== undefined && input.proceedingId !== locked.proceeding_id) {
+        await tx.task.updateMany({
+          where: {
+            deadlineId: locked.id,
+            hearingId: null,
+            status: { in: ['OPEN', 'IN_PROGRESS'] },
+          },
+          data: {
+            proceedingId: input.proceedingId,
+            version: { increment: 1 },
+            updatedById: actor.id,
+          },
+        });
+      }
+
       await recordAuditEvent(
         tx,
         {
@@ -716,7 +739,10 @@ export async function confirmDeadline(
   if (!dueDateUtc) {
     throw new SchedulingValidationError('تاريخ الموعد القانوني مطلوب للاعتماد.');
   }
-  const normTime = validateOptionalCalendarTime(input.dueDate, input.dueTime, 'dueTime');
+  const preNormalizedTime =
+    input.dueTime !== undefined
+      ? validateOptionalCalendarTime(input.dueDate, input.dueTime, 'dueTime')
+      : undefined;
   const now = opts?.now ?? new Date();
   const cairoToday = getCairoTodayDateString(now);
 
@@ -724,7 +750,7 @@ export async function confirmDeadline(
     deadlineId: input.deadlineId,
     expectedVersion: input.expectedVersion,
     dueDate: input.dueDate,
-    dueTime: normTime,
+    dueTime: preNormalizedTime,
     source: input.source,
     basisNotes: input.basisNotes,
     ...(input.sourceDocumentId !== undefined ? { sourceDocumentId: input.sourceDocumentId } : {}),
@@ -769,6 +795,9 @@ export async function confirmDeadline(
           { allowExistingArchived: isUnchangedExistingLink }
         );
       }
+
+      const nextDueTimeRaw = input.dueTime !== undefined ? input.dueTime : locked.due_time;
+      const normTime = validateOptionalCalendarTime(input.dueDate, nextDueTimeRaw, 'dueTime');
 
       const nextVersion = locked.version + 1;
       const updated = await tx.deadline.updateMany({
@@ -861,7 +890,8 @@ export async function changeDeadlineDate(
       ? validateOptionalCalendarTime(dueDateStr, input.dueTime, 'dueTime')
       : undefined;
   const reason = input.reason?.trim() || null;
-  const cairoToday = getCairoTodayDateString(opts?.now);
+  const now = opts?.now ?? new Date();
+  const cairoToday = getCairoTodayDateString(now);
 
   const intent = {
     deadlineId: input.deadlineId,
@@ -923,7 +953,7 @@ export async function changeDeadlineDate(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await cancelSourceReminderJobs(tx, 'Deadline', locked.id);
+      await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(
         tx,
@@ -1016,7 +1046,7 @@ export async function completeDeadline(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await cancelSourceReminderJobs(tx, 'Deadline', locked.id);
+      await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(
         tx,
@@ -1095,7 +1125,7 @@ export async function cancelDeadline(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await cancelSourceReminderJobs(tx, 'Deadline', locked.id);
+      await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(
         tx,

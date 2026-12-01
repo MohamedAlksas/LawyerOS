@@ -4,7 +4,11 @@ import { requireActor } from '@/modules/identity/require-actor';
 import { AuthenticationError } from '@/modules/identity/types';
 
 export async function GET(request: Request) {
-  const headers = { 'Cache-Control': 'private, no-store' };
+  const headers = {
+    'Cache-Control': 'private, no-store',
+    'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
+    'X-Content-Type-Options': 'nosniff',
+  };
   const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
   if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
     return new NextResponse(null, { status: 403, headers });

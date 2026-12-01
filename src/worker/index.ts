@@ -1,10 +1,10 @@
 import crypto from 'node:crypto';
-import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { isWorkerDispatchDisabled, redactErrorMessage, validateStartupEnv } from '@/lib/env';
 import { runReminderWorkerTick } from './reminder-worker';
 
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
 const SHUTDOWN_TIMEOUT_MS = 15_000;
 const DISCONNECT_TIMEOUT_MS = 5_000;
 
@@ -59,14 +59,15 @@ async function withTimeout(
 
 async function main() {
   const env = validateStartupEnv();
-  const intervalMs = Math.max(
-    1_000,
-    env.WORKER_POLL_INTERVAL_MS ?? DEFAULT_POLL_INTERVAL_MS
+  const intervalMs = Math.min(
+    Math.max(1_000, env.WORKER_POLL_INTERVAL_MS ?? DEFAULT_POLL_INTERVAL_MS),
+    MAX_TIMEOUT_MS
   );
   const workerId = `worker-${process.pid}-${crypto.randomUUID().slice(0, 6)}`;
   const restoreMode = isWorkerDispatchDisabled();
 
   let stopping = false;
+  let forcedExitCode = 0;
   let timer: NodeJS.Timeout | undefined;
   let activeTick: Promise<void> | null = null;
 
@@ -100,6 +101,9 @@ async function main() {
   };
 
   const shutdown = async (signal: string, exitCode = 0) => {
+    if (exitCode !== 0) {
+      forcedExitCode = exitCode;
+    }
     if (stopping) return;
     stopping = true;
     if (timer) clearTimeout(timer);
@@ -116,10 +120,7 @@ async function main() {
     }
 
     const disconnectTimedOut = await withTimeout(
-      (async () => {
-        await getPrismaClient().$disconnect().catch(() => {});
-        await closeDbPool().catch(() => {});
-      })(),
+      closeDbPool(),
       DISCONNECT_TIMEOUT_MS,
       () => {
         process.stderr.write(
@@ -129,7 +130,7 @@ async function main() {
     );
     if (disconnectTimedOut) timedOut = true;
 
-    process.exit(timedOut || exitCode !== 0 ? 1 : 0);
+    process.exit(timedOut || forcedExitCode !== 0 ? 1 : 0);
   };
 
   activeShutdown = shutdown;

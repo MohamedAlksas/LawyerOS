@@ -75,8 +75,20 @@ export interface ListReferenceItemsParams {
 export const updateOfficeSettingsSchema = z
   .object({
     officeName: z.string().trim().min(1, 'اسم المكتب مطلوب').max(200, 'اسم المكتب لا يتجاوز 200 حرف'),
-    lawyerName: z.string().max(200).nullable().optional(),
-    phone: z.string().max(50).nullable().optional(),
+    lawyerName: z
+      .string()
+      .trim()
+      .max(200)
+      .transform((val) => (val === '' ? null : val))
+      .nullable()
+      .optional(),
+    phone: z
+      .string()
+      .trim()
+      .max(50)
+      .transform((val) => (val === '' ? null : val))
+      .nullable()
+      .optional(),
     email: z
       .string()
       .trim()
@@ -87,8 +99,20 @@ export const updateOfficeSettingsSchema = z
       .transform((val) => (val === '' ? null : val))
       .nullable()
       .optional(),
-    address: z.string().max(500).nullable().optional(),
-    taxNumber: z.string().max(50).nullable().optional(),
+    address: z
+      .string()
+      .trim()
+      .max(500)
+      .transform((val) => (val === '' ? null : val))
+      .nullable()
+      .optional(),
+    taxNumber: z
+      .string()
+      .trim()
+      .max(50)
+      .transform((val) => (val === '' ? null : val))
+      .nullable()
+      .optional(),
     expectedVersion: z.number().int().positive('رقم النسخة المتوقعة مطلوب لتحديث إعدادات المكتب'),
     idempotencyKey: z.string().trim().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
   })
@@ -106,7 +130,16 @@ export const createReferenceItemSchema = z
     notes: z.string().max(1000).nullable().optional(),
     idempotencyKey: z.string().trim().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.type !== 'COURT' && data.circuitTypes && data.circuitTypes.length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['circuitTypes'],
+        message: 'أنواع الدوائر متاحة للمحاكم فقط.',
+      });
+    }
+  });
 
 export const updateReferenceItemSchema = z
   .object({
@@ -123,7 +156,16 @@ export const updateReferenceItemSchema = z
     isActive: z.boolean(),
     idempotencyKey: z.string().trim().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.type !== 'COURT' && data.circuitTypes && data.circuitTypes.length > 0) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['circuitTypes'],
+        message: 'أنواع الدوائر متاحة للمحاكم فقط.',
+      });
+    }
+  });
 
 export const listReferenceItemsSchema = z
   .object({

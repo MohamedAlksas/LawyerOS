@@ -185,8 +185,8 @@ test.describe('LawOffice OS — Authentication & Security Journeys (T03)', () =>
 
     const terminateOthersBtn = pageA.locator('button:has-text("إنهاء جميع الجلسات الأخرى")');
     await expect(terminateOthersBtn).toBeVisible();
-    pageA.once('dialog', (dialog) => dialog.accept());
     await terminateOthersBtn.click();
+    await pageA.getByTestId('confirm-modal-confirm').click();
     await expect(pageA.locator('text=تم إنهاء')).toBeVisible();
 
     await pageB.evaluate(() => window.dispatchEvent(new Event('lawoffice:recheck-session')));

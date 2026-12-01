@@ -136,7 +136,8 @@ interface SourceSummary {
 }
 
 async function loadSourceSummaries(
-  sources: Array<{ sourceType: string; sourceId: string }>
+  sources: Array<{ sourceType: string; sourceId: string }>,
+  db: Prisma.TransactionClient | typeof prisma = prisma
 ): Promise<Map<string, SourceSummary>> {
   const hearingIds: string[] = [];
   const deadlineIds: string[] = [];
@@ -150,7 +151,7 @@ async function loadSourceSummaries(
 
   const [hearings, deadlines, tasks] = await Promise.all([
     hearingIds.length > 0
-      ? prisma.hearing.findMany({
+      ? db.hearing.findMany({
           where: { id: { in: Array.from(new Set(hearingIds)) } },
           select: {
             id: true,
@@ -168,7 +169,7 @@ async function loadSourceSummaries(
         })
       : Promise.resolve([]),
     deadlineIds.length > 0
-      ? prisma.deadline.findMany({
+      ? db.deadline.findMany({
           where: { id: { in: Array.from(new Set(deadlineIds)) } },
           select: {
             id: true,
@@ -182,7 +183,7 @@ async function loadSourceSummaries(
         })
       : Promise.resolve([]),
     taskIds.length > 0
-      ? prisma.task.findMany({
+      ? db.task.findMany({
           where: { id: { in: Array.from(new Set(taskIds)) } },
           select: {
             id: true,
@@ -282,7 +283,8 @@ function enrichDeliveryRow(
   const isMissed =
     isOverdue ||
     Boolean(
-      delivery.deliveredAt &&
+      summary?.isActive &&
+        delivery.deliveredAt &&
         delivery.deliveredAt.getTime() - delivery.scheduledAt.getTime() > MISSED_DELIVERY_GRACE_MS
     );
 
@@ -378,8 +380,16 @@ export async function listInbox(
 
   await ensureAllEventTypeReminderRules();
 
-  const [unreadDeliveries, readDeliveries, failedJobRows, heartbeat, rules, unreadCount, failedCount] =
-    await Promise.all([
+  const [
+    unreadDeliveries,
+    readDeliveries,
+    overdueCountRows,
+    failedJobRows,
+    heartbeat,
+    rules,
+    unreadCount,
+    failedCount,
+  ] = await Promise.all([
       prisma.reminderDelivery.findMany({
         where: {
           recipientUserId: actor.id,
@@ -406,6 +416,79 @@ export async function listInbox(
             orderBy: [{ deliveredAt: 'desc' }, { scheduledAt: 'desc' }, { id: 'asc' }],
             take: params.limit,
           }),
+      prisma.$queryRaw<Array<{ overdue_count: number }>>`
+        SELECT COUNT(*)::int AS overdue_count
+        FROM "reminder_delivery" rd
+        LEFT JOIN "hearing" h
+          ON rd."source_type" = 'Hearing'
+          AND h."id" = rd."source_id"
+        LEFT JOIN "proceeding" hp
+          ON hp."id" = h."proceeding_id"
+        LEFT JOIN "matter" hm
+          ON hm."id" = hp."matterId"
+        LEFT JOIN "deadline" d
+          ON rd."source_type" = 'Deadline'
+          AND d."id" = rd."source_id"
+        LEFT JOIN "matter" dm
+          ON dm."id" = d."matter_id"
+        LEFT JOIN "proceeding" dp
+          ON dp."id" = d."proceeding_id"
+        LEFT JOIN "task" t
+          ON rd."source_type" = 'Task'
+          AND t."id" = rd."source_id"
+        LEFT JOIN "matter" tm
+          ON tm."id" = t."matter_id"
+        LEFT JOIN "proceeding" tp
+          ON tp."id" = t."proceeding_id"
+        WHERE rd."recipient_user_id" = ${actor.id}
+          AND rd."status" = 'SENT'::"ReminderDeliveryStatus"
+          AND (
+            (
+              rd."source_type" = 'Hearing'
+              AND h."status" = 'SCHEDULED'::"HearingStatus"
+              AND hp."archivedAt" IS NULL
+              AND hm."archivedAt" IS NULL
+              AND hm."status" <> 'ARCHIVED'::"MatterStatus"
+              AND (
+                h."hearing_date" < ${cairoToday}::date
+                OR (
+                  rd."delivered_at" IS NOT NULL
+                  AND rd."delivered_at" > rd."scheduled_at" + (${MISSED_DELIVERY_GRACE_MS} * INTERVAL '1 millisecond')
+                )
+              )
+            )
+            OR (
+              rd."source_type" = 'Deadline'
+              AND d."status" = 'CONFIRMED'::"DeadlineStatus"
+              AND dm."archivedAt" IS NULL
+              AND dm."status" <> 'ARCHIVED'::"MatterStatus"
+              AND (d."proceeding_id" IS NULL OR (dp."id" IS NOT NULL AND dp."archivedAt" IS NULL))
+              AND (
+                (d."due_date" IS NOT NULL AND d."due_date" < ${cairoToday}::date)
+                OR (
+                  rd."delivered_at" IS NOT NULL
+                  AND rd."delivered_at" > rd."scheduled_at" + (${MISSED_DELIVERY_GRACE_MS} * INTERVAL '1 millisecond')
+                )
+              )
+            )
+            OR (
+              rd."source_type" = 'Task'
+              AND t."status" IN ('OPEN'::"TaskStatus", 'IN_PROGRESS'::"TaskStatus")
+              AND (
+                t."matter_id" IS NULL
+                OR (tm."id" IS NOT NULL AND tm."archivedAt" IS NULL AND tm."status" <> 'ARCHIVED'::"MatterStatus")
+              )
+              AND (t."proceeding_id" IS NULL OR (tp."id" IS NOT NULL AND tp."archivedAt" IS NULL))
+              AND (
+                (t."due_date" IS NOT NULL AND t."due_date" < ${cairoToday}::date)
+                OR (
+                  rd."delivered_at" IS NOT NULL
+                  AND rd."delivered_at" > rd."scheduled_at" + (${MISSED_DELIVERY_GRACE_MS} * INTERVAL '1 millisecond')
+                )
+              )
+            )
+          )
+      `,
       prisma.jobRun.findMany({
         where: {
           jobType: 'REMINDER_DELIVERY',
@@ -480,7 +563,7 @@ export async function listInbox(
     };
   });
 
-  const overdueCount = items.filter((item) => item.isOverdue || item.isMissed).length;
+  const overdueCount = overdueCountRows[0]?.overdue_count ?? 0;
 
   return {
     cairoToday,
@@ -507,7 +590,7 @@ export async function markReminderRead(
   const now = opts?.now ?? new Date();
   const cairoToday = getCairoTodayDateString(now);
 
-  const updated = await prisma.$transaction(async (tx) => {
+  const performMarkRead = async (tx: Prisma.TransactionClient): Promise<InboxItemDTO> => {
     const [locked] = await tx.$queryRaw<
       Array<{
         id: string;
@@ -552,22 +635,55 @@ export async function markReminderRead(
       });
     }
 
-    return tx.reminderDelivery.findUniqueOrThrow({
+    const updated = await tx.reminderDelivery.findUniqueOrThrow({
       where: { id: locked.id },
       include: {
         matter: { select: { fileCode: true, title: true } },
       },
     });
-  });
+    const summaries = await loadSourceSummaries(
+      [{ sourceType: updated.sourceType, sourceId: updated.sourceId }],
+      tx
+    );
+    return enrichDeliveryRow(
+      updated,
+      summaries.get(`${updated.sourceType}:${updated.sourceId}`),
+      cairoToday
+    );
+  };
 
-  const summaries = await loadSourceSummaries([
-    { sourceType: updated.sourceType, sourceId: updated.sourceId },
-  ]);
-  return enrichDeliveryRow(
-    updated,
-    summaries.get(`${updated.sourceType}:${updated.sourceId}`),
-    cairoToday
-  );
+  if (!input.idempotencyKey) {
+    return prisma.$transaction((tx) => performMarkRead(tx));
+  }
+
+  const params = {
+    actorId: actor.id,
+    commandType: 'markReminderRead',
+    key: input.idempotencyKey,
+    payload: { deliveryId: input.deliveryId },
+  };
+
+  const execute = () =>
+    prisma.$transaction(async (tx) => {
+      const claim = await claimIdempotencyKey(tx, params);
+      if (claim.isReplay && claim.resultPayload) {
+        return claim.resultPayload as InboxItemDTO;
+      }
+      const dto = await performMarkRead(tx);
+      await completeIdempotencyKey(tx, {
+        ...params,
+        resultType: 'ReminderRead',
+        resultId: dto.id,
+        resultPayload: dto as unknown as Prisma.InputJsonValue,
+      });
+      return dto;
+    });
+
+  return runWithIdempotencyRetry(execute, async () => {
+    const claim = await resolveConcurrentIdempotency(prisma, params);
+    if (!claim?.resultPayload) return { resolved: false };
+    return { resolved: true, value: claim.resultPayload as InboxItemDTO };
+  });
 }
 
 export async function retryFailedReminderJob(
@@ -838,6 +954,19 @@ async function reschedulePendingReminderJobs(
     orderBy: [{ dayOffset: 'desc' }, { reminderTime: 'asc' }],
   });
   if (enabledRules.length === 0) {
+    await tx.jobRun.updateMany({
+      where: {
+        jobType: 'REMINDER_DELIVERY',
+        sourceType,
+        status: 'PENDING',
+      },
+      data: {
+        status: 'CANCELLED',
+        completedAt: now,
+        leaseUntil: null,
+        lockedBy: null,
+      },
+    });
     return;
   }
 
@@ -922,7 +1051,18 @@ async function reschedulePendingReminderJobs(
         .sort((a, b) => a.instant.getTime() - b.instant.getTime());
 
       const nextCandidate = candidates[0];
-      if (!nextCandidate) continue;
+      if (!nextCandidate) {
+        await tx.jobRun.updateMany({
+          where: { id: job.id, status: 'PENDING' },
+          data: {
+            status: 'CANCELLED',
+            completedAt: now,
+            leaseUntil: null,
+            lockedBy: null,
+          },
+        });
+        continue;
+      }
 
       const nextInstant = nextCandidate.instant;
       const isChained = CHAINED_REMINDER_KEY_RE.test(job.deduplicationKey);
@@ -992,6 +1132,58 @@ async function reschedulePendingReminderJobs(
       }
     }
   }
+}
+
+async function lockActiveMatterIdsForShare(
+  tx: Prisma.TransactionClient,
+  rawMatterIds: Array<string | null | undefined>
+): Promise<Set<string>> {
+  const ids = Array.from(new Set(rawMatterIds.filter((id): id is string => Boolean(id)))).sort(
+    (a, b) => a.localeCompare(b)
+  );
+  if (ids.length === 0) return new Set<string>();
+  const rows = await tx.$queryRaw<
+    Array<{ id: string; status: string; archivedAt: Date | null }>
+  >`
+    SELECT "id", "status", "archivedAt"
+    FROM "matter"
+    WHERE "id" IN (${Prisma.join(ids)})
+    ORDER BY "id" ASC
+    FOR SHARE
+  `;
+  const active = new Set<string>();
+  for (const row of rows) {
+    if (row.archivedAt === null && row.status !== 'ARCHIVED') {
+      active.add(row.id);
+    }
+  }
+  return active;
+}
+
+async function lockActiveProceedingIdsForShare(
+  tx: Prisma.TransactionClient,
+  rawProceedingIds: Array<string | null | undefined>
+): Promise<Map<string, string>> {
+  const ids = Array.from(
+    new Set(rawProceedingIds.filter((id): id is string => Boolean(id)))
+  ).sort((a, b) => a.localeCompare(b));
+  if (ids.length === 0) return new Map<string, string>();
+  const rows = await tx.$queryRaw<
+    Array<{ id: string; matterId: string; archivedAt: Date | null }>
+  >`
+    SELECT "id", "matterId", "archivedAt"
+    FROM "proceeding"
+    WHERE "id" IN (${Prisma.join(ids)})
+    ORDER BY "id" ASC
+    FOR SHARE
+  `;
+  const active = new Map<string, string>();
+  for (const row of rows) {
+    if (row.archivedAt === null) {
+      active.set(row.id, row.matterId);
+    }
+  }
+  return active;
 }
 
 export async function updateReminderRule(
@@ -1103,19 +1295,28 @@ export async function updateReminderRule(
         throw new ConcurrencyConflictError();
       }
 
-      if (
-        nextDayOffset !== locked.day_offset ||
-        nextTime !== locked.reminder_time ||
-        nextEnabled !== locked.enabled
-      ) {
-        await reschedulePendingReminderJobs(tx, locked.event_type, new Date());
-      }
+      const BACKFILL_BATCH_SIZE = 200;
+      const backfillSourceType: 'Task' | 'Hearing' | 'Deadline' =
+        locked.event_type === 'TASK'
+          ? 'Task'
+          : locked.event_type === 'HEARING'
+            ? 'Hearing'
+            : 'Deadline';
+      const pendingBackfillItems: Array<{
+        sourceId: string;
+        sourceVersion: number;
+        eventDateYmd: string;
+        deduplicationKey: string;
+        payload: Prisma.InputJsonValue;
+      }> = [];
 
+      // Acquire FOR SHARE locks in canonical matter -> proceeding -> source order BEFORE touching job_run.
       if (nextEnabled && (!locked.enabled || nextDayOffset !== locked.day_offset)) {
         const now = new Date();
-        const todayUtc = parseCalendarDateToUtcDate(getCairoTodayDateString(now))!;
-        const BACKFILL_BATCH_SIZE = 500;
+        const cairoToday = getCairoTodayDateString(now);
+        const todayUtc = parseCalendarDateToUtcDate(cairoToday)!;
         if (locked.event_type === 'TASK') {
+          const candidates: Array<{ id: string; matterId: string | null; proceedingId: string | null }> = [];
           let cursorId: string | undefined;
           while (true) {
             const tasks = await tx.task.findMany({
@@ -1135,45 +1336,74 @@ export async function updateReminderRule(
               },
               select: {
                 id: true,
-                version: true,
                 matterId: true,
                 proceedingId: true,
-                dueDate: true,
-                dueTime: true,
-                createdById: true,
               },
               orderBy: { id: 'asc' },
               take: BACKFILL_BATCH_SIZE,
             });
             if (tasks.length === 0) break;
+            candidates.push(...tasks);
             cursorId = tasks[tasks.length - 1]!.id;
-            await enqueueMissingSourceReminderJobsBatch(
-              tx,
-              'Task',
-              tasks
-                .filter((task): task is typeof task & { dueDate: Date } => task.dueDate !== null)
-                .map((task) => {
-                  const dueDateStr = task.dueDate.toISOString().slice(0, 10);
-                  return {
-                    sourceId: task.id,
-                    sourceVersion: task.version,
-                    eventDateYmd: dueDateStr,
-                    deduplicationKey: `reminder_reenable_Task_${task.id}_v${task.version}_rule_${locked.id}_v${nextVersion}`,
-                    payload: {
-                      taskId: task.id,
-                      matterId: task.matterId,
-                      proceedingId: task.proceedingId,
-                      dueDate: dueDateStr,
-                      dueTime: task.dueTime,
-                      sourceVersion: task.version,
-                      recipientUserId: task.createdById,
-                    },
-                  };
-                })
-            );
             if (tasks.length < BACKFILL_BATCH_SIZE) break;
           }
+
+          if (candidates.length > 0) {
+            const activeMatterIds = await lockActiveMatterIdsForShare(
+              tx,
+              candidates.map((t) => t.matterId)
+            );
+            const activeProceedings = await lockActiveProceedingIdsForShare(
+              tx,
+              candidates.map((t) => t.proceedingId)
+            );
+            for (let i = 0; i < candidates.length; i += BACKFILL_BATCH_SIZE) {
+              const chunkIds = candidates.slice(i, i + BACKFILL_BATCH_SIZE).map((t) => t.id);
+              const lockedTasks = await tx.$queryRaw<
+                Array<{
+                  id: string;
+                  version: number;
+                  matter_id: string | null;
+                  proceeding_id: string | null;
+                  due_date: Date | null;
+                  due_time: string | null;
+                  status: string;
+                  created_by_id: string;
+                }>
+              >`
+                SELECT "id", "version", "matter_id", "proceeding_id", "due_date", "due_time", "status", "created_by_id"
+                FROM "task"
+                WHERE "id" IN (${Prisma.join(chunkIds)})
+                ORDER BY "id" ASC
+                FOR SHARE
+              `;
+
+              for (const task of lockedTasks) {
+                if (task.status !== 'OPEN' && task.status !== 'IN_PROGRESS') continue;
+                const dueDateStr = formatUtcDateToIsoDate(task.due_date);
+                if (!dueDateStr || dueDateStr < cairoToday) continue;
+                if (task.matter_id !== null && !activeMatterIds.has(task.matter_id)) continue;
+                if (task.proceeding_id !== null && !activeProceedings.has(task.proceeding_id)) continue;
+                pendingBackfillItems.push({
+                  sourceId: task.id,
+                  sourceVersion: task.version,
+                  eventDateYmd: dueDateStr,
+                  deduplicationKey: `reminder_reenable_Task_${task.id}_v${task.version}_rule_${locked.id}_v${nextVersion}`,
+                  payload: {
+                    taskId: task.id,
+                    matterId: task.matter_id,
+                    proceedingId: task.proceeding_id,
+                    dueDate: dueDateStr,
+                    dueTime: task.due_time,
+                    sourceVersion: task.version,
+                    recipientUserId: task.created_by_id,
+                  },
+                });
+              }
+            }
+          }
         } else if (locked.event_type === 'HEARING') {
+          const candidates: Array<{ id: string; proceedingId: string; matterId: string }> = [];
           let cursorId: string | undefined;
           while (true) {
             const hearings = await tx.hearing.findMany({
@@ -1188,41 +1418,74 @@ export async function updateReminderRule(
               },
               select: {
                 id: true,
-                version: true,
                 proceedingId: true,
-                hearingDate: true,
-                hearingTime: true,
-                createdById: true,
+                proceeding: { select: { matterId: true } },
               },
               orderBy: { id: 'asc' },
               take: BACKFILL_BATCH_SIZE,
             });
             if (hearings.length === 0) break;
+            for (const h of hearings) {
+              candidates.push({ id: h.id, proceedingId: h.proceedingId, matterId: h.proceeding.matterId });
+            }
             cursorId = hearings[hearings.length - 1]!.id;
-            await enqueueMissingSourceReminderJobsBatch(
+            if (hearings.length < BACKFILL_BATCH_SIZE) break;
+          }
+
+          if (candidates.length > 0) {
+            const activeMatterIds = await lockActiveMatterIdsForShare(
               tx,
-              'Hearing',
-              hearings.map((h) => {
-                const hDateStr = h.hearingDate.toISOString().slice(0, 10);
-                return {
+              candidates.map((h) => h.matterId)
+            );
+            const activeProceedings = await lockActiveProceedingIdsForShare(
+              tx,
+              candidates.map((h) => h.proceedingId)
+            );
+            for (let i = 0; i < candidates.length; i += BACKFILL_BATCH_SIZE) {
+              const chunkIds = candidates.slice(i, i + BACKFILL_BATCH_SIZE).map((h) => h.id);
+              const lockedHearings = await tx.$queryRaw<
+                Array<{
+                  id: string;
+                  version: number;
+                  proceeding_id: string;
+                  hearing_date: Date;
+                  hearing_time: string | null;
+                  status: string;
+                  created_by_id: string;
+                }>
+              >`
+                SELECT "id", "version", "proceeding_id", "hearing_date", "hearing_time", "status", "created_by_id"
+                FROM "hearing"
+                WHERE "id" IN (${Prisma.join(chunkIds)})
+                ORDER BY "id" ASC
+                FOR SHARE
+              `;
+
+              for (const h of lockedHearings) {
+                if (h.status !== 'SCHEDULED') continue;
+                const hDateStr = formatUtcDateToIsoDate(h.hearing_date);
+                if (!hDateStr || hDateStr < cairoToday) continue;
+                const matterId = activeProceedings.get(h.proceeding_id);
+                if (!matterId || !activeMatterIds.has(matterId)) continue;
+                pendingBackfillItems.push({
                   sourceId: h.id,
                   sourceVersion: h.version,
                   eventDateYmd: hDateStr,
                   deduplicationKey: `reminder_reenable_Hearing_${h.id}_v${h.version}_rule_${locked.id}_v${nextVersion}`,
                   payload: {
                     hearingId: h.id,
-                    proceedingId: h.proceedingId,
+                    proceedingId: h.proceeding_id,
                     hearingDate: hDateStr,
-                    hearingTime: h.hearingTime,
+                    hearingTime: h.hearing_time,
                     sourceVersion: h.version,
-                    recipientUserId: h.createdById,
+                    recipientUserId: h.created_by_id,
                   },
-                };
-              })
-            );
-            if (hearings.length < BACKFILL_BATCH_SIZE) break;
+                });
+              }
+            }
           }
         } else if (locked.event_type === 'DEADLINE') {
+          const candidates: Array<{ id: string; matterId: string; proceedingId: string | null }> = [];
           let cursorId: string | undefined;
           while (true) {
             const deadlines = await tx.deadline.findMany({
@@ -1236,48 +1499,93 @@ export async function updateReminderRule(
               },
               select: {
                 id: true,
-                version: true,
                 matterId: true,
                 proceedingId: true,
-                dueDate: true,
-                dueTime: true,
-                createdById: true,
-                updatedById: true,
-                confirmedById: true,
               },
               orderBy: { id: 'asc' },
               take: BACKFILL_BATCH_SIZE,
             });
             if (deadlines.length === 0) break;
+            candidates.push(...deadlines);
             cursorId = deadlines[deadlines.length - 1]!.id;
-            await enqueueMissingSourceReminderJobsBatch(
-              tx,
-              'Deadline',
-              deadlines
-                .filter((d): d is typeof d & { dueDate: Date } => d.dueDate !== null)
-                .map((d) => {
-                  const dDateStr = d.dueDate.toISOString().slice(0, 10);
-                  return {
-                    sourceId: d.id,
-                    sourceVersion: d.version,
-                    eventDateYmd: dDateStr,
-                    deduplicationKey: `reminder_reenable_Deadline_${d.id}_v${d.version}_rule_${locked.id}_v${nextVersion}`,
-                    payload: {
-                      deadlineId: d.id,
-                      matterId: d.matterId,
-                      proceedingId: d.proceedingId,
-                      dueDate: dDateStr,
-                      dueTime: d.dueTime,
-                      version: d.version,
-                      sourceVersion: d.version,
-                      recipientUserId: d.confirmedById ?? d.updatedById ?? d.createdById,
-                    },
-                  };
-                })
-            );
             if (deadlines.length < BACKFILL_BATCH_SIZE) break;
           }
+
+          if (candidates.length > 0) {
+            const activeMatterIds = await lockActiveMatterIdsForShare(
+              tx,
+              candidates.map((d) => d.matterId)
+            );
+            const activeProceedings = await lockActiveProceedingIdsForShare(
+              tx,
+              candidates.map((d) => d.proceedingId)
+            );
+            for (let i = 0; i < candidates.length; i += BACKFILL_BATCH_SIZE) {
+              const chunkIds = candidates.slice(i, i + BACKFILL_BATCH_SIZE).map((d) => d.id);
+              const lockedDeadlines = await tx.$queryRaw<
+                Array<{
+                  id: string;
+                  version: number;
+                  matter_id: string;
+                  proceeding_id: string | null;
+                  due_date: Date | null;
+                  due_time: string | null;
+                  status: string;
+                  completed_at: Date | null;
+                  created_by_id: string;
+                  updated_by_id: string;
+                  confirmed_by_id: string | null;
+                }>
+              >`
+                SELECT "id", "version", "matter_id", "proceeding_id", "due_date", "due_time", "status", "completed_at", "created_by_id", "updated_by_id", "confirmed_by_id"
+                FROM "deadline"
+                WHERE "id" IN (${Prisma.join(chunkIds)})
+                ORDER BY "id" ASC
+                FOR SHARE
+              `;
+
+              for (const d of lockedDeadlines) {
+                if (d.status !== 'CONFIRMED' || d.completed_at !== null) continue;
+                const dDateStr = formatUtcDateToIsoDate(d.due_date);
+                if (!dDateStr || dDateStr < cairoToday) continue;
+                if (!activeMatterIds.has(d.matter_id)) continue;
+                if (d.proceeding_id !== null && !activeProceedings.has(d.proceeding_id)) continue;
+                pendingBackfillItems.push({
+                  sourceId: d.id,
+                  sourceVersion: d.version,
+                  eventDateYmd: dDateStr,
+                  deduplicationKey: `reminder_reenable_Deadline_${d.id}_v${d.version}_rule_${locked.id}_v${nextVersion}`,
+                  payload: {
+                    deadlineId: d.id,
+                    matterId: d.matter_id,
+                    proceedingId: d.proceeding_id,
+                    dueDate: dDateStr,
+                    dueTime: d.due_time,
+                    version: d.version,
+                    sourceVersion: d.version,
+                    recipientUserId: d.confirmed_by_id ?? d.updated_by_id ?? d.created_by_id,
+                  },
+                });
+              }
+            }
+          }
         }
+      }
+
+      if (
+        nextDayOffset !== locked.day_offset ||
+        nextTime !== locked.reminder_time ||
+        nextEnabled !== locked.enabled
+      ) {
+        await reschedulePendingReminderJobs(tx, locked.event_type, new Date());
+      }
+
+      for (let i = 0; i < pendingBackfillItems.length; i += BACKFILL_BATCH_SIZE) {
+        await enqueueMissingSourceReminderJobsBatch(
+          tx,
+          backfillSourceType,
+          pendingBackfillItems.slice(i, i + BACKFILL_BATCH_SIZE)
+        );
       }
 
       await recordAuditEvent(tx, {
@@ -1308,7 +1616,7 @@ export async function updateReminderRule(
       });
 
       return dto;
-    });
+    }, { timeout: 30_000 });
 
   return runWithIdempotencyRetry(execute, async () => {
     const claim = await resolveConcurrentIdempotency(prisma, params);

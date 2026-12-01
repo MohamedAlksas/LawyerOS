@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, T04Owner } from '../helpers/t04-auth';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
@@ -7,7 +8,6 @@ import { normalizeArabicText } from '@/lib/normalization';
 
 test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => {
   let owner: T04Owner;
-  const prisma = getPrismaClient();
   const runId = crypto.randomUUID().slice(0, 8);
   const createdPartyIds: string[] = [];
   const createdMatterIds: string[] = [];
@@ -16,6 +16,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
   let testOpponentPartyId = '';
 
   test.beforeAll(async () => {
+    const prisma = getPrismaClient();
     setupTestEncryptionKeys();
     owner = await seedT04Owner({ label: `matters-e2e-${runId}`, name: `أحمد المحامي ${runId}` });
 
@@ -58,6 +59,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
   });
 
   test.afterAll(async () => {
+    const prisma = getPrismaClient();
     if (createdMatterIds.length > 0) {
       await cleanupMatterFixtures(prisma, createdMatterIds);
     }
@@ -71,6 +73,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     if (owner?.id) {
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   test('full operational matter, proceedings, POA, and party association journey @matters', async ({

@@ -389,6 +389,8 @@ describe('Production HTTP Origin Matrix & Request Security Guard (T03 Acceptance
             ...process.env,
             NODE_ENV: 'production',
             DATABASE_URL: dedicatedDb.url,
+            BETTER_AUTH_URL: process.env.BETTER_AUTH_URL || 'http://127.0.0.1:3000',
+            BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET ?? getEnv().BETTER_AUTH_SECRET,
           },
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -1012,6 +1014,7 @@ describe('Production HTTP Origin Matrix & Request Security Guard (T03 Acceptance
 
   describe('Case 6: Production Password-Change Rate-Limiting Throttling & Recovery (R16-01 Boundary Regression)', () => {
     const NEW_OWNER_PASSWORD = 'MatrixOwnerRotatedSecret2026!';
+    let lastRetryAfterSeconds = 11;
 
     it(
       '6.1. proves rate-limiting boundary: 3 wrong-current-password attempts allowed (400), 4th throttled with HTTP 429 and X-Retry-After, zero state mutation',
@@ -1066,6 +1069,7 @@ describe('Production HTTP Origin Matrix & Request Security Guard (T03 Acceptance
         const retryAfterSeconds = parseInt(retryAfterHeader!, 10);
         expect(retryAfterSeconds).toBeGreaterThan(0);
         expect(retryAfterSeconds).toBeLessThanOrEqual(10);
+        lastRetryAfterSeconds = retryAfterSeconds;
 
         const body = throttledRes.json<{ message?: string }>();
         expect(body.message).toMatch(/too many requests/i);
@@ -1080,8 +1084,8 @@ describe('Production HTTP Origin Matrix & Request Security Guard (T03 Acceptance
     it(
       '6.2. proves recovery after rate-limit window expiration and executes genuine password rotation',
       async () => {
-        // Wait 11 seconds for the rate-limit window to completely reset
-        await new Promise((r) => setTimeout(r, 11000));
+        // Dynamically honor X-Retry-After + small safety buffer for window expiration
+        await new Promise((r) => setTimeout(r, (lastRetryAfterSeconds + 1) * 1000));
 
         // Submit a genuine password change request with valid current password and trusted origin
         const res = await makeRequest(serverPort, {

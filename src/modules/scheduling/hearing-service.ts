@@ -496,9 +496,14 @@ export async function recordHearingResult(
   }
 
   const normNextTime = validateAndNormalizeHearingTime(nextTimeStr);
-  const nextCourtHall = input.nextHearing?.courtHall || input.nextHearing?.locationRoom || null;
+  const hasNextCourtHall =
+    input.nextHearing?.courtHall !== undefined || input.nextHearing?.locationRoom !== undefined;
+  const nextCourtHall = hasNextCourtHall
+    ? (input.nextHearing?.courtHall || input.nextHearing?.locationRoom || null)
+    : undefined;
   const nextPurpose = input.nextHearing?.purpose || null;
-  const nextRoll = input.nextHearing?.rollNumber || null;
+  const hasNextRoll = input.nextHearing?.rollNumber !== undefined;
+  const nextRoll = hasNextRoll ? (input.nextHearing?.rollNumber || null) : undefined;
   const tasks = (input.tasks ?? []).map(({ title, dueDate, dueTime, priority }) => {
     const normDueDate = dueDate ?? null;
     const normDueTime = validateOptionalCalendarTime(normDueDate, dueTime, 'dueTime');
@@ -515,7 +520,11 @@ export async function recordHearingResult(
     decisionDocumentId: input.decisionDocumentId ?? null,
     nextDateDisposition: input.nextDateDisposition,
     nextHearing: nextDateStr ? {
-      date: nextDateStr, time: normNextTime, courtHall: nextCourtHall, purpose: nextPurpose, rollNumber: nextRoll,
+      date: nextDateStr,
+      time: normNextTime,
+      ...(hasNextCourtHall ? { courtHall: nextCourtHall } : {}),
+      purpose: nextPurpose,
+      ...(hasNextRoll ? { rollNumber: nextRoll } : {}),
     } : null,
     tasks,
   };
@@ -620,9 +629,9 @@ export async function recordHearingResult(
           proceedingId: hearing.proceedingId,
           hearingDate: nextDateUtc,
           hearingTime: normNextTime,
-          courtHall: nextCourtHall ?? hearing.courtHall,
+          courtHall: hasNextCourtHall ? (nextCourtHall ?? null) : hearing.courtHall,
           purpose: nextPurpose,
-          rollNumber: nextRoll ?? hearing.rollNumber,
+          rollNumber: hasNextRoll ? (nextRoll ?? null) : hearing.rollNumber,
           status: 'SCHEDULED',
           version: 1,
           createdById: actor.id,
@@ -833,12 +842,15 @@ export async function correctHearingResult(
     if (input.nextDateDisposition && input.nextDateDisposition !== latestResult.nextDateDisposition) {
       throw new SchedulingValidationError('تغيير موعد الجلسة التالية يحتاج إجراءً منفصلاً.');
     }
-    if (input.nextHearingDate || nextHearingTime) {
+    if (input.nextHearingDate !== undefined || input.nextHearingTime !== undefined) {
       const link = await tx.hearingLink.findFirst({
         where: { fromHearingId: input.hearingId, relation: 'ADJOURNED_TO' }, include: { toHearing: true },
       });
-      if (!link || (input.nextHearingDate && input.nextHearingDate !== toDateString(link.toHearing.hearingDate)) ||
-          (nextHearingTime && nextHearingTime !== link.toHearing.hearingTime)) {
+      if (
+        !link ||
+        (input.nextHearingDate !== undefined && input.nextHearingDate !== toDateString(link.toHearing.hearingDate)) ||
+        (input.nextHearingTime !== undefined && nextHearingTime !== link.toHearing.hearingTime)
+      ) {
         throw new SchedulingValidationError('تغيير موعد الجلسة التالية يحتاج إجراءً منفصلاً.');
       }
     }
@@ -1072,6 +1084,22 @@ export async function rescheduleHearing(
       }
     }
     for (const task of taskChanges) {
+      const priorTask = await tx.task.findFirst({
+        where: {
+          id: task.taskId,
+          proceedingId: hearing.proceedingId,
+          hearingId: { in: taskSources },
+          status: { in: ['OPEN', 'IN_PROGRESS'] },
+          version: task.expectedVersion,
+        },
+        select: { id: true, dueDate: true },
+      });
+      if (!priorTask) {
+        throw new ConcurrencyConflictError('تم تغيير إحدى مهام الجلسة. أعد فتح النموذج.');
+      }
+      const priorDueDateStr = priorTask.dueDate ? toDateString(priorTask.dueDate) : null;
+      const dueDateChanged = priorDueDateStr !== task.dueDate;
+
       const updated = await tx.task.updateMany({
         where: { id: task.taskId, proceedingId: hearing.proceedingId, hearingId: { in: taskSources }, status: { in: ['OPEN', 'IN_PROGRESS'] }, version: task.expectedVersion },
         data: {
@@ -1083,27 +1111,41 @@ export async function rescheduleHearing(
         },
       });
       if (updated.count !== 1) throw new ConcurrencyConflictError('تم تغيير إحدى مهام الجلسة. أعد فتح النموذج.');
-      await cancelSourceReminderJobs(tx, 'Task', task.taskId);
-      if (task.dueDate) {
-        const updatedTask = await tx.task.findUniqueOrThrow({
-          where: { id: task.taskId },
-          select: { matterId: true, dueTime: true, version: true },
-        });
-        await enqueueSourceReminderJob(tx, {
-          sourceType: 'Task',
-          sourceId: task.taskId,
-          sourceVersion: updatedTask.version,
-          eventDateYmd: task.dueDate,
-          deduplicationKey: `task_reminder_${task.taskId}_v${updatedTask.version}`,
-          payload: {
-            taskId: task.taskId,
-            matterId: updatedTask.matterId,
-            proceedingId: hearing.proceedingId,
-            hearingId: replacementHearing.id,
-            dueDate: task.dueDate,
-            dueTime: updatedTask.dueTime ?? null,
+      if (dueDateChanged) {
+        await cancelSourceReminderJobs(tx, 'Task', task.taskId);
+        const nextTaskVersion = task.expectedVersion + 1;
+        if (task.dueDate) {
+          const updatedTask = await tx.task.findUniqueOrThrow({
+            where: { id: task.taskId },
+            select: { matterId: true, dueTime: true, version: true },
+          });
+          await enqueueSourceReminderJob(tx, {
+            sourceType: 'Task',
+            sourceId: task.taskId,
             sourceVersion: updatedTask.version,
-            recipientUserId: actor.id,
+            eventDateYmd: task.dueDate,
+            deduplicationKey: `task_reminder_${task.taskId}_v${updatedTask.version}`,
+            payload: {
+              taskId: task.taskId,
+              matterId: updatedTask.matterId,
+              proceedingId: hearing.proceedingId,
+              hearingId: replacementHearing.id,
+              dueDate: task.dueDate,
+              dueTime: updatedTask.dueTime ?? null,
+              sourceVersion: updatedTask.version,
+              recipientUserId: actor.id,
+            },
+          });
+        }
+        await recordAuditEvent(tx, {
+          userId: actor.id,
+          action: 'UPDATE_TASK',
+          entityType: 'Task',
+          entityId: task.taskId,
+          changedFields: {
+            version: nextTaskVersion,
+            dueDate: task.dueDate,
+            changedByReschedule: true,
           },
         });
       }

@@ -269,6 +269,7 @@ export function ProceedingForm({
     confirmedCandidateSetKey === currentCandidateSetKey;
 
   const similarGenRef = useRef(0);
+  const submitMutexRef = useRef(false);
 
   useEffect(() => {
     const trimmedNumber = numberText.trim();
@@ -336,13 +337,15 @@ export function ProceedingForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSaving || !draft.isCurrent()) return;
+    if (submitMutexRef.current || isSaving || !draft.isCurrent()) return;
+    submitMutexRef.current = true;
     setIsSaving(true);
     setGeneralError(null);
     setFieldErrors({});
     setConcurrencyConflict(false);
     setSessionExpired(false);
 
+    try {
     let operation = pendingOperationRef.current;
     if (!operation) {
       // U7: Resolve similarity lookup before creation decision so advisory cannot arrive after record creation
@@ -565,6 +568,9 @@ export function ProceedingForm({
         'حدث خطأ في الاتصال أثناء حفظ البيانات. العملية الأصلية محفوظة ويمكنك إعادة المحاولة بأمان.'
       );
       setIsSaving(false);
+    }
+    } finally {
+      submitMutexRef.current = false;
     }
   };
 
@@ -851,7 +857,7 @@ export function ProceedingForm({
               </button>
             ) : (
               <span className="text-emerald-800 font-bold" data-testid="distinct-save-confirmed-message">
-                ✓ تم تأكيد الحفظ كقيد منفصل. يمكنك الآن الضغط على زر الحفظ أدناه.
+                <span aria-hidden="true">✓</span> تم تأكيد الحفظ كقيد منفصل. يمكنك الآن الضغط على زر الحفظ أدناه.
               </span>
             )}
           </div>
@@ -860,6 +866,7 @@ export function ProceedingForm({
 
       <form
         id={formDomId}
+        noValidate
         onSubmit={handleSubmit}
         onChange={() => setIsDirty(true)}
         className="space-y-6"
@@ -1277,7 +1284,7 @@ export function ProceedingForm({
                               className="px-2.5 py-1.5 text-xs text-red-600 hover:text-red-800 hover:bg-red-50 rounded border border-red-200 transition-colors min-h-[44px]"
                               title="استبعاد الطرف من هذا القيد"
                             >
-                              ✕ استبعاد
+                              <span aria-hidden="true">✕</span> استبعاد
                             </button>
                           </div>
                         </div>

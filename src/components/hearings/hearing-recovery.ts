@@ -1,12 +1,13 @@
 import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
+import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
 
 export function hearingDraftOwner(actorId: string, command: 'cancel' | 'reschedule', hearingId: string) {
   return `${actorId}:${command}-hearing${hearingId}`;
 }
 
 export function isUncertainHearingOutcome(code?: string): boolean {
-  return !code || ['INTERNAL_ERROR', 'IDEMPOTENCY_CONCURRENT_CONFLICT'].includes(code);
+  return isUncertainMutationOutcome(code);
 }
 
 /**
@@ -65,7 +66,7 @@ export function useHearingModalEffects(options: {
     if (!isOpen || !hasPending || isSubmitting) return;
     const frameId = requestAnimationFrame(() => {
       const submitBtn = dialogRef.current?.querySelector<HTMLButtonElement>(
-        'button[type="submit"]:not([disabled]), button[data-modal-retry="true"]:not([disabled])'
+        'button[type="submit"]:not(:disabled), button[data-modal-retry="true"]:not(:disabled)'
       );
       submitBtn?.focus();
     });
@@ -88,7 +89,7 @@ export function useHearingModalEffects(options: {
         if (!dialog) return;
 
         const focusables = dialog.querySelectorAll<HTMLElement>(
-          'a[href], button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
         );
         if (focusables.length === 0) return;
 

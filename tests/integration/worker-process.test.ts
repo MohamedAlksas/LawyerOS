@@ -50,12 +50,28 @@ async function killOwnedWorker(child: ChildProcess): Promise<void> {
     });
   } else {
     try {
-      process.kill(child.pid, 'SIGKILL');
+      process.kill(-child.pid, 'SIGKILL');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
     }
   }
   await waitForExit(child, 5_000).catch(() => {});
+}
+
+async function stopOwnedWorkerGracefully(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+  if (!child.pid) {
+    return waitForExit(child, 15_000);
+  }
+  if (process.platform === 'win32') {
+    child.kill('SIGTERM');
+  } else {
+    try {
+      process.kill(-child.pid, 'SIGTERM');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
+  }
+  return waitForExit(child, 15_000);
 }
 
 async function waitForCondition(
@@ -87,6 +103,7 @@ function spawnWorkerChild(dbUrl: string, restoreMode: boolean) {
 
   const child = spawn(process.execPath, [tsxCli, workerEntry], {
     cwd: process.cwd(),
+    detached: process.platform !== 'win32',
     windowsHide: true,
     env: {
       ...childEnv,
@@ -122,14 +139,14 @@ function spawnWorkerChild(dbUrl: string, restoreMode: boolean) {
 describe('T10 Worker Process Smoke Verification (PG)', () => {
   it('starts src/worker/index.ts against dedicated test DB, writes heartbeat, respects RESTORE_MODE=true, and terminates cleanly on SIGTERM', async () => {
     const db = await createDedicatedTestDatabase();
-    let activeChild: ChildProcess | null = null;
+    const spawnedChildren: ChildProcess[] = [];
 
     try {
       runPrismaMigrateDeploy(db.url);
 
       // 1. Normal mode: worker starts, writes heartbeat (restore_mode = false), and handles SIGTERM
       const normalRun = spawnWorkerChild(db.url, false);
-      activeChild = normalRun.child;
+      spawnedChildren.push(normalRun.child);
       expect(normalRun.child.pid).toBeDefined();
 
       await waitForCondition(async () => {
@@ -165,15 +182,14 @@ describe('T10 Worker Process Smoke Verification (PG)', () => {
       // tsx wrapper may launch an inner child Node PID on Windows, so match pattern across platforms
       expect(normalHeartbeat.rows[0]!.worker_id).toMatch(/^worker-\d+-[\da-f]{6,}$/);
 
-      normalRun.child.kill('SIGTERM');
-      const normalExit = await waitForExit(normalRun.child, 15_000);
+      const normalExit = await stopOwnedWorkerGracefully(normalRun.child);
       if (process.platform === 'win32') {
         expect(normalExit.code === 0 || normalExit.signal === 'SIGTERM').toBe(true);
       } else {
         expect(normalExit.code).toBe(0);
         expect(normalExit.signal).toBeNull();
       }
-      activeChild = null;
+      await killOwnedWorker(normalRun.child);
 
       // 2. RESTORE_MODE=true: worker writes restore_mode = true heartbeat and does not claim/dispatch pending job
       const dueJobId = crypto.randomUUID();
@@ -185,7 +201,7 @@ describe('T10 Worker Process Smoke Verification (PG)', () => {
       await db.pool.query(`DELETE FROM "worker_heartbeat" WHERE "id" = 'reminder-worker'`);
 
       const restoreRun = spawnWorkerChild(db.url, true);
-      activeChild = restoreRun.child;
+      spawnedChildren.push(restoreRun.child);
       expect(restoreRun.child.pid).toBeDefined();
 
       await waitForCondition(async () => {
@@ -211,20 +227,21 @@ describe('T10 Worker Process Smoke Verification (PG)', () => {
       );
       expect(deliveryCount.rows[0]!.count).toBe(0);
 
-      restoreRun.child.kill('SIGTERM');
-      const restoreExit = await waitForExit(restoreRun.child, 15_000);
+      const restoreExit = await stopOwnedWorkerGracefully(restoreRun.child);
       if (process.platform === 'win32') {
         expect(restoreExit.code === 0 || restoreExit.signal === 'SIGTERM').toBe(true);
       } else {
         expect(restoreExit.code).toBe(0);
         expect(restoreExit.signal).toBeNull();
       }
-      activeChild = null;
+      await killOwnedWorker(restoreRun.child);
     } finally {
-      if (activeChild) {
-        await killOwnedWorker(activeChild);
+      for (const child of spawnedChildren) {
+        await killOwnedWorker(child).catch(() => {});
       }
-      await db.drop().catch(() => {});
+      await db.drop().catch((err) => {
+        console.warn('[worker-process.test] Failed to drop dedicated test database:', err);
+      });
     }
   }, 60_000);
 });

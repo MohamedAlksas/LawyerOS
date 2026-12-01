@@ -124,6 +124,7 @@ export function MatterForm({
   const searchGenRef = useRef(0);
   const clientSearchTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const prevMatterRef = useRef(initialMatter);
+  const submitMutexRef = useRef(false);
 
   useEffect(() => {
     return () => {
@@ -202,6 +203,9 @@ export function MatterForm({
         setClientSearchTotalCount(res.data.totalCount);
         setClientSearchTotalPages(res.data.totalPages);
       } else {
+        if (isAuthRecoveryCode(res.code) && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
         setClientSearchError(res.error || 'تعذر البحث في دليل الأطراف.');
       }
     } catch {
@@ -238,7 +242,13 @@ export function MatterForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSaving || !draft.isCurrent()) return;
+    if (submitMutexRef.current || isSaving || !draft.isCurrent()) return;
+    if (!title.trim()) {
+      setFieldErrors({ title: 'عنوان الملف أو موضوعه مطلوب.' });
+      setGeneralError('يرجى إدخال عنوان الملف قبل الحفظ.');
+      return;
+    }
+    submitMutexRef.current = true;
     setIsSaving(true);
     setGeneralError(null);
     setFieldErrors({});
@@ -350,6 +360,8 @@ export function MatterForm({
         'حدث خطأ في الاتصال أثناء حفظ البيانات. العملية الأصلية محفوظة ويمكنك إعادة المحاولة بأمان.'
       );
       setIsSaving(false);
+    } finally {
+      submitMutexRef.current = false;
     }
   };
 
@@ -475,7 +487,7 @@ export function MatterForm({
               data-testid="session-recovery-login-link"
               className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
             >
-              فتح شاشة تسجيل الدخول في نافذة جديدة ↗
+              فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
             </a>
             <button
               type="submit"
@@ -540,6 +552,7 @@ export function MatterForm({
 
       <form
         id={formDomId}
+        noValidate
         onSubmit={handleSubmit}
         onChange={() => setIsDirty(true)}
         className="space-y-6"

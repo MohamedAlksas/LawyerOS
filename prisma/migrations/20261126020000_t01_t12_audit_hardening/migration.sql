@@ -25,9 +25,9 @@ BEGIN
         WHERE "userId" = NEW."userId"
           AND "credentialVersion" < v_new_version;
 
-        -- Purge companion verification records ONLY for this user
+        -- Purge companion verification records ONLY for this user (exact prefix, no LIKE wildcards)
         DELETE FROM public."verification"
-        WHERE "identifier" LIKE '2fa-cred-ver-' || NEW."userId" || '-%';
+        WHERE starts_with("identifier", '2fa-cred-ver-' || NEW."userId" || '-');
     END IF;
     RETURN NEW;
 END;
@@ -40,7 +40,7 @@ ALTER FUNCTION public.trg_audit_password_rotation() SET search_path = public, pg
 CREATE OR REPLACE FUNCTION public.trg_reject_immutable_mutation()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = public, pg_catalog
 AS $$
 BEGIN
@@ -68,11 +68,12 @@ DROP TRIGGER IF EXISTS trg_hearing_result_reject_update ON public."hearing_resul
 CREATE OR REPLACE FUNCTION public.trg_hearing_result_reject_update()
 RETURNS TRIGGER
 LANGUAGE plpgsql
-SECURITY DEFINER
+SECURITY INVOKER
 SET search_path = public, pg_catalog
 AS $$
 BEGIN
-    IF pg_trigger_depth() > 0
+    -- Only allow FK ON DELETE SET NULL cascade (pg_trigger_depth() > 1); reject direct UPDATEs (depth = 1)
+    IF pg_trigger_depth() > 1
        AND OLD."supersedes_result_id" IS NOT NULL
        AND NEW."supersedes_result_id" IS NULL
        AND NEW."id" = OLD."id"
@@ -149,9 +150,20 @@ CREATE INDEX IF NOT EXISTS "reminder_delivery_unread_inbox_idx"
 CREATE INDEX IF NOT EXISTS "document_tags_gin_idx"
     ON "document" USING GIN ("tags");
 
--- 7. Add missing FKs & index
+-- 6b. Drop redundant single-column indexes covered by composite/unique prefixes
+DROP INDEX IF EXISTS "matter_status_idx";
+DROP INDEX IF EXISTS "matter_party_matterId_idx";
+DROP INDEX IF EXISTS "hearing_result_hearing_id_idx";
+DROP INDEX IF EXISTS "hearing_link_from_hearing_id_idx";
+
+-- 7. Clean orphaned communication_note.matterId and add missing FKs & index
 CREATE INDEX IF NOT EXISTS "communication_note_matterId_idx"
     ON "communication_note"("matterId");
+
+UPDATE public."communication_note" cn
+SET "matterId" = NULL
+WHERE "matterId" IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM public."matter" m WHERE m."id" = cn."matterId");
 
 DO $$
 BEGIN
@@ -178,7 +190,7 @@ BEGIN
     END IF;
 END $$;
 
--- 8. Backfill matter archive parity and enforce safe CHECK constraints
+-- 8. Backfill matter archive parity, legacy deadline/task fields, and enforce safe CHECK constraints
 UPDATE "matter"
 SET "archivedAt" = COALESCE("archivedAt", "updatedAt")
 WHERE "status" = 'ARCHIVED' AND "archivedAt" IS NULL;
@@ -186,6 +198,29 @@ WHERE "status" = 'ARCHIVED' AND "archivedAt" IS NULL;
 UPDATE "matter"
 SET "status" = 'ARCHIVED'
 WHERE "archivedAt" IS NOT NULL AND "status" <> 'ARCHIVED';
+
+UPDATE public."deadline"
+SET "completed_by_id" = "updated_by_id"
+WHERE "status" = 'COMPLETED'
+  AND ("completed_by_id" IS NULL OR btrim("completed_by_id") = '');
+
+UPDATE public."deadline"
+SET "cancelled_at" = COALESCE("cancelled_at", "updated_at"),
+    "cancellation_reason" = CASE
+        WHEN "cancellation_reason" IS NULL OR btrim("cancellation_reason") = '' THEN 'ملغى قبل الترقية'
+        ELSE "cancellation_reason"
+    END
+WHERE "status" = 'CANCELLED'
+  AND ("cancelled_at" IS NULL OR "cancellation_reason" IS NULL OR btrim("cancellation_reason") = '');
+
+UPDATE public."task" t
+SET "matter_id" = COALESCE(
+    (SELECT p."matterId" FROM public."proceeding" p WHERE p."id" = t."proceeding_id"),
+    (SELECT p2."matterId" FROM public."hearing" h JOIN public."proceeding" p2 ON p2."id" = h."proceeding_id" WHERE h."id" = t."hearing_id"),
+    (SELECT d."matter_id" FROM public."deadline" d WHERE d."id" = t."deadline_id")
+)
+WHERE t."matter_id" IS NULL
+  AND (t."proceeding_id" IS NOT NULL OR t."hearing_id" IS NOT NULL OR t."deadline_id" IS NOT NULL);
 
 DO $$
 BEGIN
@@ -269,6 +304,7 @@ BEGIN
                 AND "completed_date" IS NOT NULL
                 AND "completed_at" IS NOT NULL
                 AND "completed_by_id" IS NOT NULL
+                AND btrim("completed_by_id") <> ''
             )
         );
 

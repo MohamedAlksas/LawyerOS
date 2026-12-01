@@ -360,7 +360,6 @@ model Matter {
   documents       Document[]
   communicationNotes CommunicationNote[]
 
-  @@index([status])
   @@index([status, updatedAt])
   @@index([archivedAt])
   @@index([kind])
@@ -403,7 +402,6 @@ model MatterParty {
 
   @@unique([matterId, partyId, role])
   @@index([partyId])
-  @@index([matterId])
   @@map("matter_party")
 }
 
@@ -689,7 +687,6 @@ model HearingResult {
   supersededBy         HearingResult[]     @relation("HearingResultSupersedes")
   supersedesResult     HearingResult?      @relation("HearingResultSupersedes", fields: [supersedesResultId], references: [id])
 
-  @@index([hearingId])
   @@index([decisionDocumentId])
   @@index([supersedesResultId])
   @@unique([hearingId, revision])
@@ -708,7 +705,6 @@ model HearingLink {
   toHearing      Hearing             @relation("HearingLinksTo", fields: [toHearingId], references: [id], onDelete: Cascade)
 
   @@unique([fromHearingId, toHearingId, relation])
-  @@index([fromHearingId])
   @@index([toHearingId])
   @@map("hearing_link")
 }

@@ -275,7 +275,16 @@ export const addCommunicationNoteSchema = z
       .min(1, 'مفتاح التكرار مطلوب.')
       .max(100, 'مفتاح التكرار طويل جداً.'),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (!data.followUpRequired && data.followUpDate !== null && data.followUpDate !== undefined) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['followUpDate'],
+        message: 'لا يمكن تحديد تاريخ متابعة عندما لا تكون المتابعة مطلوبة.',
+      });
+    }
+  });
 
 export const savePowerOfAttorneySchema = z
   .object({

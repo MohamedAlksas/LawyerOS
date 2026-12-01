@@ -369,7 +369,7 @@ export function PartyProfileClient({
                   data-testid="reveal-audit-notice"
                   className="text-[11px] text-emerald-800 bg-emerald-50/60 p-2 rounded border border-emerald-200"
                 >
-                  ✓ تم فك التشفير وعرض الرقم الكامل بنجاح. تم تسجيل العملية في سجل التدقيق الأمني.
+                  <span aria-hidden="true">✓</span> تم فك التشفير وعرض الرقم الكامل بنجاح. تم تسجيل العملية في سجل التدقيق الأمني.
                 </p>
               )}
             </div>

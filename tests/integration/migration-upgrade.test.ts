@@ -456,9 +456,13 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
 
     // 3. Authenticate via protocol endpoints
     const authBase = getEnv().BETTER_AUTH_URL;
+    const authOrigin = new URL(authBase).origin;
     const signInReq = new NextRequest(`${authBase}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        origin: authOrigin,
+      },
       body: JSON.stringify({
         email: 'upgrade.owner@office.eg',
         password: 'UpgradedOwnerPass2026!',
@@ -479,6 +483,7 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: authOrigin,
         cookie: tfCookie!.split(';')[0],
       },
       body: JSON.stringify({ code: freshCode }),
@@ -1515,8 +1520,64 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
         `SELECT "identifier" FROM "verification" WHERE "identifier" LIKE '2fa-cred-ver-%' ORDER BY "identifier";`
       );
       expect(remainingVerifs.rows.map((r) => r.identifier)).toEqual(['2fa-cred-ver-usr-iso-a-tokA']);
+
+      // 5. Runtime checks: trg_hearing_result_reject_update (direct UPDATE blocked, cascade DELETE allowed),
+      //    trg_matter_note_revision_immutable (UPDATE/TRUNCATE blocked), deadline & task CHECKs
+      await hardeningDb.pool.query(`
+        INSERT INTO "party" ("id", "kind", "name", "nameNormalized", "createdById", "updatedById", "updatedAt")
+        VALUES ('p-hr-1', 'PERSON', 'طرف اختبار الجلسات', 'طرف اختبار الجلسات', 'u-1', 'u-1', NOW());
+        INSERT INTO "court" ("id", "name", "createdById", "updatedById", "updatedAt")
+        VALUES ('c-hr-1', 'محكمة اختبار النتائج', 'u-1', 'u-1', NOW());
+        INSERT INTO "matter" ("id", "fileCode", "title", "kind", "status", "createdById", "updatedById", "updatedAt")
+        VALUES ('m-hr-1', 'LO-2027-HR1', 'ملف اختبار نتيجة الجلسة', 'LITIGATION', 'ACTIVE', 'u-1', 'u-1', NOW());
+        INSERT INTO "proceeding" ("id", "matterId", "courtId", "instance", "numberText", "yearLabel", "registerType", "status", "createdById", "updatedById", "updatedAt")
+        VALUES ('pr-hr-1', 'm-hr-1', 'c-hr-1', 'FIRST_INSTANCE', '501', '2027', 'مدني', 'ACTIVE', 'u-1', 'u-1', NOW());
+        INSERT INTO "hearing" ("id", "proceeding_id", "hearing_date", "created_by_id", "updated_by_id", "updated_at")
+        VALUES ('h-hr-1', 'pr-hr-1', '2027-07-01', 'u-1', 'u-1', NOW());
+        INSERT INTO "hearing_result" ("id", "hearing_id", "decision_text", "summary", "next_date_disposition", "recorded_at", "revision", "supersedes_result_id", "updated_at", "created_by_id", "updated_by_id")
+        VALUES ('hr-1', 'h-hr-1', 'تأجيل للاطلاع', 'نتيجة أولى', 'NONE', NOW(), 1, NULL, NOW(), 'u-1', 'u-1'),
+               ('hr-2', 'h-hr-1', 'تأجيل للمذكرات', 'نتيجة مصححة', 'NONE', NOW(), 2, 'hr-1', NOW(), 'u-1', 'u-1');
+      `);
+      await expect(
+        hardeningDb.pool.query(`UPDATE "hearing_result" SET "summary" = 'تعديل مرفوض' WHERE "id" = 'hr-2';`)
+      ).rejects.toThrow(/immutable/i);
+      await expect(
+        hardeningDb.pool.query(`UPDATE "hearing_result" SET "supersedes_result_id" = NULL WHERE "id" = 'hr-2';`)
+      ).rejects.toThrow(/immutable/i);
+      await hardeningDb.pool.query(`DELETE FROM "hearing_result" WHERE "id" = 'hr-1';`);
+      const hr2AfterCascade = await hardeningDb.pool.query<{ supersedes_result_id: string | null }>(
+        `SELECT "supersedes_result_id" FROM "hearing_result" WHERE "id" = 'hr-2';`
+      );
+      expect(hr2AfterCascade.rows[0]?.supersedes_result_id).toBeNull();
+
+      await hardeningDb.pool.query(`
+        INSERT INTO "matter_note_revision" ("id", "matterId", "version", "notes", "changedById", "createdAt")
+        VALUES ('mnr-1', 'm-hr-1', 1, 'ملاحظة أولى', 'u-1', NOW());
+      `);
+      await expect(
+        hardeningDb.pool.query(`UPDATE "matter_note_revision" SET "notes" = 'محرف' WHERE "id" = 'mnr-1';`)
+      ).rejects.toThrow(/immutable/i);
+      await expect(
+        hardeningDb.pool.query(`TRUNCATE TABLE "matter_note_revision";`)
+      ).rejects.toThrow(/immutable/i);
+
+      await expect(
+        hardeningDb.pool.query(`
+          INSERT INTO "deadline" ("id", "matter_id", "title", "status", "source", "basis_notes", "due_date", "created_by_id", "updated_by_id", "updated_at")
+          VALUES ('dl-bad-comp', 'm-hr-1', 'ميعاد مكتمل ناقص', 'COMPLETED', 'مصدر', 'أساس', '2027-07-05', 'u-1', 'u-1', NOW());
+        `)
+      ).rejects.toThrow(/deadline_completed_fields_check/);
+
+      await expect(
+        hardeningDb.pool.query(`
+          INSERT INTO "task" ("id", "title", "status", "hearing_id", "created_by_id", "updated_by_id", "updated_at")
+          VALUES ('tsk-bad-parent', 'مهمة بدون ملف', 'OPEN', 'h-hr-1', 'u-1', 'u-1', NOW());
+        `)
+      ).rejects.toThrow(/task_child_requires_matter_check/);
     } finally {
-      await hardeningDb.drop().catch(() => {});
+      await hardeningDb.drop().catch((err) => {
+        console.warn('hardeningDb.drop() failed:', err);
+      });
     }
   }, 60000);
 });

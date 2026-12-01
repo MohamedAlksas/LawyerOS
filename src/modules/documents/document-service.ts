@@ -21,6 +21,7 @@ import { normalizeArabicText } from '@/lib/normalization';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import type { Actor, Permission } from '@/modules/identity/types';
 import {
+  hasActivePdfFeatures,
   inspectFileContent,
   sanitizeDisplayFilename,
   validateMimeAndExtension,
@@ -125,6 +126,7 @@ export interface AuthorizedDownloadResult {
   headers: Record<string, string>;
   openStream: () => Promise<Readable>;
   readBytes: () => Promise<Buffer>;
+  close?: () => Promise<void>;
 }
 
 function getDb(options?: DocumentServiceOptions): PrismaClient {
@@ -1931,62 +1933,79 @@ export async function authorizeDownload(
     );
   }
 
-  const fileStat = await storage.stat('ready', targetVersion.objectKey);
-  if (!fileStat || fileStat.sizeBytes <= 0) {
-    throw new DocumentNotFoundError('تعذر العثور على ملف المستند في التخزين الخاص.');
+  const openedFile = await storage.openReadyHandle(targetVersion.objectKey);
+
+  try {
+    if (openedFile.sizeBytes <= 0 || openedFile.sizeBytes !== targetVersion.sizeBytes) {
+      throw new DocumentNotFoundError('تعذر العثور على ملف المستند في التخزين الخاص أو عدم تطابق حجمه.');
+    }
+
+    const detectedMime = targetVersion.detectedMime ?? 'application/octet-stream';
+    const isSafePreviewMime = (ALLOWED_DOCUMENT_MIMES as readonly string[]).includes(detectedMime);
+    const requestedDisposition = options?.disposition === 'inline' ? 'inline' : 'attachment';
+    let effectiveDisposition: 'inline' | 'attachment' =
+      requestedDisposition === 'inline' && isSafePreviewMime ? 'inline' : 'attachment';
+
+    if (effectiveDisposition === 'inline' && detectedMime === 'application/pdf') {
+      const pdfBytes = await openedFile.readBytesForInspection();
+      if (hasActivePdfFeatures(pdfBytes)) {
+        effectiveDisposition = 'attachment';
+      }
+    }
+
+    await db.auditEvent.create({
+      data: {
+        userId: actor.id,
+        action: 'DOWNLOAD_DOCUMENT',
+        entityType: 'Document',
+        entityId: doc.id,
+        changedFields: sanitizeAuditPayload({
+          versionId: targetVersion.id,
+          versionNumber: targetVersion.versionNumber,
+          disposition: effectiveDisposition,
+          detectedMime,
+          sizeBytes: targetVersion.sizeBytes,
+          scanStatus: targetVersion.scanStatus,
+          scanPolicyCode: targetVersion.scanPolicyCode,
+        }),
+        requestId: options?.requestId ?? null,
+      },
+    });
+
+    const isInline = effectiveDisposition === 'inline';
+    const isInlinePdf = isInline && detectedMime === 'application/pdf';
+    const contentSecurityPolicy = isInlinePdf
+      ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
+      : isInline
+        ? "default-src 'none'; sandbox; frame-ancestors 'self'"
+        : "default-src 'none'; sandbox; frame-ancestors 'none'";
+
+    const headers: Record<string, string> = {
+      'Content-Type': detectedMime,
+      'Content-Length': String(openedFile.sizeBytes),
+      'Content-Disposition': buildContentDisposition(
+        effectiveDisposition,
+        targetVersion.originalFilename
+      ),
+      'Cache-Control': 'private, no-store, max-age=0',
+      Pragma: 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': isInline ? 'SAMEORIGIN' : 'DENY',
+      'Content-Security-Policy': contentSecurityPolicy,
+    };
+
+    return {
+      document: mapDocumentToDTO(doc),
+      version: mapVersionToDTO(targetVersion),
+      headers,
+      openStream: async () => openedFile.createStream(),
+      readBytes: () => openedFile.readBytes(),
+      close: () => openedFile.close(),
+    };
+  } catch (err) {
+    await openedFile.close().catch(() => {});
+    throw err;
   }
-
-  const detectedMime = targetVersion.detectedMime ?? 'application/octet-stream';
-  const isSafePreviewMime = (ALLOWED_DOCUMENT_MIMES as readonly string[]).includes(detectedMime);
-  const requestedDisposition = options?.disposition === 'inline' ? 'inline' : 'attachment';
-  const effectiveDisposition =
-    requestedDisposition === 'inline' && isSafePreviewMime ? 'inline' : 'attachment';
-
-  await db.auditEvent.create({
-    data: {
-      userId: actor.id,
-      action: 'DOWNLOAD_DOCUMENT',
-      entityType: 'Document',
-      entityId: doc.id,
-      changedFields: sanitizeAuditPayload({
-        versionId: targetVersion.id,
-        versionNumber: targetVersion.versionNumber,
-        disposition: effectiveDisposition,
-        detectedMime,
-        sizeBytes: targetVersion.sizeBytes,
-        scanStatus: targetVersion.scanStatus,
-        scanPolicyCode: targetVersion.scanPolicyCode,
-      }),
-      requestId: options?.requestId ?? null,
-    },
-  });
-
-  const isInlinePdf =
-    effectiveDisposition === 'inline' && detectedMime === 'application/pdf';
-  const contentSecurityPolicy = isInlinePdf
-    ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
-    : "default-src 'none'; sandbox; frame-ancestors 'self'";
-
-  const headers: Record<string, string> = {
-    'Content-Type': detectedMime,
-    'Content-Length': String(fileStat.sizeBytes),
-    'Content-Disposition': buildContentDisposition(
-      effectiveDisposition,
-      targetVersion.originalFilename
-    ),
-    'Cache-Control': 'private, no-store, max-age=0',
-    Pragma: 'no-cache',
-    'X-Content-Type-Options': 'nosniff',
-    'Content-Security-Policy': contentSecurityPolicy,
-  };
-
-  return {
-    document: mapDocumentToDTO(doc),
-    version: mapVersionToDTO(targetVersion),
-    headers,
-    openStream: () => storage.readReadyStream(targetVersion.objectKey),
-    readBytes: () => storage.readReadyBytes(targetVersion.objectKey),
-  };
 }
 
 export async function listDocuments(
@@ -2726,16 +2745,14 @@ async function runExpiredUploadAttemptCleanup(
     now.getTime() - Math.max(Math.max(0, gracePeriodMs), STALE_VALIDATING_MIN_WINDOW_MS)
   );
   const expirableCleanupWhere: Prisma.UploadAttemptWhereInput = {
-    expiresAt: { lte: cutoff },
     OR: [
-      { status: { in: OPEN_UPLOAD_STATUSES } },
+      { status: { in: OPEN_UPLOAD_STATUSES }, expiresAt: { lte: cutoff } },
       { status: 'VALIDATING', updatedAt: { lte: staleValidatingCutoff } },
     ],
   };
   const cleanupEligibilityWhere: Prisma.UploadAttemptWhereInput = {
-    expiresAt: { lte: cutoff },
     OR: [
-      { status: { in: [...OPEN_UPLOAD_STATUSES, 'EXPIRED', 'REJECTED'] } },
+      { status: { in: [...OPEN_UPLOAD_STATUSES, 'EXPIRED', 'REJECTED'] }, expiresAt: { lte: cutoff } },
       { status: 'VALIDATING', updatedAt: { lte: staleValidatingCutoff } },
     ],
   };
