@@ -39,8 +39,6 @@ import {
  *              390/768/1440 responsive screenshots, print view, and browser storage privacy
  */
 
-const prisma = getPrismaClient();
-
 async function cleanupScopedT09Data(opts: {
   ownerIds?: string[];
   matterIds?: string[];
@@ -50,6 +48,7 @@ async function cleanupScopedT09Data(opts: {
   deadlineIds?: string[];
   hearingIds?: string[];
 }) {
+  const prisma = getPrismaClient();
   const deadlineIds = new Set(opts.deadlineIds ?? []);
   const taskIds = new Set(opts.taskIds ?? []);
   const hearingIds = new Set(opts.hearingIds ?? []);
@@ -141,6 +140,7 @@ async function seedOwnedMatterAndProceeding(params: {
   numberText?: string | null;
   yearLabel?: string | null;
 }) {
+  const prisma = getPrismaClient();
   const matter = await prisma.matter.create({
     data: {
       fileCode: params.fileCode,
@@ -192,6 +192,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   const createdDeadlineIds: string[] = [];
 
   test.beforeAll(async () => {
+    const prisma = getPrismaClient();
     setupTestEncryptionKeys();
     owner = await seedT04Owner({ label: `t09-${runId}`, name: `أحمد المحامي ${runId}` });
 
@@ -242,6 +243,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   test('T09-TC-01: Draft deadline validation and explicit manual confirmation @t09 @deadlines', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const { matter, proceeding } = await seedOwnedMatterAndProceeding({
       ownerId: owner.id,
       partyId: testPartyId,
@@ -367,6 +369,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   test('T09-TC-03: Task creation/completion independence and explicit deadline completion @t09 @tasks', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const { matter, proceeding } = await seedOwnedMatterAndProceeding({
       ownerId: owner.id,
       partyId: testPartyId,
@@ -514,6 +517,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   test('T09-TC-04: Cairo DST & midnight boundaries align identically in Cairo and NY browsers @dst @timezone', async ({
     page,
   }, testInfo) => {
+    const prisma = getPrismaClient();
     const profileTag = testInfo.project.name.replace(/[^a-z0-9]/gi, '');
     const localMatters: string[] = [];
     const localTasks: string[] = [];
@@ -840,6 +844,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   test('T09-TC-06b: Matter detail Tasks & Deadlines tab renders scoped records @t09', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const { matter, proceeding } = await seedOwnedMatterAndProceeding({
       ownerId: owner.id,
       partyId: testPartyId,
@@ -892,6 +897,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   test('T09-TC-06c: Populated, empty, offline, error, print, keyboard modal, 200% scale & storage privacy @responsive @a11y', async ({
     page,
   }, testInfo) => {
+    const prisma = getPrismaClient();
     const width = testInfo.project.use.viewport?.width ?? 1440;
     const tag = `${runId}-w${width}`;
     const localMatters: string[] = [];

@@ -182,7 +182,7 @@ describe('T10 Worker Process Smoke Verification (PG)', () => {
       );
       expect(normalHeartbeat.rows).toHaveLength(1);
       expect(normalHeartbeat.rows[0]!.restore_mode).toBe(false);
-      // tsx wrapper may launch an inner child Node PID on Windows, so match pattern across platforms
+      // Direct `node --import tsx/dist/loader.mjs` spawns the worker process directly, so match pattern across platforms
       expect(normalHeartbeat.rows[0]!.worker_id).toMatch(/^worker-\d+-[\da-f]{6,}$/);
 
       const normalExit = await stopOwnedWorkerGracefully(normalRun.child);

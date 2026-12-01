@@ -165,6 +165,16 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         } else if (result.code === 'VALIDATION_ERROR' && result.fieldErrors) {
           setFieldErrors(result.fieldErrors);
           setGeneralError('يرجى مراجعة الأخطاء الموضحة أدناه.');
+          const firstKey = Object.keys(result.fieldErrors)[0];
+          if (firstKey) {
+            const targetId =
+              firstKey === 'identity.number'
+                ? 'identityNumber'
+                : firstKey.startsWith('additionalPhones.')
+                ? 'additionalPhones'
+                : firstKey;
+            requestAnimationFrame(() => document.getElementById(targetId)?.focus());
+          }
         } else if (isAuthRecoveryCode(result.code)) {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);

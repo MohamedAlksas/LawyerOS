@@ -419,7 +419,19 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
 
       // Active PDF feature detector flags NUL-delimited and compressed-stream tokens while allowing clean PDFs
       expect(hasActivePdfFeatures(buildSyntheticPdf())).toBe(false);
-      for (const token of ['/OpenAction\x00', '/ObjStm', '/AA', '/AcroForm', '/XFA', '/URI']) {
+      for (const token of [
+        '/OpenAction\x00',
+        '/ObjStm',
+        '/AA',
+        '/AcroForm',
+        '/XFA',
+        '/URI',
+        '/EmbeddedFiles',
+        '/EF',
+        '/Filespec',
+        '/FileAttachment',
+        '/URL',
+      ]) {
         expect(hasActivePdfFeatures(Buffer.from(`%PDF-1.4\n1 0 obj\n<<${token} 2 0 R>>\nendobj\n`, 'latin1'))).toBe(true);
       }
     });
@@ -532,6 +544,30 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
       }
       if (linkCreated) {
         expect(() => resolveSafeStorageRoot(linkToPublic)).toThrow(DocumentStoragePathError);
+      }
+
+      // Zone-root symlink / junction pointing to another directory must be rejected by resolveSafeKeyPath
+      const zoneTarget = path.join(symlinkContainer, 'real-zone');
+      fs.mkdirSync(zoneTarget, { recursive: true });
+      const linkedZoneDir = path.join(symlinkContainer, 'linked-zone');
+      let zoneLinkCreated = false;
+      try {
+        fs.symlinkSync(
+          zoneTarget,
+          linkedZoneDir,
+          process.platform === 'win32' ? 'junction' : 'dir'
+        );
+        zoneLinkCreated = true;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (!(process.platform === 'win32' && (code === 'EPERM' || code === 'EACCES'))) {
+          throw error;
+        }
+      }
+      if (zoneLinkCreated) {
+        expect(() => resolveSafeKeyPath(linkedZoneDir, 'q/2026/11/safe-file.pdf')).toThrow(
+          DocumentStoragePathError
+        );
       }
     });
 

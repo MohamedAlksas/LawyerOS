@@ -1,4 +1,4 @@
-import type { Prisma, ReminderEventType, ReminderRule } from '@prisma/client';
+import { Prisma, type ReminderEventType, type ReminderRule } from '@prisma/client';
 import { computeCairoReminderInstant } from '@/lib/cairo-date';
 
 export const DEFAULT_REMINDER_RULE_SPECS: Record<
@@ -71,6 +71,13 @@ export async function listEnabledRulesForEventType(
   eventType: ReminderEventType
 ): Promise<ReminderRule[]> {
   await ensureDefaultReminderRules(tx, [eventType]);
+  await tx.$queryRaw`
+    SELECT "id"
+    FROM "reminder_rule"
+    WHERE "event_type" = ${eventType}::"ReminderEventType"
+    ORDER BY "id" ASC
+    FOR SHARE
+  `;
   return tx.reminderRule.findMany({
     where: {
       eventType,
@@ -400,20 +407,30 @@ export async function cancelSourceReminderJobsBatch(
 ): Promise<void> {
   if (sourceIds.length === 0) return;
 
-  await tx.jobRun.updateMany({
-    where: {
-      jobType: 'REMINDER_DELIVERY',
-      sourceType,
-      sourceId: { in: sourceIds },
-      status: { in: ['PENDING', 'RUNNING', 'FAILED'] },
-    },
-    data: {
-      status: 'CANCELLED',
-      completedAt: now,
-      leaseUntil: null,
-      lockedBy: null,
-    },
-  });
+  const lockedJobs = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id"
+    FROM "job_run"
+    WHERE "job_type" = 'REMINDER_DELIVERY'::"JobType"
+      AND "source_type" = ${sourceType}
+      AND "source_id" IN (${Prisma.join(sourceIds)})
+      AND "status" IN ('PENDING'::"JobRunStatus", 'RUNNING'::"JobRunStatus", 'FAILED'::"JobRunStatus")
+    ORDER BY "id" ASC
+    FOR UPDATE
+  `;
+
+  if (lockedJobs.length > 0) {
+    await tx.jobRun.updateMany({
+      where: {
+        id: { in: lockedJobs.map((j) => j.id) },
+      },
+      data: {
+        status: 'CANCELLED',
+        completedAt: now,
+        leaseUntil: null,
+        lockedBy: null,
+      },
+    });
+  }
 
   await tx.reminderDelivery.updateMany({
     where: {

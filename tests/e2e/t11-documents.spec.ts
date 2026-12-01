@@ -47,8 +47,6 @@ import {
  * - T11-TC-06: Multi-photo separate upload (no merge), disguised .jpg rejection, 1440/768/390px + 200% zoom, keyboard focus, & browser privacy
  */
 
-const prisma = getPrismaClient();
-
 function resolveE2EStorageRoot(): string {
   return (
     process.env.T11_E2E_STORAGE_ROOT ||
@@ -69,6 +67,7 @@ async function cleanupScopedT11Data(opts: {
   documentIds?: string[];
   attemptIds?: string[];
 }) {
+  const prisma = getPrismaClient();
   const storageRoot = resolveE2EStorageRoot();
   const storage = createLocalDocumentStorage(storageRoot);
 
@@ -174,6 +173,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
   const createdPartyIds: string[] = [];
 
   test.beforeAll(async () => {
+    const prisma = getPrismaClient();
     setupTestEncryptionKeys();
     owner = await seedT04Owner({ label: `t11-${runId}`, name: `أحمد المحامي T11 ${runId}` });
 
@@ -217,6 +217,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
   test('T11-TC-01 & T11-TC-07: Valid PDF and PNG upload -> NOT_SCANNED_POLICY -> preview, matching SHA-256 download, and duplicate confirm @t11 @documents', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const localMatterIds: string[] = [];
     const localDocIds: string[] = [];
 
@@ -550,6 +551,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
   test('T11-TC-04: Aborted upload PUT shows incomplete state without false success and recovers cleanly on retry @t11 @documents', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const localMatterIds: string[] = [];
 
     try {
@@ -627,6 +629,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
   test('T11-TC-05: Unauthenticated, MAINTAINER, and quarantined access boundaries + security headers @t11 @documents', async ({
     browser,
   }, testInfo) => {
+    const prisma = getPrismaClient();
     const baseURL = testInfo.project.use.baseURL!;
     const localMatterIds: string[] = [];
     const localDocIds: string[] = [];
@@ -855,6 +858,7 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
   test('T11-TC-06: Multi-photo separate uploads, disguised .jpg rejection, filters, 390/768/1440px + 200% zoom, and privacy @t11 @documents @responsive @a11y', async ({
     page,
   }, testInfo) => {
+    const prisma = getPrismaClient();
     const width = testInfo.project.use.viewport?.width ?? 1440;
     const tag = `${runId}-w${width}`;
     const secretMatterTitle = `ملف سري خاص بالمستندات ${tag}`;

@@ -85,6 +85,7 @@ export function RescheduleHearingModal({
 
     if (!pending.current && !reason.trim()) {
       setFieldErrors({ reason: 'سبب تعديل الموعد مطلوب لتسجيل سجل التغيير' });
+      requestAnimationFrame(() => document.getElementById('reschedule-reason')?.focus());
       return;
     }
 
@@ -123,6 +124,17 @@ export function RescheduleHearingModal({
         setError(res.error || 'تعذر تعديل موعد الجلسة.');
         if (res.fieldErrors) {
           setFieldErrors(res.fieldErrors);
+          const fieldIdMap: Record<string, string> = {
+            newHearingDate: 'reschedule-new-date',
+            newHearingTime: 'reschedule-new-time',
+            reason: 'reschedule-reason',
+            locationRoom: 'reschedule-location-room',
+          };
+          const firstKey = Object.keys(res.fieldErrors)[0];
+          const targetId = firstKey ? fieldIdMap[firstKey] : undefined;
+          if (targetId) {
+            requestAnimationFrame(() => document.getElementById(targetId)?.focus());
+          }
         }
         return;
       }

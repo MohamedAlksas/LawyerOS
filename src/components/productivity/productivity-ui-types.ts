@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Fragment, createElement, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { TaskPriority, TaskStatus } from '@/modules/productivity/productivity-types';
 import type { DeadlineStatus } from '@/modules/scheduling/deadline-types';
@@ -85,26 +85,44 @@ export function getCairoWeekdayIndexSatFirst(dateStr: string): number {
   return utcDay === 6 ? 0 : utcDay + 1;
 }
 
+export function renderArabicTimeLabel(label: string): ReactNode {
+  const match = /^(\d{1,2}:\d{2})\s+([صم])$/.exec(label.trim());
+  if (!match) return label;
+  return createElement(Fragment, null, createElement('bdi', { dir: 'ltr' }, match[1]), ' ', match[2]);
+}
+
 export function renderModalPortal(node: ReactNode) {
   if (typeof document === 'undefined') return null;
   return createPortal(node, document.getElementById('app-shell-modal-root') ?? document.body);
 }
 
-const activeModalStack: symbol[] = [];
+type ModalLayerEntry = { id: symbol; element: HTMLElement | null };
+const activeModalStack: ModalLayerEntry[] = [];
 let drawerControlledInert = false;
+
+function setElementInert(el: HTMLElement | null, inert: boolean) {
+  if (!el) return;
+  const target = el as HTMLElement & { inert: boolean };
+  if (inert) {
+    target.inert = true;
+    target.setAttribute('aria-hidden', 'true');
+  } else {
+    target.inert = false;
+    target.removeAttribute('aria-hidden');
+  }
+}
 
 function syncAppShellInert() {
   if (typeof document === 'undefined') return;
-  const shell = document.getElementById('app-shell-content') as (HTMLElement & { inert: boolean }) | null;
-  if (!shell) return;
-  const shouldBeInert = activeModalStack.length > 0 || drawerControlledInert;
-  if (shouldBeInert) {
-    shell.inert = true;
-    shell.setAttribute('aria-hidden', 'true');
-  } else {
-    shell.inert = false;
-    shell.removeAttribute('aria-hidden');
-  }
+  const shell = document.getElementById('app-shell-content');
+  setElementInert(shell, activeModalStack.length > 0 || drawerControlledInert);
+
+  const topIndex = activeModalStack.length - 1;
+  activeModalStack.forEach((entry, index) => {
+    if (entry.element) {
+      setElementInert(entry.element, index < topIndex);
+    }
+  });
 }
 
 export function setDrawerShellInert(isOpen: boolean) {
@@ -112,23 +130,29 @@ export function setDrawerShellInert(isOpen: boolean) {
   syncAppShellInert();
 }
 
-export function registerModalLayer(layerId: symbol) {
-  if (!activeModalStack.includes(layerId)) {
-    activeModalStack.push(layerId);
+export function registerModalLayer(layerId: symbol, element: HTMLElement | null = null) {
+  const existing = activeModalStack.find((entry) => entry.id === layerId);
+  if (existing) {
+    existing.element = element;
+  } else {
+    activeModalStack.push({ id: layerId, element });
   }
   syncAppShellInert();
 }
 
 export function unregisterModalLayer(layerId: symbol) {
-  const index = activeModalStack.indexOf(layerId);
+  const index = activeModalStack.findIndex((entry) => entry.id === layerId);
   if (index !== -1) {
-    activeModalStack.splice(index, 1);
+    const [removed] = activeModalStack.splice(index, 1);
+    if (removed?.element) {
+      setElementInert(removed.element, false);
+    }
   }
   syncAppShellInert();
 }
 
 export function isTopmostModalLayer(layerId: symbol): boolean {
-  return activeModalStack.length > 0 && activeModalStack[activeModalStack.length - 1] === layerId;
+  return activeModalStack.length > 0 && activeModalStack[activeModalStack.length - 1].id === layerId;
 }
 
 /**
@@ -165,7 +189,7 @@ export function useAccessibleModal(options: {
   useEffect(() => {
     if (!isOpen) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
-    registerModalLayer(layerId);
+    registerModalLayer(layerId, dialogRef.current);
 
     return () => {
       unregisterModalLayer(layerId);
@@ -173,28 +197,42 @@ export function useAccessibleModal(options: {
       const isFocusableTarget = (el: HTMLElement | null): el is HTMLElement => {
         if (!el || !el.isConnected) return false;
         if (el === document.body || el === document.documentElement) return false;
+        if (el.closest('[inert]') !== null) return false;
         if ('disabled' in el && (el as HTMLButtonElement).disabled) return false;
         if (el.getAttribute('aria-disabled') === 'true') return false;
         return typeof el.focus === 'function';
       };
 
-      if (preferredTarget || previouslyFocused) {
+      if (preferredTarget || previouslyFocused || activeModalStack.length > 0) {
         requestAnimationFrame(() => {
           if (isFocusableTarget(preferredTarget)) {
             preferredTarget.focus();
           } else if (isFocusableTarget(previouslyFocused)) {
             previouslyFocused.focus();
+          } else if (activeModalStack.length > 0) {
+            const topElement = activeModalStack[activeModalStack.length - 1].element;
+            const firstFocusable = topElement?.querySelector<HTMLElement>(
+              'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
+            );
+            if (isFocusableTarget(firstFocusable ?? null)) {
+              firstFocusable?.focus();
+            } else {
+              topElement?.focus();
+            }
           } else if (
             !document.activeElement ||
             document.activeElement === document.body ||
             document.activeElement === document.documentElement
           ) {
-            document.getElementById('main-content')?.focus();
+            const mainContent = document.getElementById('main-content');
+            if (isFocusableTarget(mainContent)) {
+              mainContent.focus();
+            }
           }
         });
       }
     };
-  }, [isOpen, layerId]);
+  }, [isOpen, layerId, dialogRef]);
 
   useEffect(() => {
     if (!isOpen || hasPendingRef.current) return;
@@ -219,6 +257,8 @@ export function useAccessibleModal(options: {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isTopmostModalLayer(layerId)) return;
+      const dialog = dialogRef.current;
+      if (!dialog || dialog.closest('[hidden]') !== null || dialog.getClientRects().length === 0) return;
 
       if (e.key === 'Escape') {
         if (!isSubmitting) {
@@ -229,8 +269,6 @@ export function useAccessibleModal(options: {
       }
 
       if (e.key === 'Tab') {
-        const dialog = dialogRef.current;
-        if (!dialog) return;
         const focusables = dialog.querySelectorAll<HTMLElement>(
           'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
         );

@@ -1417,16 +1417,7 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
       ...process.env,
       DATABASE_URL: connParams.canonicalUrl,
     };
-    const sanitizedPgOptions = cleanEnv.PGOPTIONS
-      ? cleanEnv.PGOPTIONS.replace(
-          /(?:^|\s)(?:-c\s*(?:'search_path=[^']*'|"search_path=[^"]*"|search_path=(?:\\.|'[^']*'|"[^"]*"|[^\s])+)|--search_path=(?:\\.|'[^']*'|"[^"]*"|[^\s])+)/gi,
-          ''
-        )
-          .replace(/\s+/g, ' ')
-          .trim()
-      : '';
-    cleanEnv.PGOPTIONS =
-      sanitizedPgOptions.length > 0 ? `${sanitizedPgOptions} -c search_path=public` : '-c search_path=public';
+    cleanEnv.PGOPTIONS = '-c search_path=public';
 
     const resolveMigration = (migName: string) => {
       const resolveResult = spawnSync(

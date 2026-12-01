@@ -1353,10 +1353,18 @@ export async function updateMatterParty(
         SELECT "id", "matterId", "partyId", "role", "isPrimaryContact", "billingEnabled", "notes", "version"
         FROM "matter_party"
         WHERE "id" = ${input.id}
+          AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
 
-      if (!existing || existing.matterId !== input.matterId) {
+      if (!existing) {
+        const foreignCheck = await tx.matterParty.findUnique({
+          where: { id: input.id },
+          select: { matterId: true },
+        });
+        if (foreignCheck && foreignCheck.matterId !== input.matterId) {
+          throw new CrossMatterLinkForbiddenError('طرف الملف لا يتبع ملف القضية المحدد.');
+        }
         throw new NotFoundError('طرف الملف غير موجود.');
       }
 
@@ -1568,9 +1576,17 @@ export async function unlinkMatterParty(
         SELECT "id", "matterId", "partyId", "role", "version"
         FROM "matter_party"
         WHERE "id" = ${input.id}
+          AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
-      if (!existing || existing.matterId !== input.matterId) {
+      if (!existing) {
+        const foreignCheck = await tx.matterParty.findUnique({
+          where: { id: input.id },
+          select: { matterId: true },
+        });
+        if (foreignCheck && foreignCheck.matterId !== input.matterId) {
+          throw new CrossMatterLinkForbiddenError('طرف الملف لا يتبع ملف القضية المحدد.');
+        }
         throw new NotFoundError('طرف الملف غير موجود.');
       }
 

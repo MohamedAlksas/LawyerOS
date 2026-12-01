@@ -1899,7 +1899,6 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       if (partialPrisma) {
         await partialPrisma.$disconnect().catch(() => {});
       }
-      await partialDb.pool.end().catch(() => {});
       await partialDb.drop().catch(() => {});
     }
   }, 60_000);
@@ -2051,6 +2050,18 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       expect(overview.items.filter((item) => !item.isRead)).toHaveLength(1);
       expect(overview.unreadCount).toBeGreaterThanOrEqual(2);
       expect(overview.overdueCount).toBeGreaterThanOrEqual(2);
+
+      // Marking one delivery read must exclude it from unreadOnly overdueCount
+      await prisma.reminderDelivery.update({
+        where: { id: del1.id },
+        data: { readAt: new Date('2026-01-10T09:00:00.000Z') },
+      });
+      const unreadOverview = await listInbox(
+        owner,
+        { limit: 1, unreadOnly: true },
+        { now: new Date('2026-01-10T10:00:00.000Z') }
+      );
+      expect(unreadOverview.overdueCount).toBe(overview.overdueCount - 1);
     } finally {
       await prisma.reminderDelivery.deleteMany({
         where: { id: { in: [del1.id, del2.id] } },

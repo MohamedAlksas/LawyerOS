@@ -26,6 +26,7 @@ import {
   TASK_STATUS_CLASSES,
   TASK_STATUS_LABELS,
   isUncertainMutationOutcome,
+  renderArabicTimeLabel,
   renderModalPortal,
   useAccessibleModal,
 } from './productivity-ui-types';
@@ -109,7 +110,15 @@ export function TasksView({
   const [cancelTarget, setCancelTarget] = useState<TaskItemDTO | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelSessionExpired, setCancelSessionExpired] = useState(false);
+  const [frozenCancelRequest, setFrozenCancelRequest] = useState<{
+    taskId: string;
+    expectedVersion: number;
+    reason: string | null;
+    idempotencyKey: string;
+  } | null>(null);
   const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
+  const isCancelFrozen = Boolean(cancelTarget && frozenCancelRequest?.taskId === cancelTarget.id);
 
   const createDialogRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -120,6 +129,7 @@ export function TasksView({
   const createDirty =
     isFrozenCreateRetry ||
     Boolean(frozenUpdateTaskId) ||
+    Boolean(frozenCancelRequest) ||
     (isCreateOpen && Boolean(title || details || dueDate || dueTime)) ||
     (Boolean(cancelTarget) && Boolean(cancelReason));
   useLeaveGuard(createDirty, isSubmittingCreate || isSubmittingCancel || Boolean(mutatingTaskId));
@@ -161,7 +171,20 @@ export function TasksView({
   const closeCancelModal = () => {
     if (isSubmittingCancel) return;
     setCancelTarget(null);
-    setCancelReason('');
+    if (!frozenCancelRequest) {
+      setCancelReason('');
+      setCancelError(null);
+      setCancelSessionExpired(false);
+    }
+  };
+
+  const handleStartNewCancelRequest = () => {
+    if (isSubmittingCancel) return;
+    if (cancelTarget) {
+      pendingTaskKeysRef.current.delete(`cancel:${cancelTarget.id}:${cancelTarget.version}`);
+    }
+    setFrozenCancelRequest(null);
+    setCancelSessionExpired(false);
     setCancelError(null);
   };
 
@@ -177,7 +200,7 @@ export function TasksView({
   useAccessibleModal({
     isOpen: Boolean(cancelTarget),
     isSubmitting: isSubmittingCancel,
-    hasPending: false,
+    hasPending: isCancelFrozen,
     onClose: closeCancelModal,
     dialogRef: cancelDialogRef,
     initialFocusRef: cancelReasonInputRef,
@@ -530,25 +553,39 @@ export function TasksView({
     if (!cancelTarget || submitCancelRef.current || isSubmittingCancel || isReadOnly) return;
 
     setCancelError(null);
+    setCancelSessionExpired(false);
     const opKeyId = `cancel:${cancelTarget.id}:${cancelTarget.version}`;
-    const idempotencyKey = pendingTaskKeysRef.current.get(opKeyId) ?? generateClientRequestId('task-cancel');
-    pendingTaskKeysRef.current.set(opKeyId, idempotencyKey);
+    const activeFrozen =
+      frozenCancelRequest && frozenCancelRequest.taskId === cancelTarget.id
+        ? frozenCancelRequest
+        : null;
+    const requestPayload = activeFrozen ?? {
+      taskId: cancelTarget.id,
+      expectedVersion: cancelTarget.version,
+      reason: cancelReason.trim() || null,
+      idempotencyKey: pendingTaskKeysRef.current.get(opKeyId) ?? generateClientRequestId('task-cancel'),
+    };
+    pendingTaskKeysRef.current.set(opKeyId, requestPayload.idempotencyKey);
 
     submitCancelRef.current = true;
     setIsSubmittingCancel(true);
     try {
-      const res = await cancelTaskAction({
-        taskId: cancelTarget.id,
-        expectedVersion: cancelTarget.version,
-        reason: cancelReason.trim() || null,
-        idempotencyKey,
-      });
+      const res = await cancelTaskAction(requestPayload);
       if (!res.success) {
-        if (isAuthRecoveryCode(res.code) && typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        if (isAuthRecoveryCode(res.code)) {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('lawoffice:recheck-session'));
+          }
+          setFrozenCancelRequest(requestPayload);
+          setCancelSessionExpired(true);
+          setCancelError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة بنفس المفتاح؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          return;
         }
-        if (!isUncertainMutationOutcome(res.code)) {
+        if (isUncertainMutationOutcome(res.code)) {
+          setFrozenCancelRequest(requestPayload);
+        } else {
           pendingTaskKeysRef.current.delete(opKeyId);
+          setFrozenCancelRequest(null);
         }
         if (res.code === 'CONCURRENCY_CONFLICT') {
           setConflictNotice('تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة قبل الإلغاء.');
@@ -560,6 +597,8 @@ export function TasksView({
       }
 
       pendingTaskKeysRef.current.delete(opKeyId);
+      setFrozenCancelRequest(null);
+      setCancelSessionExpired(false);
       setTasks((prev) => prev.map((t) => (t.id === res.data.id ? res.data : t)));
       setCancelTarget(null);
       setCancelReason('');
@@ -567,7 +606,8 @@ export function TasksView({
       onDataChanged?.();
       router.refresh();
     } catch {
-      setCancelError('تعذر تأكيد إلغاء المهمة بسبب انقطاع الاتصال. يمكنك إعادة المحاولة.');
+      setFrozenCancelRequest(requestPayload);
+      setCancelError('تعذر تأكيد إلغاء المهمة بسبب انقطاع الاتصال. يمكنك إعادة المحاولة بنفس الطلب.');
     } finally {
       submitCancelRef.current = false;
       setIsSubmittingCancel(false);
@@ -881,7 +921,7 @@ export function TasksView({
                         <span>{formatCairoDateArabic(task.dueDate)}</span>
                         <span>(<bdi dir="ltr">{task.dueDate}</bdi>)</span>
                         <span className="bg-[#F4F6F7] px-2 py-0.5 rounded border border-[#D5DFE3]">
-                          {task.dueTime ? <bdi dir="ltr">{task.timeLabel}</bdi> : task.timeLabel}
+                          {task.dueTime ? renderArabicTimeLabel(task.timeLabel) : task.timeLabel}
                         </span>
                       </>
                     ) : (
@@ -914,11 +954,17 @@ export function TasksView({
                       <button
                         type="button"
                         data-testid={`cancel-task-button-${task.id}`}
-                        disabled={Boolean(mutatingTaskId)}
+                        disabled={Boolean(mutatingTaskId) || Boolean(frozenCancelRequest && frozenCancelRequest.taskId !== task.id)}
                         onClick={() => {
+                          const isFrozenMatch = frozenCancelRequest?.taskId === task.id;
                           setCancelTarget(task);
-                          setCancelReason('');
-                          setCancelError(null);
+                          if (isFrozenMatch && frozenCancelRequest) {
+                            setCancelReason(frozenCancelRequest.reason ?? '');
+                          } else {
+                            setCancelReason('');
+                            setCancelError(null);
+                            setCancelSessionExpired(false);
+                          }
                         }}
                         className="px-3.5 py-2 bg-white hover:bg-red-50 text-[#A4262C] text-sm font-semibold rounded-[6px] border border-red-200 transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#A4262C] focus:ring-offset-2"
                       >
@@ -1252,8 +1298,35 @@ export function TasksView({
               </p>
 
               {cancelError && (
-                <div role="alert" className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C]">
-                  {cancelError}
+                <div role="alert" className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] space-y-2">
+                  <div>{cancelError}</div>
+                  {cancelSessionExpired && (
+                    <a
+                      href="/login"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white text-xs font-bold rounded-[6px] min-h-[44px]"
+                    >
+                      تسجيل الدخول في نافذة جديدة
+                    </a>
+                  )}
+                </div>
+              )}
+
+              {isCancelFrozen && (
+                <div
+                  role="status"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-[#7A4A00] flex flex-wrap items-center justify-between gap-2"
+                >
+                  <span>الحقل مقفول مؤقتاً لحماية طلب الإلغاء المعلق من التكرار.</span>
+                  <button
+                    type="button"
+                    disabled={isSubmittingCancel}
+                    onClick={handleStartNewCancelRequest}
+                    className="px-3 py-1.5 bg-white hover:bg-amber-100 border border-amber-400 text-[#7A4A00] font-bold rounded-[6px] min-h-[44px]"
+                  >
+                    بدء طلب جديد
+                  </button>
                 </div>
               )}
 
@@ -1268,8 +1341,8 @@ export function TasksView({
                     rows={2}
                     value={cancelReason}
                     onChange={(e) => setCancelReason(e.target.value)}
-                    disabled={isSubmittingCancel}
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    disabled={isSubmittingCancel || isCancelFrozen}
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-gray-100"
                   />
                 </div>
 
@@ -1287,7 +1360,7 @@ export function TasksView({
                     disabled={isSubmittingCancel}
                     className="px-4 py-2 bg-[#A4262C] hover:bg-[#881D22] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] focus-visible:ring-offset-1"
                   >
-                    {isSubmittingCancel ? 'جارٍ الإلغاء...' : 'تأكيد إلغاء المهمة'}
+                    {isSubmittingCancel ? 'جارٍ الإلغاء...' : isCancelFrozen ? 'إعادة المحاولة بنفس الطلب' : 'تأكيد إلغاء المهمة'}
                   </button>
                 </div>
               </form>

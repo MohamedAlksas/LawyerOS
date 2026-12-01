@@ -358,10 +358,13 @@ export function MatterDetailClient({
       return;
     }
     setActionError(null);
-    setLifecycleError(null);
-    setLifecycleSessionExpired(false);
+    const isFrozenMatching = pendingLifecycleOpRef.current?.kind === 'archiveMatter';
+    if (!isFrozenMatching) {
+      setLifecycleError(null);
+      setLifecycleSessionExpired(false);
+    }
     setMatterLifecycleReason(
-      pendingLifecycleOpRef.current?.kind === 'archiveMatter'
+      isFrozenMatching && pendingLifecycleOpRef.current?.kind === 'archiveMatter'
         ? pendingLifecycleOpRef.current.payload.reason
         : ''
     );
@@ -380,10 +383,13 @@ export function MatterDetailClient({
       return;
     }
     setActionError(null);
-    setLifecycleError(null);
-    setLifecycleSessionExpired(false);
+    const isFrozenMatching = pendingLifecycleOpRef.current?.kind === 'reopenMatter';
+    if (!isFrozenMatching) {
+      setLifecycleError(null);
+      setLifecycleSessionExpired(false);
+    }
     setMatterLifecycleReason(
-      pendingLifecycleOpRef.current?.kind === 'reopenMatter'
+      isFrozenMatching && pendingLifecycleOpRef.current?.kind === 'reopenMatter'
         ? pendingLifecycleOpRef.current.payload.reason
         : ''
     );
@@ -414,13 +420,15 @@ export function MatterDetailClient({
     setActionError(null);
     setSelectedProceedingForLifecycle(proc);
     setProceedingLifecycleAction(action);
-    setProceedingLifecycleError(null);
-    setLifecycleSessionExpired(false);
     const isFrozenMatching =
       pendingLifecycleOpRef.current &&
       ((action === 'archive' && pendingLifecycleOpRef.current.kind === 'archiveProceeding') ||
         (action === 'reopen' && pendingLifecycleOpRef.current.kind === 'reopenProceeding')) &&
       pendingLifecycleOpRef.current.proceedingId === proc.id;
+    if (!isFrozenMatching) {
+      setProceedingLifecycleError(null);
+      setLifecycleSessionExpired(false);
+    }
     setProceedingLifecycleReason(
       isFrozenMatching && pendingLifecycleOpRef.current
         ? pendingLifecycleOpRef.current.payload.reason
@@ -2844,9 +2852,9 @@ export function MatterDetailClient({
               className="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto my-auto"
             >
             <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-              <h3 id="archive-matter-title" className="text-base font-bold text-[#172A35]">
+              <h2 id="archive-matter-title" className="text-base font-bold text-[#172A35]">
                 أرشفة ملف القضية
-              </h3>
+              </h2>
               <button
                 type="button"
                 data-testid="cancel-archive-matter-button"
@@ -2989,9 +2997,9 @@ export function MatterDetailClient({
               className="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto my-auto"
             >
             <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-              <h3 id="reopen-matter-title" className="text-base font-bold text-[#172A35]">
+              <h2 id="reopen-matter-title" className="text-base font-bold text-[#172A35]">
                 إعادة فتح ملف القضية
-              </h3>
+              </h2>
               <button
                 type="button"
                 data-testid="cancel-reopen-matter-button"
@@ -3135,9 +3143,9 @@ export function MatterDetailClient({
               className="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto my-auto"
             >
             <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-              <h3 id="proceeding-lifecycle-title" className="text-base font-bold text-[#172A35]">
+              <h2 id="proceeding-lifecycle-title" className="text-base font-bold text-[#172A35]">
                 {proceedingLifecycleAction === 'archive' ? 'أرشفة القيد القضائي' : 'إعادة فتح القيد القضائي'}
-              </h3>
+              </h2>
               <button
                 type="button"
                 data-testid="close-proceeding-lifecycle-modal-button"

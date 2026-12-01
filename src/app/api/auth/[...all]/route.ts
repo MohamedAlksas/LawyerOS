@@ -38,6 +38,57 @@ function noStoreJson(body: unknown, init?: ResponseInit): NextResponse {
   return res;
 }
 
+function isCanonicalHostHeader(host: string): boolean {
+  if (!host || /[\s@/?#\\]/.test(host)) {
+    return false;
+  }
+
+  let hostPart = host;
+  let portPart: string | null = null;
+
+  if (host.startsWith('[')) {
+    const closeIdx = host.indexOf(']');
+    if (closeIdx <= 1) return false;
+    hostPart = host.slice(0, closeIdx + 1);
+    const rest = host.slice(closeIdx + 1);
+    if (rest.length > 0) {
+      if (!rest.startsWith(':')) return false;
+      portPart = rest.slice(1);
+    }
+  } else {
+    const firstColon = host.indexOf(':');
+    if (firstColon !== -1) {
+      if (host.indexOf(':', firstColon + 1) !== -1) {
+        return false;
+      }
+      hostPart = host.slice(0, firstColon);
+      portPart = host.slice(firstColon + 1);
+    }
+  }
+
+  if (portPart !== null) {
+    if (!/^[1-9]\d{0,4}$/.test(portPart) || Number(portPart) > 65535) {
+      return false;
+    }
+  }
+
+  if (!hostPart) return false;
+  if (hostPart.startsWith('[')) {
+    return /^\[[0-9a-fA-F:]+\]$/.test(hostPart);
+  }
+
+  // Reject shorthand, decimal, hex, or octal IPv4 forms (e.g. 127.1, 2130706433, 0x7f000001)
+  if (/^(?:\d+|0x[0-9a-fA-F]+)(?:\.(?:\d+|0x[0-9a-fA-F]+))*$/i.test(hostPart)) {
+    const octets = hostPart.split('.');
+    if (octets.length !== 4) return false;
+    return octets.every((o) => /^(?:0|[1-9]\d{0,2})$/.test(o) && Number(o) <= 255);
+  }
+
+  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(
+    hostPart
+  );
+}
+
 function verifyAuthRequestOrigin(request: NextRequest): NextResponse | null {
   const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
   if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
@@ -46,9 +97,9 @@ function verifyAuthRequestOrigin(request: NextRequest): NextResponse | null {
   try {
     const trustedOrigins = getTrustedOrigins();
     const host = request.headers.get('host');
-    if (host) {
+    if (host !== null) {
       const isTrustedHost =
-        !/[\s@/?#\\]/.test(host) &&
+        isCanonicalHostHeader(host) &&
         Array.from(trustedOrigins).some((to) => {
           try {
             const parsedTo = new URL(to);

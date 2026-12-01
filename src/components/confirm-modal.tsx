@@ -48,7 +48,7 @@ export function ConfirmModal({
       onClick={(e) => {
         if (e.target === e.currentTarget && !isSubmitting) onCancel();
       }}
-      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
     >
       <div
         ref={dialogRef}

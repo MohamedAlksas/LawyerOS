@@ -1,6 +1,11 @@
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import {
+  isTopmostModalLayer,
+  isUncertainMutationOutcome,
+  registerModalLayer,
+  unregisterModalLayer,
+} from '@/components/productivity/productivity-ui-types';
 
 export function hearingDraftOwner(actorId: string, command: 'cancel' | 'reschedule', hearingId: string) {
   return `${actorId}:${command}-hearing${hearingId}`;
@@ -23,6 +28,7 @@ export function useHearingModalEffects(options: {
   initialFocusRef: RefObject<HTMLElement | null>;
 }) {
   const { isOpen, isSubmitting = false, hasPending, onClose, dialogRef, initialFocusRef } = options;
+  const [layerId] = useState(() => Symbol('hearing-modal'));
   const onCloseRef = useRef(onClose);
   const hasPendingRef = useRef(hasPending);
 
@@ -36,23 +42,11 @@ export function useHearingModalEffects(options: {
 
   useEffect(() => {
     if (!isOpen) return;
-
-    const shell = document.getElementById('app-shell-content') as (HTMLElement & { inert: boolean }) | null;
-    const prevInert = shell?.inert ?? false;
-    const prevHidden = shell?.getAttribute('aria-hidden') ?? null;
-    if (shell) {
-      shell.inert = true;
-      shell.setAttribute('aria-hidden', 'true');
-    }
-
+    registerModalLayer(layerId, dialogRef.current);
     return () => {
-      if (shell) {
-        shell.inert = prevInert;
-        if (prevHidden === null) shell.removeAttribute('aria-hidden');
-        else shell.setAttribute('aria-hidden', prevHidden);
-      }
+      unregisterModalLayer(layerId);
     };
-  }, [isOpen]);
+  }, [isOpen, layerId, dialogRef]);
 
   useEffect(() => {
     if (!isOpen || hasPendingRef.current) return;
@@ -76,6 +70,10 @@ export function useHearingModalEffects(options: {
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isTopmostModalLayer(layerId)) return;
+      const dialog = dialogRef.current;
+      if (!dialog || dialog.closest('[hidden]') !== null || dialog.getClientRects().length === 0) return;
+
       if (e.key === 'Escape') {
         if (!isSubmitting) {
           e.preventDefault();
@@ -85,9 +83,6 @@ export function useHearingModalEffects(options: {
       }
 
       if (e.key === 'Tab') {
-        const dialog = dialogRef.current;
-        if (!dialog) return;
-
         const focusables = dialog.querySelectorAll<HTMLElement>(
           'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
         );
@@ -108,7 +103,7 @@ export function useHearingModalEffects(options: {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isSubmitting, dialogRef]);
+  }, [isOpen, isSubmitting, dialogRef, layerId]);
 }
 
 export function renderHearingModalPortal(node: ReactNode) {

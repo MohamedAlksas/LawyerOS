@@ -38,6 +38,7 @@ import {
   TASK_PRIORITY_CLASSES,
   TASK_PRIORITY_LABELS,
   isUncertainMutationOutcome,
+  renderArabicTimeLabel,
 } from './productivity-ui-types';
 
 interface TodayViewProps {
@@ -236,7 +237,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
           <>
             <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#14566B] bg-[#E9F2F5] border border-[#C2D9E2] px-2.5 py-1 rounded-[4px]">
               <IconClock className="w-3.5 h-3.5" />
-              <span><bdi dir="ltr">{h.timeLabel}</bdi></span>
+              <span>{renderArabicTimeLabel(h.timeLabel)}</span>
             </span>
             <span className="text-xs text-[#4D606A]">موعد محدد</span>
           </>
@@ -708,7 +709,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                         </div>
                         {d.dueDate && (
                           <div>
-                            {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? <bdi dir="ltr">{d.timeLabel}</bdi> : d.timeLabel}
+                            {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
                           </div>
                         )}
                       </div>
@@ -777,7 +778,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                           </div>
                           {t.dueDate && (
                             <div>
-                              {formatCairoDateArabic(t.dueDate)} ({t.dueTime ? <bdi dir="ltr">{t.timeLabel}</bdi> : t.timeLabel})
+                              {formatCairoDateArabic(t.dueDate)} ({t.dueTime ? renderArabicTimeLabel(t.timeLabel) : t.timeLabel})
                             </div>
                           )}
                         </div>

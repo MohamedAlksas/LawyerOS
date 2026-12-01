@@ -31,6 +31,7 @@ import {
   formatCairoInstantArabic,
   getCairoWeekdayIndexSatFirst,
   listCairoDateRange,
+  renderArabicTimeLabel,
   shiftCairoMonth,
 } from './productivity-ui-types';
 import { isAuthFailureResponse } from '@/components/matters/matter-ui-types';
@@ -226,7 +227,7 @@ export function AgendaView({
 
             {h.hearingTime ? (
               <span className="text-xs font-bold px-2.5 py-1 rounded bg-[#E9F2F5] text-[#14566B] border border-[#C2D9E2]">
-                <bdi dir="ltr">{h.timeLabel}</bdi>
+                {renderArabicTimeLabel(h.timeLabel)}
               </span>
             ) : (
               <span
@@ -284,7 +285,7 @@ export function AgendaView({
               <span className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">{d.title}</span>
             </div>
             <span className="text-xs font-medium text-[#4D606A]">
-              {d.dueTime ? <bdi dir="ltr">{d.timeLabel}</bdi> : d.timeLabel}
+              {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
             </span>
           </div>
 
@@ -332,7 +333,7 @@ export function AgendaView({
             <span className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">{t.title}</span>
           </div>
           <span className="text-xs text-[#4D606A]">
-            {t.dueDate ? (t.dueTime ? <bdi dir="ltr">{t.timeLabel}</bdi> : t.timeLabel) : 'بدون تاريخ'} • {TASK_PRIORITY_LABELS[t.priority]}
+            {t.dueDate ? (t.dueTime ? renderArabicTimeLabel(t.timeLabel) : t.timeLabel) : 'بدون تاريخ'} • {TASK_PRIORITY_LABELS[t.priority]}
           </span>
         </div>
 
@@ -537,7 +538,7 @@ export function AgendaView({
                       <td className="border border-black px-2 py-1.5">
                         <div>{formatCairoDateArabic(h.hearingDate)}</div>
                         <div className="font-semibold">
-                          {h.hearingTime ? <bdi dir="ltr">{h.timeLabel}</bdi> : h.timeLabel}
+                          {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : h.timeLabel}
                         </div>
                       </td>
                       <td className="border border-black px-2 py-1.5">
@@ -590,7 +591,7 @@ export function AgendaView({
                           <>
                             <div>{formatCairoDateArabic(d.dueDate)}</div>
                             <div>
-                              {d.dueTime ? <bdi dir="ltr">{d.timeLabel}</bdi> : d.timeLabel}
+                              {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
                             </div>
                           </>
                         ) : (
@@ -643,7 +644,7 @@ export function AgendaView({
                       <td className="border border-black px-2 py-1.5">
                         {t.dueDate ? (
                           <>
-                            {formatCairoDateArabic(t.dueDate)} ({t.dueTime ? <bdi dir="ltr">{t.timeLabel}</bdi> : t.timeLabel})
+                            {formatCairoDateArabic(t.dueDate)} ({t.dueTime ? renderArabicTimeLabel(t.timeLabel) : t.timeLabel})
                           </>
                         ) : (
                           'بدون تاريخ محدد'

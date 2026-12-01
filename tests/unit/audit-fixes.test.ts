@@ -25,8 +25,10 @@ import {
   PayloadTooLargeError,
   statusFromErrorCode,
 } from '@/modules/scheduling/deadline-http';
-import { hearingError } from '@/modules/scheduling/hearing-errors';
+import { hearingError, isSerializationOrDeadlockError } from '@/modules/scheduling/hearing-errors';
 import { reminderError } from '@/modules/reminders/reminder-errors';
+import { productivityError } from '@/modules/productivity/productivity-errors';
+import { documentError } from '@/modules/documents/document-errors';
 import { addCairoDays, CalendarValidationError } from '@/lib/cairo-date';
 import { SchedulingValidationError } from '@/modules/scheduling/hearing-types';
 
@@ -435,8 +437,30 @@ describe('Audit fixes unit regressions', () => {
         clientVersion: '6.0.0',
       });
       const pg40p01Err = { code: '40P01' };
-      for (const mapper of [hearingError, reminderError]) {
-        for (const err of [p2034Err, pg40p01Err]) {
+      const writeConflictErr = { kind: 'TransactionWriteConflict' };
+      const lockNotAvailableErr = { code: '55P03' };
+      const nestedCauseErr = { cause: { cause: { originalCode: '40001' } } };
+      const nestedLockCauseErr = { cause: { cause: { code: '55P03' } } };
+
+      for (const err of [
+        p2034Err,
+        pg40p01Err,
+        writeConflictErr,
+        lockNotAvailableErr,
+        nestedCauseErr,
+        nestedLockCauseErr,
+      ]) {
+        expect(isSerializationOrDeadlockError(err)).toBe(true);
+      }
+
+      for (const mapper of [hearingError, reminderError, productivityError, documentError]) {
+        for (const err of [
+          p2034Err,
+          pg40p01Err,
+          writeConflictErr,
+          lockNotAvailableErr,
+          nestedCauseErr,
+        ]) {
           const mapped = mapper(err);
           expect(mapped.success).toBe(false);
           if (!mapped.success) {

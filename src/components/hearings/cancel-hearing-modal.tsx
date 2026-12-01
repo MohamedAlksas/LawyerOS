@@ -62,6 +62,7 @@ export function CancelHearingModal({
 
     if (!pending.current && !reason.trim()) {
       setFieldErrors({ reason: 'سبب إلغاء الجلسة مطلوب للتوثيق القضائي والإداري' });
+      requestAnimationFrame(() => firstInputRef.current?.focus());
       return;
     }
 
@@ -96,6 +97,9 @@ export function CancelHearingModal({
         setError(res.error || 'تعذر إلغاء الجلسة.');
         if (res.fieldErrors) {
           setFieldErrors(res.fieldErrors);
+          if (res.fieldErrors.reason) {
+            requestAnimationFrame(() => firstInputRef.current?.focus());
+          }
         }
         return;
       }

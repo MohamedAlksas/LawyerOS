@@ -71,7 +71,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
     if (!isOpen) return;
 
     const previouslyFocused = triggerRef?.current || (document.activeElement as HTMLElement | null);
-    registerModalLayer(layerId);
+    registerModalLayer(layerId, drawerRef.current);
 
     const frameId = requestAnimationFrame(() => {
       closeButtonRef.current?.focus();
@@ -100,6 +100,8 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!isTopmostModalLayer(layerId)) return;
+      const drawer = drawerRef.current;
+      if (!drawer || drawer.closest('[hidden]') !== null || drawer.getClientRects().length === 0) return;
 
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -107,8 +109,8 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
         return;
       }
 
-      if (e.key === 'Tab' && drawerRef.current) {
-        const focusableElements = drawerRef.current.querySelectorAll<HTMLElement>(
+      if (e.key === 'Tab') {
+        const focusableElements = drawer.querySelectorAll<HTMLElement>(
           'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
         );
         if (focusableElements.length === 0) return;
@@ -117,12 +119,12 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
         const lastElement = focusableElements[focusableElements.length - 1];
 
         if (e.shiftKey) {
-          if (document.activeElement === firstElement || !drawerRef.current.contains(document.activeElement)) {
+          if (document.activeElement === firstElement || !drawer.contains(document.activeElement)) {
             e.preventDefault();
             lastElement?.focus();
           }
         } else {
-          if (document.activeElement === lastElement || !drawerRef.current.contains(document.activeElement)) {
+          if (document.activeElement === lastElement || !drawer.contains(document.activeElement)) {
             e.preventDefault();
             firstElement?.focus();
           }
@@ -136,6 +138,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
       cancelAnimationFrame(frameId);
       document.removeEventListener('keydown', handleKeyDown);
       unregisterModalLayer(layerId);
+      setShowLogoutConfirm(false);
       requestAnimationFrame(() => {
         restoreFocus();
       });

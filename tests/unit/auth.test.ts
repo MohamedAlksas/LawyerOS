@@ -276,6 +276,24 @@ describe('Identity & Authorization Unit Tests', () => {
       expect(tooLargeRes.status).toBe(413);
       expect((await tooLargeRes.json()).code).toBe('PAYLOAD_TOO_LARGE');
     });
+
+    it('rejects empty and non-canonical Host headers on auth routes', async () => {
+      const trustedOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+      for (const badHost of ['', '127.1:3000', '127.0.0.1:03000']) {
+        const res = await authRoutePost(
+          new NextRequest(`${trustedOrigin}/api/auth/sign-in/email`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              origin: trustedOrigin,
+              host: badHost,
+            },
+            body: '{"email":"a@b.c","password":"x"}',
+          })
+        );
+        expect(res.status).toBe(403);
+      }
+    });
   });
 
   afterAll(async () => {

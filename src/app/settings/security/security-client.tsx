@@ -6,6 +6,11 @@ import { useRouter } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
 import { ConfirmModal } from '@/components/confirm-modal';
 import {
+  isTopmostModalLayer,
+  registerModalLayer,
+  unregisterModalLayer,
+} from '@/components/productivity/productivity-ui-types';
+import {
   revokeSessionAction,
   revokeOtherSessionsAction,
   regenerateBackupCodesAction,
@@ -59,6 +64,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   const [actionError, setActionError] = useState<string | null>(null);
   const [isMutatingSession, setIsMutatingSession] = useState(false);
   const [isRegeneratingCodes, setIsRegeneratingCodes] = useState(false);
+  const [regenLayerId] = useState(() => Symbol('regen-codes-modal'));
   const [confirmSessionAction, setConfirmSessionAction] = useState<
     | { kind: 'logoutCurrent' }
     | { kind: 'revokeOne'; sessionId: string }
@@ -103,6 +109,10 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     });
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isTopmostModalLayer(regenLayerId)) return;
+      const dialog = dialogRef.current;
+      if (!dialog || dialog.closest('[hidden]') !== null || dialog.getClientRects().length === 0) return;
+
       if (e.key === 'Escape') {
         e.preventDefault();
         closeRegenModal();
@@ -110,8 +120,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       }
 
       if (e.key === 'Tab') {
-        if (!dialogRef.current) return;
-        const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
+        const focusable = dialog.querySelectorAll<HTMLElement>(
           'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
         );
         if (focusable.length === 0) return;
@@ -120,12 +129,12 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
         const lastElement = focusable[focusable.length - 1];
 
         if (e.shiftKey) {
-          if (document.activeElement === firstElement || !dialogRef.current.contains(document.activeElement)) {
+          if (document.activeElement === firstElement || !dialog.contains(document.activeElement)) {
             e.preventDefault();
             lastElement.focus();
           }
         } else {
-          if (document.activeElement === lastElement || !dialogRef.current.contains(document.activeElement)) {
+          if (document.activeElement === lastElement || !dialog.contains(document.activeElement)) {
             e.preventDefault();
             firstElement.focus();
           }
@@ -138,7 +147,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       cancelAnimationFrame(frameId);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [showRegenModal, newCodes, closeRegenModal]);
+  }, [showRegenModal, newCodes, closeRegenModal, regenLayerId]);
 
   const executeLogoutCurrentSession = async () => {
     if (sessionMutationRef.current) return;
@@ -276,18 +285,11 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   // Ensure full shell background isolation when recovery codes modal is open (R04-02)
   useEffect(() => {
     if (!showRegenModal) return;
-    const shellContent = document.getElementById('app-shell-content');
-    if (shellContent) {
-      shellContent.setAttribute('inert', '');
-      shellContent.setAttribute('aria-hidden', 'true');
-    }
+    registerModalLayer(regenLayerId, dialogRef.current);
     return () => {
-      if (shellContent) {
-        shellContent.removeAttribute('inert');
-        shellContent.removeAttribute('aria-hidden');
-      }
+      unregisterModalLayer(regenLayerId);
     };
-  }, [showRegenModal]);
+  }, [showRegenModal, regenLayerId]);
 
   return (
     <>
@@ -512,9 +514,9 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
             className="relative w-full max-w-md my-auto bg-white rounded-lg shadow-xl border border-[#D5DFE3] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between pb-2 border-b border-[#D5DFE3]">
-              <h3 id="regen-dialog-title" className="text-lg font-bold text-[#172A35]">
+              <h2 id="regen-dialog-title" className="text-lg font-bold text-[#172A35]">
                 إعادة توليد رموز الاسترداد
-              </h3>
+              </h2>
               <button
                 type="button"
                 onClick={closeRegenModal}

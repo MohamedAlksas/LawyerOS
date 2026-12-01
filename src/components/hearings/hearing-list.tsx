@@ -4,6 +4,7 @@ import React, { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useHasFormDraft } from '@/components/navigation-guard';
 import { hearingDraftOwner } from './hearing-recovery';
+import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
 import {
   HearingDTO,
   HEARING_STATUS_LABELS,
@@ -172,7 +173,7 @@ export function HearingList({
                           : 'bg-blue-50 text-blue-900 font-mono'
                       }`}
                     >
-                      {isUnknownTime ? timeDisplay : <bdi dir="ltr">{timeDisplay}</bdi>}
+                      {isUnknownTime ? timeDisplay : renderArabicTimeLabel(timeDisplay)}
                     </span>
                     {hearing.rollNumber && (
                       <span className="text-xs bg-slate-100 text-[#172A35] px-2 py-0.5 rounded border border-slate-200 font-semibold">

@@ -128,15 +128,16 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
   const formattedClaimAmount = (() => {
     if (!proceeding.claimAmount) return null;
     const normalized = normalizeArabicDigits(proceeding.claimAmount).trim();
-    if (/^\d+(?:\.\d+)?$/.test(normalized)) {
-      const [rawInt, rawFrac] = normalized.split('.');
+    if (!normalized) return null;
+    const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(normalized);
+    if (match) {
+      const [, sign, rawInt, rawFrac] = match;
       const trimmedInt = rawInt.replace(/^0+(?=\d)/, '');
       const groupedInt = trimmedInt.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-      if (!rawFrac) return groupedInt;
-      const trimmedFrac = rawFrac.replace(/0+$/, '');
-      return trimmedFrac ? `${groupedInt}.${trimmedFrac}` : groupedInt;
+      const trimmedFrac = rawFrac?.replace(/0+$/, '') ?? '';
+      return trimmedFrac ? `${sign}${groupedInt}.${trimmedFrac.padEnd(2, '0')}` : `${sign}${groupedInt}`;
     }
-    return proceeding.claimAmount;
+    return normalized;
   })();
 
   return (

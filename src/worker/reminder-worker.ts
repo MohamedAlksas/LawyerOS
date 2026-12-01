@@ -525,13 +525,25 @@ async function lockSourceHierarchyForReminder(
     >`
       SELECT "matter_id", "proceeding_id" FROM "task" WHERE "id" = ${task.id}
     `;
-    if (authoritative?.matter_id && !task.matterId) {
+    if (authoritative?.matter_id && authoritative.matter_id !== task.matterId) {
       await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${authoritative.matter_id} FOR SHARE`;
     }
     if (authoritative?.proceeding_id) {
       await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${authoritative.proceeding_id} FOR SHARE`;
     }
-    await tx.$queryRaw`SELECT "id" FROM "task" WHERE "id" = ${task.id} FOR SHARE`;
+    const [lockedTask] = await tx.$queryRaw<
+      Array<{ matter_id: string | null; proceeding_id: string | null }>
+    >`
+      SELECT "matter_id", "proceeding_id" FROM "task" WHERE "id" = ${task.id} FOR SHARE
+    `;
+    const lockedMatterId = authoritative?.matter_id ?? task.matterId;
+    if (lockedTask?.matter_id && lockedTask.matter_id !== lockedMatterId) {
+      await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${lockedTask.matter_id} FOR SHARE`;
+      if (lockedTask.proceeding_id) {
+        await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${lockedTask.proceeding_id} FOR SHARE`;
+      }
+      await tx.$queryRaw`SELECT "id" FROM "task" WHERE "id" = ${task.id} FOR SHARE`;
+    }
   }
 }
 

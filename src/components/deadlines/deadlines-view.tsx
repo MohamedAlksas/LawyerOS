@@ -32,6 +32,7 @@ import {
   DEADLINE_STATUS_LABELS,
   formatCairoInstantArabic,
   isUncertainMutationOutcome,
+  renderArabicTimeLabel,
   renderModalPortal,
   useAccessibleModal,
 } from '@/components/productivity/productivity-ui-types';
@@ -333,7 +334,9 @@ export function DeadlinesView({
   const closeDraftModal = useCallback(() => {
     if (isSubmittingDraftModal) return;
     setIsDraftModalOpen(false);
-    setDraftFormError(null);
+    if (!pendingDraftOpRef.current) {
+      setDraftFormError(null);
+    }
     setDraftConflictError(null);
     setDraftFieldErrors({});
   }, [isSubmittingDraftModal]);
@@ -535,6 +538,7 @@ export function DeadlinesView({
     setDocsLoadErrorByMatter({});
     const pending = pendingDraftOpRef.current;
     if (pending && (pending.kind === 'createDraft' || pending.kind === 'createAndConfirm')) {
+      setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
       setIsDraftModalOpen(true);
       return;
     }
@@ -570,6 +574,7 @@ export function DeadlinesView({
         ? pending.updatePayload.deadlineId
         : undefined;
     if (pending && pendingId === deadline.id) {
+      setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
       setIsDraftModalOpen(true);
       return;
     }
@@ -1311,7 +1316,7 @@ export function DeadlinesView({
           <span className="font-semibold text-[#4D606A]">التاريخ والوقت: </span>
           {d.dueDate ? (
             <span className="font-bold text-[#172A35]">
-              {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? <bdi dir="ltr">{d.timeLabel}</bdi> : d.timeLabel}
+              {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
             </span>
           ) : (
             <span className="font-semibold text-[#7A4A00]">لم يُحدد التاريخ بعد</span>

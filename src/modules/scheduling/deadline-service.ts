@@ -684,18 +684,42 @@ export async function updateDeadlineDraft(
       }
 
       if (input.proceedingId !== undefined && input.proceedingId !== locked.proceeding_id) {
-        await tx.task.updateMany({
+        const linkedTasks = await tx.task.findMany({
           where: {
             deadlineId: locked.id,
             hearingId: null,
             status: { in: ['OPEN', 'IN_PROGRESS'] },
+            OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
           },
-          data: {
-            proceedingId: input.proceedingId,
-            version: { increment: 1 },
-            updatedById: actor.id,
-          },
+          select: { id: true, version: true, proceedingId: true },
+          orderBy: { id: 'asc' },
         });
+        if (linkedTasks.length > 0) {
+          await tx.task.updateMany({
+            where: {
+              id: { in: linkedTasks.map((t) => t.id) },
+            },
+            data: {
+              proceedingId: input.proceedingId,
+              version: { increment: 1 },
+              updatedById: actor.id,
+            },
+          });
+          for (const task of linkedTasks) {
+            await recordAuditEvent(tx, {
+              userId: actor.id,
+              action: 'UPDATE_TASK',
+              entityType: 'Task',
+              entityId: task.id,
+              changedFields: {
+                version: task.version + 1,
+                proceedingId: input.proceedingId,
+                previousProceedingId: task.proceedingId,
+                syncedFromDeadlineId: locked.id,
+              },
+            });
+          }
+        }
       }
 
       await recordAuditEvent(
