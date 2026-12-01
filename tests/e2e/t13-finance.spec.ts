@@ -31,9 +31,8 @@ import {
 } from '../helpers/t04-storage';
 import { ADMINISTRATIVE_NOTICE_TEXT } from '../helpers/t13-ui-constants';
 
-const prisma = getPrismaClient();
-
 async function cleanupFinanceTestFixtures(matterIds: string[], partyIds: string[], ownerIds: string[]) {
+  const prisma = getPrismaClient();
   if (matterIds.length > 0) {
     await cleanupMatterFixtures(prisma, matterIds);
   }
@@ -76,6 +75,7 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
   }> {
     const owner = await seedT04Owner({ label: `t13-${suffix}` });
     createdOwners.push(owner.id);
+    const prisma = getPrismaClient();
     const actor = createSyntheticActor({ id: owner.id, name: owner.name, email: owner.email });
 
     const clientName = `موكل حسابات ${suffix}`;
@@ -302,6 +302,7 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
     page,
   }) => {
     const suffix = randomUUID().slice(0, 6);
+    const prisma = getPrismaClient();
     const fixture = await seedOwnerAndMatter(suffix);
     const actor = createSyntheticActor({
       id: fixture.owner.id,
@@ -765,6 +766,33 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
     await expect(promptDialog).toBeHidden();
     await expect(page.getByTestId('retry-payment-button')).toBeHidden();
 
+    // Refreshing overview (clearing actionError) preserves inline frozen payment retry/reset controls
+    await page.route('**/api/finance/transactions', async (route) => {
+      if (route.request().method() === 'POST') {
+        await route.abort('failed');
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByTestId('submit-payment-button').click();
+    await expect(page.getByTestId('frozen-payment-banner')).toBeVisible();
+    await page.unroute('**/api/finance/transactions');
+
+    const refreshResp = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/finance') &&
+        !res.url().includes('/transactions') &&
+        res.request().method() === 'GET' &&
+        res.status() === 200
+    );
+    await page.getByRole('button', { name: 'تحديث الحسابات' }).click();
+    await refreshResp;
+    await expect(page.getByTestId('finance-error-banner')).toBeHidden();
+    await expect(page.getByTestId('frozen-payment-banner')).toBeVisible();
+    await expect(page.getByTestId('inline-retry-payment-button')).toBeVisible();
+    await page.getByTestId('inline-reset-frozen-payment-button').click();
+    await expect(page.getByTestId('frozen-payment-banner')).toBeHidden();
+
     // 3. SESSION_INACTIVE response triggers FinanceWorkspace session-expired recovery & recheck-session
     await page.evaluate(() => {
       (window as unknown as { __recheckFired?: boolean }).__recheckFired = false;
@@ -792,7 +820,14 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
       }
       await route.continue();
     });
+    const inactiveResponsePromise = page.waitForResponse(
+      (res) =>
+        res.url().includes('/api/finance/transactions') &&
+        res.request().method() === 'POST' &&
+        res.status() === 403
+    );
     await page.getByTestId('submit-payment-button').click();
+    await inactiveResponsePromise;
     await page.unroute('**/api/finance/transactions');
 
     const errBanner = page.getByTestId('finance-error-banner');

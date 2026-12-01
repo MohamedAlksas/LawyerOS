@@ -1449,13 +1449,14 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const deployRes = runPrismaCli(['migrate', 'deploy'], db.url);
       expect(deployRes.status, deployRes.stderr).toBe(0);
 
-      // Verify ALL FIVE T13 migrations recorded with finished_at IS NOT NULL
+      // Verify ALL SIX T13 migrations recorded with finished_at IS NOT NULL
       const expectedT13Migrations = [
         '20261127000000_t13_balanced_ledger_fees_receipts',
         '20261127010000_t13_fee_agreement_status_guard',
         '20261128000000_t13_ledger_integrity_and_indexes',
         '20261128010000_t13_ledger_allocation_agreement_guards',
         '20261128020000_t13_audit_hardening_followup',
+        '20261128030000_t13_draft_tx_matter_parity',
       ];
       const migRows = await db.pool.query(
         `SELECT migration_name, finished_at
@@ -1543,6 +1544,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         'trg_money_line_no_truncate',
         'trg_money_transaction_balanced',
         'trg_money_transaction_immutable',
+        'trg_money_transaction_matter_parity',
         'trg_money_transaction_no_truncate',
         'trg_money_transaction_reversal_guard',
         'trg_receipt_immutable',
@@ -1769,6 +1771,33 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         await deferredClient.query('ROLLBACK').catch(() => {});
         deferredClient.release();
       }
+
+      // 4) Updating DRAFT money_transaction.matter_id to mismatch existing money_line.matter_id fails
+      const otherMatterId = crypto.randomUUID();
+      const draftTxId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO public."matter" (id, "fileCode", title, "titleNormalized", kind, status, "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, '2026/9902', 'ملف ثاني لاختبار المسودة', 'ملف ثاني لاختبار المسوده', 'LITIGATION', 'ACTIVE', NOW(), NOW(), $2, $2)`,
+        [otherMatterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."money_transaction"
+           (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, created_by_id)
+         VALUES ($1, 'FEE_CHARGE', 'DRAFT', CURRENT_DATE, 'EGP', 10000, 'مسودة اختبار التطابق', $2, $3)`,
+        [draftTxId, matterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."money_line"
+           (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+         VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5)`,
+        [crypto.randomUUID(), draftTxId, recvAcctId, matterId, mpId]
+      );
+      await expect(
+        db.pool.query(
+          `UPDATE public."money_transaction" SET "matter_id" = $1 WHERE "id" = $2`,
+          [otherMatterId, draftTxId]
+        )
+      ).rejects.toThrow(/money_transaction matter_id .* does not match existing money_line matter_id/i);
     } finally {
       await db.drop().catch((err) => {
         console.warn('[migration-upgrade.test] db.drop() failed:', err);

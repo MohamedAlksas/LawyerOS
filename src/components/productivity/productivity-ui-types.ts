@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { TaskPriority, TaskStatus } from '@/modules/productivity/productivity-types';
 import type { DeadlineStatus } from '@/modules/scheduling/deadline-types';
@@ -90,9 +90,50 @@ export function renderModalPortal(node: ReactNode) {
   return createPortal(node, document.getElementById('app-shell-modal-root') ?? document.body);
 }
 
+const activeModalStack: symbol[] = [];
+let drawerControlledInert = false;
+
+function syncAppShellInert() {
+  if (typeof document === 'undefined') return;
+  const shell = document.getElementById('app-shell-content') as (HTMLElement & { inert: boolean }) | null;
+  if (!shell) return;
+  const shouldBeInert = activeModalStack.length > 0 || drawerControlledInert;
+  if (shouldBeInert) {
+    shell.inert = true;
+    shell.setAttribute('aria-hidden', 'true');
+  } else {
+    shell.inert = false;
+    shell.removeAttribute('aria-hidden');
+  }
+}
+
+export function setDrawerShellInert(isOpen: boolean) {
+  drawerControlledInert = isOpen;
+  syncAppShellInert();
+}
+
+export function registerModalLayer(layerId: symbol) {
+  if (!activeModalStack.includes(layerId)) {
+    activeModalStack.push(layerId);
+  }
+  syncAppShellInert();
+}
+
+export function unregisterModalLayer(layerId: symbol) {
+  const index = activeModalStack.indexOf(layerId);
+  if (index !== -1) {
+    activeModalStack.splice(index, 1);
+  }
+  syncAppShellInert();
+}
+
+export function isTopmostModalLayer(layerId: symbol): boolean {
+  return activeModalStack.length > 0 && activeModalStack[activeModalStack.length - 1] === layerId;
+}
+
 /**
- * Accessible modal lifecycle: captures previous active element, marks #app-shell-content inert,
- * handles Escape & Tab focus trapping, and restores focus on close.
+ * Accessible modal lifecycle: captures previous active element, marks #app-shell-content inert
+ * via shared stack, handles Escape & Tab focus trapping for the topmost layer, and restores focus on close.
  */
 export function useAccessibleModal(options: {
   isOpen: boolean;
@@ -104,6 +145,7 @@ export function useAccessibleModal(options: {
   returnFocusRef?: RefObject<HTMLElement | null>;
 }) {
   const { isOpen, isSubmitting = false, hasPending, onClose, dialogRef, initialFocusRef, returnFocusRef } = options;
+  const [layerId] = useState(() => Symbol('accessible-modal'));
   const onCloseRef = useRef(onClose);
   const hasPendingRef = useRef(hasPending);
   const returnFocusRefHolder = useRef(returnFocusRef);
@@ -123,21 +165,10 @@ export function useAccessibleModal(options: {
   useEffect(() => {
     if (!isOpen) return;
     const previouslyFocused = document.activeElement as HTMLElement | null;
-
-    const shell = document.getElementById('app-shell-content') as (HTMLElement & { inert: boolean }) | null;
-    const prevInert = shell?.inert ?? false;
-    const prevHidden = shell?.getAttribute('aria-hidden') ?? null;
-    if (shell) {
-      shell.inert = true;
-      shell.setAttribute('aria-hidden', 'true');
-    }
+    registerModalLayer(layerId);
 
     return () => {
-      if (shell) {
-        shell.inert = prevInert;
-        if (prevHidden === null) shell.removeAttribute('aria-hidden');
-        else shell.setAttribute('aria-hidden', prevHidden);
-      }
+      unregisterModalLayer(layerId);
       const preferredTarget = returnFocusRefHolder.current?.current ?? null;
       const isFocusableTarget = (el: HTMLElement | null): el is HTMLElement => {
         if (!el || !el.isConnected) return false;
@@ -153,13 +184,17 @@ export function useAccessibleModal(options: {
             preferredTarget.focus();
           } else if (isFocusableTarget(previouslyFocused)) {
             previouslyFocused.focus();
-          } else {
+          } else if (
+            !document.activeElement ||
+            document.activeElement === document.body ||
+            document.activeElement === document.documentElement
+          ) {
             document.getElementById('main-content')?.focus();
           }
         });
       }
     };
-  }, [isOpen]);
+  }, [isOpen, layerId]);
 
   useEffect(() => {
     if (!isOpen || hasPendingRef.current) return;
@@ -183,6 +218,8 @@ export function useAccessibleModal(options: {
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isTopmostModalLayer(layerId)) return;
+
       if (e.key === 'Escape') {
         if (!isSubmitting) {
           e.preventDefault();
@@ -217,5 +254,5 @@ export function useAccessibleModal(options: {
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isSubmitting, dialogRef]);
+  }, [isOpen, isSubmitting, dialogRef, layerId]);
 }

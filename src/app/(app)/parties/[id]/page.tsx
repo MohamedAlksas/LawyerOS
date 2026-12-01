@@ -29,7 +29,7 @@ export default async function PartyDetailPage({ params }: PartyDetailPageProps) 
     actor = await requireActor({ requiredPermission: 'READ_CLIENT_DATA' });
   } catch (error) {
     if (error instanceof AuthenticationError) {
-      await redirectOnAuthError(error, `/parties/${id}`);
+      await redirectOnAuthError(error, UUID_REGEX.test(id) ? `/parties/${id}` : undefined);
     }
     if (error instanceof AuthorizationError) {
       return (

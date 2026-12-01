@@ -2388,6 +2388,9 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
         ]
       );
       await rawPostedClient.query('COMMIT');
+    } catch (err) {
+      await rawPostedClient.query('ROLLBACK').catch(() => {});
+      throw err;
     } finally {
       rawPostedClient.release();
     }
@@ -3132,9 +3135,47 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     const stillLinked = await prisma.feeAgreement.findUniqueOrThrow({ where: { id: preservedDraft.id } });
     expect(stillLinked.agreementDocumentId).toBe(afDocId);
 
-    // 9. listFinanceOverview q matching installment charges.description
+    // 9. listFinanceOverview q matching installment charges.description and canonical intent.lines order idempotency + recentTransactions filtering
     const chargeSearchOv = await listFinanceOverview(owner, { q: 'الاستئناف المميز' });
     expect(chargeSearchOv.agreements.some((a) => a.id === ag1App.feeAgreement.id)).toBe(true);
+
+    const lineOrderKey = `af-line-order-${crypto.randomUUID()}`;
+    const lineOrderTx1 = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId: m1Id,
+      clientMatterPartyId: m1ClientMpId,
+      transactionDate: '2026-11-28',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      description: 'تحصيل بترتيب سطور متطابق',
+      allocations: [{ feeChargeId: ag1Charge.id, amountPiastres: '50000' }],
+      lines: [
+        { side: 'DEBIT', accountType: 'CASH_CLEARING', amountPiastres: '50000' },
+        { side: 'CREDIT', accountType: 'FEE_RECEIVABLE', amountPiastres: '50000' },
+      ],
+      idempotencyKey: lineOrderKey,
+    });
+    const lineOrderReplay = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId: m1Id,
+      clientMatterPartyId: m1ClientMpId,
+      transactionDate: '2026-11-28',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      description: 'تحصيل بترتيب سطور متطابق',
+      allocations: [{ feeChargeId: ag1Charge.id, amountPiastres: '50000' }],
+      lines: [
+        { side: 'CREDIT', accountType: 'FEE_RECEIVABLE', amountPiastres: '50000' },
+        { side: 'DEBIT', accountType: 'CASH_CLEARING', amountPiastres: '50000' },
+      ],
+      idempotencyKey: lineOrderKey,
+    });
+    expect(lineOrderReplay.transaction.id).toBe(lineOrderTx1.transaction.id);
+    expect(lineOrderReplay.receipt.id).toBe(lineOrderTx1.receipt.id);
+
+    const txSearchOv = await listFinanceOverview(owner, { q: 'تحصيل بترتيب سطور متطابق' });
+    expect(txSearchOv.recentTransactions.some((t) => t.id === lineOrderTx1.transaction.id)).toBe(true);
+    expect(txSearchOv.recentTransactions.some((t) => t.id === ag2App.transaction.id)).toBe(false);
 
     // 10. HTTP guards: duplicate query params -> 400, empty Sec-Fetch-Site -> 403, malformed Content-Length -> 400
     const dupOverviewRes = await getFinanceOverviewRoute(

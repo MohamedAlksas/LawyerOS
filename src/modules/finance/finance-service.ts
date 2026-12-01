@@ -609,6 +609,38 @@ async function computeMatterFinanceSummaryInternal(
     transactions,
   };
 }
+async function lockScopedClientMatterParty(
+  tx: Prisma.TransactionClient,
+  clientMatterPartyId: string,
+  matterId: string
+): Promise<{ id: string; matterId: string; partyId: string; role: string }> {
+  const clientLinks = await tx.$queryRaw<
+    Array<{ id: string; matterId: string; partyId: string; role: string }>
+  >`
+    SELECT "id", "matterId", "partyId", "role"
+    FROM public."matter_party"
+    WHERE "id" = ${clientMatterPartyId}
+      AND "matterId" = ${matterId}
+    FOR UPDATE
+  `;
+  const clientLink = clientLinks[0];
+  if (clientLink) {
+    return clientLink;
+  }
+
+  const existingLink = await tx.matterParty.findUnique({
+    where: { id: clientMatterPartyId },
+    select: { matterId: true },
+  });
+  if (!existingLink) {
+    throw new NotFoundError('رابط الموكل بالملف غير موجود.');
+  }
+  if (existingLink.matterId !== matterId) {
+    throw new ScopeMismatchError('الموكل المحدد لا يتبع ملف هذه القضية.');
+  }
+  throw new ConcurrencyConflictError();
+}
+
 export async function saveFeeAgreementDraft(
   actor: Actor,
   rawInput: SaveFeeAgreementDraftInput,
@@ -668,21 +700,11 @@ export async function saveFeeAgreementDraft(
         throw new MatterArchivedError();
       }
 
-      const clientLinks = await tx.$queryRaw<
-        Array<{ id: string; matterId: string; partyId: string; role: string }>
-      >`
-        SELECT "id", "matterId", "partyId", "role"
-        FROM "matter_party"
-        WHERE "id" = ${input.clientMatterPartyId}
-        FOR UPDATE
-      `;
-      const clientLink = clientLinks[0];
-      if (!clientLink) {
-        throw new NotFoundError('رابط الموكل بالملف غير موجود.');
-      }
-      if (clientLink.matterId !== input.matterId) {
-        throw new ScopeMismatchError('الموكل المحدد لا يتبع ملف هذه القضية.');
-      }
+      const clientLink = await lockScopedClientMatterParty(
+        tx,
+        input.clientMatterPartyId,
+        input.matterId
+      );
       if (clientLink.role !== 'CLIENT') {
         throw new FinanceValidationError('الطرف المحدد في اتفاق الأتعاب يجب أن يكون موكلاً في الملف.');
       }
@@ -691,7 +713,7 @@ export async function saveFeeAgreementDraft(
         SELECT "id", "archivedAt"
         FROM "party"
         WHERE "id" = ${clientLink.partyId}
-        FOR NO KEY UPDATE
+        FOR SHARE
       `;
       const party = partyRows[0];
       if (!party || party.archivedAt !== null) {
@@ -719,14 +741,22 @@ export async function saveFeeAgreementDraft(
           SELECT "id", "matter_id", "status"::text, "version", "agreement_document_id"
           FROM "fee_agreement"
           WHERE "id" = ${input.feeAgreementId}
+            AND "matter_id" = ${input.matterId}
           FOR UPDATE
         `;
         existing = existingRows[0] ?? null;
         if (!existing) {
-          throw new NotFoundError('مسودة اتفاق الأتعاب غير موجودة.');
-        }
-        if (existing.matter_id !== input.matterId) {
-          throw new ScopeMismatchError('اتفاق الأتعاب لا يتبع ملف القضية المحدد.');
+          const existingScope = await tx.feeAgreement.findUnique({
+            where: { id: input.feeAgreementId },
+            select: { matterId: true },
+          });
+          if (!existingScope) {
+            throw new NotFoundError('مسودة اتفاق الأتعاب غير موجودة.');
+          }
+          if (existingScope.matterId !== input.matterId) {
+            throw new ScopeMismatchError('اتفاق الأتعاب لا يتبع ملف القضية المحدد.');
+          }
+          throw new ConcurrencyConflictError();
         }
         if (existing.status === 'APPROVED') {
           throw new AlreadyPostedError();
@@ -742,6 +772,7 @@ export async function saveFeeAgreementDraft(
       if (
         existing &&
         existing.agreement_document_id !== null &&
+        input.agreementDocumentId !== undefined &&
         input.agreementDocumentId !== existing.agreement_document_id
       ) {
         assertAuthorized(actor, 'READ_DOCUMENTS');
@@ -963,7 +994,7 @@ export async function approveFeeAgreement(
         SELECT "id", "archivedAt"
         FROM public."party"
         WHERE "id" = ${clientLink.partyId}
-        FOR NO KEY UPDATE
+        FOR SHARE
       `;
       const party = clientPartyRows[0];
       if (!party || party.archivedAt !== null) {
@@ -1238,7 +1269,19 @@ export async function postTransaction(
         feeChargeId: a.feeChargeId,
         amountPiastres: a.amountPiastres,
       })),
-    lines: input.lines ?? null,
+    lines: input.lines
+      ? [...input.lines]
+          .map((l) => ({
+            accountType: l.accountType ?? null,
+            side: l.side,
+            amountPiastres: l.amountPiastres,
+          }))
+          .sort((a, b) => {
+            const ka = `${a.side}:${a.accountType ?? ''}:${a.amountPiastres}`;
+            const kb = `${b.side}:${b.accountType ?? ''}:${b.amountPiastres}`;
+            return ka < kb ? -1 : ka > kb ? 1 : 0;
+          })
+      : null,
   };
 
   const prisma = getDb(options);
@@ -1272,21 +1315,11 @@ export async function postTransaction(
         throw new MatterArchivedError();
       }
 
-      const clientLinks = await tx.$queryRaw<
-        Array<{ id: string; matterId: string; partyId: string; role: string }>
-      >`
-        SELECT "id", "matterId", "partyId", "role"
-        FROM "matter_party"
-        WHERE "id" = ${input.clientMatterPartyId}
-        FOR UPDATE
-      `;
-      const clientLink = clientLinks[0];
-      if (!clientLink) {
-        throw new NotFoundError('رابط الموكل بالملف غير موجود.');
-      }
-      if (clientLink.matterId !== input.matterId) {
-        throw new ScopeMismatchError('الموكل المحدد لا يتبع ملف هذه القضية.');
-      }
+      const clientLink = await lockScopedClientMatterParty(
+        tx,
+        input.clientMatterPartyId,
+        input.matterId
+      );
       if (clientLink.role !== 'CLIENT') {
         throw new FinanceValidationError('الطرف المخصص له السداد يجب أن يكون موكلاً في الملف.');
       }
@@ -1482,17 +1515,25 @@ export async function postTransaction(
       });
 
       await tx.moneyAllocation.createMany({
-        data: input.allocations.map((alloc) => {
-          const charge = chargeById.get(alloc.feeChargeId)!;
-          return {
-            settlementLineId: creditLineId,
-            receivableLineId: charge.receivable_line_id,
-            amountPiastres: BigInt(alloc.amountPiastres),
-            currency: EGP_CURRENCY,
-            action: 'APPLY',
-            createdById: actor.id,
-          };
-        }),
+        data: input.allocations
+          .map((alloc) => {
+            const charge = chargeById.get(alloc.feeChargeId)!;
+            return {
+              settlementLineId: creditLineId,
+              receivableLineId: charge.receivable_line_id,
+              amountPiastres: BigInt(alloc.amountPiastres),
+              currency: EGP_CURRENCY,
+              action: 'APPLY' as const,
+              createdById: actor.id,
+            };
+          })
+          .sort((a, b) =>
+            a.receivableLineId < b.receivableLineId
+              ? -1
+              : a.receivableLineId > b.receivableLineId
+                ? 1
+                : 0
+          ),
       });
 
       const feeSumRows = await tx.$queryRaw<Array<{ fees_remaining: string }>>`
@@ -2154,9 +2195,51 @@ export async function listFinanceOverview(
         });
       }
 
-      const recentTransactions = selectedMatterSummary
-        ? selectedMatterSummary.transactions.slice(0, 30)
-        : await loadTransactionsDTO(tx, { status: 'POSTED' }, 30);
+      const txOrConditions: Prisma.MoneyTransactionWhereInput[] = [];
+      if (qRaw) {
+        txOrConditions.push({ description: { contains: qRaw, mode: 'insensitive' } });
+        txOrConditions.push({ reference: { contains: qRaw, mode: 'insensitive' } });
+        if (qDigits && qDigits !== qRaw) {
+          txOrConditions.push({ description: { contains: qDigits, mode: 'insensitive' } });
+          txOrConditions.push({ reference: { contains: qDigits, mode: 'insensitive' } });
+        }
+        if (qDigits) {
+          txOrConditions.push({
+            receipt: { receiptNumber: { contains: qDigits, mode: 'insensitive' } },
+          });
+          txOrConditions.push({ matter: { fileCode: { contains: qDigits, mode: 'insensitive' } } });
+        }
+        if (qNorm) {
+          txOrConditions.push({
+            matter: { titleNormalized: { contains: qNorm, mode: 'insensitive' } },
+          });
+          txOrConditions.push({
+            payerParty: { nameNormalized: { contains: qNorm, mode: 'insensitive' } },
+          });
+          txOrConditions.push({
+            lines: {
+              some: {
+                clientMatterParty: {
+                  party: { nameNormalized: { contains: qNorm, mode: 'insensitive' } },
+                },
+              },
+            },
+          });
+        }
+      }
+
+      const recentTransactions =
+        selectedMatterSummary && !qRaw
+          ? selectedMatterSummary.transactions.slice(0, 30)
+          : await loadTransactionsDTO(
+              tx,
+              {
+                status: 'POSTED',
+                ...(params.matterId ? { matterId: params.matterId } : {}),
+                ...(txOrConditions.length > 0 ? { OR: txOrConditions } : {}),
+              },
+              30
+            );
 
       return {
         currency: EGP_CURRENCY,

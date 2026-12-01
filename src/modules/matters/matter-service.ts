@@ -952,7 +952,7 @@ export async function updateMatter(
       // If transitioning to ACTIVE, enforce client check
       if (input.status === 'ACTIVE') {
         const clientCount = await tx.matterParty.count({
-          where: { matterId: input.id, role: 'CLIENT' },
+          where: { matterId: input.id, role: 'CLIENT', party: { archivedAt: null } },
         });
         if (clientCount === 0) {
           throw new LastClientRequiredError('لا يمكن تفعيل الملف بدون وجود موكل نشط واحد على الأقل.');
@@ -3473,7 +3473,7 @@ export async function reopenMatter(
 
       // Check client presence to determine target status (ACTIVE if client present, else DRAFT)
       const clientCount = await tx.matterParty.count({
-        where: { matterId: input.matterId, role: 'CLIENT' },
+        where: { matterId: input.matterId, role: 'CLIENT', party: { archivedAt: null } },
       });
       const restoredStatus = clientCount > 0 ? 'ACTIVE' : 'DRAFT';
 
