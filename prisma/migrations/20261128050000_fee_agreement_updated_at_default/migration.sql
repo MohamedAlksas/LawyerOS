@@ -1,0 +1,1 @@
+ALTER TABLE public."fee_agreement" ALTER COLUMN "updated_at" SET DEFAULT CURRENT_TIMESTAMP;

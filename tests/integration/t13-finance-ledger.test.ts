@@ -2681,6 +2681,19 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       '2027-03-01',
       null,
     ]);
+
+    // 4. Archiving a matter excludes its open charges when matterId is omitted, while totals retain archived balances
+    const beforeArchiveOv = await listFinanceOverview(owner, {});
+    expect(beforeArchiveOv.openCharges.some((c) => c.matterId === ordMatterId)).toBe(true);
+    await archiveMatter(owner, {
+      matterId: ordMatterId,
+      reason: 'أرشفة للتحقق من استبعاد المستحقات المفتوحة في العرض العام',
+      expectedVersion: ordMatter.matter.version,
+      idempotencyKey: `ord-archive-${crypto.randomUUID()}`,
+    });
+    const afterArchiveOv = await listFinanceOverview(owner, {});
+    expect(afterArchiveOv.openCharges.some((c) => c.matterId === ordMatterId)).toBe(false);
+    expect(afterArchiveOv.totals).toEqual(beforeArchiveOv.totals);
   });
 
   it('T13-AUDIT-FOLLOWUP-GUARDS: Enforces 20261128020000 DB triggers/checks and Track A service/HTTP guards', async () => {

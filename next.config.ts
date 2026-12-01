@@ -52,10 +52,6 @@ const nextConfig: NextConfig = {
         source: '/:path((?!api/documents/[^/]+/content(?:/.*)?$).*)',
         headers: PAGE_SECURITY_HEADERS,
       },
-      {
-        source: '/api/documents/:id/content',
-        headers: [{ key: 'X-Frame-Options', value: 'SAMEORIGIN' }],
-      },
       ...NO_STORE_PATHS.map((source) => ({ source, headers: NO_STORE_HEADER })),
     ];
   },

@@ -19,6 +19,8 @@ import {
 } from '@/modules/matters/matter-types';
 import { parseQueryBooleanParam, parseQueryIntegerParam } from '@/modules/scheduling/deadline-http';
 import { SchedulingValidationError } from '@/modules/scheduling/hearing-types';
+import { financeError } from '@/modules/finance/finance-errors';
+import { statusFromFinanceErrorCode } from '@/modules/finance/finance-http';
 
 describe('Audit fixes unit regressions', () => {
   describe('extractRawTokens', () => {
@@ -377,11 +379,13 @@ describe('Audit fixes unit regressions', () => {
       );
       expect(frameDenyRule).toBeDefined();
       expect(frameDenyRule!.source).toContain('!api/documents/[^/]+/content');
-      const docContentRule = rules.find((r) => r.source === '/api/documents/:id/content');
-      expect(docContentRule?.headers).toContainEqual({
-        key: 'X-Frame-Options',
-        value: 'SAMEORIGIN',
-      });
+      expect(rules.some((r) => r.source === '/api/documents/:id/content')).toBe(false);
+    });
+
+    it('maps TransactionWriteConflict to CONCURRENCY_CONFLICT (409)', () => {
+      const err = financeError({ kind: 'TransactionWriteConflict' });
+      expect(err).toMatchObject({ success: false, code: 'CONCURRENCY_CONFLICT' });
+      expect(statusFromFinanceErrorCode(err.success ? undefined : err.code)).toBe(409);
     });
   });
 });

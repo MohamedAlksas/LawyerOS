@@ -1240,7 +1240,7 @@ model FeeAgreement {
   notes                 String?            @map("notes")
   version               Int                @default(1) @map("version")
   createdAt             DateTime           @default(now()) @db.Timestamptz(3) @map("created_at")
-  updatedAt             DateTime           @updatedAt @db.Timestamptz(3) @map("updated_at")
+  updatedAt             DateTime           @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
   createdById           String             @map("created_by_id")
   updatedById           String             @map("updated_by_id")
 

@@ -1913,8 +1913,8 @@ export async function authorizeDownload(
     },
   });
 
-  const isInlinePdf =
-    effectiveDisposition === 'inline' && detectedMime === 'application/pdf';
+  const isInline = effectiveDisposition === 'inline';
+  const isInlinePdf = isInline && detectedMime === 'application/pdf';
   const contentSecurityPolicy = isInlinePdf
     ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
     : "default-src 'none'; sandbox; frame-ancestors 'self'";
@@ -1929,6 +1929,7 @@ export async function authorizeDownload(
     'Cache-Control': 'private, no-store, max-age=0',
     Pragma: 'no-cache',
     'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': isInline ? 'SAMEORIGIN' : 'DENY',
     'Content-Security-Policy': contentSecurityPolicy,
   };
 

@@ -28,6 +28,9 @@ function isPgConcurrencyOrDeadlockError(error: unknown, depth = 0): boolean {
   if (!error || typeof error !== 'object' || depth > 5) return false;
   const record = error as Record<string, unknown>;
 
+  if (record.kind === 'TransactionWriteConflict') {
+    return true;
+  }
   if (typeof record.code === 'string') {
     if (record.code === 'P2034' || PG_CONCURRENCY_SQLSTATES.has(record.code)) {
       return true;

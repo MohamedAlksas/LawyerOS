@@ -1449,7 +1449,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const deployRes = runPrismaCli(['migrate', 'deploy'], db.url);
       expect(deployRes.status, deployRes.stderr).toBe(0);
 
-      // Verify ALL SEVEN T13 migrations recorded with finished_at IS NOT NULL
+      // Verify ALL EIGHT T13 migrations recorded with finished_at IS NOT NULL
       const expectedT13Migrations = [
         '20261127000000_t13_balanced_ledger_fees_receipts',
         '20261127010000_t13_fee_agreement_status_guard',
@@ -1458,6 +1458,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         '20261128020000_t13_audit_hardening_followup',
         '20261128030000_t13_draft_tx_matter_parity',
         '20261128040000_t13_after_update_parity_guards',
+        '20261128050000_fee_agreement_updated_at_default',
       ];
       const migRows = await db.pool.query(
         `SELECT migration_name, finished_at
@@ -1499,6 +1500,16 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         ORDER BY table_name;
       `);
       expect(tables.rows).toHaveLength(8);
+
+      const updatedAtDefaultRes = await db.pool.query<{ column_default: string | null }>(
+        `SELECT column_default
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'fee_agreement'
+           AND column_name = 'updated_at'`
+      );
+      expect(updatedAtDefaultRes.rows).toHaveLength(1);
+      expect(updatedAtDefaultRes.rows[0].column_default).not.toBeNull();
 
       // Verify partial unique indexes and new T13 integrity/query indexes
       const expectedIndexes = [

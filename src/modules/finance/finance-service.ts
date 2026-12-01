@@ -2088,6 +2088,9 @@ export async function listFinanceOverview(
         ];
         if (params.matterId) {
           sqlConditions.push(Prisma.sql`fc."matter_id" = ${params.matterId}`);
+        } else {
+          sqlConditions.push(Prisma.sql`m."archivedAt" IS NULL`);
+          sqlConditions.push(Prisma.sql`m."status" <> 'ARCHIVED'::"MatterStatus"`);
         }
         if (qRaw) {
           const likeRaw = `%${escapeSqlLike(qRaw)}%`;

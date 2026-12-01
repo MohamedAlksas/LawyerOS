@@ -336,6 +336,19 @@ export function FinanceWorkspace({
     });
   };
 
+  const focusFrozenRetry = (retryTestId: string, fallbackTestId?: string) => {
+    requestAnimationFrame(() => {
+      const target =
+        document.querySelector<HTMLElement>(`[data-testid="${retryTestId}"]`) ??
+        (fallbackTestId ? document.querySelector<HTMLElement>(`[data-testid="${fallbackTestId}"]`) : null) ??
+        errorBannerRef.current;
+      if (target) {
+        target.scrollIntoView({ block: 'nearest' });
+        target.focus();
+      }
+    });
+  };
+
   const refreshOverview = async (
     matterFilter: string,
     activeStatementClientId: string | null = loadedStatement?.scope.clientMatterPartyId ?? null
@@ -541,11 +554,13 @@ export function FinanceWorkspace({
         setFrozenDraftPayload(payload);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         setActionError('انتهت الجلسة. افتح صفحة تسجيل الدخول وأعد المحاولة دون فقدان البيانات.');
+        focusFrozenRetry('retry-draft-button', 'fallback-retry-draft-button');
         return;
       }
       if (!res.ok || !json?.success) {
         if (res.status >= 500 || isUncertainMutationOutcome(json?.code)) {
           setFrozenDraftPayload(payload);
+          focusFrozenRetry('retry-draft-button', 'fallback-retry-draft-button');
         } else {
           setFrozenDraftPayload(null);
           setDraftIdempotencyKey(createClientIdempotencyKey());
@@ -579,6 +594,7 @@ export function FinanceWorkspace({
     } catch {
       setFrozenDraftPayload(payload);
       setActionError('انقطع الاتصال أثناء حفظ مسودة الاتفاق. أعد المحاولة بنفس البيانات دون تكرار.');
+      focusFrozenRetry('retry-draft-button', 'fallback-retry-draft-button');
     } finally {
       saveDraftSubmittingRef.current = false;
       setIsSavingDraft(false);
@@ -701,11 +717,13 @@ export function FinanceWorkspace({
         setFrozenApprovePayload(payload);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         setActionError('انتهت الجلسة أثناء اعتماد الاتفاق. سجل الدخول وأعد المحاولة بنفس الطلب.');
+        focusFrozenRetry('retry-approve-button', 'fallback-retry-approve-button');
         return;
       }
       if (!res.ok || !json?.success) {
         if (res.status >= 500 || isUncertainMutationOutcome(json?.code)) {
           setFrozenApprovePayload(payload);
+          focusFrozenRetry('retry-approve-button', 'fallback-retry-approve-button');
         } else {
           setFrozenApprovePayload(null);
           setApproveIdempotencyKey(createClientIdempotencyKey());
@@ -738,6 +756,7 @@ export function FinanceWorkspace({
     } catch {
       setFrozenApprovePayload(payload);
       setActionError('انقطع الاتصال أثناء اعتماد الاتفاق. يمكنك إعادة المحاولة بنفس الطلب دون تكرار.');
+      focusFrozenRetry('retry-approve-button', 'fallback-retry-approve-button');
     } finally {
       approveSubmittingRef.current = false;
       setIsApproving(false);
@@ -789,7 +808,8 @@ export function FinanceWorkspace({
           <EgpAmount piastres={ag.totalAmountPiastres} />).
         </>
       );
-      focusFirstErrorTarget({});
+      const firstInstAmtId = approveInstallments[0] ? `inst-amt-${approveInstallments[0].key}` : null;
+      focusFirstErrorTarget(firstInstAmtId ? { [firstInstAmtId]: 'sum' } : {});
       return;
     }
 
@@ -873,11 +893,13 @@ export function FinanceWorkspace({
         setFrozenPaymentPayload(payload);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس المفتاح.');
+        focusFrozenRetry('retry-payment-button', 'inline-retry-payment-button');
         return;
       }
       if (!res.ok || !json?.success) {
         if (res.status >= 500 || isUncertainMutationOutcome(json?.code)) {
           setFrozenPaymentPayload(payload);
+          focusFrozenRetry('retry-payment-button', 'inline-retry-payment-button');
         } else {
           // Validation / over-allocation error: release frozen payload so user can fix input with a fresh key
           setFrozenPaymentPayload(null);
@@ -923,6 +945,7 @@ export function FinanceWorkspace({
     } catch {
       setFrozenPaymentPayload(payload);
       setActionError('انقطع الاتصال قبل تأكيد الحفظ. اضغط "إعادة المحاولة بنفس الطلب" لضمان عدم التكرار.');
+      focusFrozenRetry('retry-payment-button', 'inline-retry-payment-button');
     } finally {
       paymentSubmittingRef.current = false;
       setIsPostingPayment(false);
@@ -975,7 +998,12 @@ export function FinanceWorkspace({
 
     if (payEligibleCharges.length === 0 || resolvedAllocations.length === 0) {
       setActionError('يرجى تحديد البند أو القسط المخصص له هذه الدفعة.');
-      focusFirstErrorTarget({});
+      const firstAllocId = payEligibleCharges[0] ? `alloc-${payEligibleCharges[0].id}` : null;
+      focusFirstErrorTarget(
+        firstAllocId
+          ? { [firstAllocId]: 'alloc', 'pay-amount-egp-input': 'amount' }
+          : { 'pay-amount-egp-input': 'amount' }
+      );
       return;
     }
     if (!parsedPaymentAmount || effectiveAllocTotal !== parsedPaymentAmount) {
@@ -1530,7 +1558,7 @@ export function FinanceWorkspace({
                     ))}
                   </select>
                   {fieldErrors['draft-matter-select'] && (
-                    <p id="draft-matter-select-error" role="alert" className="text-xs text-[#A4262C]">
+                    <p id="draft-matter-select-error" className="text-xs text-[#A4262C]">
                       {fieldErrors['draft-matter-select']}
                     </p>
                   )}
@@ -1562,7 +1590,7 @@ export function FinanceWorkspace({
                   ))}
                 </select>
                 {fieldErrors['draft-client-select'] && (
-                  <p id="draft-client-select-error" role="alert" className="text-xs text-[#A4262C]">
+                  <p id="draft-client-select-error" className="text-xs text-[#A4262C]">
                     {fieldErrors['draft-client-select']}
                   </p>
                 )}
@@ -1589,7 +1617,7 @@ export function FinanceWorkspace({
                   className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 />
                 {fieldErrors['draft-description-input'] && (
-                  <p id="draft-description-input-error" role="alert" className="text-xs text-[#A4262C]">
+                  <p id="draft-description-input-error" className="text-xs text-[#A4262C]">
                     {fieldErrors['draft-description-input']}
                   </p>
                 )}
@@ -1616,7 +1644,7 @@ export function FinanceWorkspace({
                   className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 />
                 {fieldErrors['draft-total-egp-input'] && (
-                  <p id="draft-total-egp-input-error" role="alert" className="text-xs text-[#A4262C]">
+                  <p id="draft-total-egp-input-error" className="text-xs text-[#A4262C]">
                     {fieldErrors['draft-total-egp-input']}
                   </p>
                 )}
@@ -1639,7 +1667,7 @@ export function FinanceWorkspace({
                   className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 />
                 {fieldErrors['draft-date-input'] && (
-                  <p id="draft-date-input-error" role="alert" className="text-xs text-[#A4262C]">
+                  <p id="draft-date-input-error" className="text-xs text-[#A4262C]">
                     {fieldErrors['draft-date-input']}
                   </p>
                 )}
@@ -1666,7 +1694,7 @@ export function FinanceWorkspace({
                   ))}
                 </select>
                 {fieldErrors['draft-method-select'] && (
-                  <p id="draft-method-select-error" role="alert" className="text-xs text-[#A4262C]">
+                  <p id="draft-method-select-error" className="text-xs text-[#A4262C]">
                     {fieldErrors['draft-method-select']}
                   </p>
                 )}
@@ -1685,7 +1713,7 @@ export function FinanceWorkspace({
                   className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 />
                 {fieldErrors['draft-notes-input'] && (
-                  <p id="draft-notes-input-error" role="alert" className="text-xs text-[#A4262C]">
+                  <p id="draft-notes-input-error" className="text-xs text-[#A4262C]">
                     {fieldErrors['draft-notes-input']}
                   </p>
                 )}
@@ -1938,7 +1966,7 @@ export function FinanceWorkspace({
                               className="w-full px-2.5 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                             />
                             {fieldErrors[`inst-desc-${row.key}`] && (
-                              <p id={`inst-desc-${row.key}-error`} role="alert" className="text-xs text-[#A4262C]">
+                              <p id={`inst-desc-${row.key}-error`} className="text-xs text-[#A4262C]">
                                 {fieldErrors[`inst-desc-${row.key}`]}
                               </p>
                             )}
@@ -1966,7 +1994,7 @@ export function FinanceWorkspace({
                               className="w-full px-2.5 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                             />
                             {fieldErrors[`inst-amt-${row.key}`] && (
-                              <p id={`inst-amt-${row.key}-error`} role="alert" className="text-xs text-[#A4262C]">
+                              <p id={`inst-amt-${row.key}-error`} className="text-xs text-[#A4262C]">
                                 {fieldErrors[`inst-amt-${row.key}`]}
                               </p>
                             )}
@@ -2036,7 +2064,7 @@ export function FinanceWorkspace({
                           className="px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                         />
                         {fieldErrors['approve-tx-date'] && (
-                          <p id="approve-tx-date-error" role="alert" className="text-xs text-[#A4262C]">
+                          <p id="approve-tx-date-error" className="text-xs text-[#A4262C]">
                             {fieldErrors['approve-tx-date']}
                           </p>
                         )}
@@ -2179,7 +2207,7 @@ export function FinanceWorkspace({
                       ))}
                     </select>
                     {fieldErrors['pay-matter-select'] && (
-                      <p id="pay-matter-select-error" role="alert" className="text-xs text-[#A4262C]">
+                      <p id="pay-matter-select-error" className="text-xs text-[#A4262C]">
                         {fieldErrors['pay-matter-select']}
                       </p>
                     )}
@@ -2214,7 +2242,7 @@ export function FinanceWorkspace({
                     ))}
                   </select>
                   {fieldErrors['pay-client-select'] && (
-                    <p id="pay-client-select-error" role="alert" className="text-xs text-[#A4262C]">
+                    <p id="pay-client-select-error" className="text-xs text-[#A4262C]">
                       {fieldErrors['pay-client-select']}
                     </p>
                   )}
@@ -2245,7 +2273,7 @@ export function FinanceWorkspace({
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                   />
                   {fieldErrors['pay-amount-egp-input'] && (
-                    <p id="pay-amount-egp-input-error" role="alert" className="text-xs text-[#A4262C]">
+                    <p id="pay-amount-egp-input-error" className="text-xs text-[#A4262C]">
                       {fieldErrors['pay-amount-egp-input']}
                     </p>
                   )}
@@ -2277,7 +2305,7 @@ export function FinanceWorkspace({
                     ))}
                   </select>
                   {fieldErrors['pay-method-select'] && (
-                    <p id="pay-method-select-error" role="alert" className="text-xs text-[#A4262C]">
+                    <p id="pay-method-select-error" className="text-xs text-[#A4262C]">
                       {fieldErrors['pay-method-select']}
                     </p>
                   )}
@@ -2304,7 +2332,7 @@ export function FinanceWorkspace({
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                   />
                   {fieldErrors['pay-date-input'] && (
-                    <p id="pay-date-input-error" role="alert" className="text-xs text-[#A4262C]">
+                    <p id="pay-date-input-error" className="text-xs text-[#A4262C]">
                       {fieldErrors['pay-date-input']}
                     </p>
                   )}
@@ -2330,7 +2358,7 @@ export function FinanceWorkspace({
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                   />
                   {fieldErrors['pay-reference-input'] && (
-                    <p id="pay-reference-input-error" role="alert" className="text-xs text-[#A4262C]">
+                    <p id="pay-reference-input-error" className="text-xs text-[#A4262C]">
                       {fieldErrors['pay-reference-input']}
                     </p>
                   )}
@@ -2358,7 +2386,7 @@ export function FinanceWorkspace({
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                   />
                   {fieldErrors['pay-description-input'] && (
-                    <p id="pay-description-input-error" role="alert" className="text-xs text-[#A4262C]">
+                    <p id="pay-description-input-error" className="text-xs text-[#A4262C]">
                       {fieldErrors['pay-description-input']}
                     </p>
                   )}
@@ -2424,7 +2452,7 @@ export function FinanceWorkspace({
                           className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                         />
                         {fieldErrors[`alloc-${ch.id}`] && (
-                          <p id={`alloc-${ch.id}-error`} role="alert" className="text-xs text-[#A4262C]">
+                          <p id={`alloc-${ch.id}-error`} className="text-xs text-[#A4262C]">
                             {fieldErrors[`alloc-${ch.id}`]}
                           </p>
                         )}
