@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { spawn, execFile, spawnSync, type ChildProcess } from 'node:child_process';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
 
 function runPrismaMigrateDeploy(dbUrl: string) {
@@ -88,7 +89,9 @@ async function waitForCondition(
 }
 
 function spawnWorkerChild(dbUrl: string, restoreMode: boolean) {
-  const tsxCli = path.resolve(process.cwd(), 'node_modules/tsx/dist/cli.mjs');
+  const tsxLoaderUrl = pathToFileURL(
+    path.resolve(process.cwd(), 'node_modules/tsx/dist/loader.mjs')
+  ).href;
   const workerEntry = path.resolve(process.cwd(), 'src/worker/index.ts');
   const childEnv: Record<string, string | undefined> = { ...process.env };
   delete childEnv.VITEST;
@@ -101,7 +104,7 @@ function spawnWorkerChild(dbUrl: string, restoreMode: boolean) {
       ? process.env.DATABASE_URL
       : fallbackDevUrl;
 
-  const child = spawn(process.execPath, [tsxCli, workerEntry], {
+  const child = spawn(process.execPath, ['--import', tsxLoaderUrl, workerEntry], {
     cwd: process.cwd(),
     detached: process.platform !== 'win32',
     windowsHide: true,
