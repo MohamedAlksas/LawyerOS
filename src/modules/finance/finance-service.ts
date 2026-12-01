@@ -16,7 +16,7 @@ import {
 } from '@/lib/idempotency';
 import { normalizeArabicDigits, normalizeArabicText } from '@/lib/normalization';
 import { assertLinkableDocument } from '@/modules/documents/document-service';
-import { assertAuthorized } from '@/modules/identity/authorize';
+import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { getCairoYear } from '@/modules/matters/file-code-allocator';
 import { allocateReceiptNumber } from './receipt-allocator';
@@ -287,7 +287,7 @@ async function computeNetAllocatedMap(
 async function loadFeeAgreementsDTO(
   tx: Prisma.TransactionClient | PrismaClient,
   where: Prisma.FeeAgreementWhereInput,
-  pagination?: { skip?: number; take?: number }
+  options?: { skip?: number; take?: number; canReadDocuments?: boolean }
 ): Promise<FeeAgreementDTO[]> {
   const rows = await tx.feeAgreement.findMany({
     where,
@@ -304,12 +304,13 @@ async function loadFeeAgreementsDTO(
       },
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    ...(pagination?.skip !== undefined ? { skip: pagination.skip } : {}),
-    ...(pagination?.take !== undefined ? { take: pagination.take } : {}),
+    ...(options?.skip !== undefined ? { skip: options.skip } : {}),
+    ...(options?.take !== undefined ? { take: options.take } : {}),
   });
 
   const receivableLineIds = rows.flatMap((ag) => ag.charges.map((c) => c.receivableLineId));
   const allocatedMap = await computeNetAllocatedMap(tx, receivableLineIds);
+  const canReadDocuments = options?.canReadDocuments ?? true;
 
   return rows.map((ag) => ({
     id: ag.id,
@@ -324,7 +325,7 @@ async function loadFeeAgreementsDTO(
     currency: EGP_CURRENCY,
     agreementDate: formatUtcDateToIsoDate(ag.agreementDate) ?? '',
     chargingMethod: ag.chargingMethod,
-    agreementDocumentId: ag.agreementDocumentId,
+    agreementDocumentId: canReadDocuments ? ag.agreementDocumentId : null,
     status: ag.status,
     approvedTransactionId: ag.approvedTransactionId,
     approvedAt: ag.approvedAt ? ag.approvedAt.toISOString() : null,
@@ -525,7 +526,8 @@ function applyLineToBucket(
 
 async function computeMatterFinanceSummaryInternal(
   tx: Prisma.TransactionClient | PrismaClient,
-  matterId: string
+  matterId: string,
+  canReadDocuments: boolean = true
 ): Promise<MatterFinanceSummaryDTO> {
   const matter = await tx.matter.findUnique({
     where: { id: matterId },
@@ -582,7 +584,7 @@ async function computeMatterFinanceSummaryInternal(
     };
   });
 
-  const agreements = await loadFeeAgreementsDTO(tx, { matterId });
+  const agreements = await loadFeeAgreementsDTO(tx, { matterId }, { canReadDocuments });
   const charges = agreements
     .filter((ag) => ag.status === 'APPROVED')
     .flatMap((ag) => ag.charges);
@@ -859,7 +861,8 @@ export async function saveFeeAgreementDraft(
         { simulateFailure: options?.simulateFailure }
       );
 
-      const [dto] = await loadFeeAgreementsDTO(tx, { id: agreementId });
+      const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+      const [dto] = await loadFeeAgreementsDTO(tx, { id: agreementId }, { canReadDocuments });
       return {
         value: dto,
         resultType: 'FeeAgreement',
@@ -872,7 +875,8 @@ export async function saveFeeAgreementDraft(
       };
     },
     async (tx, resultId) => {
-      const [dto] = await loadFeeAgreementsDTO(tx, { id: resultId });
+      const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+      const [dto] = await loadFeeAgreementsDTO(tx, { id: resultId }, { canReadDocuments });
       if (!dto) throw new NotFoundError('اتفاق الأتعاب غير موجود.');
       return dto;
     }
@@ -1150,7 +1154,8 @@ export async function approveFeeAgreement(
         { simulateFailure: options?.simulateFailure }
       );
 
-      const [feeAgreement] = await loadFeeAgreementsDTO(tx, { id: ag.id });
+      const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+      const [feeAgreement] = await loadFeeAgreementsDTO(tx, { id: ag.id }, { canReadDocuments });
       const [transaction] = await loadTransactionsDTO(tx, { id: moneyTx.id });
 
       return {
@@ -1169,7 +1174,8 @@ export async function approveFeeAgreement(
       };
     },
     async (tx, resultId) => {
-      const [feeAgreement] = await loadFeeAgreementsDTO(tx, { id: resultId });
+      const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+      const [feeAgreement] = await loadFeeAgreementsDTO(tx, { id: resultId }, { canReadDocuments });
       if (!feeAgreement || !feeAgreement.approvedTransactionId) {
         throw new NotFoundError('اتفاق الأتعاب المعتمد غير موجود.');
       }
@@ -1666,7 +1672,12 @@ export async function postTransaction(
       if (!transaction) {
         throw new NotFoundError('الحركة المالية غير موجودة.');
       }
-      const matterSummary = await computeMatterFinanceSummaryInternal(tx, posted.matterId);
+      const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+      const matterSummary = await computeMatterFinanceSummaryInternal(
+        tx,
+        posted.matterId,
+        canReadDocuments
+      );
       return {
         transaction,
         receipt: posted.receipt,
@@ -1685,8 +1696,9 @@ export async function getMatterFinanceSummary(
   assertActorAuthorized(actor, 'READ_FINANCE');
   const validMatterId = assertValidUuid(matterId, 'ملف القضية');
   const prisma = getDb(options);
+  const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   return prisma.$transaction(
-    (tx) => computeMatterFinanceSummaryInternal(tx, validMatterId),
+    (tx) => computeMatterFinanceSummaryInternal(tx, validMatterId, canReadDocuments),
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }
   );
 }
@@ -1901,10 +1913,12 @@ export async function listFinanceOverview(
   const params = parsed.data;
   const prisma = getDb(options);
 
+  const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+
   return prisma.$transaction(
     async (tx) => {
       const selectedMatterSummary = params.matterId
-        ? await computeMatterFinanceSummaryInternal(tx, params.matterId)
+        ? await computeMatterFinanceSummaryInternal(tx, params.matterId, canReadDocuments)
         : null;
 
       let totals: FinanceOverviewDTO['totals'];
@@ -2020,6 +2034,12 @@ export async function listFinanceOverview(
             charges: { some: { description: { contains: qDigits, mode: 'insensitive' } } },
           });
         }
+        if (qNorm && qNorm !== qRaw && qNorm !== qDigits) {
+          qOrConditions.push({ description: { contains: qNorm, mode: 'insensitive' } });
+          qOrConditions.push({
+            charges: { some: { description: { contains: qNorm, mode: 'insensitive' } } },
+          });
+        }
         if (qDigits) {
           qOrConditions.push({ matter: { fileCode: { contains: qDigits, mode: 'insensitive' } } });
         }
@@ -2085,6 +2105,10 @@ export async function listFinanceOverview(
           }
           if (qNorm) {
             const likeNorm = `%${escapeSqlLike(qNorm)}%`;
+            if (qNorm !== qRaw && qNorm !== qDigits) {
+              sqlOrClauses.push(Prisma.sql`fa."description" ILIKE ${likeNorm} ESCAPE '\\'`);
+              sqlOrClauses.push(Prisma.sql`fc."description" ILIKE ${likeNorm} ESCAPE '\\'`);
+            }
             sqlOrClauses.push(Prisma.sql`m."titleNormalized" ILIKE ${likeNorm} ESCAPE '\\'`);
             sqlOrClauses.push(Prisma.sql`p."nameNormalized" ILIKE ${likeNorm} ESCAPE '\\'`);
           }
@@ -2095,7 +2119,11 @@ export async function listFinanceOverview(
 
         const [count, pagedAgreements, openChargeRows] = await Promise.all([
           tx.feeAgreement.count({ where: agreementWhere }),
-          loadFeeAgreementsDTO(tx, agreementWhere, { skip, take: params.limit }),
+          loadFeeAgreementsDTO(tx, agreementWhere, {
+            skip,
+            take: params.limit,
+            canReadDocuments,
+          }),
           tx.$queryRaw<
             Array<{
               id: string;
@@ -2197,11 +2225,34 @@ export async function listFinanceOverview(
 
       const txOrConditions: Prisma.MoneyTransactionWhereInput[] = [];
       if (qRaw) {
-        txOrConditions.push({ description: { contains: qRaw, mode: 'insensitive' } });
-        txOrConditions.push({ reference: { contains: qRaw, mode: 'insensitive' } });
+        const pushTxTextTerm = (term: string) => {
+          txOrConditions.push({ description: { contains: term, mode: 'insensitive' } });
+          txOrConditions.push({ reference: { contains: term, mode: 'insensitive' } });
+          txOrConditions.push({
+            lines: {
+              some: {
+                OR: [
+                  { feeCharge: { description: { contains: term, mode: 'insensitive' } } },
+                  {
+                    settlementAllocations: {
+                      some: {
+                        receivableLine: {
+                          feeCharge: { description: { contains: term, mode: 'insensitive' } },
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+          });
+        };
+        pushTxTextTerm(qRaw);
         if (qDigits && qDigits !== qRaw) {
-          txOrConditions.push({ description: { contains: qDigits, mode: 'insensitive' } });
-          txOrConditions.push({ reference: { contains: qDigits, mode: 'insensitive' } });
+          pushTxTextTerm(qDigits);
+        }
+        if (qNorm && qNorm !== qRaw && qNorm !== qDigits) {
+          pushTxTextTerm(qNorm);
         }
         if (qDigits) {
           txOrConditions.push({

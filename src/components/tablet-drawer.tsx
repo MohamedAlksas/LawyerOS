@@ -6,6 +6,11 @@ import { GuardedLink as Link, useCanLeavePage } from './navigation-guard';
 import { usePathname } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
 import {
+  isTopmostModalLayer,
+  registerModalLayer,
+  unregisterModalLayer,
+} from './productivity/productivity-ui-types';
+import {
   IconCalendar,
   IconDashboard,
   IconDeadline,
@@ -35,6 +40,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [layerId] = useState(() => Symbol('tablet-drawer'));
   const isMaintainer = userRole === 'MAINTAINER';
   const prevPathnameRef = useRef(pathname);
 
@@ -62,6 +68,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
     if (!isOpen) return;
 
     const previouslyFocused = triggerRef?.current || (document.activeElement as HTMLElement | null);
+    registerModalLayer(layerId, drawerRef.current);
 
     const frameId = requestAnimationFrame(() => {
       closeButtonRef.current?.focus();
@@ -89,14 +96,18 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
     };
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isTopmostModalLayer(layerId)) return;
+      const drawer = drawerRef.current;
+      if (!drawer || drawer.closest('[hidden]') !== null || drawer.getClientRects().length === 0) return;
+
       if (e.key === 'Escape') {
         e.preventDefault();
         handleCloseRef.current();
         return;
       }
 
-      if (e.key === 'Tab' && drawerRef.current) {
-        const focusableElements = drawerRef.current.querySelectorAll<HTMLElement>(
+      if (e.key === 'Tab') {
+        const focusableElements = drawer.querySelectorAll<HTMLElement>(
           'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
         );
         if (focusableElements.length === 0) return;
@@ -105,12 +116,12 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
         const lastElement = focusableElements[focusableElements.length - 1];
 
         if (e.shiftKey) {
-          if (document.activeElement === firstElement || !drawerRef.current.contains(document.activeElement)) {
+          if (document.activeElement === firstElement || !drawer.contains(document.activeElement)) {
             e.preventDefault();
             lastElement?.focus();
           }
         } else {
-          if (document.activeElement === lastElement || !drawerRef.current.contains(document.activeElement)) {
+          if (document.activeElement === lastElement || !drawer.contains(document.activeElement)) {
             e.preventDefault();
             firstElement?.focus();
           }
@@ -123,9 +134,12 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
     return () => {
       cancelAnimationFrame(frameId);
       document.removeEventListener('keydown', handleKeyDown);
-      restoreFocus();
+      unregisterModalLayer(layerId);
+      requestAnimationFrame(() => {
+        restoreFocus();
+      });
     };
-  }, [isOpen, triggerRef]);
+  }, [isOpen, triggerRef, layerId]);
 
   if (!isOpen) return null;
 

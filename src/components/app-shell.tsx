@@ -12,6 +12,7 @@ import { TabletDrawer } from './tablet-drawer';
 import { MobileBottomNav } from './mobile-bottom-nav';
 import { SessionExpiredAlert } from './session-expired-alert';
 import { NavigationGuardProvider } from './navigation-guard';
+import { setDrawerShellInert } from './productivity/productivity-ui-types';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -69,6 +70,11 @@ export function AppShell({ children }: AppShellProps) {
     pathname.startsWith('/login') ||
     pathname.startsWith('/verify') ||
     pathname.startsWith('/offline');
+
+  useEffect(() => {
+    setDrawerShellInert(!isPublicAuthPage && isDrawerOpen);
+    return () => setDrawerShellInert(false);
+  }, [isPublicAuthPage, isDrawerOpen]);
 
   useLayoutEffect(() => {
     const nav = mobileNavRef.current;
@@ -243,8 +249,6 @@ export function AppShell({ children }: AppShellProps) {
     <NavigationGuardProvider>
       <div
         id="app-shell-content"
-        inert={isDrawerOpen ? true : undefined}
-        aria-hidden={isDrawerOpen ? true : undefined}
         className="min-h-screen flex flex-col bg-[#F4F6F7] text-[#172A35] overflow-x-clip max-w-full"
       >
         {/* 1. Skip to Content Link */}

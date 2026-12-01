@@ -1162,7 +1162,7 @@ export async function linkMatterParty(
           partyId: input.partyId,
           role: input.role,
           isPrimaryContact: Boolean(input.isPrimaryContact),
-          billingEnabled: Boolean(input.billingEnabled),
+          billingEnabled: input.role === 'CLIENT' ? Boolean(input.billingEnabled) : false,
           notes: input.notes?.trim() ?? null,
           version: 1,
           createdById: actor.id,
@@ -1354,10 +1354,18 @@ export async function updateMatterParty(
         SELECT "id", "matterId", "partyId", "role", "isPrimaryContact", "billingEnabled", "notes", "version"
         FROM "matter_party"
         WHERE "id" = ${input.id}
+          AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
 
-      if (!existing || existing.matterId !== input.matterId) {
+      if (!existing) {
+        const foreignCheck = await tx.matterParty.findUnique({
+          where: { id: input.id },
+          select: { matterId: true },
+        });
+        if (foreignCheck && foreignCheck.matterId !== input.matterId) {
+          throw new CrossMatterLinkForbiddenError('طرف الملف لا يتبع ملف القضية المحدد.');
+        }
         throw new NotFoundError('طرف الملف غير موجود.');
       }
 
@@ -1439,7 +1447,8 @@ export async function updateMatterParty(
         data: {
           role: input.role,
           isPrimaryContact: input.isPrimaryContact ?? existing.isPrimaryContact,
-          billingEnabled: input.billingEnabled ?? existing.billingEnabled,
+          billingEnabled:
+            input.role === 'CLIENT' ? (input.billingEnabled ?? existing.billingEnabled) : false,
           notes: input.notes !== undefined ? (input.notes?.trim() ?? null) : existing.notes,
           version: nextVersion,
           updatedById: actor.id,
@@ -1576,9 +1585,17 @@ export async function unlinkMatterParty(
         SELECT "id", "matterId", "partyId", "role", "version"
         FROM "matter_party"
         WHERE "id" = ${input.id}
+          AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
-      if (!existing || existing.matterId !== input.matterId) {
+      if (!existing) {
+        const foreignCheck = await tx.matterParty.findUnique({
+          where: { id: input.id },
+          select: { matterId: true },
+        });
+        if (foreignCheck && foreignCheck.matterId !== input.matterId) {
+          throw new CrossMatterLinkForbiddenError('طرف الملف لا يتبع ملف القضية المحدد.');
+        }
         throw new NotFoundError('طرف الملف غير موجود.');
       }
 

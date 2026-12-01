@@ -791,6 +791,9 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
     await expect(page.getByTestId('frozen-payment-banner')).toBeVisible();
     await expect(page.getByTestId('inline-retry-payment-button')).toBeVisible();
     await page.getByTestId('inline-reset-frozen-payment-button').click();
+    await expect(promptDialog).toBeVisible();
+    await page.getByTestId('finance-prompt-confirm-button').click();
+    await expect(promptDialog).toBeHidden();
     await expect(page.getByTestId('frozen-payment-banner')).toBeHidden();
 
     // 3. SESSION_INACTIVE response triggers FinanceWorkspace session-expired recovery & recheck-session

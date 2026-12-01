@@ -372,8 +372,13 @@ describe('Audit fixes unit regressions', () => {
       expect(pageCspRule!.source).toContain('!api/documents/[^/]+/content');
       expect(pageCspRule!.source).not.toBe('/(.*)');
 
-      const contentFrameRule = rules.find((r) => r.source === '/api/documents/:id/content');
-      expect(contentFrameRule?.headers).toContainEqual({
+      const frameDenyRule = rules.find((r) =>
+        r.headers.some((h) => h.key === 'X-Frame-Options' && h.value === 'DENY')
+      );
+      expect(frameDenyRule).toBeDefined();
+      expect(frameDenyRule!.source).toContain('!api/documents/[^/]+/content');
+      const docContentRule = rules.find((r) => r.source === '/api/documents/:id/content');
+      expect(docContentRule?.headers).toContainEqual({
         key: 'X-Frame-Options',
         value: 'SAMEORIGIN',
       });

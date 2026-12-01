@@ -1226,9 +1226,15 @@ describe('T11 Integration Tests: Private Upload, ADR 0003 Validation, Atomic Fin
 
     const headerRules = await nextConfig.headers!();
     const globalRule = headerRules.find((r) => r.source === '/(.*)');
-    const contentFrameRule = headerRules.find((r) => r.source === '/api/documents/:id/content');
-    expect(globalRule?.headers.find((h) => h.key === 'X-Frame-Options')?.value).toBe('DENY');
-    expect(contentFrameRule?.headers.find((h) => h.key === 'X-Frame-Options')?.value).toBe('SAMEORIGIN');
+    const frameDenyRule = headerRules.find((r) =>
+      r.headers.some((h) => h.key === 'X-Frame-Options' && h.value === 'DENY')
+    );
+    expect(globalRule?.headers.find((h) => h.key === 'Cross-Origin-Resource-Policy')?.value).toBe('same-origin');
+    expect(frameDenyRule?.source).toContain('!api/documents/[^/]+/content');
+    expect(headerRules.find((r) => r.source === '/api/documents/:id/content')?.headers).toContainEqual({
+      key: 'X-Frame-Options',
+      value: 'SAMEORIGIN',
+    });
     expect(headerRules.some((r) => r.source === '/documents')).toBe(true);
     expect(headerRules.some((r) => r.source === '/documents/:path*')).toBe(true);
 

@@ -1449,7 +1449,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const deployRes = runPrismaCli(['migrate', 'deploy'], db.url);
       expect(deployRes.status, deployRes.stderr).toBe(0);
 
-      // Verify ALL SIX T13 migrations recorded with finished_at IS NOT NULL
+      // Verify ALL SEVEN T13 migrations recorded with finished_at IS NOT NULL
       const expectedT13Migrations = [
         '20261127000000_t13_balanced_ledger_fees_receipts',
         '20261127010000_t13_fee_agreement_status_guard',
@@ -1457,6 +1457,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         '20261128010000_t13_ledger_allocation_agreement_guards',
         '20261128020000_t13_audit_hardening_followup',
         '20261128030000_t13_draft_tx_matter_parity',
+        '20261128040000_t13_after_update_parity_guards',
       ];
       const migRows = await db.pool.query(
         `SELECT migration_name, finished_at
@@ -1698,6 +1699,57 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       } finally {
         await mismatchClient.query('ROLLBACK').catch(() => {});
         mismatchClient.release();
+      }
+
+      // 1b-2) fee_charge.amount_piastres <> money_line.amount_piastres fails deferred parity guard at COMMIT
+      const lineMismatchTxId = crypto.randomUUID();
+      const lineMismatchRecvLine1Id = crypto.randomUUID();
+      const lineMismatchRecvLine2Id = crypto.randomUUID();
+      const lineMismatchAgId = crypto.randomUUID();
+      const lineMismatchClient = await db.pool.connect();
+      try {
+        await lineMismatchClient.query('BEGIN');
+        await lineMismatchClient.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'DRAFT', CURRENT_DATE, 'EGP', 60000, 'قيد اختلاف القسط والسطر', $2, $3)`,
+          [lineMismatchTxId, matterId, userId]
+        );
+        await lineMismatchClient.query(
+          `INSERT INTO public."money_line"
+             (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $4, $5, 'DEBIT', 20000, 'EGP', $7, $8),
+                  ($2, $4, $5, 'DEBIT', 40000, 'EGP', $7, $8),
+                  ($3, $4, $6, 'CREDIT', 60000, 'EGP', $7, $8)`,
+          [lineMismatchRecvLine1Id, lineMismatchRecvLine2Id, crypto.randomUUID(), lineMismatchTxId, recvAcctId, basisAcctId, matterId, mpId]
+        );
+        await lineMismatchClient.query(
+          `INSERT INTO public."fee_agreement"
+             (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, approved_transaction_id, approved_at, approved_by_id, version, created_by_id, updated_by_id, updated_at)
+           VALUES ($1, $2, $3, 'اتفاق اختلاف القسط والسطر', 60000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+          [lineMismatchAgId, matterId, mpId, lineMismatchTxId, userId]
+        );
+        await lineMismatchClient.query(
+          `INSERT INTO public."fee_charge"
+             (id, fee_agreement_id, matter_id, client_matter_party_id, installment_number, description, amount_piastres, currency, receivable_line_id, created_by_id)
+           VALUES ($1, $3, $4, $5, 1, 'قسط مطابق مؤقتاً 1', 20000, 'EGP', $6, $8),
+                  ($2, $3, $4, $5, 2, 'قسط مطابق مؤقتاً 2', 40000, 'EGP', $7, $8)`,
+          [crypto.randomUUID(), crypto.randomUUID(), lineMismatchAgId, matterId, mpId, lineMismatchRecvLine1Id, lineMismatchRecvLine2Id, userId]
+        );
+        await lineMismatchClient.query(
+          `UPDATE public."money_line" SET "amount_piastres" = 30000 WHERE "id" IN ($1, $2)`,
+          [lineMismatchRecvLine1Id, lineMismatchRecvLine2Id]
+        );
+        await lineMismatchClient.query(
+          `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
+          [lineMismatchTxId, userId]
+        );
+        await expect(lineMismatchClient.query('COMMIT')).rejects.toThrow(
+          /fee_charge rows for fee_agreement .* must match agreement/i
+        );
+      } finally {
+        await lineMismatchClient.query('ROLLBACK').catch(() => {});
+        lineMismatchClient.release();
       }
 
       // 1c) CANCELLED fee_agreement cannot be mutated or deleted at SQL level

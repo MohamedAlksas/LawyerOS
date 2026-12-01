@@ -8,8 +8,20 @@ import { AuthorizationError } from '@/modules/identity/types';
 import { getAuth, getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { getEnv } from '@/lib/env';
-import { openMatter, linkMatterParty, unlinkMatterParty, updateMatterParty } from '@/modules/matters/matter-service';
-import { ActiveObligationError, CrossMatterLinkForbiddenError } from '@/modules/matters/matter-types';
+import {
+  archiveMatter,
+  linkMatterParty,
+  openMatter,
+  reopenMatter,
+  unlinkMatterParty,
+  updateMatter,
+  updateMatterParty,
+} from '@/modules/matters/matter-service';
+import {
+  ActiveObligationError,
+  CrossMatterLinkForbiddenError,
+  LastClientRequiredError,
+} from '@/modules/matters/matter-types';
 import { DocumentValidationError } from '@/modules/documents/document-types';
 import { IdempotencyPayloadMismatchError } from '@/lib/idempotency';
 import { financeError } from '@/modules/finance/finance-errors';
@@ -3135,6 +3147,24 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     const stillLinked = await prisma.feeAgreement.findUniqueOrThrow({ where: { id: preservedDraft.id } });
     expect(stillLinked.agreementDocumentId).toBe(afDocId);
 
+    const realAuthorize = identityAuthorize.authorize;
+    const authzSpy = vi
+      .spyOn(identityAuthorize, 'authorize')
+      .mockImplementation((actorArg, perm) => {
+        if (perm === 'READ_DOCUMENTS') {
+          return false;
+        }
+        return realAuthorize(actorArg, perm);
+      });
+    try {
+      const redactedOverview = await listFinanceOverview(owner, { matterId: m1Id });
+      const redactedAgreement = redactedOverview.agreements.find((a) => a.id === preservedDraft.id);
+      expect(redactedAgreement).toBeDefined();
+      expect(redactedAgreement!.agreementDocumentId).toBeNull();
+    } finally {
+      authzSpy.mockRestore();
+    }
+
     // 9. listFinanceOverview q matching installment charges.description and canonical intent.lines order idempotency + recentTransactions filtering
     const chargeSearchOv = await listFinanceOverview(owner, { q: 'الاستئناف المميز' });
     expect(chargeSearchOv.agreements.some((a) => a.id === ag1App.feeAgreement.id)).toBe(true);
@@ -3226,5 +3256,61 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       })
     );
     expect(badLenRes.status).toBe(400);
+
+    for (const res of [
+      dupOverviewRes,
+      dupStatementRes,
+      emptyFetchSiteGetRes,
+      emptyFetchSitePostRes,
+      badLenRes,
+    ]) {
+      expect(res.headers.get('x-frame-options')).toBe('DENY');
+    }
+
+    // 11. Matter lifecycle guards: updateMatter & reopenMatter reject when sole CLIENT party is archived
+    const soleClientParty = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: 'موكل وحيد لاختبار الأرشفة',
+        nameNormalized: 'موكل وحيد لاختبار الارشفه',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const soleMatter = await openMatter(owner, {
+      title: 'ملف لاختبار أرشفة الموكل الوحيد',
+      kind: 'LITIGATION',
+      status: 'DRAFT',
+      initialClientId: soleClientParty.id,
+      idempotencyKey: `sole-open-${crypto.randomUUID()}`,
+    });
+    await prisma.party.update({
+      where: { id: soleClientParty.id },
+      data: { archivedAt: new Date() },
+    });
+    await expect(
+      updateMatter(owner, {
+        id: soleMatter.matter.id,
+        expectedVersion: soleMatter.matter.version,
+        title: soleMatter.matter.title,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        idempotencyKey: `sole-activate-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(LastClientRequiredError);
+
+    const archivedSole = await archiveMatter(owner, {
+      matterId: soleMatter.matter.id,
+      reason: 'أرشفة لاختبار منع إعادة الفتح بموكل مؤرشف',
+      expectedVersion: soleMatter.matter.version,
+      idempotencyKey: `sole-archive-${crypto.randomUUID()}`,
+    });
+    const reopenedSole = await reopenMatter(owner, {
+      matterId: soleMatter.matter.id,
+      reason: 'إعادة فتح مع موكل مؤرشف يعيدها إلى مسودة',
+      expectedVersion: archivedSole.version,
+      idempotencyKey: `sole-reopen-${crypto.randomUUID()}`,
+    });
+    expect(reopenedSole.status).toBe('DRAFT');
   });
 });

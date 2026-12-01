@@ -494,6 +494,7 @@ export function FinanceWorkspace({
     setShowDraftForm(false);
     setEditingAgreementId(null);
     setEditingAgreementVersion(null);
+    setDraftClientTouched(false);
     setDraftDescription('');
     setDraftTotalEgp('');
     setDraftDate(getCairoTodayDateString());
@@ -1254,6 +1255,82 @@ export function FinanceWorkspace({
         </div>
       )}
 
+      {frozenPaymentPayload && !(canWriteFinance && !effectiveReadOnly && allOpenCharges.length > 0) && (
+        <div
+          role="status"
+          data-testid="frozen-payment-fallback-banner"
+          className="p-3.5 bg-amber-50 border border-amber-200 text-[#7A4A00] rounded-[6px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden"
+        >
+          <span>
+            الحقول مقفلة مؤقتاً لحماية طلب الدفعة المعلق من التكرار. يمكنك إعادة المحاولة أو إلغاء وتعديل الدفعة.
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="fallback-retry-payment-button"
+              disabled={isPostingPayment}
+              aria-busy={isPostingPayment}
+              onClick={(e) => {
+                lastFocusRef.current = e.currentTarget;
+                void submitPaymentRequest(frozenPaymentPayload);
+              }}
+              className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+            >
+              إعادة المحاولة بنفس الطلب (دون تكرار)
+            </button>
+            <button
+              type="button"
+              data-testid="fallback-reset-frozen-payment-button"
+              disabled={isPostingPayment}
+              onClick={(e) => {
+                promptReturnFocusRef.current = e.currentTarget;
+                setPromptModal({ kind: 'confirmCancelFrozenPayment' });
+              }}
+              className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+            >
+              إلغاء وتعديل الدفعة
+            </button>
+          </div>
+        </div>
+      )}
+
+      {frozenDraftPayload && !(showDraftForm && canWriteFinance && !effectiveReadOnly) && (
+        <div
+          role="status"
+          data-testid="frozen-draft-fallback-banner"
+          className="p-3.5 bg-amber-50 border border-amber-200 text-[#7A4A00] rounded-[6px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden"
+        >
+          <span>
+            الحقول مقفلة مؤقتاً لحماية طلب المسودة المعلق من التكرار. يمكنك إعادة المحاولة بنفس الطلب أو بدء طلب جديد.
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              data-testid="fallback-retry-draft-button"
+              disabled={isSavingDraft}
+              aria-busy={isSavingDraft}
+              onClick={() => void submitDraftRequest(frozenDraftPayload)}
+              className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+            >
+              إعادة المحاولة بنفس الطلب (دون تكرار)
+            </button>
+            <button
+              type="button"
+              data-testid="fallback-reset-frozen-draft-button"
+              disabled={isSavingDraft}
+              onClick={() => {
+                setFrozenDraftPayload(null);
+                setDraftIdempotencyKey(createClientIdempotencyKey());
+                setActionError(null);
+              }}
+              className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+            >
+              بدء طلب جديد
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 1. S11 Three Separate Financial Sections */}
       <section aria-label="ملخص الأرصدة المالية" className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div
@@ -1355,6 +1432,7 @@ export function FinanceWorkspace({
                 } else {
                   setEditingAgreementId(null);
                   setEditingAgreementVersion(null);
+                  setDraftClientTouched(false);
                   setDraftDescription('');
                   setDraftTotalEgp('');
                   setDraftNotes('');
@@ -2057,10 +2135,9 @@ export function FinanceWorkspace({
                       type="button"
                       data-testid="inline-reset-frozen-payment-button"
                       disabled={isPostingPayment}
-                      onClick={() => {
-                        setFrozenPaymentPayload(null);
-                        setPaymentIdempotencyKey(createClientIdempotencyKey());
-                        setActionError(null);
+                      onClick={(e) => {
+                        promptReturnFocusRef.current = e.currentTarget;
+                        setPromptModal({ kind: 'confirmCancelFrozenPayment' });
                       }}
                       className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
                     >
