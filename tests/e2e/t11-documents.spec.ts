@@ -813,8 +813,9 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
         expect(readyContentRes.status()).toBe(200);
         expect(readyContentRes.headers()['cache-control']).toBe('private, no-store, max-age=0');
         expect(readyContentRes.headers()['x-content-type-options']).toBe('nosniff');
+        expect(readyContentRes.headers()['x-frame-options']).toBe('DENY');
         expect(readyContentRes.headers()['content-security-policy']).toContain(
-          "frame-ancestors 'self'"
+          "frame-ancestors 'none'"
         );
 
         const quarantinedRes = await ownerPage.request.get(
