@@ -113,6 +113,7 @@ export function DeadlinesView({
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const initialReviewTarget = initialReviewDeadlineId
     ? initialDeadlines.find((d) => d.id === initialReviewDeadlineId && d.status === 'DRAFT') ?? null
@@ -533,11 +534,64 @@ export function DeadlinesView({
     docsFetchNonce,
   ]);
 
+  const FROZEN_OTHER_OP_NOTICE =
+    'توجد عملية مجمّدة لموعد آخر لم يتأكد حفظها بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.';
+
+  const hasBlockingFrozenOp = (
+    target: { kind: 'new' } | { kind: 'draft' | 'date' | 'complete' | 'cancel'; deadlineId: string }
+  ): boolean => {
+    const draftOp = pendingDraftOpRef.current;
+    if (draftOp) {
+      const draftTargetId =
+        draftOp.kind === 'updateDraft' || draftOp.kind === 'confirm'
+          ? draftOp.payload.deadlineId
+          : draftOp.kind === 'updateAndConfirm'
+          ? draftOp.updatePayload.deadlineId
+          : null;
+      const matchesDraft =
+        target.kind === 'new'
+          ? draftTargetId === null
+          : target.kind === 'draft' && draftTargetId === target.deadlineId;
+      if (!matchesDraft) return true;
+    }
+    if (pendingDateOpRef.current && !(target.kind === 'date' && pendingDateOpRef.current.deadlineId === target.deadlineId)) {
+      return true;
+    }
+    if (pendingCompleteOpRef.current && !(target.kind === 'complete' && pendingCompleteOpRef.current.deadlineId === target.deadlineId)) {
+      return true;
+    }
+    if (frozenCancelRequest && !(target.kind === 'cancel' && frozenCancelRequest.deadlineId === target.deadlineId)) {
+      return true;
+    }
+    return false;
+  };
+
   const openNewDeadlineModal = () => {
+    if (hasBlockingFrozenOp({ kind: 'new' })) {
+      setStatusNotice(null);
+      setActionError(FROZEN_OTHER_OP_NOTICE);
+      return;
+    }
+    setActionError(null);
     setStatusNotice(null);
     setDocsLoadErrorByMatter({});
     const pending = pendingDraftOpRef.current;
     if (pending && (pending.kind === 'createDraft' || pending.kind === 'createAndConfirm')) {
+      const src = pending.kind === 'createDraft' ? pending.payload : pending.createPayload;
+      setEditingDeadline(null);
+      setTitle(src.title);
+      setMatterId(lockedMatterId ?? src.matterId ?? '');
+      setProceedingId(src.proceedingId ?? '');
+      setDueDate(src.dueDate ?? '');
+      setDueTime(src.dueTime ?? '');
+      setSource(src.source ?? '');
+      setBasisNotes(src.basisNotes ?? '');
+      setSourceDocumentId(src.sourceDocumentId ?? '');
+      setLawyerReviewed(pending.kind === 'createAndConfirm');
+      setIsFrozenDraftRetry(true);
+      setFrozenDraftKind(pending.kind);
+      setDraftConflictError(null);
+      setDraftFieldErrors({});
       setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
       setIsDraftModalOpen(true);
       return;
@@ -564,16 +618,48 @@ export function DeadlinesView({
   };
 
   const openExistingDraftModal = (deadline: DeadlineDTO) => {
+    if (hasBlockingFrozenOp({ kind: 'draft', deadlineId: deadline.id })) {
+      setStatusNotice(null);
+      setActionError(FROZEN_OTHER_OP_NOTICE);
+      return;
+    }
+    setActionError(null);
     setStatusNotice(null);
     setDocsLoadErrorByMatter({});
     const pending = pendingDraftOpRef.current;
-    const pendingId =
-      pending?.kind === 'updateDraft' || pending?.kind === 'confirm'
-        ? pending.payload.deadlineId
-        : pending?.kind === 'updateAndConfirm'
-        ? pending.updatePayload.deadlineId
-        : undefined;
-    if (pending && pendingId === deadline.id) {
+    if (
+      pending &&
+      (((pending.kind === 'updateDraft' || pending.kind === 'confirm') &&
+        pending.payload.deadlineId === deadline.id) ||
+        (pending.kind === 'updateAndConfirm' && pending.updatePayload.deadlineId === deadline.id))
+    ) {
+      const sourceFields = pending.kind === 'updateAndConfirm' ? pending.confirmPayload : pending.payload;
+      setEditingDeadline(deadline);
+      setTitle(
+        pending.kind === 'updateDraft'
+          ? pending.payload.title ?? deadline.title
+          : pending.kind === 'updateAndConfirm'
+          ? pending.updatePayload.title ?? deadline.title
+          : deadline.title
+      );
+      setMatterId(deadline.matterId);
+      setProceedingId(
+        pending.kind === 'updateDraft'
+          ? pending.payload.proceedingId ?? deadline.proceedingId ?? ''
+          : pending.kind === 'updateAndConfirm'
+          ? pending.updatePayload.proceedingId ?? deadline.proceedingId ?? ''
+          : deadline.proceedingId ?? ''
+      );
+      setDueDate(sourceFields.dueDate ?? deadline.dueDate ?? '');
+      setDueTime(sourceFields.dueTime ?? deadline.dueTime ?? '');
+      setSource(sourceFields.source ?? deadline.source ?? '');
+      setBasisNotes(sourceFields.basisNotes ?? deadline.basisNotes ?? '');
+      setSourceDocumentId(sourceFields.sourceDocumentId ?? deadline.sourceDocumentId ?? '');
+      setLawyerReviewed(pending.kind === 'confirm' || pending.kind === 'updateAndConfirm');
+      setIsFrozenDraftRetry(true);
+      setFrozenDraftKind(pending.kind);
+      setDraftConflictError(null);
+      setDraftFieldErrors({});
       setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
       setIsDraftModalOpen(true);
       return;
@@ -954,6 +1040,12 @@ export function DeadlinesView({
   };
 
   const openChangeDateModal = (deadline: DeadlineDTO) => {
+    if (hasBlockingFrozenOp({ kind: 'date', deadlineId: deadline.id })) {
+      setStatusNotice(null);
+      setActionError(FROZEN_OTHER_OP_NOTICE);
+      return;
+    }
+    setActionError(null);
     setStatusNotice(null);
     if (pendingDateOpRef.current && pendingDateOpRef.current.deadlineId === deadline.id) {
       setChangeDateTarget(deadline);
@@ -1068,6 +1160,12 @@ export function DeadlinesView({
   };
 
   const openCompleteModal = (deadline: DeadlineDTO) => {
+    if (hasBlockingFrozenOp({ kind: 'complete', deadlineId: deadline.id })) {
+      setStatusNotice(null);
+      setActionError(FROZEN_OTHER_OP_NOTICE);
+      return;
+    }
+    setActionError(null);
     setStatusNotice(null);
     if (pendingCompleteOpRef.current && pendingCompleteOpRef.current.deadlineId === deadline.id) {
       setCompleteTarget(deadline);
@@ -1177,6 +1275,12 @@ export function DeadlinesView({
   };
 
   const openCancelModal = (deadline: DeadlineDTO) => {
+    if (hasBlockingFrozenOp({ kind: 'cancel', deadlineId: deadline.id })) {
+      setStatusNotice(null);
+      setActionError(FROZEN_OTHER_OP_NOTICE);
+      return;
+    }
+    setActionError(null);
     setStatusNotice(null);
     if (frozenCancelRequest && frozenCancelRequest.deadlineId === deadline.id) {
       setCancelTarget(deadline);
@@ -1574,6 +1678,24 @@ export function DeadlinesView({
             onClick={() => setStatusNotice(null)}
             aria-label="إغلاق التنبيه"
             className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#176449]"
+          >
+            <span aria-hidden="true">✕</span>
+          </button>
+        </div>
+      )}
+
+      {actionError && (
+        <div
+          role="alert"
+          data-testid="deadline-action-error"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            aria-label="إغلاق رسالة الخطأ"
+            className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] flex items-center justify-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
           >
             <span aria-hidden="true">✕</span>
           </button>

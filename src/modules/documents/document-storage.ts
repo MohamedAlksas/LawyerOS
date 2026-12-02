@@ -420,7 +420,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
       source: DocumentStorageSource,
       maxBytes: number = MAX_DOCUMENT_BYTES
     ): Promise<WriteQuarantineResult> {
-      const targetPath = resolveSafeKeyPath(quarantineDir, quarantineKey);
+      const targetPath = resolveSafeKeyPath(quarantineDir, quarantineKey, rootDir);
       const targetDir = path.dirname(targetPath);
       await ensurePrivateDir(targetDir, rootDir);
 
@@ -600,7 +600,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async openReadyHandle(readyKey: string): Promise<OpenedReadyFile> {
-      const targetPath = resolveSafeKeyPath(readyDir, readyKey);
+      const targetPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
       const handle = await openSafeReadHandle(
         targetPath,
         () => new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.')
@@ -661,7 +661,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async readReadyStream(readyKey: string): Promise<Readable> {
-      const targetPath = resolveSafeKeyPath(readyDir, readyKey);
+      const targetPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
       const handle = await openSafeReadHandle(
         targetPath,
         () => new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.')
@@ -680,7 +680,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async readReadyBytes(readyKey: string): Promise<Buffer> {
-      const targetPath = resolveSafeKeyPath(readyDir, readyKey);
+      const targetPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
       const handle = await openSafeReadHandle(
         targetPath,
         () => new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.')
@@ -698,7 +698,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async exists(zone: 'quarantine' | 'ready', key: string): Promise<boolean> {
-      const targetPath = resolveSafeKeyPath(zoneBase(zone), key);
+      const targetPath = resolveSafeKeyPath(zoneBase(zone), key, rootDir);
       try {
         const st = await fs.promises.lstat(targetPath);
         return !st.isSymbolicLink() && st.isFile();
@@ -708,7 +708,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async stat(zone: 'quarantine' | 'ready', key: string): Promise<{ sizeBytes: number } | null> {
-      const targetPath = resolveSafeKeyPath(zoneBase(zone), key);
+      const targetPath = resolveSafeKeyPath(zoneBase(zone), key, rootDir);
       try {
         const st = await fs.promises.lstat(targetPath);
         if (st.isSymbolicLink() || !st.isFile()) return null;
@@ -719,12 +719,12 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async deleteQuarantine(quarantineKey: string): Promise<boolean> {
-      const targetPath = resolveSafeKeyPath(quarantineDir, quarantineKey);
+      const targetPath = resolveSafeKeyPath(quarantineDir, quarantineKey, rootDir);
       return await unlinkIfExists(targetPath);
     },
 
     async deleteReady(readyKey: string): Promise<boolean> {
-      const targetPath = resolveSafeKeyPath(readyDir, readyKey);
+      const targetPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
       return await unlinkIfExists(targetPath);
     },
 
@@ -772,7 +772,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async computeSha256(zone: 'quarantine' | 'ready', key: string): Promise<string | null> {
-      const targetPath = resolveSafeKeyPath(zoneBase(zone), key);
+      const targetPath = resolveSafeKeyPath(zoneBase(zone), key, rootDir);
       let handle: fs.promises.FileHandle;
       try {
         handle = await openSafeReadHandle(

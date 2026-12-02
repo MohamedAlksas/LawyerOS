@@ -564,6 +564,11 @@ export async function processClaimedReminderJob(
   const txResult = await prisma.$transaction(async (tx) => {
     await lockSourceHierarchyForReminder(tx, claimed.sourceType, claimed.sourceId);
 
+    const claimedEventType = reminderEventTypeFromSourceType(claimed.sourceType);
+    const preloadedEnabledRules = claimedEventType
+      ? await listEnabledRulesForEventType(tx, claimedEventType)
+      : null;
+
     const [lockedJob] = await tx.$queryRaw<
       Array<{
         id: string;
@@ -636,7 +641,10 @@ export async function processClaimedReminderJob(
 
     const eventType =
       reminderEventTypeFromSourceType(lockedJob.source_type) ?? live.eventType;
-    const enabledRules = await listEnabledRulesForEventType(tx, eventType);
+    const enabledRules =
+      preloadedEnabledRules !== null && eventType === claimedEventType
+        ? preloadedEnabledRules
+        : await listEnabledRulesForEventType(tx, eventType);
 
     const rulesWithInstants = enabledRules
       .map((rule) => ({

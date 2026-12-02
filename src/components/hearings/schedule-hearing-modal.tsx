@@ -115,6 +115,21 @@ export function ScheduleHearingModal({
         setError(res.error || 'تعذر جدولة الجلسة.');
         if (res.fieldErrors) {
           setFieldErrors(res.fieldErrors);
+          const fieldIdMap: Record<string, string> = {
+            hearingDate: 'schedule-hearing-date',
+            hearingTime: 'schedule-hearing-time',
+            locationRoom: 'schedule-hearing-room',
+            rollNumber: 'schedule-hearing-roll',
+            purpose: 'schedule-hearing-purpose',
+          };
+          const firstKey = Object.keys(res.fieldErrors)[0];
+          const targetId = firstKey ? fieldIdMap[firstKey] : undefined;
+          requestAnimationFrame(() => {
+            const target =
+              (targetId ? document.getElementById(targetId) : null) ??
+              (firstKey ? dialogRef.current?.querySelector<HTMLElement>(`[name="${CSS.escape(firstKey)}"]`) ?? null : null);
+            target?.focus();
+          });
         }
         return;
       }

@@ -251,6 +251,10 @@ export function TasksView({
   }, [lockedMatterId]);
 
   const openNewTaskModal = () => {
+    if (frozenUpdateTaskId) {
+      setActionError('يوجد تعديل مجمّد لمهمة أخرى لم يتأكد حفظه بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.');
+      return;
+    }
     setActionError(null);
     setStatusNotice(null);
     setEditingTask(null);
