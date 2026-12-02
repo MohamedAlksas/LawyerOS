@@ -68,6 +68,8 @@ import { productivityError } from '@/modules/productivity/productivity-errors';
 import { documentError } from '@/modules/documents/document-errors';
 import { addCairoDays, CalendarValidationError } from '@/lib/cairo-date';
 import { SchedulingValidationError } from '@/modules/scheduling/hearing-types';
+import { financeError } from '@/modules/finance/finance-errors';
+import { statusFromFinanceErrorCode } from '@/modules/finance/finance-http';
 
 describe('Audit fixes unit regressions', () => {
   describe('extractRawTokens', () => {
@@ -427,6 +429,20 @@ describe('Audit fixes unit regressions', () => {
       expect(frameDenyRule).toBeDefined();
       expect(frameDenyRule!.source).toContain('!api/documents/[^/]+/content');
       expect(rules.some((r) => r.source === '/api/documents/:id/content')).toBe(false);
+
+      for (const financeSource of ['/finance', '/finance/:path*']) {
+        const financeRule = rules.find((r) => r.source === financeSource);
+        expect(financeRule?.headers).toContainEqual({
+          key: 'Cache-Control',
+          value: 'private, no-store',
+        });
+      }
+    });
+
+    it('maps TransactionWriteConflict to CONCURRENCY_CONFLICT (409)', () => {
+      const err = financeError({ kind: 'TransactionWriteConflict' });
+      expect(err).toMatchObject({ success: false, code: 'CONCURRENCY_CONFLICT' });
+      expect(statusFromFinanceErrorCode(err.success ? undefined : err.code)).toBe(409);
     });
 
     it('enforces Sec-Fetch-Site allowlist and bounded 128 KiB JSON limits in deadline-http', async () => {

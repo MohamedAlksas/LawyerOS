@@ -1270,6 +1270,34 @@ export async function linkMatterParty(
   );
 }
 
+async function assertNoClientFinancialObligations(
+  tx: Prisma.TransactionClient,
+  matterPartyId: string
+): Promise<void> {
+  const linkedFeeAgreement = await tx.feeAgreement.findFirst({
+    where: { clientMatterPartyId: matterPartyId },
+    select: { id: true },
+  });
+  const linkedFeeCharge = await tx.feeCharge.findFirst({
+    where: { clientMatterPartyId: matterPartyId },
+    select: { id: true },
+  });
+  const linkedMoneyAccount = await tx.moneyAccount.findFirst({
+    where: { clientMatterPartyId: matterPartyId },
+    select: { id: true },
+  });
+  const linkedMoneyLine = await tx.moneyLine.findFirst({
+    where: { clientMatterPartyId: matterPartyId },
+    select: { id: true },
+  });
+
+  if (linkedFeeAgreement || linkedFeeCharge || linkedMoneyAccount || linkedMoneyLine) {
+    throw new ActiveObligationError(
+      'لا يمكن تعديل أو إزالة الموكل لوجود اتفاقات أتعاب أو قيود مالية مرتبطة به في هذا الملف.'
+    );
+  }
+}
+
 export async function updateMatterParty(
   actor: Actor,
   rawInput: UpdateMatterPartyInput,
@@ -1412,9 +1440,16 @@ export async function updateMatterParty(
           throw new ClientPoaDependencyError('لا يمكن تغيير صفة الموكل لوجود توكيل يخصه مرتبط بمستند تابع لهذا الملف.');
         }
 
+        await assertNoClientFinancialObligations(tx, input.id);
+
         if (matter.status === 'ACTIVE') {
           const otherClients = await tx.matterParty.count({
-            where: { matterId: input.matterId, role: 'CLIENT', id: { not: input.id }, party: { archivedAt: null } },
+            where: {
+              matterId: input.matterId,
+              role: 'CLIENT',
+              id: { not: input.id },
+              party: { archivedAt: null },
+            },
           });
           if (otherClients === 0) {
             throw new LastClientRequiredError();
@@ -1439,7 +1474,8 @@ export async function updateMatterParty(
         data: {
           role: input.role,
           isPrimaryContact: input.isPrimaryContact ?? existing.isPrimaryContact,
-          billingEnabled: input.role === 'CLIENT' ? (input.billingEnabled ?? existing.billingEnabled) : false,
+          billingEnabled:
+            input.role === 'CLIENT' ? (input.billingEnabled ?? existing.billingEnabled) : false,
           notes: input.notes !== undefined ? (input.notes?.trim() || null) : existing.notes,
           version: nextVersion,
           updatedById: actor.id,
@@ -1600,11 +1636,8 @@ export async function unlinkMatterParty(
             matterId: input.matterId,
             powerOfAttorney: { partyId: existing.partyId },
           },
+          select: { id: true },
         });
-        if (linkedPoas) {
-          throw new ClientPoaDependencyError('لا يمكن إزالة الموكل لوجود توكيلات مرتبطة بهذا الملف.');
-        }
-
         const poaDocumentDep = await tx.powerOfAttorney.findFirst({
           where: {
             partyId: existing.partyId,
@@ -1612,17 +1645,27 @@ export async function unlinkMatterParty(
           },
           select: { id: true },
         });
+        if (linkedPoas) {
+          throw new ClientPoaDependencyError('لا يمكن إزالة الموكل لوجود توكيلات مرتبطة بهذا الملف.');
+        }
         if (poaDocumentDep) {
           throw new ClientPoaDependencyError('لا يمكن إزالة الموكل لوجود توكيل يخصه مرتبط بمستند تابع لهذا الملف.');
         }
+      }
 
-        if (matter.status === 'ACTIVE') {
-          const otherClients = await tx.matterParty.count({
-            where: { matterId: input.matterId, role: 'CLIENT', id: { not: input.id }, party: { archivedAt: null } },
-          });
-          if (otherClients === 0) {
-            throw new LastClientRequiredError();
-          }
+      await assertNoClientFinancialObligations(tx, input.id);
+
+      if (existing.role === 'CLIENT' && matter.status === 'ACTIVE') {
+        const otherClients = await tx.matterParty.count({
+          where: {
+            matterId: input.matterId,
+            role: 'CLIENT',
+            id: { not: input.id },
+            party: { archivedAt: null },
+          },
+        });
+        if (otherClients === 0) {
+          throw new LastClientRequiredError();
         }
       }
 

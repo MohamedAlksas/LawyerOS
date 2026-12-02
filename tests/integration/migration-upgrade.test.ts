@@ -293,7 +293,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
   afterAll(async () => {
     await clearGlobalSingletons();
     if (dedicated) {
-      await dedicated.drop().catch(() => {});
+      await dedicated.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
     if (originalTestDatabaseUrl) {
       process.env.TEST_DATABASE_URL = originalTestDatabaseUrl;
@@ -576,8 +578,12 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(ambientSentinel.rows.length).toBe(1);
       expect(ambientSentinel.rows[0].note).toBe('SHOULD_REMAIN_UNMUTATED');
     } finally {
-      await targetDb.drop().catch(() => {});
-      await ambientFixtureDb.drop().catch(() => {});
+      await targetDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
+      await ambientFixtureDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 120000);
 
@@ -663,7 +669,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentFinal.rows.length).toBe(1);
       expect(sentFinal.rows[0].note).toBe('SENTINEL_SURVIVES_POST_DDL_FAILURE');
     } finally {
-      await recoveryDb.drop().catch(() => {});
+      await recoveryDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 90000);
 
@@ -707,7 +715,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
         expect(historyRows.rows.length).toBe(0);
       }
     } finally {
-      await mismatchedDb.drop().catch(() => {});
+      await mismatchedDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -754,7 +764,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_A_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -795,7 +807,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_B_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -840,7 +854,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_C_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -882,7 +898,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_R10_1_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -924,7 +942,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_R10_2_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -966,7 +986,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_R10_3_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -1008,7 +1030,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_R11_DOMAIN_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -1062,7 +1086,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       } else {
         process.env.PGOPTIONS = origPgOptions;
       }
-      await ambientDb.drop().catch(() => {});
+      await ambientDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 90000);
 
@@ -1195,7 +1221,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(newSession.rows.length).toBe(1);
       expect(newSession.rows[0].credentialVersion).toBe(2);
     } finally {
-      await upgradeDb.drop().catch(() => {});
+      await upgradeDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 90000);
 
@@ -1256,7 +1284,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sentinelCheck.rows.length).toBe(1);
       expect(sentinelCheck.rows[0].note).toBe('SENTINEL_R12_ICU_PRESERVED');
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -1324,7 +1354,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
         runIdentityBaseline({ targetUrl: reproDb.url, silent: true })
       ).rejects.toThrow(/Trigger 'trg_session_set_credential_version' is not enabled/);
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -1386,7 +1418,9 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
         await decoyClient.end();
       }
     } finally {
-      await reproDb.drop().catch(() => {});
+      await reproDb.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
     }
   }, 60000);
 
@@ -1582,3 +1616,598 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
   }, 60000);
 });
 
+describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
+  it('upgrades cleanly from prior T12 schema, preserves synthetic records, and enforces T13 constraints & triggers', async () => {
+    const db = await createDedicatedTestDatabase();
+    try {
+      const migrationsRoot = path.resolve(process.cwd(), 'prisma/migrations');
+      const priorMigrations = fs
+        .readdirSync(migrationsRoot)
+        .filter((name) => {
+          const sqlPath = path.join(migrationsRoot, name, 'migration.sql');
+          return fs.existsSync(sqlPath) && name < '20261127000000_t13_balanced_ledger_fees_receipts';
+        })
+        .sort();
+
+      expect(priorMigrations.length).toBeGreaterThanOrEqual(20);
+      expect(priorMigrations).toContain('20261126010000_t12_fk_index_hygiene');
+      expect(priorMigrations).toContain('20261126020000_t01_t12_audit_hardening');
+
+      for (const name of priorMigrations) {
+        const sql = fs.readFileSync(path.join(migrationsRoot, name, 'migration.sql'), 'utf-8');
+        await db.pool.query(sql);
+        const resolved = runPrismaCli(['migrate', 'resolve', '--applied', name], db.url);
+        expect(resolved.status, `${name}: ${resolved.stderr}`).toBe(0);
+      }
+
+      // Insert synthetic T12 records before T13 migration
+      const userId = crypto.randomUUID();
+      const partyId = crypto.randomUUID();
+      const matterId = crypto.randomUUID();
+      const mpId = crypto.randomUUID();
+
+      await db.pool.query(
+        `INSERT INTO public."user" (id, name, email, "emailVerified", role, "createdAt", "updatedAt")
+         VALUES ($1, 'محامي الترقية T13', $2, true, 'OWNER', NOW(), NOW())`,
+        [userId, `t13.upgrade.${userId.slice(0, 8)}@office.eg`]
+      );
+      await db.pool.query(
+        `INSERT INTO public."party" (id, kind, name, "nameNormalized", "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, 'PERSON', 'موكل الترقية التلقائية', 'موكل الترقيه التلقائيه', NOW(), NOW(), $2, $2)`,
+        [partyId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."matter" (id, "fileCode", title, "titleNormalized", kind, status, "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, '2026/9901', 'ملف ما قبل الترقية T13', 'ملف ما قبل الترقيه t13', 'LITIGATION', 'ACTIVE', NOW(), NOW(), $2, $2)`,
+        [matterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."matter_party" (id, "matterId", "partyId", role, "isPrimaryContact", "billingEnabled", "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, $2, $3, 'CLIENT', true, true, NOW(), NOW(), $4, $4)`,
+        [mpId, matterId, partyId, userId]
+      );
+
+      // Run prisma migrate deploy to apply T13 migration
+      const deployRes = runPrismaCli(['migrate', 'deploy'], db.url);
+      expect(deployRes.status, deployRes.stderr).toBe(0);
+
+      // Verify ALL TEN T13 migrations recorded with finished_at IS NOT NULL
+      const expectedT13Migrations = [
+        '20261127000000_t13_balanced_ledger_fees_receipts',
+        '20261127010000_t13_fee_agreement_status_guard',
+        '20261128000000_t13_ledger_integrity_and_indexes',
+        '20261128010000_t13_ledger_allocation_agreement_guards',
+        '20261128020000_t13_audit_hardening_followup',
+        '20261128030000_t13_draft_tx_matter_parity',
+        '20261128040000_t13_after_update_parity_guards',
+        '20261128050000_fee_agreement_updated_at_default',
+        '20261128060000_t13_fee_charge_deferred_parity',
+        '20261128070000_t13_fee_charge_parity_lock_and_message',
+      ];
+      const migRows = await db.pool.query(
+        `SELECT migration_name, finished_at
+         FROM _prisma_migrations
+         WHERE migration_name = ANY($1::text[])
+         ORDER BY migration_name`,
+        [expectedT13Migrations]
+      );
+      expect(migRows.rows).toHaveLength(expectedT13Migrations.length);
+      expect(migRows.rows.map((r: { migration_name: string }) => r.migration_name)).toEqual(
+        expectedT13Migrations
+      );
+      for (const row of migRows.rows) {
+        expect(row.finished_at).not.toBeNull();
+      }
+      const totalMigRes = await db.pool.query(
+        `SELECT COUNT(*)::int AS total FROM _prisma_migrations WHERE finished_at IS NOT NULL`
+      );
+      expect(totalMigRes.rows[0].total).toBe(priorMigrations.length + expectedT13Migrations.length);
+
+      // Verify pre-existing synthetic T12 records preserved
+      const preservedMp = await db.pool.query(
+        `SELECT id, "matterId", "partyId", role::text FROM public."matter_party" WHERE id = $1`,
+        [mpId]
+      );
+      expect(preservedMp.rows).toEqual([
+        { id: mpId, matterId, partyId, role: 'CLIENT' },
+      ]);
+
+      // Verify T13 tables exist
+      const tables = await db.pool.query(`
+        SELECT table_name FROM information_schema.tables
+        WHERE table_schema = 'public'
+          AND table_name IN (
+            'money_account', 'money_transaction', 'money_line',
+            'fee_agreement', 'fee_charge', 'money_allocation',
+            'receipt_sequence', 'receipt'
+          )
+        ORDER BY table_name;
+      `);
+      expect(tables.rows).toHaveLength(8);
+
+      const updatedAtDefaultRes = await db.pool.query<{ column_default: string | null }>(
+        `SELECT column_default
+         FROM information_schema.columns
+         WHERE table_schema = 'public'
+           AND table_name = 'fee_agreement'
+           AND column_name = 'updated_at'`
+      );
+      expect(updatedAtDefaultRes.rows).toHaveLength(1);
+      expect(updatedAtDefaultRes.rows[0].column_default).not.toBeNull();
+
+      // Verify partial unique indexes and new T13 integrity/query indexes
+      const expectedIndexes = [
+        'fee_agreement_created_at_idx',
+        'fee_agreement_status_created_at_idx',
+        'fee_charge_client_matter_party_id_idx',
+        'money_account_cash_clearing_key',
+        'money_account_client_matter_party_id_idx',
+        'money_account_matter_client_key',
+        'money_account_opening_bridge_key',
+        'money_line_client_matter_party_id_idx',
+        'money_transaction_status_transaction_date_created_at_idx',
+      ];
+      const idxRes = await db.pool.query(
+        `SELECT indexname FROM pg_indexes
+         WHERE schemaname = 'public'
+           AND indexname = ANY($1::text[])
+         ORDER BY indexname`,
+        [expectedIndexes]
+      );
+      expect(idxRes.rows.map((r: { indexname: string }) => r.indexname)).toEqual(expectedIndexes);
+
+      // Verify immutability, no-truncate, integrity & balanced constraint triggers are enabled
+      const expectedTriggers = [
+        'trg_fee_agreement_approved_immutable',
+        'trg_fee_agreement_charges_integrity',
+        'trg_fee_agreement_integrity',
+        'trg_fee_agreement_no_truncate',
+        'trg_fee_charge_agreement_integrity',
+        'trg_fee_charge_immutable',
+        'trg_fee_charge_integrity',
+        'trg_fee_charge_no_truncate',
+        'trg_matter_party_finance_immutable',
+        'trg_money_account_immutable',
+        'trg_money_account_integrity',
+        'trg_money_account_no_truncate',
+        'trg_money_allocation_bounds',
+        'trg_money_allocation_immutable',
+        'trg_money_allocation_integrity',
+        'trg_money_allocation_no_truncate',
+        'trg_money_line_balanced',
+        'trg_money_line_immutable',
+        'trg_money_line_integrity',
+        'trg_money_line_no_truncate',
+        'trg_money_transaction_balanced',
+        'trg_money_transaction_immutable',
+        'trg_money_transaction_matter_parity',
+        'trg_money_transaction_no_truncate',
+        'trg_money_transaction_reversal_guard',
+        'trg_receipt_immutable',
+        'trg_receipt_no_truncate',
+        'trg_receipt_sequence_immutable',
+        'trg_receipt_sequence_no_truncate',
+        'trg_receipt_transaction_guard',
+      ];
+      const triggers = await db.pool.query(
+        `SELECT tgname, tgenabled::text AS enabled
+         FROM pg_trigger
+         WHERE tgname = ANY($1::text[])
+         ORDER BY tgname`,
+        [expectedTriggers]
+      );
+      expect(triggers.rows.map((r: { tgname: string }) => r.tgname)).toEqual(expectedTriggers);
+      for (const row of triggers.rows) {
+        expect(row.enabled).toBe('O');
+      }
+
+      // Verify CHECK and unique index enforcement
+      await expect(
+        db.pool.query(
+          `INSERT INTO public."money_account" (id, type, currency) VALUES ($1, 'CASH_CLEARING', 'EGP')`,
+          [crypto.randomUUID()]
+        )
+      ).rejects.toThrow(/money_account_dimensions_check/i);
+
+      await expect(
+        db.pool.query(
+          `INSERT INTO public."money_account" (id, type, currency) VALUES ($1, 'OPENING_BRIDGE', 'USD')`,
+          [crypto.randomUUID()]
+        )
+      ).rejects.toThrow(/money_account_currency_check/i);
+
+      // Behavioral SQL enforcement on upgraded DB:
+      // 1) Insert balanced POSTED tx + APPROVED fee_agreement + matching fee_charge in same tx -> UPDATE(status/description/cancelled_at) & DELETE blocked
+      const recvAcctId = crypto.randomUUID();
+      const basisAcctId = crypto.randomUUID();
+      const recvLineId = crypto.randomUUID();
+      const txId = crypto.randomUUID();
+      const agId = crypto.randomUUID();
+
+      await db.pool.query(
+        `INSERT INTO public."money_account" (id, type, matter_id, client_matter_party_id, currency)
+         VALUES ($1, 'FEE_RECEIVABLE', $3, $4, 'EGP'),
+                ($2, 'FEE_BASIS', $3, $4, 'EGP')`,
+        [recvAcctId, basisAcctId, matterId, mpId]
+      );
+
+      const txClient = await db.pool.connect();
+      try {
+        await txClient.query('BEGIN');
+        await txClient.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'POSTED', CURRENT_DATE, 'EGP', 100000, 'قيد اختبار الترقية', $2, $3, NOW(), $3)`,
+          [txId, matterId, userId]
+        );
+        await txClient.query(
+          `INSERT INTO public."money_line"
+             (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $3, $4, 'DEBIT', 100000, 'EGP', $6, $7),
+                  ($2, $3, $5, 'CREDIT', 100000, 'EGP', $6, $7)`,
+          [recvLineId, crypto.randomUUID(), txId, recvAcctId, basisAcctId, matterId, mpId]
+        );
+        await txClient.query(
+          `INSERT INTO public."fee_agreement"
+             (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, approved_transaction_id, approved_at, approved_by_id, version, created_by_id, updated_by_id, updated_at)
+           VALUES ($1, $2, $3, 'اتفاق معتمد لاختبار الترقية', 100000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+          [agId, matterId, mpId, txId, userId]
+        );
+        await txClient.query(
+          `INSERT INTO public."fee_charge"
+             (id, fee_agreement_id, matter_id, client_matter_party_id, installment_number, description, amount_piastres, currency, receivable_line_id, created_by_id)
+           VALUES ($1, $2, $3, $4, 1, 'دفعة الترقية', 100000, 'EGP', $5, $6)`,
+          [crypto.randomUUID(), agId, matterId, mpId, recvLineId, userId]
+        );
+        await txClient.query('COMMIT');
+      } finally {
+        txClient.release();
+      }
+
+      // 1b) APPROVED fee_agreement with 0 fee_charge rows or mismatched sum raises at SQL level on COMMIT
+      const zeroChargeTxId = crypto.randomUUID();
+      const zeroChargeClient = await db.pool.connect();
+      try {
+        await zeroChargeClient.query('BEGIN');
+        await zeroChargeClient.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'POSTED', CURRENT_DATE, 'EGP', 100000, 'قيد بلا استحقاق', $2, $3, NOW(), $3)`,
+          [zeroChargeTxId, matterId, userId]
+        );
+        await zeroChargeClient.query(
+          `INSERT INTO public."money_line"
+             (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $3, $4, 'DEBIT', 100000, 'EGP', $6, $7),
+                  ($2, $3, $5, 'CREDIT', 100000, 'EGP', $6, $7)`,
+          [crypto.randomUUID(), crypto.randomUUID(), zeroChargeTxId, recvAcctId, basisAcctId, matterId, mpId]
+        );
+        await zeroChargeClient.query(
+          `INSERT INTO public."fee_agreement"
+             (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, approved_transaction_id, approved_at, approved_by_id, version, created_by_id, updated_by_id, updated_at)
+           VALUES ($1, $2, $3, 'اتفاق بدون أقساط', 100000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+          [crypto.randomUUID(), matterId, mpId, zeroChargeTxId, userId]
+        );
+        await expect(zeroChargeClient.query('COMMIT')).rejects.toThrow(
+          /requires SUM\(fee_charge\.amount_piastres\)/i
+        );
+      } finally {
+        await zeroChargeClient.query('ROLLBACK').catch(() => {});
+        zeroChargeClient.release();
+      }
+
+      const mismatchTxId = crypto.randomUUID();
+      const mismatchRecvLineId = crypto.randomUUID();
+      const mismatchAgId = crypto.randomUUID();
+      const mismatchClient = await db.pool.connect();
+      try {
+        await mismatchClient.query('BEGIN');
+        await mismatchClient.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'POSTED', CURRENT_DATE, 'EGP', 60000, 'قيد غير مطابق', $2, $3, NOW(), $3)`,
+          [mismatchTxId, matterId, userId]
+        );
+        await mismatchClient.query(
+          `INSERT INTO public."money_line"
+             (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $4, $5, 'DEBIT', 50000, 'EGP', $7, $8),
+                  ($2, $4, $5, 'DEBIT', 10000, 'EGP', $7, $8),
+                  ($3, $4, $6, 'CREDIT', 60000, 'EGP', $7, $8)`,
+          [mismatchRecvLineId, crypto.randomUUID(), crypto.randomUUID(), mismatchTxId, recvAcctId, basisAcctId, matterId, mpId]
+        );
+        await mismatchClient.query(
+          `INSERT INTO public."fee_agreement"
+             (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, approved_transaction_id, approved_at, approved_by_id, version, created_by_id, updated_by_id, updated_at)
+           VALUES ($1, $2, $3, 'اتفاق غير مطابق', 60000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+          [mismatchAgId, matterId, mpId, mismatchTxId, userId]
+        );
+        await mismatchClient.query(
+          `INSERT INTO public."fee_charge"
+             (id, fee_agreement_id, matter_id, client_matter_party_id, installment_number, description, amount_piastres, currency, receivable_line_id, created_by_id)
+           VALUES ($1, $2, $3, $4, 1, 'قسط ناقص', 50000, 'EGP', $5, $6)`,
+          [crypto.randomUUID(), mismatchAgId, matterId, mpId, mismatchRecvLineId, userId]
+        );
+        await expect(mismatchClient.query('COMMIT')).rejects.toThrow(
+          /requires SUM\(fee_charge\.amount_piastres\)/i
+        );
+      } finally {
+        await mismatchClient.query('ROLLBACK').catch(() => {});
+        mismatchClient.release();
+      }
+
+      // 1b-2) fee_charge.amount_piastres <> money_line.amount_piastres fails deferred parity guard at COMMIT
+      const lineMismatchTxId = crypto.randomUUID();
+      const lineMismatchRecvLine1Id = crypto.randomUUID();
+      const lineMismatchRecvLine2Id = crypto.randomUUID();
+      const lineMismatchAgId = crypto.randomUUID();
+      const lineMismatchClient = await db.pool.connect();
+      try {
+        await lineMismatchClient.query('BEGIN');
+        await lineMismatchClient.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'DRAFT', CURRENT_DATE, 'EGP', 60000, 'قيد اختلاف القسط والسطر', $2, $3)`,
+          [lineMismatchTxId, matterId, userId]
+        );
+        await lineMismatchClient.query(
+          `INSERT INTO public."money_line"
+             (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $4, $5, 'DEBIT', 20000, 'EGP', $7, $8),
+                  ($2, $4, $5, 'DEBIT', 40000, 'EGP', $7, $8),
+                  ($3, $4, $6, 'CREDIT', 60000, 'EGP', $7, $8)`,
+          [lineMismatchRecvLine1Id, lineMismatchRecvLine2Id, crypto.randomUUID(), lineMismatchTxId, recvAcctId, basisAcctId, matterId, mpId]
+        );
+        await lineMismatchClient.query(
+          `INSERT INTO public."fee_agreement"
+             (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, approved_transaction_id, approved_at, approved_by_id, version, created_by_id, updated_by_id, updated_at)
+           VALUES ($1, $2, $3, 'اتفاق اختلاف القسط والسطر', 60000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+          [lineMismatchAgId, matterId, mpId, lineMismatchTxId, userId]
+        );
+        await lineMismatchClient.query(
+          `INSERT INTO public."fee_charge"
+             (id, fee_agreement_id, matter_id, client_matter_party_id, installment_number, description, amount_piastres, currency, receivable_line_id, created_by_id)
+           VALUES ($1, $3, $4, $5, 1, 'قسط مطابق مؤقتاً 1', 20000, 'EGP', $6, $8),
+                  ($2, $3, $4, $5, 2, 'قسط مطابق مؤقتاً 2', 40000, 'EGP', $7, $8)`,
+          [crypto.randomUUID(), crypto.randomUUID(), lineMismatchAgId, matterId, mpId, lineMismatchRecvLine1Id, lineMismatchRecvLine2Id, userId]
+        );
+        await lineMismatchClient.query(
+          `UPDATE public."money_line" SET "amount_piastres" = 30000 WHERE "id" IN ($1, $2)`,
+          [lineMismatchRecvLine1Id, lineMismatchRecvLine2Id]
+        );
+        await lineMismatchClient.query(
+          `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
+          [lineMismatchTxId, userId]
+        );
+        await expect(lineMismatchClient.query('COMMIT')).rejects.toThrow(
+          /fee_charge rows for fee_agreement .* must match agreement/i
+        );
+      } finally {
+        await lineMismatchClient.query('ROLLBACK').catch(() => {});
+        lineMismatchClient.release();
+      }
+
+      // 1b-2b) Swapping DRAFT money_line side (DEBIT/CREDIT) before posting/approving fails parity guard at COMMIT
+      const sideSwapTxId = crypto.randomUUID();
+      const sideSwapRecvLineId = crypto.randomUUID();
+      const sideSwapBasisLineId = crypto.randomUUID();
+      const sideSwapAgId = crypto.randomUUID();
+      const sideSwapClient = await db.pool.connect();
+      try {
+        await sideSwapClient.query('BEGIN');
+        await sideSwapClient.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'DRAFT', CURRENT_DATE, 'EGP', 60000, 'قيد تبديل طرفي القيد في المسودة', $2, $3)`,
+          [sideSwapTxId, matterId, userId]
+        );
+        await sideSwapClient.query(
+          `INSERT INTO public."money_line"
+             (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $3, $4, 'DEBIT', 60000, 'EGP', $6, $7),
+                  ($2, $3, $5, 'CREDIT', 60000, 'EGP', $6, $7)`,
+          [sideSwapRecvLineId, sideSwapBasisLineId, sideSwapTxId, recvAcctId, basisAcctId, matterId, mpId]
+        );
+        await sideSwapClient.query(
+          `INSERT INTO public."fee_agreement"
+             (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, approved_transaction_id, approved_at, approved_by_id, version, created_by_id, updated_by_id, updated_at)
+           VALUES ($1, $2, $3, 'اتفاق تبديل جانب السطر', 60000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+          [sideSwapAgId, matterId, mpId, sideSwapTxId, userId]
+        );
+        await sideSwapClient.query(
+          `INSERT INTO public."fee_charge"
+             (id, fee_agreement_id, matter_id, client_matter_party_id, installment_number, description, amount_piastres, currency, receivable_line_id, created_by_id)
+           VALUES ($1, $2, $3, $4, 1, 'قسط قبل تبديل الجانب', 60000, 'EGP', $5, $6)`,
+          [crypto.randomUUID(), sideSwapAgId, matterId, mpId, sideSwapRecvLineId, userId]
+        );
+        await sideSwapClient.query(
+          `UPDATE public."money_line"
+           SET "side" = CASE WHEN "id" = $1 THEN 'CREDIT'::"MoneyLineSide" ELSE 'DEBIT'::"MoneyLineSide" END
+           WHERE "id" IN ($1, $2)`,
+          [sideSwapRecvLineId, sideSwapBasisLineId]
+        );
+        await sideSwapClient.query(
+          `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
+          [sideSwapTxId, userId]
+        );
+        await expect(sideSwapClient.query('COMMIT')).rejects.toThrow(
+          /fee_charge rows for fee_agreement .* parity checks:.*DEBIT\/FEE_RECEIVABLE/i
+        );
+      } finally {
+        await sideSwapClient.query('ROLLBACK').catch(() => {});
+        sideSwapClient.release();
+      }
+
+      // 1b-2c) Updating DRAFT money_line client_matter_party_id (with matching account) before posting/approving fails parity guard at COMMIT
+      const cmpMismatchTxId = crypto.randomUUID();
+      const cmpMismatchRecvLineId = crypto.randomUUID();
+      const cmpMismatchAgId = crypto.randomUUID();
+      const otherPartyId = crypto.randomUUID();
+      const otherMpId = crypto.randomUUID();
+      const otherRecvAcctId = crypto.randomUUID();
+      const cmpMismatchClient = await db.pool.connect();
+      try {
+        await cmpMismatchClient.query('BEGIN');
+        await cmpMismatchClient.query(
+          `INSERT INTO public."party" (id, kind, name, "nameNormalized", "createdAt", "updatedAt", "createdById", "updatedById")
+           VALUES ($1, 'PERSON', 'موكل ثان لاختبار التطابق', 'موكل ثان لاختبار التطابق', NOW(), NOW(), $2, $2)`,
+          [otherPartyId, userId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."matter_party" (id, "matterId", "partyId", role, "isPrimaryContact", "billingEnabled", "createdAt", "updatedAt", "createdById", "updatedById")
+           VALUES ($1, $2, $3, 'CLIENT', false, true, NOW(), NOW(), $4, $4)`,
+          [otherMpId, matterId, otherPartyId, userId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."money_account" (id, type, matter_id, client_matter_party_id, currency)
+           VALUES ($1, 'FEE_RECEIVABLE', $2, $3, 'EGP')`,
+          [otherRecvAcctId, matterId, otherMpId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'DRAFT', CURRENT_DATE, 'EGP', 60000, 'قيد تغيير طرف الموكل في المسودة', $2, $3)`,
+          [cmpMismatchTxId, matterId, userId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."money_line"
+             (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $3, $4, 'DEBIT', 60000, 'EGP', $6, $7),
+                  ($2, $3, $5, 'CREDIT', 60000, 'EGP', $6, $7)`,
+          [cmpMismatchRecvLineId, crypto.randomUUID(), cmpMismatchTxId, recvAcctId, basisAcctId, matterId, mpId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."fee_agreement"
+             (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, approved_transaction_id, approved_at, approved_by_id, version, created_by_id, updated_by_id, updated_at)
+           VALUES ($1, $2, $3, 'اتفاق اختلاف طرف الموكل', 60000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+          [cmpMismatchAgId, matterId, mpId, cmpMismatchTxId, userId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."fee_charge"
+             (id, fee_agreement_id, matter_id, client_matter_party_id, installment_number, description, amount_piastres, currency, receivable_line_id, created_by_id)
+           VALUES ($1, $2, $3, $4, 1, 'قسط قبل تغيير طرف الموكل', 60000, 'EGP', $5, $6)`,
+          [crypto.randomUUID(), cmpMismatchAgId, matterId, mpId, cmpMismatchRecvLineId, userId]
+        );
+        await cmpMismatchClient.query(
+          `UPDATE public."money_line"
+           SET "account_id" = $2, "client_matter_party_id" = $3
+           WHERE "id" = $1`,
+          [cmpMismatchRecvLineId, otherRecvAcctId, otherMpId]
+        );
+        await cmpMismatchClient.query(
+          `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
+          [cmpMismatchTxId, userId]
+        );
+        await expect(cmpMismatchClient.query('COMMIT')).rejects.toThrow(
+          /fee_charge rows for fee_agreement .* parity checks:/i
+        );
+      } finally {
+        await cmpMismatchClient.query('ROLLBACK').catch(() => {});
+        cmpMismatchClient.release();
+      }
+
+      // 1c) CANCELLED fee_agreement cannot be mutated or deleted at SQL level
+      const cancelledAgId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO public."fee_agreement"
+           (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, cancelled_at, cancelled_reason, version, created_by_id, updated_by_id, updated_at)
+         VALUES ($1, $2, $3, 'اتفاق ملغى لاختبار الترقية', 50000, 'EGP', CURRENT_DATE, 'FIXED', 'CANCELLED', NOW(), 'إلغاء اختباري', 2, $4, $4, NOW())`,
+        [cancelledAgId, matterId, mpId, userId]
+      );
+      await expect(
+        db.pool.query(
+          `UPDATE public."fee_agreement" SET "description" = 'تعديل ملغى' WHERE "id" = $1`,
+          [cancelledAgId]
+        )
+      ).rejects.toThrow(/Cancelled fee_agreement records are immutable/i);
+      await expect(
+        db.pool.query(`DELETE FROM public."fee_agreement" WHERE "id" = $1`, [cancelledAgId])
+      ).rejects.toThrow(/Cancelled fee_agreement records are immutable/i);
+
+      await expect(
+        db.pool.query(`UPDATE public."fee_agreement" SET "status" = 'DRAFT' WHERE "id" = $1`, [agId])
+      ).rejects.toThrow(/cannot be modified|status/i);
+
+      await expect(
+        db.pool.query(
+          `UPDATE public."fee_agreement" SET "description" = 'تعديل مرفوض' WHERE "id" = $1`,
+          [agId]
+        )
+      ).rejects.toThrow(/cannot be modified/i);
+
+      await expect(
+        db.pool.query(
+          `UPDATE public."fee_agreement" SET "cancelled_at" = NOW() WHERE "id" = $1`,
+          [agId]
+        )
+      ).rejects.toThrow(/cannot be modified|fee_agreement_status_fields_check/i);
+
+      await expect(
+        db.pool.query(`DELETE FROM public."fee_agreement" WHERE "id" = $1`, [agId])
+      ).rejects.toThrow(/cannot be deleted/i);
+
+      // 2) TRUNCATE on financial tables raises exception
+      for (const tbl of [
+        'money_account',
+        'money_transaction',
+        'money_line',
+        'money_allocation',
+        'fee_agreement',
+        'fee_charge',
+        'receipt',
+        'receipt_sequence',
+      ]) {
+        await expect(
+          db.pool.query(`TRUNCATE public."${tbl}" CASCADE`)
+        ).rejects.toThrow(/cannot be truncated/i);
+      }
+
+      // 3) Empty POSTED money_transaction fails deferred balance trigger on COMMIT
+      const deferredClient = await db.pool.connect();
+      try {
+        await deferredClient.query('BEGIN');
+        await deferredClient.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'FEE_PAYMENT', 'POSTED', CURRENT_DATE, 'EGP', 50000, 'empty deferred check', $2, $3, NOW(), $3)`,
+          [crypto.randomUUID(), matterId, userId]
+        );
+        await expect(deferredClient.query('COMMIT')).rejects.toThrow(/unbalanced or incomplete/i);
+      } finally {
+        await deferredClient.query('ROLLBACK').catch(() => {});
+        deferredClient.release();
+      }
+
+      // 4) Updating DRAFT money_transaction.matter_id to mismatch existing money_line.matter_id fails
+      const otherMatterId = crypto.randomUUID();
+      const draftTxId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO public."matter" (id, "fileCode", title, "titleNormalized", kind, status, "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, '2026/9902', 'ملف ثاني لاختبار المسودة', 'ملف ثاني لاختبار المسوده', 'LITIGATION', 'ACTIVE', NOW(), NOW(), $2, $2)`,
+        [otherMatterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."money_transaction"
+           (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, created_by_id)
+         VALUES ($1, 'FEE_CHARGE', 'DRAFT', CURRENT_DATE, 'EGP', 10000, 'مسودة اختبار التطابق', $2, $3)`,
+        [draftTxId, matterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."money_line"
+           (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+         VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5)`,
+        [crypto.randomUUID(), draftTxId, recvAcctId, matterId, mpId]
+      );
+      await expect(
+        db.pool.query(
+          `UPDATE public."money_transaction" SET "matter_id" = $1 WHERE "id" = $2`,
+          [otherMatterId, draftTxId]
+        )
+      ).rejects.toThrow(/money_transaction matter_id .* does not match existing money_line matter_id/i);
+    } finally {
+      await db.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
+    }
+  }, 90000);
+});
