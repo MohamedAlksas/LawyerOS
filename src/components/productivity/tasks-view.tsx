@@ -773,6 +773,36 @@ export function TasksView({
         </div>
       )}
 
+      {((Boolean(frozenUpdateTaskId) && !isCreateOpen) ||
+        (Boolean(frozenCancelRequest) && !cancelTarget)) && (
+        <div
+          role="status"
+          data-testid="task-frozen-fallback-banner"
+          className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <span>
+            توجد عملية مجمّدة لمهمة لم يُحسم حفظها بعد. يمكنك فتح المهمة لإعادة المحاولة أو بدء طلب جديد.
+          </span>
+          <button
+            type="button"
+            data-testid="task-frozen-fallback-reset-button"
+            onClick={() => {
+              pendingUpdateRef.current = undefined;
+              setFrozenUpdateTaskId(null);
+              setUpdateSessionExpired(false);
+              setUpdateError(null);
+              setFrozenCancelRequest(null);
+              setCancelSessionExpired(false);
+              setCancelError(null);
+              setActionError(null);
+            }}
+            className="px-4 py-2 bg-white hover:bg-amber-100 text-[#7A4A00] font-bold rounded-[6px] border border-amber-300 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7A4A00]"
+          >
+            بدء طلب جديد
+          </button>
+        </div>
+      )}
+
       {/* Filter Bar */}
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="تصفية المهام">
         {(
@@ -940,7 +970,11 @@ export function TasksView({
                       <button
                         type="button"
                         data-testid={`complete-task-button-${task.id}`}
-                        disabled={Boolean(mutatingTaskId)}
+                        disabled={
+                          Boolean(mutatingTaskId) ||
+                          frozenUpdateTaskId === task.id ||
+                          frozenCancelRequest?.taskId === task.id
+                        }
                         onClick={() => handleCompleteTask(task)}
                         className="px-4 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-sm font-bold rounded-[6px] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#176449] focus:ring-offset-2"
                       >

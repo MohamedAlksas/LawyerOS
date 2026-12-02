@@ -3,7 +3,11 @@ import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import { recordAuditEvent } from '@/lib/audit';
-import { cancelSourceReminderJobs, enqueueSourceReminderJob } from '@/modules/reminders/reminder-outbox';
+import {
+  cancelSourceReminderJobs,
+  enqueueSourceReminderJob,
+  listEnabledRulesForEventType,
+} from '@/modules/reminders/reminder-outbox';
 import { assertLinkableDocument } from '@/modules/documents/document-service';
 import {
   claimIdempotencyKey,
@@ -845,6 +849,7 @@ export async function confirmDeadline(
         throw new ConcurrencyConflictError();
       }
 
+      await listEnabledRulesForEventType(tx, 'DEADLINE');
       await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       if (shouldInjectFault(opts, 'outbox')) {
@@ -977,6 +982,7 @@ export async function changeDeadlineDate(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
+      await listEnabledRulesForEventType(tx, 'DEADLINE');
       await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(
@@ -1070,6 +1076,7 @@ export async function completeDeadline(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
+      await listEnabledRulesForEventType(tx, 'DEADLINE');
       await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(
@@ -1149,6 +1156,7 @@ export async function cancelDeadline(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
+      await listEnabledRulesForEventType(tx, 'DEADLINE');
       await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(

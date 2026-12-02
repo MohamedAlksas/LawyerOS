@@ -165,54 +165,88 @@ export function DeadlinesView({
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.proceedingId ?? ''
       : restoredDraftOp?.kind === 'updateDraft'
-      ? restoredDraftOp.payload.proceedingId ?? initialDraftTarget?.proceedingId ?? ''
+      ? (restoredDraftOp.payload.proceedingId !== undefined
+          ? restoredDraftOp.payload.proceedingId ?? ''
+          : initialDraftTarget?.proceedingId ?? '')
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.updatePayload.proceedingId ?? initialDraftTarget?.proceedingId ?? ''
+      ? (restoredDraftOp.updatePayload.proceedingId !== undefined
+          ? restoredDraftOp.updatePayload.proceedingId ?? ''
+          : initialDraftTarget?.proceedingId ?? '')
       : initialDraftTarget?.proceedingId ?? ''
   );
   const [dueDate, setDueDate] = useState(
-    restoredDraftOp?.kind === 'createDraft' || restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
-      ? restoredDraftOp.payload.dueDate ?? initialDraftTarget?.dueDate ?? ''
+    restoredDraftOp?.kind === 'createDraft'
+      ? restoredDraftOp.payload.dueDate ?? ''
+      : restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
+      ? (restoredDraftOp.payload.dueDate !== undefined
+          ? restoredDraftOp.payload.dueDate ?? ''
+          : initialDraftTarget?.dueDate ?? '')
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.dueDate ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.confirmPayload.dueDate ?? initialDraftTarget?.dueDate ?? ''
+      ? (restoredDraftOp.confirmPayload.dueDate !== undefined
+          ? restoredDraftOp.confirmPayload.dueDate ?? ''
+          : initialDraftTarget?.dueDate ?? '')
       : initialDraftTarget?.dueDate ?? ''
   );
   const [dueTime, setDueTime] = useState(
-    restoredDraftOp?.kind === 'createDraft' || restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
-      ? restoredDraftOp.payload.dueTime ?? initialDraftTarget?.dueTime ?? ''
+    restoredDraftOp?.kind === 'createDraft'
+      ? restoredDraftOp.payload.dueTime ?? ''
+      : restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
+      ? (restoredDraftOp.payload.dueTime !== undefined
+          ? restoredDraftOp.payload.dueTime ?? ''
+          : initialDraftTarget?.dueTime ?? '')
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.dueTime ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.confirmPayload.dueTime ?? initialDraftTarget?.dueTime ?? ''
+      ? (restoredDraftOp.confirmPayload.dueTime !== undefined
+          ? restoredDraftOp.confirmPayload.dueTime ?? ''
+          : initialDraftTarget?.dueTime ?? '')
       : initialDraftTarget?.dueTime ?? ''
   );
   const [source, setSource] = useState(
-    restoredDraftOp?.kind === 'createDraft' || restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
-      ? restoredDraftOp.payload.source ?? initialDraftTarget?.source ?? ''
+    restoredDraftOp?.kind === 'createDraft'
+      ? restoredDraftOp.payload.source ?? ''
+      : restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
+      ? (restoredDraftOp.payload.source !== undefined
+          ? restoredDraftOp.payload.source ?? ''
+          : initialDraftTarget?.source ?? '')
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.source ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.confirmPayload.source ?? initialDraftTarget?.source ?? ''
+      ? (restoredDraftOp.confirmPayload.source !== undefined
+          ? restoredDraftOp.confirmPayload.source ?? ''
+          : initialDraftTarget?.source ?? '')
       : initialDraftTarget?.source ?? ''
   );
   const [basisNotes, setBasisNotes] = useState(
-    restoredDraftOp?.kind === 'createDraft' || restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
-      ? restoredDraftOp.payload.basisNotes ?? initialDraftTarget?.basisNotes ?? ''
+    restoredDraftOp?.kind === 'createDraft'
+      ? restoredDraftOp.payload.basisNotes ?? ''
+      : restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
+      ? (restoredDraftOp.payload.basisNotes !== undefined
+          ? restoredDraftOp.payload.basisNotes ?? ''
+          : initialDraftTarget?.basisNotes ?? '')
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.basisNotes ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.confirmPayload.basisNotes ?? initialDraftTarget?.basisNotes ?? ''
+      ? (restoredDraftOp.confirmPayload.basisNotes !== undefined
+          ? restoredDraftOp.confirmPayload.basisNotes ?? ''
+          : initialDraftTarget?.basisNotes ?? '')
       : initialDraftTarget?.basisNotes ?? ''
   );
   const [sourceDocumentId, setSourceDocumentId] = useState(
-    restoredDraftOp?.kind === 'createDraft' || restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
-      ? restoredDraftOp.payload.sourceDocumentId ?? initialDraftTarget?.sourceDocumentId ?? ''
+    restoredDraftOp?.kind === 'createDraft'
+      ? restoredDraftOp.payload.sourceDocumentId ?? ''
+      : restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
+      ? (restoredDraftOp.payload.sourceDocumentId !== undefined
+          ? restoredDraftOp.payload.sourceDocumentId ?? ''
+          : initialDraftTarget?.sourceDocumentId ?? '')
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.sourceDocumentId ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.confirmPayload.sourceDocumentId ?? initialDraftTarget?.sourceDocumentId ?? ''
+      ? (restoredDraftOp.confirmPayload.sourceDocumentId !== undefined
+          ? restoredDraftOp.confirmPayload.sourceDocumentId ?? ''
+          : initialDraftTarget?.sourceDocumentId ?? '')
       : initialDraftTarget?.sourceDocumentId ?? ''
   );
   const [fetchedDocsByMatter, setFetchedDocsByMatter] = useState<Record<string, LinkableDocumentSummary[]>>({});
@@ -537,6 +571,43 @@ export function DeadlinesView({
   const FROZEN_OTHER_OP_NOTICE =
     'توجد عملية مجمّدة لموعد آخر لم يتأكد حفظها بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.';
 
+  const clearAllFrozenDeadlineOps = () => {
+    pendingDraftOpRef.current = undefined;
+    draftModalDraft.clear();
+    setIsFrozenDraftRetry(false);
+    setFrozenDraftKind(null);
+    setDraftSessionExpired(false);
+    setDraftFormError(null);
+    setDraftConflictError(null);
+    setDraftFieldErrors({});
+
+    pendingDateOpRef.current = undefined;
+    changeDateDraft.clear();
+    setIsFrozenDateRetry(false);
+    setDateChangeSessionExpired(false);
+    setDateChangeError(null);
+    setDateChangeConflict(null);
+    setDateChangeErrorField(null);
+    setChangeDateTarget(null);
+
+    pendingCompleteOpRef.current = undefined;
+    completeDraft.clear();
+    setIsFrozenCompleteRetry(false);
+    setCompleteSessionExpired(false);
+    setCompleteError(null);
+    setCompleteConflict(null);
+    setCompleteErrorField(null);
+    setCompleteTarget(null);
+
+    setFrozenCancelRequest(null);
+    setCancelSessionExpired(false);
+    setCancelError(null);
+    setCancelConflict(null);
+    setCancelTarget(null);
+
+    setActionError(null);
+  };
+
   const hasBlockingFrozenOp = (
     target: { kind: 'new' } | { kind: 'draft' | 'date' | 'complete' | 'cancel'; deadlineId: string }
   ): boolean => {
@@ -645,16 +716,34 @@ export function DeadlinesView({
       setMatterId(deadline.matterId);
       setProceedingId(
         pending.kind === 'updateDraft'
-          ? pending.payload.proceedingId ?? deadline.proceedingId ?? ''
+          ? (pending.payload.proceedingId !== undefined
+              ? pending.payload.proceedingId ?? ''
+              : deadline.proceedingId ?? '')
           : pending.kind === 'updateAndConfirm'
-          ? pending.updatePayload.proceedingId ?? deadline.proceedingId ?? ''
+          ? (pending.updatePayload.proceedingId !== undefined
+              ? pending.updatePayload.proceedingId ?? ''
+              : deadline.proceedingId ?? '')
           : deadline.proceedingId ?? ''
       );
-      setDueDate(sourceFields.dueDate ?? deadline.dueDate ?? '');
-      setDueTime(sourceFields.dueTime ?? deadline.dueTime ?? '');
-      setSource(sourceFields.source ?? deadline.source ?? '');
-      setBasisNotes(sourceFields.basisNotes ?? deadline.basisNotes ?? '');
-      setSourceDocumentId(sourceFields.sourceDocumentId ?? deadline.sourceDocumentId ?? '');
+      setDueDate(
+        sourceFields.dueDate !== undefined ? sourceFields.dueDate ?? '' : deadline.dueDate ?? ''
+      );
+      setDueTime(
+        sourceFields.dueTime !== undefined ? sourceFields.dueTime ?? '' : deadline.dueTime ?? ''
+      );
+      setSource(
+        sourceFields.source !== undefined ? sourceFields.source ?? '' : deadline.source ?? ''
+      );
+      setBasisNotes(
+        sourceFields.basisNotes !== undefined
+          ? sourceFields.basisNotes ?? ''
+          : deadline.basisNotes ?? ''
+      );
+      setSourceDocumentId(
+        sourceFields.sourceDocumentId !== undefined
+          ? sourceFields.sourceDocumentId ?? ''
+          : deadline.sourceDocumentId ?? ''
+      );
       setLawyerReviewed(pending.kind === 'confirm' || pending.kind === 'updateAndConfirm');
       setIsFrozenDraftRetry(true);
       setFrozenDraftKind(pending.kind);
@@ -816,7 +905,18 @@ export function DeadlinesView({
           setDraftConflictError('تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل الحفظ.');
         } else {
           setDraftFormError(res.error || 'تعذر تنفيذ العملية.');
-          if (res.fieldErrors) setDraftFieldErrors(res.fieldErrors);
+          if (res.fieldErrors) {
+            setDraftFieldErrors(res.fieldErrors);
+            const firstKey = Object.keys(res.fieldErrors)[0];
+            requestAnimationFrame(() => {
+              if (firstKey === 'title') titleInputRef.current?.focus();
+              else if (firstKey === 'matterId') document.getElementById('deadline-matter-select')?.focus();
+              else if (firstKey === 'dueDate' || firstKey === 'dueTime') dateInputRef.current?.focus();
+              else if (firstKey === 'source') sourceInputRef.current?.focus();
+              else if (firstKey === 'basisNotes') basisInputRef.current?.focus();
+              else if (firstKey === 'lawyerReviewed') reviewCheckboxRef.current?.focus();
+            });
+          }
         }
         return;
       }
@@ -871,6 +971,7 @@ export function DeadlinesView({
     if (!targetMatterId) {
       setDraftFieldErrors({ matterId: 'يجب اختيار ملف القضية للموعد القانوني.' });
       setDraftFormError('يجب اختيار ملف القضية للموعد القانوني.');
+      document.getElementById('deadline-matter-select')?.focus();
       return;
     }
     if (trimmedTime && !trimmedDate) {
@@ -945,6 +1046,7 @@ export function DeadlinesView({
     if (!targetMatterId) {
       setDraftFieldErrors({ matterId: 'يجب اختيار ملف القضية للموعد القانوني.' });
       setDraftFormError('يجب اختيار ملف القضية للموعد القانوني.');
+      document.getElementById('deadline-matter-select')?.focus();
       return;
     }
     if (!trimmedDate) {
@@ -1701,6 +1803,30 @@ export function DeadlinesView({
           </button>
         </div>
       )}
+
+      {(isFrozenDraftRetry || isFrozenDateRetry || isFrozenCompleteRetry || Boolean(frozenCancelRequest)) &&
+        !isDraftModalOpen &&
+        !changeDateTarget &&
+        !completeTarget &&
+        !cancelTarget && (
+          <div
+            role="status"
+            data-testid="deadline-frozen-fallback-banner"
+            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          >
+            <span>
+              توجد عملية مجمّدة لموعد قانوني لم يُحسم حفظها بعد. يمكنك فتح نافذة الموعد لإعادة المحاولة أو بدء طلب جديد.
+            </span>
+            <button
+              type="button"
+              data-testid="deadline-frozen-fallback-reset-button"
+              onClick={clearAllFrozenDeadlineOps}
+              className="px-4 py-2 bg-white hover:bg-amber-100 text-[#7A4A00] font-bold rounded-[6px] border border-amber-300 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7A4A00]"
+            >
+              بدء طلب جديد
+            </button>
+          </div>
+        )}
 
       {canReadDocuments &&
         ssrDocsLoadError &&

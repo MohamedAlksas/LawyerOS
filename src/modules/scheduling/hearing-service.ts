@@ -5,7 +5,11 @@ import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import { recordAuditEvent } from '@/lib/audit';
 import { validateOptionalCalendarTime } from '@/lib/cairo-date';
 import { claimIdempotencyKey, completeIdempotencyKey, resolveConcurrentIdempotency, runWithIdempotencyRetry } from '@/lib/idempotency';
-import { cancelSourceReminderJobs, enqueueSourceReminderJob } from '@/modules/reminders/reminder-outbox';
+import {
+  cancelSourceReminderJobs,
+  enqueueSourceReminderJob,
+  listEnabledRulesForEventType,
+} from '@/modules/reminders/reminder-outbox';
 import { assertLinkableDocument } from '@/modules/documents/document-service';
 import {
   LINKABLE_DOCUMENT_SELECT,
@@ -614,7 +618,12 @@ export async function recordHearingResult(
         : {}),
     });
 
-    // 4. Invalidate obsolete reminder work for the completed hearing
+    // 4. Lock reminder_rule (FOR SHARE) before job_run (FOR UPDATE) when rescheduling/adjourning
+    if (input.nextDateDisposition === 'KNOWN' && nextDateStr) {
+      await listEnabledRulesForEventType(tx, 'HEARING');
+    }
+
+    // Invalidate obsolete reminder work for the completed hearing
     await cancelSourceReminderJobs(tx, 'Hearing', hearing.id, recordedAt);
 
     // 5. If adjournment next date is KNOWN, create linked next hearing & reminder outbox
@@ -1083,6 +1092,12 @@ export async function rescheduleHearing(
         }
       }
     }
+    // Pre-acquire reminder_rule (FOR SHARE) in canonical order before any job_run (FOR UPDATE)
+    await listEnabledRulesForEventType(tx, 'HEARING');
+    if (taskChanges.some((t) => t.dueDate !== null)) {
+      await listEnabledRulesForEventType(tx, 'TASK');
+    }
+
     for (const task of taskChanges) {
       const priorTask = await tx.task.findFirst({
         where: {

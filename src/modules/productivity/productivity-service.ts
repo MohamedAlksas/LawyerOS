@@ -3,7 +3,11 @@ import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import { recordAuditEvent } from '@/lib/audit';
-import { cancelSourceReminderJobs, enqueueSourceReminderJob } from '@/modules/reminders/reminder-outbox';
+import {
+  cancelSourceReminderJobs,
+  enqueueSourceReminderJob,
+  listEnabledRulesForEventType,
+} from '@/modules/reminders/reminder-outbox';
 import { computeWorkerHealth } from '@/modules/reminders/reminder-service';
 import {
   claimIdempotencyKey,
@@ -680,6 +684,9 @@ export async function updateTask(
 
       const previousDueDateStr = formatUtcDateToIsoDate(locked.due_date);
       if (nextDueDateStr !== previousDueDateStr) {
+        if (nextDueDateStr) {
+          await listEnabledRulesForEventType(tx, 'TASK');
+        }
         await cancelSourceReminderJobs(tx, 'Task', locked.id, now);
         if (nextDueDateStr) {
           await enqueueSourceReminderJob(tx, {
