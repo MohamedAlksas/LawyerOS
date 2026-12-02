@@ -1139,6 +1139,8 @@ export function FinanceWorkspace({
       setLoadedStatement(json.data as ClientStatementDTO);
     } catch {
       if (gen === statementGenRef.current) {
+        setLoadedStatement(null);
+        setStatementClientKey('');
         setActionError('تعذر الاتصال لتحميل كشف حساب الموكل.');
       }
     } finally {
