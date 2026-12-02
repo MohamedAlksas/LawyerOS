@@ -269,6 +269,7 @@ export function ProceedingForm({
     confirmedCandidateSetKey === currentCandidateSetKey;
 
   const similarGenRef = useRef(0);
+  const submitMutexRef = useRef(false);
 
   useEffect(() => {
     const trimmedNumber = numberText.trim();
@@ -303,6 +304,9 @@ export function ProceedingForm({
           setCandidateSnapshotKey(targetSnapshot);
           setSimilarLookupError(null);
         } else {
+          if (isAuthRecoveryCode(res.code)) {
+            window.dispatchEvent(new Event('lawoffice:recheck-session'));
+          }
           setSimilarLookupError(res.error || 'تعذر تنفيذ فحص التشابه.');
         }
       } catch {
@@ -333,13 +337,15 @@ export function ProceedingForm({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSaving || !draft.isCurrent()) return;
+    if (submitMutexRef.current || isSaving || !draft.isCurrent()) return;
+    submitMutexRef.current = true;
     setIsSaving(true);
     setGeneralError(null);
     setFieldErrors({});
     setConcurrencyConflict(false);
     setSessionExpired(false);
 
+    try {
     let operation = pendingOperationRef.current;
     if (!operation) {
       // U7: Resolve similarity lookup before creation decision so advisory cannot arrive after record creation
@@ -376,18 +382,22 @@ export function ProceedingForm({
             } else {
               const errMsg = simRes.error || 'تعذر تنفيذ فحص التشابه.';
               setSimilarLookupError(errMsg);
-              setGeneralError(errMsg);
-              setIsSaving(false);
-              return;
+              if (isAuthRecoveryCode(simRes.code)) {
+                window.dispatchEvent(new Event('lawoffice:recheck-session'));
+                setGeneralError(errMsg);
+                setIsSaving(false);
+                return;
+              }
+              currentCandidates = [];
+              directMatch = false;
             }
           } catch {
             if (submitGen === similarGenRef.current) {
               const netErr = 'حدث خطأ في الاتصال أثناء فحص تشابه القيود القضائية.';
               setSimilarLookupError(netErr);
-              setGeneralError(netErr);
             }
-            setIsSaving(false);
-            return;
+            currentCandidates = [];
+            directMatch = false;
           } finally {
             if (submitGen === similarGenRef.current) {
               setIsLookingUpSimilar(false);
@@ -512,6 +522,7 @@ export function ProceedingForm({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);
           setOperationPending(true);
           setGeneralError(
@@ -557,6 +568,9 @@ export function ProceedingForm({
         'حدث خطأ في الاتصال أثناء حفظ البيانات. العملية الأصلية محفوظة ويمكنك إعادة المحاولة بأمان.'
       );
       setIsSaving(false);
+    }
+    } finally {
+      submitMutexRef.current = false;
     }
   };
 
@@ -680,7 +694,7 @@ export function ProceedingForm({
           </div>
           <p className="leading-relaxed">
             تم الحفاظ على كافة البيانات والتعديلات المدخلة في ذاكرة الصفحة دون فقدان. يرجى تسجيل الدخول
-            أو إكمال التحقق (MFA) في نافذة جديدة لتجديد الجلسة ثم العودة هنا والضغط على زر
+            أو إكمال التحقق الثنائي في نافذة جديدة لتجديد الجلسة ثم العودة هنا والضغط على زر
             &quot;إعادة محاولة الحفظ&quot; لإتمام العملية الأصلية بنفس المفتاح والبيانات المجمّدة.
           </p>
           <div className="flex items-center gap-3 pt-1">
@@ -843,7 +857,7 @@ export function ProceedingForm({
               </button>
             ) : (
               <span className="text-emerald-800 font-bold" data-testid="distinct-save-confirmed-message">
-                ✓ تم تأكيد الحفظ كقيد منفصل. يمكنك الآن الضغط على زر الحفظ أدناه.
+                <span aria-hidden="true">✓</span> تم تأكيد الحفظ كقيد منفصل. يمكنك الآن الضغط على زر الحفظ أدناه.
               </span>
             )}
           </div>
@@ -852,6 +866,7 @@ export function ProceedingForm({
 
       <form
         id={formDomId}
+        noValidate
         onSubmit={handleSubmit}
         onChange={() => setIsDirty(true)}
         className="space-y-6"
@@ -1269,7 +1284,7 @@ export function ProceedingForm({
                               className="px-2.5 py-1.5 text-xs text-red-600 hover:text-red-800 hover:bg-red-50 rounded border border-red-200 transition-colors min-h-[44px]"
                               title="استبعاد الطرف من هذا القيد"
                             >
-                              ✕ استبعاد
+                              <span aria-hidden="true">✕</span> استبعاد
                             </button>
                           </div>
                         </div>

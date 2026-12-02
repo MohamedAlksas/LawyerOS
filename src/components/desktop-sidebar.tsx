@@ -5,6 +5,7 @@ import type { UserRole } from '@/modules/identity/types';
 import { GuardedLink as Link, useCanLeavePage } from './navigation-guard';
 import { usePathname } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
+import { ConfirmModal } from './confirm-modal';
 import {
   IconCalendar,
   IconDashboard,
@@ -26,13 +27,11 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
   const canLeavePage = useCanLeavePage();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const isMaintainer = userRole === 'MAINTAINER';
 
-  const handleLogout = async () => {
-    if (isLoggingOut || !canLeavePage()) return;
-    if (!window.confirm('هل ترغب في تسجيل الخروج من هذا الجهاز؟')) {
-      return;
-    }
+  const executeLogout = async () => {
+    if (isLoggingOut) return;
     setIsLoggingOut(true);
     setLogoutError(null);
 
@@ -47,6 +46,11 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
       setLogoutError('فشل تسجيل الخروج من الخادم. جلستك الحالية ما زالت نشطة، يرجى المحاولة مجدداً.');
       setIsLoggingOut(false);
     }
+  };
+
+  const handleLogout = () => {
+    if (isLoggingOut || !canLeavePage()) return;
+    setShowLogoutConfirm(true);
   };
 
   const isHomeActive = pathname === '/';
@@ -231,6 +235,17 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
           <span>{isLoggingOut ? 'جارٍ تسجيل الخروج...' : 'تسجيل الخروج'}</span>
         </button>
       </div>
+      <ConfirmModal
+        isOpen={showLogoutConfirm}
+        title="تأكيد تسجيل الخروج"
+        message="هل ترغب في تسجيل الخروج من هذا الجهاز؟"
+        confirmLabel="تسجيل الخروج"
+        onCancel={() => setShowLogoutConfirm(false)}
+        onConfirm={() => {
+          setShowLogoutConfirm(false);
+          void executeLogout();
+        }}
+      />
     </aside>
   );
 }

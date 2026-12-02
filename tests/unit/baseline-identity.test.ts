@@ -999,6 +999,51 @@ describe('CLI Baseline Identity Unit Tests (R08)', () => {
         "Trigger function 'public.trg_account_password_sync_credential_version' missing safe search_path config (expected exactly 'search_path=public, pg_catalog', got: [search_path=decoy,public])"
       );
     });
+
+    it('rejects reverted pre-hardening LIKE trigger body when 20261126020000_t01_t12_audit_hardening is applied', async () => {
+      const catalog = buildValidCatalog();
+      const baseClient = createMockClient(catalog);
+      const client = {
+        query: async (sql: string) => {
+          if (sql.includes("to_regclass('public._prisma_migrations')")) {
+            return { rows: [{ has_migrations_table: true }] };
+          }
+          if (sql.includes('20261126020000_t01_t12_audit_hardening')) {
+            return { rows: [{ '?column?': 1 }] };
+          }
+          return (baseClient as unknown as { query: (s: string) => Promise<unknown> }).query(sql);
+        },
+      } as unknown as Client;
+
+      // catalog initially carries pre-hardening body (with LIKE '2fa-cred-ver-%')
+      const trg = catalog.triggers.find(
+        (t) => t.trigger_name === 'trg_account_password_sync_credential_version'
+      );
+      expect(trg?.function_body).toContain("LIKE '2fa-cred-ver-%'");
+
+      const rejected = await verifySchemaEquivalence(client);
+      expect(rejected.equivalent).toBe(false);
+      expect(rejected.errors).toContain(
+        "Trigger function 'trg_account_password_sync_credential_version' body differs from post-hardening migration '20261126020000_t01_t12_audit_hardening'"
+      );
+
+      // Updating trigger body to the post-hardening migration passes
+      const hardenedSql = fs.readFileSync(
+        'prisma/migrations/20261126020000_t01_t12_audit_hardening/migration.sql',
+        'utf8'
+      );
+      const hardenedMatch = hardenedSql.match(
+        /CREATE OR REPLACE FUNCTION public\.trg_account_password_sync_credential_version\(\)[\s\S]*?AS \$\$([\s\S]*?)\$\$;/
+      );
+      expect(hardenedMatch?.[1]).toBeDefined();
+      if (trg && hardenedMatch?.[1]) {
+        trg.function_body = hardenedMatch[1];
+      }
+
+      const approved = await verifySchemaEquivalence(client);
+      expect(approved.equivalent).toBe(true);
+      expect(approved.errors).toEqual([]);
+    });
   });
 });
 

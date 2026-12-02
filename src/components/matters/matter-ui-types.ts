@@ -145,3 +145,7 @@ export function isAuthRecoveryCode(code?: string | null): boolean {
   return Boolean(code && (AUTH_RECOVERY_CODES as readonly string[]).includes(code));
 }
 
+export function isAuthFailureResponse(response: Response, code?: string | null): boolean {
+  return response.status === 401 || isAuthRecoveryCode(code);
+}
+

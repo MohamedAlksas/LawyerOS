@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { hashPassword } from 'better-auth/crypto';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
 import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
 import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-test-helper';
@@ -31,8 +32,6 @@ import {
  *              loss of connectivity + stale refresh retry, Arabic closed-app/offline limits notice, and browser privacy
  */
 
-const prisma = getPrismaClient();
-
 async function cleanupScopedT10Data(opts: {
   ownerIds?: string[];
   matterIds?: string[];
@@ -43,6 +42,7 @@ async function cleanupScopedT10Data(opts: {
   deliveryIds?: string[];
   jobIds?: string[];
 }) {
+  const prisma = getPrismaClient();
   if (opts.deliveryIds && opts.deliveryIds.length > 0) {
     await prisma.reminderDelivery.deleteMany({ where: { id: { in: opts.deliveryIds } } });
   }
@@ -105,7 +105,9 @@ test.describe('T10 E2E: In-App Reminder Inbox, Worker Failures & Arabic RTL Stat
   const createdPartyIds: string[] = [];
 
   test.beforeAll(async () => {
+    const prisma = getPrismaClient();
     setupTestEncryptionKeys();
+    await prisma.workerHeartbeat.deleteMany({ where: { id: 'reminder-worker' } });
     owner = await seedT04Owner({ label: `t10-${runId}`, name: `أحمد المحامي T10 ${runId}` });
 
     const court = await prisma.court.create({
@@ -134,6 +136,7 @@ test.describe('T10 E2E: In-App Reminder Inbox, Worker Failures & Arabic RTL Stat
   });
 
   test.afterAll(async () => {
+    const prisma = getPrismaClient();
     await prisma.workerHeartbeat.deleteMany({ where: { id: 'reminder-worker' } });
     await cleanupScopedT10Data({
       ownerIds: [owner.id],
@@ -141,11 +144,13 @@ test.describe('T10 E2E: In-App Reminder Inbox, Worker Failures & Arabic RTL Stat
       courtIds: createdCourtIds,
     });
     await deleteT04Owner(owner.id);
+    await closeDbPool();
   });
 
   test('T10-TC-05: Terminal failure retry in browser, mark-read without completing Task/Deadline, filter tabs, and rule save @t10 @inbox', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const localMatterIds: string[] = [];
     const localDeadlineIds: string[] = [];
     const localTaskIds: string[] = [];
@@ -458,6 +463,7 @@ test.describe('T10 E2E: In-App Reminder Inbox, Worker Failures & Arabic RTL Stat
   test('T10-TC-07: Inbox renders unread, overdue, and failed states at 390/768/1440px, 200% zoom, connectivity loss, and stale refresh recovery @t10 @inbox @responsive @a11y', async ({
     page,
   }, testInfo) => {
+    const prisma = getPrismaClient();
     const width = testInfo.project.use.viewport?.width ?? 1440;
     const tag = `${runId}-w${width}`;
     const secretMatterTitle = `ملف سري لاختبار الصندوق ${tag}`;
@@ -708,6 +714,7 @@ test.describe('T10 E2E: In-App Reminder Inbox, Worker Failures & Arabic RTL Stat
   test('Header notification bell popover replaces sidebar link, marks read, links to /inbox, and stays within viewport at 390/768/1440px @t10 @inbox @responsive', async ({
     page,
   }, testInfo) => {
+    const prisma = getPrismaClient();
     const width = testInfo.project.use.viewport?.width ?? 1440;
     const tag = `${runId}-hdr-${width}`;
     const localMatterIds: string[] = [];

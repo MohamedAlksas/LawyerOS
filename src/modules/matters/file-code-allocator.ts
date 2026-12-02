@@ -16,7 +16,7 @@ export function getCairoYear(date: Date = new Date()): number {
 
 /**
  * Atomically allocates a sequential file code for the given year (format: YYYY/NNNN).
- * Serializes concurrent requests using SELECT ... FOR UPDATE on file_code_sequence.
+ * Uses a single atomic INSERT ... ON CONFLICT DO UPDATE ... RETURNING statement on file_code_sequence.
  * Completely immune to COUNT(*) + 1 or MAX(id) + 1 write skew and race conditions.
  */
 export async function allocateFileCode(
@@ -25,34 +25,21 @@ export async function allocateFileCode(
 ): Promise<string> {
   const year = overrideYear ?? getCairoYear();
 
-  // 1. Ensure sequence row exists for the year
-  await tx.$executeRaw`
+  const rows = await tx.$queryRaw<Array<{ allocatedVal: number }>>`
     INSERT INTO file_code_sequence (year, "nextVal", "updatedAt")
-    VALUES (${year}, 1, NOW())
-    ON CONFLICT (year) DO NOTHING
-  `;
-
-  // 2. Lock row exclusively for update
-  const rows = await tx.$queryRaw<{ nextVal: number }[]>`
-    SELECT "nextVal"
-    FROM file_code_sequence
-    WHERE year = ${year}
-    FOR UPDATE
+    VALUES (${year}, 2, NOW())
+    ON CONFLICT (year) DO UPDATE
+      SET "nextVal" = file_code_sequence."nextVal" + 1,
+          "updatedAt" = NOW()
+    RETURNING ("nextVal" - 1) AS "allocatedVal"
   `;
 
   if (!rows || rows.length === 0) {
-    throw new Error(`Failed to acquire atomic sequence lock for year ${year}`);
+    throw new Error(`Failed to acquire atomic sequence value for year ${year}`);
   }
 
-  const currentVal = Number(rows[0].nextVal);
+  const currentVal = Number(rows[0].allocatedVal);
 
-  // 3. Increment sequence value
-  await tx.$executeRaw`
-    UPDATE file_code_sequence
-    SET "nextVal" = "nextVal" + 1, "updatedAt" = NOW()
-    WHERE year = ${year}
-  `;
-
-  // 4. Return formatted code: YYYY/NNNN
+  // Return formatted code: YYYY/NNNN
   return `${year}/${String(currentVal).padStart(4, '0')}`;
 }

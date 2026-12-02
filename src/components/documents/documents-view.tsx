@@ -13,6 +13,7 @@ import type {
 } from '@/modules/documents/document-types';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
+import { isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import {
   EmptyStateContainer,
   ErrorContainer,
@@ -178,13 +179,13 @@ export function DocumentsView({
         signal: controller.signal,
       });
 
-      if (res.status === 401 && typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('lawoffice:recheck-session'));
-      }
-
       const body = (await res.json().catch(() => null)) as
         | DocumentActionResult<ListDocumentsResult>
         | null;
+
+      if (isAuthFailureResponse(res, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+      }
 
       if (seq !== reqSeqRef.current) return;
 
@@ -389,7 +390,7 @@ export function DocumentsView({
               type="button"
               data-testid="open-upload-form-button"
               aria-expanded={isUploadOpen}
-              aria-controls="document-upload-section"
+              aria-controls={isUploadOpen ? 'document-upload-section' : undefined}
               onClick={handleToggleUpload}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-semibold rounded-[6px] shadow-xs min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
             >

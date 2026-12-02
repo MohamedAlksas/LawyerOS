@@ -129,19 +129,15 @@ async function applyAllTestMigrations(pool: Pool): Promise<void> {
       });
     }
 
-    await client
-      .query(
-        'ALTER TABLE "twoFactor" ADD COLUMN IF NOT EXISTS "failedVerificationCount" INTEGER NOT NULL DEFAULT 0;'
-      )
-      .catch(() => {});
-    await client
-      .query(
-        'ALTER TABLE "twoFactor" ADD COLUMN IF NOT EXISTS "lockedUntil" TIMESTAMP(3);'
-      )
-      .catch(() => {});
+    await client.query(
+      'ALTER TABLE "twoFactor" ADD COLUMN IF NOT EXISTS "failedVerificationCount" INTEGER NOT NULL DEFAULT 0;'
+    );
+    await client.query(
+      'ALTER TABLE "twoFactor" ADD COLUMN IF NOT EXISTS "lockedUntil" TIMESTAMP(3);'
+    );
 
     if (credSql) {
-      await client.query(credSql).catch(() => {});
+      await client.query(credSql);
     }
   } finally {
     client.release();
@@ -357,10 +353,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
   let activeSessionId: string;
 
   it('performs password login and requires two-factor verification', async () => {
+    const authOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
     // 1. Invalid credentials test (generic failure via protocol endpoint)
-    const badLoginReq = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const badLoginReq = new NextRequest(`${authOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: authOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: 'WrongPassword123!',
@@ -370,9 +367,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(badLoginRes.status).not.toBe(200);
 
     // 2. Valid password login returns twoFactorRedirect: true and two-factor challenge cookie
-    const validLoginReq = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const validLoginReq = new NextRequest(`${authOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: authOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: 'StrongOwnerSecret2026!',
@@ -387,6 +384,17 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const tfCookie = setCookies.find((c) => c.includes('better-auth.two_factor='));
     expect(tfCookie).toBeDefined();
     const tfCookieHeader = tfCookie!.split(';')[0];
+
+    expect(
+      await getPrismaClient().auditEvent.count({
+        where: {
+          userId: provisionedOwner.userId,
+          entityType: 'User',
+          entityId: provisionedOwner.userId,
+          action: 'SIGN_IN_MFA_CHALLENGE_ISSUED',
+        },
+      })
+    ).toBe(1);
 
     // 3. Authenticator Enrollment Key Alignment & RFC 6238 Protocol Verification (R01 & R10):
     // Parse the issued totpURI and extract the 20-byte secret
@@ -422,10 +430,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(await serverVerifier.verify(currentCode)).toBe(true);
 
     // Test protocol rejection of invalid code via /api/auth/two-factor/verify-totp
-    const invalidTotpReq = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const invalidTotpReq = new NextRequest(`${authOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: authOrigin,
         cookie: tfCookieHeader,
       },
       body: JSON.stringify({ code: currentCode === '000000' ? '111111' : '000000' }),
@@ -434,10 +443,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(invalidTotpRes.status).not.toBe(200);
 
     // Complete authentication via authentic protocol /api/auth/two-factor/verify-totp with valid RFC 6238 code
-    const verifyTotpReq = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const verifyTotpReq = new NextRequest(`${authOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: authOrigin,
         cookie: tfCookieHeader,
       },
       body: JSON.stringify({ code: currentCode }),
@@ -537,7 +547,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     // Step A: Initial password challenge on prior provider
     const signInPriorReq = new Request(`${currentHttpOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: currentHttpOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: 'StrongOwnerSecret2026!',
@@ -560,6 +570,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: currentHttpOrigin,
         cookie: twoFactorCookie!.split(';')[0],
       },
       body: JSON.stringify({
@@ -605,6 +616,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: currentHttpOrigin,
         cookie: sessionCookieHeader,
       },
     });
@@ -631,6 +643,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: currentHttpOrigin,
           cookie: trustCookieHeader,
         },
         body: JSON.stringify({
@@ -684,7 +697,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
       const signInHttpsReq = new Request('https://office.lawoffice.internal:3000/api/auth/sign-in/email', {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
+        headers: { 'content-type': 'application/json', origin: 'https://office.lawoffice.internal:3000' },
         body: JSON.stringify({
           email: provisionedOwner.email,
           password: 'StrongOwnerSecret2026!',
@@ -705,6 +718,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: 'https://office.lawoffice.internal:3000',
           cookie: tfCookieHttps!.split(';')[0],
         },
         body: JSON.stringify({
@@ -750,6 +764,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: 'https://office.lawoffice.internal:3000',
           cookie: sessionCookieHeaderHttps,
         },
       });
@@ -775,6 +790,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
+          origin: 'https://office.lawoffice.internal:3000',
           cookie: secureTrustCookieHeader,
         },
         body: JSON.stringify({
@@ -949,10 +965,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       },
     });
 
+    const testOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
     // Log in Context A via genuine wire sign-in and TOTP completion
-    const signInReqA = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReqA = new NextRequest(`${testOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: testOrigin },
       body: JSON.stringify({ email: fcEmail, password: fcPassword }),
     });
     const signInResA = await authRoutePOST(signInReqA);
@@ -964,10 +981,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(tfCookieA).toBeDefined();
 
     const codeA = await generateTotpCode(rawTotpSecret);
-    const verifyTotpReqA = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const verifyTotpReqA = new NextRequest(`${testOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: tfCookieA!.split(';')[0],
       },
       body: JSON.stringify({ code: codeA }),
@@ -983,9 +1001,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const sessionACookie = sessionCookieHeaderA!.split(';')[0];
 
     // Log in Context B via genuine wire sign-in and TOTP completion
-    const signInReqB = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReqB = new NextRequest(`${testOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: testOrigin },
       body: JSON.stringify({ email: fcEmail, password: fcPassword }),
     });
     const signInResB = await authRoutePOST(signInReqB);
@@ -997,10 +1015,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(tfCookieB).toBeDefined();
 
     const codeB = await generateTotpCode(rawTotpSecret);
-    const verifyTotpReqB = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const verifyTotpReqB = new NextRequest(`${testOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: tfCookieB!.split(';')[0],
       },
       body: JSON.stringify({ code: codeB }),
@@ -1058,11 +1077,12 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     try {
       // 1. Password change with OMITTED client revocation preference
-      const pwChangeReqOmitted = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+      const pwChangeReqOmitted = new NextRequest(`${testOrigin}/api/auth/change-password`, {
         method: 'POST',
         headers: {
           cookie: sessionACookie,
           'content-type': 'application/json',
+          origin: testOrigin,
         },
         body: JSON.stringify({
           currentPassword: fcPassword,
@@ -1103,11 +1123,12 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
       // 2. Password change with EXPLICIT FALSE client revocation preference (revokeOtherSessions: false)
       // Must still attempt full revocation per security requirements and fail closed
-      const pwChangeReqFalse = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+      const pwChangeReqFalse = new NextRequest(`${testOrigin}/api/auth/change-password`, {
         method: 'POST',
         headers: {
           cookie: sessionACookie,
           'content-type': 'application/json',
+          origin: testOrigin,
         },
         body: JSON.stringify({
           currentPassword: fcPassword,
@@ -1157,11 +1178,12 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       }
 
       // 3. Retry password change from Context A after fault removal (including stale content-length header)
-      const pwChangeRetryReq = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+      const pwChangeRetryReq = new NextRequest(`${testOrigin}/api/auth/change-password`, {
         method: 'POST',
         headers: {
           cookie: sessionACookie,
           'content-type': 'application/json',
+          origin: testOrigin,
           'content-length': '2',
         },
         body: JSON.stringify({
@@ -1262,14 +1284,15 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
   it('enforces single-use for backup recovery codes via authentic protocol verification (R01 & R10)', async () => {
     const prisma = getPrismaClient();
     const env = getEnv();
+    const authOrigin = new URL(env.BETTER_AUTH_URL).origin;
 
     const backupCodeToUse = provisionedOwner.backupCodes[0];
     expect(backupCodeToUse).toBeDefined();
 
     // 1. Initiate first sign-in challenge
-    const signInReq1 = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReq1 = new NextRequest(`${authOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: authOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: 'StrongOwnerSecret2026!',
@@ -1284,10 +1307,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const tfCookieHeader1 = tfCookie1!.split(';')[0];
 
     // 2. Consume backup code via /api/auth/two-factor/verify-backup-code protocol endpoint
-    const verifyReq1 = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-backup-code', {
+    const verifyReq1 = new NextRequest(`${authOrigin}/api/auth/two-factor/verify-backup-code`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: authOrigin,
         cookie: tfCookieHeader1,
       },
       body: JSON.stringify({
@@ -1304,9 +1328,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(actor1.role).toBe('OWNER');
 
     // 3. Initiate second sign-in challenge and attempt to replay the consumed backup code
-    const signInReq2 = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReq2 = new NextRequest(`${authOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: authOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: 'StrongOwnerSecret2026!',
@@ -1321,10 +1345,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const tfCookieHeader2 = tfCookie2!.split(';')[0];
 
     // Replay attempt must fail closed (status >= 400, INVALID_BACKUP_CODE)
-    const verifyReq2 = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-backup-code', {
+    const verifyReq2 = new NextRequest(`${authOrigin}/api/auth/two-factor/verify-backup-code`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: authOrigin,
         cookie: tfCookieHeader2,
       },
       body: JSON.stringify({
@@ -1460,8 +1485,10 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
   it('blocks two-factor disable endpoint and enforces mandatory MFA for OWNER (R02)', async () => {
     // 1. Calling /api/auth/two-factor/disable returns 403 Forbidden
-    const disableReq = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/disable', {
+    const authOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+    const disableReq = new NextRequest(`${authOrigin}/api/auth/two-factor/disable`, {
       method: 'POST',
+      headers: { origin: authOrigin },
     });
     const disableRes = await authRoutePOST(disableReq);
     expect(disableRes.status).toBe(403);
@@ -1780,12 +1807,14 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     // Execute password change request from Context A with properly signed cookie
     const env = getEnv();
+    const authOrigin = new URL(env.BETTER_AUTH_URL).origin;
     const signedCookieA = signSessionTokenCookie(sessionAToken, env.BETTER_AUTH_SECRET);
-    const pwChangeReq = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+    const pwChangeReq = new NextRequest(`${authOrigin}/api/auth/change-password`, {
       method: 'POST',
       headers: {
         cookie: `better-auth.session_token=${signedCookieA}`,
         'content-type': 'application/json',
+        origin: authOrigin,
       },
       body: JSON.stringify({
         currentPassword: 'StrongOwnerSecret2026!',
@@ -2795,12 +2824,13 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
   it('invalidates prior-password unfinished MFA challenges upon password rotation (F10)', async () => {
     // 1. Establish an active session (Context A) for the owner with current password
+    const testOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
     const currentPassword = 'BrandNewPassword2026!#';
 
     // Context A sign-in:
-    const signInReqA = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReqA = new NextRequest(`${testOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: testOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: currentPassword,
@@ -2813,10 +2843,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(tfCookieA).toBeDefined();
 
     const codeA = await generateTotpCode(provisionedOwner.totpSecret);
-    const verifyReqA = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const verifyReqA = new NextRequest(`${testOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: tfCookieA!.split(';')[0],
       },
       body: JSON.stringify({ code: codeA }),
@@ -2833,9 +2864,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     // 2. Client initiates a SECOND login attempt with current password (Context B),
     // receiving twoFactorRedirect and a two_factor challenge cookie, but does NOT complete MFA yet.
-    const signInReqB = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const signInReqB = new NextRequest(`${testOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: testOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: currentPassword,
@@ -2853,10 +2884,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     // 3. Now, in session Context A, owner rotates password to a newer password
     const rotatedPassword = 'RotatedPassword2026!@#';
-    const pwChangeReq = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+    const pwChangeReq = new NextRequest(`${testOrigin}/api/auth/change-password`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: sessionCookieHeaderA,
       },
       body: JSON.stringify({
@@ -2870,10 +2902,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     // 4. The pending challenge (Context B) based on the OLD password credential is now submitted with valid TOTP
     const codeB = await generateTotpCode(provisionedOwner.totpSecret);
-    const finishOldChallengeReq = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const finishOldChallengeReq = new NextRequest(`${testOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: pendingChallengeHeader,
       },
       body: JSON.stringify({ code: codeB }),
@@ -2891,9 +2924,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(hasIssuedSession).toBe(false);
 
     // 5. Subsequent sign-in with the NEW password and fresh TOTP succeeds cleanly
-    const freshSignInReq = new NextRequest('http://127.0.0.1:3000/api/auth/sign-in/email', {
+    const freshSignInReq = new NextRequest(`${testOrigin}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', origin: testOrigin },
       body: JSON.stringify({
         email: provisionedOwner.email,
         password: rotatedPassword,
@@ -2906,10 +2939,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(freshTfCookie).toBeDefined();
 
     const freshCode = await generateTotpCode(provisionedOwner.totpSecret);
-    const freshVerifyReq = new NextRequest('http://127.0.0.1:3000/api/auth/two-factor/verify-totp', {
+    const freshVerifyReq = new NextRequest(`${testOrigin}/api/auth/two-factor/verify-totp`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: freshTfCookie!.split(';')[0],
       },
       body: JSON.stringify({ code: freshCode }),
@@ -2919,10 +2953,11 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const freshVerifyJsonToken = await browserSessionToken(freshVerifyRes);
 
     // Reset password back for subsequent tests if any
-    const resetPwReq = new NextRequest('http://127.0.0.1:3000/api/auth/change-password', {
+    const resetPwReq = new NextRequest(`${testOrigin}/api/auth/change-password`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: testOrigin,
         cookie: `better-auth.session_token=${signSessionTokenCookie(freshVerifyJsonToken, getEnv().BETTER_AUTH_SECRET)}`,
       },
       body: JSON.stringify({
@@ -3889,6 +3924,469 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       await prisma.session.deleteMany({ where: { userId: maintainerId } });
       await prisma.account.deleteMany({ where: { userId: maintainerId } });
       await prisma.user.deleteMany({ where: { id: maintainerId } });
+    }
+  });
+
+  it('blocks /two-factor/enable, /verify-password, and /update-user POST routes fail-closed', async () => {
+    const origin = new URL(getEnv().BETTER_AUTH_URL).origin;
+    const sessionCookie = `better-auth.session_token=${signSessionTokenCookie(activeSessionToken, getEnv().BETTER_AUTH_SECRET)}`;
+
+    for (const blockedPath of ['/two-factor/enable', '/verify-password', '/update-user']) {
+      const res = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth${blockedPath}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin,
+            cookie: sessionCookie,
+          },
+          body: JSON.stringify({ password: 'StrongOwnerSecret2026!', name: 'Tampered' }),
+        })
+      );
+      expect(res.status, `Expected blocked status for ${blockedPath}`).toBe(404);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+    }
+  });
+
+  it('rejects /api/auth/two-factor/verify-backup-code when twoFactor.verified is false', async () => {
+    const prisma = getPrismaClient();
+    const env = getEnv();
+    const origin = new URL(env.BETTER_AUTH_URL).origin;
+
+    const unverifiedId = crypto.randomUUID();
+    const unverifiedEmail = `unverified.backup.${unverifiedId.slice(0, 8)}@office.eg`;
+    const password = 'UnverifiedBackupSecret2026!';
+    const hashed = await hashPassword(password);
+    const { symmetricEncrypt } = await import('better-auth/crypto');
+    const backupCode = 'UNVERIFIED-BACKUP-0001';
+    const encSecret = await symmetricEncrypt({
+      key: env.BETTER_AUTH_SECRET,
+      data: 'base32:JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP',
+    });
+    const encBackup = await symmetricEncrypt({
+      key: env.BETTER_AUTH_SECRET,
+      data: JSON.stringify([backupCode]),
+    });
+
+    await prisma.user.create({
+      data: {
+        id: unverifiedId,
+        name: 'Unverified 2FA User',
+        email: unverifiedEmail,
+        emailVerified: true,
+        role: 'OWNER',
+        twoFactorEnabled: true,
+        credentialVersion: 1,
+      },
+    });
+    await prisma.account.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId: unverifiedId,
+        accountId: unverifiedId,
+        providerId: 'credential',
+        password: hashed,
+      },
+    });
+    await prisma.twoFactor.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId: unverifiedId,
+        secret: encSecret,
+        backupCodes: encBackup,
+        verified: false,
+      },
+    });
+
+    const rawTfToken = crypto.randomBytes(24).toString('hex');
+    const tfIdentifier = `2fa-${rawTfToken}`;
+    await prisma.verification.createMany({
+      data: [
+        {
+          id: crypto.randomUUID(),
+          identifier: tfIdentifier,
+          value: unverifiedId,
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+        {
+          id: crypto.randomUUID(),
+          identifier: `2fa-cred-ver-${unverifiedId}-${tfIdentifier}`,
+          value: '1',
+          expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+        },
+      ],
+    });
+
+    try {
+      const signedTfCookie = `better-auth.two_factor=${signSessionTokenCookie(tfIdentifier, env.BETTER_AUTH_SECRET)}`;
+      const res = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/two-factor/verify-backup-code`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin,
+            cookie: signedTfCookie,
+          },
+          body: JSON.stringify({ code: backupCode }),
+        })
+      );
+      expect(res.status).toBe(403);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+
+      expect(await prisma.session.count({ where: { userId: unverifiedId } })).toBe(0);
+      const rejectAudits = await prisma.auditEvent.count({
+        where: { userId: unverifiedId, action: 'REJECT_SIGN_IN_MFA' },
+      });
+      expect(rejectAudits).toBeGreaterThanOrEqual(1);
+    } finally {
+      await prisma.auditEvent.deleteMany({ where: { userId: unverifiedId } }).catch(() => {});
+      await prisma.verification
+        .deleteMany({
+          where: {
+            OR: [
+              { identifier: tfIdentifier },
+              { identifier: { startsWith: `2fa-cred-ver-${unverifiedId}-` } },
+            ],
+          },
+        })
+        .catch(() => {});
+      await prisma.session.deleteMany({ where: { userId: unverifiedId } }).catch(() => {});
+      await prisma.twoFactor.deleteMany({ where: { userId: unverifiedId } }).catch(() => {});
+      await prisma.account.deleteMany({ where: { userId: unverifiedId } }).catch(() => {});
+      await prisma.user.deleteMany({ where: { id: unverifiedId } }).catch(() => {});
+    }
+  });
+
+  it('GET /api/auth/get-session does not extend session expiresAt or updatedAt', async () => {
+    const prisma = getPrismaClient();
+    const env = getEnv();
+    const origin = new URL(env.BETTER_AUTH_URL).origin;
+
+    const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
+    const fixedExpiresAt = new Date(Date.now() + 11 * 3600 * 1000);
+    const probeToken = crypto.randomBytes(24).toString('hex');
+    const probeSession = await prisma.session.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId: provisionedOwner.userId,
+        token: probeToken,
+        createdAt: new Date(),
+        updatedAt: tenMinutesAgo,
+        expiresAt: fixedExpiresAt,
+      },
+    });
+
+    try {
+      const signedCookie = `better-auth.session_token=${signSessionTokenCookie(probeToken, env.BETTER_AUTH_SECRET)}`;
+      const res = await authRouteGET(
+        new NextRequest(`${origin}/api/auth/get-session`, {
+          method: 'GET',
+          headers: {
+            origin,
+            cookie: signedCookie,
+          },
+        })
+      );
+      expect(res.status).toBe(200);
+      expect(res.headers.get('cache-control')).toBe('private, no-store');
+      const body = await res.json();
+      expect(body?.user?.id).toBe(provisionedOwner.userId);
+
+      const after = await prisma.session.findUniqueOrThrow({ where: { id: probeSession.id } });
+      expect(after.updatedAt.getTime()).toBe(probeSession.updatedAt.getTime());
+      expect(after.expiresAt.getTime()).toBe(probeSession.expiresAt.getTime());
+    } finally {
+      await prisma.session.deleteMany({ where: { id: probeSession.id } }).catch(() => {});
+    }
+  });
+
+  it('isolates 2fa-cred-ver companion records across users when another user changes password', async () => {
+    const prisma = getPrismaClient();
+    const env = getEnv();
+    const origin = new URL(env.BETTER_AUTH_URL).origin;
+    const { symmetricEncrypt } = await import('better-auth/crypto');
+
+    const userAId = crypto.randomUUID();
+    const userBId = crypto.randomUUID();
+    const secretA = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP';
+    const secretB = 'KRSXG5CTMVRXEZLUKRSXG5CTMVRXEZLU';
+    const passA = 'IsolationUserAPass2026!';
+    const passB = 'IsolationUserBPass2026!';
+    const newPassB = 'IsolationUserBPass2026!New';
+
+    await prisma.user.createMany({
+      data: [
+        {
+          id: userAId,
+          name: 'Isolation User A',
+          email: `iso.a.${userAId.slice(0, 8)}@office.eg`,
+          emailVerified: true,
+          role: 'OWNER',
+          twoFactorEnabled: true,
+          credentialVersion: 1,
+        },
+        {
+          id: userBId,
+          name: 'Isolation User B',
+          email: `iso.b.${userBId.slice(0, 8)}@office.eg`,
+          emailVerified: true,
+          role: 'MAINTAINER',
+          twoFactorEnabled: true,
+          credentialVersion: 1,
+        },
+      ],
+    });
+    await prisma.account.createMany({
+      data: [
+        {
+          id: crypto.randomUUID(),
+          userId: userAId,
+          accountId: userAId,
+          providerId: 'credential',
+          password: await hashPassword(passA),
+        },
+        {
+          id: crypto.randomUUID(),
+          userId: userBId,
+          accountId: userBId,
+          providerId: 'credential',
+          password: await hashPassword(passB),
+        },
+      ],
+    });
+    await prisma.twoFactor.createMany({
+      data: [
+        {
+          id: crypto.randomUUID(),
+          userId: userAId,
+          secret: await symmetricEncrypt({ key: env.BETTER_AUTH_SECRET, data: `base32:${secretA}` }),
+          backupCodes: await symmetricEncrypt({ key: env.BETTER_AUTH_SECRET, data: JSON.stringify(['A-1']) }),
+          verified: true,
+        },
+        {
+          id: crypto.randomUUID(),
+          userId: userBId,
+          secret: await symmetricEncrypt({ key: env.BETTER_AUTH_SECRET, data: `base32:${secretB}` }),
+          backupCodes: await symmetricEncrypt({ key: env.BETTER_AUTH_SECRET, data: JSON.stringify(['B-1']) }),
+          verified: true,
+        },
+      ],
+    });
+
+    try {
+      // User A initiates sign-in -> gets 2FA challenge + 2fa-cred-ver-${userAId}-...
+      const signInARes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: `iso.a.${userAId.slice(0, 8)}@office.eg`, password: passA }),
+        })
+      );
+      expect(signInARes.status).toBe(200);
+      const tfCookieA = (signInARes.headers.getSetCookie?.() || [])
+        .find((c) => c.includes('better-auth.two_factor='))!
+        .split(';')[0];
+
+      // User B completes sign-in + MFA and also holds a separate pending 2FA challenge
+      const signInB1Res = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: `iso.b.${userBId.slice(0, 8)}@office.eg`, password: passB }),
+        })
+      );
+      expect(signInB1Res.status).toBe(200);
+      const tfCookieB1 = (signInB1Res.headers.getSetCookie?.() || [])
+        .find((c) => c.includes('better-auth.two_factor='))!
+        .split(';')[0];
+
+      const verifyBRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/two-factor/verify-totp`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin, cookie: tfCookieB1 },
+          body: JSON.stringify({ code: await generateTotpCode(secretB) }),
+        })
+      );
+      expect(verifyBRes.status).toBe(200);
+      const sessionCookieB = (verifyBRes.headers.getSetCookie?.() || [])
+        .find((c) => c.includes('better-auth.session_token='))!
+        .split(';')[0];
+
+      const signInB2Res = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: `iso.b.${userBId.slice(0, 8)}@office.eg`, password: passB }),
+        })
+      );
+      expect(signInB2Res.status).toBe(200);
+
+      // User B changes password -> must purge ONLY User B's 2fa-cred-ver records, leaving User A's intact
+      const changePwBRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/change-password`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin, cookie: sessionCookieB },
+          body: JSON.stringify({ currentPassword: passB, newPassword: newPassB }),
+        })
+      );
+      expect(changePwBRes.status).toBe(200);
+
+      const userACompCount = await prisma.verification.count({
+        where: { identifier: { startsWith: `2fa-cred-ver-${userAId}-` } },
+      });
+      const userBCompCount = await prisma.verification.count({
+        where: { identifier: { startsWith: `2fa-cred-ver-${userBId}-` } },
+      });
+      expect(userACompCount).toBe(1);
+      expect(userBCompCount).toBe(0);
+
+      // User A completes its pending 2FA challenge cleanly
+      const verifyARes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/two-factor/verify-totp`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin, cookie: tfCookieA },
+          body: JSON.stringify({ code: await generateTotpCode(secretA) }),
+        })
+      );
+      expect(verifyARes.status).toBe(200);
+    } finally {
+      await prisma.auditEvent.deleteMany({ where: { userId: { in: [userAId, userBId] } } }).catch(() => {});
+      await prisma.verification
+        .deleteMany({
+          where: {
+            OR: [
+              { value: { in: [userAId, userBId] } },
+              { identifier: { startsWith: `2fa-cred-ver-${userAId}-` } },
+              { identifier: { startsWith: `2fa-cred-ver-${userBId}-` } },
+            ],
+          },
+        })
+        .catch(() => {});
+      await prisma.session.deleteMany({ where: { userId: { in: [userAId, userBId] } } }).catch(() => {});
+      await prisma.twoFactor.deleteMany({ where: { userId: { in: [userAId, userBId] } } }).catch(() => {});
+      await prisma.account.deleteMany({ where: { userId: { in: [userAId, userBId] } } }).catch(() => {});
+      await prisma.user.deleteMany({ where: { id: { in: [userAId, userBId] } } }).catch(() => {});
+    }
+  });
+
+  it('records AuditEvent rows for SIGN_IN_PASSWORD_FAILED, SIGN_IN_DIRECT, and SIGN_OUT', async () => {
+    const prisma = getPrismaClient();
+    const origin = new URL(getEnv().BETTER_AUTH_URL).origin;
+    const directUserId = `audit-direct-${crypto.randomUUID()}`;
+    const directEmail = `audit.direct.${directUserId.slice(0, 14)}@office.eg`;
+    const directPassword = 'DirectAuditPassword2026!';
+    const passwordHash = await hashPassword(directPassword);
+
+    await prisma.user.create({
+      data: {
+        id: directUserId,
+        name: 'مستخدم تدقيق الدخول المباشر',
+        email: directEmail,
+        emailVerified: true,
+        role: 'MAINTAINER',
+        twoFactorEnabled: false,
+        credentialVersion: 1,
+      },
+    });
+    await prisma.account.create({
+      data: {
+        id: `acc-${directUserId}`,
+        userId: directUserId,
+        accountId: directUserId,
+        providerId: 'credential',
+        password: passwordHash,
+      },
+    });
+
+    try {
+      const malformedRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: directEmail }),
+        })
+      );
+      expect(malformedRes.status).toBe(400);
+      expect(
+        await prisma.auditEvent.count({
+          where: { userId: directUserId, entityType: 'User', entityId: directUserId, action: 'SIGN_IN_PASSWORD_FAILED' },
+        })
+      ).toBe(0);
+
+      const handlerSpy = vi.spyOn(getAuth(), 'handler').mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'Too many requests' }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+      try {
+        const rateLimitedRes = await authRoutePOST(
+          new NextRequest(`${origin}/api/auth/sign-in/email`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', origin },
+            body: JSON.stringify({ email: directEmail, password: 'WrongPassword2026!' }),
+          })
+        );
+        expect(rateLimitedRes.status).toBe(429);
+      } finally {
+        handlerSpy.mockRestore();
+      }
+      expect(
+        await prisma.auditEvent.count({
+          where: { userId: directUserId, entityType: 'User', entityId: directUserId, action: 'SIGN_IN_PASSWORD_FAILED' },
+        })
+      ).toBe(0);
+
+      const failedRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: directEmail, password: 'WrongPassword2026!' }),
+        })
+      );
+      expect(failedRes.ok).toBe(false);
+      expect(
+        await prisma.auditEvent.count({
+          where: { userId: directUserId, entityType: 'User', entityId: directUserId, action: 'SIGN_IN_PASSWORD_FAILED' },
+        })
+      ).toBe(1);
+
+      const okRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: directEmail, password: directPassword }),
+        })
+      );
+      expect(okRes.status).toBe(200);
+      const sessionCookie = (okRes.headers.getSetCookie?.() || [])
+        .find((c) => c.startsWith('better-auth.session_token=') && !/\bmax-age=0\b/i.test(c))
+        ?.split(';')[0];
+      expect(sessionCookie).toBeDefined();
+      expect(
+        await prisma.auditEvent.count({
+          where: { userId: directUserId, entityType: 'User', entityId: directUserId, action: 'SIGN_IN_DIRECT' },
+        })
+      ).toBe(1);
+
+      const signOutRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-out`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin, cookie: sessionCookie! },
+          body: '{}',
+        })
+      );
+      expect(signOutRes.status).toBe(200);
+      expect(
+        await prisma.auditEvent.count({
+          where: { userId: directUserId, entityType: 'User', entityId: directUserId, action: 'SIGN_OUT' },
+        })
+      ).toBe(1);
+    } finally {
+      await prisma.auditEvent.deleteMany({ where: { userId: directUserId } }).catch(() => {});
+      await prisma.session.deleteMany({ where: { userId: directUserId } }).catch(() => {});
+      await prisma.account.deleteMany({ where: { userId: directUserId } }).catch(() => {});
+      await prisma.user.deleteMany({ where: { id: directUserId } }).catch(() => {});
     }
   });
 

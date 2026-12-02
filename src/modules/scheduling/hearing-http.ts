@@ -3,13 +3,15 @@ import { getTrustedOrigins } from '@/lib/auth';
 import { requireActor } from '@/modules/identity/require-actor';
 import type { Actor } from '@/modules/identity/types';
 import { hearingError } from './hearing-errors';
-import { isCrossSiteRequest, statusFromErrorCode } from './deadline-http';
+import {
+  PRIVATE_NO_STORE_HEADERS,
+  isCrossSiteRequest,
+  parseBoundedJsonBody,
+  schedulingHttpErrorResponse,
+} from './deadline-http';
 import { SchedulingValidationError } from './hearing-types';
 
-const headers = {
-  'Cache-Control': 'private, no-store',
-  'X-Content-Type-Options': 'nosniff',
-};
+const headers = PRIVATE_NO_STORE_HEADERS;
 
 export async function writeHearingFromRequest<T extends { hearingId: string }, R>(
   request: Request, id: string, command: (actor: Actor, input: T) => Promise<R>,
@@ -23,15 +25,13 @@ export async function writeHearingFromRequest<T extends { hearingId: string }, R
     if (request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase() !== 'application/json') {
       throw new SchedulingValidationError('صيغة البيانات غير صحيحة.');
     }
-    const body: unknown = await request.json().catch(() => null);
-    if (!body || typeof body !== 'object' || Array.isArray(body) || ('hearingId' in body && body.hearingId !== id)) {
+    const body = await parseBoundedJsonBody(request, 'بيانات الجلسة لا تطابق الطلب.');
+    if ('hearingId' in body && body.hearingId !== id) {
       throw new SchedulingValidationError('بيانات الجلسة لا تطابق الطلب.');
     }
     const data = await command(actor, { ...body, hearingId: id } as T);
     return NextResponse.json({ success: true, data }, { headers });
   } catch (error) {
-    const problem = hearingError(error);
-    const code = !problem.success ? problem.code : 'INTERNAL_ERROR';
-    return NextResponse.json(problem, { status: statusFromErrorCode(code), headers });
+    return schedulingHttpErrorResponse(error, hearingError);
   }
 }

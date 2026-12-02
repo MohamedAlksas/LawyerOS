@@ -119,11 +119,50 @@ export function resolveSafeStorageRoot(overrideRoot?: string): string {
   return realRoot;
 }
 
+function assertSafeZoneBase(realBase: string, expectedRootDir?: string): void {
+  const runtimeCwd = getRuntimeCwd();
+  const forbiddenDirs = [
+    resolveRealPathWithSuffix(path.resolve(runtimeCwd, 'public')),
+    resolveRealPathWithSuffix(path.resolve(runtimeCwd, '.next')),
+    resolveRealPathWithSuffix(path.resolve(runtimeCwd, 'src')),
+  ];
+  for (const forbidden of forbiddenDirs) {
+    if (isSameOrInside(realBase, forbidden)) {
+      throw new DocumentStoragePathError(
+        'ممنوع تعيين مجلد تخزين المستندات داخل المجلدات العامة أو ملفات البناء.'
+      );
+    }
+  }
+  if (expectedRootDir) {
+    const rootRel = path.relative(
+      normalizeForComparison(expectedRootDir),
+      normalizeForComparison(realBase)
+    );
+    if (!isRelInside(rootRel, false)) {
+      throw new DocumentStoragePathError('مسار منطقة التخزين خارج جذر التخزين المسموح به.');
+    }
+  }
+}
+
+function resolveSafeZoneBase(baseDir: string, expectedRootDir?: string): string {
+  const resolvedBase = path.resolve(baseDir);
+  const realBase = resolveRealPathWithSuffix(baseDir);
+  if (normalizeForComparison(realBase) !== normalizeForComparison(resolvedBase)) {
+    throw new DocumentStoragePathError('مسار منطقة التخزين يحتوي على رابط رمزي غير مسموح به.');
+  }
+  assertSafeZoneBase(realBase, expectedRootDir);
+  return realBase;
+}
+
 /**
  * Validates a relative storage key and resolves it inside baseDir.
  * Rejects traversal segments, backslashes, leading slashes, colons/drive letters, null bytes, and symlink escapes.
  */
-export function resolveSafeKeyPath(baseDir: string, key: string): string {
+export function resolveSafeKeyPath(
+  baseDir: string,
+  key: string,
+  expectedRootDir?: string
+): string {
   if (typeof key !== 'string' || key.length === 0 || key.trim() !== key) {
     throw new DocumentStoragePathError('مفتاح التخزين غير صالح.');
   }
@@ -148,7 +187,7 @@ export function resolveSafeKeyPath(baseDir: string, key: string): string {
     }
   }
 
-  const realBase = resolveRealPathWithSuffix(baseDir);
+  const realBase = resolveSafeZoneBase(baseDir, expectedRootDir);
   const resolvedTarget = path.resolve(realBase, ...segments);
   const rel = path.relative(
     normalizeForComparison(realBase),
@@ -168,8 +207,12 @@ export function resolveSafeKeyPath(baseDir: string, key: string): string {
   if (!isRelInside(realRel, false)) {
     throw new DocumentStoragePathError('تم رفض محاولة الخروج عن مسار التخزين الخاص عبر رابط رمزي.');
   }
+  // Also reject intra-zone symlinks beneath realBase so reads/writes/deletes act on the literal key path.
+  if (normalizeForComparison(realTarget) !== normalizeForComparison(resolvedTarget)) {
+    throw new DocumentStoragePathError('تم رفض استخدام رابط رمزي داخل مسار التخزين الخاص.');
+  }
 
-  return realTarget;
+  return resolvedTarget;
 }
 
 export type DocumentStorageSource = Buffer | Uint8Array | Readable | AsyncIterable<Uint8Array>;
@@ -183,6 +226,14 @@ export interface StoredZoneFile {
   key: string;
   sizeBytes: number;
   mtimeMs: number;
+}
+
+export interface OpenedReadyFile {
+  readonly sizeBytes: number;
+  readBytesForInspection(): Promise<Buffer>;
+  createStream(): Readable;
+  readBytes(): Promise<Buffer>;
+  close(): Promise<void>;
 }
 
 export interface DocumentStorageAdapter {
@@ -199,6 +250,7 @@ export interface DocumentStorageAdapter {
   readQuarantineBytes(quarantineKey: string, maxBytes?: number): Promise<Buffer>;
   writeReadyBytes(readyKey: string, bytes: Buffer): Promise<void>;
   promoteToReady(quarantineKey: string, readyKey: string): Promise<void>;
+  openReadyHandle(readyKey: string): Promise<OpenedReadyFile>;
   readReadyStream(readyKey: string): Promise<Readable>;
   readReadyBytes(readyKey: string): Promise<Buffer>;
   exists(zone: 'quarantine' | 'ready', key: string): Promise<boolean>;
@@ -242,10 +294,14 @@ async function unlinkIfExists(filePath: string): Promise<boolean> {
 }
 
 async function ensurePrivateDir(dirPath: string, stopAtDir?: string): Promise<void> {
-  await fs.promises.mkdir(dirPath, { recursive: true, mode: 0o700 });
-  if (process.platform === 'win32') return;
-  let current = path.resolve(dirPath);
+  const resolvedDir = path.resolve(dirPath);
   const boundary = stopAtDir ? path.resolve(stopAtDir) : null;
+  if (boundary && !isSameOrInside(resolvedDir, boundary)) {
+    throw new DocumentStoragePathError('مسار المجلد خارج حدود التخزين المسموح بها.');
+  }
+  await fs.promises.mkdir(resolvedDir, { recursive: true, mode: 0o700 });
+  if (process.platform === 'win32') return;
+  let current = resolvedDir;
   while (true) {
     await fs.promises.chmod(current, 0o700).catch(() => {});
     if (!boundary || current === boundary) break;
@@ -259,6 +315,66 @@ async function ensurePrivateFileMode(handle: fs.promises.FileHandle): Promise<vo
   if (process.platform !== 'win32') {
     await handle.chmod(0o600);
   }
+}
+
+async function openSafeReadHandle(
+  targetPath: string,
+  notFoundErrorFactory: () => Error
+): Promise<fs.promises.FileHandle> {
+  let preStat: fs.Stats;
+  try {
+    preStat = await fs.promises.lstat(targetPath);
+    if (preStat.isSymbolicLink() || !preStat.isFile()) {
+      throw notFoundErrorFactory();
+    }
+  } catch (err) {
+    if (err instanceof DocumentNotFoundError || err instanceof DocumentValidationError) {
+      throw err;
+    }
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
+      throw notFoundErrorFactory();
+    }
+    throw err;
+  }
+
+  let handle: fs.promises.FileHandle;
+  try {
+    handle = await fs.promises.open(targetPath, READ_OPEN_FLAGS);
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
+      throw notFoundErrorFactory();
+    }
+    throw err;
+  }
+
+  try {
+    const postStat = await handle.stat();
+    if (
+      !postStat.isFile() ||
+      postStat.dev !== preStat.dev ||
+      postStat.ino !== preStat.ino
+    ) {
+      await handle.close().catch(() => {});
+      throw notFoundErrorFactory();
+    }
+    return handle;
+  } catch (err) {
+    await handle.close().catch(() => {});
+    throw err;
+  }
+}
+
+async function readHandleFromZero(handle: fs.promises.FileHandle, size: number): Promise<Buffer> {
+  const buf = Buffer.allocUnsafe(size);
+  let offset = 0;
+  while (offset < size) {
+    const { bytesRead } = await handle.read(buf, offset, size - offset, offset);
+    if (bytesRead <= 0) break;
+    offset += bytesRead;
+  }
+  return offset === size ? buf : buf.subarray(0, offset);
 }
 
 export function createLocalDocumentStorage(overrideRoot?: string): DocumentStorageAdapter {
@@ -304,7 +420,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
       source: DocumentStorageSource,
       maxBytes: number = MAX_DOCUMENT_BYTES
     ): Promise<WriteQuarantineResult> {
-      const targetPath = resolveSafeKeyPath(quarantineDir, quarantineKey);
+      const targetPath = resolveSafeKeyPath(quarantineDir, quarantineKey, rootDir);
       const targetDir = path.dirname(targetPath);
       await ensurePrivateDir(targetDir, rootDir);
 
@@ -382,17 +498,11 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
       quarantineKey: string,
       maxBytes: number = MAX_DOCUMENT_BYTES
     ): Promise<Buffer> {
-      const targetPath = resolveSafeKeyPath(quarantineDir, quarantineKey);
-      let handle: fs.promises.FileHandle;
-      try {
-        handle = await fs.promises.open(targetPath, READ_OPEN_FLAGS);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
-          throw new DocumentValidationError('تعذر العثور على بيانات الملف المؤقتة في الحجر.');
-        }
-        throw err;
-      }
+      const targetPath = resolveSafeKeyPath(quarantineDir, quarantineKey, rootDir);
+      const handle = await openSafeReadHandle(
+        targetPath,
+        () => new DocumentValidationError('تعذر العثور على بيانات الملف المؤقتة في الحجر.')
+      );
 
       try {
         const stat = await handle.stat();
@@ -406,14 +516,18 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
             'PAYLOAD_TOO_LARGE'
           );
         }
-        return await handle.readFile();
+        const bytes = await readHandleFromZero(handle, stat.size);
+        if (bytes.byteLength <= 0) {
+          throw new DocumentValidationError('ملف الحجر غير صالح أو فارغ.');
+        }
+        return bytes;
       } finally {
         await handle.close().catch(() => {});
       }
     },
 
     async writeReadyBytes(readyKey: string, bytes: Buffer): Promise<void> {
-      const destPath = resolveSafeKeyPath(readyDir, readyKey);
+      const destPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
       const destDir = path.dirname(destPath);
       await ensurePrivateDir(destDir, rootDir);
 
@@ -438,21 +552,15 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async promoteToReady(quarantineKey: string, readyKey: string): Promise<void> {
-      const srcPath = resolveSafeKeyPath(quarantineDir, quarantineKey);
-      const destPath = resolveSafeKeyPath(readyDir, readyKey);
+      const srcPath = resolveSafeKeyPath(quarantineDir, quarantineKey, rootDir);
+      const destPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
       const destDir = path.dirname(destPath);
       await ensurePrivateDir(destDir, rootDir);
 
-      let srcHandle: fs.promises.FileHandle;
-      try {
-        srcHandle = await fs.promises.open(srcPath, READ_OPEN_FLAGS);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
-          throw new DocumentValidationError('تعذر العثور على بيانات الملف المؤقتة في الحجر.');
-        }
-        throw err;
-      }
+      const srcHandle = await openSafeReadHandle(
+        srcPath,
+        () => new DocumentValidationError('تعذر العثور على بيانات الملف المؤقتة في الحجر.')
+      );
 
       const tempPartPath = `${destPath}.part-${crypto.randomUUID()}`;
       let handle: fs.promises.FileHandle | null = null;
@@ -468,7 +576,10 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
             'PAYLOAD_TOO_LARGE'
           );
         }
-        const bytes = await srcHandle.readFile();
+        const bytes = await readHandleFromZero(srcHandle, st.size);
+        if (bytes.byteLength <= 0) {
+          throw new DocumentValidationError('ملف الحجر غير صالح أو فارغ.');
+        }
         handle = await fs.promises.open(tempPartPath, 'wx', 0o600);
         await ensurePrivateFileMode(handle);
         await writeAll(handle, bytes);
@@ -488,18 +599,73 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
       }
     },
 
-    async readReadyStream(readyKey: string): Promise<Readable> {
-      const targetPath = resolveSafeKeyPath(readyDir, readyKey);
-      let handle: fs.promises.FileHandle;
+    async openReadyHandle(readyKey: string): Promise<OpenedReadyFile> {
+      const targetPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
+      const handle = await openSafeReadHandle(
+        targetPath,
+        () => new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.')
+      );
+
+      let st: fs.Stats;
       try {
-        handle = await fs.promises.open(targetPath, READ_OPEN_FLAGS);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
+        st = await handle.stat();
+        if (!st.isFile() || st.size <= 0) {
           throw new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.');
         }
+      } catch (err) {
+        await handle.close().catch(() => {});
         throw err;
       }
+
+      let closed = false;
+      let consumed = false;
+
+      return {
+        sizeBytes: st.size,
+        async readBytesForInspection(): Promise<Buffer> {
+          if (closed || consumed) {
+            throw new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.');
+          }
+          return await readHandleFromZero(handle, st.size);
+        },
+        createStream(): Readable {
+          if (closed || consumed) {
+            throw new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.');
+          }
+          consumed = true;
+          const stream = handle.createReadStream({ start: 0, autoClose: true });
+          stream.once('close', () => {
+            closed = true;
+          });
+          return stream;
+        },
+        async readBytes(): Promise<Buffer> {
+          if (closed || consumed) {
+            throw new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.');
+          }
+          consumed = true;
+          try {
+            return await readHandleFromZero(handle, st.size);
+          } finally {
+            closed = true;
+            await handle.close().catch(() => {});
+          }
+        },
+        async close(): Promise<void> {
+          if (!closed) {
+            closed = true;
+            await handle.close().catch(() => {});
+          }
+        },
+      };
+    },
+
+    async readReadyStream(readyKey: string): Promise<Readable> {
+      const targetPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
+      const handle = await openSafeReadHandle(
+        targetPath,
+        () => new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.')
+      );
 
       try {
         const st = await handle.stat();
@@ -514,17 +680,11 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async readReadyBytes(readyKey: string): Promise<Buffer> {
-      const targetPath = resolveSafeKeyPath(readyDir, readyKey);
-      let handle: fs.promises.FileHandle;
-      try {
-        handle = await fs.promises.open(targetPath, READ_OPEN_FLAGS);
-      } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
-          throw new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.');
-        }
-        throw err;
-      }
+      const targetPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
+      const handle = await openSafeReadHandle(
+        targetPath,
+        () => new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.')
+      );
 
       try {
         const st = await handle.stat();
@@ -538,20 +698,20 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async exists(zone: 'quarantine' | 'ready', key: string): Promise<boolean> {
-      const targetPath = resolveSafeKeyPath(zoneBase(zone), key);
+      const targetPath = resolveSafeKeyPath(zoneBase(zone), key, rootDir);
       try {
-        const stat = await fs.promises.stat(targetPath);
-        return stat.isFile();
+        const st = await fs.promises.lstat(targetPath);
+        return !st.isSymbolicLink() && st.isFile();
       } catch {
         return false;
       }
     },
 
     async stat(zone: 'quarantine' | 'ready', key: string): Promise<{ sizeBytes: number } | null> {
-      const targetPath = resolveSafeKeyPath(zoneBase(zone), key);
+      const targetPath = resolveSafeKeyPath(zoneBase(zone), key, rootDir);
       try {
-        const st = await fs.promises.stat(targetPath);
-        if (!st.isFile()) return null;
+        const st = await fs.promises.lstat(targetPath);
+        if (st.isSymbolicLink() || !st.isFile()) return null;
         return { sizeBytes: st.size };
       } catch {
         return null;
@@ -559,17 +719,17 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async deleteQuarantine(quarantineKey: string): Promise<boolean> {
-      const targetPath = resolveSafeKeyPath(quarantineDir, quarantineKey);
+      const targetPath = resolveSafeKeyPath(quarantineDir, quarantineKey, rootDir);
       return await unlinkIfExists(targetPath);
     },
 
     async deleteReady(readyKey: string): Promise<boolean> {
-      const targetPath = resolveSafeKeyPath(readyDir, readyKey);
+      const targetPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
       return await unlinkIfExists(targetPath);
     },
 
     async listKeys(zone: 'quarantine' | 'ready'): Promise<StoredZoneFile[]> {
-      const base = resolveRealPathWithSuffix(zoneBase(zone));
+      const base = resolveSafeZoneBase(zoneBase(zone), rootDir);
       const results: StoredZoneFile[] = [];
 
       async function walk(currentDir: string, relPrefix: string): Promise<void> {
@@ -612,13 +772,15 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     },
 
     async computeSha256(zone: 'quarantine' | 'ready', key: string): Promise<string | null> {
-      const targetPath = resolveSafeKeyPath(zoneBase(zone), key);
+      const targetPath = resolveSafeKeyPath(zoneBase(zone), key, rootDir);
       let handle: fs.promises.FileHandle;
       try {
-        handle = await fs.promises.open(targetPath, READ_OPEN_FLAGS);
+        handle = await openSafeReadHandle(
+          targetPath,
+          () => new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.')
+        );
       } catch (err) {
-        const code = (err as NodeJS.ErrnoException).code;
-        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
+        if (err instanceof DocumentNotFoundError) {
           return null;
         }
         throw err;

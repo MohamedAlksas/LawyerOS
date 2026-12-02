@@ -4,6 +4,7 @@ import React, { useLayoutEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
 import { savePartyAction, checkPartyDuplicatesAction } from '@/modules/parties/actions';
 import {
   PartyKind,
@@ -152,7 +153,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
       if (!draft.isCurrent()) return;
 
       if (!result.success) {
-        if (['VALIDATION_ERROR', 'CONCURRENCY_CONFLICT', 'NOT_FOUND', 'FORBIDDEN', 'IDEMPOTENCY_PAYLOAD_MISMATCH'].includes(result.code ?? '')) {
+        if (!isAuthRecoveryCode(result.code) && !isUncertainMutationOutcome(result.code)) {
           setPending(null);
           draft.clear();
         }
@@ -164,7 +165,18 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         } else if (result.code === 'VALIDATION_ERROR' && result.fieldErrors) {
           setFieldErrors(result.fieldErrors);
           setGeneralError('يرجى مراجعة الأخطاء الموضحة أدناه.');
+          const firstKey = Object.keys(result.fieldErrors)[0];
+          if (firstKey) {
+            const targetId =
+              firstKey === 'identity.number'
+                ? 'identityNumber'
+                : firstKey.startsWith('additionalPhones.')
+                ? 'additionalPhones'
+                : firstKey;
+            requestAnimationFrame(() => document.getElementById(targetId)?.focus());
+          }
         } else if (isAuthRecoveryCode(result.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);
           setGeneralError('انتهت الجلسة أو يلزم استكمال التحقق. سجّل الدخول في نافذة جديدة ثم أعد محاولة الحفظ الأصلي.');
         } else {
@@ -190,7 +202,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (savingRef.current || isSubmitting) return;
     if (pending) {
       await doSaveParty();
       return;
@@ -208,6 +220,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
     // In create mode: if duplicates haven't been acknowledged, perform pre-save duplicate check
     if (!isEdit && !acknowledgedDuplicates) {
+      savingRef.current = true;
       setIsSubmitting(true);
       try {
         const dupRes = await checkPartyDuplicatesAction(
@@ -216,18 +229,21 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         );
         if (dupRes.success && dupRes.data.length > 0) {
           setDuplicateWarnings(dupRes.data);
+          savingRef.current = false;
           setIsSubmitting(false);
           return;
         }
       } catch {
         // Continue to save if duplicate check fails
       }
+      savingRef.current = false;
     }
 
     await doSaveParty();
   };
 
   const handleConfirmDuplicate = async () => {
+    if (savingRef.current || isSubmitting) return;
     setAcknowledgedDuplicates(true);
     setDuplicateWarnings([]);
     await doSaveParty();
@@ -315,7 +331,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                       className="text-amber-900 underline font-semibold hover:text-amber-950 text-xs inline-flex items-center gap-1 min-h-[44px]"
                     >
                       <span>فتح الملف الموجود</span>
-                      <span aria-hidden="true">↗</span>
+                      <span aria-hidden="true">↖</span>
                     </Link>
                   </li>
                 ))}
@@ -360,7 +376,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                 data-testid="party-session-login-link"
                 className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] min-h-[44px]"
               >
-                فتح شاشة تسجيل الدخول في نافذة جديدة ↗
+                فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
               </a>
             </div>
           )}
@@ -626,7 +642,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                   وثيقة إثبات الهوية (اختياري)
                 </span>
                 <p className="text-xs text-[#4D606A] mt-0.5">
-                  تُشفر بيانات الهوية الحساسة خادمياً بخوارزمية AES-256-GCM ولا تُخزن نصاً صريحاً.
+                  تُشفر بيانات الهوية الحساسة خادمياً بخوارزمية <bdi dir="ltr">AES-256-GCM</bdi> ولا تُخزن نصاً صريحاً.
                 </p>
               </div>
 
@@ -766,7 +782,22 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
       {/* 5. Actions Footer */}
       {pending && !isSubmitting && (
-        <p role="status" className="text-sm text-[#14566B]">البيانات الأصلية محفوظة في هذه الجلسة حتى يتأكد الحفظ.</p>
+        <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-sky-50 border border-sky-200 rounded-[6px]">
+          <p role="status" className="text-sm text-[#14566B]">البيانات الأصلية محفوظة في هذه الجلسة حتى يتأكد الحفظ.</p>
+          <button
+            type="button"
+            data-testid="party-start-new-button"
+            onClick={() => {
+              setPending(null);
+              draft.clear();
+              setGeneralError(null);
+              setSessionExpired(false);
+            }}
+            className="px-3 py-1.5 bg-white border border-[#D5DFE3] text-[#172A35] text-xs font-semibold rounded-[6px] hover:bg-slate-100 min-h-[44px]"
+          >
+            بدء طلب جديد
+          </button>
+        </div>
       )}
       <div className="flex items-center justify-between gap-4 pt-2">
         <Link
@@ -786,7 +817,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         >
           {isSubmitting ? (
             <>
-              <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin motion-reduce:animate-none" />
+              <span aria-hidden="true" className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin motion-reduce:animate-none" />
               <span>جارٍ الحفظ...</span>
             </>
           ) : (

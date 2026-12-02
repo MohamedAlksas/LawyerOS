@@ -81,12 +81,15 @@ describe('T05-02: Party Search Normalization (Unit)', () => {
     it('handles Egyptian landline numbers with area codes', () => {
       expect(normalizePhone('02 2345 6789')).toBe('0223456789');
       expect(normalizePhone('+20223456789')).toBe('0223456789');
+      expect(normalizePhone('+2034812345')).toBe('034812345');
+      expect(normalizePhone('+20 3 481 2345')).toBe('034812345');
     });
 
-    it('returns empty string for null, undefined, or empty inputs', () => {
+    it('returns empty string for null, undefined, empty, or bare 0020 inputs', () => {
       expect(normalizePhone(null)).toBe('');
       expect(normalizePhone(undefined)).toBe('');
       expect(normalizePhone('')).toBe('');
+      expect(normalizePhone('0020')).toBe('');
     });
   });
 });

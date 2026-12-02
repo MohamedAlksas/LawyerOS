@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
+import { redactErrorMessage } from '@/lib/env';
 
 export interface BaselineOptions {
   targetUrl: string;
@@ -277,7 +278,10 @@ export function parseCliArgs(args: string[]): { targetUrl?: string } {
  * primary keys, foreign keys (with cascading actions), unique/lookup indexes,
  * and the UserRole enum type.
  */
-export async function verifySchemaEquivalence(client: Client): Promise<{ equivalent: boolean; errors: string[] }> {
+export async function verifySchemaEquivalence(
+  client: Client,
+  options?: { migrationSqlPath?: string; forwardMigrationSqlPath?: string }
+): Promise<{ equivalent: boolean; errors: string[] }> {
   const errors: string[] = [];
 
   // 1. Enum UserRole (verified in public namespace with exact value set)
@@ -1060,12 +1064,44 @@ export async function verifySchemaEquivalence(client: Client): Promise<{ equival
     },
   };
 
-  // Use the shipped migration as the body contract. Compare text conservatively:
-  // changing whitespace inside a SQL string/comment can change behavior, so only
-  // line endings and outer whitespace are normalized. Unknown rewrites fail closed.
-  const canonicalSql = fs.readFileSync(
-    path.resolve(process.cwd(), 'prisma/migrations/20261114000000_credential_version/migration.sql'), 'utf8'
-  );
+  // Use the shipped migration as the body contract (and allow the post-audit
+  // hardening replacement of trg_account_password_sync_credential_version when
+  // 20261126020000_t01_t12_audit_hardening is present on disk). Compare text
+  // conservatively: changing whitespace inside a SQL string/comment can change
+  // behavior, so only line endings and outer whitespace are normalized. Unknown
+  // rewrites fail closed.
+  const resolveSiblingMigration = (dirName: string): string | undefined => {
+    const baseFile = options?.forwardMigrationSqlPath ?? options?.migrationSqlPath;
+    if (!baseFile) return undefined;
+    const candidate = path.resolve(path.dirname(path.dirname(path.resolve(baseFile))), dirName, 'migration.sql');
+    return fs.existsSync(candidate) ? candidate : undefined;
+  };
+  const forwardMigrationPath = options?.forwardMigrationSqlPath
+    ? path.resolve(options.forwardMigrationSqlPath)
+    : resolveSiblingMigration('20261114000000_credential_version') ??
+      path.resolve(process.cwd(), 'prisma/migrations/20261114000000_credential_version/migration.sql');
+  const canonicalSql = fs.readFileSync(forwardMigrationPath, 'utf8');
+  const auditHardeningMigrationPath =
+    resolveSiblingMigration('20261126020000_t01_t12_audit_hardening') ??
+    path.resolve(process.cwd(), 'prisma/migrations/20261126020000_t01_t12_audit_hardening/migration.sql');
+  const auditHardeningSql = fs.existsSync(auditHardeningMigrationPath)
+    ? fs.readFileSync(auditHardeningMigrationPath, 'utf8')
+    : null;
+  let auditHardeningApplied = false;
+  const migTableRes = await client.query(`
+    SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS has_migrations_table;
+  `);
+  if (Boolean(migTableRes.rows[0]?.has_migrations_table)) {
+    const hardeningAppliedRes = await client.query(`
+      SELECT 1
+      FROM public."_prisma_migrations"
+      WHERE migration_name = '20261126020000_t01_t12_audit_hardening'
+        AND rolled_back_at IS NULL
+        AND finished_at IS NOT NULL
+      LIMIT 1;
+    `);
+    auditHardeningApplied = hardeningAppliedRes.rows.length > 0;
+  }
   const normalizeBody = (body: string) => body.replace(/\r\n/g, '\n').trim();
   for (const [trgName, expected] of Object.entries(expectedTriggers)) {
     const found = foundTriggers.get(trgName);
@@ -1104,12 +1140,27 @@ export async function verifySchemaEquivalence(client: Client): Promise<{ equival
       );
     }
     const definition = found.definition;
-    const canonicalBody = canonicalSql.match(new RegExp(
+    const functionBodyRegex = new RegExp(
       `CREATE OR REPLACE FUNCTION public\\.${expected.functionName}\\(\\)[\\s\\S]*?AS \\$\\$([\\s\\S]*?)\\$\\$;`
-    ))?.[1];
-    if (!canonicalBody || typeof definition.function_body !== 'string' ||
-        normalizeBody(definition.function_body) !== normalizeBody(canonicalBody)) {
-      errors.push(`Trigger function '${expected.functionName}' body differs from canonical migration`);
+    );
+    const canonicalBody = canonicalSql.match(functionBodyRegex)?.[1];
+    const hardenedBody =
+      expected.functionName === 'trg_account_password_sync_credential_version' && auditHardeningSql
+        ? auditHardeningSql.match(functionBodyRegex)?.[1]
+        : undefined;
+    const normalizedActualBody =
+      typeof definition.function_body === 'string' ? normalizeBody(definition.function_body) : null;
+    const matchesCanonical = Boolean(canonicalBody && normalizedActualBody === normalizeBody(canonicalBody));
+    const matchesHardened = Boolean(hardenedBody && normalizedActualBody === normalizeBody(hardenedBody));
+    const requiresHardenedBody =
+      expected.functionName === 'trg_account_password_sync_credential_version' && auditHardeningApplied;
+    const bodyValid = requiresHardenedBody ? matchesHardened : matchesCanonical || matchesHardened;
+    if (!bodyValid) {
+      errors.push(
+        requiresHardenedBody
+          ? `Trigger function '${expected.functionName}' body differs from post-hardening migration '20261126020000_t01_t12_audit_hardening'`
+          : `Trigger function '${expected.functionName}' body differs from canonical migration`
+      );
     }
     if (definition.function_language !== 'plpgsql' || definition.provolatile !== 'v' ||
         definition.proisstrict !== false || definition.proleakproof !== false ||
@@ -1213,7 +1264,13 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
       `);
       for (const r of appliedCheck.rows) {
         if (['20261111000000_init_auth', '20261114000000_credential_version'].includes(r.migration_name)) {
-          const migrationBytes = fs.readFileSync(path.resolve(process.cwd(), 'prisma/migrations', r.migration_name, 'migration.sql'));
+          const migrationPath =
+            r.migration_name === '20261111000000_init_auth' && options.migrationSqlPath
+              ? options.migrationSqlPath
+              : r.migration_name === '20261114000000_credential_version' && options.forwardMigrationSqlPath
+                ? options.forwardMigrationSqlPath
+                : path.resolve(process.cwd(), 'prisma/migrations', r.migration_name, 'migration.sql');
+          const migrationBytes = fs.readFileSync(migrationPath);
           const checksum = createHash('sha256').update(migrationBytes).digest('hex');
           if (r.checksum !== checksum || !r.finished_at || appliedSet.has(r.migration_name)) {
             throw new Error(`Unsupported migration history for '${r.migration_name}': checksum mismatch, unfinished or duplicate entry. Refusing schema changes; inspect and resolve the history manually.`);
@@ -1225,7 +1282,7 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
 
       if (appliedSet.has('20261111000000_init_auth') && appliedSet.has('20261114000000_credential_version')) {
         log('[Identity Baseline] Both migrations are already marked applied in _prisma_migrations. Verifying schema equivalence...');
-        const verifyRes = await verifySchemaEquivalence(client);
+        const verifyRes = await verifySchemaEquivalence(client, options);
         if (!verifyRes.equivalent) {
           throw new Error(
             `Migration history indicates all migrations are applied, but physical schema verification failed: ${verifyRes.errors.join('; ')}`
@@ -1302,7 +1359,7 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
         await client.query('SET LOCAL search_path = public;');
         await client.query(forwardSql);
 
-        const inTxVerifyRes = await verifySchemaEquivalence(client);
+        const inTxVerifyRes = await verifySchemaEquivalence(client, options);
         if (!inTxVerifyRes.equivalent) {
           throw new Error(
             `Upgrade schema verification failed: conflicting or incompatible managed entities: ${inTxVerifyRes.errors.join(
@@ -1324,7 +1381,7 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
     } else if (hasManagedEntities) {
       // 3.4 Managed entities exist and credentialVersion column is present: verify physical schema equivalence
       log('[Identity Baseline] Managed entities detected. Verifying physical schema equivalence...');
-      const verifyRes = await verifySchemaEquivalence(client);
+      const verifyRes = await verifySchemaEquivalence(client, options);
 
       if (!verifyRes.equivalent) {
         throw new Error(
@@ -1355,7 +1412,7 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
         await client.query(forwardSql);
 
         // Verify catalog in-transaction before committing DDL
-        const inTxVerifyRes = await verifySchemaEquivalence(client);
+        const inTxVerifyRes = await verifySchemaEquivalence(client, options);
         if (!inTxVerifyRes.equivalent) {
           throw new Error(
             `In-transaction catalog verification failed: conflicting or incompatible managed entities: ${inTxVerifyRes.errors.join(
@@ -1383,14 +1440,7 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
       ...process.env,
       DATABASE_URL: connParams.canonicalUrl,
     };
-    if (cleanEnv.PGOPTIONS) {
-      const sanitized = cleanEnv.PGOPTIONS.replace(/-c\s+search_path=[^\s]+/gi, '').trim();
-      if (sanitized.length > 0) {
-        cleanEnv.PGOPTIONS = `${sanitized} -c search_path=public`;
-      } else {
-        delete cleanEnv.PGOPTIONS;
-      }
-    }
+    cleanEnv.PGOPTIONS = '-c search_path=public';
 
     const resolveMigration = (migName: string) => {
       const resolveResult = spawnSync(
@@ -1490,14 +1540,14 @@ async function main() {
     console.log(`✓ Identity baseline successfully completed (${result.durationMs}ms)${recoveryNote}.`);
     process.exit(0);
   } catch (err) {
-    console.error(`\n[Identity Baseline Error]: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`\n[Identity Baseline Error]: ${redactErrorMessage(err instanceof Error ? err.message : String(err))}`);
     process.exit(1);
   }
 }
 
 if (require.main === module || process.argv[1]?.includes('baseline-identity')) {
   main().catch((err) => {
-    console.error(err);
+    console.error(redactErrorMessage(err));
     process.exit(1);
   });
 }

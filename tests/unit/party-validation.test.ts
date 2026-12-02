@@ -289,16 +289,29 @@ describe('T05-01: Party Validation Schemas (Unit)', () => {
       ).toThrowError(ValidationError);
     });
 
-    it('accepts leap year 29th of February (2024-02-29)', () => {
+    it('accepts leap year 29th of February (2024-02-29) and rejects followUpDate when followUpRequired is false', () => {
       const valid = validateInput(addCommunicationNoteSchema, {
         partyId: '11111111-1111-4111-8111-111111111111',
         communicationAt: '2026-11-17T10:30:00.000Z',
         channel: 'PHONE',
         summary: 'ملخص الاتصال في سنة كبيسة',
+        followUpRequired: true,
         followUpDate: '2024-02-29',
         idempotencyKey: 'idemp-comm-7',
       });
       expect(valid.followUpDate).toBe('2024-02-29');
+
+      expect(() =>
+        validateInput(addCommunicationNoteSchema, {
+          partyId: '11111111-1111-4111-8111-111111111111',
+          communicationAt: '2026-11-17T10:30:00.000Z',
+          channel: 'PHONE',
+          summary: 'ملخص اتصال بتاريخ متابعة دون طلب متابعة',
+          followUpRequired: false,
+          followUpDate: '2026-12-01',
+          idempotencyKey: 'idemp-comm-7-invalid',
+        })
+      ).toThrowError(ValidationError);
     });
 
     it('rejects unsupported relationship fields (matterId, documentId)', () => {

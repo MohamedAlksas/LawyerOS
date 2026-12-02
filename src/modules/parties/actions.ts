@@ -16,7 +16,7 @@ import {
   ConcurrencyConflictError,
   NotFoundError,
 } from './service';
-import { ValidationError } from './validation';
+import { checkPartyDuplicatesSchema, validateInput, ValidationError } from './validation';
 import {
   IdempotencyPayloadMismatchError,
   IdempotencyConcurrentConflictError,
@@ -27,6 +27,7 @@ import {
   DocumentNotReadyError,
   DocumentValidationError,
 } from '@/modules/documents/document-types';
+import { isSerializationOrDeadlockError } from '@/modules/scheduling/hearing-errors';
 import {
   SavePartyInput,
   SavePartyResult,
@@ -91,10 +92,13 @@ function handleActionError(error: unknown): ActionResult<never> {
     };
   }
 
-  if (error instanceof ConcurrencyConflictError) {
+  if (error instanceof ConcurrencyConflictError || isSerializationOrDeadlockError(error)) {
     return {
       success: false,
-      error: error.message,
+      error:
+        error instanceof ConcurrencyConflictError
+          ? error.message
+          : new ConcurrencyConflictError().message,
       code: 'CONCURRENCY_CONFLICT',
     };
   }
@@ -221,8 +225,18 @@ export async function checkPartyDuplicatesAction(
   try {
     const actor = await verifyActionSecurity('READ_CLIENT_DATA');
     assertAuthorized(actor, 'READ_CLIENT_DATA');
+    const validated = validateInput(checkPartyDuplicatesSchema, {
+      name,
+      primaryPhone,
+      excludePartyId,
+    });
     const prisma = getPrismaClient();
-    const warnings = await findDuplicateWarnings(prisma, name, primaryPhone, excludePartyId);
+    const warnings = await findDuplicateWarnings(
+      prisma,
+      validated.name,
+      validated.primaryPhone,
+      validated.excludePartyId
+    );
     return { success: true, data: warnings };
   } catch (error) {
     return handleActionError(error);

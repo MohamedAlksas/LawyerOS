@@ -8,9 +8,19 @@ import {
 import { listDocuments } from '@/modules/documents/document-service';
 import { DocumentValidationError, type DocumentType } from '@/modules/documents/document-types';
 
+function getSingleQueryParam(sp: URLSearchParams, name: string): string | null {
+  const values = sp.getAll(name);
+  if (values.length > 1) {
+    throw new DocumentValidationError('معايير البحث في المستندات غير صالحة.', {
+      [name]: 'لا يمكن تكرار نفس المعامل في الطلب.',
+    });
+  }
+  return values[0] ?? null;
+}
+
 /** Absent/blank -> undefined; anything but a plain non-negative integer is rejected (range is enforced by the list schema). */
 function parseIntegerParam(sp: URLSearchParams, name: 'page' | 'limit'): number | undefined {
-  const raw = sp.get(name);
+  const raw = getSingleQueryParam(sp, name);
   if (raw === null) return undefined;
   const trimmed = raw.trim();
   if (trimmed === '') return undefined;
@@ -23,7 +33,7 @@ function parseIntegerParam(sp: URLSearchParams, name: 'page' | 'limit'): number 
 }
 
 function parseBooleanParam(sp: URLSearchParams, name: 'includeArchived'): boolean | undefined {
-  const raw = sp.get(name);
+  const raw = getSingleQueryParam(sp, name);
   if (raw === null) return undefined;
   const trimmed = raw.trim();
   if (trimmed === '') return undefined;
@@ -41,17 +51,23 @@ export async function GET(request: Request) {
 
     const actor = await requireDocumentActor(request, 'READ_DOCUMENTS');
     const sp = new URL(request.url).searchParams;
+    const matterId = getSingleQueryParam(sp, 'matterId');
+    const partyId = getSingleQueryParam(sp, 'partyId');
+    const proceedingId = getSingleQueryParam(sp, 'proceedingId');
+    const hearingId = getSingleQueryParam(sp, 'hearingId');
+    const documentType = getSingleQueryParam(sp, 'documentType');
+    const q = getSingleQueryParam(sp, 'q');
     const page = parseIntegerParam(sp, 'page');
     const limit = parseIntegerParam(sp, 'limit');
     const includeArchived = parseBooleanParam(sp, 'includeArchived');
 
     const data = await listDocuments(actor, {
-      ...(sp.get('matterId') ? { matterId: sp.get('matterId')! } : {}),
-      ...(sp.get('partyId') ? { partyId: sp.get('partyId')! } : {}),
-      ...(sp.get('proceedingId') ? { proceedingId: sp.get('proceedingId')! } : {}),
-      ...(sp.get('hearingId') ? { hearingId: sp.get('hearingId')! } : {}),
-      ...(sp.get('documentType') ? { documentType: sp.get('documentType') as DocumentType } : {}),
-      ...(sp.get('q') ? { q: sp.get('q')! } : {}),
+      ...(matterId ? { matterId } : {}),
+      ...(partyId ? { partyId } : {}),
+      ...(proceedingId ? { proceedingId } : {}),
+      ...(hearingId ? { hearingId } : {}),
+      ...(documentType ? { documentType: documentType as DocumentType } : {}),
+      ...(q ? { q } : {}),
       ...(includeArchived !== undefined ? { includeArchived } : {}),
       ...(page !== undefined ? { page } : {}),
       ...(limit !== undefined ? { limit } : {}),

@@ -254,6 +254,9 @@ export async function updateOfficeSettings(
             lawyerName: updated.lawyerName,
             phone: updated.phone,
             email: updated.email,
+            address: updated.address,
+            taxNumber: updated.taxNumber,
+            version: updated.version,
           },
         });
 
@@ -315,7 +318,7 @@ export async function listReferenceItems(
   if (!type || type === 'COURT') {
     const courts = await prisma.court.findMany({
       where: includeInactive ? undefined : { isActive: true },
-      orderBy: { name: 'asc' },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
       take: 500,
     });
     for (const c of courts) {
@@ -337,7 +340,7 @@ export async function listReferenceItems(
   if (!type || type === 'PRACTICE_AREA') {
     const areas = await prisma.practiceArea.findMany({
       where: includeInactive ? undefined : { isActive: true },
-      orderBy: { name: 'asc' },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
       take: 500,
     });
     for (const a of areas) {
@@ -358,7 +361,7 @@ export async function listReferenceItems(
   if (!type || type === 'STORAGE_LOCATION') {
     const locations = await prisma.storageLocation.findMany({
       where: includeInactive ? undefined : { isActive: true },
-      orderBy: { name: 'asc' },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
       take: 500,
     });
     for (const l of locations) {
@@ -628,7 +631,7 @@ export async function updateReferenceItem(
         if (claim.isReplay) {
           const resourceId = extractResourceId(claim);
           const dto = await getReferenceItemDTO(tx, input.type, resourceId);
-          const opVersion = extractOperationVersion(claim.resultPayload, 1);
+          const opVersion = extractOperationVersion(claim.resultPayload, dto.version);
           return { ...dto, operationVersion: opVersion };
         }
 
@@ -733,7 +736,16 @@ export async function updateReferenceItem(
           action: `UPDATE_${input.type}`,
           entityType: input.type,
           entityId: updatedDTO.id,
-          changedFields: { name: updatedDTO.name, isActive: updatedDTO.isActive },
+          changedFields: {
+            name: updatedDTO.name,
+            code: updatedDTO.code ?? null,
+            ...(updatedDTO.type === 'COURT'
+              ? { circuitTypes: updatedDTO.circuitTypes ?? [] }
+              : {}),
+            notes: updatedDTO.notes ?? null,
+            isActive: updatedDTO.isActive,
+            version: updatedDTO.version,
+          },
         });
 
         await completeIdempotencyKey(tx, {

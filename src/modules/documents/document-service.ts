@@ -21,6 +21,7 @@ import { normalizeArabicText } from '@/lib/normalization';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import type { Actor, Permission } from '@/modules/identity/types';
 import {
+  hasActivePdfFeatures,
   inspectFileContent,
   sanitizeDisplayFilename,
   validateMimeAndExtension,
@@ -125,6 +126,7 @@ export interface AuthorizedDownloadResult {
   headers: Record<string, string>;
   openStream: () => Promise<Readable>;
   readBytes: () => Promise<Buffer>;
+  close?: () => Promise<void>;
 }
 
 function getDb(options?: DocumentServiceOptions): PrismaClient {
@@ -1045,7 +1047,7 @@ export async function uploadAttemptBytes(
     const written = await storage.writeQuarantineStream(
       newQuarantineKey,
       source,
-      MAX_DOCUMENT_BYTES
+      Math.min(MAX_DOCUMENT_BYTES, attempt.expectedSizeBytes + 1)
     );
 
     if (written.bytesWritten !== attempt.expectedSizeBytes) {
@@ -1174,7 +1176,69 @@ export async function finalizeUpload(
     );
   }
 
+  const attemptId = attempt.id;
+  const attemptActorId = attempt.actorId;
+
+  async function tryResolveValidatingReplay(): Promise<DocumentDTO | null> {
+    if (attemptActorId !== actor.id) {
+      return null;
+    }
+    const maxPolls = 8;
+    const pollDelayMs = 100;
+    for (let i = 0; i < maxPolls; i++) {
+      const resolved = await resolveConcurrentIdempotency(db, {
+        actorId: actor.id,
+        commandType: 'finalizeDocumentUpload',
+        key: idemKey,
+        payload: payloadForIdempotency,
+      });
+      if (resolved?.resultId) {
+        const existingDoc = await db.document.findUnique({
+          where: { id: resolved.resultId },
+          include: documentInclude,
+        });
+        if (existingDoc) {
+          return mapDocumentToDTO(existingDoc);
+        }
+      }
+
+      const currentAttempt = await db.uploadAttempt.findUnique({
+        where: { id: attemptId },
+        select: { status: true, failureReason: true },
+      });
+      if (!currentAttempt || currentAttempt.status !== 'VALIDATING') {
+        if (currentAttempt?.status === 'FINALIZED') {
+          const finalResolved = await resolveConcurrentIdempotency(db, {
+            actorId: actor.id,
+            commandType: 'finalizeDocumentUpload',
+            key: idemKey,
+            payload: payloadForIdempotency,
+          });
+          if (finalResolved?.resultId) {
+            const existingDoc = await db.document.findUnique({
+              where: { id: finalResolved.resultId },
+              include: documentInclude,
+            });
+            if (existingDoc) {
+              return mapDocumentToDTO(existingDoc);
+            }
+          }
+        }
+        break;
+      }
+
+      if (i < maxPolls - 1) {
+        await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
+      }
+    }
+    return null;
+  }
+
   if (attempt.status === 'VALIDATING') {
+    const replayedDoc = await tryResolveValidatingReplay();
+    if (replayedDoc) {
+      return replayedDoc;
+    }
     throw new ConcurrencyConflictError('محاولة الرفع قيد التحقق والاعتماد حالياً، يرجى الانتظار.');
   }
 
@@ -1212,23 +1276,9 @@ export async function finalizeUpload(
   });
 
   if (claimValidating.count === 0) {
-    const replayAfterRace = await db.idempotencyRecord.findUnique({
-      where: {
-        actorId_commandType_key: {
-          actorId: actor.id,
-          commandType: 'finalizeDocumentUpload',
-          key: idemKey,
-        },
-      },
-    });
-    if (replayAfterRace?.status === 'COMPLETED' && replayAfterRace.resultId && replayAfterRace.payloadHash === expectedHash) {
-      const existingDoc = await db.document.findUnique({
-        where: { id: replayAfterRace.resultId },
-        include: documentInclude,
-      });
-      if (existingDoc) {
-        return mapDocumentToDTO(existingDoc);
-      }
+    const replayedDoc = await tryResolveValidatingReplay();
+    if (replayedDoc) {
+      return replayedDoc;
     }
     throw new ConcurrencyConflictError('محاولة الرفع قيد المعالجة أو تم اعتمادها في طلب متزامن.');
   }
@@ -1883,65 +1933,79 @@ export async function authorizeDownload(
     );
   }
 
-  const fileStat = await storage.stat('ready', targetVersion.objectKey);
-  if (!fileStat || fileStat.sizeBytes <= 0) {
-    throw new DocumentNotFoundError('تعذر العثور على ملف المستند في التخزين الخاص.');
+  const openedFile = await storage.openReadyHandle(targetVersion.objectKey);
+
+  try {
+    if (openedFile.sizeBytes <= 0 || openedFile.sizeBytes !== targetVersion.sizeBytes) {
+      throw new DocumentNotFoundError('تعذر العثور على ملف المستند في التخزين الخاص أو عدم تطابق حجمه.');
+    }
+
+    const detectedMime = targetVersion.detectedMime ?? 'application/octet-stream';
+    const isSafePreviewMime = (ALLOWED_DOCUMENT_MIMES as readonly string[]).includes(detectedMime);
+    const requestedDisposition = options?.disposition === 'inline' ? 'inline' : 'attachment';
+    let effectiveDisposition: 'inline' | 'attachment' =
+      requestedDisposition === 'inline' && isSafePreviewMime ? 'inline' : 'attachment';
+
+    if (effectiveDisposition === 'inline' && detectedMime === 'application/pdf') {
+      const pdfBytes = await openedFile.readBytesForInspection();
+      if (hasActivePdfFeatures(pdfBytes)) {
+        effectiveDisposition = 'attachment';
+      }
+    }
+
+    await db.auditEvent.create({
+      data: {
+        userId: actor.id,
+        action: 'DOWNLOAD_DOCUMENT',
+        entityType: 'Document',
+        entityId: doc.id,
+        changedFields: sanitizeAuditPayload({
+          versionId: targetVersion.id,
+          versionNumber: targetVersion.versionNumber,
+          disposition: effectiveDisposition,
+          detectedMime,
+          sizeBytes: targetVersion.sizeBytes,
+          scanStatus: targetVersion.scanStatus,
+          scanPolicyCode: targetVersion.scanPolicyCode,
+        }),
+        requestId: options?.requestId ?? null,
+      },
+    });
+
+    const isInline = effectiveDisposition === 'inline';
+    const isInlinePdf = isInline && detectedMime === 'application/pdf';
+    const contentSecurityPolicy = isInlinePdf
+      ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
+      : isInline
+        ? "default-src 'none'; sandbox; frame-ancestors 'self'"
+        : "default-src 'none'; sandbox; frame-ancestors 'none'";
+
+    const headers: Record<string, string> = {
+      'Content-Type': detectedMime,
+      'Content-Length': String(openedFile.sizeBytes),
+      'Content-Disposition': buildContentDisposition(
+        effectiveDisposition,
+        targetVersion.originalFilename
+      ),
+      'Cache-Control': 'private, no-store, max-age=0',
+      Pragma: 'no-cache',
+      'X-Content-Type-Options': 'nosniff',
+      'X-Frame-Options': isInline ? 'SAMEORIGIN' : 'DENY',
+      'Content-Security-Policy': contentSecurityPolicy,
+    };
+
+    return {
+      document: mapDocumentToDTO(doc),
+      version: mapVersionToDTO(targetVersion),
+      headers,
+      openStream: async () => openedFile.createStream(),
+      readBytes: () => openedFile.readBytes(),
+      close: () => openedFile.close(),
+    };
+  } catch (err) {
+    await openedFile.close().catch(() => {});
+    throw err;
   }
-
-  const detectedMime = targetVersion.detectedMime ?? 'application/octet-stream';
-  const isSafePreviewMime = (ALLOWED_DOCUMENT_MIMES as readonly string[]).includes(detectedMime);
-  const requestedDisposition = options?.disposition === 'inline' ? 'inline' : 'attachment';
-  const effectiveDisposition =
-    requestedDisposition === 'inline' && isSafePreviewMime ? 'inline' : 'attachment';
-
-  await db.auditEvent.create({
-    data: {
-      userId: actor.id,
-      action: 'DOWNLOAD_DOCUMENT',
-      entityType: 'Document',
-      entityId: doc.id,
-      changedFields: sanitizeAuditPayload({
-        versionId: targetVersion.id,
-        versionNumber: targetVersion.versionNumber,
-        disposition: effectiveDisposition,
-        detectedMime,
-        sizeBytes: targetVersion.sizeBytes,
-        scanStatus: targetVersion.scanStatus,
-        scanPolicyCode: targetVersion.scanPolicyCode,
-      }),
-      requestId: options?.requestId ?? null,
-    },
-  });
-
-  const isInline = effectiveDisposition === 'inline';
-  const isInlinePdf = isInline && detectedMime === 'application/pdf';
-  const contentSecurityPolicy = isInlinePdf
-    ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
-    : isInline
-      ? "default-src 'none'; sandbox; frame-ancestors 'self'"
-      : "default-src 'none'; sandbox; frame-ancestors 'none'";
-
-  const headers: Record<string, string> = {
-    'Content-Type': detectedMime,
-    'Content-Length': String(fileStat.sizeBytes),
-    'Content-Disposition': buildContentDisposition(
-      effectiveDisposition,
-      targetVersion.originalFilename
-    ),
-    'Cache-Control': 'private, no-store, max-age=0',
-    Pragma: 'no-cache',
-    'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': isInline ? 'SAMEORIGIN' : 'DENY',
-    'Content-Security-Policy': contentSecurityPolicy,
-  };
-
-  return {
-    document: mapDocumentToDTO(doc),
-    version: mapVersionToDTO(targetVersion),
-    headers,
-    openStream: () => storage.readReadyStream(targetVersion.objectKey),
-    readBytes: () => storage.readReadyBytes(targetVersion.objectKey),
-  };
 }
 
 export async function listDocuments(
@@ -2682,16 +2746,14 @@ async function runExpiredUploadAttemptCleanup(
     now.getTime() - Math.max(Math.max(0, gracePeriodMs), STALE_VALIDATING_MIN_WINDOW_MS)
   );
   const expirableCleanupWhere: Prisma.UploadAttemptWhereInput = {
-    expiresAt: { lte: cutoff },
     OR: [
-      { status: { in: OPEN_UPLOAD_STATUSES } },
+      { status: { in: OPEN_UPLOAD_STATUSES }, expiresAt: { lte: cutoff } },
       { status: 'VALIDATING', updatedAt: { lte: staleValidatingCutoff } },
     ],
   };
   const cleanupEligibilityWhere: Prisma.UploadAttemptWhereInput = {
-    expiresAt: { lte: cutoff },
     OR: [
-      { status: { in: [...OPEN_UPLOAD_STATUSES, 'EXPIRED', 'REJECTED'] } },
+      { status: { in: [...OPEN_UPLOAD_STATUSES, 'EXPIRED', 'REJECTED'] }, expiresAt: { lte: cutoff } },
       { status: 'VALIDATING', updatedAt: { lte: staleValidatingCutoff } },
     ],
   };

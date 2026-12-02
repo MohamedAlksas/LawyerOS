@@ -12,7 +12,7 @@ import type {
   UploadAttemptDTO,
 } from '@/modules/documents/document-types';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
-import { generateClientRequestId } from '@/components/matters/matter-ui-types';
+import { generateClientRequestId, isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { GuardedLink as Link, useCanLeavePage, useLeaveGuard } from '@/components/navigation-guard';
 import {
   IconCheck,
@@ -392,13 +392,13 @@ export function DocumentUploadForm({
         }),
       });
 
-      if (response.status === 401 && typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('lawoffice:recheck-session'));
-      }
-
       const body = (await response.json().catch(() => null)) as
         | DocumentActionResult<DocumentDTO>
         | null;
+
+      if (isAuthFailureResponse(response, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+      }
       if (!isMountedRef.current) return 'INCOMPLETE';
 
       if (response.status === 409 && body && !body.success && body.code === 'DUPLICATE_CHECKSUM_WARNING') {
@@ -499,13 +499,13 @@ export function DocumentUploadForm({
           }),
         });
 
-        if (beginRes.status === 401 && typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('lawoffice:recheck-session'));
-        }
-
         const beginBody = (await beginRes.json().catch(() => null)) as
           | DocumentActionResult<UploadAttemptDTO>
           | null;
+
+        if (isAuthFailureResponse(beginRes, beginBody && !beginBody.success ? beginBody.code : null) && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
         if (!isMountedRef.current) return 'INCOMPLETE';
 
         if (!beginRes.ok || !beginBody || !beginBody.success) {
@@ -548,13 +548,13 @@ export function DocumentUploadForm({
           body: current.file,
         });
 
-        if (putRes.status === 401 && typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('lawoffice:recheck-session'));
-        }
-
         const putBody = (await putRes.json().catch(() => null)) as
           | DocumentActionResult<UploadAttemptDTO>
           | null;
+
+        if (isAuthFailureResponse(putRes, putBody && !putBody.success ? putBody.code : null) && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
         if (!isMountedRef.current) return 'INCOMPLETE';
 
         if (!putRes.ok || !putBody || !putBody.success) {

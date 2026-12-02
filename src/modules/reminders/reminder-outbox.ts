@@ -1,4 +1,4 @@
-import type { Prisma, ReminderEventType, ReminderRule } from '@prisma/client';
+import { Prisma, type ReminderEventType, type ReminderRule } from '@prisma/client';
 import { computeCairoReminderInstant } from '@/lib/cairo-date';
 
 export const DEFAULT_REMINDER_RULE_SPECS: Record<
@@ -71,6 +71,13 @@ export async function listEnabledRulesForEventType(
   eventType: ReminderEventType
 ): Promise<ReminderRule[]> {
   await ensureDefaultReminderRules(tx, [eventType]);
+  await tx.$queryRaw`
+    SELECT "id"
+    FROM "reminder_rule"
+    WHERE "event_type" = ${eventType}::"ReminderEventType"
+    ORDER BY "id" ASC
+    FOR SHARE
+  `;
   return tx.reminderRule.findMany({
     where: {
       eventType,
@@ -98,12 +105,13 @@ export interface EnqueueSourceReminderParams {
  */
 export async function enqueueSourceReminderJob(
   tx: Prisma.TransactionClient,
-  params: EnqueueSourceReminderParams
+  params: EnqueueSourceReminderParams,
+  preloadedRules?: ReminderRule[]
 ): Promise<{ id: string; scheduledAt: Date } | null> {
   const eventType = reminderEventTypeFromSourceType(params.sourceType);
   if (!eventType) return null;
 
-  const rules = await listEnabledRulesForEventType(tx, eventType);
+  const rules = preloadedRules ?? (await listEnabledRulesForEventType(tx, eventType));
   if (rules.length === 0) {
     return null;
   }
@@ -212,8 +220,12 @@ export async function enqueueMissingSourceReminderJobsBatch(
     string,
     Array<{ sourceVersion: number; dueDate: string | null }>
   >();
+  const taskAuditsBySource = new Map<
+    string,
+    Array<{ version: number; dueDate: string | null }>
+  >();
   if (sourceType === 'Task' && eligibleSourceIds.length > 0) {
-    // Sequentially fetch existing Task JobRun rows on tx so non-date edits align with the active version
+    // Sequentially fetch existing Task JobRun + UPDATE_TASK audit rows on tx so non-date edits align with the active version
     const existingTaskJobs = await tx.jobRun.findMany({
       where: {
         jobType: 'REMINDER_DELIVERY',
@@ -241,8 +253,46 @@ export async function enqueueMissingSourceReminderJobsBatch(
       }
       list.push({ sourceVersion: job.sourceVersion, dueDate: payloadDueDate });
     }
+
+    const taskUpdateAudits = await tx.auditEvent.findMany({
+      where: {
+        entityType: 'Task',
+        entityId: { in: eligibleSourceIds },
+        action: 'UPDATE_TASK',
+      },
+      select: {
+        entityId: true,
+        changedFields: true,
+      },
+    });
+    for (const audit of taskUpdateAudits) {
+      if (
+        audit.changedFields !== null &&
+        typeof audit.changedFields === 'object' &&
+        !Array.isArray(audit.changedFields)
+      ) {
+        const cf = audit.changedFields as { version?: unknown; dueDate?: unknown };
+        if (typeof cf.version === 'number') {
+          const auditDueDate =
+            typeof cf.dueDate === 'string'
+              ? cf.dueDate
+              : cf.dueDate === null
+                ? null
+                : undefined;
+          if (auditDueDate !== undefined) {
+            let list = taskAuditsBySource.get(audit.entityId);
+            if (!list) {
+              list = [];
+              taskAuditsBySource.set(audit.entityId, list);
+            }
+            list.push({ version: cf.version, dueDate: auditDueDate });
+          }
+        }
+      }
+    }
   }
 
+  const jobsToCreate: Prisma.JobRunCreateManyInput[] = [];
   for (const item of eligibleItems) {
     if (activeSourceIds.has(item.sourceId)) continue;
 
@@ -271,7 +321,18 @@ export async function enqueueMissingSourceReminderJobsBatch(
           matchingMaxSourceVersion !== undefined &&
           matchingMaxSourceVersion === overallMaxSourceVersion
         ) {
-          effectiveSourceVersion = matchingMaxSourceVersion;
+          const audits = taskAuditsBySource.get(item.sourceId);
+          const hasInterveningDateChange = Boolean(
+            audits?.some(
+              (a) =>
+                a.version > matchingMaxSourceVersion! &&
+                a.version <= item.sourceVersion &&
+                a.dueDate !== item.eventDateYmd
+            )
+          );
+          if (!hasInterveningDateChange) {
+            effectiveSourceVersion = matchingMaxSourceVersion;
+          }
         }
       }
     }
@@ -311,22 +372,27 @@ export async function enqueueMissingSourceReminderJobsBatch(
           }
         : item.payload;
 
-    await tx.jobRun.create({
-      data: {
-        jobType: 'REMINDER_DELIVERY',
-        sourceType,
-        sourceId: item.sourceId,
-        sourceVersion: effectiveSourceVersion,
-        payloadVersion: 1,
-        scheduledAt: earliestInstant,
-        availableAt: earliestInstant,
-        maxAttempts: item.maxAttempts ?? 5,
-        status: 'PENDING',
-        deduplicationKey: item.deduplicationKey,
-        payload: jobPayload,
-      },
+    jobsToCreate.push({
+      jobType: 'REMINDER_DELIVERY',
+      sourceType,
+      sourceId: item.sourceId,
+      sourceVersion: effectiveSourceVersion,
+      payloadVersion: 1,
+      scheduledAt: earliestInstant,
+      availableAt: earliestInstant,
+      maxAttempts: item.maxAttempts ?? 5,
+      status: 'PENDING',
+      deduplicationKey: item.deduplicationKey,
+      payload: jobPayload,
     });
     activeSourceIds.add(item.sourceId);
+  }
+
+  if (jobsToCreate.length > 0) {
+    await tx.jobRun.createMany({
+      data: jobsToCreate,
+      skipDuplicates: true,
+    });
   }
 }
 
@@ -342,20 +408,30 @@ export async function cancelSourceReminderJobsBatch(
 ): Promise<void> {
   if (sourceIds.length === 0) return;
 
-  await tx.jobRun.updateMany({
-    where: {
-      jobType: 'REMINDER_DELIVERY',
-      sourceType,
-      sourceId: { in: sourceIds },
-      status: { in: ['PENDING', 'RUNNING', 'FAILED'] },
-    },
-    data: {
-      status: 'CANCELLED',
-      completedAt: now,
-      leaseUntil: null,
-      lockedBy: null,
-    },
-  });
+  const lockedJobs = await tx.$queryRaw<Array<{ id: string }>>`
+    SELECT "id"
+    FROM "job_run"
+    WHERE "job_type" = 'REMINDER_DELIVERY'::"JobType"
+      AND "source_type" = ${sourceType}
+      AND "source_id" IN (${Prisma.join(sourceIds)})
+      AND "status" IN ('PENDING'::"JobRunStatus", 'RUNNING'::"JobRunStatus", 'FAILED'::"JobRunStatus")
+    ORDER BY "id" ASC
+    FOR UPDATE
+  `;
+
+  if (lockedJobs.length > 0) {
+    await tx.jobRun.updateMany({
+      where: {
+        id: { in: lockedJobs.map((j) => j.id) },
+      },
+      data: {
+        status: 'CANCELLED',
+        completedAt: now,
+        leaseUntil: null,
+        lockedBy: null,
+      },
+    });
+  }
 
   await tx.reminderDelivery.updateMany({
     where: {

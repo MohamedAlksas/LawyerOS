@@ -68,6 +68,26 @@ async function waitForPortClosed(port: number, timeoutMs = 5000, host = '127.0.0
   return false;
 }
 
+async function waitForExit(child: ChildProcess, timeoutMs = 5000): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      child.off('exit', onExit);
+      child.off('close', onExit);
+      resolve();
+    }, timeoutMs);
+    timer.unref();
+    const onExit = () => {
+      clearTimeout(timer);
+      child.off('exit', onExit);
+      child.off('close', onExit);
+      resolve();
+    };
+    child.once('exit', onExit);
+    child.once('close', onExit);
+  });
+}
+
 async function killOwnedProcess(child: ChildProcess): Promise<void> {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') {
@@ -84,6 +104,7 @@ async function killOwnedProcess(child: ChildProcess): Promise<void> {
       if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
     }
   }
+  await waitForExit(child);
 }
 
 async function generateTotpCode(secret: string): Promise<string> {
@@ -568,7 +589,7 @@ describe('T06-13: Real Server Action HTTP Transport Authorization & Wire Verific
     if (dedicatedDb) {
       await dedicatedDb.drop().catch(() => {});
     }
-  });
+  }, 15000);
 
   async function postServerAction(
     actionName: string,

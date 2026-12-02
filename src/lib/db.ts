@@ -3,9 +3,28 @@ import { getEnv, redactErrorMessage } from './env';
 
 declare global {
   var __lawoffice_pg_pool: Pool | undefined;
+  var __lawoffice_db_close_hooks: Set<() => void> | undefined;
 }
 
 let singletonPool: Pool | undefined;
+
+function getCloseHooks(): Set<() => void> {
+  if (!globalThis.__lawoffice_db_close_hooks) {
+    globalThis.__lawoffice_db_close_hooks = new Set<() => void>();
+  }
+  return globalThis.__lawoffice_db_close_hooks;
+}
+
+/**
+ * Registers a listener invoked during closeDbPool() so consumers (e.g. auth) can clear cached state without circular imports.
+ */
+export function registerDbPoolCloseHook(fn: () => void): () => void {
+  const hooks = getCloseHooks();
+  hooks.add(fn);
+  return () => {
+    hooks.delete(fn);
+  };
+}
 
 /**
  * Returns a singleton connection pool for PostgreSQL.
@@ -27,6 +46,7 @@ export function getDbPool(): Pool {
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 5000,
+    statement_timeout: 30_000,
   });
 
   // Handle background pool errors cleanly without crashing process unhandled
@@ -168,6 +188,19 @@ export async function checkDatabaseReadiness(
  * Closes the active database connection pool (for teardown in tests or graceful shutdown).
  */
 export async function closeDbPool(): Promise<void> {
+  for (const hook of getCloseHooks()) {
+    try {
+      hook();
+    } catch {}
+  }
+
+  const g = globalThis as { __lawoffice_prisma?: { $disconnect?: () => Promise<void> } };
+  const prisma = g.__lawoffice_prisma;
+  g.__lawoffice_prisma = undefined;
+  if (prisma && typeof prisma.$disconnect === 'function') {
+    await prisma.$disconnect().catch(() => {});
+  }
+
   const pool = global.__lawoffice_pg_pool ?? singletonPool;
   global.__lawoffice_pg_pool = undefined;
   singletonPool = undefined;

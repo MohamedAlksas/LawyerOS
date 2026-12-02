@@ -25,7 +25,7 @@ export default async function PartyEditPage({ params }: PartyEditPageProps) {
     actor = await requireActor({ requiredPermission: 'WRITE_CLIENT_DATA' });
   } catch (error) {
     if (error instanceof AuthenticationError) {
-      await redirectOnAuthError(error, `/parties/${id}/edit`);
+      await redirectOnAuthError(error, UUID_REGEX.test(id) ? `/parties/${id}/edit` : undefined);
     }
     if (error instanceof AuthorizationError) {
       return (

@@ -1,9 +1,11 @@
 'use client';
 
-import React, { useLayoutEffect, useState, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
+import { ConfirmModal } from '@/components/confirm-modal';
 import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
 import { addCommunicationNoteAction } from '@/modules/parties/actions';
 import {
   CommunicationChannel,
@@ -39,6 +41,13 @@ export function CommunicationNotesSection({
   const restored = readOnly ? undefined : draft.restored ?? editable.restored;
   const [pending, setPending] = useState<PendingNote | null>((readOnly ? undefined : draft.restored) ?? null);
   const [notes, setNotes] = useState<CommunicationNoteSummaryDTO[]>(initialNotes);
+  const prevInitialNotesRef = useRef(initialNotes);
+  useEffect(() => {
+    if (prevInitialNotesRef.current !== initialNotes) {
+      prevInitialNotesRef.current = initialNotes;
+      setNotes(initialNotes);
+    }
+  }, [initialNotes]);
   const [isFormOpen, setIsFormOpen] = useState(Boolean(restored));
 
   // Form inputs — initialized to current Cairo office wall-clock time
@@ -52,7 +61,9 @@ export function CommunicationNotesSection({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorField, setErrorField] = useState<'communicationAt' | 'summary' | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
 
   const savingRef = useRef(false);
   const [communicationAtEdited, setCommunicationAtEdited] = useState(Boolean(editable.restored));
@@ -66,29 +77,56 @@ export function CommunicationNotesSection({
     } });
   });
 
-  const closeForm = () => {
-    if (dirty && !window.confirm('هل تريد تجاهل الملاحظة غير المحفوظة؟')) return;
+  const resetAndCloseForm = () => {
     setSummary('');
     setChannel('PHONE');
     setFollowUpRequired(false);
     setFollowUpDate('');
     setCommunicationAtEdited(false);
     setError(null);
+    setErrorField(null);
     setSessionExpired(false);
+    setShowDiscardConfirm(false);
     setIsFormOpen(false);
     editable.clear();
+  };
+
+  const closeForm = () => {
+    if (dirty) {
+      setShowDiscardConfirm(true);
+      return;
+    }
+    resetAndCloseForm();
+  };
+
+  const handleStartNewRequest = () => {
+    if (isSubmitting) return;
+    setPending(null);
+    draft.clear();
+    setError(null);
+    setErrorField(null);
+    setSessionExpired(false);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (savingRef.current || !draft.isCurrent()) return;
     setError(null);
+    setErrorField(null);
     setSessionExpired(false);
 
     let operation = pending;
     if (!operation) {
-      if (!summary.trim() || !communicationAt) {
-        setError(summary.trim() ? 'تاريخ وتوقيت التواصل مطلوب.' : 'ملخص التواصل مطلوب.');
+      if (!communicationAt) {
+        setError('تاريخ وتوقيت التواصل مطلوب.');
+        setErrorField('communicationAt');
+        document.getElementById('communicationAt')?.focus();
+        return;
+      }
+      if (!summary.trim()) {
+        setError('ملخص التواصل مطلوب.');
+        setErrorField('summary');
+        document.getElementById('summary')?.focus();
         return;
       }
       try {
@@ -119,11 +157,14 @@ export function CommunicationNotesSection({
       if (!draft.isCurrent()) return;
 
       if (!result.success) {
-        if (['VALIDATION_ERROR', 'CONCURRENCY_CONFLICT', 'NOT_FOUND', 'FORBIDDEN', 'IDEMPOTENCY_PAYLOAD_MISMATCH'].includes(result.code ?? '')) {
+        if (!isAuthRecoveryCode(result.code) && !isUncertainMutationOutcome(result.code)) {
           setPending(null);
           draft.clear();
         }
         const expired = isAuthRecoveryCode(result.code);
+        if (expired) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
         setSessionExpired(expired);
         setError(expired
           ? 'انتهت الجلسة أو يلزم استكمال التحقق. سجّل الدخول في نافذة جديدة ثم أعد محاولة الحفظ الأصلي.'
@@ -192,6 +233,7 @@ export function CommunicationNotesSection({
       {!readOnly && isFormOpen && (
         <form
           onSubmit={handleSubmit}
+          noValidate
           data-testid="add-note-form"
           className="p-4 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] space-y-4"
         >
@@ -199,6 +241,7 @@ export function CommunicationNotesSection({
 
           {error && (
             <div
+              id="note-form-error"
               role="alert"
               data-testid="note-form-error"
               className="p-2.5 bg-red-50 border border-red-200 rounded text-xs text-[#A4262C]"
@@ -220,9 +263,12 @@ export function CommunicationNotesSection({
                 dir="ltr"
                 required
                 value={communicationAt}
+                aria-invalid={errorField === 'communicationAt'}
+                aria-describedby={errorField === 'communicationAt' && error ? 'note-form-error' : undefined}
                 onChange={(e) => {
                   setCommunicationAt(e.target.value);
                   setCommunicationAtEdited(true);
+                  if (errorField === 'communicationAt') setErrorField(null);
                 }}
                 className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
               />
@@ -259,7 +305,12 @@ export function CommunicationNotesSection({
               required
               maxLength={1000}
               value={summary}
-              onChange={(e) => setSummary(e.target.value)}
+              aria-invalid={errorField === 'summary'}
+              aria-describedby={errorField === 'summary' && error ? 'note-form-error' : undefined}
+              onChange={(e) => {
+                setSummary(e.target.value);
+                if (errorField === 'summary') setErrorField(null);
+              }}
               placeholder="اكتب تفاصيل الاتصال، ما تم الاتفاق عليه، أو التوجيهات القانونية..."
               className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
             />
@@ -307,8 +358,18 @@ export function CommunicationNotesSection({
                 data-testid="note-session-login-link"
                 className="min-h-[44px] inline-flex items-center px-3 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252]"
               >
-                فتح شاشة تسجيل الدخول في نافذة جديدة ↗
+                فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
               </a>
+            )}
+            {pending && !isSubmitting && (
+              <button
+                type="button"
+                onClick={handleStartNewRequest}
+                data-testid="note-start-new-button"
+                className="px-3 py-2 bg-white border border-[#D5DFE3] text-[#172A35] hover:bg-slate-100 text-xs font-semibold rounded min-h-[44px]"
+              >
+                بدء طلب جديد
+              </button>
             )}
             <button
               type="button"
@@ -372,6 +433,17 @@ export function CommunicationNotesSection({
           ))
         )}
       </div>
+
+      <ConfirmModal
+        isOpen={showDiscardConfirm}
+        title="تجاهل الملاحظة غير المحفوظة"
+        message="هل تريد تجاهل الملاحظة غير المحفوظة؟"
+        confirmLabel="تجاهل وإغلاق"
+        cancelLabel="متابعة التحرير"
+        tone="danger"
+        onConfirm={resetAndCloseForm}
+        onCancel={() => setShowDiscardConfirm(false)}
+      />
     </section>
   );
 }

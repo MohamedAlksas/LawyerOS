@@ -13,7 +13,11 @@ import type {
 } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { LoadingIndicator, EmptyStateContainer } from '@/components/presentation-state';
-import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import {
+  generateClientRequestId,
+  isAuthFailureResponse,
+  isAuthRecoveryCode,
+} from '@/components/matters/matter-ui-types';
 import {
   IconBell,
   IconCalendar,
@@ -34,6 +38,7 @@ import {
   TASK_PRIORITY_CLASSES,
   TASK_PRIORITY_LABELS,
   isUncertainMutationOutcome,
+  renderArabicTimeLabel,
 } from './productivity-ui-types';
 
 interface TodayViewProps {
@@ -46,12 +51,18 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
   const [overview, setOverview] = useState<TodayOverviewDTO | null>(initialOverview);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
   const [taskActionNotice, setTaskActionNotice] = useState<string | null>(null);
   const [taskActionError, setTaskActionError] = useState<string | null>(null);
   const [completingTaskId, setCompletingTaskId] = useState<string | null>(null);
+  const overviewRef = useRef<TodayOverviewDTO | null>(initialOverview);
   const pendingCompleteKeysRef = useRef<Map<string, string>>(new Map());
   const refreshAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
+
+  useEffect(() => {
+    overviewRef.current = overview;
+  }, [overview]);
 
   useEffect(() => {
     return () => {
@@ -65,22 +76,36 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
     refreshAbortRef.current = controller;
     const seq = ++refreshSeqRef.current;
 
-    setIsLoading(true);
-    setLoadError(null);
+    const hasExisting = overviewRef.current !== null;
+    if (!hasExisting) {
+      setIsLoading(true);
+      setLoadError(null);
+    } else {
+      setIsLoading(true);
+      setRefreshError(null);
+    }
     try {
       const res = await fetch('/api/today', { cache: 'no-store', signal: controller.signal });
-      if (res.status === 401 && typeof window !== 'undefined') {
+      const body = (await res.json().catch(() => null)) as ActionResult<TodayOverviewDTO> | null;
+      if (isAuthFailureResponse(res, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
       }
-      const body = (await res.json().catch(() => null)) as ActionResult<TodayOverviewDTO> | null;
       if (seq !== refreshSeqRef.current) return;
       if (!res.ok || !body || !body.success) {
         throw new Error(body && !body.success ? body.error : 'تعذر تحميل ملخص اليوم من الخادم.');
       }
+      overviewRef.current = body.data;
       setOverview(body.data);
+      setLoadError(null);
+      setRefreshError(null);
     } catch (err) {
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
-      setLoadError(err instanceof Error ? err.message : 'تعذر تحميل ملخص اليوم من الخادم.');
+      const msg = err instanceof Error ? err.message : 'تعذر تحميل ملخص اليوم من الخادم.';
+      if (overviewRef.current !== null) {
+        setRefreshError(msg);
+      } else {
+        setLoadError(msg);
+      }
     } finally {
       if (refreshAbortRef.current === controller) {
         refreshAbortRef.current = null;
@@ -91,8 +116,11 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
     }
   }, []);
 
+  const completingIdsRef = useRef<Set<string>>(new Set());
+
   const handleCompleteTask = async (task: AgendaTaskItemDTO) => {
-    if (completingTaskId) return;
+    if (completingTaskId || completingIdsRef.current.size > 0) return;
+    completingIdsRef.current.add(task.id);
     setTaskActionError(null);
     setTaskActionNotice(null);
 
@@ -126,11 +154,12 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
     } catch {
       setTaskActionError('تعذر الاتصال بالخادم لإتمام المهمة. يمكنك إعادة المحاولة.');
     } finally {
+      completingIdsRef.current.delete(task.id);
       setCompletingTaskId(null);
     }
   };
 
-  if (isLoading) {
+  if (!overview && isLoading) {
     return (
       <div className="space-y-6" data-testid="today-view">
         <div data-testid="agenda-loading-state" className="bg-white rounded-[6px] border border-[#D5DFE3] p-8">
@@ -140,7 +169,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
     );
   }
 
-  if (loadError || !overview) {
+  if (!overview || loadError) {
     return (
       <div className="space-y-6" data-testid="today-view">
         <div data-testid="agenda-error-state">
@@ -212,7 +241,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
           <>
             <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#14566B] bg-[#E9F2F5] border border-[#C2D9E2] px-2.5 py-1 rounded-[4px]">
               <IconClock className="w-3.5 h-3.5" />
-              <span><bdi dir="ltr">{h.timeLabel}</bdi></span>
+              <span>{renderArabicTimeLabel(h.timeLabel)}</span>
             </span>
             <span className="text-xs text-[#4D606A]">موعد محدد</span>
           </>
@@ -340,13 +369,32 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
               type="button"
               data-testid="today-refresh-button"
               onClick={refreshToday}
-              className="px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 transition-colors"
+              disabled={isLoading}
+              aria-busy={isLoading}
+              className="px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
-              <IconRefresh className="w-4 h-4 text-[#14566B]" />
-              <span>تحديث</span>
+              <IconRefresh className={`w-4 h-4 text-[#14566B] ${isLoading ? 'animate-spin' : ''}`} />
+              <span>{isLoading ? 'جارٍ التحديث...' : 'تحديث'}</span>
             </button>
           </div>
         </div>
+
+        {refreshError && (
+          <div
+            role="alert"
+            className="p-3 bg-red-50 border border-red-200 rounded-[6px] text-xs font-medium text-[#A4262C] flex items-center justify-between gap-2"
+          >
+            <span>{refreshError}</span>
+            <button
+              type="button"
+              onClick={() => setRefreshError(null)}
+              aria-label="إغلاق تنبيه التحديث"
+              className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
+            >
+              <span aria-hidden="true">✕</span>
+            </button>
+          </div>
+        )}
 
         {/* Stitch Quick Action Buttons Bar */}
         <div className="pt-3 border-t border-[#D5DFE3] flex flex-wrap items-center gap-2.5">
@@ -665,7 +713,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                         </div>
                         {d.dueDate && (
                           <div>
-                            {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.timeLabel}
+                            {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
                           </div>
                         )}
                       </div>
@@ -734,13 +782,13 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                           </div>
                           {t.dueDate && (
                             <div>
-                              {formatCairoDateArabic(t.dueDate)} ({t.timeLabel})
+                              {formatCairoDateArabic(t.dueDate)} ({t.dueTime ? renderArabicTimeLabel(t.timeLabel) : t.timeLabel})
                             </div>
                           )}
                         </div>
                         <button
                           type="button"
-                          disabled={completingTaskId === t.id}
+                          disabled={Boolean(completingTaskId)}
                           onClick={() => handleCompleteTask(t)}
                           className="w-full px-3 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-xs font-bold rounded-[6px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
                         >
@@ -781,7 +829,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                           </div>
                           <button
                             type="button"
-                            disabled={completingTaskId === t.id}
+                            disabled={Boolean(completingTaskId)}
                             onClick={() => handleCompleteTask(t)}
                             className="w-full px-3 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-xs font-bold rounded-[6px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
                           >

@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { GuardedLink } from '@/components/navigation-guard';
 import { IconBell, IconCheck, IconClock, IconRefresh, IconWarning } from '@/components/stitch-icons';
-import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { markReminderReadAction } from '@/modules/reminders/reminder-actions';
 import type {
@@ -45,10 +45,10 @@ async function fetchInboxPreview(signal: AbortSignal): Promise<InboxOverviewDTO>
     cache: 'no-store',
     signal,
   });
-  if (res.status === 401 && typeof window !== 'undefined') {
+  const body = (await res.json().catch(() => null)) as ActionResult<InboxOverviewDTO> | null;
+  if (isAuthFailureResponse(res, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
     window.dispatchEvent(new Event('lawoffice:recheck-session'));
   }
-  const body = (await res.json().catch(() => null)) as ActionResult<InboxOverviewDTO> | null;
   if (!res.ok || !body || !body.success) {
     throw new Error(body && !body.success ? body.error : 'تعذر تحميل التنبيهات من الخادم.');
   }
@@ -344,6 +344,24 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
               className="px-3.5 py-2 bg-red-50 border-b border-red-200 text-xs text-[#A4262C] font-medium"
             >
               {markError}
+            </div>
+          )}
+
+          {loadError && overview && (
+            <div
+              role="alert"
+              data-testid="header-notifications-load-error"
+              className="px-3.5 py-2 bg-red-50 border-b border-red-200 text-xs text-[#A4262C] font-medium flex items-center justify-between gap-2"
+            >
+              <span className="[overflow-wrap:anywhere]">{loadError}</span>
+              <button
+                type="button"
+                onClick={triggerRefresh}
+                disabled={loading}
+                className="px-2.5 py-1 text-[11px] font-semibold rounded-[6px] bg-[#14566B] text-white hover:bg-[#0F4354] disabled:opacity-50 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                إعادة المحاولة
+              </button>
             </div>
           )}
 

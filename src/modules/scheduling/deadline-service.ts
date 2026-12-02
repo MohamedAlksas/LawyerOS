@@ -3,7 +3,11 @@ import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import { recordAuditEvent } from '@/lib/audit';
-import { cancelSourceReminderJobs, enqueueSourceReminderJob } from '@/modules/reminders/reminder-outbox';
+import {
+  cancelSourceReminderJobs,
+  enqueueSourceReminderJob,
+  listEnabledRulesForEventType,
+} from '@/modules/reminders/reminder-outbox';
 import { assertLinkableDocument } from '@/modules/documents/document-service';
 import {
   claimIdempotencyKey,
@@ -239,6 +243,7 @@ interface DeadlineAcknowledgment {
   dueTime: string | null;
   confirmedAt: string | null;
   confirmedById: string | null;
+  confirmedByName?: string | null;
   completedDate: string | null;
   completedAt: string | null;
   cancelledAt: string | null;
@@ -254,6 +259,7 @@ function buildDeadlineAck(dto: DeadlineDTO): DeadlineAcknowledgment {
     dueTime: dto.dueTime,
     confirmedAt: dto.confirmedAt,
     confirmedById: dto.confirmedById,
+    confirmedByName: dto.confirmedByName,
     completedDate: dto.completedDate,
     completedAt: dto.completedAt,
     cancelledAt: dto.cancelledAt,
@@ -276,6 +282,12 @@ async function replayDeadline(
   });
   const baseDto = mapDeadlineToDTO(row, pendingReminderCount, cairoToday, canReadDocuments);
   const isOverdue = ack.status === 'CONFIRMED' && isCairoDateOverdue(ack.dueDate, cairoToday);
+  const ackConfirmedByName =
+    ack.status === 'DRAFT'
+      ? null
+      : ack.confirmedByName !== undefined
+        ? ack.confirmedByName
+        : baseDto.confirmedByName;
   return {
     ...baseDto,
     version: ack.version,
@@ -287,8 +299,8 @@ async function replayDeadline(
     needsReview: ack.status === 'DRAFT',
     confirmedAt: ack.confirmedAt,
     confirmedById: ack.confirmedById,
-    confirmedByName: ack.status === 'DRAFT' ? null : baseDto.confirmedByName,
-    reviewedByName: ack.status === 'DRAFT' ? null : baseDto.reviewedByName,
+    confirmedByName: ackConfirmedByName,
+    reviewedByName: ackConfirmedByName,
     completedDate: ack.completedDate,
     completedAt: ack.completedAt,
     cancelledAt: ack.cancelledAt,
@@ -296,15 +308,10 @@ async function replayDeadline(
   };
 }
 
-/**
- * Acquires parent locks in canonical Matter -> Proceeding order before evaluating archive state.
- * Matches archiveMatter, archiveProceeding, and hearing-service lock ordering.
- */
-async function lockDeadlineParents(
+async function lockMatterForUpdate(
   tx: Prisma.TransactionClient,
-  matterId: string,
-  proceedingIds: Array<string | null | undefined>
-): Promise<void> {
+  matterId: string
+): Promise<{ id: string; status: string; archivedAt: Date | null }> {
   const [matter] = await tx.$queryRaw<Array<{ id: string; status: string; archivedAt: Date | null }>>`
     SELECT "id", "status", "archivedAt"
     FROM "matter"
@@ -314,25 +321,53 @@ async function lockDeadlineParents(
   if (!matter) {
     throw new NotFoundError('ملف القضية المطلوب غير موجود.');
   }
+  return matter;
+}
 
+async function lockProceedingsAndAssertUnarchived(
+  tx: Prisma.TransactionClient,
+  matter: { id: string; status: string; archivedAt: Date | null },
+  proceedingIds: Array<string | null | undefined>
+): Promise<void> {
   const uniqueProceedingIds = Array.from(
     new Set(proceedingIds.filter((id): id is string => Boolean(id)))
   ).sort((a, b) => a.localeCompare(b));
+
+  if (uniqueProceedingIds.length > 0) {
+    const precheckRows = await tx.proceeding.findMany({
+      where: { id: { in: uniqueProceedingIds } },
+      select: { id: true, matterId: true },
+    });
+    const precheckById = new Map(precheckRows.map((row) => [row.id, row]));
+    for (const proceedingId of uniqueProceedingIds) {
+      const prechecked = precheckById.get(proceedingId);
+      if (!prechecked) {
+        throw new NotFoundError('القيد القضائي المطلوب غير موجود.');
+      }
+      if (prechecked.matterId !== matter.id) {
+        throw new CrossMatterLinkForbiddenError('لا يمكن ربط الموعد القانوني بقيد قضائي تابع لملف آخر.');
+      }
+    }
+  }
 
   const lockedProceedings: Array<{ id: string; matterId: string; archivedAt: Date | null }> = [];
   for (const proceedingId of uniqueProceedingIds) {
     const rows = await tx.$queryRaw<Array<{ id: string; matterId: string; archivedAt: Date | null }>>`
       SELECT "id", "matterId", "archivedAt"
       FROM "proceeding"
-      WHERE "id" = ${proceedingId}
+      WHERE "id" = ${proceedingId} AND "matterId" = ${matter.id}
       FOR UPDATE
     `;
     const proceeding = rows[0];
     if (!proceeding) {
+      const current = await tx.proceeding.findUnique({
+        where: { id: proceedingId },
+        select: { id: true, matterId: true },
+      });
+      if (current && current.matterId !== matter.id) {
+        throw new CrossMatterLinkForbiddenError('لا يمكن ربط الموعد القانوني بقيد قضائي تابع لملف آخر.');
+      }
       throw new NotFoundError('القيد القضائي المطلوب غير موجود.');
-    }
-    if (proceeding.matterId !== matterId) {
-      throw new CrossMatterLinkForbiddenError('لا يمكن ربط الموعد القانوني بقيد قضائي تابع لملف آخر.');
     }
     lockedProceedings.push(proceeding);
   }
@@ -347,6 +382,19 @@ async function lockDeadlineParents(
   }
 }
 
+/**
+ * Acquires parent locks in canonical Matter -> Proceeding order before evaluating archive state.
+ * Matches archiveMatter, archiveProceeding, and hearing-service lock ordering.
+ */
+async function lockDeadlineParents(
+  tx: Prisma.TransactionClient,
+  matterId: string,
+  proceedingIds: Array<string | null | undefined>
+): Promise<void> {
+  const matter = await lockMatterForUpdate(tx, matterId);
+  await lockProceedingsAndAssertUnarchived(tx, matter, proceedingIds);
+}
+
 async function lockDeadlineForMutation(
   tx: Prisma.TransactionClient,
   deadlineId: string,
@@ -355,13 +403,27 @@ async function lockDeadlineForMutation(
 ) {
   const ref = await tx.deadline.findUnique({
     where: { id: deadlineId },
-    select: { id: true, matterId: true, proceedingId: true },
+    select: { id: true, matterId: true },
   });
   if (!ref) {
     throw new NotFoundError('الموعد القانوني المطلوب غير موجود.');
   }
 
-  await lockDeadlineParents(tx, ref.matterId, [ref.proceedingId, extraProceedingId]);
+  const matter = await lockMatterForUpdate(tx, ref.matterId);
+
+  const [authoritative] = await tx.$queryRaw<Array<{ id: string; proceeding_id: string | null }>>`
+    SELECT "id", "proceeding_id"
+    FROM "deadline"
+    WHERE "id" = ${deadlineId}
+  `;
+  if (!authoritative) {
+    throw new NotFoundError('الموعد القانوني المطلوب غير موجود.');
+  }
+
+  await lockProceedingsAndAssertUnarchived(tx, matter, [
+    authoritative.proceeding_id,
+    extraProceedingId,
+  ]);
 
   const [locked] = await tx.$queryRaw<
     Array<{
@@ -646,6 +708,45 @@ export async function updateDeadlineDraft(
         throw new ConcurrencyConflictError();
       }
 
+      if (input.proceedingId !== undefined && input.proceedingId !== locked.proceeding_id) {
+        const linkedTasks = await tx.task.findMany({
+          where: {
+            deadlineId: locked.id,
+            hearingId: null,
+            status: { in: ['OPEN', 'IN_PROGRESS'] },
+            OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
+          },
+          select: { id: true, version: true, proceedingId: true },
+          orderBy: { id: 'asc' },
+        });
+        if (linkedTasks.length > 0) {
+          await tx.task.updateMany({
+            where: {
+              id: { in: linkedTasks.map((t) => t.id) },
+            },
+            data: {
+              proceedingId: input.proceedingId,
+              version: { increment: 1 },
+              updatedById: actor.id,
+            },
+          });
+          for (const task of linkedTasks) {
+            await recordAuditEvent(tx, {
+              userId: actor.id,
+              action: 'UPDATE_TASK',
+              entityType: 'Task',
+              entityId: task.id,
+              changedFields: {
+                version: task.version + 1,
+                proceedingId: input.proceedingId,
+                previousProceedingId: task.proceedingId,
+                syncedFromDeadlineId: locked.id,
+              },
+            });
+          }
+        }
+      }
+
       await recordAuditEvent(
         tx,
         {
@@ -687,7 +788,10 @@ export async function confirmDeadline(
   if (!dueDateUtc) {
     throw new SchedulingValidationError('تاريخ الموعد القانوني مطلوب للاعتماد.');
   }
-  const normTime = validateOptionalCalendarTime(input.dueDate, input.dueTime, 'dueTime');
+  const preNormalizedTime =
+    input.dueTime !== undefined
+      ? validateOptionalCalendarTime(input.dueDate, input.dueTime, 'dueTime')
+      : undefined;
   const now = opts?.now ?? new Date();
   const cairoToday = getCairoTodayDateString(now);
 
@@ -695,7 +799,7 @@ export async function confirmDeadline(
     deadlineId: input.deadlineId,
     expectedVersion: input.expectedVersion,
     dueDate: input.dueDate,
-    dueTime: normTime,
+    dueTime: preNormalizedTime,
     source: input.source,
     basisNotes: input.basisNotes,
     ...(input.sourceDocumentId !== undefined ? { sourceDocumentId: input.sourceDocumentId } : {}),
@@ -741,6 +845,9 @@ export async function confirmDeadline(
         );
       }
 
+      const nextDueTimeRaw = input.dueTime !== undefined ? input.dueTime : locked.due_time;
+      const normTime = validateOptionalCalendarTime(input.dueDate, nextDueTimeRaw, 'dueTime');
+
       const nextVersion = locked.version + 1;
       const updated = await tx.deadline.updateMany({
         where: { id: locked.id, version: input.expectedVersion, status: 'DRAFT' },
@@ -763,29 +870,34 @@ export async function confirmDeadline(
         throw new ConcurrencyConflictError();
       }
 
+      const enabledDeadlineRules = await listEnabledRulesForEventType(tx, 'DEADLINE');
       await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       if (shouldInjectFault(opts, 'outbox')) {
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await enqueueSourceReminderJob(tx, {
-        sourceType: 'Deadline',
-        sourceId: locked.id,
-        sourceVersion: nextVersion,
-        eventDateYmd: input.dueDate,
-        deduplicationKey: `deadline_reminder_${locked.id}_v${nextVersion}`,
-        payload: {
-          deadlineId: locked.id,
-          matterId: locked.matter_id,
-          proceedingId: locked.proceeding_id,
-          dueDate: input.dueDate,
-          dueTime: normTime,
-          version: nextVersion,
+      await enqueueSourceReminderJob(
+        tx,
+        {
+          sourceType: 'Deadline',
+          sourceId: locked.id,
           sourceVersion: nextVersion,
-          recipientUserId: actor.id,
+          eventDateYmd: input.dueDate,
+          deduplicationKey: `deadline_reminder_${locked.id}_v${nextVersion}`,
+          payload: {
+            deadlineId: locked.id,
+            matterId: locked.matter_id,
+            proceedingId: locked.proceeding_id,
+            dueDate: input.dueDate,
+            dueTime: normTime,
+            version: nextVersion,
+            sourceVersion: nextVersion,
+            recipientUserId: actor.id,
+          },
         },
-      });
+        enabledDeadlineRules
+      );
 
       await recordAuditEvent(
         tx,
@@ -827,15 +939,19 @@ export async function changeDeadlineDate(
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   const dueDateStr = input.dueDate ?? null;
   const dueDateUtc = parseCalendarDateToUtcDate(dueDateStr);
-  const normTime = validateOptionalCalendarTime(dueDateStr, input.dueTime, 'dueTime');
+  const preNormalizedTime =
+    input.dueTime !== undefined
+      ? validateOptionalCalendarTime(dueDateStr, input.dueTime, 'dueTime')
+      : undefined;
   const reason = input.reason?.trim() || null;
-  const cairoToday = getCairoTodayDateString(opts?.now);
+  const now = opts?.now ?? new Date();
+  const cairoToday = getCairoTodayDateString(now);
 
   const intent = {
     deadlineId: input.deadlineId,
     expectedVersion: input.expectedVersion,
     dueDate: dueDateStr,
-    dueTime: normTime,
+    dueTime: preNormalizedTime,
     reason,
   };
 
@@ -860,6 +976,14 @@ export async function changeDeadlineDate(
         );
       }
 
+      const nextDueTimeRaw =
+        input.dueTime !== undefined
+          ? input.dueTime
+          : dueDateStr === null
+            ? null
+            : locked.due_time;
+      const normTime = validateOptionalCalendarTime(dueDateStr, nextDueTimeRaw, 'dueTime');
+
       const nextVersion = locked.version + 1;
       const updated = await tx.deadline.updateMany({
         where: { id: locked.id, version: input.expectedVersion, status: locked.status },
@@ -883,7 +1007,7 @@ export async function changeDeadlineDate(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await cancelSourceReminderJobs(tx, 'Deadline', locked.id);
+      await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(
         tx,
@@ -976,7 +1100,7 @@ export async function completeDeadline(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await cancelSourceReminderJobs(tx, 'Deadline', locked.id);
+      await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(
         tx,
@@ -1055,7 +1179,7 @@ export async function cancelDeadline(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await cancelSourceReminderJobs(tx, 'Deadline', locked.id);
+      await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(
         tx,
@@ -1132,13 +1256,24 @@ export async function listDeadlines(
     }
   }
 
+  const requiredStatuses: DeadlineStatus[] = [];
+  if (params.status) {
+    requiredStatuses.push(params.status);
+  }
   if (params.needsReviewOnly) {
-    where.status = 'DRAFT';
-  } else if (params.overdueOnly) {
-    where.status = 'CONFIRMED';
+    requiredStatuses.push('DRAFT');
+  }
+  if (params.overdueOnly) {
+    requiredStatuses.push('CONFIRMED');
     where.dueDate = { lt: todayUtc };
-  } else if (params.status) {
-    where.status = params.status;
+  }
+
+  if (requiredStatuses.length > 0) {
+    const distinctStatuses = Array.from(new Set(requiredStatuses));
+    if (distinctStatuses.length > 1) {
+      return [];
+    }
+    where.status = distinctStatuses[0];
   } else if (!params.includeClosed) {
     where.status = { in: ['DRAFT', 'CONFIRMED'] };
   }

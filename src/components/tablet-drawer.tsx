@@ -5,6 +5,7 @@ import type { UserRole } from '@/modules/identity/types';
 import { GuardedLink as Link, useCanLeavePage } from './navigation-guard';
 import { usePathname } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
+import { ConfirmModal } from './confirm-modal';
 import {
   isTopmostModalLayer,
   registerModalLayer,
@@ -40,6 +41,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [layerId] = useState(() => Symbol('tablet-drawer'));
   const isMaintainer = userRole === 'MAINTAINER';
   const prevPathnameRef = useRef(pathname);
@@ -47,6 +49,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const handleClose = useCallback(() => {
     setLogoutError(null);
     setIsLoggingOut(false);
+    setShowLogoutConfirm(false);
     onClose();
   }, [onClose]);
   const handleCloseRef = useRef(handleClose);
@@ -108,7 +111,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
 
       if (e.key === 'Tab') {
         const focusableElements = drawer.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+          'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
         );
         if (focusableElements.length === 0) return;
 
@@ -135,6 +138,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
       cancelAnimationFrame(frameId);
       document.removeEventListener('keydown', handleKeyDown);
       unregisterModalLayer(layerId);
+      setShowLogoutConfirm(false);
       requestAnimationFrame(() => {
         restoreFocus();
       });
@@ -143,11 +147,8 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
 
   if (!isOpen) return null;
 
-  const handleLogout = async () => {
-    if (isLoggingOut || !canLeavePage()) return;
-    if (!window.confirm('هل ترغب في تسجيل الخروج من هذا الجهاز؟')) {
-      return;
-    }
+  const executeLogout = async () => {
+    if (isLoggingOut) return;
     setIsLoggingOut(true);
     setLogoutError(null);
 
@@ -162,6 +163,11 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
       setLogoutError('فشل تسجيل الخروج من الخادم. جلستك الحالية ما زالت نشطة، يرجى المحاولة مجدداً.');
       setIsLoggingOut(false);
     }
+  };
+
+  const handleLogout = () => {
+    if (isLoggingOut || !canLeavePage()) return;
+    setShowLogoutConfirm(true);
   };
 
   const isHomeActive = pathname === '/';
@@ -392,6 +398,17 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
           </button>
         </div>
       </div>
+      <ConfirmModal
+        isOpen={showLogoutConfirm}
+        title="تأكيد تسجيل الخروج"
+        message="هل ترغب في تسجيل الخروج من هذا الجهاز؟"
+        confirmLabel="تسجيل الخروج"
+        onCancel={() => setShowLogoutConfirm(false)}
+        onConfirm={() => {
+          setShowLogoutConfirm(false);
+          void executeLogout();
+        }}
+      />
     </div>
   );
 }

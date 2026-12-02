@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, Suspense } from 'react';
+import React, { useState, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { signIn } from '@/lib/auth-client';
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
@@ -13,16 +13,43 @@ function LoginForm() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ email?: string; password?: string }>({});
   const [isLoading, setIsLoading] = useState(false);
+  const submittingRef = useRef(false);
+  const emailInputRef = useRef<HTMLInputElement>(null);
+  const passwordInputRef = useRef<HTMLInputElement>(null);
+  const errorAlertRef = useRef<HTMLDivElement>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setError(null);
+
+    const trimmedEmail = email.trim().toLowerCase();
+    const nextFieldErrors: { email?: string; password?: string } = {};
+    if (!trimmedEmail) {
+      nextFieldErrors.email = 'البريد الإلكتروني مطلوب.';
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      nextFieldErrors.email = 'صيغة البريد الإلكتروني غير صحيحة.';
+    }
+    if (!password) {
+      nextFieldErrors.password = 'كلمة المرور مطلوبة.';
+    }
+
+    if (nextFieldErrors.email || nextFieldErrors.password) {
+      setFieldErrors(nextFieldErrors);
+      if (nextFieldErrors.email) emailInputRef.current?.focus();
+      else passwordInputRef.current?.focus();
+      return;
+    }
+
+    setFieldErrors({});
+    submittingRef.current = true;
     setIsLoading(true);
 
     try {
       const res = await signIn.email({
-        email: email.trim().toLowerCase(),
+        email: trimmedEmail,
         password,
       });
 
@@ -33,7 +60,11 @@ function LoginForm() {
           // Generic sanitized error message (never reveals whether account exists)
           setError('البريد الإلكتروني أو كلمة المرور غير صحيحة.');
         }
+        submittingRef.current = false;
         setIsLoading(false);
+        requestAnimationFrame(() => {
+          errorAlertRef.current?.focus();
+        });
         return;
       }
 
@@ -47,7 +78,11 @@ function LoginForm() {
       router.push(returnTo);
     } catch {
       setError('حدث خطأ أثناء محاولة تسجيل الدخول. برجاء المحاولة مجدداً.');
+      submittingRef.current = false;
       setIsLoading(false);
+      requestAnimationFrame(() => {
+        errorAlertRef.current?.focus();
+      });
     }
   };
 
@@ -67,29 +102,43 @@ function LoginForm() {
 
       {error && (
         <div
+          ref={errorAlertRef}
+          id="login-error-alert"
           role="alert"
-          className="mb-4 p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2"
+          tabIndex={-1}
+          className="mb-4 p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
         >
           <span>{error}</span>
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div>
           <label htmlFor="email" className="block text-sm font-medium text-[#172A35] mb-1">
             البريد الإلكتروني
           </label>
           <input
+            ref={emailInputRef}
             id="email"
             type="email"
             required
             autoComplete="email"
             dir="ltr"
             value={email}
-            onChange={(e) => setEmail(e.target.value)}
+            onChange={(e) => {
+              setEmail(e.target.value);
+              if (fieldErrors.email) setFieldErrors((prev) => ({ ...prev, email: undefined }));
+            }}
+            aria-invalid={Boolean(fieldErrors.email || error)}
+            aria-describedby={fieldErrors.email ? 'login-email-error' : error ? 'login-error-alert' : undefined}
             className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] bg-white focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent text-left min-h-[44px]"
             placeholder="lawyer@example.com"
           />
+          {fieldErrors.email && (
+            <p id="login-email-error" role="alert" className="mt-1 text-xs font-medium text-[#A4262C]">
+              {fieldErrors.email}
+            </p>
+          )}
         </div>
 
         <div>
@@ -97,14 +146,25 @@ function LoginForm() {
             كلمة المرور
           </label>
           <input
+            ref={passwordInputRef}
             id="password"
             type="password"
             required
             autoComplete="current-password"
             value={password}
-            onChange={(e) => setPassword(e.target.value)}
+            onChange={(e) => {
+              setPassword(e.target.value);
+              if (fieldErrors.password) setFieldErrors((prev) => ({ ...prev, password: undefined }));
+            }}
+            aria-invalid={Boolean(fieldErrors.password || error)}
+            aria-describedby={fieldErrors.password ? 'login-password-error' : error ? 'login-error-alert' : undefined}
             className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] bg-white focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent min-h-[44px]"
           />
+          {fieldErrors.password && (
+            <p id="login-password-error" role="alert" className="mt-1 text-xs font-medium text-[#A4262C]">
+              {fieldErrors.password}
+            </p>
+          )}
         </div>
 
         <button

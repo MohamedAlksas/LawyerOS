@@ -160,13 +160,31 @@ function extractLifecycleResult(claim: { resultId?: string | null; resultPayload
 
 function formatZodError(err: z.ZodError): { message: string; fieldErrors: Record<string, string> } {
   const fieldErrors: Record<string, string> = {};
+  let firstMessage: string | undefined;
   for (const issue of err.issues) {
-    const path = issue.path.join('.');
-    if (!fieldErrors[path]) {
-      fieldErrors[path] = issue.message;
+    if (issue.code === 'unrecognized_keys') {
+      const keys = (issue as { keys?: string[] }).keys ?? [];
+      for (const key of keys) {
+        const msg = `الحقل '${key}' غير مدعوم أو غير معترف به.`;
+        if (!fieldErrors[key]) {
+          fieldErrors[key] = msg;
+        }
+        if (!firstMessage) firstMessage = msg;
+      }
+      if (keys.length === 0) {
+        const msg = 'يوجد حقول غير مدعومة أو غير معترف بها.';
+        if (!fieldErrors['root']) fieldErrors['root'] = msg;
+        if (!firstMessage) firstMessage = msg;
+      }
+    } else {
+      const path = issue.path.join('.') || 'root';
+      if (!fieldErrors[path]) {
+        fieldErrors[path] = issue.message;
+      }
+      if (!firstMessage) firstMessage = issue.message;
     }
   }
-  const message = err.issues[0]?.message || 'بيانات الإدخال غير صالحة.';
+  const message = firstMessage || 'بيانات الإدخال غير صالحة.';
   return { message, fieldErrors };
 }
 
@@ -226,7 +244,8 @@ async function validateProceedingHierarchy(
   tx: Prisma.TransactionClient,
   matterId: string,
   proceedingId: string | null,
-  parentProceedingId: string | null
+  parentProceedingId: string | null,
+  existingParentProceedingId?: string | null
 ): Promise<void> {
   if (!parentProceedingId) return;
 
@@ -236,7 +255,7 @@ async function validateProceedingHierarchy(
 
   const parent = await tx.proceeding.findUnique({
     where: { id: parentProceedingId },
-    select: { id: true, matterId: true, parentProceedingId: true },
+    select: { id: true, matterId: true, parentProceedingId: true, archivedAt: true },
   });
 
   if (!parent) {
@@ -245,6 +264,11 @@ async function validateProceedingHierarchy(
 
   if (parent.matterId !== matterId) {
     throw new CrossMatterLinkForbiddenError('لا يمكن ربط قيد قضائي بقيد تابع لملف آخر.');
+  }
+
+  const isNewOrChangedParent = !proceedingId || parentProceedingId !== (existingParentProceedingId ?? null);
+  if (isNewOrChangedParent && parent.archivedAt !== null) {
+    throw new ProceedingArchivedError('لا يمكن ربط القيد القضائي بقيد أصلي مؤرشف.');
   }
 
   let currentId: string | null = parentProceedingId;
@@ -303,13 +327,17 @@ function resolveDefaultCapacityText(capacityText?: string | null, legalCapacity?
 async function querySimilarProceedingRows(tx: Prisma.TransactionClient, params: FindSimilarProceedingsParams) {
   const normNumber = normalizeArabicDigits(params.numberText.trim());
   const normYear = normalizeArabicDigits(params.yearLabel?.trim() ?? '');
-  const registerType = params.registerType?.trim().toLowerCase() ?? '';
+  const registerType = normalizeArabicText(params.registerType ?? '');
   const normCircuit = normalizeArabicText(params.circuit ?? '');
   const normalizedYear = Prisma.sql`COALESCE(p."yearNormalized", trim(translate(p."yearLabel", '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')), '')`;
   const yearMatches = normYear ? Prisma.sql`${normalizedYear} = ${normYear}` : Prisma.sql`FALSE`;
   const directMatch = normYear && registerType && normCircuit
     ? Prisma.sql`(${yearMatches}
-        AND lower(btrim(coalesce(p."registerType", ''))) = ${registerType}
+        AND btrim(lower(regexp_replace(
+          translate(regexp_replace(coalesce(p."registerType", ''), '[ً-ٰٟـ]', '', 'g'),
+            '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹أإآٱةىئؤ', '01234567890123456789ااااهييو'),
+          '[[:space:]]+', ' ', 'g'
+        ))) = ${registerType}
         AND btrim(lower(regexp_replace(
           translate(regexp_replace(coalesce(p."circuit", ''), '[ً-ٰٟـ]', '', 'g'),
             '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹أإآٱةىئؤ', '01234567890123456789ااااهييو'),
@@ -341,6 +369,9 @@ async function querySimilarProceedingRows(tx: Prisma.TransactionClient, params: 
     JOIN "matter" m ON m."id" = p."matterId"
     JOIN "court" c ON c."id" = p."courtId"
     WHERE p."courtId" = ${params.courtId}
+      AND p."archivedAt" IS NULL
+      AND m."archivedAt" IS NULL
+      AND m."status" <> 'ARCHIVED'
       AND (
         p."numberNormalized" = ${normNumber}
         OR (p."numberNormalized" IS NULL AND
@@ -484,19 +515,19 @@ async function getMatterInternal(
       paperLocation: true,
       parties: {
         include: { party: true },
-        orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }],
+        orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
       },
       proceedings: {
         include: {
           court: true,
           parentProceeding: { include: { court: true } },
-          parties: { include: { matterParty: { include: { party: true } } }, orderBy: { createdAt: 'asc' } },
+          parties: { include: { matterParty: { include: { party: true } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       },
       authorizations: {
         include: { powerOfAttorney: { include: { party: true } } },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       },
     },
   });
@@ -529,8 +560,12 @@ function expandSearchVariants(query: string): string[] {
   variants.add(asciiDigits);
   const easternDigits = toEasternArabicDigits(asciiDigits);
   variants.add(easternDigits);
+  const normalizedText = normalizeArabicText(q);
+  if (normalizedText) {
+    variants.add(normalizedText);
+  }
 
-  for (const base of [q, asciiDigits, easternDigits]) {
+  for (const base of [q, asciiDigits, easternDigits, ...(normalizedText ? [normalizedText] : [])]) {
     variants.add(normalizeArabicLetters(base));
     const words = base.split(/\s+/);
     const alefVariants = ['ا', 'أ', 'إ', 'آ'];
@@ -560,7 +595,7 @@ async function getProceedingDTO(
     include: {
       court: true,
       parentProceeding: { include: { court: true } },
-      parties: { include: { matterParty: { include: { party: true } } }, orderBy: { createdAt: 'asc' } },
+      parties: { include: { matterParty: { include: { party: true } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
     },
   });
   if (!proceeding) throw new NotFoundError('القيد القضائي غير موجود.');
@@ -670,11 +705,6 @@ export async function openMatter(
     throw new MatterValidationError('عنوان الملف لا يمكن أن يتكون من حركات أو تطويل فقط.');
   }
 
-  const rawStatus = (rawInput as unknown as Record<string, unknown>).status;
-  if (rawStatus === 'ARCHIVED' || (input.status as string) === 'ARCHIVED') {
-    throw new MatterValidationError('لا يمكن إنشاء ملف جديد بحالة مؤرشفة.');
-  }
-
   const targetStatus = input.status ?? 'DRAFT';
   if (targetStatus === 'ACTIVE' && !input.initialClientId) {
     throw new LastClientRequiredError('لا يمكن فتح ملف نشط دون تحديد موكل أساسي على الأقل.');
@@ -771,7 +801,7 @@ export async function openMatter(
 
     // 6. Link initial client if provided
       if (input.initialClientId) {
-        await tx.matterParty.create({
+        const initialMatterParty = await tx.matterParty.create({
           data: {
             matterId: matter.id,
             partyId: input.initialClientId,
@@ -788,7 +818,7 @@ export async function openMatter(
           userId: actor.id,
           action: 'LINK_MATTER_PARTY',
           entityType: 'MatterParty',
-          entityId: `${matter.id}:${input.initialClientId}`,
+          entityId: initialMatterParty.id,
           changedFields: { role: 'CLIENT', isPrimaryContact: true },
         });
       }
@@ -1163,7 +1193,7 @@ export async function linkMatterParty(
           role: input.role,
           isPrimaryContact: Boolean(input.isPrimaryContact),
           billingEnabled: input.role === 'CLIENT' ? Boolean(input.billingEnabled) : false,
-          notes: input.notes?.trim() ?? null,
+          notes: input.notes?.trim() || null,
           version: 1,
           createdById: actor.id,
           updatedById: actor.id,
@@ -1446,7 +1476,7 @@ export async function updateMatterParty(
           isPrimaryContact: input.isPrimaryContact ?? existing.isPrimaryContact,
           billingEnabled:
             input.role === 'CLIENT' ? (input.billingEnabled ?? existing.billingEnabled) : false,
-          notes: input.notes !== undefined ? (input.notes?.trim() ?? null) : existing.notes,
+          notes: input.notes !== undefined ? (input.notes?.trim() || null) : existing.notes,
           version: nextVersion,
           updatedById: actor.id,
         },
@@ -1838,7 +1868,7 @@ export async function addProceeding(
         include: {
           court: true,
           parentProceeding: { include: { court: true } },
-          parties: { include: { matterParty: { include: { party: true } } }, orderBy: { createdAt: 'asc' } },
+          parties: { include: { matterParty: { include: { party: true } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         },
       });
 
@@ -1847,10 +1877,14 @@ export async function addProceeding(
         for (const partyInput of input.parties) {
           const matterParty = await tx.matterParty.findUnique({
             where: { id: partyInput.matterPartyId },
+            include: { party: { select: { archivedAt: true } } },
           });
           if (!matterParty) throw new NotFoundError('طرف الملف غير موجود.');
           if (matterParty.matterId !== input.matterId) {
             throw new CrossMatterLinkForbiddenError('لا يمكن ربط صفة تقاضي لطرف غير منضم لنفس ملف القضية.');
+          }
+          if (matterParty.party.archivedAt !== null) {
+            throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
           }
           const capacityVal = resolveDefaultCapacityText(partyInput.capacityText, partyInput.legalCapacity);
           if (!capacityVal) {
@@ -1862,7 +1896,7 @@ export async function addProceeding(
               matterPartyId: partyInput.matterPartyId,
               capacityText: capacityVal,
               legalCapacity: partyInput.legalCapacity ?? null,
-              notes: partyInput.notes?.trim() ?? null,
+              notes: partyInput.notes?.trim() || null,
               createdById: actor.id,
             },
           });
@@ -1876,7 +1910,7 @@ export async function addProceeding(
               matterPartyId: partyInput.matterPartyId,
               capacityText: capacityVal,
               legalCapacity: partyInput.legalCapacity ?? null,
-              ...(partyInput.notes ? { hasNotes: true } : {}),
+              ...(partyInput.notes?.trim() ? { hasNotes: true } : {}),
             },
           });
         }
@@ -2006,6 +2040,7 @@ export async function updateProceeding(
         id: string;
         matterId: string;
         courtId: string;
+        parentProceedingId: string | null;
         registerType: string | null;
         circuit: string | null;
         numberText: string | null;
@@ -2014,7 +2049,7 @@ export async function updateProceeding(
         status: string;
         archivedAt: Date | null;
       }>>`
-        SELECT "id", "matterId", "courtId", "registerType", "circuit", "numberText", "yearLabel", "version", "status", "archivedAt"
+        SELECT "id", "matterId", "courtId", "parentProceedingId", "registerType", "circuit", "numberText", "yearLabel", "version", "status", "archivedAt"
         FROM "proceeding"
         WHERE "id" = ${input.id}
           AND "matterId" = ${input.matterId}
@@ -2035,9 +2070,9 @@ export async function updateProceeding(
       // Validate court reference under lock
       await validateActiveReferenceUnderLock(tx, 'COURT', input.courtId, existing.courtId);
 
-      // Validate cycle
+      // Validate cycle and parent archive status
       if (input.parentProceedingId) {
-        await validateProceedingHierarchy(tx, input.matterId, input.id, input.parentProceedingId);
+        await validateProceedingHierarchy(tx, input.matterId, input.id, input.parentProceedingId, existing.parentProceedingId);
       }
 
       const effectiveRegisterType = input.registerType !== undefined ? (input.registerType?.trim() || null) : existing.registerType;
@@ -2096,7 +2131,7 @@ export async function updateProceeding(
         include: {
           court: true,
           parentProceeding: { include: { court: true } },
-          parties: { include: { matterParty: { include: { party: true } } }, orderBy: { createdAt: 'asc' } },
+          parties: { include: { matterParty: { include: { party: true } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         },
       });
 
@@ -2128,6 +2163,7 @@ export async function updateProceeding(
         for (const partyInput of input.parties) {
           const matterParty = await tx.matterParty.findUnique({
             where: { id: partyInput.matterPartyId },
+            include: { party: { select: { archivedAt: true } } },
           });
           if (!matterParty) throw new NotFoundError('طرف الملف غير موجود.');
           if (matterParty.matterId !== input.matterId) {
@@ -2151,7 +2187,7 @@ export async function updateProceeding(
               data: {
                 capacityText: capacityVal,
                 legalCapacity: partyInput.legalCapacity ?? null,
-                notes: partyInput.notes !== undefined ? (partyInput.notes?.trim() ?? null) : existingParty.notes,
+                notes: partyInput.notes !== undefined ? (partyInput.notes?.trim() || null) : existingParty.notes,
               },
             });
             await recordAuditEvent(tx, {
@@ -2166,13 +2202,16 @@ export async function updateProceeding(
               },
             });
           } else {
+            if (matterParty.party.archivedAt !== null) {
+              throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
+            }
             const createdParty = await tx.proceedingParty.create({
               data: {
                 proceedingId: input.id,
                 matterPartyId: partyInput.matterPartyId,
                 capacityText: capacityVal,
                 legalCapacity: partyInput.legalCapacity ?? null,
-                notes: partyInput.notes?.trim() ?? null,
+                notes: partyInput.notes?.trim() || null,
                 createdById: actor.id,
               },
             });
@@ -2186,7 +2225,7 @@ export async function updateProceeding(
                 matterPartyId: partyInput.matterPartyId,
                 capacityText: capacityVal,
                 legalCapacity: partyInput.legalCapacity ?? null,
-                ...(partyInput.notes ? { hasNotes: true } : {}),
+                ...(partyInput.notes?.trim() ? { hasNotes: true } : {}),
               },
             });
           }
@@ -2324,6 +2363,10 @@ export async function linkProceedingParty(
         throw new CrossMatterLinkForbiddenError('لا يمكن ربط صفة تقاضي لطرف غير منضم لنفس ملف القضية.');
       }
 
+      if (matterParty.party.archivedAt !== null) {
+        throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
+      }
+
       const capacityVal = resolveDefaultCapacityText(input.capacityText, input.legalCapacity);
 
       const existing = await tx.proceedingParty.findUnique({
@@ -2343,8 +2386,9 @@ export async function linkProceedingParty(
           where: { id: existing.id },
           data: {
             capacityText: capacityVal,
-            legalCapacity: input.legalCapacity ?? null,
-            notes: input.notes !== undefined ? (input.notes?.trim() ?? null) : existing.notes,
+            legalCapacity:
+              input.legalCapacity !== undefined ? input.legalCapacity : existing.legalCapacity,
+            notes: input.notes !== undefined ? (input.notes?.trim() || null) : existing.notes,
           },
         });
         auditAction = 'UPDATE_PROCEEDING_PARTY';
@@ -2355,7 +2399,7 @@ export async function linkProceedingParty(
             matterPartyId: input.matterPartyId,
             capacityText: capacityVal,
             legalCapacity: input.legalCapacity ?? null,
-            notes: input.notes?.trim() ?? null,
+            notes: input.notes?.trim() || null,
             createdById: actor.id,
           },
         });
@@ -2385,7 +2429,7 @@ export async function linkProceedingParty(
         entityId: partyRecord.id,
         changedFields: {
           capacityText: capacityVal,
-          legalCapacity: input.legalCapacity,
+          legalCapacity: partyRecord.legalCapacity,
           ...(input.notes !== undefined ? { hasNotes: Boolean(input.notes?.trim()) } : {}),
         },
       });
@@ -2530,6 +2574,12 @@ export async function unlinkProceedingParty(
         action: 'UNLINK_PROCEEDING_PARTY',
         entityType: 'ProceedingParty',
         entityId: input.id,
+        changedFields: {
+          proceedingId: existing.proceedingId,
+          matterPartyId: existing.matterPartyId,
+          capacityText: existing.capacityText,
+          legalCapacity: existing.legalCapacity,
+        },
       });
 
       await completeIdempotencyKey(tx, {
@@ -2776,6 +2826,10 @@ export async function unlinkMatterAuthorization(
         action: 'UNLINK_MATTER_AUTHORIZATION',
         entityType: 'MatterAuthorization',
         entityId: input.id,
+        changedFields: {
+          matterId: existing.matterId,
+          powerOfAttorneyId: existing.powerOfAttorneyId,
+        },
       });
 
       await completeIdempotencyKey(tx, {
@@ -2810,19 +2864,19 @@ export async function getMatter(matterId: string, actor?: Actor, includeNoteHist
       paperLocation: true,
       parties: {
         include: { party: true },
-        orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }],
+        orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
       },
       proceedings: {
         include: {
           court: true,
           parentProceeding: { include: { court: true } },
-          parties: { include: { matterParty: { include: { party: true } } }, orderBy: { createdAt: 'asc' } },
+          parties: { include: { matterParty: { include: { party: true } } }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
         },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       },
       authorizations: {
         include: { powerOfAttorney: { include: { party: true } } },
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       },
     },
   });
@@ -2847,13 +2901,22 @@ export async function getMatter(matterId: string, actor?: Actor, includeNoteHist
 export async function listMatterAuthorizationOptions(matterId: string, actor: Actor) {
   assertActorAuthorized(actor, 'READ_CLIENT_DATA');
   if (!z.uuid().safeParse(matterId).success) throw new MatterValidationError('معرف الملف غير صالح.');
-  const options = await getPrismaClient().powerOfAttorney.findMany({
+  const prisma = getPrismaClient();
+  const matter = await prisma.matter.findUnique({
+    where: { id: matterId },
+    select: { id: true },
+  });
+  if (!matter) {
+    throw new NotFoundError('ملف القضية غير موجود.');
+  }
+  const options = await prisma.powerOfAttorney.findMany({
     where: {
       party: { archivedAt: null, matterParties: { some: { matterId, role: 'CLIENT' } } },
       matterAuthorizations: { none: { matterId } },
     },
     select: { id: true, poaNumberText: true, poaYearLabel: true, notarizationOffice: true, party: { select: { name: true } } },
     orderBy: [{ party: { name: 'asc' } }, { createdAt: 'desc' }, { id: 'asc' }],
+    take: 200,
   });
   return options.map(({ party, ...option }) => ({ ...option, partyName: party.name }));
 }
@@ -2954,7 +3017,7 @@ export async function searchMatters(
   if (params.incompleteData) {
     const incompleteClauses: Prisma.MatterWhereInput[] = [
       { status: 'ACTIVE', paperLocationId: null },
-      { parties: { none: { role: 'CLIENT' } } },
+      { parties: { none: { role: 'CLIENT', party: { archivedAt: null } } } },
       { proceedings: { some: { status: 'DRAFT', archivedAt: null } } },
     ];
     if (where.AND) {
@@ -2969,11 +3032,16 @@ export async function searchMatters(
   }
 
   const limit = Math.min(Math.max(params.limit ?? 20, 1), 100);
-  const requestedPage = params.page ?? (params.offset ? Math.floor(params.offset / limit) + 1 : 1);
+  const hasExplicitOffset = params.page === undefined && params.offset !== undefined;
   const total = await prisma.matter.count({ where });
   const totalPages = Math.min(MAX_SEARCH_PAGE, Math.ceil(total / limit) || 1);
-  const page = Math.min(requestedPage, totalPages);
-  const skip = (page - 1) * limit;
+  const maxSkip = (totalPages - 1) * limit;
+  const skip = hasExplicitOffset
+    ? Math.min(Math.max(0, params.offset!), maxSkip)
+    : (Math.min(Math.max(1, params.page ?? 1), totalPages) - 1) * limit;
+  const page = hasExplicitOffset
+    ? Math.min(Math.floor(skip / limit) + 1, totalPages)
+    : Math.min(Math.max(1, params.page ?? 1), totalPages);
 
   const matters = await prisma.matter.findMany({
       where,
@@ -4123,18 +4191,26 @@ export async function searchProceedings(
     for (const v of variants) {
       orClauses.push({ numberText: { contains: v, mode: 'insensitive' } });
       orClauses.push({ circuit: { contains: v, mode: 'insensitive' } });
+      orClauses.push({ registerType: { contains: v, mode: 'insensitive' } });
+      orClauses.push({ court: { name: { contains: v, mode: 'insensitive' } } });
     }
 
     where.OR = orClauses;
   }
 
   const limit = Math.min(Math.max(params.limit ?? 20, 1), 100);
-  const rawPage = params.page ?? (params.offset ? Math.floor(params.offset / limit) + 1 : 1);
-  const requestedPage = Number.isFinite(rawPage) ? Math.min(MAX_SEARCH_PAGE, Math.max(1, Math.trunc(rawPage))) : 1;
+  const hasExplicitOffset = params.page === undefined && params.offset !== undefined;
   const total = await prisma.proceeding.count({ where });
   const totalPages = Math.min(MAX_SEARCH_PAGE, Math.ceil(total / limit) || 1);
-  const page = Math.min(requestedPage, totalPages);
-  const skip = (page - 1) * limit;
+  const maxSkip = (totalPages - 1) * limit;
+  const rawPage = params.page ?? 1;
+  const clampedPage = Number.isFinite(rawPage) ? Math.min(totalPages, Math.max(1, Math.trunc(rawPage))) : 1;
+  const skip = hasExplicitOffset
+    ? Math.min(Math.max(0, Math.trunc(params.offset!)), maxSkip)
+    : (clampedPage - 1) * limit;
+  const page = hasExplicitOffset
+    ? Math.min(Math.floor(skip / limit) + 1, totalPages)
+    : clampedPage;
 
   const proceedings = await prisma.proceeding.findMany({
     where,
@@ -4435,6 +4511,8 @@ export async function unifiedSearch(
     for (const v of variants) {
       orClauses.push({ numberText: { contains: v, mode: 'insensitive' } });
       orClauses.push({ circuit: { contains: v, mode: 'insensitive' } });
+      orClauses.push({ registerType: { contains: v, mode: 'insensitive' } });
+      orClauses.push({ court: { name: { contains: v, mode: 'insensitive' } } });
     }
 
     procWhere.OR = orClauses;
