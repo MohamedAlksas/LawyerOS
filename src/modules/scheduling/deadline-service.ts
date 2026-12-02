@@ -333,20 +333,41 @@ async function lockProceedingsAndAssertUnarchived(
     new Set(proceedingIds.filter((id): id is string => Boolean(id)))
   ).sort((a, b) => a.localeCompare(b));
 
+  if (uniqueProceedingIds.length > 0) {
+    const precheckRows = await tx.proceeding.findMany({
+      where: { id: { in: uniqueProceedingIds } },
+      select: { id: true, matterId: true },
+    });
+    const precheckById = new Map(precheckRows.map((row) => [row.id, row]));
+    for (const proceedingId of uniqueProceedingIds) {
+      const prechecked = precheckById.get(proceedingId);
+      if (!prechecked) {
+        throw new NotFoundError('القيد القضائي المطلوب غير موجود.');
+      }
+      if (prechecked.matterId !== matter.id) {
+        throw new CrossMatterLinkForbiddenError('لا يمكن ربط الموعد القانوني بقيد قضائي تابع لملف آخر.');
+      }
+    }
+  }
+
   const lockedProceedings: Array<{ id: string; matterId: string; archivedAt: Date | null }> = [];
   for (const proceedingId of uniqueProceedingIds) {
     const rows = await tx.$queryRaw<Array<{ id: string; matterId: string; archivedAt: Date | null }>>`
       SELECT "id", "matterId", "archivedAt"
       FROM "proceeding"
-      WHERE "id" = ${proceedingId}
+      WHERE "id" = ${proceedingId} AND "matterId" = ${matter.id}
       FOR UPDATE
     `;
     const proceeding = rows[0];
     if (!proceeding) {
+      const current = await tx.proceeding.findUnique({
+        where: { id: proceedingId },
+        select: { id: true, matterId: true },
+      });
+      if (current && current.matterId !== matter.id) {
+        throw new CrossMatterLinkForbiddenError('لا يمكن ربط الموعد القانوني بقيد قضائي تابع لملف آخر.');
+      }
       throw new NotFoundError('القيد القضائي المطلوب غير موجود.');
-    }
-    if (proceeding.matterId !== matter.id) {
-      throw new CrossMatterLinkForbiddenError('لا يمكن ربط الموعد القانوني بقيد قضائي تابع لملف آخر.');
     }
     lockedProceedings.push(proceeding);
   }

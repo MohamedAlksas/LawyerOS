@@ -149,9 +149,9 @@ async function loadSourceSummaries(
     else if (s.sourceType === 'Task') taskIds.push(s.sourceId);
   }
 
-  const [hearings, deadlines, tasks] = await Promise.all([
+  const hearings =
     hearingIds.length > 0
-      ? db.hearing.findMany({
+      ? await db.hearing.findMany({
           where: { id: { in: Array.from(new Set(hearingIds)) } },
           select: {
             id: true,
@@ -167,9 +167,11 @@ async function loadSourceSummaries(
             },
           },
         })
-      : Promise.resolve([]),
+      : [];
+
+  const deadlines =
     deadlineIds.length > 0
-      ? db.deadline.findMany({
+      ? await db.deadline.findMany({
           where: { id: { in: Array.from(new Set(deadlineIds)) } },
           select: {
             id: true,
@@ -181,9 +183,11 @@ async function loadSourceSummaries(
             proceeding: { select: { archivedAt: true } },
           },
         })
-      : Promise.resolve([]),
+      : [];
+
+  const tasks =
     taskIds.length > 0
-      ? db.task.findMany({
+      ? await db.task.findMany({
           where: { id: { in: Array.from(new Set(taskIds)) } },
           select: {
             id: true,
@@ -195,8 +199,7 @@ async function loadSourceSummaries(
             proceeding: { select: { archivedAt: true } },
           },
         })
-      : Promise.resolve([]),
-  ]);
+      : [];
 
   const map = new Map<string, SourceSummary>();
 

@@ -841,7 +841,11 @@ export async function POST(request: NextRequest) {
   // When Better Auth issues a 2FA challenge cookie, stamp companion record in verification:
   // identifier: '2fa-cred-ver-' + verifUserId + '-' + rawToken, value: String(userCredentialVersion), with matching expiresAt.
   if (normalizedPath === '/api/auth/sign-in/email') {
-    if (!response.ok && normalizedSignInEmail) {
+    if (
+      (response.status === 401 || response.status === 403) &&
+      normalizedSignInEmail &&
+      signInUserCredentialVersion !== null
+    ) {
       try {
         const failedUser = await getPrismaClient().user.findFirst({
           where: { email: { equals: normalizedSignInEmail, mode: 'insensitive' } },
@@ -904,6 +908,7 @@ export async function POST(request: NextRequest) {
             expiresAt,
           },
         });
+        await auditIdentityOutcome(verifUserId, 'SIGN_IN_MFA_CHALLENGE_ISSUED');
       } catch {
         // R12-01: Prevent companion insert failure suppression!
         // If inserting 2fa-cred-ver-${verifUserId}-${rawToken} fails, clean up created verification record,
@@ -1075,6 +1080,9 @@ export async function POST(request: NextRequest) {
       clearAuthCookie(errRes, '__Secure-better-auth.session_token');
       clearAuthCookie(errRes, 'better-auth.two_factor');
       clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
+      if (targetUserId) {
+        await auditSignInMfa(targetUserId, false);
+      }
       return errRes;
     }
   }

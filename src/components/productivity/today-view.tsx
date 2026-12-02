@@ -119,7 +119,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
   const completingIdsRef = useRef<Set<string>>(new Set());
 
   const handleCompleteTask = async (task: AgendaTaskItemDTO) => {
-    if (completingTaskId || completingIdsRef.current.has(task.id)) return;
+    if (completingTaskId || completingIdsRef.current.size > 0) return;
     completingIdsRef.current.add(task.id);
     setTaskActionError(null);
     setTaskActionNotice(null);

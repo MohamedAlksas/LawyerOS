@@ -661,8 +661,8 @@ export function redactErrorMessage(error: unknown, maxLength = 300): string {
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/\S+/g, '[REDACTED_URL]')
     // Basic user:pass@host fragments without protocol
     .replace(/[^\s/:@]{1,128}:[^\s/@]{1,128}@[^\s/:]{1,255}/g, '[REDACTED_CREDENTIALS]')
-    // Windows and POSIX system/app paths
-    .replace(/\b[A-Za-z]:[/\\][^\s"'`<>|*?]+/g, '[REDACTED_PATH]')
+    // Windows (drive-letter or UNC) and POSIX system/app paths
+    .replace(/(?:\b[A-Za-z]:[/\\]|\\\\)[^\s"'`<>|*?]+/g, '[REDACTED_PATH]')
     .replace(
       /(?:^|(?<=[\s"'(=:,]))\/(?:var|home|srv|app|tmp|opt|etc|root|Users|mnt|data|usr|run)(?:\/[^\s"'`<>|*),;\]}/]+)+\/?/g,
       '[REDACTED_PATH]'

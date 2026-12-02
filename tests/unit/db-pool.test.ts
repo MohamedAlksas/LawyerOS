@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { getDbPool, closeDbPool, checkDatabaseReadiness } from '@/lib/db';
+import { getDbPool, closeDbPool, checkDatabaseReadiness, registerDbPoolCloseHook } from '@/lib/db';
 import { getEnv } from '@/lib/env';
 import { Pool, PoolClient } from 'pg';
 
@@ -234,6 +234,34 @@ describe('Database Connection Pool Lifecycle & Timeout Bounds (R03, R04)', () =>
       expect(rejections).toHaveLength(0);
     } finally {
       process.off('unhandledRejection', onUnhandled);
+    }
+  });
+
+  it('invokes hooks registered via registerDbPoolCloseHook on closeDbPool() and respects unregister', async () => {
+    const activeHook = vi.fn();
+    const throwingHook = vi.fn(() => {
+      throw new Error('simulated close hook failure');
+    });
+    const removedHook = vi.fn();
+
+    const unregisterActive = registerDbPoolCloseHook(activeHook);
+    const unregisterThrowing = registerDbPoolCloseHook(throwingHook);
+    const unregisterRemoved = registerDbPoolCloseHook(removedHook);
+    unregisterRemoved();
+
+    try {
+      await closeDbPool();
+      expect(activeHook).toHaveBeenCalledTimes(1);
+      expect(throwingHook).toHaveBeenCalledTimes(1);
+      expect(removedHook).not.toHaveBeenCalled();
+
+      unregisterActive();
+      await closeDbPool();
+      expect(activeHook).toHaveBeenCalledTimes(1);
+    } finally {
+      unregisterActive();
+      unregisterThrowing();
+      unregisterRemoved();
     }
   });
 });

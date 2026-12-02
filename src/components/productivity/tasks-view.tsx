@@ -405,13 +405,16 @@ export function TasksView({
             setUpdateError(res.error || 'تعذر تحديث المهمة.');
             if (res.fieldErrors) {
               setFieldErrors(res.fieldErrors);
-              if (res.fieldErrors.title) {
-                titleInputRef.current?.focus();
-              } else if (res.fieldErrors.dueDate) {
-                dueDateInputRef.current?.focus();
-              } else if (res.fieldErrors.dueTime) {
-                document.getElementById('task-due-time-input')?.focus();
-              }
+              const errs = res.fieldErrors;
+              requestAnimationFrame(() => {
+                if (errs.title) {
+                  titleInputRef.current?.focus();
+                } else if (errs.dueDate) {
+                  dueDateInputRef.current?.focus();
+                } else if (errs.dueTime) {
+                  document.getElementById('task-due-time-input')?.focus();
+                }
+              });
             }
           }
           return;
@@ -501,13 +504,16 @@ export function TasksView({
         setCreateError(res.error || 'تعذر حفظ المهمة.');
         if (res.fieldErrors) {
           setFieldErrors(res.fieldErrors);
-          if (res.fieldErrors.title) {
-            titleInputRef.current?.focus();
-          } else if (res.fieldErrors.dueDate) {
-            dueDateInputRef.current?.focus();
-          } else if (res.fieldErrors.dueTime) {
-            document.getElementById('task-due-time-input')?.focus();
-          }
+          const errs = res.fieldErrors;
+          requestAnimationFrame(() => {
+            if (errs.title) {
+              titleInputRef.current?.focus();
+            } else if (errs.dueDate) {
+              dueDateInputRef.current?.focus();
+            } else if (errs.dueTime) {
+              document.getElementById('task-due-time-input')?.focus();
+            }
+          });
         }
         return;
       }

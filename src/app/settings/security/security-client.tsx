@@ -497,6 +497,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       {showRegenModal && typeof document !== 'undefined' && createPortal(
         <div
           data-testid="recovery-codes-modal"
+          data-printable-modal={newCodes ? 'true' : undefined}
           className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 overflow-y-auto ${
             newCodes
               ? 'print:static print:inset-auto print:bg-white print:p-0 print:block print:overflow-visible'

@@ -385,6 +385,17 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(tfCookie).toBeDefined();
     const tfCookieHeader = tfCookie!.split(';')[0];
 
+    expect(
+      await getPrismaClient().auditEvent.count({
+        where: {
+          userId: provisionedOwner.userId,
+          entityType: 'User',
+          entityId: provisionedOwner.userId,
+          action: 'SIGN_IN_MFA_CHALLENGE_ISSUED',
+        },
+      })
+    ).toBe(1);
+
     // 3. Authenticator Enrollment Key Alignment & RFC 6238 Protocol Verification (R01 & R10):
     // Parse the issued totpURI and extract the 20-byte secret
     const parsedUri = new URL(provisionedOwner.totpURI);
@@ -4288,6 +4299,44 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     });
 
     try {
+      const malformedRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: directEmail }),
+        })
+      );
+      expect(malformedRes.status).toBe(400);
+      expect(
+        await prisma.auditEvent.count({
+          where: { userId: directUserId, entityType: 'User', entityId: directUserId, action: 'SIGN_IN_PASSWORD_FAILED' },
+        })
+      ).toBe(0);
+
+      const handlerSpy = vi.spyOn(getAuth(), 'handler').mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: 'Too many requests' }), {
+          status: 429,
+          headers: { 'content-type': 'application/json' },
+        })
+      );
+      try {
+        const rateLimitedRes = await authRoutePOST(
+          new NextRequest(`${origin}/api/auth/sign-in/email`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', origin },
+            body: JSON.stringify({ email: directEmail, password: 'WrongPassword2026!' }),
+          })
+        );
+        expect(rateLimitedRes.status).toBe(429);
+      } finally {
+        handlerSpy.mockRestore();
+      }
+      expect(
+        await prisma.auditEvent.count({
+          where: { userId: directUserId, entityType: 'User', entityId: directUserId, action: 'SIGN_IN_PASSWORD_FAILED' },
+        })
+      ).toBe(0);
+
       const failedRes = await authRoutePOST(
         new NextRequest(`${origin}/api/auth/sign-in/email`, {
           method: 'POST',

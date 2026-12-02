@@ -1,6 +1,43 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Prisma } from '@prisma/client';
 import nextConfig from '../../next.config';
+
+const {
+  requireActorMock,
+  listAgendaMock,
+  listDeadlinesMock,
+  listTasksMock,
+  listDocumentsMock,
+  authorizeDownloadMock,
+} = vi.hoisted(() => ({
+  requireActorMock: vi.fn(),
+  listAgendaMock: vi.fn(),
+  listDeadlinesMock: vi.fn(),
+  listTasksMock: vi.fn(),
+  listDocumentsMock: vi.fn(),
+  authorizeDownloadMock: vi.fn(),
+}));
+
+vi.mock('@/modules/identity/require-actor', () => ({ requireActor: requireActorMock }));
+vi.mock('@/modules/productivity/productivity-service', () => ({
+  listAgenda: listAgendaMock,
+  listTasks: listTasksMock,
+  createTask: vi.fn(),
+}));
+vi.mock('@/modules/scheduling/deadline-service', () => ({
+  listDeadlines: listDeadlinesMock,
+  createDeadline: vi.fn(),
+}));
+vi.mock('@/modules/documents/document-service', () => ({
+  listDocuments: listDocumentsMock,
+  authorizeDownload: authorizeDownloadMock,
+}));
+
+import { GET as agendaGet } from '@/app/api/agenda/route';
+import { GET as deadlinesGet } from '@/app/api/deadlines/route';
+import { GET as tasksGet } from '@/app/api/tasks/route';
+import { GET as documentsGet } from '@/app/api/documents/route';
+import { GET as documentContentGet } from '@/app/api/documents/[id]/content/route';
 import { extractRawTokens, getUserCredentialVersionByEmail } from '@/modules/identity/credential-version';
 import { sanitizeAuditPayload } from '@/lib/audit';
 import {
@@ -469,6 +506,63 @@ describe('Audit fixes unit regressions', () => {
           }
         }
       }
+    });
+  });
+
+  describe('Duplicate query param rejection across GET routes (getSingleQueryParam -> 400)', () => {
+    beforeEach(() => {
+      requireActorMock.mockReset().mockResolvedValue({
+        id: 'owner-fixture',
+        name: 'Test Owner',
+        email: 'owner@office.eg',
+        role: 'OWNER',
+        sessionId: 'session-fixture',
+        twoFactorVerified: true,
+      });
+      listAgendaMock.mockReset();
+      listDeadlinesMock.mockReset();
+      listTasksMock.mockReset();
+      listDocumentsMock.mockReset();
+      authorizeDownloadMock.mockReset();
+    });
+
+    it('returns HTTP 400 when duplicate query params are passed to agenda, deadlines, tasks, documents, and document content GET routes', async () => {
+      const agendaRes = await agendaGet(
+        new Request('http://127.0.0.1:3000/api/agenda?view=day&view=week')
+      );
+      expect(agendaRes.status).toBe(400);
+      expect(listAgendaMock).not.toHaveBeenCalled();
+
+      const deadlinesRes = await deadlinesGet(
+        new Request('http://127.0.0.1:3000/api/deadlines?status=OPEN&status=COMPLETED')
+      );
+      expect(deadlinesRes.status).toBe(400);
+      expect(listDeadlinesMock).not.toHaveBeenCalled();
+
+      const tasksRes = await tasksGet(
+        new Request('http://127.0.0.1:3000/api/tasks?priority=HIGH&priority=LOW')
+      );
+      expect(tasksRes.status).toBe(400);
+      expect(listTasksMock).not.toHaveBeenCalled();
+
+      const documentsRes = await documentsGet(
+        new Request('http://127.0.0.1:3000/api/documents?q=first&q=second')
+      );
+      expect(documentsRes.status).toBe(400);
+      expect(listDocumentsMock).not.toHaveBeenCalled();
+
+      const contentDispositionRes = await documentContentGet(
+        new Request('http://127.0.0.1:3000/api/documents/doc-1/content?disposition=inline&disposition=attachment'),
+        { params: Promise.resolve({ id: 'doc-1' }) }
+      );
+      expect(contentDispositionRes.status).toBe(400);
+
+      const contentVersionRes = await documentContentGet(
+        new Request('http://127.0.0.1:3000/api/documents/doc-1/content?versionId=v1&versionId=v2'),
+        { params: Promise.resolve({ id: 'doc-1' }) }
+      );
+      expect(contentVersionRes.status).toBe(400);
+      expect(authorizeDownloadMock).not.toHaveBeenCalled();
     });
   });
 });

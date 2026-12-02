@@ -719,6 +719,16 @@ describe('Environment validation (src/lib/env.ts)', () => {
       expect(winRedacted).toContain('[REDACTED_PATH]');
       expect(winRedacted).not.toContain('C:\\Users\\foo\\bar.ts');
 
+      const winForwardErr = new Error('Failed reading C:/Users/foo/bar.ts during job');
+      const winForwardRedacted = redactErrorMessage(winForwardErr);
+      expect(winForwardRedacted).toContain('[REDACTED_PATH]');
+      expect(winForwardRedacted).not.toContain('C:/Users/foo/bar.ts');
+
+      const uncErr = new Error('Cannot access \\\\fileserver\\share\\secret.pdf on mount');
+      const uncRedacted = redactErrorMessage(uncErr);
+      expect(uncRedacted).toContain('[REDACTED_PATH]');
+      expect(uncRedacted).not.toContain('\\\\fileserver\\share\\secret.pdf');
+
       const posixErr = new Error('Missing file /home/app/secret.txt in worker');
       const posixRedacted = redactErrorMessage(posixErr);
       expect(posixRedacted).toContain('[REDACTED_PATH]');

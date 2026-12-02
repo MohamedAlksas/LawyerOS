@@ -137,10 +137,10 @@ export function DeadlinesView({
 
   // Draft / Confirm Modal State
   const [isDraftModalOpen, setIsDraftModalOpen] = useState(
-    initialDraftMissing ? Boolean(initialReviewTarget) : Boolean(restoredDraftOp || initialReviewTarget)
+    initialDraftMissing ? false : Boolean(restoredDraftOp || initialReviewTarget)
   );
   const [editingDeadline, setEditingDeadline] = useState<DeadlineDTO | null>(
-    initialDraftMissing ? initialReviewTarget : initialDraftTarget
+    initialDraftMissing ? null : initialDraftTarget
   );
   const [title, setTitle] = useState(
     restoredDraftOp?.kind === 'createDraft'

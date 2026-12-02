@@ -289,6 +289,7 @@ describe('Identity & Authorization Unit Tests', () => {
             headers: { origin: 'http://127.0.0.1:3000', host: '127.0.0.1:3000' },
           })
         );
+        expect(getSessionRes.status).toBe(200);
         expect(getSessionRes.headers.get('cache-control')).toBe('private, no-store');
         expect(getSessionRes.headers.get('content-security-policy')).toBe(
           "default-src 'none'; frame-ancestors 'none'"
