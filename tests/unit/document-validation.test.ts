@@ -571,6 +571,17 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
       }
     });
 
+    it('rejects resolveSafeKeyPath when expectedRootDir mismatches zoneDir', () => {
+      const root = makeTempStorageRoot();
+      const otherRootDir = makeTempStorageRoot();
+      const quarantineDir = path.join(root, 'quarantine');
+      fs.mkdirSync(quarantineDir, { recursive: true });
+
+      expect(() =>
+        resolveSafeKeyPath(quarantineDir, 'q/2026/11/safe-file.pdf', otherRootDir)
+      ).toThrow(DocumentStoragePathError);
+    });
+
     it('rejects intra-zone symlinks inside readyDir fail-closed', async () => {
       // Intra-zone symlink inside readyDir must also be rejected fail-closed
       const intraStorage = createLocalDocumentStorage(makeTempStorageRoot());

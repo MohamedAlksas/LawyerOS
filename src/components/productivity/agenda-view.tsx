@@ -1162,7 +1162,7 @@ function AgendaResultsSection({
                               <div className="font-bold [overflow-wrap:anywhere]">جلسة: {h.matterTitle}</div>
                               <div className="text-[#4D606A]">
                                 {h.hearingTime ? (
-                                  <bdi dir="ltr">{h.timeLabel}</bdi>
+                                  renderArabicTimeLabel(h.timeLabel)
                                 ) : (
                                   <span data-testid={`hearing-unknown-time-${h.id}`}>
                                     {h.timeLabel}

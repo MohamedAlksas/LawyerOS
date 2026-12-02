@@ -27,6 +27,7 @@ import {
   DocumentNotReadyError,
   DocumentValidationError,
 } from '@/modules/documents/document-types';
+import { isSerializationOrDeadlockError } from '@/modules/scheduling/hearing-errors';
 import {
   SavePartyInput,
   SavePartyResult,
@@ -91,10 +92,13 @@ function handleActionError(error: unknown): ActionResult<never> {
     };
   }
 
-  if (error instanceof ConcurrencyConflictError) {
+  if (error instanceof ConcurrencyConflictError || isSerializationOrDeadlockError(error)) {
     return {
       success: false,
-      error: error.message,
+      error:
+        error instanceof ConcurrencyConflictError
+          ? error.message
+          : new ConcurrencyConflictError().message,
       code: 'CONCURRENCY_CONFLICT',
     };
   }

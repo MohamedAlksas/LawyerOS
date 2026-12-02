@@ -294,7 +294,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   return (
     <>
       <div
-        className="space-y-6"
+        className={showRegenModal && newCodes ? 'space-y-6 print:hidden' : 'space-y-6'}
         aria-hidden={showRegenModal ? true : undefined}
         inert={showRegenModal ? true : undefined}
       >
@@ -497,7 +497,11 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       {showRegenModal && typeof document !== 'undefined' && createPortal(
         <div
           data-testid="recovery-codes-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 overflow-y-auto"
+          className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 overflow-y-auto ${
+            newCodes
+              ? 'print:static print:inset-auto print:bg-white print:p-0 print:block print:overflow-visible'
+              : 'print:hidden'
+          }`}
           role="presentation"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
@@ -511,7 +515,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
             aria-modal="true"
             aria-labelledby="regen-dialog-title"
             aria-describedby="regen-dialog-desc"
-            className="relative w-full max-w-md my-auto bg-white rounded-lg shadow-xl border border-[#D5DFE3] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            className="relative w-full max-w-md my-auto bg-white rounded-lg shadow-xl border border-[#D5DFE3] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto print:max-h-none print:overflow-visible print:shadow-none print:border-0 print:max-w-none"
           >
             <div className="flex items-center justify-between pb-2 border-b border-[#D5DFE3]">
               <h2 id="regen-dialog-title" className="text-lg font-bold text-[#172A35]">
@@ -521,7 +525,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                 type="button"
                 onClick={closeRegenModal}
                 aria-label="إغلاق النافذة"
-                className="text-[#4D606A] hover:text-[#172A35] rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="text-[#4D606A] hover:text-[#172A35] rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B] print:hidden"
               >
                 <span aria-hidden="true">✕</span>
               </button>
@@ -606,7 +610,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                   </p>
                 </div>
 
-                <div className="flex justify-end pt-2">
+                <div className="flex justify-end pt-2 print:hidden">
                   <button
                     ref={dismissCodesButtonRef}
                     type="button"

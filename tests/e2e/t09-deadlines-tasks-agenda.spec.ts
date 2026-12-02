@@ -1190,5 +1190,173 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       });
     }
   });
+
+  test('T09-TC-07: Task and deadline frozen fallback banner reset clears stale idempotency keys @t09', async ({
+    page,
+  }) => {
+    const prisma = getPrismaClient();
+    const localMatters: string[] = [];
+    const localTasks: string[] = [];
+    const localDeadlines: string[] = [];
+
+    try {
+      const { matter, proceeding } = await seedOwnedMatterAndProceeding({
+        ownerId: owner.id,
+        partyId: testPartyId,
+        courtId: testCourtId,
+        fileCode: `LO-2027-${runId}-TC07`,
+        title: `قضية اختبار تصفير الطلب المجمد ${runId}`,
+      });
+      localMatters.push(matter.id);
+
+      const task = await prisma.task.create({
+        data: {
+          matterId: matter.id,
+          proceedingId: proceeding.id,
+          title: `مهمة اختبار تصفير الإلغاء المجمد ${runId}`,
+          dueDate: null,
+          status: 'OPEN',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+      localTasks.push(task.id);
+
+      const deadline = await prisma.deadline.create({
+        data: {
+          matterId: matter.id,
+          proceedingId: proceeding.id,
+          title: `موعد اختبار تصفير الإلغاء المجمد ${runId}`,
+          dueDate: new Date(`${formatCairoOffsetYmd(25)}T00:00:00.000Z`),
+          source: 'قرار المحكمة',
+          basisNotes: 'موعد لاختبار التصفير',
+          status: 'CONFIRMED',
+          confirmedById: owner.id,
+          confirmedByName: owner.name,
+          confirmedAt: new Date(),
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+      localDeadlines.push(deadline.id);
+
+      await signInWithTotp(page, owner);
+
+      // 1. Task cancel failure -> close modal -> reset banner -> resubmit cancel with new reason
+      const capturedTaskKeys: string[] = [];
+      let failTaskCancelOnce = true;
+      await page.route('**/tasks', async (route) => {
+        const req = route.request();
+        if (req.method() === 'POST' && req.headers()['next-action']) {
+          const match = (req.postData() ?? '').match(/task-cancel_[0-9a-zA-Z-]+/);
+          if (match) capturedTaskKeys.push(match[0]);
+          if (failTaskCancelOnce) {
+            failTaskCancelOnce = false;
+            await route.abort('failed');
+            return;
+          }
+        }
+        await route.continue();
+      });
+
+      await page.goto('/tasks');
+      await expectShellReady(page);
+
+      await page.getByTestId(`cancel-task-button-${task.id}`).click();
+      const taskDialog = page.getByRole('dialog');
+      await expect(taskDialog).toBeVisible();
+      await taskDialog.locator('#cancel-task-reason').fill('سبب أول للإلغاء');
+      await taskDialog.getByRole('button', { name: 'تأكيد إلغاء المهمة' }).click();
+      await expect(taskDialog.getByRole('alert')).toContainText('تعذر تأكيد إلغاء المهمة');
+
+      await taskDialog.getByRole('button', { name: 'رجوع' }).click();
+      await expect(taskDialog).toBeHidden();
+
+      const taskBanner = page.getByTestId('task-frozen-fallback-banner');
+      await expect(taskBanner).toBeVisible();
+      await page.getByTestId('task-frozen-fallback-reset-button').click();
+      await expect(taskBanner).toBeHidden();
+
+      await page.getByTestId(`cancel-task-button-${task.id}`).click();
+      await expect(taskDialog).toBeVisible();
+      await expect(taskDialog.locator('#cancel-task-reason')).toBeEnabled();
+      await expect(taskDialog.locator('#cancel-task-reason')).toHaveValue('');
+      await taskDialog.locator('#cancel-task-reason').fill('سبب ثانٍ بعد إعادة التعيين');
+      await taskDialog.getByRole('button', { name: 'تأكيد إلغاء المهمة' }).click();
+      await expect(page.getByTestId('task-status-notice')).toContainText('تم إلغاء المهمة بنجاح');
+      await page.unroute('**/tasks');
+
+      expect(capturedTaskKeys).toHaveLength(2);
+      expect(capturedTaskKeys[0]).not.toBe(capturedTaskKeys[1]);
+      const cancelledTask = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+      expect(cancelledTask.status).toBe('CANCELLED');
+      const cancelTaskAudit = await prisma.auditEvent.findFirstOrThrow({
+        where: { entityType: 'Task', entityId: task.id, action: 'CANCEL_TASK' },
+      });
+      expect(cancelTaskAudit.reason).toBe('سبب ثانٍ بعد إعادة التعيين');
+
+      // 2. Deadline cancel failure -> close modal -> reset banner -> resubmit cancel with new reason
+      const capturedDeadlineKeys: string[] = [];
+      let failDeadlineCancelOnce = true;
+      await page.route('**/deadlines', async (route) => {
+        const req = route.request();
+        if (req.method() === 'POST' && req.headers()['next-action']) {
+          const match = (req.postData() ?? '').match(/dl-cancel_[0-9a-zA-Z-]+/);
+          if (match) capturedDeadlineKeys.push(match[0]);
+          if (failDeadlineCancelOnce) {
+            failDeadlineCancelOnce = false;
+            await route.abort('failed');
+            return;
+          }
+        }
+        await route.continue();
+      });
+
+      await page.goto('/deadlines');
+      await expectShellReady(page);
+
+      await page.getByTestId(`cancel-deadline-button-${deadline.id}`).click();
+      const deadlineDialog = page.getByRole('dialog');
+      await expect(deadlineDialog).toBeVisible();
+      await page.getByTestId('deadline-cancel-reason-input').fill('سبب أول لإلغاء الموعد');
+      await page.getByTestId('confirm-cancel-deadline-button').click();
+      await expect(page.getByTestId('deadline-form-error')).toBeVisible();
+
+      await deadlineDialog.getByRole('button', { name: 'رجوع' }).click();
+      await expect(deadlineDialog).toBeHidden();
+
+      const deadlineBanner = page.getByTestId('deadline-frozen-fallback-banner');
+      await expect(deadlineBanner).toBeVisible();
+      await page.getByTestId('deadline-frozen-fallback-reset-button').click();
+      await expect(deadlineBanner).toBeHidden();
+
+      await page.getByTestId(`cancel-deadline-button-${deadline.id}`).click();
+      await expect(deadlineDialog).toBeVisible();
+      await expect(page.getByTestId('deadline-cancel-reason-input')).toBeEnabled();
+      await expect(page.getByTestId('deadline-cancel-reason-input')).toHaveValue('');
+      await page.getByTestId('deadline-cancel-reason-input').fill('سبب ثانٍ لإلغاء الموعد');
+      await page.getByTestId('confirm-cancel-deadline-button').click();
+      await expect(page.getByTestId('deadline-status-notice')).toContainText(
+        'تم إلغاء الموعد القانوني'
+      );
+      await page.unroute('**/deadlines');
+
+      expect(capturedDeadlineKeys).toHaveLength(2);
+      expect(capturedDeadlineKeys[0]).not.toBe(capturedDeadlineKeys[1]);
+      const cancelledDeadline = await prisma.deadline.findUniqueOrThrow({
+        where: { id: deadline.id },
+      });
+      expect(cancelledDeadline.status).toBe('CANCELLED');
+      expect(cancelledDeadline.cancellationReason).toBe('سبب ثانٍ لإلغاء الموعد');
+    } finally {
+      await page.unroute('**/tasks').catch(() => {});
+      await page.unroute('**/deadlines').catch(() => {});
+      await cleanupScopedT09Data({
+        matterIds: localMatters,
+        taskIds: localTasks,
+        deadlineIds: localDeadlines,
+      });
+    }
+  });
 });
 

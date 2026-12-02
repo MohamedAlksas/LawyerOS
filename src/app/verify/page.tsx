@@ -81,6 +81,9 @@ function VerifyForm() {
           setError(formatVerifyError(res.error, 'رمز التحقق غير صحيح أو انتهت صلاحيته.'));
           submittingRef.current = false;
           setIsLoading(false);
+          requestAnimationFrame(() => {
+            totpInputRef.current?.focus();
+          });
           return;
         }
 
@@ -89,6 +92,9 @@ function VerifyForm() {
         setError('حدث خطأ أثناء الاتصال بالخادم للتحقق من الرمز. برجاء المحاولة مجدداً.');
         submittingRef.current = false;
         setIsLoading(false);
+        requestAnimationFrame(() => {
+          totpInputRef.current?.focus();
+        });
       }
     } else {
       const trimmed = backupCode.trim();
@@ -109,6 +115,9 @@ function VerifyForm() {
           setError(formatVerifyError(res.error, 'رمز الاسترداد غير صحيح أو تم استخدامه مسبقاً.'));
           submittingRef.current = false;
           setIsLoading(false);
+          requestAnimationFrame(() => {
+            backupInputRef.current?.focus();
+          });
           return;
         }
 
@@ -117,6 +126,9 @@ function VerifyForm() {
         setError('حدث خطأ أثناء الاتصال بالخادم للتحقق من الرمز. برجاء المحاولة مجدداً.');
         submittingRef.current = false;
         setIsLoading(false);
+        requestAnimationFrame(() => {
+          backupInputRef.current?.focus();
+        });
       }
     }
   };
@@ -133,7 +145,6 @@ function VerifyForm() {
           <div
             id="verify-error-alert"
             role="alert"
-            aria-live="polite"
             className="mb-4 p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2"
           >
             <span>{error}</span>

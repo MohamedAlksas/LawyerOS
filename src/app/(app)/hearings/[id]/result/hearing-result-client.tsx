@@ -17,6 +17,7 @@ import {
   formatRecordResultSummary,
 } from '@/components/hearings/hearing-ui-types';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
 
 interface FollowUpTaskItem {
   id: string;
@@ -509,7 +510,7 @@ export function HearingResultClient({
               جلسة يوم <span className="font-semibold text-[#172A35]">{formatHearingDateDisplay(hearingDate)}</span>
               {' • '}
               {hearingTime ? (
-                <span>{formatHearingTimeDisplay(hearingTime)}</span>
+                <span>{renderArabicTimeLabel(formatHearingTimeDisplay(hearingTime))}</span>
               ) : (
                 <span data-testid="hearing-unknown-time" className="italic text-[#4D606A]">
                   الساعة غير محددة
@@ -1222,6 +1223,7 @@ export function HearingResultClient({
           <div
             role="region"
             aria-label="ملخص ما قبل الحفظ"
+            aria-live="polite"
             data-testid="presave-summary-banner"
             className="p-4 bg-teal-50 border-2 border-[#14566B]/30 rounded-[8px] text-[#14566B] space-y-1 shadow-xs"
           >

@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
+import { redactErrorMessage } from '@/lib/env';
 
 export interface BaselineOptions {
   targetUrl: string;
@@ -1086,6 +1087,21 @@ export async function verifySchemaEquivalence(
   const auditHardeningSql = fs.existsSync(auditHardeningMigrationPath)
     ? fs.readFileSync(auditHardeningMigrationPath, 'utf8')
     : null;
+  let auditHardeningApplied = false;
+  const migTableRes = await client.query(`
+    SELECT to_regclass('public._prisma_migrations') IS NOT NULL AS has_migrations_table;
+  `);
+  if (Boolean(migTableRes.rows[0]?.has_migrations_table)) {
+    const hardeningAppliedRes = await client.query(`
+      SELECT 1
+      FROM public."_prisma_migrations"
+      WHERE migration_name = '20261126020000_t01_t12_audit_hardening'
+        AND rolled_back_at IS NULL
+        AND finished_at IS NOT NULL
+      LIMIT 1;
+    `);
+    auditHardeningApplied = hardeningAppliedRes.rows.length > 0;
+  }
   const normalizeBody = (body: string) => body.replace(/\r\n/g, '\n').trim();
   for (const [trgName, expected] of Object.entries(expectedTriggers)) {
     const found = foundTriggers.get(trgName);
@@ -1136,8 +1152,15 @@ export async function verifySchemaEquivalence(
       typeof definition.function_body === 'string' ? normalizeBody(definition.function_body) : null;
     const matchesCanonical = Boolean(canonicalBody && normalizedActualBody === normalizeBody(canonicalBody));
     const matchesHardened = Boolean(hardenedBody && normalizedActualBody === normalizeBody(hardenedBody));
-    if (!matchesCanonical && !matchesHardened) {
-      errors.push(`Trigger function '${expected.functionName}' body differs from canonical migration`);
+    const requiresHardenedBody =
+      expected.functionName === 'trg_account_password_sync_credential_version' && auditHardeningApplied;
+    const bodyValid = requiresHardenedBody ? matchesHardened : matchesCanonical || matchesHardened;
+    if (!bodyValid) {
+      errors.push(
+        requiresHardenedBody
+          ? `Trigger function '${expected.functionName}' body differs from post-hardening migration '20261126020000_t01_t12_audit_hardening'`
+          : `Trigger function '${expected.functionName}' body differs from canonical migration`
+      );
     }
     if (definition.function_language !== 'plpgsql' || definition.provolatile !== 'v' ||
         definition.proisstrict !== false || definition.proleakproof !== false ||
@@ -1517,14 +1540,14 @@ async function main() {
     console.log(`✓ Identity baseline successfully completed (${result.durationMs}ms)${recoveryNote}.`);
     process.exit(0);
   } catch (err) {
-    console.error(`\n[Identity Baseline Error]: ${err instanceof Error ? err.message : String(err)}`);
+    console.error(`\n[Identity Baseline Error]: ${redactErrorMessage(err instanceof Error ? err.message : String(err))}`);
     process.exit(1);
   }
 }
 
 if (require.main === module || process.argv[1]?.includes('baseline-identity')) {
   main().catch((err) => {
-    console.error(err);
+    console.error(redactErrorMessage(err));
     process.exit(1);
   });
 }

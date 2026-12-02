@@ -849,30 +849,34 @@ export async function confirmDeadline(
         throw new ConcurrencyConflictError();
       }
 
-      await listEnabledRulesForEventType(tx, 'DEADLINE');
+      const enabledDeadlineRules = await listEnabledRulesForEventType(tx, 'DEADLINE');
       await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       if (shouldInjectFault(opts, 'outbox')) {
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await enqueueSourceReminderJob(tx, {
-        sourceType: 'Deadline',
-        sourceId: locked.id,
-        sourceVersion: nextVersion,
-        eventDateYmd: input.dueDate,
-        deduplicationKey: `deadline_reminder_${locked.id}_v${nextVersion}`,
-        payload: {
-          deadlineId: locked.id,
-          matterId: locked.matter_id,
-          proceedingId: locked.proceeding_id,
-          dueDate: input.dueDate,
-          dueTime: normTime,
-          version: nextVersion,
+      await enqueueSourceReminderJob(
+        tx,
+        {
+          sourceType: 'Deadline',
+          sourceId: locked.id,
           sourceVersion: nextVersion,
-          recipientUserId: actor.id,
+          eventDateYmd: input.dueDate,
+          deduplicationKey: `deadline_reminder_${locked.id}_v${nextVersion}`,
+          payload: {
+            deadlineId: locked.id,
+            matterId: locked.matter_id,
+            proceedingId: locked.proceeding_id,
+            dueDate: input.dueDate,
+            dueTime: normTime,
+            version: nextVersion,
+            sourceVersion: nextVersion,
+            recipientUserId: actor.id,
+          },
         },
-      });
+        enabledDeadlineRules
+      );
 
       await recordAuditEvent(
         tx,
@@ -982,7 +986,6 @@ export async function changeDeadlineDate(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await listEnabledRulesForEventType(tx, 'DEADLINE');
       await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(
@@ -1076,7 +1079,6 @@ export async function completeDeadline(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await listEnabledRulesForEventType(tx, 'DEADLINE');
       await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(
@@ -1156,7 +1158,6 @@ export async function cancelDeadline(
         throw new Error('SIMULATED_OUTBOX_TRANSACTION_FAILURE');
       }
 
-      await listEnabledRulesForEventType(tx, 'DEADLINE');
       await cancelSourceReminderJobs(tx, 'Deadline', locked.id, now);
 
       await recordAuditEvent(

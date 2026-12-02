@@ -1680,7 +1680,7 @@ export async function updateReminderRule(
         nextTime !== locked.reminder_time ||
         nextEnabled !== locked.enabled
       ) {
-        await reschedulePendingReminderJobs(tx, locked.event_type, new Date());
+        await reschedulePendingReminderJobs(tx, locked.event_type, now);
       }
 
       for (let i = 0; i < pendingBackfillItems.length; i += BACKFILL_BATCH_SIZE) {

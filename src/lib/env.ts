@@ -262,7 +262,7 @@ function isValidPartyIdentityKeyFormat(raw: string): boolean {
   if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
     return true;
   }
-  if (/^[A-Za-z0-9+/]{43}=?$/.test(trimmed) || /^[A-Za-z0-9+/]{44}$/.test(trimmed)) {
+  if (/^[A-Za-z0-9+/]{43}=?$/.test(trimmed)) {
     const buf = Buffer.from(trimmed, 'base64');
     if (buf.length === 32) {
       const canonical = buf.toString('base64');
@@ -662,7 +662,7 @@ export function redactErrorMessage(error: unknown, maxLength = 300): string {
     // Basic user:pass@host fragments without protocol
     .replace(/[^\s/:@]{1,128}:[^\s/@]{1,128}@[^\s/:]{1,255}/g, '[REDACTED_CREDENTIALS]')
     // Windows and POSIX system/app paths
-    .replace(/\b[A-Za-z]:\\[^\s"'`<>|*?]+/g, '[REDACTED_PATH]')
+    .replace(/\b[A-Za-z]:[/\\][^\s"'`<>|*?]+/g, '[REDACTED_PATH]')
     .replace(
       /(?:^|(?<=[\s"'(=:,]))\/(?:var|home|srv|app|tmp|opt|etc|root|Users|mnt|data|usr|run)(?:\/[^\s"'`<>|*),;\]}/]+)+\/?/g,
       '[REDACTED_PATH]'

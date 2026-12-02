@@ -10,14 +10,20 @@ import { getEnv, parseTrustedProxyIps } from './env';
 declare global {
   var __lawoffice_prisma: PrismaClient | undefined;
   var __lawoffice_auth: ReturnType<typeof createAuthInstance> | undefined;
+  var __lawoffice_auth_close_hook: (() => void) | undefined;
   var __lawoffice_auth_close_hook_registered: boolean | undefined;
 }
 
-if (!global.__lawoffice_auth_close_hook_registered) {
-  registerDbPoolCloseHook(() => {
+const authCloseHook =
+  globalThis.__lawoffice_auth_close_hook ??
+  (() => {
     globalThis.__lawoffice_auth = undefined;
   });
-  global.__lawoffice_auth_close_hook_registered = true;
+globalThis.__lawoffice_auth_close_hook = authCloseHook;
+
+if (!globalThis.__lawoffice_auth_close_hook_registered || !globalThis.__lawoffice_db_close_hooks?.has(authCloseHook)) {
+  registerDbPoolCloseHook(authCloseHook);
+  globalThis.__lawoffice_auth_close_hook_registered = true;
 }
 
 /**

@@ -153,10 +153,10 @@ describe('T10 Worker Process Smoke Verification (PG)', () => {
       expect(normalRun.child.pid).toBeDefined();
 
       await waitForCondition(async () => {
-        if (normalRun.child.exitCode !== null) {
+        if (normalRun.child.exitCode !== null || normalRun.child.signalCode !== null) {
           const out = normalRun.getOutput();
           throw new Error(
-            `Worker exited prematurely (${normalRun.child.exitCode}):\nSTDOUT: ${out.stdout}\nSTDERR: ${out.stderr}`
+            `Worker exited prematurely (code=${normalRun.child.exitCode}, signal=${normalRun.child.signalCode}):\nSTDOUT: ${out.stdout}\nSTDERR: ${out.stderr}`
           );
         }
         const res = await db.pool.query<{
@@ -208,10 +208,10 @@ describe('T10 Worker Process Smoke Verification (PG)', () => {
       expect(restoreRun.child.pid).toBeDefined();
 
       await waitForCondition(async () => {
-        if (restoreRun.child.exitCode !== null) {
+        if (restoreRun.child.exitCode !== null || restoreRun.child.signalCode !== null) {
           const out = restoreRun.getOutput();
           throw new Error(
-            `Restore-mode worker exited prematurely (${restoreRun.child.exitCode}):\nSTDOUT: ${out.stdout}\nSTDERR: ${out.stderr}`
+            `Restore-mode worker exited prematurely (code=${restoreRun.child.exitCode}, signal=${restoreRun.child.signalCode}):\nSTDOUT: ${out.stdout}\nSTDERR: ${out.stderr}`
           );
         }
         const res = await db.pool.query<{ restore_mode: boolean }>(

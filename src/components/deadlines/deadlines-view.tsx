@@ -129,16 +129,19 @@ export function DeadlinesView({
       ? restoredDraftOp.updatePayload.deadlineId
       : undefined;
   const initialDraftTarget = restoredTargetId
-    ? initialDeadlines.find((d) => d.id === restoredTargetId) ?? initialReviewTarget
+    ? initialDeadlines.find((d) => d.id === restoredTargetId) ?? null
     : restoredDraftOp
     ? null
     : initialReviewTarget;
+  const initialDraftMissing = Boolean(restoredTargetId && !initialDraftTarget);
 
   // Draft / Confirm Modal State
   const [isDraftModalOpen, setIsDraftModalOpen] = useState(
-    Boolean(restoredDraftOp || initialReviewTarget)
+    initialDraftMissing ? Boolean(initialReviewTarget) : Boolean(restoredDraftOp || initialReviewTarget)
   );
-  const [editingDeadline, setEditingDeadline] = useState<DeadlineDTO | null>(initialDraftTarget);
+  const [editingDeadline, setEditingDeadline] = useState<DeadlineDTO | null>(
+    initialDraftMissing ? initialReviewTarget : initialDraftTarget
+  );
   const [title, setTitle] = useState(
     restoredDraftOp?.kind === 'createDraft'
       ? restoredDraftOp.payload.title
@@ -911,10 +914,14 @@ export function DeadlinesView({
             requestAnimationFrame(() => {
               if (firstKey === 'title') titleInputRef.current?.focus();
               else if (firstKey === 'matterId') document.getElementById('deadline-matter-select')?.focus();
-              else if (firstKey === 'dueDate' || firstKey === 'dueTime') dateInputRef.current?.focus();
+              else if (firstKey === 'proceedingId') document.getElementById('deadline-proceeding-select')?.focus();
+              else if (firstKey === 'dueDate') dateInputRef.current?.focus();
+              else if (firstKey === 'dueTime') document.getElementById('deadline-time-input')?.focus();
               else if (firstKey === 'source') sourceInputRef.current?.focus();
-              else if (firstKey === 'basisNotes') basisInputRef.current?.focus();
-              else if (firstKey === 'lawyerReviewed') reviewCheckboxRef.current?.focus();
+              else if (firstKey === 'sourceDocumentId') {
+                document.getElementById('deadline-source-document-select')?.focus();
+              } else if (firstKey === 'basisNotes') basisInputRef.current?.focus();
+              else if (firstKey === 'confirmationAccepted') reviewCheckboxRef.current?.focus();
             });
           }
         }
@@ -1240,6 +1247,15 @@ export function DeadlinesView({
           setDateChangeConflict('تم تعديل البيانات من شاشة أخرى. يرجى تحديث البيانات ومراجعة النسخة الأحدث.');
         } else {
           setDateChangeError(res.error || 'تعذر تعديل تاريخ الموعد.');
+          const firstKey = res.fieldErrors ? Object.keys(res.fieldErrors)[0] : undefined;
+          if (firstKey === 'dueDate' || firstKey === 'reason') {
+            setDateChangeErrorField(firstKey);
+          }
+          requestAnimationFrame(() => {
+            if (firstKey === 'dueDate') changeDateInputRef.current?.focus();
+            else if (firstKey === 'dueTime') document.getElementById('change-dl-time')?.focus();
+            else if (firstKey === 'reason') changeReasonInputRef.current?.focus();
+          });
         }
         return;
       }
@@ -1355,6 +1371,18 @@ export function DeadlinesView({
           setCompleteConflict('تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة والمحاولة بعد المراجعة.');
         } else {
           setCompleteError(res.error || 'تعذر تسجيل إتمام الموعد القانوني.');
+          const firstKey = res.fieldErrors ? Object.keys(res.fieldErrors)[0] : undefined;
+          if (firstKey === 'completionDate') {
+            setCompleteErrorField('completionDate');
+          } else if (firstKey === 'completionDescription' || firstKey === 'completionNotes') {
+            setCompleteErrorField('completionNotes');
+          }
+          requestAnimationFrame(() => {
+            if (firstKey === 'completionDate') completionDateInputRef.current?.focus();
+            else if (firstKey === 'completionDescription' || firstKey === 'completionNotes') {
+              completionNotesInputRef.current?.focus();
+            }
+          });
         }
         return;
       }
@@ -1449,6 +1477,12 @@ export function DeadlinesView({
           setCancelConflict('تم تعديل البيانات من شاشة أخرى. يرجى تحديث البيانات أولاً.');
         } else {
           setCancelError(res.error || 'تعذر إلغاء الموعد القانوني.');
+          const firstKey = res.fieldErrors ? Object.keys(res.fieldErrors)[0] : undefined;
+          if (firstKey === 'reason') {
+            requestAnimationFrame(() => {
+              cancelReasonInputRef.current?.focus();
+            });
+          }
         }
         return;
       }
@@ -1790,7 +1824,7 @@ export function DeadlinesView({
         <div
           role="alert"
           data-testid="deadline-action-error"
-          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2 print:hidden"
         >
           <span>{actionError}</span>
           <button
@@ -1812,7 +1846,7 @@ export function DeadlinesView({
           <div
             role="status"
             data-testid="deadline-frozen-fallback-banner"
-            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
           >
             <span>
               توجد عملية مجمّدة لموعد قانوني لم يُحسم حفظها بعد. يمكنك فتح نافذة الموعد لإعادة المحاولة أو بدء طلب جديد.
@@ -1834,7 +1868,7 @@ export function DeadlinesView({
           <div
             role="alert"
             data-testid="deadline-ssr-docs-warning"
-            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm font-medium"
+            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm font-medium print:hidden"
           >
             {ssrDocsLoadError} سيتم إعادة محاولة تحميل مستندات الملف تلقائياً عند فتح نموذج الموعد.
           </div>
@@ -1919,7 +1953,7 @@ export function DeadlinesView({
       {isDraftModalOpen &&
         renderModalPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
             role="presentation"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSubmittingDraftModal) {
@@ -2366,7 +2400,7 @@ export function DeadlinesView({
       {changeDateTarget &&
         renderModalPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
             role="presentation"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSubmittingDateChange) {
@@ -2553,7 +2587,7 @@ export function DeadlinesView({
       {completeTarget &&
         renderModalPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
             role="presentation"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSubmittingComplete) {
@@ -2721,7 +2755,7 @@ export function DeadlinesView({
       {cancelTarget &&
         renderModalPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
             role="presentation"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSubmittingCancel) {

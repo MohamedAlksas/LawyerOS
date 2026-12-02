@@ -969,6 +969,7 @@ model Document {
   @@index([hearingId])
   @@index([archivedAt])
   @@index([titleNormalized])
+  @@index([tags], map: "document_tags_gin_idx", type: Gin)
   @@map("document")
 }
 

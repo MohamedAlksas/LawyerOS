@@ -1682,7 +1682,7 @@ export function ReferenceSettingsClient({
         renderModalPortal(
           <div
             role="presentation"
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 overflow-y-auto print:hidden"
           >
             <div
               ref={editDialogRef}

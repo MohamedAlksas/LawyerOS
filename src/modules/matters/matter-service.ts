@@ -2009,6 +2009,7 @@ export async function updateProceeding(
         SELECT "id", "matterId", "courtId", "parentProceedingId", "registerType", "circuit", "numberText", "yearLabel", "version", "status", "archivedAt"
         FROM "proceeding"
         WHERE "id" = ${input.id}
+          AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
       if (!existing || existing.matterId !== input.matterId) {
@@ -3733,6 +3734,7 @@ export async function archiveProceeding(
         SELECT "id", "matterId", "version", "status", "archivedAt"
         FROM "proceeding"
         WHERE "id" = ${input.proceedingId}
+          AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
       if (!proceeding || proceeding.matterId !== input.matterId) {
@@ -3946,6 +3948,7 @@ export async function reopenProceeding(
         SELECT "id", "matterId", "version", "status", "archivedAt"
         FROM "proceeding"
         WHERE "id" = ${input.proceedingId}
+          AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
       if (!proceeding || proceeding.matterId !== input.matterId) {

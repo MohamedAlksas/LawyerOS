@@ -4258,6 +4258,89 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     }
   });
 
+  it('records AuditEvent rows for SIGN_IN_PASSWORD_FAILED, SIGN_IN_DIRECT, and SIGN_OUT', async () => {
+    const prisma = getPrismaClient();
+    const origin = new URL(getEnv().BETTER_AUTH_URL).origin;
+    const directUserId = `audit-direct-${crypto.randomUUID()}`;
+    const directEmail = `audit.direct.${directUserId.slice(0, 14)}@office.eg`;
+    const directPassword = 'DirectAuditPassword2026!';
+    const passwordHash = await hashPassword(directPassword);
+
+    await prisma.user.create({
+      data: {
+        id: directUserId,
+        name: 'مستخدم تدقيق الدخول المباشر',
+        email: directEmail,
+        emailVerified: true,
+        role: 'MAINTAINER',
+        twoFactorEnabled: false,
+        credentialVersion: 1,
+      },
+    });
+    await prisma.account.create({
+      data: {
+        id: `acc-${directUserId}`,
+        userId: directUserId,
+        accountId: directUserId,
+        providerId: 'credential',
+        password: passwordHash,
+      },
+    });
+
+    try {
+      const failedRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: directEmail, password: 'WrongPassword2026!' }),
+        })
+      );
+      expect(failedRes.ok).toBe(false);
+      expect(
+        await prisma.auditEvent.count({
+          where: { userId: directUserId, entityType: 'User', entityId: directUserId, action: 'SIGN_IN_PASSWORD_FAILED' },
+        })
+      ).toBe(1);
+
+      const okRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-in/email`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: JSON.stringify({ email: directEmail, password: directPassword }),
+        })
+      );
+      expect(okRes.status).toBe(200);
+      const sessionCookie = (okRes.headers.getSetCookie?.() || [])
+        .find((c) => c.startsWith('better-auth.session_token=') && !/\bmax-age=0\b/i.test(c))
+        ?.split(';')[0];
+      expect(sessionCookie).toBeDefined();
+      expect(
+        await prisma.auditEvent.count({
+          where: { userId: directUserId, entityType: 'User', entityId: directUserId, action: 'SIGN_IN_DIRECT' },
+        })
+      ).toBe(1);
+
+      const signOutRes = await authRoutePOST(
+        new NextRequest(`${origin}/api/auth/sign-out`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin, cookie: sessionCookie! },
+          body: '{}',
+        })
+      );
+      expect(signOutRes.status).toBe(200);
+      expect(
+        await prisma.auditEvent.count({
+          where: { userId: directUserId, entityType: 'User', entityId: directUserId, action: 'SIGN_OUT' },
+        })
+      ).toBe(1);
+    } finally {
+      await prisma.auditEvent.deleteMany({ where: { userId: directUserId } }).catch(() => {});
+      await prisma.session.deleteMany({ where: { userId: directUserId } }).catch(() => {});
+      await prisma.account.deleteMany({ where: { userId: directUserId } }).catch(() => {});
+      await prisma.user.deleteMany({ where: { id: directUserId } }).catch(() => {});
+    }
+  });
+
   afterAll(async () => {
     await clearGlobalSingletons();
     if (dedicated) {

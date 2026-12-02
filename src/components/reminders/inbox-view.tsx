@@ -23,6 +23,7 @@ import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } fr
 import {
   formatCairoInstantArabic,
   isUncertainMutationOutcome,
+  renderArabicTimeLabel,
 } from '@/components/productivity/productivity-ui-types';
 import {
   IconBell,
@@ -781,7 +782,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                       <span className="inline-flex items-center gap-1">
                         <IconClock className="w-3.5 h-3.5 text-[#14566B]" />
                         <span>
-                          تاريخ الواقعة: {formatCairoDateArabic(item.eventDate)} ({item.eventTime ? <bdi dir="ltr">{item.timeLabel}</bdi> : item.timeLabel})
+                          تاريخ الواقعة: {formatCairoDateArabic(item.eventDate)} ({item.eventTime ? renderArabicTimeLabel(item.timeLabel) : item.timeLabel})
                         </span>
                       </span>
                     )}

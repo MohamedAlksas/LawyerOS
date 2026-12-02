@@ -21,6 +21,7 @@ import {
   NotFoundError,
   UnauthorizedError,
 } from './reference-types';
+import { isSerializationOrDeadlockError } from '@/modules/scheduling/hearing-errors';
 import {
   IdempotencyPayloadMismatchError,
   IdempotencyConcurrentConflictError,
@@ -69,10 +70,13 @@ function handleActionError(error: unknown): ActionResult<never> {
     };
   }
 
-  if (error instanceof ConcurrencyConflictError) {
+  if (error instanceof ConcurrencyConflictError || isSerializationOrDeadlockError(error)) {
     return {
       success: false,
-      error: error.message,
+      error:
+        error instanceof ConcurrencyConflictError
+          ? error.message
+          : new ConcurrencyConflictError().message,
       code: 'CONCURRENCY_CONFLICT',
     };
   }

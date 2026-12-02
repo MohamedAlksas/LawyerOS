@@ -366,6 +366,7 @@ export function PartyProfileClient({
 
               {revealedNumber && (
                 <p
+                  role="status"
                   data-testid="reveal-audit-notice"
                   className="text-[11px] text-emerald-800 bg-emerald-50/60 p-2 rounded border border-emerald-200"
                 >

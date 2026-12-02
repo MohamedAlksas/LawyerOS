@@ -3,18 +3,26 @@ import { getEnv, redactErrorMessage } from './env';
 
 declare global {
   var __lawoffice_pg_pool: Pool | undefined;
+  var __lawoffice_db_close_hooks: Set<() => void> | undefined;
 }
 
 let singletonPool: Pool | undefined;
-const closeHooks = new Set<() => void>();
+
+function getCloseHooks(): Set<() => void> {
+  if (!globalThis.__lawoffice_db_close_hooks) {
+    globalThis.__lawoffice_db_close_hooks = new Set<() => void>();
+  }
+  return globalThis.__lawoffice_db_close_hooks;
+}
 
 /**
  * Registers a listener invoked during closeDbPool() so consumers (e.g. auth) can clear cached state without circular imports.
  */
 export function registerDbPoolCloseHook(fn: () => void): () => void {
-  closeHooks.add(fn);
+  const hooks = getCloseHooks();
+  hooks.add(fn);
   return () => {
-    closeHooks.delete(fn);
+    hooks.delete(fn);
   };
 }
 
@@ -180,7 +188,7 @@ export async function checkDatabaseReadiness(
  * Closes the active database connection pool (for teardown in tests or graceful shutdown).
  */
 export async function closeDbPool(): Promise<void> {
-  for (const hook of closeHooks) {
+  for (const hook of getCloseHooks()) {
     try {
       hook();
     } catch {}

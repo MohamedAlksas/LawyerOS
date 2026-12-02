@@ -18,6 +18,7 @@ function LoginForm() {
   const submittingRef = useRef(false);
   const emailInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
+  const errorAlertRef = useRef<HTMLDivElement>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -61,6 +62,9 @@ function LoginForm() {
         }
         submittingRef.current = false;
         setIsLoading(false);
+        requestAnimationFrame(() => {
+          errorAlertRef.current?.focus();
+        });
         return;
       }
 
@@ -76,6 +80,9 @@ function LoginForm() {
       setError('حدث خطأ أثناء محاولة تسجيل الدخول. برجاء المحاولة مجدداً.');
       submittingRef.current = false;
       setIsLoading(false);
+      requestAnimationFrame(() => {
+        errorAlertRef.current?.focus();
+      });
     }
   };
 
@@ -95,9 +102,11 @@ function LoginForm() {
 
       {error && (
         <div
+          ref={errorAlertRef}
           id="login-error-alert"
           role="alert"
-          className="mb-4 p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2"
+          tabIndex={-1}
+          className="mb-4 p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
         >
           <span>{error}</span>
         </div>

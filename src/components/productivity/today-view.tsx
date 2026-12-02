@@ -116,8 +116,11 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
     }
   }, []);
 
+  const completingIdsRef = useRef<Set<string>>(new Set());
+
   const handleCompleteTask = async (task: AgendaTaskItemDTO) => {
-    if (completingTaskId) return;
+    if (completingTaskId || completingIdsRef.current.has(task.id)) return;
+    completingIdsRef.current.add(task.id);
     setTaskActionError(null);
     setTaskActionNotice(null);
 
@@ -151,6 +154,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
     } catch {
       setTaskActionError('تعذر الاتصال بالخادم لإتمام المهمة. يمكنك إعادة المحاولة.');
     } finally {
+      completingIdsRef.current.delete(task.id);
       setCompletingTaskId(null);
     }
   };

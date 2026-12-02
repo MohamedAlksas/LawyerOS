@@ -1633,14 +1633,14 @@ export function MatterDetailClient({
           data-testid="detail-action-message"
           className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[6px] text-xs flex items-center justify-between"
         >
-          <span>✓ {actionMessage}</span>
+          <span><span aria-hidden="true">✓</span> {actionMessage}</span>
           <button
             type="button"
             onClick={() => setActionMessage(null)}
             aria-label="إغلاق رسالة التأكيد"
             className="text-emerald-700 hover:text-emerald-900 font-bold px-2 py-0.5 min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded"
           >
-            ✕
+            <span aria-hidden="true">✕</span>
           </button>
         </div>
       )}
@@ -2839,7 +2839,7 @@ export function MatterDetailClient({
                 closeArchiveMatterModal();
               }
             }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
           >
             <div
               ref={archiveMatterModalRef}
@@ -2984,7 +2984,7 @@ export function MatterDetailClient({
                 closeReopenMatterModal();
               }
             }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
           >
             <div
               ref={reopenMatterModalRef}
@@ -3130,7 +3130,7 @@ export function MatterDetailClient({
                 closeProceedingLifecycleModal();
               }
             }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
           >
             <div
               ref={procLifecycleModalRef}

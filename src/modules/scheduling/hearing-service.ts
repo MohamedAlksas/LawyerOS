@@ -618,10 +618,14 @@ export async function recordHearingResult(
         : {}),
     });
 
-    // 4. Lock reminder_rule (FOR SHARE) before job_run (FOR UPDATE) when rescheduling/adjourning
-    if (input.nextDateDisposition === 'KNOWN' && nextDateStr) {
-      await listEnabledRulesForEventType(tx, 'HEARING');
-    }
+    // 4. Lock reminder_rule (FOR SHARE) before job_run (FOR UPDATE) when rescheduling/adjourning or creating dated tasks
+    const enabledHearingRules =
+      input.nextDateDisposition === 'KNOWN' && nextDateStr
+        ? await listEnabledRulesForEventType(tx, 'HEARING')
+        : undefined;
+    const enabledTaskRules = tasks.some((t) => t.dueDate !== null)
+      ? await listEnabledRulesForEventType(tx, 'TASK')
+      : undefined;
 
     // Invalidate obsolete reminder work for the completed hearing
     await cancelSourceReminderJobs(tx, 'Hearing', hearing.id, recordedAt);
@@ -664,21 +668,25 @@ export async function recordHearingResult(
       });
 
       // Create durable reminder JobRun for next hearing
-      await enqueueSourceReminderJob(tx, {
-        sourceType: 'Hearing',
-        sourceId: nextHearing.id,
-        sourceVersion: nextHearing.version,
-        eventDateYmd: nextDateStr,
-        deduplicationKey: `hearing_reminder_${nextHearing.id}`,
-        payload: {
-          hearingId: nextHearing.id,
-          proceedingId: hearing.proceedingId,
-          hearingDate: nextDateStr,
-          hearingTime: normNextTime,
+      await enqueueSourceReminderJob(
+        tx,
+        {
+          sourceType: 'Hearing',
+          sourceId: nextHearing.id,
           sourceVersion: nextHearing.version,
-          recipientUserId: actor.id,
+          eventDateYmd: nextDateStr,
+          deduplicationKey: `hearing_reminder_${nextHearing.id}`,
+          payload: {
+            hearingId: nextHearing.id,
+            proceedingId: hearing.proceedingId,
+            hearingDate: nextDateStr,
+            hearingTime: normNextTime,
+            sourceVersion: nextHearing.version,
+            recipientUserId: actor.id,
+          },
         },
-      });
+        enabledHearingRules
+      );
 
       const nextSameDay = await tx.hearing.findFirst({
         where: {
@@ -717,23 +725,27 @@ export async function recordHearingResult(
         });
         taskIds.push(task.id);
         if (dueDate) {
-          await enqueueSourceReminderJob(tx, {
-            sourceType: 'Task',
-            sourceId: task.id,
-            sourceVersion: task.version,
-            eventDateYmd: dueDate,
-            deduplicationKey: `task_reminder_${task.id}_v${task.version}`,
-            payload: {
-              taskId: task.id,
-              matterId: hearing.proceeding.matterId,
-              proceedingId: hearing.proceedingId,
-              hearingId: hearing.id,
-              dueDate,
-              dueTime,
+          await enqueueSourceReminderJob(
+            tx,
+            {
+              sourceType: 'Task',
+              sourceId: task.id,
               sourceVersion: task.version,
-              recipientUserId: actor.id,
+              eventDateYmd: dueDate,
+              deduplicationKey: `task_reminder_${task.id}_v${task.version}`,
+              payload: {
+                taskId: task.id,
+                matterId: hearing.proceeding.matterId,
+                proceedingId: hearing.proceedingId,
+                hearingId: hearing.id,
+                dueDate,
+                dueTime,
+                sourceVersion: task.version,
+                recipientUserId: actor.id,
+              },
             },
-          });
+            enabledTaskRules
+          );
         }
         createdTasksDTO.push(mapTaskToDTO(task));
       }
@@ -1092,11 +1104,12 @@ export async function rescheduleHearing(
         }
       }
     }
-    // Pre-acquire reminder_rule (FOR SHARE) in canonical order before any job_run (FOR UPDATE)
-    await listEnabledRulesForEventType(tx, 'HEARING');
-    if (taskChanges.some((t) => t.dueDate !== null)) {
-      await listEnabledRulesForEventType(tx, 'TASK');
-    }
+    const changedTasks: Array<{
+      taskId: string;
+      dueDate: string | null;
+      nextTaskVersion: number;
+      updatedTask: { matterId: string | null; dueTime: string | null; version: number } | null;
+    }> = [];
 
     for (const task of taskChanges) {
       const priorTask = await tx.task.findFirst({
@@ -1127,63 +1140,88 @@ export async function rescheduleHearing(
       });
       if (updated.count !== 1) throw new ConcurrencyConflictError('تم تغيير إحدى مهام الجلسة. أعد فتح النموذج.');
       if (dueDateChanged) {
-        await cancelSourceReminderJobs(tx, 'Task', task.taskId);
         const nextTaskVersion = task.expectedVersion + 1;
-        if (task.dueDate) {
-          const updatedTask = await tx.task.findUniqueOrThrow({
-            where: { id: task.taskId },
-            select: { matterId: true, dueTime: true, version: true },
-          });
-          await enqueueSourceReminderJob(tx, {
-            sourceType: 'Task',
-            sourceId: task.taskId,
-            sourceVersion: updatedTask.version,
-            eventDateYmd: task.dueDate,
-            deduplicationKey: `task_reminder_${task.taskId}_v${updatedTask.version}`,
-            payload: {
-              taskId: task.taskId,
-              matterId: updatedTask.matterId,
-              proceedingId: hearing.proceedingId,
-              hearingId: replacementHearing.id,
-              dueDate: task.dueDate,
-              dueTime: updatedTask.dueTime ?? null,
-              sourceVersion: updatedTask.version,
-              recipientUserId: actor.id,
-            },
-          });
-        }
-        await recordAuditEvent(tx, {
-          userId: actor.id,
-          action: 'UPDATE_TASK',
-          entityType: 'Task',
-          entityId: task.taskId,
-          changedFields: {
-            version: nextTaskVersion,
-            dueDate: task.dueDate,
-            changedByReschedule: true,
-          },
+        const updatedTask = task.dueDate
+          ? await tx.task.findUniqueOrThrow({
+              where: { id: task.taskId },
+              select: { matterId: true, dueTime: true, version: true },
+            })
+          : null;
+        changedTasks.push({
+          taskId: task.taskId,
+          dueDate: task.dueDate,
+          nextTaskVersion,
+          updatedTask,
         });
       }
+    }
+
+    // Pre-acquire reminder_rule (FOR SHARE) in canonical order before any job_run (FOR UPDATE)
+    const enabledHearingRules = await listEnabledRulesForEventType(tx, 'HEARING');
+    const enabledTaskRules = changedTasks.some((t) => t.dueDate !== null)
+      ? await listEnabledRulesForEventType(tx, 'TASK')
+      : undefined;
+
+    for (const changed of changedTasks) {
+      await cancelSourceReminderJobs(tx, 'Task', changed.taskId);
+      if (changed.dueDate && changed.updatedTask) {
+        await enqueueSourceReminderJob(
+          tx,
+          {
+            sourceType: 'Task',
+            sourceId: changed.taskId,
+            sourceVersion: changed.updatedTask.version,
+            eventDateYmd: changed.dueDate,
+            deduplicationKey: `task_reminder_${changed.taskId}_v${changed.updatedTask.version}`,
+            payload: {
+              taskId: changed.taskId,
+              matterId: changed.updatedTask.matterId,
+              proceedingId: hearing.proceedingId,
+              hearingId: replacementHearing.id,
+              dueDate: changed.dueDate,
+              dueTime: changed.updatedTask.dueTime ?? null,
+              sourceVersion: changed.updatedTask.version,
+              recipientUserId: actor.id,
+            },
+          },
+          enabledTaskRules
+        );
+      }
+      await recordAuditEvent(tx, {
+        userId: actor.id,
+        action: 'UPDATE_TASK',
+        entityType: 'Task',
+        entityId: changed.taskId,
+        changedFields: {
+          version: changed.nextTaskVersion,
+          dueDate: changed.dueDate,
+          changedByReschedule: true,
+        },
+      });
     }
 
     // 5. Invalidate old reminders & create new for replacement
     await cancelSourceReminderJobs(tx, 'Hearing', hearing.id);
 
-    await enqueueSourceReminderJob(tx, {
-      sourceType: 'Hearing',
-      sourceId: replacementHearing.id,
-      sourceVersion: replacementHearing.version,
-      eventDateYmd: input.newHearingDate,
-      deduplicationKey: `hearing_reminder_${replacementHearing.id}`,
-      payload: {
-        hearingId: replacementHearing.id,
-        proceedingId: hearing.proceedingId,
-        hearingDate: input.newHearingDate,
-        hearingTime: normTime,
+    await enqueueSourceReminderJob(
+      tx,
+      {
+        sourceType: 'Hearing',
+        sourceId: replacementHearing.id,
         sourceVersion: replacementHearing.version,
-        recipientUserId: actor.id,
+        eventDateYmd: input.newHearingDate,
+        deduplicationKey: `hearing_reminder_${replacementHearing.id}`,
+        payload: {
+          hearingId: replacementHearing.id,
+          proceedingId: hearing.proceedingId,
+          hearingDate: input.newHearingDate,
+          hearingTime: normTime,
+          sourceVersion: replacementHearing.version,
+          recipientUserId: actor.id,
+        },
       },
-    });
+      enabledHearingRules
+    );
 
     // 6. Audit
     await recordAuditEvent(tx, {

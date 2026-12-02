@@ -312,13 +312,10 @@ async function replayTask(
   };
 }
 
-async function lockTaskParents(
+async function lockTaskMatterForUpdate(
   tx: Prisma.TransactionClient,
-  matterId: string | null | undefined,
-  proceedingId: string | null | undefined
-): Promise<void> {
-  if (!matterId) return;
-
+  matterId: string
+): Promise<{ id: string; status: string; archivedAt: Date | null }> {
   const [matter] = await tx.$queryRaw<Array<{ id: string; status: string; archivedAt: Date | null }>>`
     SELECT "id", "status", "archivedAt"
     FROM "matter"
@@ -328,7 +325,14 @@ async function lockTaskParents(
   if (!matter) {
     throw new NotFoundError('ملف القضية المطلوب غير موجود.');
   }
+  return matter;
+}
 
+async function lockTaskProceedingAndAssertUnarchived(
+  tx: Prisma.TransactionClient,
+  matter: { id: string; status: string; archivedAt: Date | null },
+  proceedingId: string | null | undefined
+): Promise<void> {
   let proceeding: { id: string; matterId: string; archivedAt: Date | null } | undefined;
   if (proceedingId) {
     const rows = await tx.$queryRaw<Array<{ id: string; matterId: string; archivedAt: Date | null }>>`
@@ -341,7 +345,7 @@ async function lockTaskParents(
     if (!proceeding) {
       throw new NotFoundError('القيد القضائي المطلوب غير موجود.');
     }
-    if (proceeding.matterId !== matterId) {
+    if (proceeding.matterId !== matter.id) {
       throw new CrossMatterLinkForbiddenError('لا يمكن ربط المهمة بقيد قضائي تابع لملف آخر.');
     }
   }
@@ -354,6 +358,17 @@ async function lockTaskParents(
   }
 }
 
+async function lockTaskParents(
+  tx: Prisma.TransactionClient,
+  matterId: string | null | undefined,
+  proceedingId: string | null | undefined
+): Promise<void> {
+  if (!matterId) return;
+
+  const matter = await lockTaskMatterForUpdate(tx, matterId);
+  await lockTaskProceedingAndAssertUnarchived(tx, matter, proceedingId);
+}
+
 async function lockTaskForMutation(
   tx: Prisma.TransactionClient,
   taskId: string,
@@ -361,13 +376,26 @@ async function lockTaskForMutation(
 ) {
   const ref = await tx.task.findUnique({
     where: { id: taskId },
-    select: { id: true, matterId: true, proceedingId: true },
+    select: { id: true, matterId: true },
   });
   if (!ref) {
     throw new NotFoundError('المهمة المطلوبة غير موجودة.');
   }
 
-  await lockTaskParents(tx, ref.matterId, ref.proceedingId);
+  if (ref.matterId) {
+    const matter = await lockTaskMatterForUpdate(tx, ref.matterId);
+
+    const [authoritative] = await tx.$queryRaw<Array<{ id: string; proceeding_id: string | null }>>`
+      SELECT "id", "proceeding_id"
+      FROM "task"
+      WHERE "id" = ${taskId}
+    `;
+    if (!authoritative) {
+      throw new NotFoundError('المهمة المطلوبة غير موجودة.');
+    }
+
+    await lockTaskProceedingAndAssertUnarchived(tx, matter, authoritative.proceeding_id);
+  }
 
   const [locked] = await tx.$queryRaw<
     Array<{
@@ -684,27 +712,31 @@ export async function updateTask(
 
       const previousDueDateStr = formatUtcDateToIsoDate(locked.due_date);
       if (nextDueDateStr !== previousDueDateStr) {
-        if (nextDueDateStr) {
-          await listEnabledRulesForEventType(tx, 'TASK');
-        }
+        const enabledTaskRules = nextDueDateStr
+          ? await listEnabledRulesForEventType(tx, 'TASK')
+          : undefined;
         await cancelSourceReminderJobs(tx, 'Task', locked.id, now);
         if (nextDueDateStr) {
-          await enqueueSourceReminderJob(tx, {
-            sourceType: 'Task',
-            sourceId: locked.id,
-            sourceVersion: nextVersion,
-            eventDateYmd: nextDueDateStr,
-            deduplicationKey: `task_reminder_${locked.id}_v${nextVersion}`,
-            payload: {
-              taskId: locked.id,
-              matterId: locked.matter_id,
-              proceedingId: locked.proceeding_id,
-              dueDate: nextDueDateStr,
-              dueTime: normTime,
+          await enqueueSourceReminderJob(
+            tx,
+            {
+              sourceType: 'Task',
+              sourceId: locked.id,
               sourceVersion: nextVersion,
-              recipientUserId: actor.id,
+              eventDateYmd: nextDueDateStr,
+              deduplicationKey: `task_reminder_${locked.id}_v${nextVersion}`,
+              payload: {
+                taskId: locked.id,
+                matterId: locked.matter_id,
+                proceedingId: locked.proceeding_id,
+                dueDate: nextDueDateStr,
+                dueTime: normTime,
+                sourceVersion: nextVersion,
+                recipientUserId: actor.id,
+              },
             },
-          });
+            enabledTaskRules
+          );
         }
       }
 

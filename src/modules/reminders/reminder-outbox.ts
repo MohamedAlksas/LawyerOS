@@ -105,12 +105,13 @@ export interface EnqueueSourceReminderParams {
  */
 export async function enqueueSourceReminderJob(
   tx: Prisma.TransactionClient,
-  params: EnqueueSourceReminderParams
+  params: EnqueueSourceReminderParams,
+  preloadedRules?: ReminderRule[]
 ): Promise<{ id: string; scheduledAt: Date } | null> {
   const eventType = reminderEventTypeFromSourceType(params.sourceType);
   if (!eventType) return null;
 
-  const rules = await listEnabledRulesForEventType(tx, eventType);
+  const rules = preloadedRules ?? (await listEnabledRulesForEventType(tx, eventType));
   if (rules.length === 0) {
     return null;
   }

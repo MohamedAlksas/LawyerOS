@@ -35,6 +35,7 @@ function noStoreJson(body: unknown, init?: ResponseInit): NextResponse {
   res.headers.set('Cache-Control', 'private, no-store');
   res.headers.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
   res.headers.set('X-Content-Type-Options', 'nosniff');
+  res.headers.set('X-Frame-Options', 'DENY');
   return res;
 }
 
@@ -443,6 +444,7 @@ async function privateAuthResponse(response: Response): Promise<Response> {
   headers.set('Cache-Control', 'private, no-store');
   headers.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
   headers.set('X-Content-Type-Options', 'nosniff');
+  headers.set('X-Frame-Options', 'DENY');
   if (
     response.status === 204 ||
     !response.body ||
@@ -530,6 +532,10 @@ export async function POST(request: NextRequest) {
   // F06 & R11-03: Intercept raw POST /api/auth/two-factor/generate-backup-codes to enforce
   // Identity authorization, password reauthentication, and atomic lockout budget
   if (normalizedPath === '/api/auth/two-factor/generate-backup-codes') {
+    const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
+      return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+    }
     try {
       const actor = await requireActor({
         headers: boundedRequest.headers,
@@ -577,6 +583,7 @@ export async function POST(request: NextRequest) {
   // Capture user's current credentialVersion before Better Auth executes.
   // Fail closed immediately with HTTP 500 if database query throws.
   let signInUserCredentialVersion: number | null = null;
+  let normalizedSignInEmail: string | null = null;
   if (normalizedPath === '/api/auth/sign-in/email') {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
     let email: unknown;
@@ -591,8 +598,9 @@ export async function POST(request: NextRequest) {
       email = parseBoundedJsonObject(bodyBytes)?.email;
     }
     if (typeof email === 'string' && email.trim()) {
+      normalizedSignInEmail = email.trim();
       try {
-        signInUserCredentialVersion = await getUserCredentialVersionByEmail(email.trim());
+        signInUserCredentialVersion = await getUserCredentialVersionByEmail(normalizedSignInEmail);
       } catch {
         return noStoreJson(
           { error: 'فشل في قراءة حالة أمان الحساب. يرجى إعادة المحاولة.' },
@@ -803,16 +811,50 @@ export async function POST(request: NextRequest) {
     });
   }
 
+  // Capture userId before sign-out so successful sign-out can be audited without blocking cookie clearing
+  let signOutUserId: string | null = null;
+  if (normalizedPath === '/api/auth/sign-out') {
+    try {
+      const sessionData = await auth.api.getSession({
+        headers: boundedRequest.headers,
+        query: {
+          disableRefresh: true,
+          disableCookieCache: true,
+        },
+      });
+      signOutUserId = sessionData?.session?.userId ?? null;
+    } catch {
+      // Non-blocking: sign-out must still execute via Better Auth
+    }
+  }
+
   const response = await auth.handler(reqToExecute);
   // Successful rotations are audited atomically by DB trigger trg_audit_password_rotation ('CHANGE_PASSWORD').
   if (passwordChangeActorId && !response.ok) {
     await auditIdentityOutcome(passwordChangeActorId, 'REJECT_PASSWORD_CHANGE');
+  }
+  if (normalizedPath === '/api/auth/sign-out' && response.ok && signOutUserId) {
+    await auditIdentityOutcome(signOutUserId, 'SIGN_OUT');
   }
 
   // R11-01 & R12-01: In POST /api/auth/sign-in/email:
   // When Better Auth issues a 2FA challenge cookie, stamp companion record in verification:
   // identifier: '2fa-cred-ver-' + verifUserId + '-' + rawToken, value: String(userCredentialVersion), with matching expiresAt.
   if (normalizedPath === '/api/auth/sign-in/email') {
+    if (!response.ok && normalizedSignInEmail) {
+      try {
+        const failedUser = await getPrismaClient().user.findFirst({
+          where: { email: { equals: normalizedSignInEmail, mode: 'insensitive' } },
+          select: { id: true },
+        });
+        if (failedUser) {
+          await auditIdentityOutcome(failedUser.id, 'SIGN_IN_PASSWORD_FAILED');
+        }
+      } catch {
+        console.error('[Identity Audit] Failed to resolve user for failed sign-in audit');
+      }
+    }
+
     const setCookies = response.headers.getSetCookie?.() || [
       response.headers.get('set-cookie') || '',
     ];
@@ -923,6 +965,7 @@ export async function POST(request: NextRequest) {
           session.id,
           signInUserCredentialVersion
         );
+        await auditIdentityOutcome(session.userId, 'SIGN_IN_DIRECT');
       } catch {
         if (directSessionId) {
           await prisma.session.delete({ where: { id: directSessionId } }).catch(() => {});

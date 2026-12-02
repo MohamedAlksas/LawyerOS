@@ -2145,4 +2145,123 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
     });
     expect(restoredJob.status).toBe('PENDING');
   }, 60_000);
+
+  it('completes concurrent updateReminderRule, processClaimedReminderJob, and confirmDeadline without 40P01 deadlock', async () => {
+    const rule = (await listReminderRules(owner)).find(
+      (r) => r.eventType === 'DEADLINE' && r.enabled
+    );
+    expect(rule).toBeDefined();
+    const originalDayOffset = rule!.dayOffset;
+    const altDayOffset = originalDayOffset === 5 ? 6 : 5;
+
+    const dlRunning = await createDeadline(owner, {
+      matterId,
+      proceedingId,
+      title: `موعد تزامن تنفيذ الوظيفة ${runSuffix}`,
+      dueDate: '2027-11-20',
+      source: 'قرار محكمة',
+      basisNotes: 'مراجعة تزامن التذكير',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdDeadlineIds.push(dlRunning.id);
+    const confirmedRunning = await confirmDeadline(owner, {
+      deadlineId: dlRunning.id,
+      expectedVersion: dlRunning.version,
+      dueDate: '2027-11-20',
+      source: 'قرار محكمة',
+      basisNotes: 'مراجعة تزامن التذكير',
+      confirmationAccepted: true,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const claimedJobRow = await prisma.jobRun.findFirstOrThrow({
+      where: {
+        sourceType: 'Deadline',
+        sourceId: dlRunning.id,
+        sourceVersion: confirmedRunning.version,
+        status: 'PENDING',
+      },
+    });
+    const leaseUntil = new Date('2027-11-15T07:00:00.000Z');
+    await prisma.jobRun.update({
+      where: { id: claimedJobRow.id },
+      data: {
+        status: 'RUNNING',
+        lockedBy: `worker-conc-${runSuffix}`,
+        leaseUntil,
+        attemptCount: 1,
+      },
+    });
+
+    const dlDraft = await createDeadline(owner, {
+      matterId,
+      proceedingId,
+      title: `موعد تزامن الاعتماد ${runSuffix}`,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdDeadlineIds.push(dlDraft.id);
+
+    let currentRuleVersion = rule!.version;
+    try {
+      const results = await Promise.allSettled([
+        updateReminderRule(owner, {
+          ruleId: rule!.id,
+          expectedVersion: rule!.version,
+          dayOffset: altDayOffset,
+          idempotencyKey: crypto.randomUUID(),
+        }),
+        processClaimedReminderJob(
+          prisma,
+          {
+            id: claimedJobRow.id,
+            sourceType: claimedJobRow.sourceType,
+            sourceId: claimedJobRow.sourceId,
+            sourceVersion: claimedJobRow.sourceVersion,
+            payloadVersion: claimedJobRow.payloadVersion,
+            scheduledAt: claimedJobRow.scheduledAt,
+            availableAt: claimedJobRow.availableAt,
+            attemptCount: 1,
+            maxAttempts: claimedJobRow.maxAttempts,
+            leaseUntil,
+            lockedBy: `worker-conc-${runSuffix}`,
+            payload: claimedJobRow.payload as Record<string, unknown>,
+          },
+          { now: new Date('2027-11-13T06:05:00.000Z') }
+        ),
+        confirmDeadline(owner, {
+          deadlineId: dlDraft.id,
+          expectedVersion: dlDraft.version,
+          dueDate: '2027-11-25',
+          source: 'صحيفة متزامنة',
+          basisNotes: 'اعتماد متزامن مع القاعدة',
+          confirmationAccepted: true,
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      ]);
+
+      for (const res of results) {
+        if (res.status === 'rejected') {
+          const code = (res.reason as { code?: string } | null)?.code;
+          expect(code).not.toBe('40P01');
+          throw res.reason;
+        }
+      }
+
+      if (results[0].status === 'fulfilled') {
+        currentRuleVersion = results[0].value.version;
+        expect(results[0].value.dayOffset).toBe(altDayOffset);
+      }
+      if (results[2].status === 'fulfilled') {
+        expect(results[2].value.status).toBe('CONFIRMED');
+      }
+    } finally {
+      if (currentRuleVersion !== rule!.version) {
+        await updateReminderRule(owner, {
+          ruleId: rule!.id,
+          expectedVersion: currentRuleVersion,
+          dayOffset: originalDayOffset,
+          idempotencyKey: crypto.randomUUID(),
+        }).catch(() => {});
+      }
+    }
+  }, 60_000);
 });

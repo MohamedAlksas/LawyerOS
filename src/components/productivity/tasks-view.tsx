@@ -106,6 +106,7 @@ export function TasksView({
 
   // Per-task mutation pending/retry state (in-memory only)
   const [mutatingTaskId, setMutatingTaskId] = useState<string | null>(null);
+  const [uncertainCompleteTaskIds, setUncertainCompleteTaskIds] = useState<string[]>([]);
   const pendingTaskKeysRef = useRef<Map<string, string>>(new Map());
   const [cancelTarget, setCancelTarget] = useState<TaskItemDTO | null>(null);
   const [cancelReason, setCancelReason] = useState('');
@@ -132,7 +133,12 @@ export function TasksView({
     Boolean(frozenCancelRequest) ||
     (isCreateOpen && Boolean(title || details || dueDate || dueTime)) ||
     (Boolean(cancelTarget) && Boolean(cancelReason));
-  useLeaveGuard(createDirty, isSubmittingCreate || isSubmittingCancel || Boolean(mutatingTaskId));
+  const hasPendingOperations =
+    isSubmittingCreate ||
+    isSubmittingCancel ||
+    Boolean(mutatingTaskId) ||
+    uncertainCompleteTaskIds.length > 0;
+  useLeaveGuard(createDirty, hasPendingOperations);
 
   const closeCreateModal = () => {
     if (isSubmittingCreate) return;
@@ -397,7 +403,16 @@ export function TasksView({
             setEditingTask(null);
           } else {
             setUpdateError(res.error || 'تعذر تحديث المهمة.');
-            if (res.fieldErrors) setFieldErrors(res.fieldErrors);
+            if (res.fieldErrors) {
+              setFieldErrors(res.fieldErrors);
+              if (res.fieldErrors.title) {
+                titleInputRef.current?.focus();
+              } else if (res.fieldErrors.dueDate) {
+                dueDateInputRef.current?.focus();
+              } else if (res.fieldErrors.dueTime) {
+                document.getElementById('task-due-time-input')?.focus();
+              }
+            }
           }
           return;
         }
@@ -484,7 +499,16 @@ export function TasksView({
           createDraft.clear();
         }
         setCreateError(res.error || 'تعذر حفظ المهمة.');
-        if (res.fieldErrors) setFieldErrors(res.fieldErrors);
+        if (res.fieldErrors) {
+          setFieldErrors(res.fieldErrors);
+          if (res.fieldErrors.title) {
+            titleInputRef.current?.focus();
+          } else if (res.fieldErrors.dueDate) {
+            dueDateInputRef.current?.focus();
+          } else if (res.fieldErrors.dueTime) {
+            document.getElementById('task-due-time-input')?.focus();
+          }
+        }
         return;
       }
 
@@ -528,8 +552,11 @@ export function TasksView({
         if (isAuthRecoveryCode(res.code) && typeof window !== 'undefined') {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
-        if (!isUncertainMutationOutcome(res.code)) {
+        if (isUncertainMutationOutcome(res.code)) {
+          setUncertainCompleteTaskIds((prev) => (prev.includes(task.id) ? prev : [...prev, task.id]));
+        } else {
           pendingTaskKeysRef.current.delete(opKeyId);
+          setUncertainCompleteTaskIds((prev) => prev.filter((id) => id !== task.id));
         }
         if (res.code === 'CONCURRENCY_CONFLICT') {
           setConflictNotice('تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل التنفيذ.');
@@ -540,11 +567,13 @@ export function TasksView({
       }
 
       pendingTaskKeysRef.current.delete(opKeyId);
+      setUncertainCompleteTaskIds((prev) => prev.filter((id) => id !== task.id));
       setTasks((prev) => prev.map((t) => (t.id === res.data.id ? res.data : t)));
       setStatusNotice('تم تسجيل إتمام المهمة (دون تغيير حالة أي موعد قانوني مرتبط).');
       onDataChanged?.();
       router.refresh();
     } catch {
+      setUncertainCompleteTaskIds((prev) => (prev.includes(task.id) ? prev : [...prev, task.id]));
       setActionError('تعذر الاتصال بالخادم لتأكيد إتمام المهمة. يمكنك إعادة المحاولة بأمان.');
     } finally {
       mutatingTaskRef.current = false;
@@ -742,7 +771,7 @@ export function TasksView({
         <div
           role="alert"
           data-testid="task-conflict-banner"
-          className="p-4 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          className="p-4 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
         >
           <span>{conflictNotice}</span>
           <button
@@ -759,7 +788,7 @@ export function TasksView({
         <div
           role="alert"
           data-testid="task-action-error"
-          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2 print:hidden"
         >
           <span>{actionError}</span>
           <button
@@ -773,12 +802,14 @@ export function TasksView({
         </div>
       )}
 
-      {((Boolean(frozenUpdateTaskId) && !isCreateOpen) ||
-        (Boolean(frozenCancelRequest) && !cancelTarget)) && (
+      {((isFrozenCreateRetry && !isCreateOpen) ||
+        (Boolean(frozenUpdateTaskId) && !isCreateOpen) ||
+        (Boolean(frozenCancelRequest) && !cancelTarget) ||
+        uncertainCompleteTaskIds.length > 0) && (
         <div
           role="status"
           data-testid="task-frozen-fallback-banner"
-          className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+          className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
         >
           <span>
             توجد عملية مجمّدة لمهمة لم يُحسم حفظها بعد. يمكنك فتح المهمة لإعادة المحاولة أو بدء طلب جديد.
@@ -787,13 +818,29 @@ export function TasksView({
             type="button"
             data-testid="task-frozen-fallback-reset-button"
             onClick={() => {
+              pendingCreateRef.current = undefined;
+              createDraft.clear();
+              setIsFrozenCreateRetry(false);
+              setCreateSessionExpired(false);
+              setCreateError(null);
               pendingUpdateRef.current = undefined;
               setFrozenUpdateTaskId(null);
               setUpdateSessionExpired(false);
               setUpdateError(null);
+              if (frozenCancelRequest) {
+                pendingTaskKeysRef.current.delete(
+                  `cancel:${frozenCancelRequest.taskId}:${frozenCancelRequest.expectedVersion}`
+                );
+              }
               setFrozenCancelRequest(null);
               setCancelSessionExpired(false);
               setCancelError(null);
+              for (const key of Array.from(pendingTaskKeysRef.current.keys())) {
+                if (key.startsWith('complete:')) {
+                  pendingTaskKeysRef.current.delete(key);
+                }
+              }
+              setUncertainCompleteTaskIds([]);
               setActionError(null);
             }}
             className="px-4 py-2 bg-white hover:bg-amber-100 text-[#7A4A00] font-bold rounded-[6px] border border-amber-300 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7A4A00]"
@@ -983,7 +1030,11 @@ export function TasksView({
                       <button
                         type="button"
                         data-testid={`edit-task-button-${task.id}`}
-                        disabled={Boolean(mutatingTaskId) || Boolean(frozenUpdateTaskId && frozenUpdateTaskId !== task.id)}
+                        disabled={
+                          Boolean(mutatingTaskId) ||
+                          Boolean(frozenUpdateTaskId && frozenUpdateTaskId !== task.id) ||
+                          frozenCancelRequest?.taskId === task.id
+                        }
                         onClick={() => openEditTaskModal(task)}
                         className="px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
                       >
@@ -992,7 +1043,11 @@ export function TasksView({
                       <button
                         type="button"
                         data-testid={`cancel-task-button-${task.id}`}
-                        disabled={Boolean(mutatingTaskId) || Boolean(frozenCancelRequest && frozenCancelRequest.taskId !== task.id)}
+                        disabled={
+                          Boolean(mutatingTaskId) ||
+                          Boolean(frozenCancelRequest && frozenCancelRequest.taskId !== task.id) ||
+                          frozenUpdateTaskId === task.id
+                        }
                         onClick={() => {
                           const isFrozenMatch = frozenCancelRequest?.taskId === task.id;
                           setCancelTarget(task);
@@ -1021,7 +1076,7 @@ export function TasksView({
       {isCreateOpen &&
         renderModalPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
             role="presentation"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSubmittingCreate) {
@@ -1299,7 +1354,7 @@ export function TasksView({
       {cancelTarget &&
         renderModalPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
             role="presentation"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSubmittingCancel) {
@@ -1343,7 +1398,7 @@ export function TasksView({
                       href="/login"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white text-xs font-bold rounded-[6px] min-h-[44px]"
+                      className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white text-xs font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-1"
                     >
                       تسجيل الدخول في نافذة جديدة
                     </a>
@@ -1361,7 +1416,7 @@ export function TasksView({
                     type="button"
                     disabled={isSubmittingCancel}
                     onClick={handleStartNewCancelRequest}
-                    className="px-3 py-1.5 bg-white hover:bg-amber-100 border border-amber-400 text-[#7A4A00] font-bold rounded-[6px] min-h-[44px]"
+                    className="px-3 py-1.5 bg-white hover:bg-amber-100 border border-amber-400 text-[#7A4A00] font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7A4A00]"
                   >
                     بدء طلب جديد
                   </button>
