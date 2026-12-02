@@ -19,6 +19,7 @@ import {
 } from '@/modules/settings/reference-actions';
 import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { renderModalPortal, useAccessibleModal } from '@/components/productivity/productivity-ui-types';
+import { ConfirmModal } from '@/components/confirm-modal';
 
 interface ReferenceSettingsClientProps {
   ownerId: string;
@@ -153,7 +154,6 @@ export function ReferenceSettingsClient({
   // New Reference Item Input State
   const [newItemName, setNewItemName] = useState(restored?.create?.payload.name ?? '');
   const [newItemCode, setNewItemCode] = useState(restored?.create?.payload.code ?? '');
-  const [newItemNotes, setNewItemNotes] = useState(restored?.create?.payload.notes ?? '');
   const [isCreatingItem, setIsCreatingItem] = useState(false);
   const [itemError, setItemError] = useState<string | null>(null);
   const [itemSuccessMessage, setItemSuccessMessage] = useState<string | null>(null);
@@ -181,6 +181,7 @@ export function ReferenceSettingsClient({
   const [editItemFieldErrors, setEditItemFieldErrors] = useState<Record<string, string>>({});
   const [editItemPending, setEditItemPending] = useState(Boolean(restored?.edit));
   const [editItemSessionExpired, setEditItemSessionExpired] = useState(false);
+  const [showCloseEditConfirm, setShowCloseEditConfirm] = useState(false);
   const editPendingRef = useRef<ReferenceDraft['edit']>(restored?.edit ?? null);
   const editDialogRef = useRef<HTMLDivElement>(null);
   const editNameInputRef = useRef<HTMLInputElement>(null);
@@ -255,7 +256,8 @@ export function ReferenceSettingsClient({
         active !== item.isActive);
 
     if (pending || saving) return;
-    if (modalDirty && !window.confirm('لديك تعديلات غير محفوظة على هذا العنصر. هل تريد الإغلاق وفقدانها؟')) {
+    if (modalDirty) {
+      setShowCloseEditConfirm(true);
       return;
     }
     setEditingItem(null);
@@ -263,6 +265,14 @@ export function ReferenceSettingsClient({
     setEditItemPending(false);
     setEditItemSessionExpired(false);
   }, []);
+
+  const handleConfirmCloseEditModal = () => {
+    setShowCloseEditConfirm(false);
+    setEditingItem(null);
+    editPendingRef.current = null;
+    setEditItemPending(false);
+    setEditItemSessionExpired(false);
+  };
 
   useAccessibleModal({
     isOpen: Boolean(editingItem),
@@ -315,6 +325,7 @@ export function ReferenceSettingsClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setOfficeSessionExpired(true);
           setOfficePending(true);
           setOfficeError(
@@ -403,6 +414,9 @@ export function ReferenceSettingsClient({
     try {
       const res = await getOfficeSettingsAction();
       if (!res.success) {
+        if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
         setOfficeError(res.error || 'تعذر جلب أحدث بيانات المكتب من الخادم. تم الاحتفاظ بمسودتك.');
         return;
       }
@@ -460,7 +474,7 @@ export function ReferenceSettingsClient({
           type,
           name: newItemName.trim(),
           code: newItemCode.trim() || null,
-          notes: newItemNotes.trim() || null,
+          notes: null,
           idempotencyKey: createItemKey,
         },
       };
@@ -474,6 +488,7 @@ export function ReferenceSettingsClient({
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setItemSessionExpired(true);
           setItemPending(true);
           setItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
@@ -517,7 +532,6 @@ export function ReferenceSettingsClient({
 
       setNewItemName('');
       setNewItemCode('');
-      setNewItemNotes('');
       setItemSuccessMessage('تمت إضافة العنصر المرجعي بنجاح.');
       setIsCreatingItem(false);
       setCreateItemKey(generateClientRequestId('ritem'));
@@ -530,10 +544,7 @@ export function ReferenceSettingsClient({
   };
 
   const handleStartNewItemCreate = () => {
-    if (itemPending) {
-      setItemError('يلزم التحقق من نتيجة إضافة العنصر الأصلي أو إعادة المحاولة لتفادي تكرار الإضافة.');
-      return;
-    }
+    if (isCreatingItem) return;
     itemPendingRef.current = null;
     setItemPending(false);
     setItemSessionExpired(false);
@@ -595,6 +606,7 @@ export function ReferenceSettingsClient({
           setEditItemSessionExpired(true);
           setEditItemPending(true);
           setEditItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
         } else if (res.code === 'CONCURRENCY_CONFLICT') {
           editPendingRef.current = null;
           setEditItemPending(false);
@@ -644,6 +656,7 @@ export function ReferenceSettingsClient({
   };
 
   const handleStartNewEditItem = () => {
+    if (isSavingEditItem) return;
     editPendingRef.current = null;
     setEditItemPending(false);
     setEditItemSessionExpired(false);
@@ -690,6 +703,7 @@ export function ReferenceSettingsClient({
           setTogglePending(true);
           setTogglePendingItem(op.item);
           setItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت عملية تعديل الحالة مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -734,10 +748,20 @@ export function ReferenceSettingsClient({
       router.refresh();
     } catch (err: unknown) {
       setTogglePending(true);
+      setTogglePendingItem(op.item);
       setItemError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال أثناء تعديل حالة العنصر.');
     } finally {
       setIsTogglingActive(false);
     }
+  };
+
+  const handleStartNewToggle = () => {
+    if (isTogglingActive) return;
+    togglePendingRef.current = null;
+    setTogglePending(false);
+    setTogglePendingItem(null);
+    setToggleSessionExpired(false);
+    setItemError(null);
   };
 
   return (
@@ -784,7 +808,7 @@ export function ReferenceSettingsClient({
           <button
             type="button"
             onClick={() => router.refresh()}
-            className="inline-flex items-center justify-center px-3 py-1.5 bg-[#14566B] text-white rounded font-semibold text-xs min-h-[44px]"
+            className="inline-flex items-center justify-center px-3 py-1.5 bg-[#14566B] text-white rounded font-semibold text-xs min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
           >
             إعادة تحميل الصفحة
           </button>
@@ -807,7 +831,7 @@ export function ReferenceSettingsClient({
             data-testid="tab-office-profile"
             onClick={() => setActiveTab('office')}
             onKeyDown={(e) => handleTabKeyDown(e, 'office')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] ${
+            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               activeTab === 'office'
                 ? 'border-[#14566B] text-[#14566B]'
                 : 'border-transparent text-[#4D606A] hover:text-[#172A35]'
@@ -829,7 +853,7 @@ export function ReferenceSettingsClient({
             data-testid="tab-courts"
             onClick={() => setActiveTab('courts')}
             onKeyDown={(e) => handleTabKeyDown(e, 'courts')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] ${
+            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               activeTab === 'courts'
                 ? 'border-[#14566B] text-[#14566B]'
                 : 'border-transparent text-[#4D606A] hover:text-[#172A35]'
@@ -851,7 +875,7 @@ export function ReferenceSettingsClient({
             data-testid="tab-practice-areas"
             onClick={() => setActiveTab('practice_areas')}
             onKeyDown={(e) => handleTabKeyDown(e, 'practice_areas')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] ${
+            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               activeTab === 'practice_areas'
                 ? 'border-[#14566B] text-[#14566B]'
                 : 'border-transparent text-[#4D606A] hover:text-[#172A35]'
@@ -873,7 +897,7 @@ export function ReferenceSettingsClient({
             data-testid="tab-storage-locations"
             onClick={() => setActiveTab('storage_locations')}
             onKeyDown={(e) => handleTabKeyDown(e, 'storage_locations')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] ${
+            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               activeTab === 'storage_locations'
                 ? 'border-[#14566B] text-[#14566B]'
                 : 'border-transparent text-[#4D606A] hover:text-[#172A35]'
@@ -893,7 +917,7 @@ export function ReferenceSettingsClient({
               data-testid="office-success-banner"
               className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[6px] text-xs font-semibold"
             >
-              ✓ {officeMessage}
+              <span aria-hidden="true">✓</span> {officeMessage}
             </div>
           )}
 
@@ -908,26 +932,36 @@ export function ReferenceSettingsClient({
                 <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق</span>
               </div>
               <p className="leading-relaxed">
-                تم الحفاظ على بيانات المكتب في الذاكرة. يرجى تسجيل الدخول أو إكمال التحقق (MFA) في نافذة جديدة
+                تم الحفاظ على بيانات المكتب في الذاكرة. يرجى تسجيل الدخول أو إكمال التحقق الثنائي في نافذة جديدة
                 ثم العودة والضغط على &quot;إعادة محاولة الحفظ&quot;.
               </p>
-              <div className="flex items-center gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a
                   href="/login"
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="office-session-login-link"
-                  className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
+                  className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                 >
-                  فتح شاشة تسجيل الدخول في نافذة جديدة ↗
+                  فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                 </a>
                 <button
                   type="submit"
                   form="office-settings-form"
+                  disabled={isSavingOffice}
                   data-testid="office-session-retry-button"
-                  className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px]"
+                  className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] disabled:opacity-50 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 >
                   إعادة محاولة الحفظ
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingOffice || isReconcilingOffice}
+                  onClick={handleStartNewOfficeEdit}
+                  data-testid="office-session-start-new-button"
+                  className="px-3 py-1.5 border border-[#D5DFE3] text-[#172A35] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] disabled:opacity-50 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  بدء طلب جديد
                 </button>
               </div>
             </div>
@@ -963,7 +997,7 @@ export function ReferenceSettingsClient({
                       data-testid="office-reconcile-confirm-button"
                       onClick={handleConfirmReconcile}
                       disabled={isSavingOffice || isReconcilingOffice}
-                      className="px-3 py-1.5 bg-[#14566B] hover:bg-[#114252] text-white font-semibold rounded-[6px] min-h-[44px]"
+                      className="px-3 py-1.5 bg-[#14566B] hover:bg-[#114252] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                     >
                       تأكيد اعتماد بيانات الخادم
                     </button>
@@ -972,7 +1006,7 @@ export function ReferenceSettingsClient({
                       data-testid="office-reconcile-cancel-button"
                       onClick={() => setReconcilePreview(null)}
                       disabled={isSavingOffice || isReconcilingOffice}
-                      className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold rounded-[6px] min-h-[44px]"
+                      className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                     >
                       إلغاء والاحتفاظ بالمسودة
                     </button>
@@ -985,7 +1019,7 @@ export function ReferenceSettingsClient({
                     onClick={handleFetchOfficeForReconcile}
                     disabled={isSavingOffice || isReconcilingOffice}
                     data-testid="office-reconcile-server-button"
-                    className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50"
+                    className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   >
                     {isReconcilingOffice ? 'جارٍ جلب بيانات الخادم...' : 'استعراض وتحديث بأحدث بيانات من الخادم'}
                   </button>
@@ -995,7 +1029,7 @@ export function ReferenceSettingsClient({
           )}
 
           {/* Frozen Operation Banner for Uncertain Transport Outcomes (U1/Standards P2) */}
-          {officePending && !officeConflictPending && (
+          {officePending && !officeConflictPending && !officeSessionExpired && (
             <div
               role="alert"
               data-testid="office-operation-pending-banner"
@@ -1013,7 +1047,7 @@ export function ReferenceSettingsClient({
                   form="office-settings-form"
                   disabled={isSavingOffice || isReconcilingOffice}
                   data-testid="office-operation-retry-button"
-                  className="px-3 py-1.5 bg-[#14566B] hover:bg-[#114252] disabled:opacity-50 text-white text-xs font-semibold rounded-[6px] min-h-[44px]"
+                  className="px-3 py-1.5 bg-[#14566B] hover:bg-[#114252] disabled:opacity-50 text-white text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                 >
                   {isSavingOffice ? 'جارٍ إعادة المحاولة...' : 'إعادة محاولة العملية الأصلية'}
                 </button>
@@ -1022,7 +1056,7 @@ export function ReferenceSettingsClient({
                   onClick={handleStartNewOfficeEdit}
                   disabled={isSavingOffice || isReconcilingOffice}
                   data-testid="office-operation-start-new-button"
-                  className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50"
+                  className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 >
                   بدء تعديل جديد
                 </button>
@@ -1044,6 +1078,7 @@ export function ReferenceSettingsClient({
             id="office-settings-form"
             onSubmit={handleSaveOffice}
             onChange={() => setOfficeDirty(true)}
+            noValidate
             className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 shadow-xs space-y-4"
           >
             <fieldset disabled={officePending || isSavingOffice || isReconcilingOffice || !!reconcilePreview || !canWriteSettings} className="space-y-4 border-0 p-0 m-0 min-w-0">
@@ -1066,7 +1101,7 @@ export function ReferenceSettingsClient({
                     data-testid="office-name-input"
                     aria-invalid={Boolean(officeFieldErrors['officeName'])}
                     aria-describedby={officeFieldErrors['officeName'] ? 'office-name-error' : undefined}
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
                   {officeFieldErrors['officeName'] && (
                     <p id="office-name-error" role="alert" className="text-xs text-red-600 font-semibold">
@@ -1086,8 +1121,15 @@ export function ReferenceSettingsClient({
                     onChange={(e) => setLawyerName(e.target.value)}
                     placeholder="اسم المحامي بالنقض أو الاستئناف"
                     data-testid="lawyer-name-input"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    aria-invalid={Boolean(officeFieldErrors['lawyerName'])}
+                    aria-describedby={officeFieldErrors['lawyerName'] ? 'lawyer-name-error' : undefined}
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
+                  {officeFieldErrors['lawyerName'] && (
+                    <p id="lawyer-name-error" role="alert" className="text-xs text-red-600 font-semibold">
+                      {officeFieldErrors['lawyerName']}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1103,9 +1145,16 @@ export function ReferenceSettingsClient({
                     onChange={(e) => setPhone(e.target.value)}
                     placeholder="010XXXXXXXX"
                     data-testid="office-phone-input"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left"
+                    aria-invalid={Boolean(officeFieldErrors['phone'])}
+                    aria-describedby={officeFieldErrors['phone'] ? 'office-phone-error' : undefined}
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                     dir="ltr"
                   />
+                  {officeFieldErrors['phone'] && (
+                    <p id="office-phone-error" role="alert" className="text-xs text-red-600 font-semibold">
+                      {officeFieldErrors['phone']}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1">
@@ -1119,9 +1168,16 @@ export function ReferenceSettingsClient({
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="lawyer@example.com"
                     data-testid="office-email-input"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left"
+                    aria-invalid={Boolean(officeFieldErrors['email'])}
+                    aria-describedby={officeFieldErrors['email'] ? 'office-email-error' : undefined}
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                     dir="ltr"
                   />
+                  {officeFieldErrors['email'] && (
+                    <p id="office-email-error" role="alert" className="text-xs text-red-600 font-semibold">
+                      {officeFieldErrors['email']}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1137,8 +1193,15 @@ export function ReferenceSettingsClient({
                     onChange={(e) => setAddress(e.target.value)}
                     placeholder="العنوان ومقر المكتب"
                     data-testid="office-address-input"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    aria-invalid={Boolean(officeFieldErrors['address'])}
+                    aria-describedby={officeFieldErrors['address'] ? 'office-address-error' : undefined}
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
+                  {officeFieldErrors['address'] && (
+                    <p id="office-address-error" role="alert" className="text-xs text-red-600 font-semibold">
+                      {officeFieldErrors['address']}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1">
@@ -1153,8 +1216,15 @@ export function ReferenceSettingsClient({
                     onChange={(e) => setTaxNumber(e.target.value)}
                     placeholder="الرقم الضريبي"
                     data-testid="office-tax-input"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left"
+                    aria-invalid={Boolean(officeFieldErrors['taxNumber'])}
+                    aria-describedby={officeFieldErrors['taxNumber'] ? 'office-tax-error' : undefined}
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
+                  {officeFieldErrors['taxNumber'] && (
+                    <p id="office-tax-error" role="alert" className="text-xs text-red-600 font-semibold">
+                      {officeFieldErrors['taxNumber']}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1175,7 +1245,7 @@ export function ReferenceSettingsClient({
                   type="submit"
                   disabled={isSavingOffice || isReconcilingOffice || officePending || officeConflictPending || !canWriteSettings}
                   data-testid="save-office-button"
-                  className="px-6 py-2.5 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-bold text-sm rounded-[6px] min-h-[44px] shadow-xs"
+                  className="px-6 py-2.5 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-bold text-sm rounded-[6px] min-h-[44px] shadow-xs focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                 >
                   {isSavingOffice ? 'جارٍ الحفظ...' : 'حفظ بيانات المكتب'}
                 </button>
@@ -1194,7 +1264,7 @@ export function ReferenceSettingsClient({
               data-testid="reference-success-banner"
               className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[6px] text-xs font-semibold"
             >
-              ✓ {itemSuccessMessage}
+              <span aria-hidden="true">✓</span> {itemSuccessMessage}
             </div>
           )}
 
@@ -1209,21 +1279,22 @@ export function ReferenceSettingsClient({
                 <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق</span>
               </div>
               <p className="leading-relaxed">
-                تم الحفاظ على بيانات العنصر في الذاكرة. يرجى تسجيل الدخول أو إكمال التحقق (MFA) في نافذة جديدة
+                تم الحفاظ على بيانات العنصر في الذاكرة. يرجى تسجيل الدخول أو إكمال التحقق الثنائي في نافذة جديدة
                 ثم العودة والضغط على &quot;إعادة محاولة الإضافة&quot;.
               </p>
-              <div className="flex items-center gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a
                   href="/login"
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="item-session-login-link"
-                  className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
+                  className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                 >
-                  فتح شاشة تسجيل الدخول في نافذة جديدة ↗
+                  فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                 </a>
                 <button
                   type="button"
+                  disabled={isCreatingItem}
                   onClick={() => {
                     const type: ReferenceItemType = itemPendingRef.current
                       ? itemPendingRef.current.payload.type
@@ -1235,16 +1306,25 @@ export function ReferenceSettingsClient({
                     handleCreateItem(type);
                   }}
                   data-testid="item-session-retry-button"
-                  className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px]"
+                  className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] disabled:opacity-50 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 >
                   إعادة محاولة الإضافة
+                </button>
+                <button
+                  type="button"
+                  disabled={isCreatingItem}
+                  onClick={handleStartNewItemCreate}
+                  data-testid="item-session-start-new-button"
+                  className="px-3 py-1.5 border border-[#D5DFE3] text-[#172A35] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] disabled:opacity-50 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  بدء طلب جديد
                 </button>
               </div>
             </div>
           )}
 
           {/* Frozen Operation Banner for Items (U1) */}
-          {itemPending && (
+          {itemPending && !itemSessionExpired && (
             <div
               role="alert"
               data-testid="item-operation-pending-banner"
@@ -1259,6 +1339,7 @@ export function ReferenceSettingsClient({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={isCreatingItem}
                   onClick={() => {
                     const type: ReferenceItemType = itemPendingRef.current
                       ? itemPendingRef.current.payload.type
@@ -1270,15 +1351,16 @@ export function ReferenceSettingsClient({
                     handleCreateItem(type);
                   }}
                   data-testid="item-operation-retry-button"
-                  className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px]"
+                  className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                 >
                   إعادة محاولة العملية الأصلية
                 </button>
                 <button
                   type="button"
+                  disabled={isCreatingItem}
                   onClick={handleStartNewItemCreate}
                   data-testid="item-operation-start-new-button"
-                  className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px]"
+                  className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 >
                   بدء إضافة جديدة
                 </button>
@@ -1299,28 +1381,38 @@ export function ReferenceSettingsClient({
               <p className="leading-relaxed">
                 أُبقيت عملية تعديل الحالة مجمّدة بنفس المفتاح. سجّل الدخول في نافذة جديدة ثم أعد المحاولة.
               </p>
-              <div className="flex items-center gap-3 pt-1">
+              <div className="flex flex-wrap items-center gap-3 pt-1">
                 <a
                   href="/login"
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="toggle-session-login-link"
-                  className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
+                  className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                 >
-                  فتح شاشة تسجيل الدخول في نافذة جديدة ↗
+                  فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                 </a>
                 {togglePendingItem && (
                   <button
                     type="button"
+                    disabled={isTogglingActive}
                     onClick={() => {
                       if (togglePendingItem) handleToggleActive(togglePendingItem);
                     }}
                     data-testid="toggle-session-retry-button"
-                    className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px]"
+                    className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] disabled:opacity-50 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   >
                     إعادة محاولة تعديل الحالة
                   </button>
                 )}
+                <button
+                  type="button"
+                  disabled={isTogglingActive}
+                  onClick={handleStartNewToggle}
+                  data-testid="toggle-session-start-new-button"
+                  className="px-3 py-1.5 border border-[#D5DFE3] text-[#172A35] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] disabled:opacity-50 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  بدء طلب جديد
+                </button>
               </div>
             </div>
           )}
@@ -1341,13 +1433,23 @@ export function ReferenceSettingsClient({
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
+                  disabled={isTogglingActive}
                   onClick={() => {
                     if (togglePendingItem) handleToggleActive(togglePendingItem);
                   }}
                   data-testid="toggle-operation-retry-button"
-                  className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px]"
+                  className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                 >
                   إعادة محاولة تعديل الحالة
+                </button>
+                <button
+                  type="button"
+                  disabled={isTogglingActive}
+                  onClick={handleStartNewToggle}
+                  data-testid="toggle-operation-start-new-button"
+                  className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  بدء طلب جديد
                 </button>
               </div>
             </div>
@@ -1365,6 +1467,7 @@ export function ReferenceSettingsClient({
 
           {/* Add Item Form */}
           <form
+            noValidate
             onSubmit={(e) => {
               e.preventDefault();
               if (isCreatingItem || itemPending || !newItemName.trim() || !canWriteSettings) return;
@@ -1411,7 +1514,7 @@ export function ReferenceSettingsClient({
                     data-testid="reference-item-name-input"
                     aria-invalid={Boolean(itemFieldErrors['name'])}
                     aria-describedby={itemFieldErrors['name'] ? 'reference-item-name-error' : undefined}
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
                   {itemFieldErrors['name'] && (
                     <p id="reference-item-name-error" role="alert" className="text-xs text-red-600 font-semibold">
@@ -1435,8 +1538,15 @@ export function ReferenceSettingsClient({
                     }}
                     placeholder="مثال: CRT-GIZA-01"
                     data-testid="reference-item-code-input"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left"
+                    aria-invalid={Boolean(itemFieldErrors['code'])}
+                    aria-describedby={itemFieldErrors['code'] ? 'reference-item-code-error' : undefined}
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
+                  {itemFieldErrors['code'] && (
+                    <p id="reference-item-code-error" role="alert" className="text-xs text-red-600 font-semibold">
+                      {itemFieldErrors['code']}
+                    </p>
+                  )}
                 </div>
               </div>
 
@@ -1445,7 +1555,7 @@ export function ReferenceSettingsClient({
                   type="submit"
                   disabled={isCreatingItem || itemPending || !newItemName.trim() || !canWriteSettings}
                   data-testid="add-reference-item-button"
-                  className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-bold text-xs rounded-[6px] min-h-[44px]"
+                  className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-bold text-xs rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                 >
                   {isCreatingItem ? 'جارٍ الإضافة...' : 'إضافة للقائمة المرجعية'}
                 </button>
@@ -1472,7 +1582,7 @@ export function ReferenceSettingsClient({
                   checked={filterActiveOnly}
                   onChange={(e) => setFilterActiveOnly(e.target.checked)}
                   data-testid="filter-active-only-checkbox"
-                  className="w-3.5 h-3.5 text-[#14566B] rounded border-[#D5DFE3]"
+                  className="w-3.5 h-3.5 text-[#14566B] rounded border-[#D5DFE3] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 />
                 <span>عرض النشطة فقط</span>
               </label>
@@ -1535,7 +1645,7 @@ export function ReferenceSettingsClient({
                             data-testid={`edit-reference-item-${item.id}`}
                             onClick={() => handleOpenEditModal(item)}
                             disabled={isTogglingActive || togglePending}
-                            className={`px-3 py-1.5 text-xs font-semibold rounded-[6px] border border-[#D5DFE3] bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#14566B] min-h-[44px] transition-colors ${
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-[6px] border border-[#D5DFE3] bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#14566B] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
                               isTogglingActive || togglePending ? 'opacity-50 cursor-not-allowed' : ''
                             }`}
                           >
@@ -1546,7 +1656,7 @@ export function ReferenceSettingsClient({
                             data-testid={`toggle-active-${item.id}`}
                             onClick={() => handleToggleActive(item)}
                             disabled={isTogglingActive || togglePending}
-                            className={`px-3 py-1.5 text-xs font-semibold rounded-[6px] border min-h-[44px] transition-colors ${
+                            className={`px-3 py-1.5 text-xs font-semibold rounded-[6px] border min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
                               isTogglingActive || togglePending ? 'opacity-50 cursor-not-allowed ' : ''
                             }${
                               item.isActive
@@ -1572,7 +1682,7 @@ export function ReferenceSettingsClient({
         renderModalPortal(
           <div
             role="presentation"
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 overflow-y-auto print:hidden"
           >
             <div
               ref={editDialogRef}
@@ -1591,10 +1701,11 @@ export function ReferenceSettingsClient({
               <button
                 type="button"
                 onClick={handleCloseEditModal}
+                disabled={isSavingEditItem || editItemPending}
                 aria-label="إغلاق نافذة تعديل العنصر المرجعي"
-                className="text-[#4D606A] hover:text-[#172A35] p-1 font-bold text-sm min-h-[44px] min-w-[44px] flex items-center justify-center"
+                className="text-[#4D606A] hover:text-[#172A35] disabled:opacity-50 p-1 font-bold text-sm min-h-[44px] min-w-[44px] flex items-center justify-center rounded focus:outline-none focus:ring-2 focus:ring-[#14566B]"
               >
-                ✕
+                <span aria-hidden="true">✕</span>
               </button>
             </div>
 
@@ -1606,29 +1717,38 @@ export function ReferenceSettingsClient({
                 className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-900 space-y-2 text-xs"
               >
                 <p className="font-bold">انتهت صلاحية الجلسة أو يلزم استكمال التحقق.</p>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <a
                     href="/login"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="px-2.5 py-1 bg-[#14566B] text-white text-xs font-semibold rounded hover:bg-[#114252] inline-flex items-center min-h-[44px]"
+                    className="px-2.5 py-1 bg-[#14566B] text-white text-xs font-semibold rounded hover:bg-[#114252] inline-flex items-center min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                   >
-                    تسجيل الدخول في نافذة جديدة ↗
+                    تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
                   <button
                     type="submit"
                     form="edit-reference-item-form"
                     disabled={isSavingEditItem}
-                    className="px-2.5 py-1 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded min-h-[44px] disabled:opacity-50"
+                    className="px-2.5 py-1 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   >
                     إعادة محاولة الحفظ
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSavingEditItem}
+                    onClick={handleStartNewEditItem}
+                    data-testid="edit-session-start-new-button"
+                    className="px-2.5 py-1 border border-[#D5DFE3] text-[#172A35] bg-white text-xs font-semibold rounded min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  >
+                    بدء طلب جديد
                   </button>
                 </div>
               </div>
             )}
 
             {/* Frozen Operation Banner for Edit Modal (U1) */}
-            {editItemPending && (
+            {editItemPending && !editItemSessionExpired && (
               <div
                 role="alert"
                 data-testid="edit-operation-pending-banner"
@@ -1640,14 +1760,15 @@ export function ReferenceSettingsClient({
                     type="submit"
                     form="edit-reference-item-form"
                     disabled={isSavingEditItem}
-                    className="px-2.5 py-1 bg-[#14566B] text-white text-xs font-semibold rounded min-h-[44px] disabled:opacity-50"
+                    className="px-2.5 py-1 bg-[#14566B] text-white text-xs font-semibold rounded min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                   >
                     إعادة المحاولة
                   </button>
                   <button
                     type="button"
+                    disabled={isSavingEditItem}
                     onClick={handleStartNewEditItem}
-                    className="px-2.5 py-1 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded min-h-[44px]"
+                    className="px-2.5 py-1 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   >
                     بدء تعديل جديد
                   </button>
@@ -1661,7 +1782,7 @@ export function ReferenceSettingsClient({
               </div>
             )}
 
-            <form id="edit-reference-item-form" onSubmit={handleSaveEditItem} className="space-y-4">
+            <form id="edit-reference-item-form" onSubmit={handleSaveEditItem} noValidate className="space-y-4">
               <fieldset disabled={!canWriteSettings || isSavingEditItem || editItemPending} className="space-y-4 border-0 p-0 m-0 min-w-0">
                 <div className="space-y-1">
                   <label htmlFor="edit-reference-name-input" className="block font-bold text-[#172A35]">
@@ -1677,7 +1798,7 @@ export function ReferenceSettingsClient({
                     data-testid="edit-reference-item-name-input"
                     aria-invalid={Boolean(editItemFieldErrors['name'])}
                     aria-describedby={editItemFieldErrors['name'] ? 'edit-reference-name-error' : undefined}
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
                   {editItemFieldErrors['name'] && (
                     <p id="edit-reference-name-error" role="alert" className="text-xs text-red-600 font-semibold">
@@ -1697,8 +1818,15 @@ export function ReferenceSettingsClient({
                     value={editItemCode}
                     onChange={(e) => setEditItemCode(e.target.value)}
                     data-testid="edit-reference-item-code-input"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left"
+                    aria-invalid={Boolean(editItemFieldErrors['code'])}
+                    aria-describedby={editItemFieldErrors['code'] ? 'edit-reference-code-error' : undefined}
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
+                  {editItemFieldErrors['code'] && (
+                    <p id="edit-reference-code-error" role="alert" className="text-xs text-red-600 font-semibold">
+                      {editItemFieldErrors['code']}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-1">
@@ -1711,7 +1839,7 @@ export function ReferenceSettingsClient({
                     value={editItemNotes}
                     onChange={(e) => setEditItemNotes(e.target.value)}
                     data-testid="edit-reference-item-notes-input"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px]"
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
                 </div>
 
@@ -1722,7 +1850,7 @@ export function ReferenceSettingsClient({
                     checked={editItemIsActive}
                     onChange={(e) => setEditItemIsActive(e.target.checked)}
                     data-testid="edit-reference-item-active-checkbox"
-                    className="w-4 h-4 text-[#14566B] rounded border-[#D5DFE3]"
+                    className="w-4 h-4 text-[#14566B] rounded border-[#D5DFE3] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
                   <label htmlFor="edit-reference-active-checkbox" className="font-semibold text-[#172A35] cursor-pointer min-h-[44px] inline-flex items-center">
                     عنصر نشط ومتاح للاختيار بالملفات والقضايا
@@ -1734,7 +1862,7 @@ export function ReferenceSettingsClient({
                     type="button"
                     onClick={handleCloseEditModal}
                     data-testid="modal-cancel-button"
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px]"
+                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   >
                     إلغاء
                   </button>
@@ -1742,7 +1870,7 @@ export function ReferenceSettingsClient({
                     type="submit"
                     disabled={!canWriteSettings || isSavingEditItem || editItemPending || !editItemName.trim()}
                     data-testid="save-edit-reference-item-button"
-                    className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-bold rounded-[6px] min-h-[44px]"
+                    className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                   >
                     {isSavingEditItem ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
                   </button>
@@ -1752,6 +1880,17 @@ export function ReferenceSettingsClient({
           </div>
         </div>
         )}
+
+      <ConfirmModal
+        isOpen={showCloseEditConfirm}
+        title="تجاهل التعديلات غير المحفوظة"
+        message="لديك تعديلات غير محفوظة على هذا العنصر. هل تريد الإغلاق وفقدانها؟"
+        confirmLabel="إغلاق وفقدان التعديلات"
+        cancelLabel="البقاء في التعديل"
+        tone="danger"
+        onConfirm={handleConfirmCloseEditModal}
+        onCancel={() => setShowCloseEditConfirm(false)}
+      />
     </div>
   );
 }

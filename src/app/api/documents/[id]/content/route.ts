@@ -17,10 +17,21 @@ function sanitizeRequestId(raw: string | null): string | null {
   return REQUEST_ID_RE.test(trimmed) ? trimmed : null;
 }
 
+function getSingleQueryParam(sp: URLSearchParams, name: string): string | null {
+  const values = sp.getAll(name);
+  if (values.length > 1) {
+    throw new DocumentValidationError('معاملات الطلب غير صالحة.', {
+      [name]: 'لا يمكن تكرار نفس المعامل في الطلب.',
+    });
+  }
+  return values[0] ?? null;
+}
+
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  let authorized: Awaited<ReturnType<typeof authorizeDownload>> | null = null;
   try {
     const originRejection = verifyDocumentReadOrigin(request);
     if (originRejection) return originRejection;
@@ -29,7 +40,7 @@ export async function GET(
     const { id } = await params;
     const sp = new URL(request.url).searchParams;
 
-    const rawDisposition = sp.get('disposition');
+    const rawDisposition = getSingleQueryParam(sp, 'disposition');
     let disposition: 'inline' | 'attachment' = 'attachment';
     if (rawDisposition !== null) {
       if (rawDisposition !== 'inline' && rawDisposition !== 'attachment') {
@@ -38,7 +49,7 @@ export async function GET(
       disposition = rawDisposition;
     }
 
-    const rawVersionId = sp.get('versionId');
+    const rawVersionId = getSingleQueryParam(sp, 'versionId');
     let versionId: string | undefined;
     if (rawVersionId !== null) {
       const trimmedVersionId = rawVersionId.trim();
@@ -47,7 +58,7 @@ export async function GET(
       }
       versionId = trimmedVersionId;
     }
-    const authorized = await authorizeDownload(actor, id, versionId, {
+    authorized = await authorizeDownload(actor, id, versionId, {
       disposition,
       requestId: sanitizeRequestId(request.headers.get('x-request-id')),
     });
@@ -60,6 +71,7 @@ export async function GET(
       headers: authorized.headers,
     });
   } catch (error) {
+    await authorized?.close?.().catch(() => {});
     return documentHttpErrorResponse(error);
   }
 }

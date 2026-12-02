@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, T04Owner } from '../helpers/t04-auth';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
@@ -7,7 +8,7 @@ import { normalizeArabicText } from '@/lib/normalization';
 
 test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => {
   let owner: T04Owner;
-  const prisma = getPrismaClient();
+  const runId = crypto.randomUUID().slice(0, 8);
   const createdPartyIds: string[] = [];
   const createdMatterIds: string[] = [];
   let testCourtId = '';
@@ -15,15 +16,17 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
   let testOpponentPartyId = '';
 
   test.beforeAll(async () => {
+    const prisma = getPrismaClient();
     setupTestEncryptionKeys();
-    owner = await seedT04Owner({ label: 'matters-e2e', name: 'أحمد المحامي' });
+    owner = await seedT04Owner({ label: `matters-e2e-${runId}`, name: `أحمد المحامي ${runId}` });
 
     // Seed test opponent party (required for ACTIVE litigation matters)
+    const oppName = `شركة النيل للتجارة والمقاولات ${runId}`;
     const oppParty = await prisma.party.create({
       data: {
         kind: 'ORGANIZATION',
-        name: 'شركة النيل للتجارة والمقاولات',
-        nameNormalized: normalizeArabicText('شركة النيل للتجارة والمقاولات'),
+        name: oppName,
+        nameNormalized: normalizeArabicText(oppName),
         createdById: owner.id,
         updatedById: owner.id,
       },
@@ -34,8 +37,8 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     // Seed test court and storage location so dropdowns are guaranteed populated
     const court = await prisma.court.create({
       data: {
-        name: 'محكمة شمال الجيزة الابتدائية - تجريبي',
-        code: 'GIZA-TEST-01',
+        name: `محكمة شمال الجيزة الابتدائية - تجريبي ${runId}`,
+        code: `GIZA-${runId.toUpperCase()}`,
         isActive: true,
         createdById: owner.id,
         updatedById: owner.id,
@@ -45,8 +48,8 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
 
     const storageLoc = await prisma.storageLocation.create({
       data: {
-        name: 'دولاب القضايا المدنية - رف 3 - تجريبي',
-        code: 'CAB-CIVIL-03',
+        name: `دولاب القضايا المدنية - رف 3 - تجريبي ${runId}`,
+        code: `CAB-${runId.toUpperCase()}`,
         isActive: true,
         createdById: owner.id,
         updatedById: owner.id,
@@ -56,6 +59,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
   });
 
   test.afterAll(async () => {
+    const prisma = getPrismaClient();
     if (createdMatterIds.length > 0) {
       await cleanupMatterFixtures(prisma, createdMatterIds);
     }
@@ -69,6 +73,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     if (owner?.id) {
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   test('full operational matter, proceedings, POA, and party association journey @matters', async ({
@@ -83,10 +88,10 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     await page.goto('/parties/new');
     await expect(page.locator('h1')).toContainText('إضافة طرف أو موكل جديد');
 
-    const runId = crypto.randomUUID().slice(0, 5);
-    const testClientName = `حسام عبد الرؤوف المنشاوي ${runId}`;
+    const testRunId = crypto.randomUUID().slice(0, 8);
+    const testClientName = `حسام عبد الرؤوف المنشاوي ${testRunId}`;
     const testClientPhone = `010${crypto.randomUUID().replace(/\D/g, '').slice(0, 8).padEnd(8, '7')}`;
-    const testPoaNumber = `${crypto.randomUUID().replace(/\D/g, '').slice(0, 4).padEnd(4, '5')}/أ`;
+    const testPoaNumber = `${testRunId.slice(0, 4)}/أ`;
     await page.getByTestId('party-name-input').fill(testClientName);
     await page.getByTestId('party-phone-input').fill(testClientPhone);
     await page.getByTestId('submit-party-button').click();
@@ -117,7 +122,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     await expect(page.locator('h1')).toContainText('فتح ملف قضية جديد');
 
     // 5. Fill matter form as a DRAFT (no client selected)
-    const matterTitle = `دعوى تعويض عن أضرار تجارية ${runId}`;
+    const matterTitle = `دعوى تعويض عن أضرار تجارية ${testRunId}`;
     await page.getByTestId('matter-title-input').fill(matterTitle);
     await page.getByTestId('matter-kind-select').selectOption('LITIGATION');
     await page.getByTestId('matter-summary-textarea').fill('ملخص نزاع تجاري متعلق بعقد توريد بضائع ومعدات');
@@ -155,7 +160,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     await page.getByTestId('open-add-party-modal').click();
     await expect(page.getByTestId('add-party-panel')).toBeVisible();
 
-    await page.getByTestId('party-search-input').fill('شركة النيل');
+    await page.getByTestId('party-search-input').fill(`شركة النيل للتجارة والمقاولات ${runId}`);
     const selectOpponentBtn = page.getByTestId(`select-party-${testOpponentPartyId}`);
     await expect(selectOpponentBtn).toBeVisible();
     await selectOpponentBtn.click();
@@ -164,7 +169,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     await page.getByTestId('submit-link-party').click();
 
     await expect(page.getByTestId('detail-action-message')).toContainText('تم ربط الطرف بالملف بنجاح');
-    await expect(page.getByText('شركة النيل للتجارة والمقاولات')).toBeVisible();
+    await expect(page.getByText(`شركة النيل للتجارة والمقاولات ${runId}`)).toBeVisible();
 
     // 8. Link the client's POA to this matter
     await page.getByTestId('tab-authorizations').click();
@@ -252,7 +257,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     await expect(page.getByText('الدائرة 4 تعويضات')).toBeVisible();
     await expect(page.getByText('متداول بالجلسات')).toBeVisible();
     await expect(page.locator('[data-testid^="proceeding-party-capacity-"]').filter({ hasText: testClientName })).toContainText('المدعي الأصلي');
-    await expect(page.locator('[data-testid^="proceeding-party-capacity-"]').filter({ hasText: 'شركة النيل' })).toContainText('مدعى عليه');
+    await expect(page.locator('[data-testid^="proceeding-party-capacity-"]').filter({ hasText: `شركة النيل للتجارة والمقاولات ${runId}` })).toContainText('مدعى عليه');
 
     // Reload to verify persisted active status and capacityText
     await page.reload();
@@ -260,7 +265,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     await expect(page.getByText('5678 لسنة 2026')).toBeVisible();
     await expect(page.getByText('متداول بالجلسات')).toBeVisible();
     await expect(page.locator('[data-testid^="proceeding-party-capacity-"]').filter({ hasText: testClientName })).toContainText('المدعي الأصلي');
-    await expect(page.locator('[data-testid^="proceeding-party-capacity-"]').filter({ hasText: 'شركة النيل' })).toContainText('مدعى عليه');
+    await expect(page.locator('[data-testid^="proceeding-party-capacity-"]').filter({ hasText: `شركة النيل للتجارة والمقاولات ${runId}` })).toContainText('مدعى عليه');
 
     // 13. Add Linked Appeal Proceeding
     await page.getByTestId('add-proceeding-tab-button').click();
@@ -304,15 +309,16 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     await expect(page.getByTestId(`edit-reference-item-${testCourtId}`)).toBeVisible();
     await page.getByTestId(`edit-reference-item-${testCourtId}`).click();
     await expect(page.getByTestId('edit-reference-item-name-input')).toBeVisible();
-    await page.getByTestId('edit-reference-item-name-input').fill('محكمة شمال القاهرة الابتدائية - المعدلة');
+    const editedCourtName = `محكمة شمال القاهرة الابتدائية - المعدلة ${runId}`;
+    await page.getByTestId('edit-reference-item-name-input').fill(editedCourtName);
     await page.getByTestId('save-edit-reference-item-button').click();
     await expect(page.getByTestId('reference-success-banner')).toBeVisible();
-    await expect(page.getByText('محكمة شمال القاهرة الابتدائية - المعدلة')).toBeVisible();
+    await expect(page.getByText(editedCourtName)).toBeVisible();
 
     // 17. Reload to verify full persistence
     await page.reload();
     await page.getByTestId('tab-courts').click();
-    await expect(page.getByText('محكمة شمال القاهرة الابتدائية - المعدلة')).toBeVisible();
+    await expect(page.getByText(editedCourtName)).toBeVisible();
   });
 });
 

@@ -355,9 +355,13 @@ describe('T06-15: Schema Migrations & Upgrade Safety (Integration)', () => {
 
         // Authenticate via Next.js auth endpoint to issue genuine signed session
         const authBase = getEnv().BETTER_AUTH_URL;
+        const authOrigin = new URL(authBase).origin;
         const signInReq = new NextRequest(`${authBase}/api/auth/sign-in/email`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            origin: authOrigin,
+          },
           body: JSON.stringify({
             email: 't05upgrade@lawoffice.test',
             password: 'UpgradePass2026!Valid',
@@ -374,6 +378,7 @@ describe('T06-15: Schema Migrations & Upgrade Safety (Integration)', () => {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
+            origin: authOrigin,
             cookie: tfCookie!.split(';')[0],
           },
           body: JSON.stringify({ code: freshCode }),

@@ -27,7 +27,7 @@ export default async function MatterEditPage({ params }: MatterEditPageProps) {
     actor = await requireActor({ requiredPermission: 'WRITE_CLIENT_DATA' });
   } catch (error) {
     if (error instanceof AuthenticationError) {
-      await redirectOnAuthError(error, `/matters/${id}/edit`);
+      await redirectOnAuthError(error, UUID_REGEX.test(id) ? `/matters/${id}/edit` : undefined);
     }
     if (error instanceof AuthorizationError) {
       return (

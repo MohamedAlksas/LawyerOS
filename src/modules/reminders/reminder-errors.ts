@@ -1,6 +1,7 @@
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { IdempotencyConcurrentConflictError, IdempotencyPayloadMismatchError } from '@/lib/idempotency';
 import { CalendarValidationError } from '@/lib/cairo-date';
+import { isSerializationOrDeadlockError } from '@/modules/scheduling/hearing-errors';
 import { SchedulingValidationError } from '@/modules/scheduling/hearing-types';
 import {
   ConcurrencyConflictError,
@@ -25,10 +26,13 @@ export function reminderError(error: unknown): ActionResult<never> {
     };
   }
 
-  if (error instanceof ConcurrencyConflictError) {
+  if (error instanceof ConcurrencyConflictError || isSerializationOrDeadlockError(error)) {
     return {
       success: false,
-      error: error.message,
+      error:
+        error instanceof ConcurrencyConflictError
+          ? error.message
+          : new ConcurrencyConflictError().message,
       code: 'CONCURRENCY_CONFLICT',
     };
   }

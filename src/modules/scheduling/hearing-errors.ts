@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { IdempotencyPayloadMismatchError, IdempotencyConcurrentConflictError } from '@/lib/idempotency';
 import { CalendarValidationError } from '@/lib/cairo-date';
@@ -11,6 +12,73 @@ import {
   SchedulingValidationError, ConcurrencyConflictError, NotFoundError, UnsupportedTransitionError,
   MatterArchivedError, ProceedingArchivedError, ActiveObligationError, UnauthorizedError, type ActionResult,
 } from './hearing-types';
+
+const SERIALIZATION_OR_DEADLOCK_SQLSTATES = new Set(['40P01', '40001', '55P03']);
+
+export function isSerializationOrDeadlockError(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === 'object'; depth++) {
+    if (current instanceof Prisma.PrismaClientKnownRequestError) {
+      if (current.code === 'P2034') return true;
+      const meta = current.meta as
+        | {
+            code?: unknown;
+            driverAdapterError?: { cause?: { originalCode?: unknown; kind?: unknown } };
+          }
+        | undefined;
+      if (typeof meta?.code === 'string' && SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(meta.code)) {
+        return true;
+      }
+      const adapterCause = meta?.driverAdapterError?.cause;
+      if (
+        (typeof adapterCause?.originalCode === 'string' &&
+          SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(adapterCause.originalCode)) ||
+        adapterCause?.kind === 'TransactionWriteConflict'
+      ) {
+        return true;
+      }
+    }
+
+    const rec = current as {
+      code?: unknown;
+      originalCode?: unknown;
+      kind?: unknown;
+      meta?: {
+        code?: unknown;
+        driverAdapterError?: { cause?: { originalCode?: unknown; kind?: unknown } };
+      };
+      cause?: unknown;
+    };
+    if (
+      rec.code === 'P2034' ||
+      (typeof rec.code === 'string' && SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(rec.code)) ||
+      (typeof rec.originalCode === 'string' &&
+        SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(rec.originalCode)) ||
+      rec.kind === 'TransactionWriteConflict'
+    ) {
+      return true;
+    }
+    if (rec.meta && typeof rec.meta === 'object') {
+      if (
+        typeof rec.meta.code === 'string' &&
+        SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(rec.meta.code)
+      ) {
+        return true;
+      }
+      const metaAdapterCause = rec.meta.driverAdapterError?.cause;
+      if (
+        (typeof metaAdapterCause?.originalCode === 'string' &&
+          SERIALIZATION_OR_DEADLOCK_SQLSTATES.has(metaAdapterCause.originalCode)) ||
+        metaAdapterCause?.kind === 'TransactionWriteConflict'
+      ) {
+        return true;
+      }
+    }
+
+    current = rec.cause;
+  }
+  return false;
+}
 
 export function hearingError(error: unknown): ActionResult<never> {
   if (
@@ -42,10 +110,13 @@ export function hearingError(error: unknown): ActionResult<never> {
     };
   }
 
-  if (error instanceof ConcurrencyConflictError) {
+  if (error instanceof ConcurrencyConflictError || isSerializationOrDeadlockError(error)) {
     return {
       success: false,
-      error: error.message,
+      error:
+        error instanceof ConcurrencyConflictError
+          ? error.message
+          : new ConcurrencyConflictError().message,
       code: 'CONCURRENCY_CONFLICT',
     };
   }

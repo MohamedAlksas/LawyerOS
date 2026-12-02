@@ -31,8 +31,10 @@ import {
   formatCairoInstantArabic,
   getCairoWeekdayIndexSatFirst,
   listCairoDateRange,
+  renderArabicTimeLabel,
   shiftCairoMonth,
 } from './productivity-ui-types';
+import { isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 
 interface AgendaViewProps {
   initialAgenda: AgendaDTO | null;
@@ -117,10 +119,10 @@ export function AgendaView({
           cache: 'no-store',
           signal: controller.signal,
         });
-        if (res.status === 401 && typeof window !== 'undefined') {
+        const body = (await res.json().catch(() => null)) as ActionResult<AgendaDTO> | null;
+        if (isAuthFailureResponse(res, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
-        const body = (await res.json().catch(() => null)) as ActionResult<AgendaDTO> | null;
         if (seq !== requestSeqRef.current) return;
 
         if (!res.ok || !body || !body.success) {
@@ -225,7 +227,7 @@ export function AgendaView({
 
             {h.hearingTime ? (
               <span className="text-xs font-bold px-2.5 py-1 rounded bg-[#E9F2F5] text-[#14566B] border border-[#C2D9E2]">
-                <bdi dir="ltr">{h.timeLabel}</bdi>
+                {renderArabicTimeLabel(h.timeLabel)}
               </span>
             ) : (
               <span
@@ -282,7 +284,9 @@ export function AgendaView({
               )}
               <span className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">{d.title}</span>
             </div>
-            <span className="text-xs font-medium text-[#4D606A]">{d.timeLabel}</span>
+            <span className="text-xs font-medium text-[#4D606A]">
+              {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
+            </span>
           </div>
 
           <div className="text-sm text-[#4D606A] flex flex-wrap items-center gap-2">
@@ -329,7 +333,7 @@ export function AgendaView({
             <span className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">{t.title}</span>
           </div>
           <span className="text-xs text-[#4D606A]">
-            {t.dueDate ? t.timeLabel : 'بدون تاريخ'} • {TASK_PRIORITY_LABELS[t.priority]}
+            {t.dueDate ? (t.dueTime ? renderArabicTimeLabel(t.timeLabel) : t.timeLabel) : 'بدون تاريخ'} • {TASK_PRIORITY_LABELS[t.priority]}
           </span>
         </div>
 
@@ -475,7 +479,15 @@ export function AgendaView({
           {/* Formal Letterhead Header */}
           <div className="border-b-2 border-black pb-3 flex items-start justify-between gap-4">
             <div className="space-y-1">
-              <h1 className="text-xl font-bold text-black">مكتب المحامي — أجندة العمل اليومية</h1>
+              <h1 className="text-xl font-bold text-black">
+                {view === 'day'
+                  ? 'مكتب المحامي — أجندة العمل اليومية'
+                  : view === 'week'
+                  ? 'مكتب المحامي — أجندة العمل الأسبوعية'
+                  : view === 'month'
+                  ? 'مكتب المحامي — أجندة العمل الشهرية'
+                  : 'مكتب المحامي — كشف الأجندة التفصيلي'}
+              </h1>
               <p className="text-sm font-semibold text-black">
                 كشف رسمي برول الجلسات القضائية والمواعيد القانونية والمهام الإجرائية
               </p>
@@ -525,7 +537,9 @@ export function AgendaView({
                       <td className="border border-black px-2 py-1.5 text-center font-mono">{idx + 1}</td>
                       <td className="border border-black px-2 py-1.5">
                         <div>{formatCairoDateArabic(h.hearingDate)}</div>
-                        <div className="font-semibold">{h.timeLabel}</div>
+                        <div className="font-semibold">
+                          {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : h.timeLabel}
+                        </div>
                       </td>
                       <td className="border border-black px-2 py-1.5">
                         <div className="font-semibold">{h.courtName}</div>
@@ -576,7 +590,9 @@ export function AgendaView({
                         {d.dueDate ? (
                           <>
                             <div>{formatCairoDateArabic(d.dueDate)}</div>
-                            <div>{d.timeLabel}</div>
+                            <div>
+                              {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
+                            </div>
                           </>
                         ) : (
                           'غير محدد'
@@ -626,7 +642,13 @@ export function AgendaView({
                     <tr key={`print-t-${t.id}`} className="break-inside-avoid">
                       <td className="border border-black px-2 py-1.5 text-center font-mono">{idx + 1}</td>
                       <td className="border border-black px-2 py-1.5">
-                        {t.dueDate ? `${formatCairoDateArabic(t.dueDate)} (${t.timeLabel})` : 'بدون تاريخ محدد'}
+                        {t.dueDate ? (
+                          <>
+                            {formatCairoDateArabic(t.dueDate)} ({t.dueTime ? renderArabicTimeLabel(t.timeLabel) : t.timeLabel})
+                          </>
+                        ) : (
+                          'بدون تاريخ محدد'
+                        )}
                       </td>
                       <td className="border border-black px-2 py-1.5">
                         {TASK_PRIORITY_LABELS[t.priority]} — {TASK_STATUS_LABELS[t.status]}
@@ -680,7 +702,7 @@ export function AgendaView({
             data-testid="agenda-refresh-button"
             onClick={handleRetry}
             disabled={isLoading}
-            className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors"
+            className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           >
             <IconRefresh className="w-4 h-4 text-[#14566B]" />
             <span>تحديث</span>
@@ -689,7 +711,7 @@ export function AgendaView({
             type="button"
             data-testid="agenda-print-button"
             onClick={() => window.print()}
-            className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-1.5 transition-colors"
+            className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
           >
             <IconPrint className="w-4 h-4" />
             <span>طباعة كشف الأجندة</span>
@@ -731,7 +753,7 @@ export function AgendaView({
               type="button"
               data-testid="agenda-prev-period"
               onClick={() => stepPeriod(-1)}
-              className="px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px]"
+              className="px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
               → السابق
             </button>
@@ -753,7 +775,7 @@ export function AgendaView({
               type="button"
               data-testid="agenda-next-period"
               onClick={() => stepPeriod(1)}
-              className="px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px]"
+              className="px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
               التالي ←
             </button>
@@ -761,7 +783,7 @@ export function AgendaView({
               <button
                 type="button"
                 onClick={() => applyFilterChange({ anchorDate: agenda.cairoToday })}
-                className="px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-sm font-bold rounded-[6px] border border-[#14566B]/40 min-h-[44px]"
+                className="px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-sm font-bold rounded-[6px] border border-[#14566B]/40 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
               >
                 اليوم
               </button>
@@ -1140,7 +1162,7 @@ function AgendaResultsSection({
                               <div className="font-bold [overflow-wrap:anywhere]">جلسة: {h.matterTitle}</div>
                               <div className="text-[#4D606A]">
                                 {h.hearingTime ? (
-                                  h.timeLabel
+                                  renderArabicTimeLabel(h.timeLabel)
                                 ) : (
                                   <span data-testid={`hearing-unknown-time-${h.id}`}>
                                     {h.timeLabel}

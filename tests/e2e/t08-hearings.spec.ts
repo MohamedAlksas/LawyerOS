@@ -1,9 +1,11 @@
 import { test, expect } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, T04Owner, signInWithTotp } from '../helpers/t04-auth';
 import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
+import { formatHearingDateDisplay } from '@/components/hearings/hearing-ui-types';
 
 /**
  * T08 E2E Browser Test Suite: Hearings, Results, Adjournments, and Follow-ups
@@ -18,7 +20,6 @@ import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
 
 test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
   let owner: T04Owner;
-  const prisma = getPrismaClient();
   const runId = crypto.randomUUID().slice(0, 5);
 
   const createdMatterIds: string[] = [];
@@ -29,6 +30,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
   let testPartyId: string;
 
   test.beforeAll(async () => {
+    const prisma = getPrismaClient();
     setupTestEncryptionKeys();
     owner = await seedT04Owner({ label: 't08-e2e', name: 'أحمد المحامي' });
 
@@ -61,6 +63,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
   });
 
   test.afterAll(async () => {
+    const prisma = getPrismaClient();
     if (createdMatterIds.length > 0) {
       const hearings = await prisma.hearing.findMany({
         where: { proceeding: { matterId: { in: createdMatterIds } } },
@@ -93,6 +96,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
       await prisma.idempotencyRecord.deleteMany({ where: { actorId: owner.id } });
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   /**
@@ -101,6 +105,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
    * blank time displays «الساعة غير محددة», proceeding remains incomplete («الرقم غير مستكمل»).
    */
   test('T08-TC-01: Incomplete Proceeding + hearing near Cairo DST change (Cairo vs New York) @dst', async ({ page }) => {
+    const prisma = getPrismaClient();
     // 1. Seed matter with an incomplete proceeding (draft status, no case number)
     const matter = await prisma.matter.create({
       data: {
@@ -136,7 +141,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
       },
     });
 
-    const date = formatCairoOffsetYmd(150);
+    const date = '2027-04-30';
     await signInWithTotp(page, owner);
     await page.goto(`/matters/${matter.id}/proceedings/${proceeding.id}`);
     await expect(page.getByText('الرقم غير مستكمل').first()).toBeVisible();
@@ -180,6 +185,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
    * Verify original completed on Jan 12, linked next hearing, 2 tasks, audit, and reminders commit atomically.
    */
   test('T08-TC-02: Mobile result entry, confirmation summary, and atomic adjournment + tasks @mobile', async ({ page }) => {
+    const prisma = getPrismaClient();
     await page.setViewportSize({ width: 390, height: 844 });
     await signInWithTotp(page, owner);
 
@@ -311,7 +317,9 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     expect(await prisma.task.count({ where: { hearingId: hearing.id } })).toBe(1);
     await page.getByTestId(`correct-result-button-${hearing.id}`).click();
     await expect(page.getByTestId('linked-next-hearing')).toHaveAttribute('href', `/hearings/${replacement.id}`);
-    await expect(page.getByTestId('linked-next-hearing')).toContainText(rescheduleHearingDate);
+    await expect(page.getByTestId('linked-next-hearing')).toContainText(
+      formatHearingDateDisplay(rescheduleHearingDate)
+    );
   });
 
   /**
@@ -320,6 +328,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
    * Resubmit same key with changed task title -> rejected.
    */
   test('T08-TC-03: Save response suppressed, retry from Arabic UI, payload drift rejected @idempotency', async ({ page }) => {
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const matter = await prisma.matter.create({
@@ -389,18 +398,45 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     await page.getByTestId(`correct-result-button-${hearing.id}`).click();
     await page.getByTestId('record-result-retry-btn').click();
     await expect(page.getByTestId('save-success-banner')).toBeVisible();
+    await page.unroute('**/api/scheduling/hearings/*/result');
     expect(bodies).toHaveLength(2);
     expect(bodies[1]).toBe(bodies[0]);
     const results = await prisma.hearingResult.findMany({ where: { hearingId: hearing.id } });
     expect(results.map(({ id }) => id)).toEqual([firstResultId]);
     expect(await prisma.hearingLink.count({ where: { fromHearingId: hearing.id } })).toBe(1);
     expect(await prisma.task.count({ where: { hearingId: hearing.id } })).toBe(1);
+
+    const parsedBody = JSON.parse(bodies[0]!) as {
+      expectedVersion: number;
+      decisionText: string;
+      nextDateDisposition: string;
+      nextHearingDate?: string;
+      tasks: Array<{ title: string; dueDate?: string | null; priority?: string }>;
+      idempotencyKey: string;
+    };
+    const mismatchRes = await page.request.post(`/api/scheduling/hearings/${hearing.id}/result`, {
+      headers: {
+        Origin: new URL(page.url()).origin,
+        'Content-Type': 'application/json',
+      },
+      data: {
+        ...parsedBody,
+        tasks: parsedBody.tasks.map((t, idx) =>
+          idx === 0 ? { ...t, title: `${t.title} - معدل` } : t
+        ),
+      },
+    });
+    expect(mismatchRes.status()).toBe(409);
+    const mismatchJson = (await mismatchRes.json()) as { success: boolean; code: string };
+    expect(mismatchJson.success).toBe(false);
+    expect(mismatchJson.code).toBe('IDEMPOTENCY_PAYLOAD_MISMATCH');
   });
 
   /**
    * T08-TC-05: Concurrency conflict rejection and result correction with reason in browser.
    */
   test('T08-TC-05: Concurrent conflict detection and result correction with reason @conflict', async ({ browser }) => {
+    const prisma = getPrismaClient();
     // 1. Seed hearing viewed by two sessions
     const matter = await prisma.matter.create({
       data: {
@@ -508,6 +544,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
    * T08-TC-07: Arabic UI, keyboard navigation, offline disconnection during save, and 200% text scale reflow.
    */
   test('T08-TC-07: Keyboard navigation, offline save recovery, and 200% text scale reflow @a11y', async ({ page }) => {
+    const prisma = getPrismaClient();
     await signInWithTotp(page, owner);
 
     const matter = await prisma.matter.create({

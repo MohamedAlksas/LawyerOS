@@ -86,9 +86,19 @@ export function getCairoTodayDateString(now: Date = new Date()): string {
  * preventing Cairo DST 23h/25h days from skipping or repeating calendar dates.
  */
 export function addCairoDays(dateStr: string, days: number): string {
+  if (!Number.isInteger(days)) {
+    throw new CalendarValidationError('عدد الأيام يجب أن يكون رقماً صحيحاً.');
+  }
   const { year, month, day } = parseDateParts(dateStr);
   const shifted = new Date(Date.UTC(year, month - 1, day + days));
-  const y = String(shifted.getUTCFullYear()).padStart(4, '0');
+  if (Number.isNaN(shifted.getTime())) {
+    throw new CalendarValidationError('عدد الأيام خارج النطاق المسموح به.');
+  }
+  const shiftedYear = shifted.getUTCFullYear();
+  if (shiftedYear < 1000 || shiftedYear > 9999) {
+    throw new CalendarValidationError('عدد الأيام خارج النطاق المسموح به.');
+  }
+  const y = String(shiftedYear).padStart(4, '0');
   const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
   const d = String(shifted.getUTCDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;

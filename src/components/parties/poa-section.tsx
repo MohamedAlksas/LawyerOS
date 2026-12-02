@@ -1,10 +1,12 @@
 'use client';
 
-import React, { useState, useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useState, useLayoutEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { savePowerOfAttorneyAction } from '@/modules/parties/actions';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import { ConfirmModal } from '@/components/confirm-modal';
 import { DOCUMENT_TYPE_LABELS_AR } from '@/modules/documents/document-types';
 import { getLinkableDocumentScanBadgeClass } from '@/components/documents/document-ui-helpers';
 import {
@@ -56,6 +58,13 @@ export function PoaSection({
   const draft = useFormDraft<PoaDraft>(ownerId, `/parties/${partyId}`);
   const restored = readOnly ? undefined : draft.restored;
   const [poas, setPoas] = useState<PoASummaryDTO[]>(initialPoas);
+  const prevInitialPoasRef = useRef(initialPoas);
+  useEffect(() => {
+    if (prevInitialPoasRef.current !== initialPoas) {
+      prevInitialPoasRef.current = initialPoas;
+      setPoas(initialPoas);
+    }
+  }, [initialPoas]);
   const [isFormOpen, setIsFormOpen] = useState(Boolean(restored));
   const [isDirty, setIsDirty] = useState(Boolean(restored));
   const [editing, setEditing] = useState<PoaDraft['editing']>(restored?.editing ?? null);
@@ -72,8 +81,11 @@ export function PoaSection({
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [errorField, setErrorField] = useState<'poaNumberText' | 'poaYearLabel' | 'notarizationOffice' | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
+  const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
 
+  const savingRef = useRef(false);
   const idempotencyKeyRef = useRef<string | null>(null);
   const [pending, setPending] = useState<SavePowerOfAttorneyInput | null>(restored?.pending ?? null);
   const fields = { editing, poaNumberText, poaYearLabel, notarizationOffice, poaType, issueDate, documentId, humanReviewStatus, notes };
@@ -106,17 +118,14 @@ export function PoaSection({
     setHumanReviewStatus(record?.humanReviewStatus ?? 'UNREVIEWED');
     setNotes(record?.notes ?? '');
     setError(null);
+    setErrorField(null);
     setSessionExpired(false);
     idempotencyKeyRef.current = null;
     setPending(null);
     setIsFormOpen(true);
   };
 
-  const closeForm = () => {
-    if (isSubmitting || pending) return;
-    if (isDirty && !window.confirm('لديك تغييرات غير محفوظة على التوكيل. هل تريد الإغلاق وفقدانها؟')) {
-      return;
-    }
+  const resetAndCloseForm = () => {
     setEditing(null);
     setIsDirty(false);
     setPoaNumberText('');
@@ -128,34 +137,63 @@ export function PoaSection({
     setHumanReviewStatus('UNREVIEWED');
     setNotes('');
     setError(null);
+    setErrorField(null);
     setSessionExpired(false);
+    setShowDiscardConfirm(false);
     idempotencyKeyRef.current = null;
     setPending(null);
     setIsFormOpen(false);
     draft.clear();
   };
 
+  const closeForm = () => {
+    if (isSubmitting || pending) return;
+    if (isDirty) {
+      setShowDiscardConfirm(true);
+      return;
+    }
+    resetAndCloseForm();
+  };
+
+  const handleStartNewRequest = () => {
+    if (isSubmitting) return;
+    idempotencyKeyRef.current = null;
+    setPending(null);
+    draft.clear();
+    setError(null);
+    setErrorField(null);
+    setSessionExpired(false);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting || !draft.isCurrent()) return;
+    if (savingRef.current || isSubmitting || !draft.isCurrent()) return;
     setError(null);
+    setErrorField(null);
     setSessionExpired(false);
 
     if (!poaNumberText.trim()) {
       setError('رقم التوكيل مطلوب.');
+      setErrorField('poaNumberText');
+      document.getElementById('poaNumberText')?.focus();
       return;
     }
 
     if (!poaYearLabel.trim()) {
       setError('سنة التوكيل مطلوبة.');
+      setErrorField('poaYearLabel');
+      document.getElementById('poaYearLabel')?.focus();
       return;
     }
 
     if (!notarizationOffice.trim()) {
       setError('مكتب التوثيق (الشهر العقاري) مطلوب.');
+      setErrorField('notarizationOffice');
+      document.getElementById('notarizationOffice')?.focus();
       return;
     }
 
+    savingRef.current = true;
     setIsSubmitting(true);
 
     const payload: SavePowerOfAttorneyInput = pending ?? {
@@ -178,25 +216,24 @@ export function PoaSection({
       const result = await savePowerOfAttorneyAction(payload);
 
       if (!draft.isCurrent()) {
-        setIsSubmitting(false);
         return;
       }
 
       if (!result.success) {
         if (isAuthRecoveryCode(result.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setPending(payload);
           setSessionExpired(true);
           setError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة محاولة الحفظ الأصلي.');
         } else {
           setError(result.error || 'تعذر حفظ التوكيل.');
-          if (!result.code || result.code === 'INTERNAL_ERROR' || result.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT') {
+          if (isUncertainMutationOutcome(result.code)) {
             setPending(payload);
           } else {
             setPending(null);
             idempotencyKeyRef.current = null;
           }
         }
-        setIsSubmitting(false);
         return;
       }
 
@@ -223,11 +260,12 @@ export function PoaSection({
       setHumanReviewStatus('UNREVIEWED');
       setIsFormOpen(false);
       idempotencyKeyRef.current = null;
-      setIsSubmitting(false);
       router.refresh();
     } catch {
       setPending(payload);
       setError('تعذر تأكيد الحفظ. أعد المحاولة بنفس البيانات.');
+    } finally {
+      savingRef.current = false;
       setIsSubmitting(false);
     }
   };
@@ -275,6 +313,7 @@ export function PoaSection({
       {!readOnly && isFormOpen && (
         <form
           onSubmit={handleSubmit}
+          noValidate
           onChange={() => setIsDirty(true)}
           data-testid="add-poa-form"
           className="p-4 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] space-y-4"
@@ -284,6 +323,7 @@ export function PoaSection({
           <fieldset disabled={isSubmitting || !!pending} className="min-w-0 space-y-4">
           {error && (
             <div
+              id="poa-form-error"
               role="alert"
               data-testid="poa-form-error"
               className="p-2.5 bg-red-50 border border-red-200 rounded text-xs text-[#A4262C]"
@@ -303,7 +343,12 @@ export function PoaSection({
                 type="text"
                 required
                 value={poaNumberText}
-                onChange={(e) => setPoaNumberText(e.target.value)}
+                onChange={(e) => {
+                  setPoaNumberText(e.target.value);
+                  if (errorField === 'poaNumberText') setErrorField(null);
+                }}
+                aria-invalid={errorField === 'poaNumberText'}
+                aria-describedby={errorField === 'poaNumberText' ? 'poa-form-error' : undefined}
                 placeholder="0045"
                 dir="ltr"
                 className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right font-mono"
@@ -320,7 +365,12 @@ export function PoaSection({
                 type="text"
                 required
                 value={poaYearLabel}
-                onChange={(e) => setPoaYearLabel(e.target.value)}
+                onChange={(e) => {
+                  setPoaYearLabel(e.target.value);
+                  if (errorField === 'poaYearLabel') setErrorField(null);
+                }}
+                aria-invalid={errorField === 'poaYearLabel'}
+                aria-describedby={errorField === 'poaYearLabel' ? 'poa-form-error' : undefined}
                 placeholder="2026"
                 dir="ltr"
                 className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right font-mono"
@@ -358,7 +408,12 @@ export function PoaSection({
                 type="text"
                 required
                 value={notarizationOffice}
-                onChange={(e) => setNotarizationOffice(e.target.value)}
+                onChange={(e) => {
+                  setNotarizationOffice(e.target.value);
+                  if (errorField === 'notarizationOffice') setErrorField(null);
+                }}
+                aria-invalid={errorField === 'notarizationOffice'}
+                aria-describedby={errorField === 'notarizationOffice' ? 'poa-form-error' : undefined}
                 placeholder="مثال: مكتب توثيق الأهرام النموذجي"
                 className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
               />
@@ -494,7 +549,7 @@ export function PoaSection({
                   data-testid="poa-session-login-link"
                   className="min-h-[44px] inline-flex items-center px-3 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
-                  فتح شاشة تسجيل الدخول في نافذة جديدة ↗
+                  فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                 </a>
               )}
               <button
@@ -502,6 +557,14 @@ export function PoaSection({
                 className="min-h-[44px] px-3 font-semibold text-[#14566B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
               >
                 إعادة محاولة الحفظ
+              </button>
+              <button
+                type="button"
+                onClick={handleStartNewRequest}
+                data-testid="poa-start-new-button"
+                className="min-h-[44px] px-3 bg-white border border-[#D5DFE3] text-[#172A35] text-xs font-semibold rounded-[6px] hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                بدء طلب جديد
               </button>
             </div>
           )}
@@ -596,6 +659,17 @@ export function PoaSection({
           })
         )}
       </div>
+
+      <ConfirmModal
+        isOpen={showDiscardConfirm}
+        title="تجاهل تغييرات التوكيل"
+        message="لديك تغييرات غير محفوظة على التوكيل. هل تريد الإغلاق وفقدانها؟"
+        confirmLabel="تجاهل وإغلاق"
+        cancelLabel="متابعة التحرير"
+        tone="danger"
+        onConfirm={resetAndCloseForm}
+        onCancel={() => setShowDiscardConfirm(false)}
+      />
     </section>
   );
 }

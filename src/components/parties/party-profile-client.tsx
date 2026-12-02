@@ -328,7 +328,7 @@ export function PartyProfileClient({
                   </div>
 
                   <p className="text-[11px] text-[#4D606A]">
-                    مشفرة بتقنية AES-256-GCM. الرقم الكامل محجوب افتراضياً لحماية الخصوصية.
+                    مشفرة بتقنية <bdi dir="ltr">AES-256-GCM</bdi>. الرقم الكامل محجوب افتراضياً لحماية الخصوصية.
                   </p>
                 </div>
 
@@ -366,10 +366,11 @@ export function PartyProfileClient({
 
               {revealedNumber && (
                 <p
+                  role="status"
                   data-testid="reveal-audit-notice"
                   className="text-[11px] text-emerald-800 bg-emerald-50/60 p-2 rounded border border-emerald-200"
                 >
-                  ✓ تم فك التشفير وعرض الرقم الكامل بنجاح. تم تسجيل العملية في سجل التدقيق الأمني (Audit Log).
+                  <span aria-hidden="true">✓</span> تم فك التشفير وعرض الرقم الكامل بنجاح. تم تسجيل العملية في سجل التدقيق الأمني.
                 </p>
               )}
             </div>

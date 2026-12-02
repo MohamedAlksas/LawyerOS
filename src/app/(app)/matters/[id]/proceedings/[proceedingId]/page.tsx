@@ -19,6 +19,7 @@ import {
 import { listHearingsForProceeding } from '@/modules/scheduling/hearing-service';
 import { HearingList } from '@/components/hearings/hearing-list';
 import type { HearingDTO } from '@/components/hearings/hearing-ui-types';
+import { normalizeArabicDigits } from '@/lib/normalization';
 
 interface ProceedingDetailPageProps {
   params: Promise<{
@@ -38,7 +39,12 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
     actor = await requireActor({ requiredPermission: 'READ_CLIENT_DATA' });
   } catch (error) {
     if (error instanceof AuthenticationError) {
-      await redirectOnAuthError(error, `/matters/${id}/proceedings/${proceedingId}`);
+      await redirectOnAuthError(
+        error,
+        UUID_REGEX.test(id) && UUID_REGEX.test(proceedingId)
+          ? `/matters/${id}/proceedings/${proceedingId}`
+          : undefined
+      );
     }
     if (error instanceof AuthorizationError) {
       return (
@@ -58,10 +64,13 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
   const canWriteClientData = authorize(actor, 'WRITE_CLIENT_DATA');
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
-  let matter;
-  try {
-    matter = await getMatter(id, actor);
-  } catch (error) {
+  const [matterResult, hearingsResult] = await Promise.allSettled([
+    getMatter(id, actor),
+    listHearingsForProceeding(actor, proceedingId),
+  ]);
+
+  if (matterResult.status === 'rejected') {
+    const error = matterResult.reason;
     if (error instanceof NotFoundError) {
       return (
         <div className="max-w-3xl mx-auto py-12">
@@ -84,6 +93,7 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
     }
     throw error;
   }
+  const matter = matterResult.value;
 
   const proceeding = (matter.proceedings || []).find((p) => p.id === proceedingId);
   if (!proceeding || proceeding.matterId !== id) {
@@ -112,7 +122,23 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
   const isParentMatterArchived = matter.status === 'ARCHIVED' || Boolean(matter.archivedAt);
   const isReadOnly = isProcArchived || isParentMatterArchived;
 
-  const hearings: HearingDTO[] = await listHearingsForProceeding(actor, proceedingId);
+  const hearings: HearingDTO[] = hearingsResult.status === 'fulfilled' ? hearingsResult.value : [];
+  const hearingsLoadError =
+    hearingsResult.status === 'rejected' ? 'تعذر تحميل قائمة الجلسات لهذا القيد من الخادم.' : null;
+  const formattedClaimAmount = (() => {
+    if (!proceeding.claimAmount) return null;
+    const normalized = normalizeArabicDigits(proceeding.claimAmount).trim();
+    if (!normalized) return null;
+    const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(normalized);
+    if (match) {
+      const [, sign, rawInt, rawFrac] = match;
+      const trimmedInt = rawInt.replace(/^0+(?=\d)/, '');
+      const groupedInt = trimmedInt.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+      const trimmedFrac = rawFrac?.replace(/0+$/, '') ?? '';
+      return trimmedFrac ? `${sign}${groupedInt}.${trimmedFrac.padEnd(2, '0')}` : `${sign}${groupedInt}`;
+    }
+    return normalized;
+  })();
 
   return (
     <div className="max-w-5xl mx-auto space-y-6" dir="rtl" lang="ar-EG">
@@ -265,9 +291,9 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
           <div className="space-y-1">
             <span className="text-[#4D606A] block font-semibold">قيمة المطالبة:</span>
             <span className="font-bold text-[#172A35]">
-              {proceeding.claimAmount ? (
+              {formattedClaimAmount ? (
                 <>
-                  <bdi dir="ltr">{proceeding.claimAmount}</bdi> ج.م
+                  <bdi dir="ltr">{formattedClaimAmount}</bdi> ج.م
                 </>
               ) : (
                 'غير محدد'
@@ -358,7 +384,12 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
       </div>
 
       {/* Hearings & Court Calendar Section (S05 & S06) */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-6 shadow-xs">
+      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-6 shadow-xs space-y-4">
+        {hearingsLoadError && (
+          <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-[6px] text-xs text-[#A4262C] font-semibold">
+            {hearingsLoadError}
+          </div>
+        )}
         <HearingList
           key={`${actor.id}:${proceeding.id}`}
           actorId={actor.id}

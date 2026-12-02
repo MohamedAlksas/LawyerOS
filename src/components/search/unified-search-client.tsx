@@ -67,21 +67,27 @@ function renderSearchSubtitle(item: UnifiedSearchResultItem): React.ReactNode {
       text = text.slice(item.code.length + 3);
     }
   }
-  const sepIdx = text.indexOf(' • ');
-  if (sepIdx > 0) {
-    const first = text.slice(0, sepIdx);
-    const rest = text.slice(sepIdx + 3);
-    if (/^[A-Za-z0-9/_.\-+]+$/.test(first)) {
-      return (
-        <>
+  const segments = text.split(' • ');
+  if (segments.length > 1) {
+    return segments.map((seg, idx) => (
+      <React.Fragment key={idx}>
+        {idx > 0 && ' • '}
+        {/^[A-Za-z0-9/_.\-+]+$/.test(seg) ? (
           <bdi dir="ltr" className="font-mono">
-            {first}
+            {seg}
           </bdi>
-          {' • '}
-          {rest}
-        </>
-      );
-    }
+        ) : (
+          seg
+        )}
+      </React.Fragment>
+    ));
+  }
+  if (/^[A-Za-z0-9/_.\-+]+$/.test(text)) {
+    return (
+      <bdi dir="ltr" className="font-mono">
+        {text}
+      </bdi>
+    );
   }
   return text;
 }
@@ -420,7 +426,7 @@ export function UnifiedSearchClient({
         </span>
         {query.trim() && (
           <span>
-            البحث عن: &quot;<span className="font-bold text-[#14566B]">{query.trim()}</span>&quot;
+            البحث عن: &quot;<span className="font-bold text-[#14566B]"><bdi>{query.trim()}</bdi></span>&quot;
           </span>
         )}
       </div>

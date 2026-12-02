@@ -7,6 +7,7 @@ import { normalizeArabicText, normalizePhone } from '@/lib/normalization';
 import { MAX_SEARCH_PAGE } from '@/lib/search-params';
 import { assertLinkableDocument } from '@/modules/documents/document-service';
 import {
+  CrossMatterLinkForbiddenError,
   LINKABLE_DOCUMENT_SELECT,
   mapLinkableDocumentSummary,
   type LinkableDocumentRow,
@@ -41,6 +42,7 @@ import {
   savePartySchema,
   addCommunicationNoteSchema,
   savePowerOfAttorneySchema,
+  searchPartiesSchema,
   validateInput,
   ValidationError,
 } from './validation';
@@ -163,6 +165,7 @@ export async function findDuplicateWarnings(
       ...(excludePartyId ? { id: { not: excludePartyId } } : {}),
       OR: orConditions,
     },
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
     take: 10,
   });
 
@@ -197,7 +200,7 @@ async function buildReplaySavePartyResult(
   if (!partyId) {
     throw new NotFoundError('الطرف المطلوب غير موجود.');
   }
-  const party = await txOrPrisma.party.findFirst({
+  const party = await txOrPrisma.party.findUnique({
     where: { id: partyId, archivedAt: null },
     include: PARTY_IDENTITY_INCLUDE,
   });
@@ -448,7 +451,12 @@ export async function saveParty(
             kind: input.kind,
             name: input.name,
             primaryPhone: input.primaryPhone,
+            ...(input.additionalPhones !== undefined
+              ? { additionalPhones: resultingParty.additionalPhones }
+              : {}),
             email: input.email,
+            ...(input.address !== undefined ? { address: resultingParty.address } : {}),
+            ...(input.notes !== undefined ? { hasNotes: Boolean(resultingParty.notes) } : {}),
             version: resultingParty.version,
             ...(input.identity
               ? {
@@ -520,7 +528,10 @@ export async function saveParty(
             kind: input.kind,
             name: input.name,
             primaryPhone: input.primaryPhone,
+            additionalPhones: resultingParty.additionalPhones,
             email: input.email,
+            address: resultingParty.address,
+            ...(resultingParty.notes ? { hasNotes: true } : {}),
             version: 1,
             ...(input.identity
               ? {
@@ -585,10 +596,11 @@ export async function saveParty(
  */
 export async function searchParties(
   actor: Actor,
-  params: SearchPartiesParams,
+  rawParams: SearchPartiesParams = {},
   options: ServiceExecutionOptions = {}
 ): Promise<SearchPartiesResult> {
   assertAuthorized(actor, 'READ_CLIENT_DATA');
+  const params = validateInput(searchPartiesSchema, rawParams);
   const prisma = options.prismaOverride ?? getPrismaClient();
 
   const rawPage = params.page ?? 1;
@@ -689,7 +701,7 @@ export async function getClientProfile(
     include: {
       ...PARTY_IDENTITY_INCLUDE,
       communicationNotes: {
-        orderBy: { communicationAt: 'desc' },
+        orderBy: [{ communicationAt: 'desc' }, { id: 'asc' }],
         take: 200,
       },
       powersOfAttorney: {
@@ -780,14 +792,15 @@ export async function addCommunicationNote(
           throw new NotFoundError('الطرف المحدد لتسجيل الملاحظة غير موجود.');
         }
 
+        const followUpRequired = input.followUpRequired ?? false;
         const note = await tx.communicationNote.create({
           data: {
             partyId: input.partyId,
             communicationAt: new Date(input.communicationAt),
             channel: input.channel,
             summary: input.summary,
-            followUpRequired: input.followUpRequired ?? false,
-            followUpDate: input.followUpDate ? new Date(input.followUpDate) : null,
+            followUpRequired,
+            followUpDate: followUpRequired && input.followUpDate ? new Date(input.followUpDate) : null,
             createdById: actor.id,
           },
         });
@@ -899,27 +912,50 @@ export async function savePowerOfAttorney(
           const doc = await tx.document.findUnique({
             where: { id: input.documentId },
             select: {
+              partyId: true,
               matterId: true,
               proceedingId: true,
               hearing: { select: { proceedingId: true } },
             },
           });
-          if (doc?.matterId) {
-            await tx.$queryRaw`
-              SELECT "id"
-              FROM "matter"
-              WHERE "id" = ${doc.matterId}
-              FOR UPDATE
-            `;
-          }
-          const effectiveProceedingId = doc?.proceedingId ?? doc?.hearing?.proceedingId;
-          if (effectiveProceedingId) {
-            await tx.$queryRaw`
-              SELECT "id"
-              FROM "proceeding"
-              WHERE "id" = ${effectiveProceedingId}
-              FOR UPDATE
-            `;
+          if (doc) {
+            if (doc.partyId !== input.partyId) {
+              if (doc.matterId === null) {
+                throw new CrossMatterLinkForbiddenError(
+                  'لا يمكن ربط مستند يخص طرفاً آخر بهذا التوكيل.'
+                );
+              }
+              const clientLink = await tx.matterParty.findFirst({
+                where: {
+                  matterId: doc.matterId,
+                  partyId: input.partyId,
+                  role: 'CLIENT',
+                },
+                select: { id: true },
+              });
+              if (!clientLink) {
+                throw new CrossMatterLinkForbiddenError(
+                  'لا يمكن ربط هذا المستند بالتوكيل لأنه لا يتبع الموكل أو ملف قضية يمثله الموكل.'
+                );
+              }
+            }
+            if (doc.matterId) {
+              await tx.$queryRaw`
+                SELECT "id"
+                FROM "matter"
+                WHERE "id" = ${doc.matterId}
+                FOR UPDATE
+              `;
+            }
+            const effectiveProceedingId = doc.proceedingId ?? doc.hearing?.proceedingId;
+            if (effectiveProceedingId) {
+              await tx.$queryRaw`
+                SELECT "id"
+                FROM "proceeding"
+                WHERE "id" = ${effectiveProceedingId}
+                FOR UPDATE
+              `;
+            }
           }
         }
 
@@ -1023,10 +1059,15 @@ export async function savePowerOfAttorney(
               entityType: 'PowerOfAttorney',
               entityId: poaRecord.id,
               changedFields: {
+                partyId: poaRecord.partyId,
                 poaNumberText: poaRecord.poaNumberText,
                 poaYearLabel: poaRecord.poaYearLabel,
+                notarizationOffice: poaRecord.notarizationOffice,
+                poaType: poaRecord.poaType,
+                issueDate: poaRecord.issueDate ? poaRecord.issueDate.toISOString().slice(0, 10) : null,
                 documentId: poaRecord.documentId,
                 humanReviewStatus: poaRecord.humanReviewStatus,
+                hasNotes: Boolean(poaRecord.notes),
                 version: poaRecord.version,
               },
             },
@@ -1070,10 +1111,15 @@ export async function savePowerOfAttorney(
               entityType: 'PowerOfAttorney',
               entityId: poaRecord.id,
               changedFields: {
+                partyId: poaRecord.partyId,
                 poaNumberText: poaRecord.poaNumberText,
                 poaYearLabel: poaRecord.poaYearLabel,
+                notarizationOffice: poaRecord.notarizationOffice,
+                poaType: poaRecord.poaType,
+                issueDate: poaRecord.issueDate ? poaRecord.issueDate.toISOString().slice(0, 10) : null,
                 documentId: poaRecord.documentId,
                 humanReviewStatus: poaRecord.humanReviewStatus,
+                ...(poaRecord.notes ? { hasNotes: true } : {}),
                 version: 1,
               },
             },

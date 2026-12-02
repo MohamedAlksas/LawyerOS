@@ -31,7 +31,7 @@ export default async function HearingResultPage({ params }: HearingResultPagePro
     actor = await requireActor({ requiredPermission: 'WRITE_CLIENT_DATA' });
   } catch (error) {
     if (error instanceof AuthenticationError) {
-      await redirectOnAuthError(error, `/hearings/${id}/result`);
+      await redirectOnAuthError(error, UUID_REGEX.test(id) ? `/hearings/${id}/result` : undefined);
     }
     if (error instanceof AuthorizationError) {
       return (

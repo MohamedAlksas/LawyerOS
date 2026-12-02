@@ -8,6 +8,7 @@ import {
 } from '../modules/identity/provisioning';
 import { getPrismaClient } from '../lib/auth';
 import { closeDbPool } from '../lib/db';
+import { redactErrorMessage } from '@/lib/env';
 
 export class MutableStdout extends Writable {
   public muted = false;
@@ -187,7 +188,10 @@ async function main() {
 
     console.log('تم إغلاق مسار الإعداد بنجاح.');
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'خطأ غير متوقع';
+    const message =
+      error instanceof Error || typeof error === 'string'
+        ? redactErrorMessage(error)
+        : 'خطأ غير متوقع';
     console.error(`\n[فشل التهيئة]: ${message}`);
     process.exitCode = 1;
     return;
@@ -198,7 +202,7 @@ async function main() {
 
 if (require.main === module || process.argv[1]?.includes('provision-owner')) {
   main().catch((err) => {
-    console.error(err);
+    console.error(redactErrorMessage(err));
     process.exit(1);
   });
 }

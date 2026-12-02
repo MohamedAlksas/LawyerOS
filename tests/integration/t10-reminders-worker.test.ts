@@ -19,6 +19,7 @@ import {
   confirmDeadline,
   createDeadline,
   getDeadline,
+  recordHearingResult,
   rescheduleHearing,
   scheduleHearing,
 } from '@/modules/scheduling';
@@ -38,6 +39,7 @@ import {
 import {
   claimNextReminderJob,
   processClaimedReminderJob,
+  recordWorkerJobFailure,
   runReminderWorkerTick,
 } from '@/worker/reminder-worker';
 import { GET as getInboxRoute } from '@/app/api/reminders/inbox/route';
@@ -369,7 +371,6 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       expect(deliveries[0].readAt).toBeNull();
     } finally {
       await dedicatedPrisma.$disconnect().catch(() => {});
-      await dedicated.pool.end().catch(() => {});
       await dedicated.drop().catch(() => {});
     }
   }, 45_000);
@@ -582,7 +583,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
     // Force job back to RUNNING for worker-recheck proof
     const jobB = await prisma.jobRun.update({
       where: { deduplicationKey: `deadline_reminder_${dlB.id}_v${confB.version}` },
-      data: { status: 'RUNNING', lockedBy: 'worker-recheck-b', leaseUntil: new Date('2027-10-10T00:00:00Z') },
+      data: { status: 'RUNNING', attemptCount: 1, lockedBy: 'worker-recheck-b', leaseUntil: new Date('2027-10-10T00:00:00Z') },
     });
     const outcomeB = await processClaimedReminderJob(
       prisma,
@@ -622,7 +623,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
     });
     const hJob = await prisma.jobRun.update({
       where: { deduplicationKey: `hearing_reminder_${hCancel.id}` },
-      data: { status: 'RUNNING', lockedBy: 'worker-recheck-h', leaseUntil: new Date('2027-10-15T00:00:00Z') },
+      data: { status: 'RUNNING', attemptCount: 1, lockedBy: 'worker-recheck-h', leaseUntil: new Date('2027-10-15T00:00:00Z') },
     });
     const outcomeH = await processClaimedReminderJob(
       prisma,
@@ -1366,7 +1367,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       expect(runningAfterRuleUpdate.availableAt.getTime()).toBe(runningJobBefore.availableAt.getTime());
       expect(runningAfterRuleUpdate.deduplicationKey).toBe(runningPrimaryKey);
 
-      // Tick 2: 5 days before 2028-02-20 => rule7 already delivered at offset_7 so delivery is skipped (dedup by ruleId:recipientUserId), while chaining r3 without dropping it
+      // Tick 2: 5 days before 2028-02-20 => rule7 shifted to offset_5 (distinct ruleKey) delivers offset_5 and chains r3 without dropping it
       await runReminderWorkerTick({
         now: new Date('2028-02-15T07:05:00.000Z'),
         workerId: 'worker-resched-r5',
@@ -1397,8 +1398,8 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
         where: { sourceType: 'Hearing', sourceId: h1.id },
         orderBy: { scheduledAt: 'asc' },
       });
-      // Wave 1 deduplication by ruleId:recipientUserId ensures rule7 is not delivered twice after being updated
-      expect(deliveries.map((d) => d.ruleKey)).toEqual(['offset_7', 'offset_3']);
+      // Dedup keys on ruleKey:recipientUserId (without ruleId fallback), so shifting offset 7 -> 5 delivers offset_5 cleanly
+      expect(deliveries.map((d) => d.ruleKey)).toEqual(['offset_7', 'offset_5', 'offset_3']);
 
       const runningAfterTicks = await prisma.jobRun.findUniqueOrThrow({ where: { id: runningJobBefore.id } });
       expect(runningAfterTicks.status).toBe('RUNNING');
@@ -1857,6 +1858,410 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       await upgraded.pool.end().catch(() => {});
       await upgraded.drop().catch(() => {});
       fs.rmSync(stageDir, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  it('Partial default rule seeding: preserves existing event type rules and backfills only missing event types', async () => {
+    const partialDb = await createDedicatedTestDatabase();
+    let partialPrisma: PrismaClient | null = null;
+    try {
+      runPrismaMigrateDeploy(partialDb.url);
+      partialPrisma = new PrismaClient({
+        adapter: new PrismaPg(partialDb.pool),
+      });
+
+      // Remove HEARING and DEADLINE rules, leaving only 1 customized TASK rule
+      await partialPrisma.reminderRule.deleteMany({
+        where: { eventType: { in: ['HEARING', 'DEADLINE'] } },
+      });
+      await partialPrisma.reminderRule.updateMany({
+        where: { eventType: 'TASK' },
+        data: { enabled: false, dayOffset: 2 },
+      });
+
+      expect(await partialPrisma.reminderRule.count()).toBe(1);
+
+      const { ensureDefaultReminderRules } = await import('@/modules/reminders/reminder-outbox');
+      await ensureDefaultReminderRules(partialPrisma);
+
+      const allRules = await partialPrisma.reminderRule.findMany({
+        orderBy: [{ eventType: 'asc' }, { dayOffset: 'desc' }],
+      });
+      expect(allRules.filter((r) => r.eventType === 'HEARING')).toHaveLength(3);
+      expect(allRules.filter((r) => r.eventType === 'DEADLINE')).toHaveLength(3);
+
+      // Existing TASK rule preference (enabled=false, dayOffset=2) is preserved untouched
+      const taskRules = allRules.filter((r) => r.eventType === 'TASK');
+      expect(taskRules).toHaveLength(1);
+      expect(taskRules[0]?.enabled).toBe(false);
+      expect(taskRules[0]?.dayOffset).toBe(2);
+    } finally {
+      if (partialPrisma) {
+        await partialPrisma.$disconnect().catch(() => {});
+      }
+      await partialDb.drop().catch(() => {});
+    }
+  }, 60_000);
+
+  it('Audit hardening regressions: recordWorkerJobFailure attemptCount fencing, disabled last-rule PENDING cancellation, and listInbox exact overdueCount', async () => {
+    const dedicated = await createDedicatedTestDatabase();
+    const dedicatedPrisma = new PrismaClient({ adapter: new PrismaPg(dedicated.pool) });
+    try {
+      runPrismaMigrateDeploy(dedicated.url);
+
+      const fenceJob = await dedicatedPrisma.jobRun.create({
+        data: {
+          jobType: 'REMINDER_DELIVERY',
+          sourceType: 'Task',
+          sourceId: crypto.randomUUID(),
+          sourceVersion: 1,
+          scheduledAt: new Date('2027-06-13T06:00:00.000Z'),
+          availableAt: new Date('2027-06-13T06:00:00.000Z'),
+          status: 'RUNNING',
+          attemptCount: 2,
+          maxAttempts: 5,
+          lockedBy: 'worker-fence',
+          leaseUntil: new Date('2027-06-13T06:10:00.000Z'),
+          deduplicationKey: `fence_${crypto.randomUUID()}`,
+          payload: {},
+        },
+      });
+
+      const staleFailure = await recordWorkerJobFailure(dedicatedPrisma, {
+        jobId: fenceJob.id,
+        workerId: 'worker-fence',
+        attemptCount: 1,
+        maxAttempts: 5,
+        error: new Error('stale attempt'),
+        now: new Date('2027-06-13T06:05:00.000Z'),
+      });
+      expect(staleFailure.recorded).toBe(false);
+
+      const unchanged = await dedicatedPrisma.jobRun.findUniqueOrThrow({ where: { id: fenceJob.id } });
+      expect(unchanged.status).toBe('RUNNING');
+      expect(unchanged.attemptCount).toBe(2);
+
+      const currentFailure = await recordWorkerJobFailure(dedicatedPrisma, {
+        jobId: fenceJob.id,
+        workerId: 'worker-fence',
+        attemptCount: 2,
+        maxAttempts: 5,
+        error: new Error('current attempt'),
+        now: new Date('2027-06-13T06:05:00.000Z'),
+      });
+      expect(currentFailure.recorded).toBe(true);
+      expect(currentFailure.terminal).toBe(false);
+    } finally {
+      await dedicatedPrisma.$disconnect().catch(() => {});
+      await dedicated.drop().catch(() => {});
+    }
+
+    // Disabling all enabled rules for TASK cancels PENDING TASK jobs
+    const taskForDisable = await createTask(owner, {
+      title: 'مهمة إلغاء عند تعطيل كافة السياسات',
+      matterId,
+      dueDate: '2027-09-10',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdTaskIds.push(taskForDisable.id);
+
+    const rulesBefore = (await listReminderRules(owner)).filter(
+      (r) => r.eventType === 'TASK' && r.enabled
+    );
+    expect(rulesBefore.length).toBeGreaterThan(0);
+
+    const disabledRules: Array<{ id: string; version: number }> = [];
+    try {
+      for (const r of rulesBefore) {
+        const updated = await updateReminderRule(owner, {
+          ruleId: r.id,
+          expectedVersion: r.version,
+          enabled: false,
+          idempotencyKey: crypto.randomUUID(),
+        });
+        disabledRules.push({ id: updated.id, version: updated.version });
+      }
+      const cancelledJob = await prisma.jobRun.findUniqueOrThrow({
+        where: { deduplicationKey: `task_reminder_${taskForDisable.id}_v1` },
+      });
+      expect(cancelledJob.status).toBe('CANCELLED');
+    } finally {
+      for (const r of disabledRules) {
+        await updateReminderRule(owner, {
+          ruleId: r.id,
+          expectedVersion: r.version,
+          enabled: true,
+          idempotencyKey: crypto.randomUUID(),
+        });
+      }
+    }
+
+    // listInbox({ limit: 1 }) computes exact overdueCount across all active sent items
+    const overdueT1 = await createTask(owner, {
+      title: 'مهمة متأخرة 1 لاختبار العد الكامل',
+      matterId,
+      dueDate: '2026-01-05',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const overdueT2 = await createTask(owner, {
+      title: 'مهمة متأخرة 2 لاختبار العد الكامل',
+      matterId,
+      dueDate: '2026-01-06',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdTaskIds.push(overdueT1.id, overdueT2.id);
+
+    const del1 = await prisma.reminderDelivery.create({
+      data: {
+        sourceType: 'Task',
+        sourceId: overdueT1.id,
+        ruleKey: `overdue_cnt_1_${crypto.randomUUID()}`,
+        recipientUserId: owner.id,
+        channel: 'IN_APP',
+        matterId,
+        scheduledAt: new Date('2026-01-04T06:00:00.000Z'),
+        deliveredAt: new Date('2026-01-04T06:00:00.000Z'),
+        status: 'SENT',
+        title: overdueT1.title,
+        body: 'تنبيه أول متأخر',
+      },
+    });
+    const del2 = await prisma.reminderDelivery.create({
+      data: {
+        sourceType: 'Task',
+        sourceId: overdueT2.id,
+        ruleKey: `overdue_cnt_2_${crypto.randomUUID()}`,
+        recipientUserId: owner.id,
+        channel: 'IN_APP',
+        matterId,
+        scheduledAt: new Date('2026-01-05T06:00:00.000Z'),
+        deliveredAt: new Date('2026-01-05T06:00:00.000Z'),
+        status: 'SENT',
+        title: overdueT2.title,
+        body: 'تنبيه ثانٍ متأخر',
+      },
+    });
+    try {
+      const overview = await listInbox(
+        owner,
+        { limit: 1 },
+        { now: new Date('2026-01-10T10:00:00.000Z') }
+      );
+      expect(overview.items.filter((item) => !item.isRead)).toHaveLength(1);
+      expect(overview.unreadCount).toBeGreaterThanOrEqual(2);
+      expect(overview.overdueCount).toBeGreaterThanOrEqual(2);
+
+      // Marking one delivery read must exclude it from unreadOnly overdueCount
+      await prisma.reminderDelivery.update({
+        where: { id: del1.id },
+        data: { readAt: new Date('2026-01-10T09:00:00.000Z') },
+      });
+      const unreadOverview = await listInbox(
+        owner,
+        { limit: 1, unreadOnly: true },
+        { now: new Date('2026-01-10T10:00:00.000Z') }
+      );
+      expect(unreadOverview.overdueCount).toBe(overview.overdueCount - 1);
+    } finally {
+      await prisma.reminderDelivery.deleteMany({
+        where: { id: { in: [del1.id, del2.id] } },
+      });
+    }
+
+    // rescheduleHearing clearing linked task dueDate -> disable TASK rules -> updateTask restoring same dueDate -> re-enable TASK rules still schedules a new PENDING JobRun
+    const hBase = await scheduleHearing(owner, {
+      proceedingId,
+      hearingDate: '2027-10-05',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdHearingIds.push(hBase.id);
+
+    const resultWithTask = await recordHearingResult(owner, {
+      hearingId: hBase.id,
+      expectedVersion: hBase.version,
+      courtDecision: 'تأجيل مع تكليف بمهمة متابعة',
+      nextDateDisposition: 'KNOWN',
+      nextHearing: { hearingDate: '2027-10-20' },
+      tasks: [{ title: 'مهمة مرتبطة بالجلسة لاختبار الاستعادة', dueDate: '2027-10-18' }],
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdHearingIds.push(resultWithTask.nextHearing!.id);
+    const linkedTask = resultWithTask.tasks![0]!;
+    createdTaskIds.push(linkedTask.id);
+
+    const reschedCleared = await rescheduleHearing(owner, {
+      hearingId: resultWithTask.nextHearing!.id,
+      expectedVersion: resultWithTask.nextHearing!.version,
+      newHearingDate: '2027-10-25',
+      reason: 'إعادة جدولة مع إزالة تاريخ المهمة',
+      taskChanges: [{ taskId: linkedTask.id, expectedVersion: linkedTask.version, dueDate: null }],
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdHearingIds.push(reschedCleared.replacementHearing.id);
+    const clearedTask = await getTask(owner, linkedTask.id);
+    expect(clearedTask.dueDate).toBeNull();
+
+    const activeTaskRules = (await listReminderRules(owner)).filter(
+      (r) => r.eventType === 'TASK' && r.enabled
+    );
+    expect(activeTaskRules.length).toBeGreaterThan(0);
+    const disabledForRestore: Array<{ id: string; version: number }> = [];
+    let restoredTaskVersion = clearedTask.version;
+    try {
+      for (const r of activeTaskRules) {
+        const d = await updateReminderRule(owner, {
+          ruleId: r.id,
+          expectedVersion: r.version,
+          enabled: false,
+          idempotencyKey: crypto.randomUUID(),
+        });
+        disabledForRestore.push({ id: d.id, version: d.version });
+      }
+      const restored = await updateTask(owner, {
+        taskId: linkedTask.id,
+        expectedVersion: clearedTask.version,
+        dueDate: '2027-10-18',
+        idempotencyKey: crypto.randomUUID(),
+      });
+      restoredTaskVersion = restored.version;
+    } finally {
+      for (const r of disabledForRestore) {
+        await updateReminderRule(owner, {
+          ruleId: r.id,
+          expectedVersion: r.version,
+          enabled: true,
+          idempotencyKey: crypto.randomUUID(),
+        });
+      }
+    }
+
+    const restoredJob = await prisma.jobRun.findFirstOrThrow({
+      where: {
+        sourceType: 'Task',
+        sourceId: linkedTask.id,
+        sourceVersion: restoredTaskVersion,
+        status: 'PENDING',
+      },
+    });
+    expect(restoredJob.status).toBe('PENDING');
+  }, 60_000);
+
+  it('completes concurrent updateReminderRule, processClaimedReminderJob, and confirmDeadline without 40P01 deadlock', async () => {
+    const rule = (await listReminderRules(owner)).find(
+      (r) => r.eventType === 'DEADLINE' && r.enabled
+    );
+    expect(rule).toBeDefined();
+    const originalDayOffset = rule!.dayOffset;
+    const altDayOffset = originalDayOffset === 5 ? 6 : 5;
+
+    const dlRunning = await createDeadline(owner, {
+      matterId,
+      proceedingId,
+      title: `موعد تزامن تنفيذ الوظيفة ${runSuffix}`,
+      dueDate: '2027-11-20',
+      source: 'قرار محكمة',
+      basisNotes: 'مراجعة تزامن التذكير',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdDeadlineIds.push(dlRunning.id);
+    const confirmedRunning = await confirmDeadline(owner, {
+      deadlineId: dlRunning.id,
+      expectedVersion: dlRunning.version,
+      dueDate: '2027-11-20',
+      source: 'قرار محكمة',
+      basisNotes: 'مراجعة تزامن التذكير',
+      confirmationAccepted: true,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const claimedJobRow = await prisma.jobRun.findFirstOrThrow({
+      where: {
+        sourceType: 'Deadline',
+        sourceId: dlRunning.id,
+        sourceVersion: confirmedRunning.version,
+        status: 'PENDING',
+      },
+    });
+    const leaseUntil = new Date('2027-11-15T07:00:00.000Z');
+    await prisma.jobRun.update({
+      where: { id: claimedJobRow.id },
+      data: {
+        status: 'RUNNING',
+        lockedBy: `worker-conc-${runSuffix}`,
+        leaseUntil,
+        attemptCount: 1,
+      },
+    });
+
+    const dlDraft = await createDeadline(owner, {
+      matterId,
+      proceedingId,
+      title: `موعد تزامن الاعتماد ${runSuffix}`,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdDeadlineIds.push(dlDraft.id);
+
+    let currentRuleVersion = rule!.version;
+    try {
+      const results = await Promise.allSettled([
+        updateReminderRule(owner, {
+          ruleId: rule!.id,
+          expectedVersion: rule!.version,
+          dayOffset: altDayOffset,
+          idempotencyKey: crypto.randomUUID(),
+        }),
+        processClaimedReminderJob(
+          prisma,
+          {
+            id: claimedJobRow.id,
+            sourceType: claimedJobRow.sourceType,
+            sourceId: claimedJobRow.sourceId,
+            sourceVersion: claimedJobRow.sourceVersion,
+            payloadVersion: claimedJobRow.payloadVersion,
+            scheduledAt: claimedJobRow.scheduledAt,
+            availableAt: claimedJobRow.availableAt,
+            attemptCount: 1,
+            maxAttempts: claimedJobRow.maxAttempts,
+            leaseUntil,
+            lockedBy: `worker-conc-${runSuffix}`,
+            payload: claimedJobRow.payload as Record<string, unknown>,
+          },
+          { now: new Date('2027-11-13T06:05:00.000Z') }
+        ),
+        confirmDeadline(owner, {
+          deadlineId: dlDraft.id,
+          expectedVersion: dlDraft.version,
+          dueDate: '2027-11-25',
+          source: 'صحيفة متزامنة',
+          basisNotes: 'اعتماد متزامن مع القاعدة',
+          confirmationAccepted: true,
+          idempotencyKey: crypto.randomUUID(),
+        }),
+      ]);
+
+      for (const res of results) {
+        if (res.status === 'rejected') {
+          const code = (res.reason as { code?: string } | null)?.code;
+          expect(code).not.toBe('40P01');
+          throw res.reason;
+        }
+      }
+
+      if (results[0].status === 'fulfilled') {
+        currentRuleVersion = results[0].value.version;
+        expect(results[0].value.dayOffset).toBe(altDayOffset);
+      }
+      if (results[2].status === 'fulfilled') {
+        expect(results[2].value.status).toBe('CONFIRMED');
+      }
+    } finally {
+      if (currentRuleVersion !== rule!.version) {
+        await updateReminderRule(owner, {
+          ruleId: rule!.id,
+          expectedVersion: currentRuleVersion,
+          dayOffset: originalDayOffset,
+          idempotencyKey: crypto.randomUUID(),
+        }).catch(() => {});
+      }
     }
   }, 60_000);
 });

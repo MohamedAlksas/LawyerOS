@@ -4,6 +4,12 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
+import { ConfirmModal } from '@/components/confirm-modal';
+import {
+  isTopmostModalLayer,
+  registerModalLayer,
+  unregisterModalLayer,
+} from '@/components/productivity/productivity-ui-types';
 import {
   revokeSessionAction,
   revokeOtherSessionsAction,
@@ -56,7 +62,15 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   const [regenError, setRegenError] = useState<string | null>(null);
   const [actionSuccess, setActionSuccess] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [isMutatingSession, setIsMutatingSession] = useState(false);
+  const [isRegeneratingCodes, setIsRegeneratingCodes] = useState(false);
+  const [regenLayerId] = useState(() => Symbol('regen-codes-modal'));
+  const [confirmSessionAction, setConfirmSessionAction] = useState<
+    | { kind: 'logoutCurrent' }
+    | { kind: 'revokeOne'; sessionId: string }
+    | { kind: 'revokeOthers' }
+    | null
+  >(null);
 
   // Focus and accessibility refs
   const triggerButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -64,10 +78,13 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   const passwordInputRef = useRef<HTMLInputElement | null>(null);
   const dismissCodesButtonRef = useRef<HTMLButtonElement | null>(null);
   const generationRef = useRef<number>(0);
+  const sessionMutationRef = useRef(false);
+  const regeneratingRef = useRef(false);
 
   const closeRegenModal = useCallback(() => {
     generationRef.current += 1;
-    setIsProcessing(false);
+    regeneratingRef.current = false;
+    setIsRegeneratingCodes(false);
     setShowRegenModal(false);
     setPasswordForCodes('');
     setNewCodes(null);
@@ -92,6 +109,10 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     });
 
     const handleKeyDown = (e: KeyboardEvent) => {
+      if (!isTopmostModalLayer(regenLayerId)) return;
+      const dialog = dialogRef.current;
+      if (!dialog || dialog.closest('[hidden]') !== null || dialog.getClientRects().length === 0) return;
+
       if (e.key === 'Escape') {
         e.preventDefault();
         closeRegenModal();
@@ -99,8 +120,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       }
 
       if (e.key === 'Tab') {
-        if (!dialogRef.current) return;
-        const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
+        const focusable = dialog.querySelectorAll<HTMLElement>(
           'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
         );
         if (focusable.length === 0) return;
@@ -109,12 +129,12 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
         const lastElement = focusable[focusable.length - 1];
 
         if (e.shiftKey) {
-          if (document.activeElement === firstElement || !dialogRef.current.contains(document.activeElement)) {
+          if (document.activeElement === firstElement || !dialog.contains(document.activeElement)) {
             e.preventDefault();
             lastElement.focus();
           }
         } else {
-          if (document.activeElement === lastElement || !dialogRef.current.contains(document.activeElement)) {
+          if (document.activeElement === lastElement || !dialog.contains(document.activeElement)) {
             e.preventDefault();
             firstElement.focus();
           }
@@ -127,14 +147,13 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       cancelAnimationFrame(frameId);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [showRegenModal, newCodes, closeRegenModal]);
+  }, [showRegenModal, newCodes, closeRegenModal, regenLayerId]);
 
-  const handleLogoutCurrentSession = async () => {
-    if (!confirm('هل ترغب في تسجيل الخروج من هذا الجهاز؟')) {
-      return;
-    }
+  const executeLogoutCurrentSession = async () => {
+    if (sessionMutationRef.current) return;
 
-    setIsProcessing(true);
+    sessionMutationRef.current = true;
+    setIsMutatingSession(true);
     setActionError(null);
     setActionSuccess(null);
 
@@ -144,7 +163,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
         setActionError(
           'فشل تسجيل الخروج من الخادم. جلستك الحالية ما زالت نشطة، يرجى التحقق من الاتصال والمحاولة مجدداً.'
         );
-        setIsProcessing(false);
+        sessionMutationRef.current = false;
+        setIsMutatingSession(false);
         return;
       }
 
@@ -152,16 +172,16 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       setActionError(
         'تعذر الاتصال بالخادم لإتمام تسجيل الخروج. جلستك الحالية ما زالت نشطة، يرجى المحاولة مجدداً.'
       );
-      setIsProcessing(false);
+      sessionMutationRef.current = false;
+      setIsMutatingSession(false);
     }
   };
 
-  const handleRevoke = async (sessionId: string) => {
-    if (!confirm('هل أنت متأكد من رغبتك في إنهاء هذه الجلسة؟ سيتم تسجيل خروج الجهاز فوراً.')) {
-      return;
-    }
+  const executeRevoke = async (sessionId: string) => {
+    if (sessionMutationRef.current) return;
 
-    setIsProcessing(true);
+    sessionMutationRef.current = true;
+    setIsMutatingSession(true);
     setActionError(null);
     setActionSuccess(null);
     try {
@@ -179,16 +199,16 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     } catch {
       setActionError('تعذر الاتصال بالخادم لإنهاء الجلسة. يرجى المحاولة لاحقاً.');
     } finally {
-      setIsProcessing(false);
+      sessionMutationRef.current = false;
+      setIsMutatingSession(false);
     }
   };
 
-  const handleRevokeOthers = async () => {
-    if (!confirm('هل أنت متأكد من رغبتك في إنهاء جميع الجلسات الأخرى؟')) {
-      return;
-    }
+  const executeRevokeOthers = async () => {
+    if (sessionMutationRef.current) return;
 
-    setIsProcessing(true);
+    sessionMutationRef.current = true;
+    setIsMutatingSession(true);
     setActionError(null);
     setActionSuccess(null);
     try {
@@ -206,14 +226,32 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     } catch {
       setActionError('تعذر الاتصال بالخادم لإنهاء الجلسات. يرجى المحاولة لاحقاً.');
     } finally {
-      setIsProcessing(false);
+      sessionMutationRef.current = false;
+      setIsMutatingSession(false);
     }
+  };
+
+  const handleLogoutCurrentSession = () => {
+    if (sessionMutationRef.current) return;
+    setConfirmSessionAction({ kind: 'logoutCurrent' });
+  };
+
+  const handleRevoke = (sessionId: string) => {
+    if (sessionMutationRef.current) return;
+    setConfirmSessionAction({ kind: 'revokeOne', sessionId });
+  };
+
+  const handleRevokeOthers = () => {
+    if (sessionMutationRef.current) return;
+    setConfirmSessionAction({ kind: 'revokeOthers' });
   };
 
   const handleRegenerateCodes = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (regeneratingRef.current) return;
+    regeneratingRef.current = true;
     setRegenError(null);
-    setIsProcessing(true);
+    setIsRegeneratingCodes(true);
     const currentGen = ++generationRef.current;
 
     try {
@@ -238,7 +276,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       setRegenError('حدث خطأ في الاتصال بالخادم. يرجى المحاولة مجدداً.');
     } finally {
       if (currentGen === generationRef.current) {
-        setIsProcessing(false);
+        regeneratingRef.current = false;
+        setIsRegeneratingCodes(false);
       }
     }
   };
@@ -246,23 +285,16 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   // Ensure full shell background isolation when recovery codes modal is open (R04-02)
   useEffect(() => {
     if (!showRegenModal) return;
-    const shellContent = document.getElementById('app-shell-content');
-    if (shellContent) {
-      shellContent.setAttribute('inert', '');
-      shellContent.setAttribute('aria-hidden', 'true');
-    }
+    registerModalLayer(regenLayerId, dialogRef.current);
     return () => {
-      if (shellContent) {
-        shellContent.removeAttribute('inert');
-        shellContent.removeAttribute('aria-hidden');
-      }
+      unregisterModalLayer(regenLayerId);
     };
-  }, [showRegenModal]);
+  }, [showRegenModal, regenLayerId]);
 
   return (
     <>
       <div
-        className="space-y-6"
+        className={showRegenModal && newCodes ? 'space-y-6 print:hidden' : 'space-y-6'}
         aria-hidden={showRegenModal ? true : undefined}
         inert={showRegenModal ? true : undefined}
       >
@@ -325,14 +357,17 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
 
         {/* MFA Management Section */}
         <section className="bg-white rounded-lg border border-[#D5DFE3] p-5 sm:p-6 shadow-sm">
-          <h2 className="text-lg font-bold text-[#172A35] mb-2">المصادقة الثنائية (MFA / 2FA)</h2>
+          <h2 className="text-lg font-bold text-[#172A35] mb-2">
+            المصادقة الثنائية (<bdi dir="ltr">MFA / 2FA</bdi>)
+          </h2>
           <p className="text-sm text-[#4D606A] mb-4">
-            حساب المالك محمي بواسطة تطبيق المصادقة الثنائية (TOTP). يلزم إدخال رمز التحقق عند كل عملية تسجيل دخول جديدة.
+            حساب المالك محمي بواسطة تطبيق المصادقة الثنائية (<bdi dir="ltr">TOTP</bdi>). يلزم إدخال رمز التحقق عند كل عملية تسجيل دخول جديدة.
           </p>
 
           <div className="flex flex-wrap items-center justify-between gap-4 p-4 bg-[#F4F6F7] rounded border border-[#D5DFE3]">
             <div className="flex items-center gap-3">
               <span
+                aria-hidden="true"
                 className={`inline-flex items-center justify-center w-8 h-8 rounded-full ${
                   actor.twoFactorVerified
                     ? 'bg-green-100 text-[#176449]'
@@ -348,7 +383,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                     : `حالة الحماية: قيد الإعداد (${actor.name})`}
                 </div>
                 <div className="text-xs text-[#4D606A]">
-                  الحساب: <bdi dir="ltr" className="break-all">{actor.email}</bdi> • تطبيق المصادقة (TOTP) + رموز الاسترداد
+                  الحساب: <bdi dir="ltr" className="break-all">{actor.email}</bdi> • تطبيق المصادقة (<bdi dir="ltr">TOTP</bdi>) + رموز الاسترداد
                 </div>
               </div>
             </div>
@@ -358,7 +393,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
               type="button"
               onClick={() => {
                 generationRef.current += 1;
-                setIsProcessing(false);
+                regeneratingRef.current = false;
+                setIsRegeneratingCodes(false);
                 setActionError(null);
                 setActionSuccess(null);
                 setNewCodes(null);
@@ -386,7 +422,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
             {sessions.filter((s) => !s.isCurrent).length > 0 && (
               <button
                 type="button"
-                disabled={isProcessing}
+                disabled={isMutatingSession}
                 onClick={handleRevokeOthers}
                 className="px-3.5 py-2 text-sm font-medium text-[#A4262C] bg-red-50 hover:bg-red-100 border border-red-200 rounded transition-colors focus:outline-none focus:ring-2 focus:ring-[#A4262C] min-h-[44px]"
               >
@@ -420,7 +456,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                       المتصفح: <bdi dir="ltr" className="break-all">{session.userAgent}</bdi>
                     </span>
                     <span className="min-w-0 break-all">
-                      عنوان IP: <bdi dir="ltr" className="break-all">{session.ipAddress}</bdi>
+                      عنوان <bdi dir="ltr">IP</bdi>: <bdi dir="ltr" className="break-all">{session.ipAddress}</bdi>
                     </span>
                     <span>
                       آخر نشاط (توقيت القاهرة): <bdi>{formatCairoDate(session.updatedAt)}</bdi>
@@ -431,7 +467,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                 {session.isCurrent ? (
                   <button
                     type="button"
-                    disabled={isProcessing}
+                    disabled={isMutatingSession}
                     onClick={handleLogoutCurrentSession}
                     className="px-3 py-2 text-xs font-medium text-[#A4262C] hover:bg-red-50 border border-[#D5DFE3] hover:border-red-300 rounded transition-colors focus:outline-none focus:ring-2 focus:ring-[#A4262C] min-h-[44px]"
                   >
@@ -440,7 +476,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                 ) : (
                   <button
                     type="button"
-                    disabled={isProcessing}
+                    disabled={isMutatingSession}
                     onClick={() => handleRevoke(session.id)}
                     className="px-3 py-2 text-xs font-medium text-[#A4262C] hover:bg-red-50 border border-[#D5DFE3] hover:border-red-300 rounded transition-colors focus:outline-none focus:ring-2 focus:ring-[#A4262C] min-h-[44px]"
                   >
@@ -461,7 +497,12 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       {showRegenModal && typeof document !== 'undefined' && createPortal(
         <div
           data-testid="recovery-codes-modal"
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 overflow-y-auto"
+          data-printable-modal={newCodes ? 'true' : undefined}
+          className={`fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 overflow-y-auto ${
+            newCodes
+              ? 'print:static print:inset-auto print:bg-white print:p-0 print:block print:overflow-visible'
+              : 'print:hidden'
+          }`}
           role="presentation"
           onClick={(e) => {
             if (e.target === e.currentTarget) {
@@ -475,24 +516,25 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
             aria-modal="true"
             aria-labelledby="regen-dialog-title"
             aria-describedby="regen-dialog-desc"
-            className="relative w-full max-w-md my-auto bg-white rounded-lg shadow-xl border border-[#D5DFE3] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            className="relative w-full max-w-md my-auto bg-white rounded-lg shadow-xl border border-[#D5DFE3] p-5 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto print:max-h-none print:overflow-visible print:shadow-none print:border-0 print:max-w-none"
           >
             <div className="flex items-center justify-between pb-2 border-b border-[#D5DFE3]">
-              <h3 id="regen-dialog-title" className="text-lg font-bold text-[#172A35]">
+              <h2 id="regen-dialog-title" className="text-lg font-bold text-[#172A35]">
                 إعادة توليد رموز الاسترداد
-              </h3>
+              </h2>
               <button
                 type="button"
                 onClick={closeRegenModal}
                 aria-label="إغلاق النافذة"
-                className="text-[#4D606A] hover:text-[#172A35] rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="text-[#4D606A] hover:text-[#172A35] rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B] print:hidden"
               >
-                ✕
+                <span aria-hidden="true">✕</span>
               </button>
             </div>
 
             {regenError && (
               <div
+                id="regen-codes-error"
                 role="alert"
                 aria-live="assertive"
                 className="p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2"
@@ -502,7 +544,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
             )}
 
             {!newCodes ? (
-              <form onSubmit={handleRegenerateCodes} className="space-y-4">
+              <form onSubmit={handleRegenerateCodes} noValidate className="space-y-4">
                 <p id="regen-dialog-desc" className="text-sm text-[#4D606A]">
                   لأسباب أمنية، يلزم تأكيد كلمة المرور الحالية قبل إلغاء الرموز السابقة وإصدار رموز جديدة.
                 </p>
@@ -519,6 +561,8 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                     autoFocus={!newCodes}
                     value={passwordForCodes}
                     onChange={(e) => setPasswordForCodes(e.target.value)}
+                    aria-invalid={Boolean(regenError)}
+                    aria-describedby={regenError ? 'regen-codes-error' : undefined}
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
                 </div>
@@ -533,17 +577,17 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                   </button>
                   <button
                     type="submit"
-                    disabled={isProcessing}
+                    disabled={isRegeneratingCodes}
                     className="px-4 py-2 text-sm text-white bg-[#14566B] hover:bg-[#0f4354] disabled:opacity-50 font-medium rounded min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   >
-                    {isProcessing ? 'جارٍ التحقق...' : 'توليد رموز جديدة'}
+                    {isRegeneratingCodes ? 'جارٍ التحقق...' : 'توليد رموز جديدة'}
                   </button>
                 </div>
               </form>
             ) : (
               <div className="space-y-4">
                 <p id="regen-dialog-desc" className="text-sm text-[#176449] font-medium">
-                  تم إلغاء الرموز القديمة وتوليد 10 رموز جديدة صالحة للاستخدام مرة واحدة:
+                  تم إلغاء الرموز القديمة وتوليد {newCodes.length} رموز جديدة صالحة للاستخدام مرة واحدة:
                 </p>
 
                 <div
@@ -567,7 +611,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                   </p>
                 </div>
 
-                <div className="flex justify-end pt-2">
+                <div className="flex justify-end pt-2 print:hidden">
                   <button
                     ref={dismissCodesButtonRef}
                     type="button"
@@ -583,6 +627,34 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
         </div>,
         document.getElementById('app-shell-modal-root') ?? document.body
       )}
+
+      <ConfirmModal
+        isOpen={Boolean(confirmSessionAction)}
+        title={
+          confirmSessionAction?.kind === 'logoutCurrent'
+            ? 'تأكيد تسجيل الخروج'
+            : confirmSessionAction?.kind === 'revokeOthers'
+            ? 'إنهاء جميع الجلسات الأخرى'
+            : 'تأكيد إنهاء الجلسة'
+        }
+        message={
+          confirmSessionAction?.kind === 'logoutCurrent'
+            ? 'هل ترغب في تسجيل الخروج من هذا الجهاز؟'
+            : confirmSessionAction?.kind === 'revokeOthers'
+            ? 'هل أنت متأكد من رغبتك في إنهاء جميع الجلسات الأخرى؟'
+            : 'هل أنت متأكد من رغبتك في إنهاء هذه الجلسة؟ سيتم تسجيل خروج الجهاز فوراً.'
+        }
+        confirmLabel={confirmSessionAction?.kind === 'logoutCurrent' ? 'تسجيل الخروج' : 'إنهاء'}
+        onCancel={() => setConfirmSessionAction(null)}
+        onConfirm={() => {
+          const pending = confirmSessionAction;
+          setConfirmSessionAction(null);
+          if (!pending) return;
+          if (pending.kind === 'logoutCurrent') void executeLogoutCurrentSession();
+          else if (pending.kind === 'revokeOthers') void executeRevokeOthers();
+          else void executeRevoke(pending.sessionId);
+        }}
+      />
     </>
   );
 }

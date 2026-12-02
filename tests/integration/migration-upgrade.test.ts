@@ -145,14 +145,22 @@ describe('Historical identity data upgrade (R14 retained-data evidence)', () => 
         expect(deployed.status, deployed.stderr).toBe(0);
 
         const t12Mig = await db.pool.query(
-          `SELECT migration_name, finished_at FROM _prisma_migrations WHERE migration_name IN ($1, $2) ORDER BY migration_name`,
-          ['20261126000000_t12_document_versions_and_links', '20261126010000_t12_fk_index_hygiene']
+          `SELECT migration_name, finished_at, applied_steps_count FROM _prisma_migrations WHERE migration_name IN ($1, $2, $3) ORDER BY migration_name`,
+          [
+            '20261126000000_t12_document_versions_and_links',
+            '20261126010000_t12_fk_index_hygiene',
+            '20261126020000_t01_t12_audit_hardening',
+          ]
         );
-        expect(t12Mig.rows).toHaveLength(2);
-        expect(t12Mig.rows[0].migration_name).toBe('20261126000000_t12_document_versions_and_links');
-        expect(t12Mig.rows[0].finished_at).not.toBeNull();
-        expect(t12Mig.rows[1].migration_name).toBe('20261126010000_t12_fk_index_hygiene');
-        expect(t12Mig.rows[1].finished_at).not.toBeNull();
+        expect(t12Mig.rows).toHaveLength(3);
+        for (const row of t12Mig.rows as Array<{
+          migration_name: string;
+          finished_at: Date | null;
+          applied_steps_count: number;
+        }>) {
+          expect(row.finished_at).not.toBeNull();
+          expect(row.applied_steps_count).toBeGreaterThan(0);
+        }
 
         const t12Cols = await db.pool.query(`
           SELECT table_name, column_name
@@ -338,75 +346,92 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
     // 1. Create a fresh dedicated database with pre-existing sentinel data
     const conflictDb = await createDedicatedTestDatabase();
 
-    const client = await conflictDb.pool.connect();
     try {
-      await client.query(`
-        CREATE TABLE sentinel_pre_existing (
-          id SERIAL PRIMARY KEY,
-          data TEXT NOT NULL
-        );
-        INSERT INTO sentinel_pre_existing (data) VALUES ('PRE_EXISTING_DATA_RETAINED');
+      const client = await conflictDb.pool.connect();
+      try {
+        await client.query(`
+          CREATE TABLE sentinel_pre_existing (
+            id SERIAL PRIMARY KEY,
+            data TEXT NOT NULL
+          );
+          INSERT INTO sentinel_pre_existing (data) VALUES ('PRE_EXISTING_DATA_RETAINED');
+        `);
+
+        // 2. Pre-create a conflicting table that clashes with migration schema
+        await client.query(`
+          CREATE TABLE "user" (
+            id SERIAL PRIMARY KEY,
+            conflicting_column TEXT NOT NULL
+          );
+        `);
+      } finally {
+        client.release();
+      }
+
+      // 3. Attempt execution of canonical baseline entry point; must fail fast
+      await expect(
+        runIdentityBaseline({ targetUrl: conflictDb.url, silent: true })
+      ).rejects.toThrow();
+
+      // 4. Verify baseline history was NOT recorded in Prisma history table
+      const migTableRes = await conflictDb.pool.query(`
+        SELECT table_name FROM information_schema.tables
+        WHERE table_schema = 'public' AND table_name = '_prisma_migrations';
       `);
-
-      // 2. Pre-create a conflicting table that clashes with migration schema
-      await client.query(`
-        CREATE TABLE "user" (
-          id SERIAL PRIMARY KEY,
-          conflicting_column TEXT NOT NULL
+      if (migTableRes.rows.length > 0) {
+        const historyRows = await conflictDb.pool.query(
+          'SELECT * FROM _prisma_migrations WHERE migration_name = $1',
+          ['20261111000000_init_auth']
         );
-      `);
-    } finally {
-      client.release();
-    }
+        expect(historyRows.rows.length).toBe(0);
+      }
 
-    // 3. Attempt execution of canonical baseline entry point; must fail fast
-    await expect(
-      runIdentityBaseline({ targetUrl: conflictDb.url, silent: true })
-    ).rejects.toThrow();
+      // 5. Verify pre-existing sentinel data was NOT damaged or lost
+      const sentinelCheck = await conflictDb.pool.query('SELECT * FROM sentinel_pre_existing');
+      expect(sentinelCheck.rows.length).toBe(1);
+      expect(sentinelCheck.rows[0].data).toBe('PRE_EXISTING_DATA_RETAINED');
 
-    // 4. Verify baseline history was NOT recorded in Prisma history table
-    const migTableRes = await conflictDb.pool.query(`
-      SELECT table_name FROM information_schema.tables 
-      WHERE table_schema = 'public' AND table_name = '_prisma_migrations';
-    `);
-    if (migTableRes.rows.length > 0) {
-      const historyRows = await conflictDb.pool.query(
-        'SELECT * FROM _prisma_migrations WHERE migration_name = $1',
-        ['20261111000000_init_auth']
+      // 6. Recovery: Resolve the conflict by dropping the conflicting incompatible table
+      const resolveClient = await conflictDb.pool.connect();
+      try {
+        await resolveClient.query('DROP TABLE "user";');
+      } finally {
+        resolveClient.release();
+      }
+
+      // 7. Re-execute canonical baseline entry point; must succeed
+      const recoveryResult = await runIdentityBaseline({
+        targetUrl: conflictDb.url,
+        silent: true,
+      });
+      expect(recoveryResult.success).toBe(true);
+
+      const recDeploy = runPrismaCli(['migrate', 'deploy'], conflictDb.url);
+      expect(recDeploy.status).toBe(0);
+      expect(recDeploy.stdout).toContain('No pending migrations to apply');
+
+      // Verify deployed forward migrations recorded applied_steps_count > 0
+      const deployedRows = await conflictDb.pool.query<{
+        migration_name: string;
+        applied_steps_count: number;
+      }>(
+        `SELECT migration_name, applied_steps_count
+         FROM _prisma_migrations
+         WHERE migration_name > '20261114000000_credential_version'
+         ORDER BY migration_name;`
       );
-      expect(historyRows.rows.length).toBe(0);
-    }
+      expect(deployedRows.rows.length).toBeGreaterThan(0);
+      for (const row of deployedRows.rows) {
+        expect(row.applied_steps_count, row.migration_name).toBeGreaterThan(0);
+      }
 
-    // 5. Verify pre-existing sentinel data was NOT damaged or lost
-    const sentinelCheck = await conflictDb.pool.query('SELECT * FROM sentinel_pre_existing');
-    expect(sentinelCheck.rows.length).toBe(1);
-    expect(sentinelCheck.rows[0].data).toBe('PRE_EXISTING_DATA_RETAINED');
-
-    // 6. Recovery: Resolve the conflict by dropping the conflicting incompatible table
-    const resolveClient = await conflictDb.pool.connect();
-    try {
-      await resolveClient.query('DROP TABLE "user";');
+      // Sentinel data intact after recovery
+      const sentinelFinal = await conflictDb.pool.query('SELECT * FROM sentinel_pre_existing');
+      expect(sentinelFinal.rows.length).toBe(1);
+      expect(sentinelFinal.rows[0].data).toBe('PRE_EXISTING_DATA_RETAINED');
     } finally {
-      resolveClient.release();
+      await conflictDb.drop().catch(() => {});
     }
-
-    // 7. Re-execute canonical baseline entry point; must succeed
-    const recoveryResult = await runIdentityBaseline({
-      targetUrl: conflictDb.url,
-      silent: true,
-    });
-    expect(recoveryResult.success).toBe(true);
-
-    const recDeploy = runPrismaCli(['migrate', 'deploy'], conflictDb.url);
-    expect(recDeploy.status).toBe(0);
-    expect(recDeploy.stdout).toContain('No pending migrations to apply');
-
-    // Sentinel data intact after recovery
-    const sentinelFinal = await conflictDb.pool.query('SELECT * FROM sentinel_pre_existing');
-    expect(sentinelFinal.rows.length).toBe(1);
-    expect(sentinelFinal.rows[0].data).toBe('PRE_EXISTING_DATA_RETAINED');
-
-    await conflictDb.drop();
   }, 60000);
 
   it('proves database is fully operational after upgrade: provisions owner, completes 2FA, and issues verified session', async () => {
@@ -431,9 +456,13 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
 
     // 3. Authenticate via protocol endpoints
     const authBase = getEnv().BETTER_AUTH_URL;
+    const authOrigin = new URL(authBase).origin;
     const signInReq = new NextRequest(`${authBase}/api/auth/sign-in/email`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: {
+        'content-type': 'application/json',
+        origin: authOrigin,
+      },
       body: JSON.stringify({
         email: 'upgrade.owner@office.eg',
         password: 'UpgradedOwnerPass2026!',
@@ -454,6 +483,7 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        origin: authOrigin,
         cookie: tfCookie!.split(';')[0],
       },
       body: JSON.stringify({ code: freshCode }),
@@ -1132,10 +1162,10 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(deployRes.stdout).toContain('No pending migrations to apply');
 
       // 7. Verify atomic trigger trg_account_password_sync_credential_version:
-      // Insert companion verification record
+      // Insert companion verification record (user-scoped format: 2fa-cred-ver-<userId>-<token>)
       await upgradeDb.pool.query(`
         INSERT INTO "verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt")
-        VALUES ('ver-companion-1', '2fa-cred-ver-usr-preexisting-1', 'dummy-token', NOW() + interval '1 day', NOW(), NOW());
+        VALUES ('ver-companion-1', '2fa-cred-ver-usr-preexisting-1-tok1', 'dummy-token', NOW() + interval '1 day', NOW(), NOW());
       `);
 
       // Update account password
@@ -1152,7 +1182,7 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       expect(sessionAfterUpdate.rows.length).toBe(0);
 
       // Assert companion verification was purged
-      const verAfterUpdate = await upgradeDb.pool.query('SELECT * FROM "verification" WHERE identifier = $1', ['2fa-cred-ver-usr-preexisting-1']);
+      const verAfterUpdate = await upgradeDb.pool.query('SELECT * FROM "verification" WHERE identifier = $1', ['2fa-cred-ver-usr-preexisting-1-tok1']);
       expect(verAfterUpdate.rows.length).toBe(0);
 
       // 8. Verify trigger trg_session_set_credential_version:
@@ -1357,6 +1387,197 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       }
     } finally {
       await reproDb.drop().catch(() => {});
+    }
+  }, 60000);
+
+  it('verifies 20261126020000_t01_t12_audit_hardening triggers, indexes, constraints, and cross-user 2fa-cred-ver isolation', async () => {
+    const hardeningDb = await createDedicatedTestDatabase();
+    try {
+      const deployRes = runPrismaCli(['migrate', 'deploy'], hardeningDb.url);
+      expect(deployRes.status, deployRes.stderr).toBe(0);
+
+      const migRows = await hardeningDb.pool.query<{
+        migration_name: string;
+        applied_steps_count: number;
+      }>(
+        `SELECT migration_name, applied_steps_count
+         FROM _prisma_migrations
+         WHERE finished_at IS NOT NULL
+         ORDER BY migration_name;`
+      );
+      expect(migRows.rows.some((r) => r.migration_name === '20261126020000_t01_t12_audit_hardening')).toBe(true);
+      for (const row of migRows.rows) {
+        expect(row.applied_steps_count, row.migration_name).toBeGreaterThan(0);
+      }
+
+      // 1. Immutability triggers on audit_event, matter_note_revision, hearing_result
+      const immTrgRes = await hardeningDb.pool.query<{ tgname: string }>(
+        `SELECT tgname FROM pg_trigger
+         WHERE tgname IN (
+           'trg_audit_event_immutable',
+           'trg_matter_note_revision_immutable',
+           'trg_hearing_result_reject_update',
+           'trg_hearing_result_truncate'
+         )
+         ORDER BY tgname;`
+      );
+      expect(immTrgRes.rows.map((r) => r.tgname)).toEqual([
+        'trg_audit_event_immutable',
+        'trg_hearing_result_reject_update',
+        'trg_hearing_result_truncate',
+        'trg_matter_note_revision_immutable',
+      ]);
+
+      // 2. Hardening indexes
+      const expectedIndexes = [
+        'communication_note_matterId_idx',
+        'document_tags_gin_idx',
+        'hearing_result_supersedes_result_id_idx',
+        'hearing_supersedes_hearing_id_idx',
+        'job_run_reminder_pending_due_idx',
+        'job_run_reminder_running_lease_idx',
+        'reminder_delivery_job_run_id_idx',
+        'reminder_delivery_rule_id_idx',
+        'reminder_delivery_unread_inbox_idx',
+      ];
+      const idxRes = await hardeningDb.pool.query<{ indexname: string }>(
+        `SELECT indexname FROM pg_indexes
+         WHERE schemaname = 'public' AND indexname = ANY($1::text[])
+         ORDER BY indexname;`,
+        [expectedIndexes]
+      );
+      expect(idxRes.rows.map((r) => r.indexname)).toEqual(expectedIndexes);
+
+      // 3. Hardening constraints
+      const expectedConstraints = [
+        'communication_note_matterId_fkey',
+        'deadline_cancelled_fields_check',
+        'deadline_completed_fields_check',
+        'file_code_sequence_nextval_positive_check',
+        'file_code_sequence_year_range_check',
+        'hearing_link_distinct_hearings_check',
+        'hearing_no_self_supersede_check',
+        'hearing_result_decision_document_id_fkey',
+        'hearing_result_no_self_supersede_check',
+        'hearing_result_revision_positive_check',
+        'matter_archive_status_parity_check',
+        'matter_closing_date_after_opening_date_check',
+        'proceeding_no_self_parent_check',
+        'task_child_requires_matter_check',
+        'upload_attempt_idempotency_record_id_fkey',
+      ];
+      const conRes = await hardeningDb.pool.query<{ conname: string }>(
+        `SELECT conname FROM pg_constraint
+         WHERE conname = ANY($1::text[])
+         ORDER BY conname;`,
+        [expectedConstraints]
+      );
+      expect(conRes.rows.map((r) => r.conname)).toEqual(expectedConstraints);
+
+      // Spot-check runtime enforcement of audit_event immutability and CHECK constraints
+      await hardeningDb.pool.query(
+        `INSERT INTO "audit_event" ("id", "userId", "action", "entityType", "entityId")
+         VALUES ('aud-hard-1', 'u-1', 'TEST_AUDIT', 'User', 'u-1');`
+      );
+      await expect(
+        hardeningDb.pool.query(`UPDATE "audit_event" SET "action" = 'MUTATED' WHERE "id" = 'aud-hard-1';`)
+      ).rejects.toThrow(/immutable/i);
+
+      await expect(
+        hardeningDb.pool.query(
+          `INSERT INTO "matter" ("id", "fileCode", "title", "kind", "status", "archivedAt", "createdById", "updatedById", "updatedAt")
+           VALUES ('m-bad-arch', 'LO-2027-BAD1', 'أرشفة متضاربة', 'LITIGATION', 'ACTIVE', NOW(), 'u-1', 'u-1', NOW());`
+        )
+      ).rejects.toThrow(/matter_archive_status_parity_check/);
+
+      await expect(
+        hardeningDb.pool.query(
+          `INSERT INTO "file_code_sequence" ("year", "nextVal", "updatedAt") VALUES (1999, 1, NOW());`
+        )
+      ).rejects.toThrow(/file_code_sequence_year_range_check/);
+
+      // 4. Cross-user isolation of trg_account_password_sync_credential_version
+      await hardeningDb.pool.query(`
+        INSERT INTO "user" ("id", "name", "email", "emailVerified", "role", "credentialVersion", "createdAt", "updatedAt")
+        VALUES
+          ('usr-iso-a', 'User A', 'iso.a@office.eg', true, 'OWNER', 1, NOW(), NOW()),
+          ('usr-iso-b', 'User B', 'iso.b@office.eg', true, 'MAINTAINER', 1, NOW(), NOW());
+        INSERT INTO "account" ("id", "userId", "accountId", "providerId", "password", "createdAt", "updatedAt")
+        VALUES
+          ('acc-iso-a', 'usr-iso-a', 'usr-iso-a', 'credential', 'hash-a-v1', NOW(), NOW()),
+          ('acc-iso-b', 'usr-iso-b', 'usr-iso-b', 'credential', 'hash-b-v1', NOW(), NOW());
+        INSERT INTO "verification" ("id", "identifier", "value", "expiresAt", "createdAt", "updatedAt")
+        VALUES
+          ('ver-iso-a', '2fa-cred-ver-usr-iso-a-tokA', '1', NOW() + interval '1 hour', NOW(), NOW()),
+          ('ver-iso-b', '2fa-cred-ver-usr-iso-b-tokB', '1', NOW() + interval '1 hour', NOW(), NOW());
+      `);
+
+      await hardeningDb.pool.query(
+        `UPDATE "account" SET "password" = 'hash-b-v2' WHERE "id" = 'acc-iso-b';`
+      );
+
+      const remainingVerifs = await hardeningDb.pool.query<{ identifier: string }>(
+        `SELECT "identifier" FROM "verification" WHERE "identifier" LIKE '2fa-cred-ver-%' ORDER BY "identifier";`
+      );
+      expect(remainingVerifs.rows.map((r) => r.identifier)).toEqual(['2fa-cred-ver-usr-iso-a-tokA']);
+
+      // 5. Runtime checks: trg_hearing_result_reject_update (direct UPDATE blocked, cascade DELETE allowed),
+      //    trg_matter_note_revision_immutable (UPDATE/TRUNCATE blocked), deadline & task CHECKs
+      await hardeningDb.pool.query(`
+        INSERT INTO "party" ("id", "kind", "name", "nameNormalized", "createdById", "updatedById", "updatedAt")
+        VALUES ('p-hr-1', 'PERSON', 'طرف اختبار الجلسات', 'طرف اختبار الجلسات', 'u-1', 'u-1', NOW());
+        INSERT INTO "court" ("id", "name", "createdById", "updatedById", "updatedAt")
+        VALUES ('c-hr-1', 'محكمة اختبار النتائج', 'u-1', 'u-1', NOW());
+        INSERT INTO "matter" ("id", "fileCode", "title", "kind", "status", "createdById", "updatedById", "updatedAt")
+        VALUES ('m-hr-1', 'LO-2027-HR1', 'ملف اختبار نتيجة الجلسة', 'LITIGATION', 'ACTIVE', 'u-1', 'u-1', NOW());
+        INSERT INTO "proceeding" ("id", "matterId", "courtId", "instance", "numberText", "yearLabel", "registerType", "status", "createdById", "updatedById", "updatedAt")
+        VALUES ('pr-hr-1', 'm-hr-1', 'c-hr-1', 'FIRST_INSTANCE', '501', '2027', 'مدني', 'ACTIVE', 'u-1', 'u-1', NOW());
+        INSERT INTO "hearing" ("id", "proceeding_id", "hearing_date", "created_by_id", "updated_by_id", "updated_at")
+        VALUES ('h-hr-1', 'pr-hr-1', '2027-07-01', 'u-1', 'u-1', NOW());
+        INSERT INTO "hearing_result" ("id", "hearing_id", "decision_text", "summary", "next_date_disposition", "recorded_at", "revision", "supersedes_result_id", "updated_at", "created_by_id", "updated_by_id")
+        VALUES ('hr-1', 'h-hr-1', 'تأجيل للاطلاع', 'نتيجة أولى', 'NONE', NOW(), 1, NULL, NOW(), 'u-1', 'u-1'),
+               ('hr-2', 'h-hr-1', 'تأجيل للمذكرات', 'نتيجة مصححة', 'NONE', NOW(), 2, 'hr-1', NOW(), 'u-1', 'u-1');
+      `);
+      await expect(
+        hardeningDb.pool.query(`UPDATE "hearing_result" SET "summary" = 'تعديل مرفوض' WHERE "id" = 'hr-2';`)
+      ).rejects.toThrow(/immutable/i);
+      await expect(
+        hardeningDb.pool.query(`UPDATE "hearing_result" SET "supersedes_result_id" = NULL WHERE "id" = 'hr-2';`)
+      ).rejects.toThrow(/immutable/i);
+      await hardeningDb.pool.query(`DELETE FROM "hearing_result" WHERE "id" = 'hr-1';`);
+      const hr2AfterCascade = await hardeningDb.pool.query<{ supersedes_result_id: string | null }>(
+        `SELECT "supersedes_result_id" FROM "hearing_result" WHERE "id" = 'hr-2';`
+      );
+      expect(hr2AfterCascade.rows[0]?.supersedes_result_id).toBeNull();
+
+      await hardeningDb.pool.query(`
+        INSERT INTO "matter_note_revision" ("id", "matterId", "version", "notes", "changedById", "createdAt")
+        VALUES ('mnr-1', 'm-hr-1', 1, 'ملاحظة أولى', 'u-1', NOW());
+      `);
+      await expect(
+        hardeningDb.pool.query(`UPDATE "matter_note_revision" SET "notes" = 'محرف' WHERE "id" = 'mnr-1';`)
+      ).rejects.toThrow(/immutable/i);
+      await expect(
+        hardeningDb.pool.query(`TRUNCATE TABLE "matter_note_revision";`)
+      ).rejects.toThrow(/immutable/i);
+
+      await expect(
+        hardeningDb.pool.query(`
+          INSERT INTO "deadline" ("id", "matter_id", "title", "status", "source", "basis_notes", "due_date", "created_by_id", "updated_by_id", "updated_at")
+          VALUES ('dl-bad-comp', 'm-hr-1', 'ميعاد مكتمل ناقص', 'COMPLETED', 'مصدر', 'أساس', '2027-07-05', 'u-1', 'u-1', NOW());
+        `)
+      ).rejects.toThrow(/deadline_completed_fields_check/);
+
+      await expect(
+        hardeningDb.pool.query(`
+          INSERT INTO "task" ("id", "title", "status", "hearing_id", "created_by_id", "updated_by_id", "updated_at")
+          VALUES ('tsk-bad-parent', 'مهمة بدون ملف', 'OPEN', 'h-hr-1', 'u-1', 'u-1', NOW());
+        `)
+      ).rejects.toThrow(/task_child_requires_matter_check/);
+    } finally {
+      await hardeningDb.drop().catch((err) => {
+        console.warn('hardeningDb.drop() failed:', err);
+      });
     }
   }, 60000);
 });

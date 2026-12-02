@@ -292,12 +292,20 @@ describe('Test Database Isolation & Pool Construction Helpers (Phase A)', () => 
       /at most 63 characters/
     );
 
-    // 3. Valid bounded name (<= 63 chars) passes regex validation
-    // (createDedicatedTestDatabase will attempt connection to testDbUrl, confirming syntax check passed)
+    // 3. Valid bounded name (<= 63 chars) passes regex & env validation
+    // (createDedicatedTestDatabase will attempt connection to valid_db_test, confirming validation passed)
     const validBounded = `${'a'.repeat(30)}_test`; // 35 chars
-    // Syntax validation passes, error thrown only at connection attempt
-    await expect(createDedicatedTestDatabase(validBounded, {
-      TEST_DATABASE_URL: 'postgresql://invalid_host:5432/test?connect_timeout=1',
-    })).rejects.not.toThrow(/Dedicated test database name must be alphanumeric/);
+    // Syntax and test-DB naming validation pass; error is thrown only at connection attempt
+    let caughtError: unknown;
+    try {
+      await createDedicatedTestDatabase(validBounded, {
+        TEST_DATABASE_URL: 'postgresql://invalid_host:5432/valid_db_test?connect_timeout=1',
+      });
+    } catch (err) {
+      caughtError = err;
+    }
+    expect(caughtError).toBeDefined();
+    expect(caughtError).not.toBeInstanceOf(EnvironmentValidationError);
+    expect((caughtError as Error).message).not.toMatch(/Dedicated test database name must be alphanumeric/);
   });
 });

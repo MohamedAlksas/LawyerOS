@@ -6,6 +6,7 @@ import type { DocumentType } from '@prisma/client';
 import { test, expect } from '@playwright/test';
 import { hashPassword } from 'better-auth/crypto';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { normalizeArabicText } from '@/lib/normalization';
 import {
   ADR_0003_POLICY_CODE,
@@ -38,8 +39,6 @@ import {
 import { buildSyntheticPdf, buildSyntheticPng } from '../helpers/synthetic-files';
 import { formatCairoOffsetYmd, getCairoYear } from '../helpers/cairo-test-date';
 
-const prisma = getPrismaClient();
-
 function resolveE2EStorageRoot(): string {
   return (
     process.env.T12_E2E_STORAGE_ROOT ||
@@ -63,6 +62,7 @@ async function seedReadyDocumentInDb(opts: {
   originalLocation?: string | null;
   versions: Array<{ filename: string; mime: 'application/pdf' | 'image/png'; bytes: Buffer }>;
 }): Promise<{ documentId: string; versionIds: string[] }> {
+  const prisma = getPrismaClient();
   const storage = createLocalDocumentStorage(resolveE2EStorageRoot());
   const documentId = randomUUID();
   const versionIds: string[] = [];
@@ -132,6 +132,7 @@ async function cleanupScopedT12Data(opts: {
   courtIds?: string[];
   documentIds?: string[];
 }) {
+  const prisma = getPrismaClient();
   const storage = createLocalDocumentStorage(resolveE2EStorageRoot());
 
   if (opts.matterIds && opts.matterIds.length > 0) {
@@ -265,6 +266,7 @@ test.describe('T12 E2E: Document Versions, Paper Originals, Links & Search', () 
   const createdCourtIds: string[] = [];
 
   test.beforeAll(async () => {
+    const prisma = getPrismaClient();
     setupTestEncryptionKeys();
     owner = await seedT04Owner({ label: `t12-${runId}`, name: `طارق المحامي T12 ${runId}` });
 
@@ -289,11 +291,13 @@ test.describe('T12 E2E: Document Versions, Paper Originals, Links & Search', () 
     if (owner?.id) {
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   test('T12-TC-01 & T12-TC-03: Add v2, download v1 from history, preserve dirty metadata, retry duplicate confirm, and toggle originalPresent @t12 @documents', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const localMatterIds: string[] = [];
     const localDocIds: string[] = [];
     const currentYear = String(getCairoYear());
@@ -494,6 +498,7 @@ test.describe('T12 E2E: Document Versions, Paper Originals, Links & Search', () 
     page,
     browser,
   }, testInfo) => {
+    const prisma = getPrismaClient();
     const baseURL = testInfo.project.use.baseURL!;
     const localMatterIds: string[] = [];
     const localDocIds: string[] = [];
@@ -677,6 +682,7 @@ test.describe('T12 E2E: Document Versions, Paper Originals, Links & Search', () 
   test('T12-TC-04 UI: Link READY documents from POA, Hearing Result, and Deadline forms, preserve archived links, and support updateAndConfirm @t12 @documents', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const localMatterIds: string[] = [];
     const localPartyIds: string[] = [];
     const localDocIds: string[] = [];
@@ -1098,6 +1104,7 @@ test.describe('T12 E2E: Document Versions, Paper Originals, Links & Search', () 
   test('T12-TC-07: Keyboard nav, failed candidate Arabic error preserving prior version, 390/768/1440px + 200% zoom, and privacy @t12 @documents @responsive @a11y', async ({
     page,
   }, testInfo) => {
+    const prisma = getPrismaClient();
     const width = testInfo.project.use.viewport?.width ?? 1440;
     const tag = `${runId}-w${width}`;
     const currentYear = String(getCairoYear());

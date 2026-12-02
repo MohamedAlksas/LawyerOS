@@ -142,7 +142,9 @@ export async function regenerateBackupCodesAction(
       if (
         err.code === 'UNAUTHENTICATED' ||
         err.code === 'SESSION_EXPIRED' ||
-        err.code === 'SESSION_INACTIVE'
+        err.code === 'SESSION_INACTIVE' ||
+        err.code === 'MFA_REQUIRED' ||
+        (err.code as string) === 'ACCOUNT_DISABLED'
       ) {
         return {
           success: false,

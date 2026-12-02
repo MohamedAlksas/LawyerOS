@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { test, expect } from '@playwright/test';
 import { hashPassword } from 'better-auth/crypto';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
 import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
@@ -38,8 +39,6 @@ import {
  *              390/768/1440 responsive screenshots, print view, and browser storage privacy
  */
 
-const prisma = getPrismaClient();
-
 async function cleanupScopedT09Data(opts: {
   ownerIds?: string[];
   matterIds?: string[];
@@ -49,6 +48,7 @@ async function cleanupScopedT09Data(opts: {
   deadlineIds?: string[];
   hearingIds?: string[];
 }) {
+  const prisma = getPrismaClient();
   const deadlineIds = new Set(opts.deadlineIds ?? []);
   const taskIds = new Set(opts.taskIds ?? []);
   const hearingIds = new Set(opts.hearingIds ?? []);
@@ -81,6 +81,11 @@ async function cleanupScopedT09Data(opts: {
   if (allDeadlineIds.length > 0) {
     await prisma.jobRun.deleteMany({
       where: { sourceType: 'Deadline', sourceId: { in: allDeadlineIds } },
+    });
+  }
+  if (allTaskIds.length > 0) {
+    await prisma.jobRun.deleteMany({
+      where: { sourceType: 'Task', sourceId: { in: allTaskIds } },
     });
   }
   if (allHearingIds.length > 0) {
@@ -135,6 +140,7 @@ async function seedOwnedMatterAndProceeding(params: {
   numberText?: string | null;
   yearLabel?: string | null;
 }) {
+  const prisma = getPrismaClient();
   const matter = await prisma.matter.create({
     data: {
       fileCode: params.fileCode,
@@ -186,6 +192,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   const createdDeadlineIds: string[] = [];
 
   test.beforeAll(async () => {
+    const prisma = getPrismaClient();
     setupTestEncryptionKeys();
     owner = await seedT04Owner({ label: `t09-${runId}`, name: `أحمد المحامي ${runId}` });
 
@@ -225,6 +232,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       deadlineIds: createdDeadlineIds,
     });
     await deleteT04Owner(owner.id);
+    await closeDbPool();
   });
 
   /**
@@ -235,6 +243,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   test('T09-TC-01: Draft deadline validation and explicit manual confirmation @t09 @deadlines', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const { matter, proceeding } = await seedOwnedMatterAndProceeding({
       ownerId: owner.id,
       partyId: testPartyId,
@@ -281,6 +290,8 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
     const confirmBtn = page.getByTestId('confirm-deadline-button');
     await expect(confirmBtn).toHaveText('راجعت الموعد واعتمدته');
 
+    const targetDueDate = formatCairoOffsetYmd(30);
+
     // Missing date -> rejected
     await confirmBtn.click();
     await expect(page.getByTestId('deadline-form-error')).toContainText(
@@ -288,7 +299,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
     );
 
     // Fill date, missing source -> rejected
-    await page.getByTestId('deadline-date-input').fill(formatCairoOffsetYmd(30));
+    await page.getByTestId('deadline-date-input').fill(targetDueDate);
     await confirmBtn.click();
     await expect(page.getByTestId('deadline-form-error')).toContainText(
       'مصدر الموعد القانوني مطلوب للاعتماد'
@@ -332,7 +343,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
 
     const updated = await prisma.deadline.findUniqueOrThrow({ where: { id: draftDeadline.id } });
     expect(updated.status).toBe('CONFIRMED');
-    expect(updated.dueDate?.toISOString().slice(0, 10)).toBe(formatCairoOffsetYmd(30));
+    expect(updated.dueDate?.toISOString().slice(0, 10)).toBe(targetDueDate);
     expect(updated.confirmedById).toBe(owner.id);
     expect(updated.confirmedByName).toBe(owner.name);
     expect(updated.confirmedAt).not.toBeNull();
@@ -358,6 +369,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   test('T09-TC-03: Task creation/completion independence and explicit deadline completion @t09 @tasks', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const { matter, proceeding } = await seedOwnedMatterAndProceeding({
       ownerId: owner.id,
       partyId: testPartyId,
@@ -367,12 +379,15 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
     });
     createdMatterIds.push(matter.id);
 
+    const confirmedDueDate = formatCairoOffsetYmd(40);
+    const targetCompletionDate = formatCairoOffsetYmd(35);
+
     const confirmedDeadline = await prisma.deadline.create({
       data: {
         matterId: matter.id,
         proceedingId: proceeding.id,
         title: `تقديم مذكرة الرد النهائية ${runId}`,
-        dueDate: new Date(`${formatCairoOffsetYmd(40)}T00:00:00.000Z`),
+        dueDate: new Date(`${confirmedDueDate}T00:00:00.000Z`),
         dueTime: null,
         source: 'قرار المحكمة بالجلسة السابقة',
         basisNotes: 'أجل مسجل بمحضر الجلسة',
@@ -391,7 +406,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
         jobType: 'REMINDER_DELIVERY',
         sourceType: 'Deadline',
         sourceId: confirmedDeadline.id,
-        scheduledAt: new Date(`${formatCairoOffsetYmd(40)}T00:00:00.000Z`),
+        scheduledAt: new Date(`${confirmedDueDate}T00:00:00.000Z`),
         status: 'PENDING',
         deduplicationKey: `t09_tc03_${confirmedDeadline.id}`,
         payload: { deadlineId: confirmedDeadline.id },
@@ -463,7 +478,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       'تاريخ تنفيذ الإجراء القانوني مطلوب'
     );
 
-    await page.getByTestId('deadline-completion-date-input').fill(formatCairoOffsetYmd(35));
+    await page.getByTestId('deadline-completion-date-input').fill(targetCompletionDate);
     await page.getByTestId('deadline-completion-submit-button').click();
 
     await expect(completedSection.getByTestId(`deadline-card-${confirmedDeadline.id}`)).toBeVisible();
@@ -475,7 +490,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       where: { id: confirmedDeadline.id },
     });
     expect(finalDeadline.status).toBe('COMPLETED');
-    expect(finalDeadline.completedDate?.toISOString().slice(0, 10)).toBe(formatCairoOffsetYmd(35));
+    expect(finalDeadline.completedDate?.toISOString().slice(0, 10)).toBe(targetCompletionDate);
     expect(finalDeadline.completionDescription).toBe('تم إيداع المذكرة بالسكرتارية برقم 412');
     expect(finalDeadline.completedById).toBe(owner.id);
 
@@ -502,6 +517,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   test('T09-TC-04: Cairo DST & midnight boundaries align identically in Cairo and NY browsers @dst @timezone', async ({
     page,
   }, testInfo) => {
+    const prisma = getPrismaClient();
     const profileTag = testInfo.project.name.replace(/[^a-z0-9]/gi, '');
     const localMatters: string[] = [];
     const localTasks: string[] = [];
@@ -828,6 +844,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   test('T09-TC-06b: Matter detail Tasks & Deadlines tab renders scoped records @t09', async ({
     page,
   }) => {
+    const prisma = getPrismaClient();
     const { matter, proceeding } = await seedOwnedMatterAndProceeding({
       ownerId: owner.id,
       partyId: testPartyId,
@@ -880,6 +897,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
   test('T09-TC-06c: Populated, empty, offline, error, print, keyboard modal, 200% scale & storage privacy @responsive @a11y', async ({
     page,
   }, testInfo) => {
+    const prisma = getPrismaClient();
     const width = testInfo.project.use.viewport?.width ?? 1440;
     const tag = `${runId}-w${width}`;
     const localMatters: string[] = [];
@@ -1000,7 +1018,7 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       // Printable agenda check on desktop 1440
       if (width === 1440) {
         await page.emulateMedia({ media: 'print' });
-        await expect(page.getByText('مكتب المحامي — أجندة العمل اليومية')).toBeVisible();
+        await expect(page.getByText('مكتب المحامي — كشف الأجندة التفصيلي')).toBeVisible();
         await expect(page.getByTestId('desktop-sidebar')).toBeHidden();
         const printScreenshotPath = testInfo.outputPath('t09-agenda-print.png');
         await page.screenshot({
@@ -1104,11 +1122,33 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
       await expect(dialog).toBeVisible();
       await expect(page.getByTestId('deadline-title-input')).toBeFocused();
 
-      // Tab inside modal does not escape to #app-shell-content
-      await page.keyboard.press('Tab');
-      await page.keyboard.press('Tab');
-      const stillInsideDialog = await dialog.evaluate((el) => el.contains(document.activeElement));
-      expect(stillInsideDialog).toBe(true);
+      // Tab inside modal wraps around and never escapes to #app-shell-content
+      const focusableCount = await dialog.evaluate((el) => {
+        const selector =
+          'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+        return Array.from(el.querySelectorAll<HTMLElement>(selector)).filter(
+          (node) => node.offsetParent !== null || window.getComputedStyle(node).position === 'fixed'
+        ).length;
+      });
+      expect(focusableCount).toBeGreaterThan(1);
+
+      let wrappedToTitle = false;
+      // Native date/time inputs expose multiple internal spinbuttons on Tab in Chromium
+      const maxTabs = focusableCount * 2 + 8;
+      for (let i = 0; i < maxTabs; i++) {
+        await page.keyboard.press('Tab');
+        const state = await dialog.evaluate((el) => ({
+          inside: el.contains(document.activeElement),
+          isTitleInput:
+            document.activeElement?.getAttribute('data-testid') === 'deadline-title-input',
+        }));
+        expect(state.inside, `Tab step ${i + 1} escaped modal`).toBe(true);
+        if (state.isTitleInput) {
+          wrappedToTitle = true;
+          break;
+        }
+      }
+      expect(wrappedToTitle, 'Modal focus trap must wrap back to initial input').toBe(true);
 
       await page.keyboard.press('Escape');
       await expect(dialog).toBeHidden();
@@ -1147,6 +1187,174 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
         taskIds: localTasks,
         deadlineIds: localDeadlines,
         hearingIds: localHearings,
+      });
+    }
+  });
+
+  test('T09-TC-07: Task and deadline frozen fallback banner reset clears stale idempotency keys @t09', async ({
+    page,
+  }) => {
+    const prisma = getPrismaClient();
+    const localMatters: string[] = [];
+    const localTasks: string[] = [];
+    const localDeadlines: string[] = [];
+
+    try {
+      const { matter, proceeding } = await seedOwnedMatterAndProceeding({
+        ownerId: owner.id,
+        partyId: testPartyId,
+        courtId: testCourtId,
+        fileCode: `LO-2027-${runId}-TC07`,
+        title: `قضية اختبار تصفير الطلب المجمد ${runId}`,
+      });
+      localMatters.push(matter.id);
+
+      const task = await prisma.task.create({
+        data: {
+          matterId: matter.id,
+          proceedingId: proceeding.id,
+          title: `مهمة اختبار تصفير الإلغاء المجمد ${runId}`,
+          dueDate: null,
+          status: 'OPEN',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+      localTasks.push(task.id);
+
+      const deadline = await prisma.deadline.create({
+        data: {
+          matterId: matter.id,
+          proceedingId: proceeding.id,
+          title: `موعد اختبار تصفير الإلغاء المجمد ${runId}`,
+          dueDate: new Date(`${formatCairoOffsetYmd(25)}T00:00:00.000Z`),
+          source: 'قرار المحكمة',
+          basisNotes: 'موعد لاختبار التصفير',
+          status: 'CONFIRMED',
+          confirmedById: owner.id,
+          confirmedByName: owner.name,
+          confirmedAt: new Date(),
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+      localDeadlines.push(deadline.id);
+
+      await signInWithTotp(page, owner);
+
+      // 1. Task cancel failure -> close modal -> reset banner -> resubmit cancel with new reason
+      const capturedTaskKeys: string[] = [];
+      let failTaskCancelOnce = true;
+      await page.route('**/tasks', async (route) => {
+        const req = route.request();
+        if (req.method() === 'POST' && req.headers()['next-action']) {
+          const match = (req.postData() ?? '').match(/task-cancel_[0-9a-zA-Z-]+/);
+          if (match) capturedTaskKeys.push(match[0]);
+          if (failTaskCancelOnce) {
+            failTaskCancelOnce = false;
+            await route.abort('failed');
+            return;
+          }
+        }
+        await route.continue();
+      });
+
+      await page.goto('/tasks');
+      await expectShellReady(page);
+
+      await page.getByTestId(`cancel-task-button-${task.id}`).click();
+      const taskDialog = page.getByRole('dialog');
+      await expect(taskDialog).toBeVisible();
+      await taskDialog.locator('#cancel-task-reason').fill('سبب أول للإلغاء');
+      await taskDialog.getByRole('button', { name: 'تأكيد إلغاء المهمة' }).click();
+      await expect(taskDialog.getByRole('alert')).toContainText('تعذر تأكيد إلغاء المهمة');
+
+      await taskDialog.getByRole('button', { name: 'رجوع' }).click();
+      await expect(taskDialog).toBeHidden();
+
+      const taskBanner = page.getByTestId('task-frozen-fallback-banner');
+      await expect(taskBanner).toBeVisible();
+      await page.getByTestId('task-frozen-fallback-reset-button').click();
+      await expect(taskBanner).toBeHidden();
+
+      await page.getByTestId(`cancel-task-button-${task.id}`).click();
+      await expect(taskDialog).toBeVisible();
+      await expect(taskDialog.locator('#cancel-task-reason')).toBeEnabled();
+      await expect(taskDialog.locator('#cancel-task-reason')).toHaveValue('');
+      await taskDialog.locator('#cancel-task-reason').fill('سبب ثانٍ بعد إعادة التعيين');
+      await taskDialog.getByRole('button', { name: 'تأكيد إلغاء المهمة' }).click();
+      await expect(page.getByTestId('task-status-notice')).toContainText('تم إلغاء المهمة بنجاح');
+      await page.unroute('**/tasks');
+
+      expect(capturedTaskKeys).toHaveLength(2);
+      expect(capturedTaskKeys[0]).not.toBe(capturedTaskKeys[1]);
+      const cancelledTask = await prisma.task.findUniqueOrThrow({ where: { id: task.id } });
+      expect(cancelledTask.status).toBe('CANCELLED');
+      const cancelTaskAudit = await prisma.auditEvent.findFirstOrThrow({
+        where: { entityType: 'Task', entityId: task.id, action: 'CANCEL_TASK' },
+      });
+      expect(cancelTaskAudit.reason).toBe('سبب ثانٍ بعد إعادة التعيين');
+
+      // 2. Deadline cancel failure -> close modal -> reset banner -> resubmit cancel with new reason
+      const capturedDeadlineKeys: string[] = [];
+      let failDeadlineCancelOnce = true;
+      await page.route('**/deadlines', async (route) => {
+        const req = route.request();
+        if (req.method() === 'POST' && req.headers()['next-action']) {
+          const match = (req.postData() ?? '').match(/dl-cancel_[0-9a-zA-Z-]+/);
+          if (match) capturedDeadlineKeys.push(match[0]);
+          if (failDeadlineCancelOnce) {
+            failDeadlineCancelOnce = false;
+            await route.abort('failed');
+            return;
+          }
+        }
+        await route.continue();
+      });
+
+      await page.goto('/deadlines');
+      await expectShellReady(page);
+
+      await page.getByTestId(`cancel-deadline-button-${deadline.id}`).click();
+      const deadlineDialog = page.getByRole('dialog');
+      await expect(deadlineDialog).toBeVisible();
+      await page.getByTestId('deadline-cancel-reason-input').fill('سبب أول لإلغاء الموعد');
+      await page.getByTestId('confirm-cancel-deadline-button').click();
+      await expect(page.getByTestId('deadline-form-error')).toBeVisible();
+
+      await deadlineDialog.getByRole('button', { name: 'رجوع' }).click();
+      await expect(deadlineDialog).toBeHidden();
+
+      const deadlineBanner = page.getByTestId('deadline-frozen-fallback-banner');
+      await expect(deadlineBanner).toBeVisible();
+      await page.getByTestId('deadline-frozen-fallback-reset-button').click();
+      await expect(deadlineBanner).toBeHidden();
+
+      await page.getByTestId(`cancel-deadline-button-${deadline.id}`).click();
+      await expect(deadlineDialog).toBeVisible();
+      await expect(page.getByTestId('deadline-cancel-reason-input')).toBeEnabled();
+      await expect(page.getByTestId('deadline-cancel-reason-input')).toHaveValue('');
+      await page.getByTestId('deadline-cancel-reason-input').fill('سبب ثانٍ لإلغاء الموعد');
+      await page.getByTestId('confirm-cancel-deadline-button').click();
+      await expect(page.getByTestId('deadline-status-notice')).toContainText(
+        'تم إلغاء الموعد القانوني'
+      );
+      await page.unroute('**/deadlines');
+
+      expect(capturedDeadlineKeys).toHaveLength(2);
+      expect(capturedDeadlineKeys[0]).not.toBe(capturedDeadlineKeys[1]);
+      const cancelledDeadline = await prisma.deadline.findUniqueOrThrow({
+        where: { id: deadline.id },
+      });
+      expect(cancelledDeadline.status).toBe('CANCELLED');
+      expect(cancelledDeadline.cancellationReason).toBe('سبب ثانٍ لإلغاء الموعد');
+    } finally {
+      await page.unroute('**/tasks').catch(() => {});
+      await page.unroute('**/deadlines').catch(() => {});
+      await cleanupScopedT09Data({
+        matterIds: localMatters,
+        taskIds: localTasks,
+        deadlineIds: localDeadlines,
       });
     }
   });

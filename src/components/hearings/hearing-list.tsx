@@ -4,6 +4,7 @@ import React, { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useHasFormDraft } from '@/components/navigation-guard';
 import { hearingDraftOwner } from './hearing-recovery';
+import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
 import {
   HearingDTO,
   HEARING_STATUS_LABELS,
@@ -53,12 +54,15 @@ export function HearingList({
   };
 
   const closeAndRestoreFocus = (callback: () => void) => {
+    const trigger = lastTriggerRef.current;
     callback();
-    if (lastTriggerRef.current && typeof lastTriggerRef.current.focus === 'function') {
-      requestAnimationFrame(() => {
-        lastTriggerRef.current?.focus();
-      });
-    }
+    requestAnimationFrame(() => {
+      if (trigger?.isConnected) {
+        trigger.focus();
+      } else {
+        document.getElementById('main-content')?.focus();
+      }
+    });
   };
 
   const refreshHearings = () => router.refresh();
@@ -105,8 +109,6 @@ export function HearingList({
           data-testid="empty-hearings-container"
           className="bg-white rounded-[6px] border border-dashed border-[#D5DFE3] p-8 text-center space-y-3"
         >
-          <div className="text-3xl" aria-hidden="true">
-            </div>
           <div className="space-y-1">
             <p className="font-bold text-sm text-[#172A35]">
               لا توجد جلسات مسجلة لهذا القيد القضائي بعد
@@ -171,7 +173,7 @@ export function HearingList({
                           : 'bg-blue-50 text-blue-900 font-mono'
                       }`}
                     >
-                      {isUnknownTime ? timeDisplay : <bdi dir="ltr">{timeDisplay}</bdi>}
+                      {isUnknownTime ? timeDisplay : renderArabicTimeLabel(timeDisplay)}
                     </span>
                     {hearing.rollNumber && (
                       <span className="text-xs bg-slate-100 text-[#172A35] px-2 py-0.5 rounded border border-slate-200 font-semibold">

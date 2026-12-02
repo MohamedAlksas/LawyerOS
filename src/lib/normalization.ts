@@ -48,13 +48,21 @@ export function normalizeArabicText(input: string): string {
  */
 export function normalizePhone(input: string | null | undefined): string {
   if (!input) return '';
+  const hasLeadingPlus = /^\s*\+/.test(input);
   let digits = normalizeArabicDigits(input).replace(/\D/g, '');
-  if (digits.startsWith('0020')) {
-    const rest = digits.slice(4);
-    digits = rest.startsWith('0') ? rest : '0' + rest;
-  } else if (digits.startsWith('20') && digits.length >= 11) {
+  if (hasLeadingPlus && digits.startsWith('20')) {
     const rest = digits.slice(2);
+    if (!rest) return '';
     digits = rest.startsWith('0') ? rest : '0' + rest;
+  } else if (digits.startsWith('0020')) {
+    const rest = digits.slice(4);
+    if (!rest) return '';
+    digits = rest.startsWith('0') ? rest : '0' + rest;
+  } else if (digits.startsWith('20') && digits.length >= 10) {
+    const rest = digits.slice(2);
+    if (rest.length >= 8) {
+      digits = rest.startsWith('0') ? rest : '0' + rest;
+    }
   }
   return digits;
 }

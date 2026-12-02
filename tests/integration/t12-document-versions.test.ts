@@ -605,15 +605,40 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
       // Verify upload_attempt_expected_document_version_check accepts NULL and >= 1 while rejecting <= 0
       const nullVerAttemptId = crypto.randomUUID();
       const posVerAttemptId = crypto.randomUUID();
+      const nullVerIdempId = crypto.randomUUID();
+      const posVerIdempId = crypto.randomUUID();
+      const zeroVerIdempId = crypto.randomUUID();
+      const negVerIdempId = crypto.randomUUID();
+
+      await db.pool.query(
+        `INSERT INTO "idempotency_record" ("id", "actorId", "commandType", "key", "payloadHash", "status")
+         VALUES
+           ($1, $5, 'beginUpload', $6, 'hash-null-ver', 'IN_PROGRESS'),
+           ($2, $5, 'beginUpload', $7, 'hash-pos-ver', 'IN_PROGRESS'),
+           ($3, $5, 'beginUpload', $8, 'hash-zero-ver', 'IN_PROGRESS'),
+           ($4, $5, 'beginUpload', $9, 'hash-neg-ver', 'IN_PROGRESS')`,
+        [
+          nullVerIdempId,
+          posVerIdempId,
+          zeroVerIdempId,
+          negVerIdempId,
+          seedUserId,
+          crypto.randomUUID(),
+          crypto.randomUUID(),
+          crypto.randomUUID(),
+          crypto.randomUUID(),
+        ]
+      );
+
       await db.pool.query(
         `INSERT INTO "upload_attempt" ("id", "idempotency_record_id", "actor_id", "matter_id", "title", "document_type", "original_filename", "declared_mime", "expected_size_bytes", "quarantine_key", "expected_document_version", "expires_at")
          VALUES ($1, $2, $3, $4, 'إصدار فارغ', 'OTHER', 'vnull.pdf', 'application/pdf', 100, 'q/vnull.pdf', NULL, NOW() + interval '1 day')`,
-        [nullVerAttemptId, crypto.randomUUID(), seedUserId, seedMatterId]
+        [nullVerAttemptId, nullVerIdempId, seedUserId, seedMatterId]
       );
       await db.pool.query(
         `INSERT INTO "upload_attempt" ("id", "idempotency_record_id", "actor_id", "matter_id", "title", "document_type", "original_filename", "declared_mime", "expected_size_bytes", "quarantine_key", "expected_document_version", "expires_at")
          VALUES ($1, $2, $3, $4, 'إصدار موجب', 'OTHER', 'v1.pdf', 'application/pdf', 100, 'q/v1.pdf', 1, NOW() + interval '1 day')`,
-        [posVerAttemptId, crypto.randomUUID(), seedUserId, seedMatterId]
+        [posVerAttemptId, posVerIdempId, seedUserId, seedMatterId]
       );
       const validAttemptsRes = await db.pool.query(
         `SELECT "id", "expected_document_version" FROM "upload_attempt" WHERE "id" IN ($1, $2) ORDER BY "original_filename"`,
@@ -628,7 +653,7 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
         db.pool.query(
           `INSERT INTO "upload_attempt" ("id", "idempotency_record_id", "actor_id", "matter_id", "title", "document_type", "original_filename", "declared_mime", "expected_size_bytes", "quarantine_key", "expected_document_version", "expires_at")
            VALUES ($1, $2, $3, $4, 'إصدار صفر', 'OTHER', 'v0.pdf', 'application/pdf', 100, 'q/v0.pdf', 0, NOW() + interval '1 day')`,
-          [crypto.randomUUID(), crypto.randomUUID(), seedUserId, seedMatterId]
+          [crypto.randomUUID(), zeroVerIdempId, seedUserId, seedMatterId]
         )
       ).rejects.toThrow(/upload_attempt_expected_document_version_check/);
 
@@ -636,11 +661,12 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
         db.pool.query(
           `INSERT INTO "upload_attempt" ("id", "idempotency_record_id", "actor_id", "matter_id", "title", "document_type", "original_filename", "declared_mime", "expected_size_bytes", "quarantine_key", "expected_document_version", "expires_at")
            VALUES ($1, $2, $3, $4, 'إصدار سالب', 'OTHER', 'vneg.pdf', 'application/pdf', 100, 'q/vneg.pdf', -1, NOW() + interval '1 day')`,
-          [crypto.randomUUID(), crypto.randomUUID(), seedUserId, seedMatterId]
+          [crypto.randomUUID(), negVerIdempId, seedUserId, seedMatterId]
         )
       ).rejects.toThrow(/upload_attempt_expected_document_version_check/);
 
-      // Verify all 3 new FKs exist in pg_constraint, reject dangling document_id, and ON DELETE SET NULL works
+      // Verify all 3 new FKs exist in pg_constraint, reject dangling document_id,
+      // enforce hearing_result immutability + ON DELETE RESTRICT, and ON DELETE SET NULL on POA/Deadline
       const fkRes = await db.pool.query(`
         SELECT conname
         FROM pg_constraint
@@ -667,8 +693,9 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
 
       await expect(
         db.pool.query(
-          `UPDATE "hearing_result" SET "decision_document_id" = $1 WHERE "id" = $2`,
-          [danglingDocId, seedHrId]
+          `INSERT INTO "hearing_result" ("id", "hearing_id", "decision_text", "next_date_disposition", "decision_document_id", "recorded_at", "revision", "created_by_id", "updated_by_id", "updated_at")
+           VALUES ($1, $2, 'قرار بمستند غير موجود', 'NONE', $3, NOW(), 2, $4, $4, NOW())`,
+          [crypto.randomUUID(), seedHearingId, danglingDocId, seedUserId]
         )
       ).rejects.toThrow(/hearing_result_decision_document_id_fkey/);
 
@@ -679,22 +706,44 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
         )
       ).rejects.toThrow(/deadline_source_document_id_fkey/);
 
-      // Valid links + ON DELETE SET NULL preservation
+      // Insert hearing_result referencing valid seedDocId, then verify UPDATE is blocked by trg_hearing_result_immutable
+      const linkedHrId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO "hearing_result" ("id", "hearing_id", "decision_text", "next_date_disposition", "decision_document_id", "recorded_at", "revision", "created_by_id", "updated_by_id", "updated_at")
+         VALUES ($1, $2, 'قرار مرتبط بمستند بعد T12', 'NONE', $3, NOW(), 2, $4, $4, NOW())`,
+        [linkedHrId, seedHearingId, seedDocId, seedUserId]
+      );
+
+      await expect(
+        db.pool.query(
+          `UPDATE "hearing_result" SET "decision_document_id" = NULL WHERE "id" = $1`,
+          [linkedHrId]
+        )
+      ).rejects.toThrow(/immutable/i);
+
+      // Deleting seedDocId while referenced by hearing_result is rejected by ON DELETE RESTRICT
+      await db.pool.query(`DELETE FROM "document_version" WHERE "document_id" = $1`, [seedDocId]);
+      await expect(
+        db.pool.query(`DELETE FROM "document" WHERE "id" = $1`, [seedDocId])
+      ).rejects.toThrow(/hearing_result_decision_document_id_fkey/);
+
+      // Separate document not linked to hearing_result clears POA & Deadline to NULL on delete (ON DELETE SET NULL)
+      const otherDocId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO "document" ("id", "matter_id", "party_id", "title", "title_normalized", "document_type", "created_by_id", "updated_by_id")
+         VALUES ($1, $2, NULL, 'مستند قابل للحذف T12', 'مستند قابل للحذف T12', 'OTHER', $3, $3)`,
+        [otherDocId, seedMatterId, seedUserId]
+      );
       await db.pool.query(`UPDATE "power_of_attorney" SET "document_id" = $1 WHERE "id" = $2`, [
-        seedDocId,
+        otherDocId,
         seedPoaId,
       ]);
-      await db.pool.query(`UPDATE "hearing_result" SET "decision_document_id" = $1 WHERE "id" = $2`, [
-        seedDocId,
-        seedHrId,
-      ]);
       await db.pool.query(`UPDATE "deadline" SET "source_document_id" = $1 WHERE "id" = $2`, [
-        seedDocId,
+        otherDocId,
         seedDeadlineId,
       ]);
 
-      await db.pool.query(`DELETE FROM "document_version" WHERE "document_id" = $1`, [seedDocId]);
-      await db.pool.query(`DELETE FROM "document" WHERE "id" = $1`, [seedDocId]);
+      await db.pool.query(`DELETE FROM "document" WHERE "id" = $1`, [otherDocId]);
 
       expect(
         (await db.pool.query(`SELECT "document_id" FROM "power_of_attorney" WHERE "id" = $1`, [seedPoaId]))
@@ -704,10 +753,10 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
         (
           await db.pool.query(
             `SELECT "decision_document_id" FROM "hearing_result" WHERE "id" = $1`,
-            [seedHrId]
+            [linkedHrId]
           )
         ).rows[0].decision_document_id
-      ).toBeNull();
+      ).toBe(seedDocId);
       expect(
         (
           await db.pool.query(
@@ -3259,6 +3308,17 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
 
     // Phase-2 quarantine protection for pinned non-READY DocumentVersion matching UploadAttempt.quarantineKey
     const qPinnedAttemptId = crypto.randomUUID();
+    const qPinnedIdemId = crypto.randomUUID();
+    await prisma.idempotencyRecord.create({
+      data: {
+        id: qPinnedIdemId,
+        actorId: owner.id,
+        commandType: 'beginUpload',
+        key: `t12-qpinned-${qPinnedAttemptId}`,
+        payloadHash: 'synthetic-hash',
+        status: 'COMPLETED',
+      },
+    });
     const qPinnedKey = `q/pinned-quarantine-${runSuffix}.pdf`;
     await storage.writeQuarantineStream(qPinnedKey, orphanBytes);
     await fs.promises.utimes(path.join(storage.quarantineDir, qPinnedKey), pastGraceDate, pastGraceDate);
@@ -3266,7 +3326,7 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
     await prisma.uploadAttempt.create({
       data: {
         id: qPinnedAttemptId,
-        idempotencyRecordId: crypto.randomUUID(),
+        idempotencyRecordId: qPinnedIdemId,
         actorId: owner.id,
         matterId: matterAId,
         title: `محاولة حجر مثبتة ${runSuffix}`,
@@ -3345,13 +3405,36 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
     await fs.promises.utimes(path.join(storage.quarantineDir, phase1ProtReadyQKey), pastGraceDate, pastGraceDate);
     await fs.promises.utimes(path.join(storage.quarantineDir, phase1ProtPinQKey), pastGraceDate, pastGraceDate);
 
+    const phase1ReadyIdemId = crypto.randomUUID();
+    const phase1PinIdemId = crypto.randomUUID();
+    await prisma.idempotencyRecord.createMany({
+      data: [
+        {
+          id: phase1ReadyIdemId,
+          actorId: owner.id,
+          commandType: 'beginUpload',
+          key: `t12-p1-ready-${phase1ProtReadyAttemptId}`,
+          payloadHash: 'synthetic-hash',
+          status: 'COMPLETED',
+        },
+        {
+          id: phase1PinIdemId,
+          actorId: owner.id,
+          commandType: 'beginUpload',
+          key: `t12-p1-pin-${phase1ProtPinAttemptId}`,
+          payloadHash: 'synthetic-hash',
+          status: 'COMPLETED',
+        },
+      ],
+    });
+
     await prisma.uploadAttempt.createMany({
       data: [
         {
           id: phase1ProtReadyAttemptId,
           documentId: doc.id,
           targetDocumentVersionId: extraReadyVerId,
-          idempotencyRecordId: crypto.randomUUID(),
+          idempotencyRecordId: phase1ReadyIdemId,
           actorId: owner.id,
           matterId: matterAId,
           title: 'محاولة محمية بإصدار جاهز',
@@ -3367,7 +3450,7 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
           id: phase1ProtPinAttemptId,
           documentId: orphanDocId,
           targetDocumentVersionId: extraPinnedVerId,
-          idempotencyRecordId: crypto.randomUUID(),
+          idempotencyRecordId: phase1PinIdemId,
           actorId: owner.id,
           matterId: matterAId,
           title: 'محاولة محمية بتثبيت احتياطي',
@@ -3753,11 +3836,22 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
 
     // Batch drain > 200 expired attempts (CLEANUP_BATCH_SIZE = 200) drains all 205 rows without stranding #201+
     const batchAttemptIds = Array.from({ length: 205 }, () => crypto.randomUUID());
+    const batchIdemIds = Array.from({ length: 205 }, () => crypto.randomUUID());
     createdAttemptIds.push(...batchAttemptIds);
+    await prisma.idempotencyRecord.createMany({
+      data: batchIdemIds.map((idemId, idx) => ({
+        id: idemId,
+        actorId: owner.id,
+        commandType: 'beginUpload',
+        key: `t12-batch-drain-${runSuffix}-${idx}`,
+        payloadHash: 'synthetic-hash',
+        status: 'COMPLETED',
+      })),
+    });
     await prisma.uploadAttempt.createMany({
       data: batchAttemptIds.map((id, idx) => ({
         id,
-        idempotencyRecordId: crypto.randomUUID(),
+        idempotencyRecordId: batchIdemIds[idx]!,
         actorId: owner.id,
         matterId: matterAId,
         title: `دفعة منتهية ${idx}`,

@@ -4,12 +4,26 @@ import { twoFactor } from 'better-auth/plugins';
 import { createAuthMiddleware } from 'better-auth/api';
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { getDbPool } from './db';
+import { getDbPool, registerDbPoolCloseHook } from './db';
 import { getEnv, parseTrustedProxyIps } from './env';
 
 declare global {
   var __lawoffice_prisma: PrismaClient | undefined;
   var __lawoffice_auth: ReturnType<typeof createAuthInstance> | undefined;
+  var __lawoffice_auth_close_hook: (() => void) | undefined;
+  var __lawoffice_auth_close_hook_registered: boolean | undefined;
+}
+
+const authCloseHook =
+  globalThis.__lawoffice_auth_close_hook ??
+  (() => {
+    globalThis.__lawoffice_auth = undefined;
+  });
+globalThis.__lawoffice_auth_close_hook = authCloseHook;
+
+if (!globalThis.__lawoffice_auth_close_hook_registered || !globalThis.__lawoffice_db_close_hooks?.has(authCloseHook)) {
+  registerDbPoolCloseHook(authCloseHook);
+  globalThis.__lawoffice_auth_close_hook_registered = true;
 }
 
 /**
@@ -74,6 +88,25 @@ function createAuthInstance() {
       '/revoke-other-sessions',
       '/two-factor/get-totp-uri',
       '/two-factor/disable',
+      '/two-factor/enable',
+      '/two-factor/send-otp',
+      '/two-factor/verify-otp',
+      '/verify-password',
+      '/update-user',
+      '/list-accounts',
+      '/update-session',
+      '/unlink-account',
+      '/link-social',
+      '/sign-in/social',
+      '/request-password-reset',
+      '/reset-password',
+      '/change-email',
+      '/delete-user',
+      '/send-verification-email',
+      '/verify-email',
+      '/account-info',
+      '/get-access-token',
+      '/refresh-token',
     ],
     emailAndPassword: {
       enabled: true,
@@ -83,14 +116,14 @@ function createAuthInstance() {
     session: {
       expiresIn: 12 * 3600, // Maximum session lifetime: 12 hours
       updateAge: 300,       // Session timestamp updated every 5 minutes when active
+      disableSessionRefresh: true,
       cookieCache: {
         enabled: false,     // Authoritative server-side database session validation
       },
     },
     advanced: {
-      ...(env.NODE_ENV === 'production'
-        ? { disableOriginCheck: false, disableCSRFCheck: false }
-        : {}),
+      disableOriginCheck: false,
+      disableCSRFCheck: false,
       ipAddress: {
         trustedProxies: parseTrustedProxyIps(env.TRUSTED_PROXY_IPS),
       },

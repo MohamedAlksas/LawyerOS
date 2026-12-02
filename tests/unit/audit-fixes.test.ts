@@ -1,6 +1,43 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Prisma } from '@prisma/client';
 import nextConfig from '../../next.config';
+
+const {
+  requireActorMock,
+  listAgendaMock,
+  listDeadlinesMock,
+  listTasksMock,
+  listDocumentsMock,
+  authorizeDownloadMock,
+} = vi.hoisted(() => ({
+  requireActorMock: vi.fn(),
+  listAgendaMock: vi.fn(),
+  listDeadlinesMock: vi.fn(),
+  listTasksMock: vi.fn(),
+  listDocumentsMock: vi.fn(),
+  authorizeDownloadMock: vi.fn(),
+}));
+
+vi.mock('@/modules/identity/require-actor', () => ({ requireActor: requireActorMock }));
+vi.mock('@/modules/productivity/productivity-service', () => ({
+  listAgenda: listAgendaMock,
+  listTasks: listTasksMock,
+  createTask: vi.fn(),
+}));
+vi.mock('@/modules/scheduling/deadline-service', () => ({
+  listDeadlines: listDeadlinesMock,
+  createDeadline: vi.fn(),
+}));
+vi.mock('@/modules/documents/document-service', () => ({
+  listDocuments: listDocumentsMock,
+  authorizeDownload: authorizeDownloadMock,
+}));
+
+import { GET as agendaGet } from '@/app/api/agenda/route';
+import { GET as deadlinesGet } from '@/app/api/deadlines/route';
+import { GET as tasksGet } from '@/app/api/tasks/route';
+import { GET as documentsGet } from '@/app/api/documents/route';
+import { GET as documentContentGet } from '@/app/api/documents/[id]/content/route';
 import { extractRawTokens, getUserCredentialVersionByEmail } from '@/modules/identity/credential-version';
 import { sanitizeAuditPayload } from '@/lib/audit';
 import {
@@ -17,7 +54,19 @@ import {
   searchProceedingsParamsSchema,
   getPartyMatterAssociationsSchema,
 } from '@/modules/matters/matter-types';
-import { parseQueryBooleanParam, parseQueryIntegerParam } from '@/modules/scheduling/deadline-http';
+import {
+  isCrossSiteRequest,
+  parseBoundedJsonBody,
+  parseQueryBooleanParam,
+  parseQueryIntegerParam,
+  PayloadTooLargeError,
+  statusFromErrorCode,
+} from '@/modules/scheduling/deadline-http';
+import { hearingError, isSerializationOrDeadlockError } from '@/modules/scheduling/hearing-errors';
+import { reminderError } from '@/modules/reminders/reminder-errors';
+import { productivityError } from '@/modules/productivity/productivity-errors';
+import { documentError } from '@/modules/documents/document-errors';
+import { addCairoDays, CalendarValidationError } from '@/lib/cairo-date';
 import { SchedulingValidationError } from '@/modules/scheduling/hearing-types';
 
 describe('Audit fixes unit regressions', () => {
@@ -372,11 +421,148 @@ describe('Audit fixes unit regressions', () => {
       expect(pageCspRule!.source).toContain('!api/documents/[^/]+/content');
       expect(pageCspRule!.source).not.toBe('/(.*)');
 
-      const contentFrameRule = rules.find((r) => r.source === '/api/documents/:id/content');
-      expect(contentFrameRule?.headers).toContainEqual({
-        key: 'X-Frame-Options',
-        value: 'SAMEORIGIN',
+      const frameDenyRule = rules.find((r) =>
+        r.headers.some((h) => h.key === 'X-Frame-Options' && h.value === 'DENY')
+      );
+      expect(frameDenyRule).toBeDefined();
+      expect(frameDenyRule!.source).toContain('!api/documents/[^/]+/content');
+      expect(rules.some((r) => r.source === '/api/documents/:id/content')).toBe(false);
+    });
+
+    it('enforces Sec-Fetch-Site allowlist and bounded 128 KiB JSON limits in deadline-http', async () => {
+      expect(
+        isCrossSiteRequest(
+          new Request('http://127.0.0.1:3000/api/deadlines', {
+            headers: { 'sec-fetch-site': 'same-site' },
+          })
+        )
+      ).toBe(true);
+      expect(
+        isCrossSiteRequest(
+          new Request('http://127.0.0.1:3000/api/deadlines', {
+            headers: { 'sec-fetch-site': '   ' },
+          })
+        )
+      ).toBe(true);
+      expect(
+        isCrossSiteRequest(
+          new Request('http://127.0.0.1:3000/api/deadlines', {
+            headers: { 'sec-fetch-site': 'same-origin' },
+          })
+        )
+      ).toBe(false);
+
+      const largeJson = JSON.stringify({ title: 'أ'.repeat(70 * 1024) });
+      const reqWithoutLength = new Request('http://127.0.0.1:3000/api/deadlines', {
+        method: 'POST',
+        body: largeJson,
       });
+      await expect(parseBoundedJsonBody(reqWithoutLength)).rejects.toThrowError(PayloadTooLargeError);
+
+      // Duplicate query parameters must fail closed
+      expect(() => parseQueryIntegerParam(new URLSearchParams('page=1&page=2'), 'page')).toThrow(
+        SchedulingValidationError
+      );
+      expect(() =>
+        parseQueryBooleanParam(new URLSearchParams('includeArchived=true&includeArchived=false'), 'includeArchived')
+      ).toThrow(SchedulingValidationError);
+
+      // Calendar bounds and SQLSTATE/Prisma concurrency mapping
+      expect(() => addCairoDays('1000-01-01', -1)).toThrow(CalendarValidationError);
+      const p2034Err = new Prisma.PrismaClientKnownRequestError('Write conflict', {
+        code: 'P2034',
+        clientVersion: '6.0.0',
+      });
+      const pg40p01Err = { code: '40P01' };
+      const writeConflictErr = { kind: 'TransactionWriteConflict' };
+      const lockNotAvailableErr = { code: '55P03' };
+      const nestedCauseErr = { cause: { cause: { originalCode: '40001' } } };
+      const nestedLockCauseErr = { cause: { cause: { code: '55P03' } } };
+
+      for (const err of [
+        p2034Err,
+        pg40p01Err,
+        writeConflictErr,
+        lockNotAvailableErr,
+        nestedCauseErr,
+        nestedLockCauseErr,
+      ]) {
+        expect(isSerializationOrDeadlockError(err)).toBe(true);
+      }
+
+      for (const mapper of [hearingError, reminderError, productivityError, documentError]) {
+        for (const err of [
+          p2034Err,
+          pg40p01Err,
+          writeConflictErr,
+          lockNotAvailableErr,
+          nestedCauseErr,
+        ]) {
+          const mapped = mapper(err);
+          expect(mapped.success).toBe(false);
+          if (!mapped.success) {
+            expect(mapped.code).toBe('CONCURRENCY_CONFLICT');
+            expect(statusFromErrorCode(mapped.code)).toBe(409);
+          }
+        }
+      }
+    });
+  });
+
+  describe('Duplicate query param rejection across GET routes (getSingleQueryParam -> 400)', () => {
+    beforeEach(() => {
+      requireActorMock.mockReset().mockResolvedValue({
+        id: 'owner-fixture',
+        name: 'Test Owner',
+        email: 'owner@office.eg',
+        role: 'OWNER',
+        sessionId: 'session-fixture',
+        twoFactorVerified: true,
+      });
+      listAgendaMock.mockReset();
+      listDeadlinesMock.mockReset();
+      listTasksMock.mockReset();
+      listDocumentsMock.mockReset();
+      authorizeDownloadMock.mockReset();
+    });
+
+    it('returns HTTP 400 when duplicate query params are passed to agenda, deadlines, tasks, documents, and document content GET routes', async () => {
+      const agendaRes = await agendaGet(
+        new Request('http://127.0.0.1:3000/api/agenda?view=day&view=week')
+      );
+      expect(agendaRes.status).toBe(400);
+      expect(listAgendaMock).not.toHaveBeenCalled();
+
+      const deadlinesRes = await deadlinesGet(
+        new Request('http://127.0.0.1:3000/api/deadlines?status=OPEN&status=COMPLETED')
+      );
+      expect(deadlinesRes.status).toBe(400);
+      expect(listDeadlinesMock).not.toHaveBeenCalled();
+
+      const tasksRes = await tasksGet(
+        new Request('http://127.0.0.1:3000/api/tasks?priority=HIGH&priority=LOW')
+      );
+      expect(tasksRes.status).toBe(400);
+      expect(listTasksMock).not.toHaveBeenCalled();
+
+      const documentsRes = await documentsGet(
+        new Request('http://127.0.0.1:3000/api/documents?q=first&q=second')
+      );
+      expect(documentsRes.status).toBe(400);
+      expect(listDocumentsMock).not.toHaveBeenCalled();
+
+      const contentDispositionRes = await documentContentGet(
+        new Request('http://127.0.0.1:3000/api/documents/doc-1/content?disposition=inline&disposition=attachment'),
+        { params: Promise.resolve({ id: 'doc-1' }) }
+      );
+      expect(contentDispositionRes.status).toBe(400);
+
+      const contentVersionRes = await documentContentGet(
+        new Request('http://127.0.0.1:3000/api/documents/doc-1/content?versionId=v1&versionId=v2'),
+        { params: Promise.resolve({ id: 'doc-1' }) }
+      );
+      expect(contentVersionRes.status).toBe(400);
+      expect(authorizeDownloadMock).not.toHaveBeenCalled();
     });
   });
 });

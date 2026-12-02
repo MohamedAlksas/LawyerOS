@@ -719,10 +719,77 @@ describe('Environment validation (src/lib/env.ts)', () => {
       expect(winRedacted).toContain('[REDACTED_PATH]');
       expect(winRedacted).not.toContain('C:\\Users\\foo\\bar.ts');
 
+      const winForwardErr = new Error('Failed reading C:/Users/foo/bar.ts during job');
+      const winForwardRedacted = redactErrorMessage(winForwardErr);
+      expect(winForwardRedacted).toContain('[REDACTED_PATH]');
+      expect(winForwardRedacted).not.toContain('C:/Users/foo/bar.ts');
+
+      const uncErr = new Error('Cannot access \\\\fileserver\\share\\secret.pdf on mount');
+      const uncRedacted = redactErrorMessage(uncErr);
+      expect(uncRedacted).toContain('[REDACTED_PATH]');
+      expect(uncRedacted).not.toContain('\\\\fileserver\\share\\secret.pdf');
+
       const posixErr = new Error('Missing file /home/app/secret.txt in worker');
       const posixRedacted = redactErrorMessage(posixErr);
       expect(posixRedacted).toContain('[REDACTED_PATH]');
       expect(posixRedacted).not.toContain('/home/app/secret.txt');
+    });
+
+    it('validates PARTY_IDENTITY_ENCRYPTION_KEY, PARTY_IDENTITY_PREVIOUS_KEYS, secret trim length, PORT, and WORKER_POLL_INTERVAL_MS bounds', () => {
+      const validHexKey = '0123456789abcdef'.repeat(4);
+      const validBase64Key = Buffer.alloc(32, 7).toString('base64');
+
+      expect(
+        validateEnv({
+          ...validSyntheticEnv,
+          PARTY_IDENTITY_ENCRYPTION_KEY: validHexKey,
+          PARTY_IDENTITY_PREVIOUS_KEYS: JSON.stringify({ v1: validBase64Key }),
+          PORT: '65535',
+          WORKER_POLL_INTERVAL_MS: '60000',
+        }).PORT
+      ).toBe(65535);
+
+      expect(
+        validateEnv({
+          ...validSyntheticEnv,
+          PARTY_IDENTITY_ENCRYPTION_KEY: validBase64Key,
+          PARTY_IDENTITY_PREVIOUS_KEYS: `v1:${validHexKey}`,
+        }).PARTY_IDENTITY_PREVIOUS_KEYS
+      ).toContain('v1:');
+
+      // Non-canonical base64 padding / invalid hex / malformed previous keys rejected without echoing key bytes
+      const badB64 = 'B'.repeat(43) + '=';
+      expect(() =>
+        validateEnv({ ...validSyntheticEnv, PARTY_IDENTITY_ENCRYPTION_KEY: badB64 })
+      ).toThrowError(EnvironmentValidationError);
+
+      try {
+        validateEnv({
+          ...validSyntheticEnv,
+          PARTY_IDENTITY_PREVIOUS_KEYS: 'bad-secret-value-without-colon',
+        });
+        expect.unreachable();
+      } catch (err) {
+        expect(err).toBeInstanceOf(EnvironmentValidationError);
+        expect((err as Error).message).not.toContain('bad-secret-value-without-colon');
+      }
+
+      // Whitespace-padded secret < 32 trimmed chars, out-of-range PORT, out-of-range WORKER_POLL_INTERVAL_MS
+      expect(() =>
+        validateEnv({ ...validSyntheticEnv, BETTER_AUTH_SECRET: ' '.repeat(32) })
+      ).toThrowError(EnvironmentValidationError);
+      expect(() =>
+        validateEnv({ ...validSyntheticEnv, PARTY_IDEMPOTENCY_SECRET: ' '.repeat(32) })
+      ).toThrowError(EnvironmentValidationError);
+      expect(() => validateEnv({ ...validSyntheticEnv, PORT: '70000' })).toThrowError(
+        EnvironmentValidationError
+      );
+      expect(() =>
+        validateEnv({ ...validSyntheticEnv, WORKER_POLL_INTERVAL_MS: '500' })
+      ).toThrowError(EnvironmentValidationError);
+      expect(() =>
+        validateEnv({ ...validSyntheticEnv, WORKER_POLL_INTERVAL_MS: '999999999' })
+      ).toThrowError(EnvironmentValidationError);
     });
   });
 });

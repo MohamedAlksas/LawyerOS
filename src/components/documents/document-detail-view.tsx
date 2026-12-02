@@ -14,7 +14,7 @@ import type {
   UploadAttemptDTO,
 } from '@/modules/documents/document-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
-import { generateClientRequestId } from '@/components/matters/matter-ui-types';
+import { generateClientRequestId, isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { GuardedLink as Link, useLeaveGuard } from '@/components/navigation-guard';
 import {
   IconCheck,
@@ -192,6 +192,7 @@ export function DocumentDetailView({
   const [refreshError, setRefreshError] = useState<string | null>(null);
 
   const isMountedRef = useRef(false);
+  const metadataSubmittingRef = useRef(false);
   const docStateRef = useRef<DocumentDetailDTO>(initialDocument);
   const draftRef = useRef<MetadataSnapshot>(draft);
   const metadataTitleInputRef = useRef<HTMLInputElement>(null);
@@ -347,19 +348,19 @@ export function DocumentDetailView({
         signal: controller.signal,
       });
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
-      if (res.status === 401) {
-        if (typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('lawoffice:recheck-session'));
-        }
-        if (isMountedRef.current) {
-          setRefreshError(SESSION_EXPIRED_MESSAGE);
-        }
-        return;
-      }
       const body = (await res.json().catch(() => null)) as
         | DocumentActionResult<DocumentDetailDTO>
         | null;
       if (controller.signal.aborted || !isMountedRef.current || seq !== refreshSeqRef.current) return;
+      if (isAuthFailureResponse(res, body && !body.success ? body.code : null)) {
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        if (res.status === 401) {
+          setRefreshError(SESSION_EXPIRED_MESSAGE);
+          return;
+        }
+      }
       if (!res.ok || !body || !body.success) {
         const failureBody = body && !body.success ? body : null;
         setRefreshError(
@@ -494,13 +495,13 @@ export function DocumentDetailView({
         }),
       });
 
-      if (response.status === 401 && typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('lawoffice:recheck-session'));
-      }
-
       const body = (await response.json().catch(() => null)) as
         | DocumentActionResult<DocumentDetailDTO>
         | null;
+
+      if (isAuthFailureResponse(response, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+      }
       if (!isMountedRef.current) return;
 
       if (
@@ -644,13 +645,13 @@ export function DocumentDetailView({
             }),
           });
 
-          if (beginRes.status === 401 && typeof window !== 'undefined') {
-            window.dispatchEvent(new Event('lawoffice:recheck-session'));
-          }
-
           const beginBody = (await beginRes.json().catch(() => null)) as
             | DocumentActionResult<UploadAttemptDTO>
             | null;
+
+          if (isAuthFailureResponse(beginRes, beginBody && !beginBody.success ? beginBody.code : null) && typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('lawoffice:recheck-session'));
+          }
           if (!isMountedRef.current) return;
 
           if (!beginRes.ok || !beginBody || !beginBody.success) {
@@ -711,13 +712,13 @@ export function DocumentDetailView({
             body: working.file,
           });
 
-          if (putRes.status === 401 && typeof window !== 'undefined') {
-            window.dispatchEvent(new Event('lawoffice:recheck-session'));
-          }
-
           const putBody = (await putRes.json().catch(() => null)) as
             | DocumentActionResult<UploadAttemptDTO>
             | null;
+
+          if (isAuthFailureResponse(putRes, putBody && !putBody.success ? putBody.code : null) && typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('lawoffice:recheck-session'));
+          }
           if (!isMountedRef.current) return;
 
           if (!putRes.ok || !putBody || !putBody.success) {
@@ -825,7 +826,7 @@ export function DocumentDetailView({
 
   const handleSaveMetadata = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (isSavingMetadata || isReadOnly) return;
+    if (metadataSubmittingRef.current || isSavingMetadata || isReadOnly) return;
 
     const trimmedTitle = draft.title.trim();
     if (!trimmedTitle) {
@@ -834,6 +835,8 @@ export function DocumentDetailView({
       metadataTitleInputRef.current?.focus();
       return;
     }
+
+    metadataSubmittingRef.current = true;
 
     const requestToSend: FrozenMetadataRequest = frozenMetadataRequest ?? {
       expectedVersion: docState.version,
@@ -864,22 +867,26 @@ export function DocumentDetailView({
         body: JSON.stringify(requestToSend.payload),
       });
 
-      if (response.status === 401 && typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('lawoffice:recheck-session'));
-      }
-
       const body = (await response.json().catch(() => null)) as
         | DocumentActionResult<DocumentDetailDTO>
         | null;
+
+      if (isAuthFailureResponse(response, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+      }
       if (!isMountedRef.current) return;
 
       if (!response.ok || !body || !body.success) {
         const failureBody = body && !body.success ? body : null;
         const code = failureBody?.code;
 
-        if (response.status === 401) {
+        if (isAuthFailureResponse(response, code ?? null)) {
           setFrozenMetadataRequest(requestToSend);
-          setMetadataError(SESSION_EXPIRED_MESSAGE);
+          setMetadataError(
+            response.status === 401
+              ? SESSION_EXPIRED_MESSAGE
+              : (failureBody?.error ?? SESSION_EXPIRED_MESSAGE)
+          );
           return;
         }
 
@@ -940,6 +947,7 @@ export function DocumentDetailView({
       setFrozenMetadataRequest(requestToSend);
       setMetadataError(NETWORK_ERROR_MESSAGE);
     } finally {
+      metadataSubmittingRef.current = false;
       if (isMountedRef.current) {
         setIsSavingMetadata(false);
       }

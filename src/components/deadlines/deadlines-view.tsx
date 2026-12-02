@@ -26,12 +26,13 @@ import type { SelectableMatterOptionDTO } from '@/modules/productivity/productiv
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
-import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import {
   DEADLINE_STATUS_CLASSES,
   DEADLINE_STATUS_LABELS,
   formatCairoInstantArabic,
   isUncertainMutationOutcome,
+  renderArabicTimeLabel,
   renderModalPortal,
   useAccessibleModal,
 } from '@/components/productivity/productivity-ui-types';
@@ -102,9 +103,17 @@ export function DeadlinesView({
   );
 
   const [deadlines, setDeadlines] = useState<DeadlineDTO[]>(initialDeadlines);
+  const prevInitialDeadlinesRef = useRef(initialDeadlines);
+  useEffect(() => {
+    if (prevInitialDeadlinesRef.current !== initialDeadlines) {
+      prevInitialDeadlinesRef.current = initialDeadlines;
+      setDeadlines(initialDeadlines);
+    }
+  }, [initialDeadlines]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const initialReviewTarget = initialReviewDeadlineId
     ? initialDeadlines.find((d) => d.id === initialReviewDeadlineId && d.status === 'DRAFT') ?? null
@@ -120,16 +129,19 @@ export function DeadlinesView({
       ? restoredDraftOp.updatePayload.deadlineId
       : undefined;
   const initialDraftTarget = restoredTargetId
-    ? initialDeadlines.find((d) => d.id === restoredTargetId) ?? initialReviewTarget
+    ? initialDeadlines.find((d) => d.id === restoredTargetId) ?? null
     : restoredDraftOp
     ? null
     : initialReviewTarget;
+  const initialDraftMissing = Boolean(restoredTargetId && !initialDraftTarget);
 
   // Draft / Confirm Modal State
   const [isDraftModalOpen, setIsDraftModalOpen] = useState(
-    Boolean(restoredDraftOp || initialReviewTarget)
+    initialDraftMissing ? false : Boolean(restoredDraftOp || initialReviewTarget)
   );
-  const [editingDeadline, setEditingDeadline] = useState<DeadlineDTO | null>(initialDraftTarget);
+  const [editingDeadline, setEditingDeadline] = useState<DeadlineDTO | null>(
+    initialDraftMissing ? null : initialDraftTarget
+  );
   const [title, setTitle] = useState(
     restoredDraftOp?.kind === 'createDraft'
       ? restoredDraftOp.payload.title
@@ -156,54 +168,88 @@ export function DeadlinesView({
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.proceedingId ?? ''
       : restoredDraftOp?.kind === 'updateDraft'
-      ? restoredDraftOp.payload.proceedingId ?? initialDraftTarget?.proceedingId ?? ''
+      ? (restoredDraftOp.payload.proceedingId !== undefined
+          ? restoredDraftOp.payload.proceedingId ?? ''
+          : initialDraftTarget?.proceedingId ?? '')
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.updatePayload.proceedingId ?? initialDraftTarget?.proceedingId ?? ''
+      ? (restoredDraftOp.updatePayload.proceedingId !== undefined
+          ? restoredDraftOp.updatePayload.proceedingId ?? ''
+          : initialDraftTarget?.proceedingId ?? '')
       : initialDraftTarget?.proceedingId ?? ''
   );
   const [dueDate, setDueDate] = useState(
-    restoredDraftOp?.kind === 'createDraft' || restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
-      ? restoredDraftOp.payload.dueDate ?? initialDraftTarget?.dueDate ?? ''
+    restoredDraftOp?.kind === 'createDraft'
+      ? restoredDraftOp.payload.dueDate ?? ''
+      : restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
+      ? (restoredDraftOp.payload.dueDate !== undefined
+          ? restoredDraftOp.payload.dueDate ?? ''
+          : initialDraftTarget?.dueDate ?? '')
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.dueDate ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.confirmPayload.dueDate ?? initialDraftTarget?.dueDate ?? ''
+      ? (restoredDraftOp.confirmPayload.dueDate !== undefined
+          ? restoredDraftOp.confirmPayload.dueDate ?? ''
+          : initialDraftTarget?.dueDate ?? '')
       : initialDraftTarget?.dueDate ?? ''
   );
   const [dueTime, setDueTime] = useState(
-    restoredDraftOp?.kind === 'createDraft' || restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
-      ? restoredDraftOp.payload.dueTime ?? initialDraftTarget?.dueTime ?? ''
+    restoredDraftOp?.kind === 'createDraft'
+      ? restoredDraftOp.payload.dueTime ?? ''
+      : restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
+      ? (restoredDraftOp.payload.dueTime !== undefined
+          ? restoredDraftOp.payload.dueTime ?? ''
+          : initialDraftTarget?.dueTime ?? '')
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.dueTime ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.confirmPayload.dueTime ?? initialDraftTarget?.dueTime ?? ''
+      ? (restoredDraftOp.confirmPayload.dueTime !== undefined
+          ? restoredDraftOp.confirmPayload.dueTime ?? ''
+          : initialDraftTarget?.dueTime ?? '')
       : initialDraftTarget?.dueTime ?? ''
   );
   const [source, setSource] = useState(
-    restoredDraftOp?.kind === 'createDraft' || restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
-      ? restoredDraftOp.payload.source ?? initialDraftTarget?.source ?? ''
+    restoredDraftOp?.kind === 'createDraft'
+      ? restoredDraftOp.payload.source ?? ''
+      : restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
+      ? (restoredDraftOp.payload.source !== undefined
+          ? restoredDraftOp.payload.source ?? ''
+          : initialDraftTarget?.source ?? '')
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.source ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.confirmPayload.source ?? initialDraftTarget?.source ?? ''
+      ? (restoredDraftOp.confirmPayload.source !== undefined
+          ? restoredDraftOp.confirmPayload.source ?? ''
+          : initialDraftTarget?.source ?? '')
       : initialDraftTarget?.source ?? ''
   );
   const [basisNotes, setBasisNotes] = useState(
-    restoredDraftOp?.kind === 'createDraft' || restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
-      ? restoredDraftOp.payload.basisNotes ?? initialDraftTarget?.basisNotes ?? ''
+    restoredDraftOp?.kind === 'createDraft'
+      ? restoredDraftOp.payload.basisNotes ?? ''
+      : restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
+      ? (restoredDraftOp.payload.basisNotes !== undefined
+          ? restoredDraftOp.payload.basisNotes ?? ''
+          : initialDraftTarget?.basisNotes ?? '')
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.basisNotes ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.confirmPayload.basisNotes ?? initialDraftTarget?.basisNotes ?? ''
+      ? (restoredDraftOp.confirmPayload.basisNotes !== undefined
+          ? restoredDraftOp.confirmPayload.basisNotes ?? ''
+          : initialDraftTarget?.basisNotes ?? '')
       : initialDraftTarget?.basisNotes ?? ''
   );
   const [sourceDocumentId, setSourceDocumentId] = useState(
-    restoredDraftOp?.kind === 'createDraft' || restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
-      ? restoredDraftOp.payload.sourceDocumentId ?? initialDraftTarget?.sourceDocumentId ?? ''
+    restoredDraftOp?.kind === 'createDraft'
+      ? restoredDraftOp.payload.sourceDocumentId ?? ''
+      : restoredDraftOp?.kind === 'updateDraft' || restoredDraftOp?.kind === 'confirm'
+      ? (restoredDraftOp.payload.sourceDocumentId !== undefined
+          ? restoredDraftOp.payload.sourceDocumentId ?? ''
+          : initialDraftTarget?.sourceDocumentId ?? '')
       : restoredDraftOp?.kind === 'createAndConfirm'
       ? restoredDraftOp.createPayload.sourceDocumentId ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
-      ? restoredDraftOp.confirmPayload.sourceDocumentId ?? initialDraftTarget?.sourceDocumentId ?? ''
+      ? (restoredDraftOp.confirmPayload.sourceDocumentId !== undefined
+          ? restoredDraftOp.confirmPayload.sourceDocumentId ?? ''
+          : initialDraftTarget?.sourceDocumentId ?? '')
       : initialDraftTarget?.sourceDocumentId ?? ''
   );
   const [fetchedDocsByMatter, setFetchedDocsByMatter] = useState<Record<string, LinkableDocumentSummary[]>>({});
@@ -217,6 +263,9 @@ export function DeadlinesView({
   );
   const [isSubmittingDraftModal, setIsSubmittingDraftModal] = useState(false);
   const [isFrozenDraftRetry, setIsFrozenDraftRetry] = useState(Boolean(draftModalDraft.restored));
+  const [frozenDraftKind, setFrozenDraftKind] = useState<PendingDeadlineDraftOp['kind'] | null>(
+    draftModalDraft.restored?.kind ?? null
+  );
   const [draftSessionExpired, setDraftSessionExpired] = useState(false);
   const [draftFormError, setDraftFormError] = useState<string | null>(
     draftModalDraft.restored ? 'تعذر تأكيد العملية السابقة على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.' : null
@@ -239,6 +288,7 @@ export function DeadlinesView({
   const [dateChangeError, setDateChangeError] = useState<string | null>(
     changeDateDraft.restored ? 'تعذر تأكيد تعديل التاريخ على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.' : null
   );
+  const [dateChangeErrorField, setDateChangeErrorField] = useState<'dueDate' | 'reason' | null>(null);
   const [dateChangeConflict, setDateChangeConflict] = useState<string | null>(null);
   const pendingDateOpRef = useRef<PendingChangeDateOp | undefined>(changeDateDraft.restored);
 
@@ -259,16 +309,28 @@ export function DeadlinesView({
   const [completeError, setCompleteError] = useState<string | null>(
     completeDraft.restored ? 'تعذر تأكيد تسجيل الإتمام على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.' : null
   );
+  const [completeErrorField, setCompleteErrorField] = useState<'completionDate' | 'completionNotes' | null>(null);
   const [completeConflict, setCompleteConflict] = useState<string | null>(null);
   const pendingCompleteOpRef = useRef<PendingCompleteOp | undefined>(completeDraft.restored);
 
   // Cancel Modal State
+  type FrozenCancelDeadlineRequest = {
+    deadlineId: string;
+    expectedVersion: number;
+    reason: string;
+    idempotencyKey: string;
+  };
   const [cancelTarget, setCancelTarget] = useState<DeadlineDTO | null>(null);
   const [cancelReason, setCancelReason] = useState('');
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [cancelConflict, setCancelConflict] = useState<string | null>(null);
   const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
-  const pendingCancelKeysRef = useRef<Map<string, string>>(new Map());
+  const [frozenCancelRequest, setFrozenCancelRequest] = useState<FrozenCancelDeadlineRequest | null>(null);
+  const [cancelSessionExpired, setCancelSessionExpired] = useState(false);
+  const draftModalSubmittingRef = useRef(false);
+  const dateChangeSubmittingRef = useRef(false);
+  const completeSubmittingRef = useRef(false);
+  const cancelSubmittingRef = useRef(false);
 
   // Refs for accessibility
   const draftDialogRef = useRef<HTMLDivElement>(null);
@@ -299,16 +361,20 @@ export function DeadlinesView({
     isFrozenDraftRetry ||
     isFrozenDateRetry ||
     isFrozenCompleteRetry ||
+    Boolean(frozenCancelRequest) ||
     (isDraftModalOpen && Boolean(title || dueDate || dueTime || source || basisNotes || sourceDocumentId)) ||
     (Boolean(changeDateTarget) && Boolean(dateChangeReason)) ||
-    (Boolean(completeTarget) && Boolean(completionNotes));
+    (Boolean(completeTarget) && Boolean(completionNotes)) ||
+    (Boolean(cancelTarget) && Boolean(cancelReason));
 
   useLeaveGuard(anyDirty, anyBusy);
 
   const closeDraftModal = useCallback(() => {
     if (isSubmittingDraftModal) return;
     setIsDraftModalOpen(false);
-    setDraftFormError(null);
+    if (!pendingDraftOpRef.current) {
+      setDraftFormError(null);
+    }
     setDraftConflictError(null);
     setDraftFieldErrors({});
   }, [isSubmittingDraftModal]);
@@ -330,10 +396,12 @@ export function DeadlinesView({
   const closeCancelModal = useCallback(() => {
     if (isSubmittingCancel) return;
     setCancelTarget(null);
-    setCancelReason('');
+    if (!frozenCancelRequest) {
+      setCancelReason('');
+    }
     setCancelError(null);
     setCancelConflict(null);
-  }, [isSubmittingCancel]);
+  }, [isSubmittingCancel, frozenCancelRequest]);
 
   useAccessibleModal({
     isOpen: isDraftModalOpen,
@@ -365,7 +433,7 @@ export function DeadlinesView({
   useAccessibleModal({
     isOpen: Boolean(cancelTarget),
     isSubmitting: isSubmittingCancel,
-    hasPending: false,
+    hasPending: Boolean(frozenCancelRequest),
     onClose: closeCancelModal,
     dialogRef: cancelDialogRef,
     initialFocusRef: cancelReasonInputRef,
@@ -399,10 +467,10 @@ export function DeadlinesView({
       const sp = new URLSearchParams({ includeClosed: 'true' });
       if (lockedMatterId) sp.set('matterId', lockedMatterId);
       const res = await fetch(`/api/deadlines?${sp.toString()}`, { cache: 'no-store', signal: controller.signal });
-      if (res.status === 401 && typeof window !== 'undefined') {
+      const body = (await res.json().catch(() => null)) as ActionResult<DeadlineDTO[]> | null;
+      if (isAuthFailureResponse(res, body && !body.success ? body.code : undefined) && typeof window !== 'undefined') {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
       }
-      const body = (await res.json().catch(() => null)) as ActionResult<DeadlineDTO[]> | null;
       if (seq !== refreshSeqRef.current) return;
       if (!res.ok || !body || !body.success) {
         throw new Error(body && !body.success ? body.error : 'تعذر تحميل قائمة المواعيد القانونية.');
@@ -442,17 +510,18 @@ export function DeadlinesView({
       signal: controller.signal,
     })
       .then(async (res) => {
-        if (res.status === 401 && typeof window !== 'undefined') {
-          window.dispatchEvent(new Event('lawoffice:recheck-session'));
-        }
         const body = (await res.json().catch(() => null)) as
           | { success: true; data: { documents: DocumentDTO[] } }
-          | { success: false; error?: string }
+          | { success: false; code?: string; error?: string }
           | null;
+        const isAuthFailure = isAuthFailureResponse(res, body && !body.success ? body.code : undefined);
+        if (isAuthFailure && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
         if (controller.signal.aborted) return;
         if (!res.ok || !body || !body.success) {
           const message =
-            res.status === 401
+            isAuthFailure
               ? 'انتهت الجلسة. يرجى إعادة تسجيل الدخول ثم إعادة تحميل مستندات القضية.'
               : (body && !body.success && body.error) || 'تعذر تحميل مستندات القضية المرتبطة.';
           setDocsLoadErrorByMatter((prev) => ({ ...prev, [activeMatterId]: message }));
@@ -502,11 +571,102 @@ export function DeadlinesView({
     docsFetchNonce,
   ]);
 
+  const FROZEN_OTHER_OP_NOTICE =
+    'توجد عملية مجمّدة لموعد آخر لم يتأكد حفظها بعد. استكمل إعادة المحاولة أو اختر «بدء طلب جديد» أولاً.';
+
+  const clearAllFrozenDeadlineOps = () => {
+    pendingDraftOpRef.current = undefined;
+    draftModalDraft.clear();
+    setIsFrozenDraftRetry(false);
+    setFrozenDraftKind(null);
+    setDraftSessionExpired(false);
+    setDraftFormError(null);
+    setDraftConflictError(null);
+    setDraftFieldErrors({});
+
+    pendingDateOpRef.current = undefined;
+    changeDateDraft.clear();
+    setIsFrozenDateRetry(false);
+    setDateChangeSessionExpired(false);
+    setDateChangeError(null);
+    setDateChangeConflict(null);
+    setDateChangeErrorField(null);
+    setChangeDateTarget(null);
+
+    pendingCompleteOpRef.current = undefined;
+    completeDraft.clear();
+    setIsFrozenCompleteRetry(false);
+    setCompleteSessionExpired(false);
+    setCompleteError(null);
+    setCompleteConflict(null);
+    setCompleteErrorField(null);
+    setCompleteTarget(null);
+
+    setFrozenCancelRequest(null);
+    setCancelSessionExpired(false);
+    setCancelError(null);
+    setCancelConflict(null);
+    setCancelTarget(null);
+
+    setActionError(null);
+  };
+
+  const hasBlockingFrozenOp = (
+    target: { kind: 'new' } | { kind: 'draft' | 'date' | 'complete' | 'cancel'; deadlineId: string }
+  ): boolean => {
+    const draftOp = pendingDraftOpRef.current;
+    if (draftOp) {
+      const draftTargetId =
+        draftOp.kind === 'updateDraft' || draftOp.kind === 'confirm'
+          ? draftOp.payload.deadlineId
+          : draftOp.kind === 'updateAndConfirm'
+          ? draftOp.updatePayload.deadlineId
+          : null;
+      const matchesDraft =
+        target.kind === 'new'
+          ? draftTargetId === null
+          : target.kind === 'draft' && draftTargetId === target.deadlineId;
+      if (!matchesDraft) return true;
+    }
+    if (pendingDateOpRef.current && !(target.kind === 'date' && pendingDateOpRef.current.deadlineId === target.deadlineId)) {
+      return true;
+    }
+    if (pendingCompleteOpRef.current && !(target.kind === 'complete' && pendingCompleteOpRef.current.deadlineId === target.deadlineId)) {
+      return true;
+    }
+    if (frozenCancelRequest && !(target.kind === 'cancel' && frozenCancelRequest.deadlineId === target.deadlineId)) {
+      return true;
+    }
+    return false;
+  };
+
   const openNewDeadlineModal = () => {
+    if (hasBlockingFrozenOp({ kind: 'new' })) {
+      setStatusNotice(null);
+      setActionError(FROZEN_OTHER_OP_NOTICE);
+      return;
+    }
+    setActionError(null);
     setStatusNotice(null);
     setDocsLoadErrorByMatter({});
     const pending = pendingDraftOpRef.current;
     if (pending && (pending.kind === 'createDraft' || pending.kind === 'createAndConfirm')) {
+      const src = pending.kind === 'createDraft' ? pending.payload : pending.createPayload;
+      setEditingDeadline(null);
+      setTitle(src.title);
+      setMatterId(lockedMatterId ?? src.matterId ?? '');
+      setProceedingId(src.proceedingId ?? '');
+      setDueDate(src.dueDate ?? '');
+      setDueTime(src.dueTime ?? '');
+      setSource(src.source ?? '');
+      setBasisNotes(src.basisNotes ?? '');
+      setSourceDocumentId(src.sourceDocumentId ?? '');
+      setLawyerReviewed(pending.kind === 'createAndConfirm');
+      setIsFrozenDraftRetry(true);
+      setFrozenDraftKind(pending.kind);
+      setDraftConflictError(null);
+      setDraftFieldErrors({});
+      setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
       setIsDraftModalOpen(true);
       return;
     }
@@ -514,6 +674,7 @@ export function DeadlinesView({
     pendingDraftOpRef.current = undefined;
     draftModalDraft.clear();
     setIsFrozenDraftRetry(false);
+    setFrozenDraftKind(null);
     setDraftSessionExpired(false);
     setDraftFormError(null);
     setDraftConflictError(null);
@@ -531,16 +692,67 @@ export function DeadlinesView({
   };
 
   const openExistingDraftModal = (deadline: DeadlineDTO) => {
+    if (hasBlockingFrozenOp({ kind: 'draft', deadlineId: deadline.id })) {
+      setStatusNotice(null);
+      setActionError(FROZEN_OTHER_OP_NOTICE);
+      return;
+    }
+    setActionError(null);
     setStatusNotice(null);
     setDocsLoadErrorByMatter({});
     const pending = pendingDraftOpRef.current;
-    const pendingId =
-      pending?.kind === 'updateDraft' || pending?.kind === 'confirm'
-        ? pending.payload.deadlineId
-        : pending?.kind === 'updateAndConfirm'
-        ? pending.updatePayload.deadlineId
-        : undefined;
-    if (pending && pendingId === deadline.id) {
+    if (
+      pending &&
+      (((pending.kind === 'updateDraft' || pending.kind === 'confirm') &&
+        pending.payload.deadlineId === deadline.id) ||
+        (pending.kind === 'updateAndConfirm' && pending.updatePayload.deadlineId === deadline.id))
+    ) {
+      const sourceFields = pending.kind === 'updateAndConfirm' ? pending.confirmPayload : pending.payload;
+      setEditingDeadline(deadline);
+      setTitle(
+        pending.kind === 'updateDraft'
+          ? pending.payload.title ?? deadline.title
+          : pending.kind === 'updateAndConfirm'
+          ? pending.updatePayload.title ?? deadline.title
+          : deadline.title
+      );
+      setMatterId(deadline.matterId);
+      setProceedingId(
+        pending.kind === 'updateDraft'
+          ? (pending.payload.proceedingId !== undefined
+              ? pending.payload.proceedingId ?? ''
+              : deadline.proceedingId ?? '')
+          : pending.kind === 'updateAndConfirm'
+          ? (pending.updatePayload.proceedingId !== undefined
+              ? pending.updatePayload.proceedingId ?? ''
+              : deadline.proceedingId ?? '')
+          : deadline.proceedingId ?? ''
+      );
+      setDueDate(
+        sourceFields.dueDate !== undefined ? sourceFields.dueDate ?? '' : deadline.dueDate ?? ''
+      );
+      setDueTime(
+        sourceFields.dueTime !== undefined ? sourceFields.dueTime ?? '' : deadline.dueTime ?? ''
+      );
+      setSource(
+        sourceFields.source !== undefined ? sourceFields.source ?? '' : deadline.source ?? ''
+      );
+      setBasisNotes(
+        sourceFields.basisNotes !== undefined
+          ? sourceFields.basisNotes ?? ''
+          : deadline.basisNotes ?? ''
+      );
+      setSourceDocumentId(
+        sourceFields.sourceDocumentId !== undefined
+          ? sourceFields.sourceDocumentId ?? ''
+          : deadline.sourceDocumentId ?? ''
+      );
+      setLawyerReviewed(pending.kind === 'confirm' || pending.kind === 'updateAndConfirm');
+      setIsFrozenDraftRetry(true);
+      setFrozenDraftKind(pending.kind);
+      setDraftConflictError(null);
+      setDraftFieldErrors({});
+      setDraftFormError((prev) => prev ?? 'توجد عملية مجمّدة لم تُحسم بعد. يمكنك إعادة المحاولة بنفس المفتاح أو بدء طلب جديد.');
       setIsDraftModalOpen(true);
       return;
     }
@@ -548,6 +760,7 @@ export function DeadlinesView({
     pendingDraftOpRef.current = undefined;
     draftModalDraft.clear();
     setIsFrozenDraftRetry(false);
+    setFrozenDraftKind(null);
     setDraftSessionExpired(false);
     setDraftFormError(null);
     setDraftConflictError(null);
@@ -608,6 +821,8 @@ export function DeadlinesView({
       : scopedMatterDocs;
 
   const executePendingDraftOp = async (op: PendingDeadlineDraftOp) => {
+    if (draftModalSubmittingRef.current) return;
+    draftModalSubmittingRef.current = true;
     setIsSubmittingDraftModal(true);
     try {
       let activeOp: PendingDeadlineDraftOp = op;
@@ -639,6 +854,7 @@ export function DeadlinesView({
           };
           activeOp = nextConfirmOp;
           pendingDraftOpRef.current = nextConfirmOp;
+          setFrozenDraftKind(nextConfirmOp.kind);
           draftModalDraft.keep(nextConfirmOp);
           res = await confirmDeadlineAction(nextConfirmOp.payload);
         }
@@ -658,6 +874,7 @@ export function DeadlinesView({
           };
           activeOp = nextConfirmOp;
           pendingDraftOpRef.current = nextConfirmOp;
+          setFrozenDraftKind(nextConfirmOp.kind);
           draftModalDraft.keep(nextConfirmOp);
           res = await confirmDeadlineAction(nextConfirmOp.payload);
         }
@@ -676,11 +893,13 @@ export function DeadlinesView({
           }
           setDraftSessionExpired(true);
           setIsFrozenDraftRetry(true);
+          setFrozenDraftKind(activeOp.kind);
           setDraftFormError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة بنفس المفتاح.');
           return;
         }
         const uncertain = isUncertainMutationOutcome(res.code);
         setIsFrozenDraftRetry(uncertain);
+        setFrozenDraftKind(uncertain ? activeOp.kind : null);
         if (!uncertain) {
           pendingDraftOpRef.current = undefined;
           draftModalDraft.clear();
@@ -689,7 +908,22 @@ export function DeadlinesView({
           setDraftConflictError('تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل الحفظ.');
         } else {
           setDraftFormError(res.error || 'تعذر تنفيذ العملية.');
-          if (res.fieldErrors) setDraftFieldErrors(res.fieldErrors);
+          if (res.fieldErrors) {
+            setDraftFieldErrors(res.fieldErrors);
+            const firstKey = Object.keys(res.fieldErrors)[0];
+            requestAnimationFrame(() => {
+              if (firstKey === 'title') titleInputRef.current?.focus();
+              else if (firstKey === 'matterId') document.getElementById('deadline-matter-select')?.focus();
+              else if (firstKey === 'proceedingId') document.getElementById('deadline-proceeding-select')?.focus();
+              else if (firstKey === 'dueDate') dateInputRef.current?.focus();
+              else if (firstKey === 'dueTime') document.getElementById('deadline-time-input')?.focus();
+              else if (firstKey === 'source') sourceInputRef.current?.focus();
+              else if (firstKey === 'sourceDocumentId') {
+                document.getElementById('deadline-source-document-select')?.focus();
+              } else if (firstKey === 'basisNotes') basisInputRef.current?.focus();
+              else if (firstKey === 'confirmationAccepted') reviewCheckboxRef.current?.focus();
+            });
+          }
         }
         return;
       }
@@ -697,6 +931,7 @@ export function DeadlinesView({
       pendingDraftOpRef.current = undefined;
       draftModalDraft.clear();
       setIsFrozenDraftRetry(false);
+      setFrozenDraftKind(null);
       setDraftSessionExpired(false);
       upsertDeadline(res.data);
       setIsDraftModalOpen(false);
@@ -712,12 +947,13 @@ export function DeadlinesView({
       setIsFrozenDraftRetry(true);
       setDraftFormError('تعذر تأكيد الحفظ من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
     } finally {
+      draftModalSubmittingRef.current = false;
       setIsSubmittingDraftModal(false);
     }
   };
 
   const handleSaveDraft = async () => {
-    if (isSubmittingDraftModal) return;
+    if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
     setDraftFormError(null);
     setDraftConflictError(null);
     setDraftSessionExpired(false);
@@ -742,6 +978,7 @@ export function DeadlinesView({
     if (!targetMatterId) {
       setDraftFieldErrors({ matterId: 'يجب اختيار ملف القضية للموعد القانوني.' });
       setDraftFormError('يجب اختيار ملف القضية للموعد القانوني.');
+      document.getElementById('deadline-matter-select')?.focus();
       return;
     }
     if (trimmedTime && !trimmedDate) {
@@ -783,12 +1020,13 @@ export function DeadlinesView({
         };
 
     pendingDraftOpRef.current = op;
+    setFrozenDraftKind(op.kind);
     draftModalDraft.keep(op);
     await executePendingDraftOp(op);
   };
 
   const handleConfirmDeadline = async () => {
-    if (isSubmittingDraftModal) return;
+    if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
     setDraftFormError(null);
     setDraftConflictError(null);
     setDraftSessionExpired(false);
@@ -815,6 +1053,7 @@ export function DeadlinesView({
     if (!targetMatterId) {
       setDraftFieldErrors({ matterId: 'يجب اختيار ملف القضية للموعد القانوني.' });
       setDraftFormError('يجب اختيار ملف القضية للموعد القانوني.');
+      document.getElementById('deadline-matter-select')?.focus();
       return;
     }
     if (!trimmedDate) {
@@ -904,17 +1143,40 @@ export function DeadlinesView({
     }
 
     pendingDraftOpRef.current = op;
+    setFrozenDraftKind(op.kind);
     draftModalDraft.keep(op);
     await executePendingDraftOp(op);
   };
 
   const openChangeDateModal = (deadline: DeadlineDTO) => {
+    if (hasBlockingFrozenOp({ kind: 'date', deadlineId: deadline.id })) {
+      setStatusNotice(null);
+      setActionError(FROZEN_OTHER_OP_NOTICE);
+      return;
+    }
+    setActionError(null);
     setStatusNotice(null);
+    if (pendingDateOpRef.current && pendingDateOpRef.current.deadlineId === deadline.id) {
+      setChangeDateTarget(deadline);
+      setNewDueDate(pendingDateOpRef.current.dueDate ?? '');
+      setNewDueTime(pendingDateOpRef.current.dueTime ?? '');
+      setDateChangeReason(pendingDateOpRef.current.reason ?? '');
+      setDateChangeError(
+        dateChangeSessionExpired
+          ? 'انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب تعديل التاريخ مجمّداً بنفس المفتاح.'
+          : 'تعذر تأكيد تعديل التاريخ على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+      );
+      setDateChangeErrorField(null);
+      setDateChangeConflict(null);
+      setIsFrozenDateRetry(true);
+      return;
+    }
     setChangeDateTarget(deadline);
     setNewDueDate(deadline.dueDate ?? '');
     setNewDueTime(deadline.dueTime ?? '');
     setDateChangeReason('');
     setDateChangeError(null);
+    setDateChangeErrorField(null);
     setDateChangeConflict(null);
     setDateChangeSessionExpired(false);
     setIsFrozenDateRetry(false);
@@ -924,9 +1186,10 @@ export function DeadlinesView({
 
   const handleSubmitDateChange = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!changeDateTarget || isSubmittingDateChange) return;
+    if (!changeDateTarget || dateChangeSubmittingRef.current || isSubmittingDateChange) return;
 
     setDateChangeError(null);
+    setDateChangeErrorField(null);
     setDateChangeConflict(null);
     setDateChangeSessionExpired(false);
 
@@ -936,11 +1199,13 @@ export function DeadlinesView({
       const trimmedReason = dateChangeReason.trim();
 
       if (trimmedTime && !trimmedDate) {
+        setDateChangeErrorField('dueDate');
         setDateChangeError('لا يمكن تحديد وقت بدون تحديد التاريخ.');
         changeDateInputRef.current?.focus();
         return;
       }
       if (changeDateTarget.status === 'CONFIRMED' && !trimmedReason) {
+        setDateChangeErrorField('reason');
         setDateChangeError('يجب كتابة سبب تعديل تاريخ الموعد القانوني المؤكد لإعادته للمراجعة.');
         changeReasonInputRef.current?.focus();
         return;
@@ -958,6 +1223,7 @@ export function DeadlinesView({
       changeDateDraft.keep(op);
     }
 
+    dateChangeSubmittingRef.current = true;
     setIsSubmittingDateChange(true);
     try {
       const res = await changeDeadlineDateAction(pendingDateOpRef.current);
@@ -981,6 +1247,15 @@ export function DeadlinesView({
           setDateChangeConflict('تم تعديل البيانات من شاشة أخرى. يرجى تحديث البيانات ومراجعة النسخة الأحدث.');
         } else {
           setDateChangeError(res.error || 'تعذر تعديل تاريخ الموعد.');
+          const firstKey = res.fieldErrors ? Object.keys(res.fieldErrors)[0] : undefined;
+          if (firstKey === 'dueDate' || firstKey === 'reason') {
+            setDateChangeErrorField(firstKey);
+          }
+          requestAnimationFrame(() => {
+            if (firstKey === 'dueDate') changeDateInputRef.current?.focus();
+            else if (firstKey === 'dueTime') document.getElementById('change-dl-time')?.focus();
+            else if (firstKey === 'reason') changeReasonInputRef.current?.focus();
+          });
         }
         return;
       }
@@ -997,16 +1272,38 @@ export function DeadlinesView({
       setIsFrozenDateRetry(true);
       setDateChangeError('تعذر استلام تأكيد التعديل من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
     } finally {
+      dateChangeSubmittingRef.current = false;
       setIsSubmittingDateChange(false);
     }
   };
 
   const openCompleteModal = (deadline: DeadlineDTO) => {
+    if (hasBlockingFrozenOp({ kind: 'complete', deadlineId: deadline.id })) {
+      setStatusNotice(null);
+      setActionError(FROZEN_OTHER_OP_NOTICE);
+      return;
+    }
+    setActionError(null);
     setStatusNotice(null);
+    if (pendingCompleteOpRef.current && pendingCompleteOpRef.current.deadlineId === deadline.id) {
+      setCompleteTarget(deadline);
+      setCompletionDate(pendingCompleteOpRef.current.completionDate);
+      setCompletionNotes(pendingCompleteOpRef.current.completionDescription);
+      setCompleteError(
+        completeSessionExpired
+          ? 'انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإتمام مجمّداً بنفس المفتاح.'
+          : 'تعذر تأكيد تسجيل الإتمام على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+      );
+      setCompleteErrorField(null);
+      setCompleteConflict(null);
+      setIsFrozenCompleteRetry(true);
+      return;
+    }
     setCompleteTarget(deadline);
     setCompletionDate(getCairoTodayDateString());
     setCompletionNotes('');
     setCompleteError(null);
+    setCompleteErrorField(null);
     setCompleteConflict(null);
     setCompleteSessionExpired(false);
     setIsFrozenCompleteRetry(false);
@@ -1016,9 +1313,10 @@ export function DeadlinesView({
 
   const handleSubmitComplete = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!completeTarget || isSubmittingComplete) return;
+    if (!completeTarget || completeSubmittingRef.current || isSubmittingComplete) return;
 
     setCompleteError(null);
+    setCompleteErrorField(null);
     setCompleteConflict(null);
     setCompleteSessionExpired(false);
 
@@ -1026,11 +1324,13 @@ export function DeadlinesView({
       const trimmedDate = completionDate.trim();
       const trimmedNotes = completionNotes.trim();
       if (!trimmedDate) {
+        setCompleteErrorField('completionDate');
         setCompleteError('تاريخ تنفيذ الإجراء القانوني مطلوب.');
         completionDateInputRef.current?.focus();
         return;
       }
       if (!trimmedNotes) {
+        setCompleteErrorField('completionNotes');
         setCompleteError('وصف الإجراء التنفيذي الذي تم لإتمام الموعد القانوني إلزامي.');
         completionNotesInputRef.current?.focus();
         return;
@@ -1047,6 +1347,7 @@ export function DeadlinesView({
       completeDraft.keep(op);
     }
 
+    completeSubmittingRef.current = true;
     setIsSubmittingComplete(true);
     try {
       const res = await completeDeadlineAction(pendingCompleteOpRef.current);
@@ -1070,6 +1371,18 @@ export function DeadlinesView({
           setCompleteConflict('تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة والمحاولة بعد المراجعة.');
         } else {
           setCompleteError(res.error || 'تعذر تسجيل إتمام الموعد القانوني.');
+          const firstKey = res.fieldErrors ? Object.keys(res.fieldErrors)[0] : undefined;
+          if (firstKey === 'completionDate') {
+            setCompleteErrorField('completionDate');
+          } else if (firstKey === 'completionDescription' || firstKey === 'completionNotes') {
+            setCompleteErrorField('completionNotes');
+          }
+          requestAnimationFrame(() => {
+            if (firstKey === 'completionDate') completionDateInputRef.current?.focus();
+            else if (firstKey === 'completionDescription' || firstKey === 'completionNotes') {
+              completionNotesInputRef.current?.focus();
+            }
+          });
         }
         return;
       }
@@ -1086,53 +1399,96 @@ export function DeadlinesView({
       setIsFrozenCompleteRetry(true);
       setCompleteError('تعذر استلام تأكيد الإتمام من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
     } finally {
+      completeSubmittingRef.current = false;
       setIsSubmittingComplete(false);
     }
   };
 
+  const openCancelModal = (deadline: DeadlineDTO) => {
+    if (hasBlockingFrozenOp({ kind: 'cancel', deadlineId: deadline.id })) {
+      setStatusNotice(null);
+      setActionError(FROZEN_OTHER_OP_NOTICE);
+      return;
+    }
+    setActionError(null);
+    setStatusNotice(null);
+    if (frozenCancelRequest && frozenCancelRequest.deadlineId === deadline.id) {
+      setCancelTarget(deadline);
+      setCancelReason(frozenCancelRequest.reason);
+      setCancelError(
+        cancelSessionExpired
+          ? 'انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإلغاء مجمّداً بنفس المفتاح.'
+          : 'تعذر تأكيد إلغاء الموعد على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+      );
+      setCancelConflict(null);
+      return;
+    }
+    setCancelTarget(deadline);
+    setCancelReason('');
+    setCancelError(null);
+    setCancelConflict(null);
+    setCancelSessionExpired(false);
+    setFrozenCancelRequest(null);
+  };
+
   const handleConfirmCancelDeadline = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!cancelTarget || isSubmittingCancel) return;
+    if (!cancelTarget || cancelSubmittingRef.current || isSubmittingCancel) return;
 
     setCancelError(null);
     setCancelConflict(null);
-    const trimmedReason = cancelReason.trim();
-    if (!trimmedReason) {
-      setCancelError('سبب إلغاء الموعد القانوني مطلوب.');
-      cancelReasonInputRef.current?.focus();
-      return;
-    }
+    setCancelSessionExpired(false);
 
-    const opKey = `cancel:${cancelTarget.id}:${cancelTarget.version}`;
-    const idempotencyKey = pendingCancelKeysRef.current.get(opKey) ?? generateClientRequestId('dl-cancel');
-    pendingCancelKeysRef.current.set(opKey, idempotencyKey);
-
-    setIsSubmittingCancel(true);
-    try {
-      const res = await cancelDeadlineAction({
+    let requestToSend: FrozenCancelDeadlineRequest;
+    if (frozenCancelRequest && frozenCancelRequest.deadlineId === cancelTarget.id) {
+      requestToSend = frozenCancelRequest;
+    } else {
+      const trimmedReason = cancelReason.trim();
+      if (!trimmedReason) {
+        setCancelError('سبب إلغاء الموعد القانوني مطلوب.');
+        cancelReasonInputRef.current?.focus();
+        return;
+      }
+      requestToSend = {
         deadlineId: cancelTarget.id,
         expectedVersion: cancelTarget.version,
         reason: trimmedReason,
-        idempotencyKey,
-      });
+        idempotencyKey: generateClientRequestId('dl-cancel'),
+      };
+    }
+
+    cancelSubmittingRef.current = true;
+    setIsSubmittingCancel(true);
+    try {
+      const res = await cancelDeadlineAction(requestToSend);
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new Event('lawoffice:recheck-session'));
           }
+          setCancelSessionExpired(true);
+          setFrozenCancelRequest(requestToSend);
+          setCancelError('انتهت صلاحية الجلسة أو يلزم التحقق. أُبقي طلب الإلغاء مجمّداً بنفس المفتاح.');
+          return;
         }
-        if (!isUncertainMutationOutcome(res.code)) {
-          pendingCancelKeysRef.current.delete(opKey);
-        }
+        const uncertain = isUncertainMutationOutcome(res.code);
+        setFrozenCancelRequest(uncertain ? requestToSend : null);
         if (res.code === 'CONCURRENCY_CONFLICT') {
           setCancelConflict('تم تعديل البيانات من شاشة أخرى. يرجى تحديث البيانات أولاً.');
         } else {
           setCancelError(res.error || 'تعذر إلغاء الموعد القانوني.');
+          const firstKey = res.fieldErrors ? Object.keys(res.fieldErrors)[0] : undefined;
+          if (firstKey === 'reason') {
+            requestAnimationFrame(() => {
+              cancelReasonInputRef.current?.focus();
+            });
+          }
         }
         return;
       }
 
-      pendingCancelKeysRef.current.delete(opKey);
+      setFrozenCancelRequest(null);
+      setCancelSessionExpired(false);
       upsertDeadline(res.data);
       setCancelTarget(null);
       setCancelReason('');
@@ -1140,8 +1496,10 @@ export function DeadlinesView({
       onDataChanged?.();
       router.refresh();
     } catch {
-      setCancelError('تعذر تأكيد الإلغاء بسبب انقطاع الاتصال. يمكنك إعادة المحاولة.');
+      setFrozenCancelRequest(requestToSend);
+      setCancelError('تعذر تأكيد الإلغاء بسبب انقطاع الاتصال. يمكنك إعادة المحاولة بنفس المفتاح.');
     } finally {
+      cancelSubmittingRef.current = false;
       setIsSubmittingCancel(false);
     }
   };
@@ -1198,7 +1556,7 @@ export function DeadlinesView({
           <span className="font-semibold text-[#4D606A]">التاريخ والوقت: </span>
           {d.dueDate ? (
             <span className="font-bold text-[#172A35]">
-              {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.timeLabel}
+              {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
             </span>
           ) : (
             <span className="font-semibold text-[#7A4A00]">لم يُحدد التاريخ بعد</span>
@@ -1257,7 +1615,7 @@ export function DeadlinesView({
           className="text-sm text-[#176449] bg-emerald-50/60 px-3 py-2 rounded-[6px] border border-emerald-200 flex flex-wrap items-center justify-between gap-2"
         >
           <span>
-            ✓ راجعه واعتمده: <strong>{d.confirmedByName}</strong> بتاريخ{' '}
+            <span aria-hidden="true">✓</span> راجعه واعتمده: <strong>{d.confirmedByName}</strong> بتاريخ{' '}
             {formatCairoInstantArabic(d.confirmedAt)}
           </span>
           {d.pendingReminderCount > 0 && (
@@ -1303,7 +1661,7 @@ export function DeadlinesView({
               onClick={() => openExistingDraftModal(d)}
               className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
             >
-              ✓ مراجعة واعتماد الموعد
+              <span aria-hidden="true">✓</span> مراجعة واعتماد الموعد
             </button>
           )}
 
@@ -1314,7 +1672,7 @@ export function DeadlinesView({
               onClick={() => openCompleteModal(d)}
               className="px-4 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#176449] focus:ring-offset-2"
             >
-              ✓ تسجيل تمام الإجراء
+              <span aria-hidden="true">✓</span> تسجيل تمام الإجراء
             </button>
           )}
 
@@ -1330,12 +1688,7 @@ export function DeadlinesView({
           <button
             type="button"
             data-testid={`cancel-deadline-button-${d.id}`}
-            onClick={() => {
-              setCancelTarget(d);
-              setCancelReason('');
-              setCancelError(null);
-              setCancelConflict(null);
-            }}
+            onClick={() => openCancelModal(d)}
             className="px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] text-sm font-semibold rounded-[6px] border border-red-200 min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
           >
             إلغاء الموعد
@@ -1417,7 +1770,7 @@ export function DeadlinesView({
               <span className="text-xs text-[#4D606A]">معلقة الاعتماد</span>
             </div>
           </div>
-          <span className="w-10 h-10 rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] flex items-center justify-center text-[#7A4A00] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] flex items-center justify-center text-[#7A4A00] font-bold text-sm">
             {draftList.length}
           </span>
         </div>
@@ -1430,7 +1783,7 @@ export function DeadlinesView({
               <span className="text-xs text-[#4D606A]">مواعيد حاسمة قيد السريان</span>
             </div>
           </div>
-          <span className="w-10 h-10 rounded-[6px] bg-[#E9F2F5] border border-[#C2D9E2] flex items-center justify-center text-[#14566B] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#E9F2F5] border border-[#C2D9E2] flex items-center justify-center text-[#14566B] font-bold text-sm">
             {confirmedList.length}
           </span>
         </div>
@@ -1443,7 +1796,7 @@ export function DeadlinesView({
               <span className="text-xs text-[#4D606A]">مقيدة بمحاضر التنفيذ</span>
             </div>
           </div>
-          <span className="w-10 h-10 rounded-[6px] bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#176449] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#176449] font-bold text-sm">
             {closedList.length}
           </span>
         </div>
@@ -1455,17 +1808,59 @@ export function DeadlinesView({
           data-testid="deadline-status-notice"
           className="p-3 bg-emerald-50 border border-emerald-200 text-[#176449] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2"
         >
-          <span>✓ {statusNotice}</span>
+          <span><span aria-hidden="true">✓</span> {statusNotice}</span>
           <button
             type="button"
             onClick={() => setStatusNotice(null)}
             aria-label="إغلاق التنبيه"
             className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#176449]"
           >
-            ✕
+            <span aria-hidden="true">✕</span>
           </button>
         </div>
       )}
+
+      {actionError && (
+        <div
+          role="alert"
+          data-testid="deadline-action-error"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2 print:hidden"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            onClick={() => setActionError(null)}
+            aria-label="إغلاق رسالة الخطأ"
+            className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] flex items-center justify-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
+          >
+            <span aria-hidden="true">✕</span>
+          </button>
+        </div>
+      )}
+
+      {(isFrozenDraftRetry || isFrozenDateRetry || isFrozenCompleteRetry || Boolean(frozenCancelRequest)) &&
+        !isDraftModalOpen &&
+        !changeDateTarget &&
+        !completeTarget &&
+        !cancelTarget && (
+          <div
+            role="status"
+            data-testid="deadline-frozen-fallback-banner"
+            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
+          >
+            <span>
+              توجد عملية مجمّدة لموعد قانوني لم يُحسم حفظها بعد. يمكنك فتح نافذة الموعد لإعادة المحاولة أو بدء طلب جديد.
+            </span>
+            <button
+              type="button"
+              data-testid="deadline-frozen-fallback-reset-button"
+              onClick={clearAllFrozenDeadlineOps}
+              className="px-4 py-2 bg-white hover:bg-amber-100 text-[#7A4A00] font-bold rounded-[6px] border border-amber-300 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7A4A00]"
+            >
+              بدء طلب جديد
+            </button>
+          </div>
+        )}
 
       {canReadDocuments &&
         ssrDocsLoadError &&
@@ -1473,7 +1868,7 @@ export function DeadlinesView({
           <div
             role="alert"
             data-testid="deadline-ssr-docs-warning"
-            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm font-medium"
+            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm font-medium print:hidden"
           >
             {ssrDocsLoadError} سيتم إعادة محاولة تحميل مستندات الملف تلقائياً عند فتح نموذج الموعد.
           </div>
@@ -1487,6 +1882,7 @@ export function DeadlinesView({
         <ErrorContainer
           title="تعذر تحميل المواعيد القانونية"
           message={loadError}
+          headingLevel={lockedMatterId ? 'h3' : 'h2'}
           onRetry={refreshDeadlines}
           isRetrying={isLoading}
         />
@@ -1557,7 +1953,7 @@ export function DeadlinesView({
       {isDraftModalOpen &&
         renderModalPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
             role="presentation"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSubmittingDraftModal) {
@@ -1585,7 +1981,7 @@ export function DeadlinesView({
                   aria-label="إغلاق النافذة"
                   className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
-                  ✕
+                  <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
@@ -1598,7 +1994,7 @@ export function DeadlinesView({
                     rel="noopener noreferrer"
                     className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >
-                    فتح تسجيل الدخول في نافذة جديدة ↗
+                    فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
                 </div>
               )}
@@ -1647,9 +2043,15 @@ export function DeadlinesView({
                     onChange={(e) => setTitle(e.target.value)}
                     disabled={isSubmittingDraftModal || isFrozenDraftRetry}
                     aria-invalid={Boolean(draftFieldErrors.title)}
+                    aria-describedby={draftFieldErrors.title ? 'deadline-title-error' : undefined}
                     placeholder="مثال: آخر ميعاد لإيداع صحيفة الاستئناف"
                     className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
+                  {draftFieldErrors.title && (
+                    <p id="deadline-title-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                      {draftFieldErrors.title}
+                    </p>
+                  )}
                 </div>
 
                 {!lockedMatterId && (
@@ -1668,6 +2070,7 @@ export function DeadlinesView({
                       }}
                       disabled={Boolean(editingDeadline) || isSubmittingDraftModal || isFrozenDraftRetry}
                       aria-invalid={Boolean(draftFieldErrors.matterId)}
+                      aria-describedby={draftFieldErrors.matterId ? 'deadline-matter-error' : undefined}
                       className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                     >
                       <option value="">— اختر ملف القضية —</option>
@@ -1677,6 +2080,11 @@ export function DeadlinesView({
                         </option>
                       ))}
                     </select>
+                    {draftFieldErrors.matterId && (
+                      <p id="deadline-matter-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                        {draftFieldErrors.matterId}
+                      </p>
+                    )}
                   </div>
                 )}
 
@@ -1734,8 +2142,14 @@ export function DeadlinesView({
                       onChange={(e) => setDueDate(e.target.value)}
                       disabled={isSubmittingDraftModal || isFrozenDraftRetry}
                       aria-invalid={Boolean(draftFieldErrors.dueDate)}
+                      aria-describedby={draftFieldErrors.dueDate ? 'deadline-date-error' : undefined}
                       className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                     />
+                    {draftFieldErrors.dueDate && (
+                      <p id="deadline-date-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                        {draftFieldErrors.dueDate}
+                      </p>
+                    )}
                   </div>
 
                   <div className="space-y-1">
@@ -1751,8 +2165,14 @@ export function DeadlinesView({
                       onChange={(e) => setDueTime(e.target.value)}
                       disabled={isSubmittingDraftModal || isFrozenDraftRetry}
                       aria-invalid={Boolean(draftFieldErrors.dueTime)}
+                      aria-describedby={draftFieldErrors.dueTime ? 'deadline-time-error' : undefined}
                       className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                     />
+                    {draftFieldErrors.dueTime && (
+                      <p id="deadline-time-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                        {draftFieldErrors.dueTime}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -1769,9 +2189,15 @@ export function DeadlinesView({
                     onChange={(e) => setSource(e.target.value)}
                     disabled={isSubmittingDraftModal || isFrozenDraftRetry}
                     aria-invalid={Boolean(draftFieldErrors.source)}
+                    aria-describedby={draftFieldErrors.source ? 'deadline-source-error' : undefined}
                     placeholder="مثال: إعلان الحكم الصادر بجلسة ... / مادة 227 مرافعات"
                     className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
+                  {draftFieldErrors.source && (
+                    <p id="deadline-source-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                      {draftFieldErrors.source}
+                    </p>
+                  )}
                 </div>
 
                 {canReadDocuments && (
@@ -1862,9 +2288,15 @@ export function DeadlinesView({
                     onChange={(e) => setBasisNotes(e.target.value)}
                     disabled={isSubmittingDraftModal || isFrozenDraftRetry}
                     aria-invalid={Boolean(draftFieldErrors.basisNotes)}
+                    aria-describedby={draftFieldErrors.basisNotes ? 'deadline-basis-error' : undefined}
                     placeholder="مثال: 40 يوماً من تاريخ صدور الحكم الحضوري مضافاً إليها مسافة..."
                     className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
+                  {draftFieldErrors.basisNotes && (
+                    <p id="deadline-basis-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                      {draftFieldErrors.basisNotes}
+                    </p>
+                  )}
                 </div>
 
                 <div className="p-3 bg-sky-50 border border-sky-200 rounded-[6px]">
@@ -1876,49 +2308,89 @@ export function DeadlinesView({
                       checked={lawyerReviewed}
                       onChange={(e) => setLawyerReviewed(e.target.checked)}
                       disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                      aria-invalid={Boolean(draftFieldErrors.confirmationAccepted)}
+                      aria-describedby={draftFieldErrors.confirmationAccepted ? 'deadline-review-error' : undefined}
                       className="w-5 h-5 text-[#14566B] rounded border-[#7B909B] focus:ring-[#14566B]"
                     />
                     <span className="text-sm font-bold text-[#172A35]">
                       راجعت الموعد واعتمدته يدوياً بعد التحقق من أوراق الدعوى
                     </span>
                   </label>
+                  {draftFieldErrors.confirmationAccepted && (
+                    <p id="deadline-review-error" className="text-xs text-[#A4262C] font-medium mt-1">
+                      {draftFieldErrors.confirmationAccepted}
+                    </p>
+                  )}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8EEF1]">
-                  <button
-                    type="button"
-                    onClick={closeDraftModal}
-                    disabled={isSubmittingDraftModal}
-                    className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
-                  >
-                    إلغاء
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="save-deadline-draft-button"
-                    disabled={isSubmittingDraftModal}
-                    onClick={handleSaveDraft}
-                    className="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-[#7A4A00] text-sm font-bold rounded-[6px] border border-amber-300 min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
-                  >
-                    {isSubmittingDraftModal
-                      ? 'جارٍ الحفظ...'
-                      : 'حفظ كمسودة تحتاج مراجعة'}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="confirm-deadline-button"
-                    data-modal-retry={isFrozenDraftRetry ? 'true' : undefined}
-                    disabled={isSubmittingDraftModal}
-                    onClick={handleConfirmDeadline}
-                    className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
-                  >
-                    {isSubmittingDraftModal
-                      ? 'جارٍ الاعتماد...'
-                      : isFrozenDraftRetry
-                      ? 'إعادة المحاولة بنفس المفتاح'
-                      : 'راجعت الموعد واعتمدته'}
-                  </button>
-                </div>
+                {(() => {
+                  const isFrozenDraftSaveOp =
+                    isFrozenDraftRetry &&
+                    (frozenDraftKind === 'createDraft' || frozenDraftKind === 'updateDraft');
+                  const isFrozenConfirmOp = isFrozenDraftRetry && !isFrozenDraftSaveOp;
+                  return (
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8EEF1]">
+                      {isFrozenDraftRetry && !isSubmittingDraftModal && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            pendingDraftOpRef.current = undefined;
+                            draftModalDraft.clear();
+                            setIsFrozenDraftRetry(false);
+                            setFrozenDraftKind(null);
+                            setDraftSessionExpired(false);
+                            setDraftFormError(null);
+                            setDraftFieldErrors({});
+                          }}
+                          data-testid="deadline-draft-start-new-button"
+                          className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        >
+                          بدء طلب جديد
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={closeDraftModal}
+                        disabled={isSubmittingDraftModal}
+                        className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      >
+                        إلغاء
+                      </button>
+                      {!isFrozenConfirmOp && (
+                        <button
+                          type="button"
+                          data-testid="save-deadline-draft-button"
+                          data-modal-retry={isFrozenDraftSaveOp ? 'true' : undefined}
+                          disabled={isSubmittingDraftModal}
+                          onClick={handleSaveDraft}
+                          className="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-[#7A4A00] text-sm font-bold rounded-[6px] border border-amber-300 min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        >
+                          {isSubmittingDraftModal
+                            ? 'جارٍ الحفظ...'
+                            : isFrozenDraftSaveOp
+                            ? 'إعادة المحاولة بنفس المفتاح'
+                            : 'حفظ كمسودة تحتاج مراجعة'}
+                        </button>
+                      )}
+                      {!isFrozenDraftSaveOp && (
+                        <button
+                          type="button"
+                          data-testid="confirm-deadline-button"
+                          data-modal-retry={isFrozenConfirmOp ? 'true' : undefined}
+                          disabled={isSubmittingDraftModal}
+                          onClick={handleConfirmDeadline}
+                          className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                        >
+                          {isSubmittingDraftModal
+                            ? 'جارٍ الاعتماد...'
+                            : isFrozenConfirmOp
+                            ? 'إعادة المحاولة بنفس المفتاح'
+                            : 'راجعت الموعد واعتمدته'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
               </form>
             </div>
           </div>
@@ -1928,7 +2400,7 @@ export function DeadlinesView({
       {changeDateTarget &&
         renderModalPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
             role="presentation"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSubmittingDateChange) {
@@ -1956,7 +2428,7 @@ export function DeadlinesView({
                   aria-label="إغلاق النافذة"
                   className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
-                  ✕
+                  <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
@@ -1975,7 +2447,7 @@ export function DeadlinesView({
                     rel="noopener noreferrer"
                     className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >
-                    فتح تسجيل الدخول في نافذة جديدة ↗
+                    فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
                 </div>
               )}
@@ -2002,6 +2474,7 @@ export function DeadlinesView({
 
               {dateChangeError && (
                 <div
+                  id="deadline-date-change-error"
                   role="alert"
                   data-testid="deadline-form-error"
                   className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] font-semibold"
@@ -2025,6 +2498,8 @@ export function DeadlinesView({
                       value={newDueDate}
                       onChange={(e) => setNewDueDate(e.target.value)}
                       disabled={isSubmittingDateChange || isFrozenDateRetry}
+                      aria-invalid={dateChangeErrorField === 'dueDate'}
+                      aria-describedby={dateChangeErrorField === 'dueDate' ? 'deadline-date-change-error' : undefined}
                       className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                     />
                   </div>
@@ -2057,12 +2532,31 @@ export function DeadlinesView({
                     value={dateChangeReason}
                     onChange={(e) => setDateChangeReason(e.target.value)}
                     disabled={isSubmittingDateChange || isFrozenDateRetry}
+                    aria-invalid={dateChangeErrorField === 'reason'}
+                    aria-describedby={dateChangeErrorField === 'reason' ? 'deadline-date-change-error' : undefined}
                     placeholder="اكتب سبب تعديل التاريخ..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   />
                 </div>
 
-                <div className="flex justify-end gap-2 pt-2">
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
+                  {isFrozenDateRetry && !isSubmittingDateChange && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingDateOpRef.current = undefined;
+                        changeDateDraft.clear();
+                        setIsFrozenDateRetry(false);
+                        setDateChangeSessionExpired(false);
+                        setDateChangeError(null);
+                        setDateChangeErrorField(null);
+                      }}
+                      data-testid="deadline-date-start-new-button"
+                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    >
+                      بدء طلب جديد
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={closeChangeDateModal}
@@ -2093,7 +2587,7 @@ export function DeadlinesView({
       {completeTarget &&
         renderModalPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
             role="presentation"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSubmittingComplete) {
@@ -2112,7 +2606,7 @@ export function DeadlinesView({
             >
               <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
                 <h2 id="complete-deadline-title" className="text-lg font-bold text-[#172A35]">
-                  ✓ تسجيل تمام تنفيذ الموعد القانوني
+                  <span aria-hidden="true">✓</span> تسجيل تمام تنفيذ الموعد القانوني
                 </h2>
                 <button
                   type="button"
@@ -2121,7 +2615,7 @@ export function DeadlinesView({
                   aria-label="إغلاق النافذة"
                   className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
-                  ✕
+                  <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
@@ -2138,7 +2632,7 @@ export function DeadlinesView({
                     rel="noopener noreferrer"
                     className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >
-                    فتح تسجيل الدخول في نافذة جديدة ↗
+                    فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
                 </div>
               )}
@@ -2165,6 +2659,7 @@ export function DeadlinesView({
 
               {completeError && (
                 <div
+                  id="deadline-completion-error"
                   role="alert"
                   data-testid="deadline-completion-error"
                   className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] font-semibold"
@@ -2187,6 +2682,8 @@ export function DeadlinesView({
                     value={completionDate}
                     onChange={(e) => setCompletionDate(e.target.value)}
                     disabled={isSubmittingComplete || isFrozenCompleteRetry}
+                    aria-invalid={completeErrorField === 'completionDate'}
+                    aria-describedby={completeErrorField === 'completionDate' ? 'deadline-completion-error' : undefined}
                     className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   />
                 </div>
@@ -2203,12 +2700,31 @@ export function DeadlinesView({
                     value={completionNotes}
                     onChange={(e) => setCompletionNotes(e.target.value)}
                     disabled={isSubmittingComplete || isFrozenCompleteRetry}
+                    aria-invalid={completeErrorField === 'completionNotes'}
+                    aria-describedby={completeErrorField === 'completionNotes' ? 'deadline-completion-error' : undefined}
                     placeholder="مثال: تم إيداع صحيفة الاستئناف بقلم المحكمة برقم ..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   />
                 </div>
 
-                <div className="flex justify-end gap-2 pt-2">
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
+                  {isFrozenCompleteRetry && !isSubmittingComplete && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingCompleteOpRef.current = undefined;
+                        completeDraft.clear();
+                        setIsFrozenCompleteRetry(false);
+                        setCompleteSessionExpired(false);
+                        setCompleteError(null);
+                        setCompleteErrorField(null);
+                      }}
+                      data-testid="deadline-complete-start-new-button"
+                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    >
+                      بدء طلب جديد
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={closeCompleteModal}
@@ -2239,7 +2755,7 @@ export function DeadlinesView({
       {cancelTarget &&
         renderModalPortal(
           <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
             role="presentation"
             onClick={(e) => {
               if (e.target === e.currentTarget && !isSubmittingCancel) {
@@ -2267,13 +2783,27 @@ export function DeadlinesView({
                   aria-label="إغلاق النافذة"
                   className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
-                  ✕
+                  <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
               <p className="text-sm text-[#4D606A]">
                 إلغاء الموعد: <strong className="text-[#172A35]">{cancelTarget.title}</strong>
               </p>
+
+              {cancelSessionExpired && (
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                  <p className="font-bold">انتهت صلاحية الجلسة أو يلزم التحقق</p>
+                  <a
+                    href="/login"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  >
+                    فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
+                  </a>
+                </div>
+              )}
 
               {cancelConflict && (
                 <div
@@ -2296,7 +2826,7 @@ export function DeadlinesView({
               )}
 
               {cancelError && (
-                <div role="alert" data-testid="deadline-form-error" className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C]">
+                <div id="deadline-cancel-error" role="alert" data-testid="deadline-form-error" className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C]">
                   {cancelError}
                 </div>
               )}
@@ -2313,13 +2843,30 @@ export function DeadlinesView({
                     rows={3}
                     value={cancelReason}
                     onChange={(e) => setCancelReason(e.target.value)}
-                    disabled={isSubmittingCancel}
+                    disabled={isSubmittingCancel || Boolean(frozenCancelRequest)}
+                    aria-invalid={Boolean(cancelError)}
+                    aria-describedby={cancelError ? 'deadline-cancel-error' : undefined}
                     placeholder="اكتب سبب إلغاء الموعد القانوني..."
                     className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   />
                 </div>
 
-                <div className="flex justify-end gap-2 pt-2">
+                <div className="flex flex-wrap justify-end gap-2 pt-2">
+                  {frozenCancelRequest && !isSubmittingCancel && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFrozenCancelRequest(null);
+                        setCancelSessionExpired(false);
+                        setCancelError(null);
+                        setCancelConflict(null);
+                      }}
+                      data-testid="deadline-cancel-start-new-button"
+                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    >
+                      بدء طلب جديد
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={closeCancelModal}
@@ -2334,7 +2881,11 @@ export function DeadlinesView({
                     disabled={isSubmittingCancel}
                     className="px-5 py-2 bg-[#A4262C] hover:bg-[#881D22] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] focus-visible:ring-offset-2"
                   >
-                    {isSubmittingCancel ? 'جارٍ الإلغاء...' : 'تأكيد إلغاء الموعد'}
+                    {isSubmittingCancel
+                      ? 'جارٍ الإلغاء...'
+                      : frozenCancelRequest
+                      ? 'إعادة المحاولة بنفس المفتاح'
+                      : 'تأكيد إلغاء الموعد'}
                   </button>
                 </div>
               </form>

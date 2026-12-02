@@ -30,9 +30,11 @@ function VerifyForm() {
   const [backupCode, setBackupCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
+  const submittingRef = useRef(false);
   const totpTabRef = useRef<HTMLButtonElement>(null);
   const backupTabRef = useRef<HTMLButtonElement>(null);
   const totpInputRef = useRef<HTMLInputElement>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     totpInputRef.current?.focus();
@@ -57,15 +59,18 @@ function VerifyForm() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     setError(null);
 
     if (method === 'totp') {
       const validation = parseAndValidateOtp(totpCode);
       if (!validation.valid) {
         setError(validation.message);
+        totpInputRef.current?.focus();
         return;
       }
 
+      submittingRef.current = true;
       setIsLoading(true);
       try {
         const res = await twoFactor.verifyTotp({
@@ -74,22 +79,32 @@ function VerifyForm() {
 
         if (res.error) {
           setError(formatVerifyError(res.error, 'رمز التحقق غير صحيح أو انتهت صلاحيته.'));
+          submittingRef.current = false;
           setIsLoading(false);
+          requestAnimationFrame(() => {
+            totpInputRef.current?.focus();
+          });
           return;
         }
 
         router.push(returnTo);
       } catch {
         setError('حدث خطأ أثناء الاتصال بالخادم للتحقق من الرمز. برجاء المحاولة مجدداً.');
+        submittingRef.current = false;
         setIsLoading(false);
+        requestAnimationFrame(() => {
+          totpInputRef.current?.focus();
+        });
       }
     } else {
       const trimmed = backupCode.trim();
       if (!trimmed) {
         setError('يرجى إدخال رمز الاسترداد.');
+        backupInputRef.current?.focus();
         return;
       }
 
+      submittingRef.current = true;
       setIsLoading(true);
       try {
         const res = await twoFactor.verifyBackupCode({
@@ -98,14 +113,22 @@ function VerifyForm() {
 
         if (res.error) {
           setError(formatVerifyError(res.error, 'رمز الاسترداد غير صحيح أو تم استخدامه مسبقاً.'));
+          submittingRef.current = false;
           setIsLoading(false);
+          requestAnimationFrame(() => {
+            backupInputRef.current?.focus();
+          });
           return;
         }
 
         router.push(returnTo);
       } catch {
         setError('حدث خطأ أثناء الاتصال بالخادم للتحقق من الرمز. برجاء المحاولة مجدداً.');
+        submittingRef.current = false;
         setIsLoading(false);
+        requestAnimationFrame(() => {
+          backupInputRef.current?.focus();
+        });
       }
     }
   };
@@ -120,8 +143,8 @@ function VerifyForm() {
 
         {error && (
           <div
+            id="verify-error-alert"
             role="alert"
-            aria-live="polite"
             className="mb-4 p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2"
           >
             <span>{error}</span>
@@ -148,7 +171,7 @@ function VerifyForm() {
                 : 'border-transparent text-[#4D606A] hover:text-[#172A35]'
             }`}
           >
-            رمز تطبيق المصادقة (TOTP)
+            رمز تطبيق المصادقة (<bdi dir="ltr">TOTP</bdi>)
           </button>
           <button
             ref={backupTabRef}
@@ -173,7 +196,7 @@ function VerifyForm() {
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-4">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4">
           {method === 'totp' ? (
             <div id="verify-panel-totp" role="tabpanel" aria-labelledby="verify-tab-totp">
               <label htmlFor="totpCode" className="block text-sm font-medium text-[#172A35] mb-1">
@@ -192,6 +215,8 @@ function VerifyForm() {
                   setTotpCode(e.target.value);
                   if (error) setError(null);
                 }}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? 'verify-error-alert' : undefined}
                 className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] text-center tracking-widest text-xl font-mono bg-white focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent min-h-[44px]"
                 placeholder="123456"
               />
@@ -210,6 +235,7 @@ function VerifyForm() {
                 رمز الاسترداد المطبوع
               </label>
               <input
+                ref={backupInputRef}
                 id="backupCode"
                 type="text"
                 required
@@ -219,6 +245,8 @@ function VerifyForm() {
                   setBackupCode(e.target.value);
                   if (error) setError(null);
                 }}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? 'verify-error-alert' : undefined}
                 className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] text-center font-mono text-base bg-white focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent min-h-[44px]"
                 placeholder="xxxxx-xxxxx"
               />

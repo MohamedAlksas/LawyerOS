@@ -257,13 +257,68 @@ function parseTrustedProxyEntries(raw: string): { entries: string[]; hasInvalid:
   return { entries, hasInvalid };
 }
 
+function isValidPartyIdentityKeyFormat(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (/^[0-9a-fA-F]{64}$/.test(trimmed)) {
+    return true;
+  }
+  if (/^[A-Za-z0-9+/]{43}=?$/.test(trimmed)) {
+    const buf = Buffer.from(trimmed, 'base64');
+    if (buf.length === 32) {
+      const canonical = buf.toString('base64');
+      if (trimmed === canonical || trimmed === canonical.replace(/=+$/, '')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isValidPartyPreviousKeysFormat(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+
+  if (trimmed.startsWith('{')) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return false;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return false;
+    }
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!k.trim() || typeof v !== 'string' || !v.trim() || !isValidPartyIdentityKeyFormat(v)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  for (const part of trimmed.split(',')) {
+    const entry = part.trim();
+    if (!entry) continue;
+    const colonIdx = entry.indexOf(':');
+    if (colonIdx <= 0) {
+      return false;
+    }
+    const cleanId = entry.slice(0, colonIdx).trim();
+    const keyVal = entry.slice(colonIdx + 1).trim();
+    if (!cleanId || !keyVal || !isValidPartyIdentityKeyFormat(keyVal)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Server-only environment schema for LawOffice OS.
  * Validates presence, formatting, and safety of operational variables.
  */
 const baseEnvSchema = z.object({
   NODE_ENV: z.enum(['development', 'production', 'test']).default('development'),
-  PORT: z.coerce.number().int().positive().default(3000),
+  PORT: z.coerce.number().int().positive().max(65535).default(3000),
   HOST: z.string().min(1).default('127.0.0.1'),
   DATABASE_URL: z
     .string()
@@ -290,10 +345,17 @@ const baseEnvSchema = z.object({
     })
     .optional(),
   CI: z.string().optional(),
-  PARTY_IDEMPOTENCY_SECRET: z.string().min(32).optional(),
+  PARTY_IDEMPOTENCY_SECRET: z
+    .string()
+    .refine((val) => val.trim().length >= 32, {
+      message: 'PARTY_IDEMPOTENCY_SECRET must be at least 32 characters',
+    })
+    .optional(),
   BETTER_AUTH_SECRET: z
     .string()
-    .min(32, 'BETTER_AUTH_SECRET must be at least 32 characters'),
+    .refine((val) => val.trim().length >= 32, {
+      message: 'BETTER_AUTH_SECRET must be at least 32 characters',
+    }),
   BETTER_AUTH_URL: z
     .string()
     .url('BETTER_AUTH_URL must be a valid URL')
@@ -328,7 +390,7 @@ const baseEnvSchema = z.object({
   TRUSTED_PROXY_IPS: z.string().optional(),
   RESTORE_MODE: z.string().optional(),
   REMINDER_DISPATCH_DISABLED: z.string().optional(),
-  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().positive().optional(),
+  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).max(86_400_000).optional(),
   DOCUMENTS_STORAGE_ROOT: z.string().trim().min(1).optional(),
   DOCUMENT_SCAN_POLICY_MODE: z
     .enum(['INITIAL_DEFERRED', 'REQUIRED'])
@@ -344,6 +406,32 @@ const baseEnvSchema = z.object({
           'TRUSTED_PROXY_IPS must be a comma-separated list of valid IPv4/IPv6 addresses or CIDR blocks (e.g. 127.0.0.1,::1,10.0.0.0/8)',
       });
     }
+  }
+
+  if (
+    env.PARTY_IDENTITY_ENCRYPTION_KEY !== undefined &&
+    env.PARTY_IDENTITY_ENCRYPTION_KEY.trim().length > 0 &&
+    !isValidPartyIdentityKeyFormat(env.PARTY_IDENTITY_ENCRYPTION_KEY)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['PARTY_IDENTITY_ENCRYPTION_KEY'],
+      message:
+        'PARTY_IDENTITY_ENCRYPTION_KEY must be a valid 32-byte key encoded as 64 hex characters or canonical 44-character base64.',
+    });
+  }
+
+  if (
+    env.PARTY_IDENTITY_PREVIOUS_KEYS !== undefined &&
+    env.PARTY_IDENTITY_PREVIOUS_KEYS.trim().length > 0 &&
+    !isValidPartyPreviousKeysFormat(env.PARTY_IDENTITY_PREVIOUS_KEYS)
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['PARTY_IDENTITY_PREVIOUS_KEYS'],
+      message:
+        'PARTY_IDENTITY_PREVIOUS_KEYS must be a valid JSON object or comma-separated keyId:key list of 32-byte keys.',
+    });
   }
 });
 
@@ -570,13 +658,13 @@ export function redactErrorMessage(error: unknown, maxLength = 300): string {
   let sanitized = raw.replace(/[\r\n\t\u0000-\u001f\u007f]+/g, ' ').trim();
   sanitized = sanitized
     // Full URLs / PostgreSQL connection strings (may contain user:pass@host)
-    .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^\s]+/g, '[REDACTED_URL]')
+    .replace(/[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/\S+/g, '[REDACTED_URL]')
     // Basic user:pass@host fragments without protocol
-    .replace(/[^\s/:@]+:[^\s/@]+@[^\s/:]+/g, '[REDACTED_CREDENTIALS]')
-    // Windows and POSIX system/app paths
-    .replace(/\b[A-Za-z]:\\[^\s"'`<>|*?]+/g, '[REDACTED_PATH]')
+    .replace(/[^\s/:@]{1,128}:[^\s/@]{1,128}@[^\s/:]{1,255}/g, '[REDACTED_CREDENTIALS]')
+    // Windows (drive-letter or UNC) and POSIX system/app paths
+    .replace(/(?:\b[A-Za-z]:[/\\]|\\\\)[^\s"'`<>|*?]+/g, '[REDACTED_PATH]')
     .replace(
-      /(?:^|(?<=[\s"'(=:,]))\/(?:var|home|srv|app|tmp|opt|etc)(?:\/[^\s"'`<>|*),;\]}]+)+/g,
+      /(?:^|(?<=[\s"'(=:,]))\/(?:var|home|srv|app|tmp|opt|etc|root|Users|mnt|data|usr|run)(?:\/[^\s"'`<>|*),;\]}/]+)+\/?/g,
       '[REDACTED_PATH]'
     )
     // Bearer / Basic / JWT tokens

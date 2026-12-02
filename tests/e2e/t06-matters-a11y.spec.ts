@@ -1,16 +1,17 @@
 import { test, expect } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, T04Owner } from '../helpers/t04-auth';
 import { cleanupMatterFixtures } from '../helpers/matter-test-helper';
 
 test.describe('T06 Matters Accessibility, RTL & Viewport Ergonomics @a11y', () => {
   let owner: T04Owner;
-  const prisma = getPrismaClient();
   const createdMatterIds: string[] = [];
   const runId = crypto.randomUUID().slice(0, 8);
   const seededFileCode = `2026/${runId}`;
 
   test.beforeAll(async () => {
+    const prisma = getPrismaClient();
     owner = await seedT04Owner({ label: 'matters-a11y-e2e', name: 'أحمد المحامي' });
 
     // Seed one matter with fileCode
@@ -28,12 +29,14 @@ test.describe('T06 Matters Accessibility, RTL & Viewport Ergonomics @a11y', () =
   });
 
   test.afterAll(async () => {
+    const prisma = getPrismaClient();
     if (createdMatterIds.length > 0) {
       await cleanupMatterFixtures(prisma, createdMatterIds);
     }
     if (owner?.id) {
       await deleteT04Owner(owner.id);
     }
+    await closeDbPool();
   });
 
   test('verifies strict RTL attributes and BDI isolation @matters @a11y', async ({
@@ -101,6 +104,7 @@ test.describe('T06 Matters Accessibility, RTL & Viewport Ergonomics @a11y', () =
     });
     expect(hasHorizontalOverflow).toBe(false);
 
+    const prisma = getPrismaClient();
     const longTitle = `ملف ${'اختبارA12'.repeat(18)}`;
     await prisma.matter.update({ where: { id: createdMatterIds[0] }, data: { title: longTitle } });
     try {

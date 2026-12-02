@@ -216,7 +216,7 @@ export function PartyListClient({
             </button>
           </div>
 
-          <div className="text-xs font-medium text-[#4D606A]" data-testid="party-total-count">
+          <div role="status" aria-live="polite" className="text-xs font-medium text-[#4D606A]" data-testid="party-total-count">
             إجمالي الأطراف: <span className="font-bold text-[#172A35]">{totalCount}</span>
           </div>
         </div>

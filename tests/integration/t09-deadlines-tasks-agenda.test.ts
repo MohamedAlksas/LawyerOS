@@ -54,6 +54,13 @@ import { GET as getTodayRoute } from '@/app/api/today/route';
 import { GET as getTasksRoute, POST as postTasksRoute } from '@/app/api/tasks/route';
 import { GET as getDeadlinesRoute, POST as postDeadlinesRoute } from '@/app/api/deadlines/route';
 import { POST as postDeadlineConfirmRoute } from '@/app/api/deadlines/[id]/confirm/route';
+import { POST as postDeadlineCancelRoute } from '@/app/api/deadlines/[id]/cancel/route';
+import { POST as postDeadlineChangeDateRoute } from '@/app/api/deadlines/[id]/change-date/route';
+import { POST as postDeadlineCompleteRoute } from '@/app/api/deadlines/[id]/complete/route';
+import { GET as getTaskByIdRoute, PATCH as patchTaskByIdRoute } from '@/app/api/tasks/[id]/route';
+import { POST as postTaskCancelRoute } from '@/app/api/tasks/[id]/cancel/route';
+import { POST as postTaskCompleteRoute } from '@/app/api/tasks/[id]/complete/route';
+import { getOfficeSettings, updateOfficeSettings } from '@/modules/settings/reference-service';
 import {
   cleanupPartyFixtures,
   createSyntheticActor,
@@ -332,6 +339,34 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
       deadlineId: confirmed.id,
       expectedVersion: confirmed.version,
       reason: 'تنظيف حالة الاختبار TC-01',
+      idempotencyKey: crypto.randomUUID(),
+    });
+
+    // Confirming a draft that already has dueTime without passing dueTime preserves existing dueTime
+    const draftWithTime = await createDeadline(owner, {
+      matterId: matterAId,
+      proceedingId: proceedingAId,
+      title: 'ميعاد يحتفظ بالساعة عند التأكيد',
+      dueDate: '2027-07-20',
+      dueTime: '14:15',
+      source: 'محضر الجلسة',
+      basisNotes: 'لاحتفاظ ساعة الانتهاء',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const confirmedPreservingTime = await confirmDeadline(owner, {
+      deadlineId: draftWithTime.id,
+      expectedVersion: draftWithTime.version,
+      dueDate: '2027-07-20',
+      source: 'محضر الجلسة',
+      basisNotes: 'لاحتفاظ ساعة الانتهاء',
+      confirmationAccepted: true,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    expect(confirmedPreservingTime.dueTime).toBe('14:15');
+    await cancelDeadline(owner, {
+      deadlineId: confirmedPreservingTime.id,
+      expectedVersion: confirmedPreservingTime.version,
+      reason: 'تنظيف حالة الاختبار TC-01 (حفظ الساعة)',
       idempotencyKey: crypto.randomUUID(),
     });
   });
@@ -1059,6 +1094,475 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
       reason: 'تنظيف اختبار TC-07',
       idempotencyKey: crypto.randomUUID(),
     });
+  });
+
+  it('T09-HTTP-ROUTES & GUARDS: verifies /api/deadlines/[id]/*, /api/tasks/[id]*, lockDeadlineForMutation archived-proceeding guard, and email="" clearing', async () => {
+    const trustedOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+    const secret = getEnv().BETTER_AUTH_SECRET;
+    const signCookie = (token: string) =>
+      `better-auth.session_token=${encodeURIComponent(
+        `${token}.${crypto.createHmac('sha256', secret).update(token).digest('base64')}`
+      )}`;
+
+    const httpSuffix = crypto.randomUUID().slice(0, 8);
+    const httpOwnerId = `t09-http-owner-${httpSuffix}`;
+    const httpMaintId = `t09-http-maint-${httpSuffix}`;
+    const ownerToken = crypto.randomBytes(24).toString('hex');
+    const maintToken = crypto.randomBytes(24).toString('hex');
+    const futureExp = new Date(Date.now() + 6 * 3600 * 1000);
+
+    await prisma.user.createMany({
+      data: [
+        {
+          id: httpOwnerId,
+          name: `مالك مسارات T09 ${httpSuffix}`,
+          email: `t09.http.owner.${httpSuffix}@lawoffice.test`,
+          emailVerified: true,
+          role: 'OWNER',
+          twoFactorEnabled: true,
+          credentialVersion: 1,
+        },
+        {
+          id: httpMaintId,
+          name: `صيانة مسارات T09 ${httpSuffix}`,
+          email: `t09.http.maint.${httpSuffix}@lawoffice.test`,
+          emailVerified: true,
+          role: 'MAINTAINER',
+          twoFactorEnabled: false,
+          credentialVersion: 1,
+        },
+      ],
+    });
+    await prisma.twoFactor.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId: httpOwnerId,
+        secret: 'SYNTHETIC_T09_HTTP_TOTP',
+        backupCodes: '[]',
+        verified: true,
+      },
+    });
+    await prisma.session.createMany({
+      data: [
+        {
+          id: crypto.randomUUID(),
+          userId: httpOwnerId,
+          token: ownerToken,
+          expiresAt: futureExp,
+          credentialVersion: 1,
+        },
+        {
+          id: crypto.randomUUID(),
+          userId: httpMaintId,
+          token: maintToken,
+          expiresAt: futureExp,
+          credentialVersion: 1,
+        },
+      ],
+    });
+
+    const ownerCookie = signCookie(ownerToken);
+    const maintCookie = signCookie(maintToken);
+    const httpOwnerActor = createSyntheticActor({
+      id: httpOwnerId,
+      name: `مالك مسارات T09 ${httpSuffix}`,
+      email: `t09.http.owner.${httpSuffix}@lawoffice.test`,
+    });
+
+    const originalOffice = await getOfficeSettings(httpOwnerActor);
+    const localDeadlineIds: string[] = [];
+    const localTaskIds: string[] = [];
+    let localMatterId: string | null = null;
+
+    try {
+      // 1. HTTP route matrix for deadlines/[id]/{change-date,complete,cancel} and tasks/[id]{,/complete,/cancel}
+      const dl1 = await createDeadline(httpOwnerActor, {
+        matterId: matterAId,
+        proceedingId: proceedingAId,
+        title: `موعد اختبار المسارات 1 ${httpSuffix}`,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      localDeadlineIds.push(dl1.id);
+      const confirmed1 = await confirmDeadline(httpOwnerActor, {
+        deadlineId: dl1.id,
+        expectedVersion: dl1.version,
+        dueDate: '2027-08-10',
+        source: 'قرار المحكمة',
+        basisNotes: 'اعتماد مسار HTTP',
+        confirmationAccepted: true,
+        idempotencyKey: crypto.randomUUID(),
+      });
+
+      const dl2 = await createDeadline(httpOwnerActor, {
+        matterId: matterAId,
+        proceedingId: proceedingAId,
+        title: `موعد اختبار المسارات 2 ${httpSuffix}`,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      localDeadlineIds.push(dl2.id);
+
+      const t1 = await createTask(httpOwnerActor, {
+        title: `مهمة مسار HTTP 1 ${httpSuffix}`,
+        matterId: matterAId,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      localTaskIds.push(t1.id);
+      const t2 = await createTask(httpOwnerActor, {
+        title: `مهمة مسار HTTP 2 ${httpSuffix}`,
+        matterId: matterAId,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      localTaskIds.push(t2.id);
+
+      const postCases = [
+        {
+          label: 'POST /api/deadlines/[id]/change-date',
+          call: (headers: HeadersInit, body: Record<string, unknown>) =>
+            postDeadlineChangeDateRoute(
+              new Request(`${trustedOrigin}/api/deadlines/${confirmed1.id}/change-date`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(body),
+              }),
+              { params: Promise.resolve({ id: confirmed1.id }) }
+            ),
+          validBody: {
+            expectedVersion: confirmed1.version,
+            dueDate: '2027-08-20',
+            reason: 'تأجيل إداري',
+            idempotencyKey: crypto.randomUUID(),
+          },
+          badBody: { expectedVersion: 0, dueDate: 'not-a-date', idempotencyKey: crypto.randomUUID() },
+          expectedBadStatus: 400,
+        },
+        {
+          label: 'POST /api/deadlines/[id]/complete',
+          call: (headers: HeadersInit, body: Record<string, unknown>) =>
+            postDeadlineCompleteRoute(
+              new Request(`${trustedOrigin}/api/deadlines/${confirmed1.id}/complete`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(body),
+              }),
+              { params: Promise.resolve({ id: confirmed1.id }) }
+            ),
+          validBody: {
+            expectedVersion: confirmed1.version + 1,
+            completionDescription: 'تم الإيداع بالمحكمة',
+            completionDate: '2027-08-05',
+            idempotencyKey: crypto.randomUUID(),
+          },
+          badBody: {
+            expectedVersion: confirmed1.version + 1,
+            completionDescription: '',
+            completionDate: '2027-08-05',
+            idempotencyKey: crypto.randomUUID(),
+          },
+          expectedBadStatus: 400,
+        },
+        {
+          label: 'POST /api/deadlines/[id]/cancel',
+          call: (headers: HeadersInit, body: Record<string, unknown>) =>
+            postDeadlineCancelRoute(
+              new Request(`${trustedOrigin}/api/deadlines/${dl2.id}/cancel`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(body),
+              }),
+              { params: Promise.resolve({ id: dl2.id }) }
+            ),
+          validBody: {
+            expectedVersion: dl2.version,
+            reason: 'إلغاء مسودة عبر HTTP',
+            idempotencyKey: crypto.randomUUID(),
+          },
+          badBody: {
+            expectedVersion: dl2.version,
+            reason: '',
+            idempotencyKey: crypto.randomUUID(),
+          },
+          expectedBadStatus: 400,
+        },
+        {
+          label: 'POST /api/tasks/[id]/complete',
+          call: (headers: HeadersInit, body: Record<string, unknown>) =>
+            postTaskCompleteRoute(
+              new Request(`${trustedOrigin}/api/tasks/${t1.id}/complete`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(body),
+              }),
+              { params: Promise.resolve({ id: t1.id }) }
+            ),
+          validBody: {
+            expectedVersion: t1.version,
+            idempotencyKey: crypto.randomUUID(),
+          },
+          badBody: {
+            expectedVersion: 999,
+            idempotencyKey: crypto.randomUUID(),
+          },
+          expectedBadStatus: 409,
+        },
+        {
+          label: 'POST /api/tasks/[id]/cancel',
+          call: (headers: HeadersInit, body: Record<string, unknown>) =>
+            postTaskCancelRoute(
+              new Request(`${trustedOrigin}/api/tasks/${t2.id}/cancel`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify(body),
+              }),
+              { params: Promise.resolve({ id: t2.id }) }
+            ),
+          validBody: {
+            expectedVersion: t2.version,
+            reason: 'إلغاء مهمة عبر HTTP',
+            idempotencyKey: crypto.randomUUID(),
+          },
+          badBody: {
+            expectedVersion: 999,
+            idempotencyKey: crypto.randomUUID(),
+          },
+          expectedBadStatus: 409,
+        },
+      ];
+
+      for (const c of postCases) {
+        // 401 unauthenticated
+        const unauthRes = await c.call(
+          { origin: trustedOrigin, 'content-type': 'application/json' },
+          c.validBody
+        );
+        expect(unauthRes.status, `${c.label} unauth`).toBe(401);
+
+        // 403 untrusted origin
+        const badOriginRes = await c.call(
+          { origin: 'https://evil.example', cookie: ownerCookie, 'content-type': 'application/json' },
+          c.validBody
+        );
+        expect(badOriginRes.status, `${c.label} bad origin`).toBe(403);
+
+        // 403 MAINTAINER
+        const maintRes = await c.call(
+          { origin: trustedOrigin, cookie: maintCookie, 'content-type': 'application/json' },
+          c.validBody
+        );
+        expect(maintRes.status, `${c.label} maintainer`).toBe(403);
+
+        // error case (400/409)
+        const errRes = await c.call(
+          { origin: trustedOrigin, cookie: ownerCookie, 'content-type': 'application/json' },
+          c.badBody
+        );
+        expect(errRes.status, `${c.label} error`).toBe(c.expectedBadStatus);
+
+        // happy path (except complete after change-date which cleared confirmation; re-confirm confirmed1 right before complete!)
+        if (c.label === 'POST /api/deadlines/[id]/complete') {
+          const reconfirmed = await confirmDeadline(httpOwnerActor, {
+            deadlineId: confirmed1.id,
+            expectedVersion: confirmed1.version + 1,
+            dueDate: '2027-08-20',
+            source: 'قرار المحكمة',
+            basisNotes: 'إعادة اعتماد بعد تغيير التاريخ',
+            confirmationAccepted: true,
+            idempotencyKey: crypto.randomUUID(),
+          });
+          c.validBody.expectedVersion = reconfirmed.version;
+        }
+        const okRes = await c.call(
+          { origin: trustedOrigin, cookie: ownerCookie, 'content-type': 'application/json' },
+          c.validBody
+        );
+        expect(okRes.status, `${c.label} ok`).toBe(200);
+        expect(okRes.headers.get('cache-control')).toBe('private, no-store');
+      }
+
+      // GET and PATCH /api/tasks/[id]
+      const t3 = await createTask(httpOwnerActor, {
+        title: `مهمة GET/PATCH ${httpSuffix}`,
+        matterId: matterAId,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      localTaskIds.push(t3.id);
+
+      const unauthTaskGet = await getTaskByIdRoute(
+        new Request(`${trustedOrigin}/api/tasks/${t3.id}`, { headers: { origin: trustedOrigin } }),
+        { params: Promise.resolve({ id: t3.id }) }
+      );
+      expect(unauthTaskGet.status).toBe(401);
+
+      const badOriginTaskGet = await getTaskByIdRoute(
+        new Request(`${trustedOrigin}/api/tasks/${t3.id}`, {
+          headers: { origin: 'https://evil.example', cookie: ownerCookie },
+        }),
+        { params: Promise.resolve({ id: t3.id }) }
+      );
+      expect(badOriginTaskGet.status).toBe(403);
+
+      const maintTaskGet = await getTaskByIdRoute(
+        new Request(`${trustedOrigin}/api/tasks/${t3.id}`, {
+          headers: { origin: trustedOrigin, cookie: maintCookie },
+        }),
+        { params: Promise.resolve({ id: t3.id }) }
+      );
+      expect(maintTaskGet.status).toBe(403);
+
+      const okTaskGet = await getTaskByIdRoute(
+        new Request(`${trustedOrigin}/api/tasks/${t3.id}`, {
+          headers: { origin: trustedOrigin, cookie: ownerCookie },
+        }),
+        { params: Promise.resolve({ id: t3.id }) }
+      );
+      expect(okTaskGet.status).toBe(200);
+
+      const notFoundTaskGet = await getTaskByIdRoute(
+        new Request(`${trustedOrigin}/api/tasks/${crypto.randomUUID()}`, {
+          headers: { origin: trustedOrigin, cookie: ownerCookie },
+        }),
+        { params: Promise.resolve({ id: crypto.randomUUID() }) }
+      );
+      expect(notFoundTaskGet.status).toBe(404);
+
+      const badOriginTaskPatch = await patchTaskByIdRoute(
+        new Request(`${trustedOrigin}/api/tasks/${t3.id}`, {
+          method: 'PATCH',
+          headers: { origin: 'https://evil.example', cookie: ownerCookie, 'content-type': 'application/json' },
+          body: JSON.stringify({ expectedVersion: t3.version, title: 'مرفوض', idempotencyKey: crypto.randomUUID() }),
+        }),
+        { params: Promise.resolve({ id: t3.id }) }
+      );
+      expect(badOriginTaskPatch.status).toBe(403);
+
+      const okTaskPatch = await patchTaskByIdRoute(
+        new Request(`${trustedOrigin}/api/tasks/${t3.id}`, {
+          method: 'PATCH',
+          headers: { origin: trustedOrigin, cookie: ownerCookie, 'content-type': 'application/json' },
+          body: JSON.stringify({
+            expectedVersion: t3.version,
+            title: `مهمة محدثة عبر PATCH ${httpSuffix}`,
+            idempotencyKey: crypto.randomUUID(),
+          }),
+        }),
+        { params: Promise.resolve({ id: t3.id }) }
+      );
+      expect(okTaskPatch.status).toBe(200);
+
+      // 2. lockDeadlineForMutation archived-proceeding guard
+      const archMatter = await openMatter(httpOwnerActor, {
+        title: `ملف قفل أرشفة القيد ${httpSuffix}`,
+        kind: 'LITIGATION',
+        initialClientId: (await prisma.party.findFirstOrThrow({ select: { id: true } })).id,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      localMatterId = archMatter.matter.id;
+      const archProc = await addProceeding(httpOwnerActor, {
+        matterId: archMatter.matter.id,
+        courtId: courtCairoId,
+        instance: 'FIRST_INSTANCE',
+        numberText: `88${httpSuffix.slice(0, 4)}`,
+        yearLabel: '2027',
+        registerType: 'مدني',
+        idempotencyKey: crypto.randomUUID(),
+      });
+      const draftOnProc = await createDeadline(httpOwnerActor, {
+        matterId: archMatter.matter.id,
+        proceedingId: archProc.id,
+        title: `موعد مسودة على قيد سيُؤرشف ${httpSuffix}`,
+        idempotencyKey: crypto.randomUUID(),
+      });
+      localDeadlineIds.push(draftOnProc.id);
+      await archiveProceeding(httpOwnerActor, {
+        proceedingId: archProc.id,
+        matterId: archMatter.matter.id,
+        reason: 'أرشفة القيد لاختبار lockDeadlineForMutation',
+        expectedVersion: archProc.version,
+        idempotencyKey: crypto.randomUUID(),
+      });
+
+      await expect(
+        confirmDeadline(httpOwnerActor, {
+          deadlineId: draftOnProc.id,
+          expectedVersion: draftOnProc.version,
+          dueDate: '2027-09-01',
+          source: 'قرار المحكمة',
+          basisNotes: 'يجب الرفض لأن القيد مؤرشف',
+          confirmationAccepted: true,
+          idempotencyKey: crypto.randomUUID(),
+        })
+      ).rejects.toThrow(ProceedingArchivedError);
+
+      await expect(
+        cancelDeadline(httpOwnerActor, {
+          deadlineId: draftOnProc.id,
+          expectedVersion: draftOnProc.version,
+          reason: 'يجب الرفض لأن القيد مؤرشف',
+          idempotencyKey: crypto.randomUUID(),
+        })
+      ).rejects.toThrow(ProceedingArchivedError);
+
+      // 3. email: "" reference clearing on OfficeSettings
+      const withEmail = await updateOfficeSettings(httpOwnerActor, {
+        expectedVersion: originalOffice.version,
+        officeName: originalOffice.officeName,
+        email: 'office.clear.test@lawoffice.test',
+        idempotencyKey: crypto.randomUUID(),
+      });
+      expect(withEmail.email).toBe('office.clear.test@lawoffice.test');
+
+      const clearedEmail = await updateOfficeSettings(httpOwnerActor, {
+        expectedVersion: withEmail.version,
+        officeName: originalOffice.officeName,
+        email: '',
+        idempotencyKey: crypto.randomUUID(),
+      });
+      expect(clearedEmail.email).toBeNull();
+      const persistedOffice = await prisma.officeSettings.findUniqueOrThrow({ where: { id: originalOffice.id } });
+      expect(persistedOffice.email).toBeNull();
+    } finally {
+      const latestOffice = await prisma.officeSettings.findUnique({ where: { id: originalOffice.id } });
+      if (latestOffice && latestOffice.version !== originalOffice.version) {
+        await prisma.officeSettings.update({
+          where: { id: originalOffice.id },
+          data: {
+            officeName: originalOffice.officeName,
+            lawyerName: originalOffice.lawyerName,
+            phone: originalOffice.phone,
+            email: originalOffice.email,
+            address: originalOffice.address,
+            taxNumber: originalOffice.taxNumber,
+            version: { increment: 1 },
+            updatedById: httpOwnerId,
+          },
+        });
+      }
+      if (localDeadlineIds.length > 0) {
+        await prisma.jobRun.deleteMany({
+          where: { sourceType: 'Deadline', sourceId: { in: localDeadlineIds } },
+        });
+        await prisma.auditEvent.deleteMany({
+          where: { entityType: 'Deadline', entityId: { in: localDeadlineIds } },
+        });
+        await prisma.deadline.deleteMany({ where: { id: { in: localDeadlineIds } } });
+      }
+      if (localTaskIds.length > 0) {
+        await prisma.jobRun.deleteMany({
+          where: { sourceType: 'Task', sourceId: { in: localTaskIds } },
+        });
+        await prisma.auditEvent.deleteMany({
+          where: { entityType: 'Task', entityId: { in: localTaskIds } },
+        });
+        await prisma.task.deleteMany({ where: { id: { in: localTaskIds } } });
+      }
+      if (localMatterId) {
+        await cleanupMatterFixtures(prisma, [localMatterId]);
+      }
+      await prisma.auditEvent.deleteMany({ where: { userId: { in: [httpOwnerId, httpMaintId] } } });
+      await prisma.idempotencyRecord.deleteMany({ where: { actorId: { in: [httpOwnerId, httpMaintId] } } });
+      await prisma.session.deleteMany({ where: { userId: { in: [httpOwnerId, httpMaintId] } } });
+      await prisma.twoFactor.deleteMany({ where: { userId: { in: [httpOwnerId, httpMaintId] } } });
+      await prisma.user.deleteMany({ where: { id: { in: [httpOwnerId, httpMaintId] } } });
+    }
   });
 
   it('Migration verification: fresh deploy, SQL CHECK constraints, and populated T08-to-T09 schema upgrade', async () => {

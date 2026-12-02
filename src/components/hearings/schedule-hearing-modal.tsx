@@ -38,6 +38,7 @@ export function ScheduleHearingModal({
 
   const draft = useFormDraft<ScheduleHearingInput>(`${actorId}:schedule-hearing`, `/matters/${matterId}/proceedings/${proceedingId}`);
   const pending = useRef(draft.restored);
+  const submittingRef = useRef(false);
   const [initialDate] = useState(() => getCairoTodayDate());
   const [hearingDate, setHearingDate] = useState(() => draft.restored?.hearingDate ?? initialDate);
   const [hasSpecificTime, setHasSpecificTime] = useState(() => Boolean(draft.restored?.hearingTime));
@@ -67,13 +68,23 @@ export function ScheduleHearingModal({
 
   if (!isOpen) return null;
 
+  const handleStartNewRequest = () => {
+    if (isSubmitting) return;
+    pending.current = undefined;
+    draft.clear();
+    setIsFrozenRetry(false);
+    setSessionExpired(false);
+    setError(null);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (isSubmitting) return;
+    if (submittingRef.current || isSubmitting) return;
 
     setError(null);
     setSessionExpired(false);
     setFieldErrors({});
+    submittingRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -91,8 +102,8 @@ export function ScheduleHearingModal({
       const res = await scheduleHearingAction(input);
 
       if (!res.success) {
-        setIsSubmitting(false);
         if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setSessionExpired(true);
           setIsFrozenRetry(true);
           setError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
@@ -104,26 +115,42 @@ export function ScheduleHearingModal({
         setError(res.error || 'تعذر جدولة الجلسة.');
         if (res.fieldErrors) {
           setFieldErrors(res.fieldErrors);
+          const fieldIdMap: Record<string, string> = {
+            hearingDate: 'schedule-hearing-date',
+            hearingTime: 'schedule-hearing-time',
+            locationRoom: 'schedule-hearing-room',
+            rollNumber: 'schedule-hearing-roll',
+            purpose: 'schedule-hearing-purpose',
+          };
+          const firstKey = Object.keys(res.fieldErrors)[0];
+          const targetId = firstKey ? fieldIdMap[firstKey] : undefined;
+          requestAnimationFrame(() => {
+            const target =
+              (targetId ? document.getElementById(targetId) : null) ??
+              (firstKey ? dialogRef.current?.querySelector<HTMLElement>(`[name="${CSS.escape(firstKey)}"]`) ?? null : null);
+            target?.focus();
+          });
         }
         return;
       }
 
-      setIsSubmitting(false);
       pending.current = undefined;
       draft.clear();
       onSuccess(res.data);
       onClose();
     } catch {
       // Network timeout / unexpected crash: retain input in memory, keep key, enable frozen retry
-      setIsSubmitting(false);
       setIsFrozenRetry(true);
       setError('تعذر تأكيد الحفظ. يمكنك إعادة محاولة نفس الطلب.');
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
     }
   };
 
   return renderHearingModalPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
       role="presentation"
     >
       <div
@@ -150,9 +177,9 @@ export function ScheduleHearingModal({
             onClick={onClose}
             disabled={isSubmitting}
             aria-label="إغلاق النافذة"
-            className="p-1.5 text-[#4D606A] hover:text-[#172A35] hover:bg-gray-100 rounded-[6px] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center"
+            className="p-1.5 text-[#4D606A] hover:text-[#172A35] hover:bg-gray-100 rounded-[6px] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           >
-            ✕
+            <span aria-hidden="true">✕</span>
           </button>
         </div>
 
@@ -164,14 +191,25 @@ export function ScheduleHearingModal({
           >
             <p className="font-bold">انتهت صلاحية الجلسة أو يلزم استكمال التحقق</p>
             <p>أُبقيت بيانات الجلسة ومفتاح الطلب مجمّدة لمنع التكرار. سجّل الدخول ثم أعد المحاولة.</p>
-            <a
-              href="/login"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] hover:bg-[#114252] min-h-[44px]"
-            >
-              فتح شاشة تسجيل الدخول في نافذة جديدة ↗
-            </a>
+            <div className="flex flex-wrap items-center gap-2">
+              <a
+                href="/login"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] hover:bg-[#114252] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
+              </a>
+              <button
+                type="button"
+                onClick={handleStartNewRequest}
+                disabled={isSubmitting}
+                data-testid="schedule-hearing-start-new-button"
+                className="px-3 py-1.5 bg-white border border-[#D5DFE3] text-[#172A35] font-semibold rounded-[6px] hover:bg-[#F4F6F7] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                بدء طلب جديد
+              </button>
+            </div>
           </div>
         )}
 
@@ -180,7 +218,7 @@ export function ScheduleHearingModal({
           <div
             role="alert"
             data-testid="schedule-hearing-retry-banner"
-            className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 space-y-1.5"
+            className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 space-y-2"
           >
             <div className="flex items-center gap-1.5 font-bold">
               <span>تعذر تأكيد حفظ الجلسة على الخادم</span>
@@ -188,6 +226,17 @@ export function ScheduleHearingModal({
             <p>
               تم الاحتفاظ بجميع مدخلاتك في الذاكرة لتفادي فقد البيانات. يمكنك مراجعة البيانات والضغط على &laquo;إعادة المحاولة&raquo; باستخدام نفس المفتاح التعريفي للطلب.
             </p>
+            <div>
+              <button
+                type="button"
+                onClick={handleStartNewRequest}
+                disabled={isSubmitting}
+                data-testid="schedule-hearing-start-new-button"
+                className="px-3 py-1.5 bg-white border border-[#D5DFE3] text-[#172A35] font-semibold rounded-[6px] hover:bg-[#F4F6F7] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                بدء طلب جديد
+              </button>
+            </div>
           </div>
         )}
 
@@ -203,7 +252,7 @@ export function ScheduleHearingModal({
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} className="space-y-4 text-xs">
+        <form onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
           {/* Proceeding details (read-only reference) */}
           {(defaultCourtName || defaultCircuit) && (
             <div className="p-2.5 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] space-y-0.5">
@@ -360,7 +409,7 @@ export function ScheduleHearingModal({
               onClick={onClose}
               disabled={isSubmitting}
               data-testid="schedule-hearing-cancel-button"
-              className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px]"
+              className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
               إلغاء
             </button>
@@ -368,7 +417,7 @@ export function ScheduleHearingModal({
               type="submit"
               disabled={isSubmitting}
               data-testid="schedule-hearing-submit-button"
-              className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:bg-gray-400 text-white font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2"
+              className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:bg-gray-400 text-white font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-1"
             >
               {isSubmitting ? (
                 <>

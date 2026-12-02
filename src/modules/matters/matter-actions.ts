@@ -81,6 +81,7 @@ import {
   IdempotencyPayloadMismatchError,
   IdempotencyConcurrentConflictError,
 } from '@/lib/idempotency';
+import { isSerializationOrDeadlockError } from '@/modules/scheduling/hearing-errors';
 
 export type ActionResult<T> =
   | { success: true; data: T }
@@ -149,10 +150,13 @@ function handleActionError(error: unknown): ActionResult<never> {
     };
   }
 
-  if (error instanceof ConcurrencyConflictError) {
+  if (error instanceof ConcurrencyConflictError || isSerializationOrDeadlockError(error)) {
     return {
       success: false,
-      error: error.message,
+      error:
+        error instanceof ConcurrencyConflictError
+          ? error.message
+          : new ConcurrencyConflictError().message,
       code: 'CONCURRENCY_CONFLICT',
     };
   }

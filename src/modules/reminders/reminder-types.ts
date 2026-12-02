@@ -165,7 +165,7 @@ export const listInboxSchema = z
 export const markReminderReadSchema = z
   .object({
     deliveryId: z.string().uuid('معرف التنبيه غير صالح.'),
-    idempotencyKey: z.string().trim().min(1).max(128).optional(),
+    idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار غير صالح.').max(128).optional(),
   })
   .strict();
 
