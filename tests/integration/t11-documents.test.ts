@@ -1220,7 +1220,7 @@ describe('T11 Integration Tests: Private Upload, ADR 0003 Validation, Atomic Fin
     );
     expect(ownerAttachmentRes.status).toBe(200);
     expect(ownerAttachmentRes.headers.get('content-security-policy')).toBe(
-      "default-src 'none'; sandbox; frame-ancestors 'self'"
+      "default-src 'none'; sandbox; frame-ancestors 'none'"
     );
     expect(ownerAttachmentRes.headers.get('x-frame-options')).toBe('DENY');
     expect(ownerAttachmentRes.headers.get('content-disposition')).toContain('attachment;');

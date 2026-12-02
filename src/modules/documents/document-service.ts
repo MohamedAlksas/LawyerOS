@@ -1917,7 +1917,9 @@ export async function authorizeDownload(
   const isInlinePdf = isInline && detectedMime === 'application/pdf';
   const contentSecurityPolicy = isInlinePdf
     ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
-    : "default-src 'none'; sandbox; frame-ancestors 'self'";
+    : isInline
+      ? "default-src 'none'; sandbox; frame-ancestors 'self'"
+      : "default-src 'none'; sandbox; frame-ancestors 'none'";
 
   const headers: Record<string, string> = {
     'Content-Type': detectedMime,

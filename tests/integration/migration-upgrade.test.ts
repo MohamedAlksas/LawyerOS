@@ -1449,7 +1449,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const deployRes = runPrismaCli(['migrate', 'deploy'], db.url);
       expect(deployRes.status, deployRes.stderr).toBe(0);
 
-      // Verify ALL EIGHT T13 migrations recorded with finished_at IS NOT NULL
+      // Verify ALL NINE T13 migrations recorded with finished_at IS NOT NULL
       const expectedT13Migrations = [
         '20261127000000_t13_balanced_ledger_fees_receipts',
         '20261127010000_t13_fee_agreement_status_guard',
@@ -1459,6 +1459,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         '20261128030000_t13_draft_tx_matter_parity',
         '20261128040000_t13_after_update_parity_guards',
         '20261128050000_fee_agreement_updated_at_default',
+        '20261128060000_t13_fee_charge_deferred_parity',
       ];
       const migRows = await db.pool.query(
         `SELECT migration_name, finished_at
