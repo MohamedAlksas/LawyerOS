@@ -1244,25 +1244,22 @@ async function assertNoClientFinancialObligations(
   tx: Prisma.TransactionClient,
   matterPartyId: string
 ): Promise<void> {
-  const [linkedFeeAgreement, linkedFeeCharge, linkedMoneyAccount, linkedMoneyLine] =
-    await Promise.all([
-      tx.feeAgreement.findFirst({
-        where: { clientMatterPartyId: matterPartyId },
-        select: { id: true },
-      }),
-      tx.feeCharge.findFirst({
-        where: { clientMatterPartyId: matterPartyId },
-        select: { id: true },
-      }),
-      tx.moneyAccount.findFirst({
-        where: { clientMatterPartyId: matterPartyId },
-        select: { id: true },
-      }),
-      tx.moneyLine.findFirst({
-        where: { clientMatterPartyId: matterPartyId },
-        select: { id: true },
-      }),
-    ]);
+  const linkedFeeAgreement = await tx.feeAgreement.findFirst({
+    where: { clientMatterPartyId: matterPartyId },
+    select: { id: true },
+  });
+  const linkedFeeCharge = await tx.feeCharge.findFirst({
+    where: { clientMatterPartyId: matterPartyId },
+    select: { id: true },
+  });
+  const linkedMoneyAccount = await tx.moneyAccount.findFirst({
+    where: { clientMatterPartyId: matterPartyId },
+    select: { id: true },
+  });
+  const linkedMoneyLine = await tx.moneyLine.findFirst({
+    where: { clientMatterPartyId: matterPartyId },
+    select: { id: true },
+  });
 
   if (linkedFeeAgreement || linkedFeeCharge || linkedMoneyAccount || linkedMoneyLine) {
     throw new ActiveObligationError(
@@ -1604,22 +1601,20 @@ export async function unlinkMatterParty(
       }
 
       if (existing.role === 'CLIENT') {
-        const [linkedPoas, poaDocumentDep] = await Promise.all([
-          tx.matterAuthorization.findFirst({
-            where: {
-              matterId: input.matterId,
-              powerOfAttorney: { partyId: existing.partyId },
-            },
-            select: { id: true },
-          }),
-          tx.powerOfAttorney.findFirst({
-            where: {
-              partyId: existing.partyId,
-              document: { matterId: input.matterId },
-            },
-            select: { id: true },
-          }),
-        ]);
+        const linkedPoas = await tx.matterAuthorization.findFirst({
+          where: {
+            matterId: input.matterId,
+            powerOfAttorney: { partyId: existing.partyId },
+          },
+          select: { id: true },
+        });
+        const poaDocumentDep = await tx.powerOfAttorney.findFirst({
+          where: {
+            partyId: existing.partyId,
+            document: { matterId: input.matterId },
+          },
+          select: { id: true },
+        });
         if (linkedPoas) {
           throw new ClientPoaDependencyError('لا يمكن إزالة الموكل لوجود توكيلات مرتبطة بهذا الملف.');
         }
@@ -2022,6 +2017,7 @@ export async function updateProceeding(
         SELECT "id", "matterId", "courtId", "registerType", "circuit", "numberText", "yearLabel", "version", "status", "archivedAt"
         FROM "proceeding"
         WHERE "id" = ${input.id}
+          AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
       if (!existing || existing.matterId !== input.matterId) {
@@ -3713,6 +3709,7 @@ export async function archiveProceeding(
         SELECT "id", "matterId", "version", "status", "archivedAt"
         FROM "proceeding"
         WHERE "id" = ${input.proceedingId}
+          AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
       if (!proceeding || proceeding.matterId !== input.matterId) {
@@ -3926,6 +3923,7 @@ export async function reopenProceeding(
         SELECT "id", "matterId", "version", "status", "archivedAt"
         FROM "proceeding"
         WHERE "id" = ${input.proceedingId}
+          AND "matterId" = ${input.matterId}
         FOR UPDATE;
       `;
       if (!proceeding || proceeding.matterId !== input.matterId) {

@@ -711,17 +711,6 @@ export async function saveFeeAgreementDraft(
         throw new FinanceValidationError('الطرف المحدد في اتفاق الأتعاب يجب أن يكون موكلاً في الملف.');
       }
 
-      const partyRows = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
-        SELECT "id", "archivedAt"
-        FROM "party"
-        WHERE "id" = ${clientLink.partyId}
-        FOR SHARE
-      `;
-      const party = partyRows[0];
-      if (!party || party.archivedAt !== null) {
-        throw new FinanceValidationError('الموكل المحدد مؤرشف ولا يمكن إنشاء أو تعديل اتفاق أتعاب له.');
-      }
-
       let existing: {
         id: string;
         matter_id: string;
@@ -769,6 +758,17 @@ export async function saveFeeAgreementDraft(
         if (existing.version !== input.expectedVersion) {
           throw new ConcurrencyConflictError();
         }
+      }
+
+      const partyRows = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+        SELECT "id", "archivedAt"
+        FROM "party"
+        WHERE "id" = ${clientLink.partyId}
+        FOR SHARE
+      `;
+      const party = partyRows[0];
+      if (!party || party.archivedAt !== null) {
+        throw new FinanceValidationError('الموكل المحدد مؤرشف ولا يمكن إنشاء أو تعديل اتفاق أتعاب له.');
       }
 
       if (
@@ -2120,69 +2120,41 @@ export async function listFinanceOverview(
 
         const whereSql = Prisma.join(sqlConditions, ' AND ');
 
-        const [count, pagedAgreements, openChargeRows] = await Promise.all([
-          tx.feeAgreement.count({ where: agreementWhere }),
-          loadFeeAgreementsDTO(tx, agreementWhere, {
-            skip,
-            take: params.limit,
-            canReadDocuments,
-          }),
-          tx.$queryRaw<
-            Array<{
-              id: string;
-              fee_agreement_id: string;
-              matter_id: string;
-              client_matter_party_id: string;
-              client_party_id: string;
-              client_name: string;
-              installment_number: number;
-              description: string;
-              due_date: Date | null;
-              amount_piastres: bigint;
-              allocated_piastres: string;
-              receivable_line_id: string;
-              created_at: Date;
-            }>
-          >`
-            SELECT
-              fc."id",
-              fc."fee_agreement_id",
-              fc."matter_id",
-              fc."client_matter_party_id",
-              mp."partyId" AS client_party_id,
-              p."name" AS client_name,
-              fc."installment_number",
-              fc."description",
-              fc."due_date",
-              fc."amount_piastres",
-              COALESCE(
-                SUM(
-                  CASE
-                    WHEN mt."status" = 'POSTED'::"MoneyTransactionStatus"
-                      AND (ma."adjustment_transaction_id" IS NULL OR adj."status" = 'POSTED'::"MoneyTransactionStatus")
-                    THEN CASE
-                      WHEN ma."action" = 'APPLY'::"MoneyAllocationAction" THEN ma."amount_piastres"
-                      ELSE -ma."amount_piastres"
-                    END
-                    ELSE 0
-                  END
-                ),
-                0
-              )::text AS allocated_piastres,
-              fc."receivable_line_id",
-              fc."created_at"
-            FROM public."fee_charge" fc
-            JOIN public."fee_agreement" fa ON fa."id" = fc."fee_agreement_id"
-            JOIN public."matter" m ON m."id" = fc."matter_id"
-            JOIN public."matter_party" mp ON mp."id" = fc."client_matter_party_id"
-            JOIN public."party" p ON p."id" = mp."partyId"
-            LEFT JOIN public."money_allocation" ma ON ma."receivable_line_id" = fc."receivable_line_id"
-            LEFT JOIN public."money_line" ml ON ml."id" = ma."settlement_line_id"
-            LEFT JOIN public."money_transaction" mt ON mt."id" = ml."transaction_id"
-            LEFT JOIN public."money_transaction" adj ON adj."id" = ma."adjustment_transaction_id"
-            WHERE ${whereSql}
-            GROUP BY fc."id", mp."partyId", p."name"
-            HAVING fc."amount_piastres" > COALESCE(
+        const count = await tx.feeAgreement.count({ where: agreementWhere });
+        const pagedAgreements = await loadFeeAgreementsDTO(tx, agreementWhere, {
+          skip,
+          take: params.limit,
+          canReadDocuments,
+        });
+        const openChargeRows = await tx.$queryRaw<
+          Array<{
+            id: string;
+            fee_agreement_id: string;
+            matter_id: string;
+            client_matter_party_id: string;
+            client_party_id: string;
+            client_name: string;
+            installment_number: number;
+            description: string;
+            due_date: Date | null;
+            amount_piastres: bigint;
+            allocated_piastres: string;
+            receivable_line_id: string;
+            created_at: Date;
+          }>
+        >`
+          SELECT
+            fc."id",
+            fc."fee_agreement_id",
+            fc."matter_id",
+            fc."client_matter_party_id",
+            mp."partyId" AS client_party_id,
+            p."name" AS client_name,
+            fc."installment_number",
+            fc."description",
+            fc."due_date",
+            fc."amount_piastres",
+            COALESCE(
               SUM(
                 CASE
                   WHEN mt."status" = 'POSTED'::"MoneyTransactionStatus"
@@ -2195,11 +2167,37 @@ export async function listFinanceOverview(
                 END
               ),
               0
-            )
-            ORDER BY fc."due_date" ASC NULLS LAST, fc."created_at" DESC, fc."id" ASC
-            LIMIT 200
-          `,
-        ]);
+            )::text AS allocated_piastres,
+            fc."receivable_line_id",
+            fc."created_at"
+          FROM public."fee_charge" fc
+          JOIN public."fee_agreement" fa ON fa."id" = fc."fee_agreement_id"
+          JOIN public."matter" m ON m."id" = fc."matter_id"
+          JOIN public."matter_party" mp ON mp."id" = fc."client_matter_party_id"
+          JOIN public."party" p ON p."id" = mp."partyId"
+          LEFT JOIN public."money_allocation" ma ON ma."receivable_line_id" = fc."receivable_line_id"
+          LEFT JOIN public."money_line" ml ON ml."id" = ma."settlement_line_id"
+          LEFT JOIN public."money_transaction" mt ON mt."id" = ml."transaction_id"
+          LEFT JOIN public."money_transaction" adj ON adj."id" = ma."adjustment_transaction_id"
+          WHERE ${whereSql}
+          GROUP BY fc."id", mp."partyId", p."name"
+          HAVING fc."amount_piastres" > COALESCE(
+            SUM(
+              CASE
+                WHEN mt."status" = 'POSTED'::"MoneyTransactionStatus"
+                  AND (ma."adjustment_transaction_id" IS NULL OR adj."status" = 'POSTED'::"MoneyTransactionStatus")
+                THEN CASE
+                  WHEN ma."action" = 'APPLY'::"MoneyAllocationAction" THEN ma."amount_piastres"
+                  ELSE -ma."amount_piastres"
+                END
+                ELSE 0
+              END
+            ),
+            0
+          )
+          ORDER BY fc."due_date" ASC NULLS LAST, fc."created_at" DESC, fc."id" ASC
+          LIMIT 200
+        `;
         totalAgreements = count;
         agreements = pagedAgreements;
         openCharges = openChargeRows.map((c) => {

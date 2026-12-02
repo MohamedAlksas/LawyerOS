@@ -1449,7 +1449,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const deployRes = runPrismaCli(['migrate', 'deploy'], db.url);
       expect(deployRes.status, deployRes.stderr).toBe(0);
 
-      // Verify ALL NINE T13 migrations recorded with finished_at IS NOT NULL
+      // Verify ALL TEN T13 migrations recorded with finished_at IS NOT NULL
       const expectedT13Migrations = [
         '20261127000000_t13_balanced_ledger_fees_receipts',
         '20261127010000_t13_fee_agreement_status_guard',
@@ -1460,6 +1460,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         '20261128040000_t13_after_update_parity_guards',
         '20261128050000_fee_agreement_updated_at_default',
         '20261128060000_t13_fee_charge_deferred_parity',
+        '20261128070000_t13_fee_charge_parity_lock_and_message',
       ];
       const migRows = await db.pool.query(
         `SELECT migration_name, finished_at
@@ -1762,6 +1763,125 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       } finally {
         await lineMismatchClient.query('ROLLBACK').catch(() => {});
         lineMismatchClient.release();
+      }
+
+      // 1b-2b) Swapping DRAFT money_line side (DEBIT/CREDIT) before posting/approving fails parity guard at COMMIT
+      const sideSwapTxId = crypto.randomUUID();
+      const sideSwapRecvLineId = crypto.randomUUID();
+      const sideSwapBasisLineId = crypto.randomUUID();
+      const sideSwapAgId = crypto.randomUUID();
+      const sideSwapClient = await db.pool.connect();
+      try {
+        await sideSwapClient.query('BEGIN');
+        await sideSwapClient.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'DRAFT', CURRENT_DATE, 'EGP', 60000, 'قيد تبديل طرفي القيد في المسودة', $2, $3)`,
+          [sideSwapTxId, matterId, userId]
+        );
+        await sideSwapClient.query(
+          `INSERT INTO public."money_line"
+             (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $3, $4, 'DEBIT', 60000, 'EGP', $6, $7),
+                  ($2, $3, $5, 'CREDIT', 60000, 'EGP', $6, $7)`,
+          [sideSwapRecvLineId, sideSwapBasisLineId, sideSwapTxId, recvAcctId, basisAcctId, matterId, mpId]
+        );
+        await sideSwapClient.query(
+          `INSERT INTO public."fee_agreement"
+             (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, approved_transaction_id, approved_at, approved_by_id, version, created_by_id, updated_by_id, updated_at)
+           VALUES ($1, $2, $3, 'اتفاق تبديل جانب السطر', 60000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+          [sideSwapAgId, matterId, mpId, sideSwapTxId, userId]
+        );
+        await sideSwapClient.query(
+          `INSERT INTO public."fee_charge"
+             (id, fee_agreement_id, matter_id, client_matter_party_id, installment_number, description, amount_piastres, currency, receivable_line_id, created_by_id)
+           VALUES ($1, $2, $3, $4, 1, 'قسط قبل تبديل الجانب', 60000, 'EGP', $5, $6)`,
+          [crypto.randomUUID(), sideSwapAgId, matterId, mpId, sideSwapRecvLineId, userId]
+        );
+        await sideSwapClient.query(
+          `UPDATE public."money_line"
+           SET "side" = CASE WHEN "id" = $1 THEN 'CREDIT'::"MoneyLineSide" ELSE 'DEBIT'::"MoneyLineSide" END
+           WHERE "id" IN ($1, $2)`,
+          [sideSwapRecvLineId, sideSwapBasisLineId]
+        );
+        await sideSwapClient.query(
+          `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
+          [sideSwapTxId, userId]
+        );
+        await expect(sideSwapClient.query('COMMIT')).rejects.toThrow(
+          /fee_charge rows for fee_agreement .* parity checks:.*DEBIT\/FEE_RECEIVABLE/i
+        );
+      } finally {
+        await sideSwapClient.query('ROLLBACK').catch(() => {});
+        sideSwapClient.release();
+      }
+
+      // 1b-2c) Updating DRAFT money_line client_matter_party_id (with matching account) before posting/approving fails parity guard at COMMIT
+      const cmpMismatchTxId = crypto.randomUUID();
+      const cmpMismatchRecvLineId = crypto.randomUUID();
+      const cmpMismatchAgId = crypto.randomUUID();
+      const otherPartyId = crypto.randomUUID();
+      const otherMpId = crypto.randomUUID();
+      const otherRecvAcctId = crypto.randomUUID();
+      const cmpMismatchClient = await db.pool.connect();
+      try {
+        await cmpMismatchClient.query('BEGIN');
+        await cmpMismatchClient.query(
+          `INSERT INTO public."party" (id, kind, name, "nameNormalized", "createdAt", "updatedAt", "createdById", "updatedById")
+           VALUES ($1, 'PERSON', 'موكل ثان لاختبار التطابق', 'موكل ثان لاختبار التطابق', NOW(), NOW(), $2, $2)`,
+          [otherPartyId, userId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."matter_party" (id, "matterId", "partyId", role, "isPrimaryContact", "billingEnabled", "createdAt", "updatedAt", "createdById", "updatedById")
+           VALUES ($1, $2, $3, 'CLIENT', false, true, NOW(), NOW(), $4, $4)`,
+          [otherMpId, matterId, otherPartyId, userId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."money_account" (id, type, matter_id, client_matter_party_id, currency)
+           VALUES ($1, 'FEE_RECEIVABLE', $2, $3, 'EGP')`,
+          [otherRecvAcctId, matterId, otherMpId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'DRAFT', CURRENT_DATE, 'EGP', 60000, 'قيد تغيير طرف الموكل في المسودة', $2, $3)`,
+          [cmpMismatchTxId, matterId, userId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."money_line"
+             (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $3, $4, 'DEBIT', 60000, 'EGP', $6, $7),
+                  ($2, $3, $5, 'CREDIT', 60000, 'EGP', $6, $7)`,
+          [cmpMismatchRecvLineId, crypto.randomUUID(), cmpMismatchTxId, recvAcctId, basisAcctId, matterId, mpId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."fee_agreement"
+             (id, matter_id, client_matter_party_id, description, total_amount_piastres, currency, agreement_date, charging_method, status, approved_transaction_id, approved_at, approved_by_id, version, created_by_id, updated_by_id, updated_at)
+           VALUES ($1, $2, $3, 'اتفاق اختلاف طرف الموكل', 60000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
+          [cmpMismatchAgId, matterId, mpId, cmpMismatchTxId, userId]
+        );
+        await cmpMismatchClient.query(
+          `INSERT INTO public."fee_charge"
+             (id, fee_agreement_id, matter_id, client_matter_party_id, installment_number, description, amount_piastres, currency, receivable_line_id, created_by_id)
+           VALUES ($1, $2, $3, $4, 1, 'قسط قبل تغيير طرف الموكل', 60000, 'EGP', $5, $6)`,
+          [crypto.randomUUID(), cmpMismatchAgId, matterId, mpId, cmpMismatchRecvLineId, userId]
+        );
+        await cmpMismatchClient.query(
+          `UPDATE public."money_line"
+           SET "account_id" = $2, "client_matter_party_id" = $3
+           WHERE "id" = $1`,
+          [cmpMismatchRecvLineId, otherRecvAcctId, otherMpId]
+        );
+        await cmpMismatchClient.query(
+          `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
+          [cmpMismatchTxId, userId]
+        );
+        await expect(cmpMismatchClient.query('COMMIT')).rejects.toThrow(
+          /fee_charge rows for fee_agreement .* parity checks:/i
+        );
+      } finally {
+        await cmpMismatchClient.query('ROLLBACK').catch(() => {});
+        cmpMismatchClient.release();
       }
 
       // 1c) CANCELLED fee_agreement cannot be mutated or deleted at SQL level

@@ -393,6 +393,7 @@ export function FinanceWorkspace({
           if (isAuthErrorResponse(stmtRes.status, stmtJson?.code)) {
             setSessionExpired(true);
             setLoadedStatement(null);
+            setStatementClientKey('');
             window.dispatchEvent(new Event('lawoffice:recheck-session'));
             setActionError('انتهت الجلسة أثناء تحديث كشف الحساب. يرجى تسجيل الدخول في نافذة جديدة.');
             return;
@@ -401,6 +402,7 @@ export function FinanceWorkspace({
             setLoadedStatement(stmtJson.data as ClientStatementDTO);
           } else {
             setLoadedStatement(null);
+            setStatementClientKey('');
             setActionError(stmtJson?.error || 'تعذر تحديث كشف حساب الموكل.');
           }
         } finally {
@@ -533,6 +535,11 @@ export function FinanceWorkspace({
     setFieldErrors({});
     setActionError(null);
     setActionNotice(null);
+    requestAnimationFrame(() => {
+      const descEl = document.getElementById('draft-description-input');
+      descEl?.scrollIntoView?.({ block: 'nearest' });
+      descEl?.focus();
+    });
   };
 
   const submitDraftRequest = async (payload: Record<string, unknown>) => {
@@ -730,6 +737,26 @@ export function FinanceWorkspace({
           const mappedErrors: Record<string, string> = {};
           if (json?.fieldErrors?.transactionDate) {
             mappedErrors['approve-tx-date'] = json.fieldErrors.transactionDate;
+          }
+          if (json?.fieldErrors && typeof json.fieldErrors === 'object') {
+            for (const [k, v] of Object.entries(json.fieldErrors as Record<string, string>)) {
+              if (!v) continue;
+              const match = /^installments\.(\d+)\.(description|amountPiastres|dueDate)$/.exec(k);
+              if (match) {
+                const row = approveInstallments[Number(match[1])];
+                if (row) {
+                  const targetKey =
+                    match[2] === 'description'
+                      ? `inst-desc-${row.key}`
+                      : match[2] === 'amountPiastres'
+                        ? `inst-amt-${row.key}`
+                        : `inst-due-${row.key}`;
+                  mappedErrors[targetKey] = v;
+                }
+              } else if (k === 'installments' && approveInstallments[0]) {
+                mappedErrors[`inst-amt-${approveInstallments[0].key}`] = v;
+              }
+            }
           }
           setFieldErrors(mappedErrors);
           focusFirstErrorTarget(mappedErrors);
@@ -1054,6 +1081,7 @@ export function FinanceWorkspace({
         setSessionExpired(true);
         setActiveReceipt(null);
         setLoadedStatement(null);
+        setStatementClientKey('');
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة.');
         return;
@@ -1096,12 +1124,14 @@ export function FinanceWorkspace({
       if (isAuthErrorResponse(res.status, json?.code)) {
         setSessionExpired(true);
         setLoadedStatement(null);
+        setStatementClientKey('');
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة.');
         return;
       }
       if (!res.ok || !json?.success) {
         setLoadedStatement(null);
+        setStatementClientKey('');
         setActionError(json?.error || 'تعذر تحميل كشف حساب الموكل.');
         return;
       }
@@ -1538,6 +1568,7 @@ export function FinanceWorkspace({
                     id="draft-matter-select"
                     data-testid="draft-matter-select"
                     required
+                    disabled={editingAgreementId !== null}
                     value={draftMatterId}
                     aria-invalid={Boolean(fieldErrors['draft-matter-select'])}
                     aria-describedby={fieldErrors['draft-matter-select'] ? 'draft-matter-select-error' : undefined}
@@ -1548,7 +1579,7 @@ export function FinanceWorkspace({
                       setDraftClientId(m?.clients[0]?.clientMatterPartyId || '');
                       setDraftClientTouched(false);
                     }}
-                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white disabled:bg-[#F4F6F7] disabled:text-[#4D606A] disabled:cursor-not-allowed text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   >
                     <option value="">-- اختر ملف القضية --</option>
                     {matterOptions.map((m) => (
@@ -1947,7 +1978,7 @@ export function FinanceWorkspace({
                         <div key={row.key} className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
                           <div className="md:col-span-5 space-y-1">
                             <label htmlFor={`inst-desc-${row.key}`} className="block text-sm font-semibold text-[#172A35]">
-                              وصف البند #{idx + 1}
+                              وصف البند <bdi dir="ltr">#{idx + 1}</bdi>
                             </label>
                             <input
                               id={`inst-desc-${row.key}`}
@@ -2008,6 +2039,10 @@ export function FinanceWorkspace({
                               type="date"
                               dir="ltr"
                               value={row.dueDate}
+                              aria-invalid={Boolean(fieldErrors[`inst-due-${row.key}`])}
+                              aria-describedby={
+                                fieldErrors[`inst-due-${row.key}`] ? `inst-due-${row.key}-error` : undefined
+                              }
                               onChange={(e) =>
                                 setApproveInstallments((prev) =>
                                   prev.map((r) => (r.key === row.key ? { ...r, dueDate: e.target.value } : r))
@@ -2015,6 +2050,11 @@ export function FinanceWorkspace({
                               }
                               className="w-full px-2.5 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                             />
+                            {fieldErrors[`inst-due-${row.key}`] && (
+                              <p id={`inst-due-${row.key}-error`} className="text-xs text-[#A4262C]">
+                                {fieldErrors[`inst-due-${row.key}`]}
+                              </p>
+                            )}
                           </div>
                           <div className="md:col-span-1 flex justify-end">
                             {approveInstallments.length > 1 && (
@@ -2093,7 +2133,7 @@ export function FinanceWorkspace({
                       >
                         <div className="min-w-0">
                           <span className="font-semibold text-[#172A35]">
-                            قسط #{ch.installmentNumber}: {ch.description}
+                            قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
                           </span>
                           {ch.dueDate && (
                             <span className="text-[#4D606A] ms-2">
@@ -2411,7 +2451,7 @@ export function FinanceWorkspace({
                     >
                       <div className="min-w-0 max-w-full">
                         <span className="font-semibold text-[#172A35] block [overflow-wrap:anywhere]">
-                          قسط #{ch.installmentNumber}: {ch.description}
+                          قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
                         </span>
                         <span className="text-[#4D606A]">
                           المتبقي: <EgpAmount piastres={ch.remainingPiastres} />
@@ -2614,7 +2654,7 @@ export function FinanceWorkspace({
                   >
                     <div className="min-w-0">
                       <span className="font-semibold text-[#172A35]">
-                        قسط #{ch.installmentNumber}: {ch.description}
+                        قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
                       </span>
                       {ch.dueDate && (
                         <span className="text-[#4D606A] ms-2">
@@ -2927,7 +2967,7 @@ export function FinanceWorkspace({
                 <span className="font-bold text-[#172A35] block">تفصيل التوزيع:</span>
                 {activeReceipt.headerSnapshot.allocations.map((al) => (
                   <div key={al.feeChargeId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
-                    <span>قسط #{al.installmentNumber}: {al.description}</span>
+                    <span>قسط <bdi dir="ltr">#{al.installmentNumber}</bdi>: {al.description}</span>
                     <strong className="text-[#172A35]">
                       <EgpAmount piastres={al.amountPiastres} />
                     </strong>
