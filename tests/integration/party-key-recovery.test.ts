@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { PrismaClient } from '@prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPrismaPgAdapter } from '@/lib/prisma-pg-adapter';
 import { getPrismaClient } from '@/lib/auth';
 import { getEnv } from '@/lib/env';
 import { saveParty, revealPartyIdentity } from '@/modules/parties/service';
@@ -115,7 +115,7 @@ describe('T05-08: Disaster Recovery & Key Custody Simulation (Integration - SPEC
       }
 
       // 5. Connect isolated Prisma client to Database B and verify decryption with restored key custody
-      const adapterB = new PrismaPg(dedicatedDbB.pool);
+      const adapterB = createPrismaPgAdapter(dedicatedDbB.pool);
       const prismaB = new PrismaClient({ adapter: adapterB });
 
       const originalKey = process.env.PARTY_IDENTITY_ENCRYPTION_KEY;

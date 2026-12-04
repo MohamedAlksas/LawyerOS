@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { getDbPool, closeDbPool, checkDatabaseReadiness, registerDbPoolCloseHook } from '@/lib/db';
+import { serializePgTransaction } from '@/lib/prisma-pg-adapter';
 import { getEnv } from '@/lib/env';
 import { Pool, PoolClient } from 'pg';
 
@@ -263,5 +264,119 @@ describe('Database Connection Pool Lifecycle & Timeout Bounds (R03, R04)', () =>
       unregisterThrowing();
       unregisterRemoved();
     }
+  });
+});
+
+describe('serializePgTransaction (pg@9.0 concurrent query guard)', () => {
+  type RawTx = Parameters<typeof serializePgTransaction>[0];
+
+  it('serializes concurrent queryRaw and executeRaw calls so maxInFlight stays 1', async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const order: string[] = [];
+
+    const rawTx: RawTx = {
+      provider: 'postgres',
+      adapterName: '@prisma/adapter-pg',
+      options: { usePhantomQuery: false },
+      async queryRaw(query) {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 15));
+        order.push(`q:${query.sql}`);
+        inFlight--;
+        return { columnNames: ['sql'], columnTypes: [0], rows: [[query.sql]] };
+      },
+      async executeRaw(query) {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((r) => setTimeout(r, 10));
+        order.push(`e:${query.sql}`);
+        inFlight--;
+        return 1;
+      },
+      async commit() {},
+      async rollback() {},
+    };
+
+    const tx = serializePgTransaction(rawTx);
+    const [r1, r2, r3] = await Promise.all([
+      tx.queryRaw({ sql: 'SELECT 1', args: [], argTypes: [] }),
+      tx.executeRaw({ sql: 'UPDATE t SET x = 1', args: [], argTypes: [] }),
+      tx.queryRaw({ sql: 'SELECT 2', args: [], argTypes: [] }),
+    ]);
+
+    expect(maxInFlight).toBe(1);
+    expect(order).toEqual(['q:SELECT 1', 'e:UPDATE t SET x = 1', 'q:SELECT 2']);
+    expect(r1.rows).toEqual([['SELECT 1']]);
+    expect(r2).toBe(1);
+    expect(r3.rows).toEqual([['SELECT 2']]);
+  });
+
+  it('propagates a query rejection without stalling subsequent rollback()', async () => {
+    let rolledBack = false;
+    const rawTx: RawTx = {
+      provider: 'postgres',
+      adapterName: '@prisma/adapter-pg',
+      options: { usePhantomQuery: false },
+      async queryRaw() {
+        throw new Error('simulated query failure');
+      },
+      async executeRaw() {
+        return 0;
+      },
+      async commit() {},
+      async rollback() {
+        rolledBack = true;
+      },
+    };
+
+    const tx = serializePgTransaction(rawTx);
+    await expect(tx.queryRaw({ sql: 'SELECT 1', args: [], argTypes: [] })).rejects.toThrow(
+      'simulated query failure'
+    );
+    await tx.rollback();
+    expect(rolledBack).toBe(true);
+  });
+
+  it('serializes savepoint helpers that delegate to this.executeRaw without deadlocking', async () => {
+    const executed: string[] = [];
+    const rawTx: RawTx = {
+      provider: 'postgres',
+      adapterName: '@prisma/adapter-pg',
+      options: { usePhantomQuery: false },
+      async queryRaw() {
+        return { columnNames: [], columnTypes: [], rows: [] };
+      },
+      async executeRaw(query) {
+        await new Promise((r) => setTimeout(r, 10));
+        executed.push(query.sql);
+        return 0;
+      },
+      async commit() {},
+      async rollback() {},
+      async createSavepoint(name) {
+        await this.executeRaw({ sql: `SAVEPOINT ${name}`, args: [], argTypes: [] });
+      },
+      async rollbackToSavepoint(name) {
+        await this.executeRaw({ sql: `ROLLBACK TO SAVEPOINT ${name}`, args: [], argTypes: [] });
+      },
+      async releaseSavepoint(name) {
+        await this.executeRaw({ sql: `RELEASE SAVEPOINT ${name}`, args: [], argTypes: [] });
+      },
+    };
+
+    const tx = serializePgTransaction(rawTx);
+    await Promise.all([
+      tx.createSavepoint!('sp1'),
+      tx.rollbackToSavepoint!('sp1'),
+      tx.releaseSavepoint!('sp1'),
+    ]);
+
+    expect(executed).toEqual([
+      'SAVEPOINT sp1',
+      'ROLLBACK TO SAVEPOINT sp1',
+      'RELEASE SAVEPOINT sp1',
+    ]);
   });
 });

@@ -989,6 +989,7 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
 
     // Direct SQL unbalanced POSTED transaction (single DEBIT money_line, no CREDIT) blocked on COMMIT by trg_money_line_balanced
     const unbalClient = await dedicated.pool.connect();
+    let unbalCommitAttempted = false;
     try {
       const unbalTxId = crypto.randomUUID();
       await unbalClient.query('BEGIN');
@@ -1002,9 +1003,12 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
          VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5)`,
         [crypto.randomUUID(), unbalTxId, recvLine.accountId, isoM1Id, isoM1ClientAMpId]
       );
+      unbalCommitAttempted = true;
       await expect(unbalClient.query('COMMIT')).rejects.toThrow(/unbalanced or incomplete/i);
     } finally {
-      await unbalClient.query('ROLLBACK').catch(() => {});
+      if (!unbalCommitAttempted) {
+        await unbalClient.query('ROLLBACK').catch(() => {});
+      }
       unbalClient.release();
     }
 
@@ -2120,6 +2124,7 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
 
     // 2. money_allocation DEFERRABLE bounds check (trg_money_allocation_bounds) on COMMIT
     const boundsClient = await dedicated.pool.connect();
+    let boundsCommitAttempted = false;
     try {
       const extraPayTxId = crypto.randomUUID();
       const extraCreditLineId = crypto.randomUUID();
@@ -2152,9 +2157,12 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
          VALUES ($1, $2, $3, 400000, 'EGP', 'APPLY', $4)`,
         [crypto.randomUUID(), extraCreditLineId, m1Charge.receivableLineId, owner.id]
       );
+      boundsCommitAttempted = true;
       await expect(boundsClient.query('COMMIT')).rejects.toThrow(/Net allocation .* is out of bounds/i);
     } finally {
-      await boundsClient.query('ROLLBACK').catch(() => {});
+      if (!boundsCommitAttempted) {
+        await boundsClient.query('ROLLBACK').catch(() => {});
+      }
       boundsClient.release();
     }
 
@@ -2170,6 +2178,7 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     });
 
     const badChargeClient = await dedicated.pool.connect();
+    let badChargeCommitAttempted = false;
     try {
       await badChargeClient.query('BEGIN');
       const fakeTxId = crypto.randomUUID();
@@ -2201,16 +2210,20 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
          VALUES ($1, $2, $3, $4, 1, 'قسط على مسودة', 100000, 'EGP', $5, $6)`,
         [crypto.randomUUID(), draftOnlyAg.id, guardM1Id, guardM1MpId, fakeRecvLineId, owner.id]
       );
+      badChargeCommitAttempted = true;
       await expect(badChargeClient.query('COMMIT')).rejects.toThrow(
         /fee_charge rows are only allowed for APPROVED fee_agreement/i
       );
     } finally {
-      await badChargeClient.query('ROLLBACK').catch(() => {});
+      if (!badChargeCommitAttempted) {
+        await badChargeClient.query('ROLLBACK').catch(() => {});
+      }
       badChargeClient.release();
     }
 
     // Mismatched transaction_id between fee_charge.receivable_line and fee_agreement.approved_transaction_id
     const crossTxChargeClient = await dedicated.pool.connect();
+    let crossTxCommitAttempted = false;
     try {
       await crossTxChargeClient.query('BEGIN');
       const txAId = crypto.randomUUID();
@@ -2249,11 +2262,14 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
          VALUES ($1, $2, $3, $4, 1, 'قسط مربوط بقيد آخر', 100000, 'EGP', $5, $6)`,
         [crypto.randomUUID(), newAgId, guardM1Id, guardM1MpId, lineBId, owner.id]
       );
+      crossTxCommitAttempted = true;
       await expect(crossTxChargeClient.query('COMMIT')).rejects.toThrow(
         /must match agreement \(matter_id, client_matter_party_id\) and approved_transaction_id/i
       );
     } finally {
-      await crossTxChargeClient.query('ROLLBACK').catch(() => {});
+      if (!crossTxCommitAttempted) {
+        await crossTxChargeClient.query('ROLLBACK').catch(() => {});
+      }
       crossTxChargeClient.release();
     }
 
@@ -2792,6 +2808,7 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     );
 
     const agBadTxClient = await dedicated.pool.connect();
+    let agBadTxCommitAttempted = false;
     try {
       await agBadTxClient.query('BEGIN');
       const badAgId = crypto.randomUUID();
@@ -2807,11 +2824,14 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
          VALUES ($1, $2, $3, $4, 1, 'قسط مسودة', 100000, 'EGP', $5, $6)`,
         [crypto.randomUUID(), badAgId, m1Id, m1ClientMpId, draftChargeLineId, owner.id]
       );
+      agBadTxCommitAttempted = true;
       await expect(agBadTxClient.query('COMMIT')).rejects.toThrow(
         /must be a POSTED FEE_CHARGE for matching matter_id and total_amount_piastres/i
       );
     } finally {
-      await agBadTxClient.query('ROLLBACK').catch(() => {});
+      if (!agBadTxCommitAttempted) {
+        await agBadTxClient.query('ROLLBACK').catch(() => {});
+      }
       agBadTxClient.release();
     }
 
@@ -2849,6 +2869,7 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     }
 
     const agMismatchTxClient = await dedicated.pool.connect();
+    let agMismatchTxCommitAttempted = false;
     try {
       await agMismatchTxClient.query('BEGIN');
       const badAgId = crypto.randomUUID();
@@ -2858,11 +2879,14 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
          VALUES ($1, $2, $3, 'اتفاق بقيد ملف آخر', 100000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
         [badAgId, m1Id, m1ClientMpId, otherMatterPostTxId, owner.id]
       );
+      agMismatchTxCommitAttempted = true;
       await expect(agMismatchTxClient.query('COMMIT')).rejects.toThrow(
         /must be a POSTED FEE_CHARGE for matching matter_id and total_amount_piastres/i
       );
     } finally {
-      await agMismatchTxClient.query('ROLLBACK').catch(() => {});
+      if (!agMismatchTxCommitAttempted) {
+        await agMismatchTxClient.query('ROLLBACK').catch(() => {});
+      }
       agMismatchTxClient.release();
     }
 

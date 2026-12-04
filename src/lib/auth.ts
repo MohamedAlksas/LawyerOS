@@ -3,7 +3,7 @@ import { prismaAdapter } from '@better-auth/prisma-adapter';
 import { twoFactor } from 'better-auth/plugins';
 import { createAuthMiddleware } from 'better-auth/api';
 import { PrismaClient } from '@prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPrismaPgAdapter } from './prisma-pg-adapter';
 import { getDbPool, registerDbPoolCloseHook } from './db';
 import { getEnv, parseTrustedProxyIps } from './env';
 
@@ -41,7 +41,7 @@ export function getPrismaClient(): PrismaClient {
   }
 
   const pool = getDbPool();
-  const adapter = new PrismaPg(pool);
+  const adapter = createPrismaPgAdapter(pool);
   const client = new PrismaClient({ adapter });
 
   global.__lawoffice_prisma = client;

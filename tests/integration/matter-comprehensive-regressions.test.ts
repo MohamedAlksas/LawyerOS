@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { Prisma, PrismaClient } from '@prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPrismaPgAdapter } from '@/lib/prisma-pg-adapter';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
 import * as requireActorModule from '@/modules/identity/require-actor';
 import * as idempotencyModule from '@/lib/idempotency';
@@ -698,7 +698,7 @@ describe('T06 Comprehensive Review Regressions (C01–C08, C16, C18)', () => {
         throw new Error(`Prisma migrate deploy failed: ${migRes.stderr}`);
       }
 
-      const adapter = new PrismaPg(dedicated.pool);
+      const adapter = createPrismaPgAdapter(dedicated.pool);
       const dedicatedPrisma = new PrismaClient({ adapter });
 
       try {
@@ -822,7 +822,7 @@ describe('T06 Comprehensive Review Regressions (C01–C08, C16, C18)', () => {
       }
 
       const dedicatedPrisma = new PrismaClient({
-        adapter: new PrismaPg(dedicated.pool),
+        adapter: createPrismaPgAdapter(dedicated.pool),
       });
       try {
         const initialCount = await dedicatedPrisma.officeSettings.count();
