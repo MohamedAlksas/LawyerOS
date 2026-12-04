@@ -75,7 +75,7 @@ export function useHearingModalEffects(options: {
       if (!dialog || dialog.closest('[hidden]') !== null || dialog.getClientRects().length === 0) return;
 
       if (e.key === 'Escape') {
-        if (!isSubmitting && !hasPendingRef.current) {
+        if (!isSubmitting) {
           e.preventDefault();
           onCloseRef.current();
         }

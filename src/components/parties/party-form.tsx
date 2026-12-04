@@ -71,7 +71,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
   const dirty = name !== (party?.name ?? '') || kind !== (party?.kind ?? 'PERSON') ||
     primaryPhone !== (party?.primaryPhone ?? '') || additionalPhones !== (party?.additionalPhones?.join(', ') ?? '') ||
     email !== (party?.email ?? '') || address !== (party?.address ?? '') || notes !== (party?.notes ?? '') || hasIdentity;
-  useLeaveGuard(dirty || Boolean(pending), isSubmitting);
+  useLeaveGuard((dirty && duplicateWarnings.length === 0) || Boolean(pending), isSubmitting);
   useLayoutEffect(() => {
     if (!draft.isCurrent()) return;
     if (savedRef.current || !dirty) editable.clear();
