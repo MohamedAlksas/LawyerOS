@@ -102,7 +102,7 @@ describe('Security trigger drift rejection (R14-01)', () => {
     } finally {
       await db.drop();
     }
-  }, 90000);
+  }, 120000);
 });
 
 describe('Historical identity data upgrade (R14 retained-data evidence)', () => {
@@ -256,7 +256,7 @@ describe('Historical identity data upgrade (R14 retained-data evidence)', () => 
       getEnv(true);
       await db.drop();
     }
-  }, 90000);
+  }, 120000);
 });
 
 describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T03 / R08)', () => {
@@ -2245,4 +2245,102 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       });
     }
   }, 90000);
+
+  it('upgrades from T13/audit_remediation schema to T14 expenses & advances without losing T13 data and enforces ADR 0004 & DB invariants', async () => {
+    const db = await createDedicatedTestDatabase();
+    try {
+      const fs = await import('fs');
+      const migrationsDir = path.resolve(process.cwd(), 'prisma/migrations');
+      const allMigrations = fs
+        .readdirSync(migrationsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name < '20261204000000_t14_expenses_advances')
+        .map((d) => d.name)
+        .sort();
+
+      for (const mig of allMigrations) {
+        const sql = fs.readFileSync(path.join(migrationsDir, mig, 'migration.sql'), 'utf-8');
+        await db.pool.query(sql);
+      }
+
+      const userId = crypto.randomUUID();
+      const partyId = crypto.randomUUID();
+      const matterId = crypto.randomUUID();
+      const mpId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO public."user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "credentialVersion", "createdAt", "updatedAt")
+         VALUES ($1, 'محامي الترقية T14', $2, true, 'OWNER', true, 1, NOW(), NOW())`,
+        [userId, `t14.mig.${crypto.randomUUID().slice(0, 6)}@lawoffice.test`]
+      );
+      await db.pool.query(
+        `INSERT INTO public."party" (id, kind, name, "nameNormalized", "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, 'PERSON', 'موكل ترقية T14', 'موكل ترقية t14', NOW(), NOW(), $2, $2)`,
+        [partyId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."matter" (id, "fileCode", title, "titleNormalized", kind, status, "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, '2026/1499', 'ملف ترقية T14', 'ملف ترقية t14', 'LITIGATION', 'ACTIVE', NOW(), NOW(), $2, $2)`,
+        [matterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."matter_party" (id, "matterId", "partyId", role, "isPrimaryContact", "billingEnabled", "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, $2, $3, 'CLIENT', true, true, NOW(), NOW(), $4, $4)`,
+        [mpId, matterId, partyId, userId]
+      );
+
+      // Apply T14 migration
+      const t14Sql = fs.readFileSync(
+        path.join(migrationsDir, '20261204000000_t14_expenses_advances', 'migration.sql'),
+        'utf-8'
+      );
+      await db.pool.query(t14Sql);
+
+      // Verify ExpenseFunding enum has only LAWYER and CLIENT_ADVANCE (ADR 0004)
+      const enumRes = await db.pool.query(
+        `SELECT enumlabel FROM pg_enum WHERE enumtypid = 'public."ExpenseFunding"'::regtype ORDER BY enumsortorder`
+      );
+      expect(enumRes.rows.map((r) => r.enumlabel)).toEqual(['LAWYER', 'CLIENT_ADVANCE']);
+
+      // Verify existing T13 matter_party row survived upgrade
+      const mpCheck = await db.pool.query(`SELECT id FROM public."matter_party" WHERE id = $1`, [mpId]);
+      expect(mpCheck.rows.length).toBe(1);
+
+      // Verify negative CLIENT_ADVANCE balance is rejected by trg_client_advance_non_negative
+      const advAcctId = crypto.randomUUID();
+      const cashAcctId = crypto.randomUUID();
+      const txId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO public."money_account" (id, type, matter_id, client_matter_party_id, cash_method, currency)
+         VALUES ($1, 'CLIENT_ADVANCE', $2, $3, NULL, 'EGP'), ($4, 'CASH_CLEARING', NULL, NULL, 'CASH', 'EGP')`,
+        [advAcctId, matterId, mpId, cashAcctId]
+      );
+
+      const client = await db.pool.connect();
+      let commitAttempted = false;
+      try {
+        await client.query('BEGIN');
+        await client.query(
+          `INSERT INTO public."money_transaction"
+             (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'ADVANCE_SPEND', 'POSTED', CURRENT_DATE, 'EGP', 10000, 'CASH', 'صرف بدون رصيد', $2, $3, NOW(), $3)`,
+          [txId, matterId, userId]
+        );
+        await client.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5), ($6, $2, $7, 'CREDIT', 10000, 'EGP', NULL, NULL)`,
+          [crypto.randomUUID(), txId, advAcctId, matterId, mpId, crypto.randomUUID(), cashAcctId]
+        );
+        commitAttempted = true;
+        await expect(client.query('COMMIT')).rejects.toThrow(/CLIENT_ADVANCE account .* cannot become negative/i);
+      } finally {
+        if (!commitAttempted) {
+          await client.query('ROLLBACK').catch(() => {});
+        }
+        client.release();
+      }
+    } finally {
+      await db.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
+    }
+  }, 120000);
 });

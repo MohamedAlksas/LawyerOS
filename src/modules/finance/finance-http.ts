@@ -28,6 +28,7 @@ export function statusFromFinanceErrorCode(code: string | undefined): number {
       'IDEMPOTENCY_CONCURRENT_CONFLICT',
       'IMMUTABLE_POSTED_RECORD',
       'EXCESS_OVERPAYMENT',
+      'INSUFFICIENT_ADVANCE',
       'ALREADY_POSTED',
       'MATTER_ARCHIVED',
       'UNSUPPORTED_TRANSITION',

@@ -12,6 +12,7 @@ import type {
   ReceiptDTO,
   TransactionDTO,
 } from '@/modules/finance/finance-types';
+import { ExpensesAdvancesSection } from './expenses-advances-section';
 import {
   formatCairoDateArabic,
   formatCairoInstantArabic,
@@ -59,6 +60,11 @@ const AGREEMENT_STATUS_LABELS: Record<FeeAgreementDTO['status'], string> = {
 const TRANSACTION_KIND_LABELS: Record<string, string> = {
   FEE_CHARGE: 'قيد إثبات استحقاق أتعاب',
   FEE_PAYMENT: 'سند تحصيل أتعاب',
+  REIMBURSABLE_EXPENSE: 'مصروف قضية مسترد',
+  EXPENSE_REIMBURSEMENT: 'سداد مصروف قضية مسترد',
+  ADVANCE_RECEIPT: 'استلام دفعة مقدمة (عُهدة)',
+  ADVANCE_SPEND: 'صرف من الدفعة المقدمة',
+  ADVANCE_TO_FEE: 'تحويل صريح من الدفعة المقدمة للأتعاب',
 };
 
 const ADMINISTRATIVE_NOTICE =
@@ -248,6 +254,7 @@ export function FinanceWorkspace({
   const [isLoadingStatement, setIsLoadingStatement] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptDTO | null>(null);
   const [isLoadingReceipt, setIsLoadingReceipt] = useState(false);
+  const [expensesDirty, setExpensesDirty] = useState(false);
 
   const [prevOverviewProps, setPrevOverviewProps] = useState({ initialOverview, lockedMatterId });
   if (
@@ -303,7 +310,8 @@ export function FinanceWorkspace({
       Object.values(chargeAllocations).some((v) => v.trim() !== '') ||
       frozenPaymentPayload !== null ||
       frozenDraftPayload !== null ||
-      frozenApprovePayload !== null
+      frozenApprovePayload !== null ||
+      expensesDirty
   );
 
   useLeaveGuard(
@@ -464,8 +472,17 @@ export function FinanceWorkspace({
         feesChargedPiastres: summary.feesChargedPiastres,
         feesCollectedPiastres: summary.feesCollectedPiastres,
         feesDuePiastres: summary.feesDuePiastres,
+        feesCashCollectedPiastres: summary.feesCashCollectedPiastres,
+        feesSettledFromAdvancePiastres: summary.feesSettledFromAdvancePiastres,
         expensesDuePiastres: summary.expensesDuePiastres,
+        expensesIncurredLawyerPiastres: summary.expensesIncurredLawyerPiastres,
+        expensesReimbursedPiastres: summary.expensesReimbursedPiastres,
+        expensesSpentFromAdvancePiastres: summary.expensesSpentFromAdvancePiastres,
         advanceAvailablePiastres: summary.advanceAvailablePiastres,
+        advancesReceivedPiastres: summary.advancesReceivedPiastres,
+        advancesSpentPiastres: summary.advancesSpentPiastres,
+        advancesTransferredToFeesPiastres: summary.advancesTransferredToFeesPiastres,
+        recordedCashNetPiastres: summary.recordedCashNetPiastres,
       }
     : overview.totals;
 
@@ -1426,8 +1443,8 @@ export function FinanceWorkspace({
         </div>
       )}
 
-      {/* 1. S11 Three Separate Financial Sections */}
-      <section aria-label="ملخص الأرصدة المالية" className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* 1. S11 Four Separate Financial Summary Cards */}
+      <section aria-label="ملخص الأرصدة المالية" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         <div
           data-testid="finance-card-fees"
           className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
@@ -1449,9 +1466,15 @@ export function FinanceWorkspace({
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">المحصل من الأتعاب:</dt>
+              <dt className="text-[#4D606A]">المحصل نقداً:</dt>
               <dd className="font-bold text-emerald-800" data-testid="fees-collected-value">
-                <EgpAmount piastres={activeTotals.feesCollectedPiastres} />
+                <EgpAmount piastres={activeTotals.feesCashCollectedPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">المسوّى من الدفعة المقدمة:</dt>
+              <dd className="font-semibold text-[#172A35]" data-testid="fees-from-advance-value">
+                <EgpAmount piastres={activeTotals.feesSettledFromAdvancePiastres} />
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8EEF1]">
@@ -1465,41 +1488,101 @@ export function FinanceWorkspace({
 
         <div
           data-testid="finance-card-expenses"
-          className="bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] p-4 space-y-2"
+          className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
-            <SectionHeading className="text-base font-bold text-[#172A35]">
+            <SectionHeading className="text-base font-bold text-[#14566B]">
               مصاريف القضايا
             </SectionHeading>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-200 text-[#172A35]">
-              قيد التفعيل لاحقاً
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+              مفعّل
             </span>
           </div>
-          <p className="text-base font-bold text-[#172A35]" data-testid="expenses-due-value">
-            <EgpAmount piastres={activeTotals.expensesDuePiastres} />
-          </p>
-          <p className="text-sm text-[#4D606A] leading-relaxed">
-            مصاريف القضايا القابلة للاسترداد منفصلة تماماً عن الأتعاب وسيتم تفعيل تسجيلها في مرحلة لاحقة (مصروفات تشغيل المكتب غير مشمولة بالنظام).
-          </p>
+          <dl className="space-y-1.5 text-sm pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">مصاريف بتمويل المحامي:</dt>
+              <dd className="font-bold text-[#172A35]">
+                <EgpAmount piastres={activeTotals.expensesIncurredLawyerPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">المسترد من الموكل:</dt>
+              <dd className="font-bold text-emerald-800">
+                <EgpAmount piastres={activeTotals.expensesReimbursedPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">مصروف من العهدة:</dt>
+              <dd className="font-semibold text-[#172A35]">
+                <EgpAmount piastres={activeTotals.expensesSpentFromAdvancePiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8EEF1]">
+              <dt className="font-bold text-[#172A35]">باقي المصاريف المستحقة:</dt>
+              <dd className="text-base font-bold text-[#14566B]" data-testid="expenses-due-value">
+                <EgpAmount piastres={activeTotals.expensesDuePiastres} />
+              </dd>
+            </div>
+          </dl>
         </div>
 
         <div
           data-testid="finance-card-advances"
-          className="bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] p-4 space-y-2"
+          className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <SectionHeading className="text-base font-bold text-[#14566B]">
+              أموال الموكل (العُهد)
+            </SectionHeading>
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+              مفعّل
+            </span>
+          </div>
+          <dl className="space-y-1.5 text-sm pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">العُهد المستلمة:</dt>
+              <dd className="font-bold text-[#172A35]">
+                <EgpAmount piastres={activeTotals.advancesReceivedPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">المنصرف على القضية:</dt>
+              <dd className="font-semibold text-[#172A35]">
+                <EgpAmount piastres={activeTotals.advancesSpentPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">المحول صراحةً للأتعاب:</dt>
+              <dd className="font-semibold text-[#172A35]">
+                <EgpAmount piastres={activeTotals.advancesTransferredToFeesPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8EEF1]">
+              <dt className="font-bold text-[#172A35]">الرصيد المتاح بالعُهدة:</dt>
+              <dd className="text-base font-bold text-[#14566B]" data-testid="advances-available-value">
+                <EgpAmount piastres={activeTotals.advanceAvailablePiastres} />
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        <div
+          data-testid="finance-card-cash"
+          className="bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
             <SectionHeading className="text-base font-bold text-[#172A35]">
-              أموال الموكل (العُهد)
+              حركة الصندوق المسجلة
             </SectionHeading>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-200 text-[#172A35]">
-              قيد التفعيل لاحقاً
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+              مفعّل
             </span>
           </div>
-          <p className="text-base font-bold text-[#172A35]" data-testid="advances-available-value">
-            <EgpAmount piastres={activeTotals.advanceAvailablePiastres} />
+          <p className="text-lg font-bold text-[#172A35] pt-1" data-testid="cash-net-value">
+            <EgpAmount piastres={activeTotals.recordedCashNetPiastres} />
           </p>
-          <p className="text-sm text-[#4D606A] leading-relaxed">
-            أمانات الصرف المخصصة للقضايا تبقى منفصلة ولا تُحتسب إيراداً أو أتعاباً، وسيتم تفعيلها في مرحلة لاحقة.
+          <p className="text-xs text-[#4D606A] leading-relaxed">
+            صافي الحركات النقدية المسجلة بالنظام فقط (تحصيل أتعاب + استرداد مصاريف + عُهد مستلمة − مصاريف منصرفة). مصاريف تشغيل المكتب مستبعدة.
           </p>
         </div>
       </section>
@@ -2657,6 +2740,24 @@ export function FinanceWorkspace({
         </section>
       )}
 
+      {/* 3b. Expenses & Advances Section (T14) */}
+      <ExpensesAdvancesSection
+        overview={overview}
+        selectedMatterId={selectedMatterId}
+        canWriteFinance={canWriteFinance}
+        effectiveReadOnly={effectiveReadOnly}
+        headingLevel={headingLevel}
+        onDirtyChange={setExpensesDirty}
+        onTransactionPosted={(result) => {
+          if (result.receipt) {
+            receiptGenRef.current += 1;
+            setActiveReceipt(result.receipt);
+          }
+          void refreshOverview(selectedMatterId);
+          onDataChanged?.();
+        }}
+      />
+
       {/* 4. Single-Client Statement View */}
       <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
@@ -2716,15 +2817,21 @@ export function FinanceWorkspace({
                 العودة لملخص الموكلين
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
               <div>
                 إجمالي الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesChargedPiastres} /></strong>
               </div>
               <div>
-                المحصل: <strong><EgpAmount piastres={loadedStatement.feesCollectedPiastres} /></strong>
+                المحصل من الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesCollectedPiastres} /></strong>
               </div>
               <div>
-                المتبقي المستحق: <strong><EgpAmount piastres={loadedStatement.feesDuePiastres} /></strong>
+                باقي الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesDuePiastres} /></strong>
+              </div>
+              <div>
+                باقي المصاريف: <strong><EgpAmount piastres={loadedStatement.expensesDuePiastres} /></strong>
+              </div>
+              <div>
+                الدفعة المقدمة المتاحة: <strong><EgpAmount piastres={loadedStatement.advanceAvailablePiastres} /></strong>
               </div>
             </div>
 
@@ -3040,24 +3147,55 @@ export function FinanceWorkspace({
                   </dd>
                 </div>
                 <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                  <dt className="font-bold text-[#172A35]">باقي الأتعاب بعد العملية:</dt>
+                  <dt className="font-bold text-[#172A35]">
+                    {activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
+                      ? 'باقي المصاريف المستردة بعد العملية:'
+                      : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
+                        ? 'رصيد الدفعة المقدمة بعد العملية:'
+                        : 'باقي الأتعاب بعد العملية:'}
+                  </dt>
                   <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
-                    <EgpAmount piastres={activeReceipt.headerSnapshot.feesRemainingAfterPiastres} />
+                    <EgpAmount
+                      piastres={
+                        activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
+                          ? (activeReceipt.headerSnapshot.expensesRemainingAfterPiastres ?? '0')
+                          : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
+                            ? (activeReceipt.headerSnapshot.advanceAvailableAfterPiastres ?? '0')
+                            : activeReceipt.headerSnapshot.feesRemainingAfterPiastres
+                      }
+                    />
                   </dd>
                 </div>
               </dl>
 
-              <div className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1">
-                <span className="font-bold text-[#172A35] block">تفصيل التوزيع:</span>
-                {activeReceipt.headerSnapshot.allocations.map((al) => (
-                  <div key={al.feeChargeId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
-                    <span>قسط <bdi dir="ltr">#{al.installmentNumber}</bdi>: {al.description}</span>
-                    <strong className="text-[#172A35]">
-                      <EgpAmount piastres={al.amountPiastres} />
-                    </strong>
+              {activeReceipt.headerSnapshot.allocations.length > 0 && (
+                <div className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1">
+                  <span className="font-bold text-[#172A35] block">تفصيل التوزيع:</span>
+                  {activeReceipt.headerSnapshot.allocations.map((al) => (
+                    <div key={al.feeChargeId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
+                      <span>قسط <bdi dir="ltr">#{al.installmentNumber}</bdi>: {al.description}</span>
+                      <strong className="text-[#172A35]">
+                        <EgpAmount piastres={al.amountPiastres} />
+                      </strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {activeReceipt.headerSnapshot.expenseAllocations &&
+                activeReceipt.headerSnapshot.expenseAllocations.length > 0 && (
+                  <div className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1">
+                    <span className="font-bold text-[#172A35] block">تفصيل سداد المصاريف:</span>
+                    {activeReceipt.headerSnapshot.expenseAllocations.map((al) => (
+                      <div key={al.expenseId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
+                        <span>{al.description}</span>
+                        <strong className="text-[#172A35]">
+                          <EgpAmount piastres={al.amountPiastres} />
+                        </strong>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                )}
 
               <div
                 data-testid="receipt-administrative-notice"

@@ -367,6 +367,7 @@ model Matter {
   moneyLines      MoneyLine[]
   feeAgreements   FeeAgreement[]
   feeCharges      FeeCharge[]
+  expenses        Expense[]
 
   @@index([status, updatedAt])
   @@index([archivedAt])
@@ -411,6 +412,7 @@ model MatterParty {
   moneyLines        MoneyLine[]
   feeAgreements     FeeAgreement[]
   feeCharges        FeeCharge[]
+  expenses          Expense[]
 
   @@unique([matterId, partyId, role])
   @@index([partyId])
@@ -449,6 +451,7 @@ model Proceeding {
   tasks              Task[]
   deadlines          Deadline[]
   documents          Document[]
+  expenses           Expense[]
 
   @@index([matterId])
   @@index([parentProceedingId])
@@ -975,6 +978,7 @@ model Document {
   hearingResultDecisions HearingResult[]          @relation("HearingResultDecisionDocument")
   deadlineSources        Deadline[]               @relation("DeadlineSourceDocument")
   feeAgreements          FeeAgreement[]           @relation("FeeAgreementDocument")
+  expenses               Expense[]                @relation("ExpenseEvidenceDocument")
 
   @@index([matterId, createdAt])
   @@index([partyId, createdAt])
@@ -1186,6 +1190,7 @@ model MoneyTransaction {
   adjustmentAllocations MoneyAllocation[]      @relation("AdjustmentTransactionAllocations")
   receipt               Receipt?
   approvedFeeAgreement  FeeAgreement?          @relation("FeeAgreementTransaction")
+  expenses              Expense[]
 
   @@index([matterId, transactionDate])
   @@index([kind, status, transactionDate])
@@ -1216,8 +1221,12 @@ model MoneyLine {
   originalLine          MoneyLine?        @relation("MoneyLineOriginal", fields: [originalLineId], references: [id], onDelete: Restrict)
   derivedLines          MoneyLine[]       @relation("MoneyLineOriginal")
   feeCharge             FeeCharge?
+  expense               Expense?
   settlementAllocations MoneyAllocation[] @relation("SettlementAllocations")
   receivableAllocations MoneyAllocation[] @relation("ReceivableAllocations")
+  advanceSourceApplications AdvanceApplication[] @relation("AdvanceSourceCreditLine")
+  advanceDebitApplications  AdvanceApplication[] @relation("AdvanceDebitLine")
+  advanceTargetApplications AdvanceApplication[] @relation("AdvanceTargetLine")
 
   @@index([accountId, transactionId])
   @@index([transactionId])
@@ -1341,4 +1350,80 @@ model Receipt {
   @@index([year, receiptNumber])
   @@index([issuedAt])
   @@map("receipt")
+}
+
+enum ExpenseFunding {
+  LAWYER
+  CLIENT_ADVANCE
+}
+
+enum ExpenseCategory {
+  COURT_FEES
+  BAILIFF_FEES
+  EXPERT_FEES
+  PHOTOCOPY_PRINTING
+  CERTIFICATES_EXTRACTS
+  TRANSPORTATION
+  PUBLICATION_FEES
+  TRANSLATION_FEES
+  OTHER_MATTER_EXPENSE
+}
+
+model Expense {
+  id                  String          @id @default(uuid()) @map("id")
+  expenseGroupId      String          @map("expense_group_id")
+  matterId            String          @map("matter_id")
+  proceedingId        String?         @map("proceeding_id")
+  clientMatterPartyId String          @map("client_matter_party_id")
+  description         String          @map("description")
+  category            ExpenseCategory @map("category")
+  expenseDate         DateTime        @db.Date @map("expense_date")
+  amountPiastres      BigInt          @map("amount_piastres")
+  currency            String          @default("EGP") @map("currency")
+  funding             ExpenseFunding  @map("funding")
+  reimbursable        Boolean         @map("reimbursable")
+  evidenceDocumentId  String?         @map("evidence_document_id")
+  transactionId       String          @map("transaction_id")
+  ledgerLineId        String          @unique @map("ledger_line_id")
+  createdAt           DateTime        @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById         String          @map("created_by_id")
+
+  matter              Matter           @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  proceeding          Proceeding?      @relation(fields: [proceedingId], references: [id], onDelete: Restrict)
+  clientMatterParty   MatterParty      @relation(fields: [clientMatterPartyId], references: [id], onDelete: Restrict)
+  evidenceDocument    Document?        @relation("ExpenseEvidenceDocument", fields: [evidenceDocumentId], references: [id], onDelete: Restrict)
+  transaction         MoneyTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  ledgerLine          MoneyLine        @relation(fields: [ledgerLineId], references: [id], onDelete: Restrict)
+
+  @@unique([expenseGroupId, funding])
+  @@index([matterId, expenseDate])
+  @@index([matterId, clientMatterPartyId])
+  @@index([clientMatterPartyId])
+  @@index([proceedingId])
+  @@index([evidenceDocumentId])
+  @@index([transactionId])
+  @@map("expense")
+}
+
+model AdvanceApplication {
+  id                        String    @id @default(uuid()) @map("id")
+  advanceSourceCreditLineId String    @map("advance_source_credit_line_id")
+  advanceDebitLineId        String    @map("advance_debit_line_id")
+  targetLineId              String    @map("target_line_id")
+  amountPiastres            BigInt    @map("amount_piastres")
+  currency                  String    @default("EGP") @map("currency")
+  reversalOfId              String?   @unique @map("reversal_of_id")
+  createdAt                 DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById               String    @map("created_by_id")
+
+  advanceSourceCreditLine   MoneyLine @relation("AdvanceSourceCreditLine", fields: [advanceSourceCreditLineId], references: [id], onDelete: Restrict)
+  advanceDebitLine          MoneyLine @relation("AdvanceDebitLine", fields: [advanceDebitLineId], references: [id], onDelete: Restrict)
+  targetLine                MoneyLine @relation("AdvanceTargetLine", fields: [targetLineId], references: [id], onDelete: Restrict)
+  reversalOf                AdvanceApplication?  @relation("AdvanceApplicationReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy                AdvanceApplication?  @relation("AdvanceApplicationReversal")
+
+  @@index([advanceSourceCreditLineId])
+  @@index([advanceDebitLineId])
+  @@index([targetLineId])
+  @@map("advance_application")
 }

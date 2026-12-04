@@ -39,6 +39,13 @@ import {
   piastresToEgpDecimalString,
   postTransactionSchema,
   saveFeeAgreementDraftSchema,
+  postReimbursableExpenseSchema,
+  postAdvanceSpendSchema,
+  postAdvanceReceiptSchema,
+  postExpenseReimbursementSchema,
+  postAdvanceToFeeSchema,
+  listExpensesSchema,
+  InsufficientAdvanceError,
 } from '@/modules/finance/finance-types';
 import { createSyntheticActor } from '../helpers/party-test-helper';
 
@@ -159,8 +166,8 @@ describe('T13 Unit Tests: Finance Validation, Arabic/Latin Digits & BigInt Piast
     });
     expect(valid.success).toBe(true);
 
-    // Unsupported OFFICE_EXPENSE and future kinds rejected
-    for (const kind of ['OFFICE_EXPENSE', 'REIMBURSABLE_EXPENSE', 'ADVANCE_RECEIPT', 'REFUND', 'REVERSAL']) {
+    // Unsupported OFFICE_EXPENSE and future T15 kinds rejected
+    for (const kind of ['OFFICE_EXPENSE', 'MIXED_RECEIPT', 'REFUND', 'REVERSAL', 'OPENING_BALANCE', 'FEE_ADJUSTMENT']) {
       expect(
         postTransactionSchema.safeParse({
           kind,
@@ -705,5 +712,150 @@ describe('T13 Unit Tests: Finance Validation, Arabic/Latin Digits & BigInt Piast
       })
     );
     expect(htmlVisible).toContain('data-testid="party-finance-link"');
+  });
+});
+
+describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding & ADR 0004 Rejection', () => {
+  it('validates T14 expense, advance, reimbursement, and advance-to-fee schemas with Arabic digits', () => {
+    const matterId = crypto.randomUUID();
+    const clientMatterPartyId = crypto.randomUUID();
+    const expenseId = crypto.randomUUID();
+    const feeChargeId = crypto.randomUUID();
+
+    // 1. Lawyer-funded reimbursable expense
+    const lawyerExp = postReimbursableExpenseSchema.safeParse({
+      kind: 'REIMBURSABLE_EXPENSE',
+      matterId,
+      clientMatterPartyId,
+      expenseDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      category: 'COURT_FEES',
+      description: 'رسوم إقامة دعوى',
+      totalAmountPiastres: '١٢٠٠٠٠',
+      fundingMode: 'LAWYER',
+      idempotencyKey: 't14-u-1',
+    });
+    expect(lawyerExp.success).toBe(true);
+    if (lawyerExp.success) {
+      expect(lawyerExp.data.totalAmountPiastres).toBe('120000');
+    }
+
+    // 2. Mixed funding expense (400 advance + 500 lawyer = 900)
+    const mixedExp = postReimbursableExpenseSchema.safeParse({
+      kind: 'REIMBURSABLE_EXPENSE',
+      matterId,
+      clientMatterPartyId,
+      expenseDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      category: 'BAILIFF_FEES',
+      description: 'إعلان محضرين',
+      totalAmountPiastres: '90000',
+      fundingMode: 'MIXED',
+      advancePartPiastres: '40000',
+      lawyerPartPiastres: '50000',
+      idempotencyKey: 't14-u-2',
+    });
+    expect(mixedExp.success).toBe(true);
+
+    // Mismatched mixed split total rejected
+    const badMixed = postReimbursableExpenseSchema.safeParse({
+      kind: 'REIMBURSABLE_EXPENSE',
+      matterId,
+      clientMatterPartyId,
+      expenseDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      category: 'BAILIFF_FEES',
+      description: 'إعلان محضرين',
+      totalAmountPiastres: '90000',
+      fundingMode: 'MIXED',
+      advancePartPiastres: '40000',
+      lawyerPartPiastres: '40000',
+      idempotencyKey: 't14-u-3',
+    });
+    expect(badMixed.success).toBe(false);
+
+    // 3. Advance spend
+    expect(
+      postAdvanceSpendSchema.safeParse({
+        kind: 'ADVANCE_SPEND',
+        matterId,
+        clientMatterPartyId,
+        expenseDate: '2026-12-04',
+        paymentMethod: 'CASH',
+        category: 'EXPERT_FEES',
+        description: 'أمانة خبير',
+        totalAmountPiastres: '70000',
+        idempotencyKey: 't14-u-4',
+      }).success
+    ).toBe(true);
+
+    // 4. Advance receipt
+    expect(
+      postAdvanceReceiptSchema.safeParse({
+        kind: 'ADVANCE_RECEIPT',
+        matterId,
+        clientMatterPartyId,
+        transactionDate: '2026-12-04',
+        paymentMethod: 'BANK_TRANSFER',
+        totalAmountPiastres: '200000',
+        idempotencyKey: 't14-u-5',
+      }).success
+    ).toBe(true);
+
+    // 5. Expense reimbursement
+    expect(
+      postExpenseReimbursementSchema.safeParse({
+        kind: 'EXPENSE_REIMBURSEMENT',
+        matterId,
+        clientMatterPartyId,
+        transactionDate: '2026-12-04',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '120000',
+        allocations: [{ expenseId, amountPiastres: '120000' }],
+        idempotencyKey: 't14-u-6',
+      }).success
+    ).toBe(true);
+
+    // 6. Advance to fee requires explicitClientApprovalConfirmed === true and non-empty reason
+    expect(
+      postAdvanceToFeeSchema.safeParse({
+        kind: 'ADVANCE_TO_FEE',
+        matterId,
+        clientMatterPartyId,
+        transactionDate: '2026-12-04',
+        totalAmountPiastres: '50000',
+        reason: 'موافقة الموكل كتابياً على التحويل',
+        explicitClientApprovalConfirmed: true,
+        allocations: [{ feeChargeId, amountPiastres: '50000' }],
+        idempotencyKey: 't14-u-7',
+      }).success
+    ).toBe(true);
+
+    expect(
+      postAdvanceToFeeSchema.safeParse({
+        kind: 'ADVANCE_TO_FEE',
+        matterId,
+        clientMatterPartyId,
+        transactionDate: '2026-12-04',
+        totalAmountPiastres: '50000',
+        reason: 'موافقة الموكل',
+        explicitClientApprovalConfirmed: false,
+        allocations: [{ feeChargeId, amountPiastres: '50000' }],
+        idempotencyKey: 't14-u-8',
+      }).success
+    ).toBe(false);
+
+    // 7. listExpensesSchema
+    expect(listExpensesSchema.safeParse({ matterId, page: 1, limit: 20 }).success).toBe(true);
+  });
+
+  it('maps InsufficientAdvanceError to INSUFFICIENT_ADVANCE (HTTP 409)', () => {
+    const err = new InsufficientAdvanceError();
+    const mapped = financeError(err);
+    expect(mapped.success).toBe(false);
+    if (!mapped.success) {
+      expect(mapped.code).toBe('INSUFFICIENT_ADVANCE');
+      expect(statusFromFinanceErrorCode(mapped.code)).toBe(409);
+    }
   });
 });

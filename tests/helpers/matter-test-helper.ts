@@ -83,17 +83,18 @@ export async function cleanupMatterFixtures(
   }
   await prisma.reminderDelivery.deleteMany({ where: { matterId: { in: validIds } } });
 
-  const [hasFinanceTx, hasFinanceAg, hasFinanceAcct, hasFinanceLine, hasFinanceCharge] =
+  const [hasFinanceTx, hasFinanceAg, hasFinanceAcct, hasFinanceLine, hasFinanceCharge, hasFinanceExpense] =
     await Promise.all([
       prisma.moneyTransaction.count({ where: { matterId: { in: validIds } } }),
       prisma.feeAgreement.count({ where: { matterId: { in: validIds } } }),
       prisma.moneyAccount.count({ where: { matterId: { in: validIds } } }),
       prisma.moneyLine.count({ where: { matterId: { in: validIds } } }),
       prisma.feeCharge.count({ where: { matterId: { in: validIds } } }),
+      prisma.expense.count({ where: { matterId: { in: validIds } } }),
     ]);
 
   let financeEntityIds: string[] = [];
-  if (hasFinanceTx + hasFinanceAg + hasFinanceAcct + hasFinanceLine + hasFinanceCharge > 0) {
+  if (hasFinanceTx + hasFinanceAg + hasFinanceAcct + hasFinanceLine + hasFinanceCharge + hasFinanceExpense > 0) {
     financeEntityIds = await prisma.$transaction(
       async (tx) => {
         const [agreements, charges, txs] = await Promise.all([
@@ -133,6 +134,10 @@ export async function cleanupMatterFixtures(
 
         await tx.$executeRawUnsafe('ALTER TABLE public."receipt" DISABLE TRIGGER trg_receipt_immutable');
         await tx.$executeRawUnsafe(
+          'ALTER TABLE public."advance_application" DISABLE TRIGGER trg_advance_application_immutable'
+        );
+        await tx.$executeRawUnsafe('ALTER TABLE public."expense" DISABLE TRIGGER trg_expense_immutable');
+        await tx.$executeRawUnsafe(
           'ALTER TABLE public."money_allocation" DISABLE TRIGGER trg_money_allocation_immutable'
         );
         await tx.$executeRawUnsafe('ALTER TABLE public."fee_charge" DISABLE TRIGGER trg_fee_charge_immutable');
@@ -154,6 +159,18 @@ export async function cleanupMatterFixtures(
         if (receipts.length > 0) {
           await tx.receipt.deleteMany({ where: { id: { in: receipts.map((r) => r.id) } } });
         }
+        if (lineIds.length > 0) {
+          await tx.advanceApplication.deleteMany({
+            where: {
+              OR: [
+                { advanceSourceCreditLineId: { in: lineIds } },
+                { advanceDebitLineId: { in: lineIds } },
+                { targetLineId: { in: lineIds } },
+              ],
+            },
+          });
+        }
+        await tx.expense.deleteMany({ where: { matterId: { in: validIds } } });
         if (allocs.length > 0) {
           await tx.moneyAllocation.deleteMany({ where: { id: { in: allocs.map((r) => r.id) } } });
         }
@@ -190,6 +207,10 @@ export async function cleanupMatterFixtures(
         await tx.$executeRawUnsafe('ALTER TABLE public."fee_charge" ENABLE TRIGGER trg_fee_charge_immutable');
         await tx.$executeRawUnsafe(
           'ALTER TABLE public."money_allocation" ENABLE TRIGGER trg_money_allocation_immutable'
+        );
+        await tx.$executeRawUnsafe('ALTER TABLE public."expense" ENABLE TRIGGER trg_expense_immutable');
+        await tx.$executeRawUnsafe(
+          'ALTER TABLE public."advance_application" ENABLE TRIGGER trg_advance_application_immutable'
         );
         await tx.$executeRawUnsafe('ALTER TABLE public."receipt" ENABLE TRIGGER trg_receipt_immutable');
 

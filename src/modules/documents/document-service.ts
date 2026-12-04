@@ -2893,6 +2893,7 @@ const protectedVersionWhere: Prisma.DocumentVersionWhereInput = {
           { hearingResultDecisions: { some: {} } },
           { deadlineSources: { some: {} } },
           { feeAgreements: { some: {} } },
+          { expenses: { some: {} } },
         ],
       },
     },

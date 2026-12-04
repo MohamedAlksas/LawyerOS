@@ -131,8 +131,8 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
     await expect(page.locator('[data-testid^="client-balance-row-"]').first()).toBeVisible();
 
     await expect(page.getByTestId('fees-due-value')).toContainText('0 ج.م.');
-    await expect(page.getByTestId('finance-card-expenses')).toContainText('قيد التفعيل لاحقاً');
-    await expect(page.getByTestId('finance-card-advances')).toContainText('قيد التفعيل لاحقاً');
+    await expect(page.getByTestId('finance-card-expenses')).toContainText('مفعّل');
+    await expect(page.getByTestId('finance-card-advances')).toContainText('مفعّل');
 
     // 1. Save 15,000 EGP draft fee agreement -> confirm draft creates ZERO debt
     await page.getByTestId('toggle-draft-agreement-button').click();

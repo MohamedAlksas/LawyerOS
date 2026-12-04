@@ -103,8 +103,17 @@ export function MatterDetailClient({
         feesChargedPiastres: initialFinanceSummary.feesChargedPiastres,
         feesCollectedPiastres: initialFinanceSummary.feesCollectedPiastres,
         feesDuePiastres: initialFinanceSummary.feesDuePiastres,
+        feesCashCollectedPiastres: initialFinanceSummary.feesCashCollectedPiastres,
+        feesSettledFromAdvancePiastres: initialFinanceSummary.feesSettledFromAdvancePiastres,
         expensesDuePiastres: initialFinanceSummary.expensesDuePiastres,
+        expensesIncurredLawyerPiastres: initialFinanceSummary.expensesIncurredLawyerPiastres,
+        expensesReimbursedPiastres: initialFinanceSummary.expensesReimbursedPiastres,
+        expensesSpentFromAdvancePiastres: initialFinanceSummary.expensesSpentFromAdvancePiastres,
         advanceAvailablePiastres: initialFinanceSummary.advanceAvailablePiastres,
+        advancesReceivedPiastres: initialFinanceSummary.advancesReceivedPiastres,
+        advancesSpentPiastres: initialFinanceSummary.advancesSpentPiastres,
+        advancesTransferredToFeesPiastres: initialFinanceSummary.advancesTransferredToFeesPiastres,
+        recordedCashNetPiastres: initialFinanceSummary.recordedCashNetPiastres,
       },
       selectableMatters: [
         {
@@ -119,6 +128,8 @@ export function MatterDetailClient({
       openCharges: initialFinanceSummary.charges.filter(
         (c) => BigInt(c.remainingPiastres) > 0n
       ),
+      expenses: initialFinanceSummary.expenses,
+      openReimbursableExpenses: initialFinanceSummary.openReimbursableExpenses,
       recentTransactions: initialFinanceSummary.transactions,
       selectedMatterSummary: initialFinanceSummary,
       page: 1,

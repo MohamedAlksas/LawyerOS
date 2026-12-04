@@ -1301,8 +1301,12 @@ async function assertNoClientFinancialObligations(
     where: { clientMatterPartyId: matterPartyId },
     select: { id: true },
   });
+  const linkedExpense = await tx.expense.findFirst({
+    where: { clientMatterPartyId: matterPartyId },
+    select: { id: true },
+  });
 
-  if (linkedFeeAgreement || linkedFeeCharge || linkedMoneyAccount || linkedMoneyLine) {
+  if (linkedFeeAgreement || linkedFeeCharge || linkedMoneyAccount || linkedMoneyLine || linkedExpense) {
     throw new ActiveObligationError(
       'لا يمكن تعديل أو إزالة الموكل لوجود اتفاقات أتعاب أو قيود مالية مرتبطة به في هذا الملف.'
     );
