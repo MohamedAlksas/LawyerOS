@@ -17,6 +17,16 @@ import {
   signInWithTotp,
   type T04Owner,
 } from '../helpers/t04-auth';
+import {
+  expectTouchTarget,
+  expectVisibleFocus,
+  tabToTestId,
+} from '../helpers/t04-layout';
+import {
+  expectNoSensitiveValues,
+  sensitiveNeedles,
+  snapshotStorage,
+} from '../helpers/t04-storage';
 
 test.describe('T14 E2E: Reimbursable Matter Expenses & Client Advances (S11 RTL)', () => {
   let owner: T04Owner;
@@ -197,11 +207,44 @@ test.describe('T14 E2E: Reimbursable Matter Expenses & Client Advances (S11 RTL)
     await expect(page.getByTestId('expenses-due-value')).toContainText('500');
     await expect(page.locator(`[href="/documents/${readyDocId}"]`).first()).toBeVisible();
 
+    // Explicit ADVANCE_TO_FEE UI flow: blocked without checkbox + reason, succeeds when confirmed
+    await page.getByTestId('toggle-advance-to-fee-button').click();
+    await page.getByTestId('atf-amount-input').fill('400');
+    await page.locator('[data-testid^="atf-alloc-input-"]').first().fill('400');
+    await page.getByTestId('submit-advance-to-fee-button').click();
+    await expect(page.getByTestId('advance-to-fee-form')).toBeVisible();
+    await expect(page.getByTestId('advances-available-value')).toContainText('900');
+
+    await page.getByTestId('atf-reason-input').fill('موافقة الموكل الصريحة على تسوية جزء من الأتعاب');
+    await page.getByTestId('atf-confirm-checkbox').check();
+    await page.getByTestId('submit-advance-to-fee-button').click();
+    await expect(page.getByTestId('advances-available-value')).toContainText('500');
+    await expect(page.getByTestId('fees-due-value')).toContainText('9,600');
+    await expect(page.getByTestId('fees-from-advance-value')).toContainText('400');
+    await expect(page.getByTestId('fees-collected-value')).toContainText('5,000');
+
+    // Verify Matter Finance tab (/matters/[id] -> tab-finance) displays the 4 separated summary cards
+    await page.goto(`/matters/${matterId}`);
+    await page.getByTestId('tab-finance').click();
+    await expect(page.getByTestId('finance-card-fees')).toBeVisible();
+    await expect(page.getByTestId('finance-card-expenses')).toBeVisible();
+    await expect(page.getByTestId('finance-card-advances')).toBeVisible();
+    await expect(page.getByTestId('finance-card-cash')).toBeVisible();
+    await expect(page.getByTestId('expenses-advances-section')).toBeVisible();
+
+    const storageSnap = await snapshotStorage(page);
+    const cookies = await page.context().cookies();
+    expectNoSensitiveValues(storageSnap, [
+      ...sensitiveNeedles(owner, cookies),
+      { label: 'expense description 1', value: 'رسوم إقامة دعوى التحدي' },
+      { label: 'expense description 2', value: 'إعلان محضرين مختلط' },
+    ]);
+
     const shot = await page.screenshot({ fullPage: true });
     await testInfo.attach('t14-finance-desktop-1440', { body: shot, contentType: 'image/png' });
   });
 
-  test('T14-TC-07 @responsive @a11y: 4 separate summary cards, keyboard nav, and 200% zoom without horizontal overflow', async ({
+  test('T14-TC-07 @responsive @a11y: 4 separate summary cards, touch targets, keyboard nav, storage privacy, and 200% zoom without horizontal overflow', async ({
     page,
   }, testInfo) => {
     await signInWithTotp(page, owner);
@@ -212,16 +255,37 @@ test.describe('T14 E2E: Reimbursable Matter Expenses & Client Advances (S11 RTL)
     await expect(page.getByTestId('finance-card-advances')).toBeVisible();
     await expect(page.getByTestId('finance-card-cash')).toBeVisible();
 
+    // Touch target checks (>= 44px) on key T14 controls
+    await expectTouchTarget(page.getByTestId('toggle-record-expense-button'));
+    await expectTouchTarget(page.getByTestId('toggle-receive-advance-button'));
+    await expectTouchTarget(page.getByTestId('toggle-reimburse-expense-button'));
+    await expectTouchTarget(page.getByTestId('toggle-advance-to-fee-button'));
+
+    await page.getByTestId('toggle-record-expense-button').click();
+    await expectTouchTarget(page.getByTestId('exp-client-select'));
+    await expectTouchTarget(page.getByTestId('exp-category-select'));
+    await expectTouchTarget(page.getByTestId('exp-amount-input'));
+    await expectTouchTarget(page.getByTestId('submit-record-expense-button'));
+
     const vp = page.viewportSize();
     const overflow = await page.evaluate(
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth
     );
     expect(overflow).toBe(false);
 
-    // Keyboard Tab focus check
-    await page.keyboard.press('Tab');
-    const activeTag = await page.evaluate(() => document.activeElement?.tagName ?? '');
-    expect(activeTag.length).toBeGreaterThan(0);
+    // Keyboard Tab focus & visible focus check
+    const tabbed = await tabToTestId(page, 'toggle-record-expense-button', 30);
+    if (tabbed) {
+      await expectVisibleFocus(page, page.getByTestId('toggle-record-expense-button'));
+    } else {
+      await page.keyboard.press('Tab');
+      const activeTag = await page.evaluate(() => document.activeElement?.tagName ?? '');
+      expect(activeTag.length).toBeGreaterThan(0);
+    }
+
+    const storageSnap = await snapshotStorage(page);
+    const cookies = await page.context().cookies();
+    expectNoSensitiveValues(storageSnap, sensitiveNeedles(owner, cookies));
 
     // 200% text zoom check
     await page.evaluate(() => {

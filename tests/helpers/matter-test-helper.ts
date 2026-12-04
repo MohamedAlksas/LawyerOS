@@ -297,6 +297,8 @@ export async function cleanupMatterFixtures(
           'BackupFilePin',
           'FeeAgreement',
           'FeeCharge',
+          'Expense',
+          'AdvanceApplication',
           'MoneyTransaction',
           'MoneyAllocation',
           'Receipt',
