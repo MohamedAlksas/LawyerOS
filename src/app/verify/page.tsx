@@ -3,7 +3,7 @@
 import React, { useState, useRef, useEffect, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { twoFactor } from '@/lib/auth-client';
-import { parseAndValidateOtp } from '@/modules/identity/otp-input';
+import { normalizeOtpDigits, parseAndValidateOtp } from '@/modules/identity/otp-input';
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 
 function formatVerifyError(error: { status?: number; code?: string }, fallback: string): string {
@@ -13,6 +13,12 @@ function formatVerifyError(error: { status?: number; code?: string }, fallback: 
     error.code === 'ACCOUNT_TEMPORARILY_LOCKED'
   ) {
     return 'تم تجاوز الحد المسموح به من المحاولات. برجاء الانتظار قليلاً والمحاولة لاحقاً.';
+  }
+  if (error.status === 403) {
+    return 'تعذر التحقق من أمان الحساب حالياً. برجاء العودة لتسجيل الدخول أو التواصل مع المسؤول.';
+  }
+  if (typeof error.status === 'number' && error.status >= 500) {
+    return 'حدث خطأ مؤقت في الخادم أثناء التحقق. برجاء المحاولة مجدداً.';
   }
   if (error.code === 'INVALID_TWO_FACTOR_COOKIE' || (error.status === 401 && !error.code)) {
     return 'انتهت صلاحية جلسة التحقق الثنائي. برجاء العودة لتسجيل الدخول مجدداً.';
@@ -88,6 +94,7 @@ function VerifyForm() {
         }
 
         router.push(returnTo);
+        router.refresh();
       } catch {
         setError('حدث خطأ أثناء الاتصال بالخادم للتحقق من الرمز. برجاء المحاولة مجدداً.');
         submittingRef.current = false;
@@ -97,7 +104,7 @@ function VerifyForm() {
         });
       }
     } else {
-      const trimmed = backupCode.trim();
+      const trimmed = normalizeOtpDigits(backupCode).trim();
       if (!trimmed) {
         setError('يرجى إدخال رمز الاسترداد.');
         backupInputRef.current?.focus();
@@ -122,6 +129,7 @@ function VerifyForm() {
         }
 
         router.push(returnTo);
+        router.refresh();
       } catch {
         setError('حدث خطأ أثناء الاتصال بالخادم للتحقق من الرمز. برجاء المحاولة مجدداً.');
         submittingRef.current = false;
@@ -224,7 +232,7 @@ function VerifyForm() {
                 <span>أدخل الرمز من تطبيق المصادقة (يدعم الأرقام العربية والإنجليزية).</span>
                 {totpCode.length > 0 && (
                   <span className="font-mono text-[#14566B] font-medium" dir="ltr">
-                    <bdi dir="ltr">{totpCode.length}/6</bdi>
+                    <bdi dir="ltr">{normalizeOtpDigits(totpCode).replace(/\D/g, '').length}/6</bdi>
                   </span>
                 )}
               </div>

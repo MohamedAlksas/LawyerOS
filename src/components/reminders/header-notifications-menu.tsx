@@ -100,6 +100,19 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
     runFetch(controller, seq);
   }, [runFetch]);
 
+  const [prevEnabled, setPrevEnabled] = useState(enabled);
+  if (prevEnabled !== enabled) {
+    setPrevEnabled(enabled);
+    if (!enabled) {
+      setOverview(null);
+      setOpen(false);
+      setLoadError(null);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+  }
+
   useEffect(() => {
     if (!enabled) {
       abortRef.current?.abort();
@@ -134,10 +147,19 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
       if (source === 'header') return;
       triggerRefresh();
     };
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        triggerRefresh();
+      }
+    };
     window.addEventListener('lawoffice:inbox-updated', handleInboxUpdated);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
       window.removeEventListener('lawoffice:inbox-updated', handleInboxUpdated);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
       controller.abort();
       abortRef.current?.abort();
     };
@@ -237,7 +259,19 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
   );
 
   return (
-    <div ref={containerRef} className="sm:relative shrink-0">
+    <div
+      ref={containerRef}
+      className="sm:relative shrink-0"
+      onBlur={(e) => {
+        if (
+          isOpen &&
+          e.relatedTarget instanceof Node &&
+          !e.currentTarget.contains(e.relatedTarget)
+        ) {
+          setOpen(false);
+        }
+      }}
+    >
       <button
         ref={buttonRef}
         type="button"
@@ -472,7 +506,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
               onNavigate={() => setOpen(false)}
               className="text-xs font-bold text-[#14566B] hover:text-[#0F4354] hover:underline focus:outline-none focus:ring-2 focus:ring-[#14566B] rounded px-2 py-1 min-h-[44px] inline-flex items-center"
             >
-              إعدادات التنبيهات والمهام
+              إعدادات وصندوق التنبيهات
             </GuardedLink>
             <button
               type="button"

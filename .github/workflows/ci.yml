@@ -1,26 +1,106 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'outputs/**'
+      - '*.md'
+      - '.agents/**'
+      - 'scripts/*.ps1'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/workflows/planning-validation.yml'
   push:
     branches:
       - main
-      - 'feature/**'
-      - 'fix/**'
+    paths-ignore:
+      - 'docs/**'
+      - 'outputs/**'
+      - '*.md'
+      - '.agents/**'
+      - 'scripts/*.ps1'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/workflows/planning-validation.yml'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
 
-jobs:
-  test-and-build:
-    name: Lint, Test, and Build
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
+env:
+  CI: 'true'
+  NODE_ENV: test
+  DATABASE_URL: postgresql://lawoffice_user:lawoffice_dev_secret@localhost:5432/lawoffice_dev?schema=public
+  TEST_DATABASE_URL: postgresql://lawoffice_user:lawoffice_dev_secret@localhost:5432/lawoffice_test?schema=public
+  BETTER_AUTH_SECRET: synthetic_development_secret_32_bytes_minimum_length_required
+  BETTER_AUTH_URL: http://127.0.0.1:3100
+  PARTY_IDENTITY_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  PARTY_IDENTITY_KEY_ID: k2026_01
 
+jobs:
+  quality-and-build:
+    name: Quality & Production Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js 26 LTS
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Clean installation from lockfile
+        run: npm ci
+
+      - name: Lint check
+        run: npm run lint
+
+      - name: TypeScript strict typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm run test
+
+      - name: Cache Next.js build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .next/cache
+          key: ${{ runner.os }}-nextjs-${{ hashFiles('package-lock.json') }}-${{ hashFiles('src/**', 'prisma/schema.prisma', 'next.config.ts') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-${{ hashFiles('package-lock.json') }}-
+
+      - name: Production build
+        run: npm run build
+        env:
+          NODE_ENV: production
+
+      - name: Upload Next.js build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: next-build
+          path: |
+            .next
+            !.next/cache
+            !.next/cache/**
+          include-hidden-files: true
+          retention-days: 1
+          if-no-files-found: error
+
+  integration:
+    name: Integration Tests (${{ matrix.shard }}/2)
+    needs: quality-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     services:
       postgres:
         image: postgres:16.8-alpine
@@ -31,26 +111,16 @@ jobs:
         ports:
           - 5432:5432
         options: >-
-          --health-cmd pg_isready
+          --health-cmd "pg_isready -U lawoffice_user -d lawoffice_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 5
-
-    env:
-      CI: 'true'
-      DATABASE_URL: postgresql://lawoffice_user:lawoffice_dev_secret@localhost:5432/lawoffice_dev?schema=public
-      TEST_DATABASE_URL: postgresql://lawoffice_user:lawoffice_dev_secret@localhost:5432/lawoffice_test?schema=public
-      BETTER_AUTH_SECRET: synthetic_development_secret_32_bytes_minimum_length_required
-      BETTER_AUTH_URL: http://127.0.0.1:3100
-      PARTY_IDENTITY_ENCRYPTION_KEY: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
-      PARTY_IDENTITY_KEY_ID: k2026_01
-
     steps:
       - name: Checkout code
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Node.js 26 LTS
-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -58,59 +128,136 @@ jobs:
       - name: Clean installation from lockfile
         run: npm ci
 
-      - name: Cache Playwright Chromium browser
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+      - name: Download Next.js build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+          name: next-build
+          path: .next
 
-      - name: Install Playwright Chromium browser
-        run: npx playwright install --with-deps chromium
-
-      - name: Generate Prisma Client
-        run: npx prisma generate
+      - name: Verify Next.js build artifact
+        run: |
+          test -f .next/BUILD_ID
+          test -f .next/server/server-reference-manifest.json
 
       - name: Deploy Prisma database migrations
         run: npx prisma migrate deploy
         env:
-          DATABASE_URL: postgresql://lawoffice_user:lawoffice_dev_secret@localhost:5432/lawoffice_test?schema=public
-
-
-      - name: Lint check
-        run: npm run lint
-        env:
-          NODE_ENV: test
-
-      - name: TypeScript strict typecheck
-        run: npm run typecheck
-        env:
-          NODE_ENV: test
-
-      - name: Run unit tests
-        run: npm run test
-        env:
-          NODE_ENV: test
-
-      - name: Production build
-        run: npm run build
-        env:
-          NODE_ENV: production
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
 
       - name: Run integration tests
-        run: npm run test:integration
-        env:
-          NODE_ENV: test
+        run: npm run test:integration -- --shard=${{ matrix.shard }}/2
 
-      - name: Run Playwright E2E tests
-        run: npm run test:e2e
+  e2e:
+    name: E2E (${{ matrix.shard }})
+    needs: quality-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Keep in sync with test:e2e:tXX scripts in package.json (t03..t13)
+        include:
+          - shard: t03-t05
+            suites: t03 t04 t05
+          - shard: t06-t08
+            suites: t06 t07 t08
+          - shard: t09-t11
+            suites: t09 t10 t11
+          - shard: t12-t13
+            suites: t12 t13
+    services:
+      postgres:
+        image: postgres:16.8-alpine
         env:
-          NODE_ENV: test
+          POSTGRES_USER: lawoffice_user
+          POSTGRES_PASSWORD: lawoffice_dev_secret
+          POSTGRES_DB: lawoffice_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U lawoffice_user -d lawoffice_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Upload test artifacts on failure
-        if: ${{ !cancelled() && failure() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+      - name: Setup Node.js 26 LTS
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          name: test-results
+          node-version: 26
+          cache: npm
+
+      - name: Clean installation from lockfile
+        run: npm ci
+
+      - name: Download Next.js build artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: next-build
+          path: .next
+
+      - name: Verify Next.js build artifact
+        run: |
+          test -f .next/BUILD_ID
+          test -f .next/server/server-reference-manifest.json
+
+      - name: Deploy Prisma database migrations
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright Chromium system deps (cache hit)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Install Playwright Chromium browser (cache miss)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright E2E shard (${{ matrix.shard }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          for suite in ${{ matrix.suites }}; do
+            echo "::group::E2E suite ${suite}"
+            npm run "test:e2e:${suite}"
+            echo "::endgroup::"
+          done
+
+      - name: Upload Playwright failure artifacts
+        if: ${{ !cancelled() && failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-results-${{ matrix.shard }}
           path: test-results/
           retention-days: 14
           if-no-files-found: ignore
+
+  test-and-build:
+    name: Lint, Test, and Build
+    if: always()
+    needs: [quality-and-build, integration, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify all CI jobs succeeded
+        shell: bash
+        run: |
+          if [[ "${{ needs.quality-and-build.result }}" != "success" || \
+                "${{ needs.integration.result }}" != "success" || \
+                "${{ needs.e2e.result }}" != "success" ]]; then
+            echo "Upstream CI job(s) did not succeed:"
+            echo "  quality-and-build: ${{ needs.quality-and-build.result }}"
+            echo "  integration:       ${{ needs.integration.result }}"
+            echo "  e2e:               ${{ needs.e2e.result }}"
+            exit 1
+          fi

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { PrismaClient } from '@prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPrismaPgAdapter } from '@/lib/prisma-pg-adapter';
 import { getPrismaClient } from '@/lib/auth';
 import { getEnv } from '@/lib/env';
 import { IdempotencyPayloadMismatchError } from '@/lib/idempotency';
@@ -245,7 +245,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
 
   it('T10-TC-01: Races two worker claims cleanly, fences expired holder, reclaims expired lease, and yields one inbox item', async () => {
     const dedicated = await createDedicatedTestDatabase();
-    const dedicatedPrisma = new PrismaClient({ adapter: new PrismaPg(dedicated.pool) });
+    const dedicatedPrisma = new PrismaClient({ adapter: createPrismaPgAdapter(dedicated.pool) });
     try {
       runPrismaMigrateDeploy(dedicated.url);
 
@@ -1867,7 +1867,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
     try {
       runPrismaMigrateDeploy(partialDb.url);
       partialPrisma = new PrismaClient({
-        adapter: new PrismaPg(partialDb.pool),
+        adapter: createPrismaPgAdapter(partialDb.pool),
       });
 
       // Remove HEARING and DEADLINE rules, leaving only 1 customized TASK rule
@@ -1905,7 +1905,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
 
   it('Audit hardening regressions: recordWorkerJobFailure attemptCount fencing, disabled last-rule PENDING cancellation, and listInbox exact overdueCount', async () => {
     const dedicated = await createDedicatedTestDatabase();
-    const dedicatedPrisma = new PrismaClient({ adapter: new PrismaPg(dedicated.pool) });
+    const dedicatedPrisma = new PrismaClient({ adapter: createPrismaPgAdapter(dedicated.pool) });
     try {
       runPrismaMigrateDeploy(dedicated.url);
 

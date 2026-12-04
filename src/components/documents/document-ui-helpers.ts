@@ -182,7 +182,7 @@ const ERROR_SCAN_STATUS_LABELS = new Set([
 
 export function getScanStatusBadgeClassFromLabel(label: string): string {
   const trimmed = label.trim();
-  if (trimmed === 'مفحوص وسليم' || trimmed === 'نظيف') {
+  if (trimmed === 'تم الفحص — سليم' || trimmed === 'مفحوص وسليم' || trimmed === 'نظيف') {
     return SCAN_STATUS_BADGE_CLASSES.CLEAN;
   }
   if (trimmed === 'بانتظار الفحص' || trimmed === 'قيد الفحص') {

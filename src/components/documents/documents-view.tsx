@@ -140,6 +140,55 @@ export function DocumentsView({
     matterId: initialFilters.matterId ?? '',
     partyId: initialFilters.partyId ?? '',
   });
+  const [prevInitialProps, setPrevInitialProps] = useState({
+    initialDocuments,
+    initialTotal,
+    initialPage,
+    initialTotalPages,
+    initialError,
+    q: initialFilters.q ?? '',
+    documentType: initialFilters.documentType ?? '',
+    matterId: initialFilters.matterId ?? '',
+    partyId: initialFilters.partyId ?? '',
+  });
+  if (
+    prevInitialProps.initialDocuments !== initialDocuments ||
+    prevInitialProps.initialTotal !== initialTotal ||
+    prevInitialProps.initialPage !== initialPage ||
+    prevInitialProps.initialTotalPages !== initialTotalPages ||
+    prevInitialProps.initialError !== initialError ||
+    prevInitialProps.q !== (initialFilters.q ?? '') ||
+    prevInitialProps.documentType !== (initialFilters.documentType ?? '') ||
+    prevInitialProps.matterId !== (initialFilters.matterId ?? '') ||
+    prevInitialProps.partyId !== (initialFilters.partyId ?? '')
+  ) {
+    setPrevInitialProps({
+      initialDocuments,
+      initialTotal,
+      initialPage,
+      initialTotalPages,
+      initialError,
+      q: initialFilters.q ?? '',
+      documentType: initialFilters.documentType ?? '',
+      matterId: initialFilters.matterId ?? '',
+      partyId: initialFilters.partyId ?? '',
+    });
+    setDocuments(initialDocuments);
+    setTotal(initialTotal);
+    setPage(initialPage);
+    setTotalPages(initialTotalPages);
+    setLoadError(initialError ?? null);
+    setQuery(initialFilters.q ?? '');
+    setSelectedType(initialFilters.documentType ?? '');
+    setSelectedMatterId(initialFilters.matterId ?? '');
+    setSelectedPartyId(initialFilters.partyId ?? '');
+    setAppliedFilters({
+      q: (initialFilters.q ?? '').trim(),
+      documentType: initialFilters.documentType ?? '',
+      matterId: initialFilters.matterId ?? '',
+      partyId: initialFilters.partyId ?? '',
+    });
+  }
 
   const documentsRef = useRef<DocumentDTO[]>(initialDocuments);
   const abortRef = useRef<AbortController | null>(null);

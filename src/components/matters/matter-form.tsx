@@ -270,7 +270,7 @@ export function MatterForm({
           practiceAreaId: practiceAreaId || null,
           paperLocationId: paperLocationId || null,
           openingDate: openingDate || null,
-          closingDate: closingDate || null,
+          closingDate: status === 'CLOSED' ? (closingDate || null) : null,
           summary: summary.trim() || null,
           notes: notes.trim() || null,
           idempotencyKey,
@@ -302,7 +302,6 @@ export function MatterForm({
           : await openMatterAction(operation.payload as OpenMatterInput);
 
       if (!draft.isCurrent()) {
-        setOperationPending(true);
         setIsSaving(false);
         return;
       }
@@ -352,6 +351,7 @@ export function MatterForm({
       setOperationPending(false);
       setIsDirty(false);
       router.replace(`/matters/${res.data.matter.id}`);
+      router.refresh();
     } catch {
       // C09: transport failure leaves the committed outcome unknown. Keep the
       // original key AND payload frozen; do not create a new operation.
@@ -454,6 +454,8 @@ export function MatterForm({
             <button
               type="button"
               onClick={() => {
+                pendingOperationRef.current = null;
+                setOperationPending(false);
                 draft.clear();
                 setIsDirty(false);
                 router.refresh();
@@ -502,7 +504,7 @@ export function MatterForm({
       )}
 
       {/* Frozen original operation (uncertain outcome) */}
-      {operationPending && (
+      {operationPending && !sessionExpired && (
         <div
           role="alert"
           data-testid="operation-pending-banner"
@@ -524,14 +526,16 @@ export function MatterForm({
             >
               إعادة محاولة العملية الأصلية
             </button>
-            <button
-              type="button"
-              onClick={handleStartNewEdit}
-              data-testid="operation-start-new-button"
-              className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px]"
-            >
-              بدء تعديل جديد (يتخلى عن العملية المعلّقة)
-            </button>
+            {isEdit && (
+              <button
+                type="button"
+                onClick={handleStartNewEdit}
+                data-testid="operation-start-new-button"
+                className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px]"
+              >
+                بدء تعديل جديد (يتخلى عن العملية المعلّقة)
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -573,7 +577,7 @@ export function MatterForm({
               id={`${formId}-title`}
               type="text"
               required
-              maxLength={255}
+              maxLength={200}
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="مثال: دعوى تعويض عن حادث سيارة ضد شركة التأمين"
@@ -671,7 +675,19 @@ export function MatterForm({
                 <select
                   id={`${formId}-status`}
                   value={status}
-                  onChange={(e) => setStatus(e.target.value as MatterStatus)}
+                  onChange={(e) => {
+                    const nextStatus = e.target.value as MatterStatus;
+                    setStatus(nextStatus);
+                    if (nextStatus !== 'CLOSED') {
+                      setClosingDate('');
+                      setFieldErrors((prev) => {
+                        if (!prev.closingDate) return prev;
+                        const { closingDate: _ignored, ...rest } = prev;
+                        void _ignored;
+                        return rest;
+                      });
+                    }
+                  }}
                   data-testid="matter-status-select"
                   className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
                 >
@@ -926,6 +942,8 @@ export function MatterForm({
             href={isEdit && initialMatter ? `/matters/${initialMatter.id}` : '/matters'}
             replace
             onNavigate={() => {
+              pendingOperationRef.current = null;
+              setOperationPending(false);
               draft.clear();
               setIsDirty(false);
             }}

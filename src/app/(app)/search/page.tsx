@@ -1,7 +1,9 @@
 ﻿import React from 'react';
+import { redirect } from 'next/navigation';
 import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
+import { authorize } from '@/modules/identity/authorize';
 import { unifiedSearch } from '@/modules/matters/matter-service';
 import { readParam, unifiedSearchFilters } from '@/lib/search-params';
 import {
@@ -39,6 +41,15 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
   }
 
   const filters = unifiedSearchFilters((name) => readParam(params, name));
+  if (params.query !== undefined || params.q !== undefined) {
+    const sp = new URLSearchParams();
+    if (filters.type !== 'ALL') sp.set('type', filters.type);
+    if (filters.includeArchived) sp.set('includeArchived', 'true');
+    if (filters.page > 1) sp.set('page', String(filters.page));
+    const qs = sp.toString();
+    redirect(qs ? `/search?${qs}` : '/search');
+  }
+  const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   let initialResult: UnifiedSearchResult | undefined;
   let initialError: string | undefined = undefined;
 
@@ -63,6 +74,7 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
         initialPage={initialResult?.page ?? filters.page}
         initialLimit={filters.limit}
         initialError={initialError}
+        canReadDocuments={canReadDocuments}
         sessionId={actor.sessionId}
       />
     </div>

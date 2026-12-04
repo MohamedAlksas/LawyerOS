@@ -5,7 +5,7 @@ import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { authorize } from '@/modules/identity/authorize';
-import { getPrismaClient } from '@/lib/auth';
+import { getHearingPageData } from '@/modules/scheduling/hearing-service';
 import {
   HEARING_STATUS_LABELS,
   HEARING_STATUS_CLASSES,
@@ -14,7 +14,6 @@ import { hasCompleteProceedingRegistration } from '@/modules/matters/matter-type
 import { mapLinkableDocumentSummary } from '@/modules/scheduling/hearing-types';
 import {
   DOCUMENT_TYPE_LABELS_AR,
-  LINKABLE_DOCUMENT_SELECT,
   type LinkableDocumentRow,
 } from '@/modules/documents/document-types';
 import { getLinkableDocumentScanBadgeClass } from '@/components/documents/document-ui-helpers';
@@ -55,35 +54,11 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
     notFound();
   }
 
-  const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
-  const prisma = getPrismaClient();
-  const hearing = await prisma.hearing.findUnique({
-    where: { id },
-    include: {
-      proceeding: {
-        include: {
-          court: true,
-          matter: true,
-        },
-      },
-      results: {
-        orderBy: { revision: 'desc' },
-        ...(canReadDocuments
-          ? {
-              include: {
-                decisionDocument: {
-                  select: LINKABLE_DOCUMENT_SELECT,
-                },
-              },
-            }
-          : {}),
-      },
-    },
-  });
-
-  if (!hearing) {
+  const pageData = await getHearingPageData(actor, id);
+  if (!pageData) {
     notFound();
   }
+  const { hearing, canReadDocuments } = pageData;
 
   const proceeding = hearing.proceeding;
   const matter = proceeding.matter;

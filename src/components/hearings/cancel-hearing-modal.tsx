@@ -82,6 +82,7 @@ export function CancelHearingModal({
       pending.current = input;
       draft.keep(input);
       const res = await cancelHearingAction(input);
+      if (!draft.isCurrent()) return;
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -109,6 +110,7 @@ export function CancelHearingModal({
       onSuccess(res.data);
       onClose();
     } catch {
+      if (!draft.isCurrent()) return;
       setIsFrozenRetry(true);
       setError('تعذر تأكيد الحفظ. يمكنك إعادة محاولة نفس الطلب.');
     } finally {

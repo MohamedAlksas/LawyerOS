@@ -58,7 +58,7 @@ export async function requireActor(options: RequireActorOptions = {}): Promise<A
   const user = await prisma.user.findUnique({
     where: { id: sessionData.user.id },
     include: {
-      twoFactors: true,
+      twoFactors: { orderBy: { id: 'asc' } },
     },
   });
 
@@ -161,7 +161,8 @@ export async function requireActor(options: RequireActorOptions = {}): Promise<A
   }
 
   // Update session updatedAt to slide the inactivity window ONLY after all auth + permission checks pass
-  if (options.touchSession !== false) {
+  // Debounce DB writes (60s threshold << 30m INACTIVITY_TIMEOUT_MS) to avoid row-lock contention on parallel RSC requests.
+  if (options.touchSession !== false && now - sessionUpdatedAt >= 60_000) {
     await prisma.session.update({
       where: { id: session.id },
       data: { updatedAt: new Date() },

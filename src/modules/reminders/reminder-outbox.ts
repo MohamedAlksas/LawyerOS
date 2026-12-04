@@ -98,10 +98,31 @@ export interface EnqueueSourceReminderParams {
   maxAttempts?: number;
 }
 
+export function selectNextScheduledReminderRule<
+  T extends Pick<ReminderRule, 'id' | 'dayOffset' | 'reminderTime'>,
+>(
+  eventDateYmd: string,
+  rules: T[],
+  referenceDate: Date = new Date()
+): { rule: T; instant: Date } | null {
+  if (rules.length === 0) return null;
+  const withInstants = rules
+    .map((rule) => ({
+      rule,
+      instant: computeCairoReminderInstant(eventDateYmd, rule.dayOffset, rule.reminderTime),
+    }))
+    .sort(
+      (a, b) => a.instant.getTime() - b.instant.getTime() || b.rule.dayOffset - a.rule.dayOffset
+    );
+  const future = withInstants.find((entry) => entry.instant.getTime() > referenceDate.getTime());
+  return future ?? withInstants[withInstants.length - 1]!;
+}
+
 /**
  * Enqueues the primary durable JobRun inside the business transaction, anchored at
- * the earliest enabled ReminderRule Africa/Cairo instant. Returns null if all rules
- * for that event type are disabled.
+ * the earliest future enabled ReminderRule Africa/Cairo instant (or closest fallback
+ * if all rules have already elapsed for a short-notice event). Returns null if all
+ * rules for that event type are disabled.
  */
 export async function enqueueSourceReminderJob(
   tx: Prisma.TransactionClient,
@@ -112,19 +133,12 @@ export async function enqueueSourceReminderJob(
   if (!eventType) return null;
 
   const rules = preloadedRules ?? (await listEnabledRulesForEventType(tx, eventType));
-  if (rules.length === 0) {
+  const selected = selectNextScheduledReminderRule(params.eventDateYmd, rules, new Date());
+  if (!selected) {
     return null;
   }
 
-  const instants = rules.map((rule) =>
-    computeCairoReminderInstant(params.eventDateYmd, rule.dayOffset, rule.reminderTime)
-  );
-  let earliestInstant = instants[0]!;
-  for (const candidate of instants.slice(1)) {
-    if (candidate.getTime() < earliestInstant.getTime()) {
-      earliestInstant = candidate;
-    }
-  }
+  const earliestInstant = selected.instant;
 
   const job = await tx.jobRun.create({
     data: {
@@ -165,7 +179,8 @@ export interface EnqueueSourceReminderBatchItem {
 export async function enqueueMissingSourceReminderJobsBatch(
   tx: Prisma.TransactionClient,
   sourceType: 'Hearing' | 'Deadline' | 'Task',
-  items: EnqueueSourceReminderBatchItem[]
+  items: EnqueueSourceReminderBatchItem[],
+  referenceDate: Date = new Date()
 ): Promise<void> {
   if (items.length === 0) return;
 
@@ -343,23 +358,10 @@ export async function enqueueMissingSourceReminderJobsBatch(
     const pendingRules = deliveredKeys
       ? rules.filter((rule) => !deliveredKeys.has(`offset_${rule.dayOffset}`))
       : rules;
-    if (pendingRules.length === 0) continue;
+    const selected = selectNextScheduledReminderRule(item.eventDateYmd, pendingRules, referenceDate);
+    if (!selected) continue;
 
-    let earliestInstant = computeCairoReminderInstant(
-      item.eventDateYmd,
-      pendingRules[0]!.dayOffset,
-      pendingRules[0]!.reminderTime
-    );
-    for (const rule of pendingRules.slice(1)) {
-      const candidate = computeCairoReminderInstant(
-        item.eventDateYmd,
-        rule.dayOffset,
-        rule.reminderTime
-      );
-      if (candidate.getTime() < earliestInstant.getTime()) {
-        earliestInstant = candidate;
-      }
-    }
+    const earliestInstant = selected.instant;
 
     const jobPayload: Prisma.InputJsonValue =
       sourceType === 'Task' &&

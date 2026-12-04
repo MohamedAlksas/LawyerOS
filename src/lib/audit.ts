@@ -21,6 +21,15 @@ function sanitizeAuditValue(value: unknown, seen: WeakSet<object>): unknown {
   if (typeof value === 'bigint') {
     return value.toString();
   }
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    return '[REDACTED_BINARY]';
+  }
+  if (value === undefined) {
+    return null;
+  }
   if (Array.isArray(value)) {
     if (seen.has(value)) {
       return '[CIRCULAR]';
@@ -51,6 +60,9 @@ function sanitizeAuditRecord(
     const sanitized: Record<string, unknown> = {};
 
     for (const [key, value] of Object.entries(payload)) {
+      if (value === undefined) {
+        continue;
+      }
       const lowerKey = key.toLowerCase();
       const normalizedKey = lowerKey.replace(/[_-]/g, '');
 
@@ -76,6 +88,7 @@ function sanitizeAuditRecord(
         normalizedKey.includes('nationalid') ||
         normalizedKey.includes('passport') ||
         normalizedKey.includes('identificationnumber') ||
+        normalizedKey === 'idnumber' ||
         normalizedKey === 'iv' ||
         normalizedKey === 'initializationvector'
       ) {
@@ -93,7 +106,8 @@ function sanitizeAuditRecord(
       }
 
       if (normalizedKey === 'number' && typeof value === 'string') {
-        sanitized[key] = value.length > 4 ? `****${value.slice(-4)}` : '****';
+        const chars = Array.from(value);
+        sanitized[key] = chars.length > 4 ? `****${chars.slice(-4).join('')}` : '****';
         continue;
       }
 

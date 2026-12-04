@@ -211,12 +211,46 @@ async function readBoundedAuthBody(
   return { bodyBytes: chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0) };
 }
 
+function stripTrustedDeviceCookieHeader(cookieHeader: string | null): string | null {
+  if (!cookieHeader) return cookieHeader;
+  return cookieHeader
+    .split(';')
+    .map((c) => c.trim())
+    .filter(
+      (c) =>
+        !c.startsWith('better-auth.trust_device=') &&
+        !c.startsWith('__Secure-better-auth.trust_device=') &&
+        !c.startsWith('better-auth.dont_remember=') &&
+        !c.startsWith('__Secure-better-auth.dont_remember=')
+    )
+    .join('; ');
+}
+
+function stripSessionCookieHeader(cookieHeader: string | null): string | null {
+  if (!cookieHeader) return cookieHeader;
+  return cookieHeader
+    .split(';')
+    .map((c) => c.trim())
+    .filter(
+      (c) =>
+        !c.startsWith('better-auth.session_token=') &&
+        !c.startsWith('__Secure-better-auth.session_token=')
+    )
+    .join('; ');
+}
+
 function buildBoundedNextRequest(request: NextRequest, bodyBytes: Buffer | null): NextRequest {
   if (bodyBytes === null) {
     return request;
   }
   const nextHeaders = new Headers(request.headers);
   nextHeaders.delete('content-length');
+  if (request.nextUrl.pathname === '/api/auth/sign-in/email') {
+    const cleaned = stripTrustedDeviceCookieHeader(nextHeaders.get('cookie'));
+    if (cleaned !== null) {
+      nextHeaders.set('cookie', cleaned);
+    }
+  }
   return new NextRequest(request.url, {
     method: request.method,
     headers: nextHeaders,
@@ -308,31 +342,27 @@ async function handleAuthSecurityGuards(
 ): Promise<NextResponse | null> {
   // R02: Strip trusted device cookies on sign-in
   if (normalizedPath === '/api/auth/sign-in/email') {
-    const cookieHeader = request.headers.get('cookie');
-    if (cookieHeader) {
-      const cleaned = cookieHeader
-        .split(';')
-        .map((c) => c.trim())
-        .filter(
-          (c) =>
-            !c.startsWith('better-auth.trust_device=') &&
-            !c.startsWith('__Secure-better-auth.trust_device=') &&
-            !c.startsWith('better-auth.dont_remember_device=') &&
-            !c.startsWith('__Secure-better-auth.dont_remember_device=')
-        )
-        .join('; ');
-      request.headers.set('cookie', cleaned);
+    const cleaned = stripTrustedDeviceCookieHeader(request.headers.get('cookie'));
+    if (cleaned !== null) {
+      try {
+        request.headers.set('cookie', cleaned);
+      } catch {
+        // Headers may be immutable in some runtimes; buildBoundedNextRequest also strips them.
+      }
     }
   }
 
-  const isSignOutOrSignIn =
+  const isSessionLifecycleExempt =
     request.method === 'POST' &&
-    (normalizedPath === '/api/auth/sign-out' || normalizedPath === '/api/auth/sign-in/email');
+    (normalizedPath === '/api/auth/sign-out' ||
+      normalizedPath === '/api/auth/sign-in/email' ||
+      normalizedPath === '/api/auth/two-factor/verify-totp' ||
+      normalizedPath === '/api/auth/two-factor/verify-backup-code');
 
   // B1 / B2: Resolve verified session authoritatively through provider without refresh/cache
   const cookieHeader = request.headers.get('cookie');
   if (
-    !isSignOutOrSignIn &&
+    !isSessionLifecycleExempt &&
     cookieHeader &&
     (cookieHeader.includes('better-auth.session_token') ||
       cookieHeader.includes('__Secure-better-auth.session_token'))
@@ -403,7 +433,7 @@ async function handleAuthSecurityGuards(
           select: {
             role: true,
             twoFactorEnabled: true,
-            twoFactors: { select: { verified: true } },
+            twoFactors: { orderBy: { id: 'asc' }, select: { verified: true } },
           },
         });
         const twoFactorRecord = dbUser?.twoFactors[0];
@@ -620,159 +650,201 @@ export async function POST(request: NextRequest) {
     normalizedPath === '/api/auth/two-factor/verify-totp' ||
     normalizedPath === '/api/auth/two-factor/verify-backup-code'
   ) {
+    if (normalizedPath === '/api/auth/two-factor/verify-backup-code') {
+      const parsedBody = parseBoundedJsonObject(bodyBytes);
+      if (parsedBody?.disableSession === true) {
+        return noStoreJson({ error: 'معامل تعطيل الجلسة غير مسموح.' }, { status: 400 });
+      }
+    }
+
+    const rejectMissingTwoFactorCookie = () => {
+      const errRes = noStoreJson(
+        { error: 'انتهت صلاحية جلسة التحقق الثنائي. يرجى تسجيل الدخول مجدداً.' },
+        { status: 401 }
+      );
+      clearAuthCookie(errRes, 'better-auth.two_factor');
+      clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
+      return errRes;
+    };
+
     const cookieHeader = boundedRequest.headers.get('cookie');
-    if (cookieHeader) {
-      const cookies = cookieHeader.split(';').map((c) => c.trim());
-      const standardTfCookies = findNonEmptyCookieEntries(cookies, 'better-auth.two_factor');
-      const secureTfCookies = findNonEmptyCookieEntries(cookies, '__Secure-better-auth.two_factor');
+    if (!cookieHeader) {
+      return rejectMissingTwoFactorCookie();
+    }
+    const cookies = cookieHeader.split(';').map((c) => c.trim());
+    const standardTfCookies = findNonEmptyCookieEntries(cookies, 'better-auth.two_factor');
+    const secureTfCookies = findNonEmptyCookieEntries(cookies, '__Secure-better-auth.two_factor');
+    if (
+      standardTfCookies.length > 1 ||
+      secureTfCookies.length > 1 ||
+      (standardTfCookies.length > 0 && secureTfCookies.length > 0)
+    ) {
+      const errRes = noStoreJson(
+        { error: 'جلسة التحقق الثنائي غير صالحة أو متعارضة. يرجى تسجيل الدخول مجدداً.' },
+        { status: 401 }
+      );
+      clearAuthCookie(errRes, 'better-auth.two_factor');
+      clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
+      return errRes;
+    }
+    const activeTfName = getActiveTwoFactorCookieName();
+    const tfCookie =
+      activeTfName === '__Secure-better-auth.two_factor'
+        ? secureTfCookies[0]
+        : standardTfCookies[0];
+    if (!tfCookie) {
+      return rejectMissingTwoFactorCookie();
+    }
+    const { rawToken, candidateIdentifiers } = extractRawTokens(tfCookie);
+    if (!rawToken || candidateIdentifiers.length === 0) {
+      return rejectMissingTwoFactorCookie();
+    }
+    try {
+      mfaRawToken = rawToken;
+      const prisma = getPrismaClient();
+      const verifRecord = await prisma.verification.findFirst({
+        where: { identifier: { in: candidateIdentifiers } },
+      });
+      if (!verifRecord) {
+        return rejectMissingTwoFactorCookie();
+      }
+      challengeCreatedAt = new Date(verifRecord.createdAt);
+      targetUserId = verifRecord.value;
+
+      // Load user-scoped companion 2fa-cred-ver-${targetUserId}-${rawToken}
+      const companionCandidates = candidateIdentifiers.map(
+        (id) => `2fa-cred-ver-${targetUserId}-${id}`
+      );
+
+      const targetUser = await prisma.user.findUnique({
+        where: { id: targetUserId },
+        select: {
+          twoFactorEnabled: true,
+          twoFactors: { orderBy: { id: 'asc' }, select: { verified: true } },
+        },
+      });
       if (
-        standardTfCookies.length > 1 ||
-        secureTfCookies.length > 1 ||
-        (standardTfCookies.length > 0 && secureTfCookies.length > 0)
+        !targetUser ||
+        targetUser.twoFactorEnabled !== true ||
+        targetUser.twoFactors.length === 0 ||
+        targetUser.twoFactors[0]?.verified !== true
       ) {
+        await prisma.verification.deleteMany({
+          where: {
+            OR: [
+              { id: verifRecord.id },
+              { identifier: { in: candidateIdentifiers } },
+              { identifier: { in: companionCandidates } },
+            ],
+          },
+        }).catch(() => {});
         const errRes = noStoreJson(
-          { error: 'جلسة التحقق الثنائي غير صالحة أو متعارضة. يرجى تسجيل الدخول مجدداً.' },
+          { error: 'حساب التحقق الثنائي غير مفعل أو غير مكتمل التأكيد.' },
+          { status: 403 }
+        );
+        clearAuthCookie(errRes, 'better-auth.two_factor');
+        clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
+        await auditSignInMfa(targetUserId, false);
+        return errRes;
+      }
+
+      const credVerRecord = await prisma.verification.findFirst({
+        where: { identifier: { in: companionCandidates } },
+      });
+
+      let currentCredVer: number;
+      try {
+        currentCredVer = await getUserCredentialVersion(targetUserId);
+        expectedCredVer = currentCredVer;
+      } catch {
+        // Fail closed if version resolution fails
+        await prisma.verification.deleteMany({
+          where: {
+            OR: [
+              { id: verifRecord.id },
+              { identifier: { in: candidateIdentifiers } },
+              { identifier: { in: companionCandidates } },
+            ],
+          },
+        }).catch(() => {});
+        const errRes = noStoreJson(
+          {
+            error:
+              'تم تغيير كلمة المرور. تم إلغاء جلسة التحقق السابقة، يرجى تسجيل الدخول مجدداً بكلمة المرور الجديدة.',
+          },
           { status: 401 }
         );
         clearAuthCookie(errRes, 'better-auth.two_factor');
         clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
+        await auditSignInMfa(targetUserId, false);
         return errRes;
       }
-      try {
-        const activeTfName = getActiveTwoFactorCookieName();
-        const tfCookie =
-          activeTfName === '__Secure-better-auth.two_factor'
-            ? secureTfCookies[0]
-            : standardTfCookies[0];
-        if (tfCookie) {
-          const { rawToken, candidateIdentifiers } = extractRawTokens(tfCookie);
-          if (rawToken) {
-            mfaRawToken = rawToken;
-            const prisma = getPrismaClient();
-            const verifRecord = await prisma.verification.findFirst({
-              where: { identifier: { in: candidateIdentifiers } },
-            });
-            if (verifRecord) {
-              challengeCreatedAt = new Date(verifRecord.createdAt);
-              targetUserId = verifRecord.value;
 
-              // Load user-scoped companion 2fa-cred-ver-${targetUserId}-${rawToken}
-              const companionCandidates = candidateIdentifiers.map(
-                (id) => `2fa-cred-ver-${targetUserId}-${id}`
-              );
+      const account = await prisma.account.findFirst({
+        where: { userId: targetUserId, providerId: 'credential' },
+      });
 
-              const targetUser = await prisma.user.findUnique({
-                where: { id: targetUserId },
-                select: {
-                  twoFactorEnabled: true,
-                  twoFactors: { select: { verified: true } },
-                },
-              });
-              if (
-                !targetUser ||
-                targetUser.twoFactorEnabled !== true ||
-                targetUser.twoFactors.length === 0 ||
-                targetUser.twoFactors[0]?.verified !== true
-              ) {
-                await prisma.verification.deleteMany({
-                  where: {
-                    OR: [
-                      { id: verifRecord.id },
-                      { identifier: { in: candidateIdentifiers } },
-                      { identifier: { in: companionCandidates } },
-                    ],
-                  },
-                }).catch(() => {});
-                const errRes = noStoreJson(
-                  { error: 'حساب التحقق الثنائي غير مفعل أو غير مكتمل التأكيد.' },
-                  { status: 403 }
-                );
-                clearAuthCookie(errRes, 'better-auth.two_factor');
-                clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
-                await auditSignInMfa(targetUserId, false);
-                return errRes;
-              }
+      const isStaleByAccount =
+        account && challengeCreatedAt < new Date(account.updatedAt);
+      const isStaleByCredVer =
+        !credVerRecord || Number(credVerRecord.value) !== currentCredVer;
 
-              const credVerRecord = await prisma.verification.findFirst({
-                where: { identifier: { in: companionCandidates } },
-              });
+      // R12-01: Enforce credVerRecord presence: if missing, mismatched, or stale, fail closed
+      if (!credVerRecord || isStaleByAccount || isStaleByCredVer) {
+        // Stale challenge created under prior password or missing companion record! Delete and reject fail-closed!
+        await prisma.verification.deleteMany({
+          where: {
+            OR: [
+              { id: verifRecord.id },
+              { identifier: { in: candidateIdentifiers } },
+              { identifier: { in: companionCandidates } },
+            ],
+          },
+        }).catch(() => {});
 
-              let currentCredVer: number;
-              try {
-                currentCredVer = await getUserCredentialVersion(targetUserId);
-                expectedCredVer = currentCredVer;
-              } catch {
-                // Fail closed if version resolution fails
-                await prisma.verification.deleteMany({
-                  where: {
-                    OR: [
-                      { id: verifRecord.id },
-                      { identifier: { in: candidateIdentifiers } },
-                      { identifier: { in: companionCandidates } },
-                    ],
-                  },
-                }).catch(() => {});
-                const errRes = noStoreJson(
-                  {
-                    error:
-                      'تم تغيير كلمة المرور. تم إلغاء جلسة التحقق السابقة، يرجى تسجيل الدخول مجدداً بكلمة المرور الجديدة.',
-                  },
-                  { status: 401 }
-                );
-                clearAuthCookie(errRes, 'better-auth.two_factor');
-                clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
-                await auditSignInMfa(targetUserId, false);
-                return errRes;
-              }
-
-              const account = await prisma.account.findFirst({
-                where: { userId: targetUserId, providerId: 'credential' },
-              });
-
-              const isStaleByAccount =
-                account && challengeCreatedAt < new Date(account.updatedAt);
-              const isStaleByCredVer =
-                !credVerRecord || Number(credVerRecord.value) !== currentCredVer;
-
-              // R12-01: Enforce credVerRecord presence: if missing, mismatched, or stale, fail closed
-              if (!credVerRecord || isStaleByAccount || isStaleByCredVer) {
-                // Stale challenge created under prior password or missing companion record! Delete and reject fail-closed!
-                await prisma.verification.deleteMany({
-                  where: {
-                    OR: [
-                      { id: verifRecord.id },
-                      { identifier: { in: candidateIdentifiers } },
-                      { identifier: { in: companionCandidates } },
-                    ],
-                  },
-                }).catch(() => {});
-
-                const errRes = noStoreJson(
-                  {
-                    error:
-                      'تم تغيير كلمة المرور. تم إلغاء جلسة التحقق السابقة، يرجى تسجيل الدخول مجدداً بكلمة المرور الجديدة.',
-                  },
-                  { status: 401 }
-                );
-                clearAuthCookie(errRes, 'better-auth.two_factor');
-                clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
-                await auditSignInMfa(targetUserId, false);
-                return errRes;
-              }
-            }
-          }
-        }
-      } catch {
-        return noStoreJson(
-          { error: 'حدث خطأ غير متوقع أثناء التحقق من أمان الجلسة.' },
-          { status: 500 }
+        const errRes = noStoreJson(
+          {
+            error:
+              'تم تغيير كلمة المرور. تم إلغاء جلسة التحقق السابقة، يرجى تسجيل الدخول مجدداً بكلمة المرور الجديدة.',
+          },
+          { status: 401 }
         );
+        clearAuthCookie(errRes, 'better-auth.two_factor');
+        clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
+        await auditSignInMfa(targetUserId, false);
+        return errRes;
       }
+    } catch {
+      return noStoreJson(
+        { error: 'حدث خطأ غير متوقع أثناء التحقق من أمان الجلسة.' },
+        { status: 500 }
+      );
     }
   }
 
   // R10-01: Change password pre-handler: ensure Better Auth receives revokeOtherSessions flag
   let reqToExecute = boundedRequest;
+  if (
+    normalizedPath === '/api/auth/two-factor/verify-totp' ||
+    normalizedPath === '/api/auth/two-factor/verify-backup-code'
+  ) {
+    // Strip session_token cookies so verifyTwoFactor() always runs sign-in lockout & attempt tracking.
+    const rawCookies = boundedRequest.headers.get('cookie');
+    const stripped = stripSessionCookieHeader(rawCookies);
+    if (stripped !== null && stripped !== rawCookies) {
+      const nextHeaders = new Headers(boundedRequest.headers);
+      if (stripped) {
+        nextHeaders.set('cookie', stripped);
+      } else {
+        nextHeaders.delete('cookie');
+      }
+      reqToExecute = new NextRequest(boundedRequest.url, {
+        method: boundedRequest.method,
+        headers: nextHeaders,
+        body: bodyBytes && bodyBytes.byteLength > 0 ? new Uint8Array(bodyBytes) : undefined,
+      });
+    }
+  }
   let passwordChangeActorId: string | undefined;
 
   if (normalizedPath === '/api/auth/change-password') {
@@ -913,14 +985,14 @@ export async function POST(request: NextRequest) {
         // R12-01: Prevent companion insert failure suppression!
         // If inserting 2fa-cred-ver-${verifUserId}-${rawToken} fails, clean up created verification record,
         // clear 2FA cookies, and return HTTP 500 fail-closed
-        if (verifRecordId || verifUserId || candidateIdentifiers.length > 0) {
+        if (verifRecordId || candidateIdentifiers.length > 0 || companionCandidates.length > 0) {
+          const attemptCandidates = candidateIdentifiers.map((id) => `2fa-attempts-${id}`);
           await prisma.verification.deleteMany({
             where: {
               OR: [
                 ...(verifRecordId ? [{ id: verifRecordId }] : []),
-                ...(verifUserId ? [{ value: verifUserId }] : []),
                 ...(candidateIdentifiers.length > 0
-                  ? [{ identifier: { in: candidateIdentifiers } }]
+                  ? [{ identifier: { in: [...candidateIdentifiers, ...attemptCandidates] } }]
                   : []),
                 ...(companionCandidates.length > 0
                   ? [{ identifier: { in: companionCandidates } }]
@@ -965,6 +1037,18 @@ export async function POST(request: NextRequest) {
           throw new Error('Issued session not found in database');
         }
         directSessionId = session.id;
+        const postSignInCredVer = await getUserCredentialVersion(session.userId);
+        if (postSignInCredVer !== signInUserCredentialVersion) {
+          await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
+          const rotatedRes = noStoreJson(
+            { error: 'تم تغيير كلمة المرور أثناء تسجيل الدخول. يرجى المحاولة مجدداً.' },
+            { status: 401 }
+          );
+          clearAuthCookie(rotatedRes, 'better-auth.session_token');
+          clearAuthCookie(rotatedRes, '__Secure-better-auth.session_token');
+          await auditIdentityOutcome(session.userId, 'REJECT_SIGN_IN_DIRECT');
+          return rotatedRes;
+        }
         await setSessionCredentialVersion(
           prisma,
           session.id,

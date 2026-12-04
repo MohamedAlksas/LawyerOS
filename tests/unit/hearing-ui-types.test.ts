@@ -30,6 +30,11 @@ describe('T08 Unit Tests: Frontend UI Formatting & Invariants', () => {
       expect(formatHearingTimeDisplay('00:30')).toBe('12:30 ص');
       expect(formatHearingTimeDisplay('12:00')).toBe('12:00 م');
     });
+
+    it('returns out-of-range time strings unchanged without wrapping hours', () => {
+      expect(formatHearingTimeDisplay('25:99')).toBe('25:99');
+      expect(formatHearingTimeDisplay('24:00')).toBe('24:00');
+    });
   });
 
   describe('formatRecordResultSummary — Pre-Save Literal Confirmation (T08-TC-02, T08-TC-07)', () => {
@@ -78,6 +83,10 @@ describe('T08 Unit Tests: Frontend UI Formatting & Invariants', () => {
       expect(formatted).not.toBe('—');
       // Should format in Egyptian Arabic locale with month name
       expect(formatted).toContain('يناير');
+    });
+
+    it('returns impossible calendar dates unchanged instead of rolling over', () => {
+      expect(formatHearingDateDisplay('2026-02-31')).toBe('2026-02-31');
     });
   });
 

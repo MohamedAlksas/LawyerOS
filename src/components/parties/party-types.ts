@@ -82,6 +82,7 @@ export function formatCairoDateTime(dateInput: string | Date | null | undefined)
     if (isNaN(date.getTime())) return 'تاريخ غير صالح';
     return new Intl.DateTimeFormat('ar-EG', {
       timeZone: 'Africa/Cairo',
+      calendar: 'gregory',
       weekday: 'long',
       year: 'numeric',
       month: 'long',
@@ -106,6 +107,7 @@ export function formatCairoDateOnly(dateInput: string | Date | null | undefined)
     if (isNaN(date.getTime())) return 'تاريخ غير صالح';
     return new Intl.DateTimeFormat('ar-EG', {
       timeZone: 'Africa/Cairo',
+      calendar: 'gregory',
       year: 'numeric',
       month: 'long',
       day: 'numeric',
@@ -122,12 +124,14 @@ export function formatCairoDateOnly(dateInput: string | Date | null | undefined)
 export function getCairoCurrentWallTime(): string {
   const dtf = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Africa/Cairo',
+    calendar: 'gregory',
+    numberingSystem: 'latn',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
+    hourCycle: 'h23',
   });
   const parts = dtf.formatToParts(new Date());
   const obj: Record<string, string> = {};
@@ -235,6 +239,8 @@ export function cairoWallTimeToUtcIso(dateStr: string): string {
 
   const cairoDtf = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Africa/Cairo',
+    calendar: 'gregory',
+    numberingSystem: 'latn',
     year: 'numeric',
     month: 'numeric',
     day: 'numeric',

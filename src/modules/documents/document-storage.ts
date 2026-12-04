@@ -440,12 +440,17 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
           if (buf.byteLength === 0) {
             throw new DocumentValidationError('الملف فارغ (0 بايت) ولا يمكن رفعه.');
           }
-          if (buf.byteLength > maxBytes) {
+          if (buf.byteLength > MAX_DOCUMENT_BYTES) {
             throw new DocumentValidationError(
               'حجم الملف يتجاوز الحد الأقصى المسموح به (25 ميجابايت).',
               { file: 'حجم الملف يتجاوز 25 ميجابايت' },
               'PAYLOAD_TOO_LARGE'
             );
+          }
+          if (buf.byteLength > maxBytes) {
+            throw new DocumentValidationError('حجم البيانات المستلمة لا يطابق الحجم المتوقع للملف.', {
+              file: 'حجم البيانات المستلمة لا يطابق الحجم المتوقع للملف.',
+            });
           }
           await writeAll(handle, buf);
           hash.update(buf);
@@ -458,11 +463,17 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
             if (buf.byteLength === 0) continue;
 
             bytesWritten += buf.byteLength;
-            if (bytesWritten > maxBytes) {
+            if (bytesWritten > MAX_DOCUMENT_BYTES) {
               throw new DocumentValidationError(
                 'حجم الملف يتجاوز الحد الأقصى المسموح به (25 ميجابايت).',
                 { file: 'حجم الملف يتجاوز 25 ميجابايت' },
                 'PAYLOAD_TOO_LARGE'
+              );
+            }
+            if (bytesWritten > maxBytes) {
+              throw new DocumentValidationError(
+                'حجم البيانات المستلمة لا يطابق الحجم المتوقع للملف.',
+                { file: 'حجم البيانات المستلمة لا يطابق الحجم المتوقع للملف.' }
               );
             }
             await writeAll(handle, buf);
@@ -612,6 +623,13 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
         if (!st.isFile() || st.size <= 0) {
           throw new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.');
         }
+        if (st.size > MAX_DOCUMENT_BYTES) {
+          throw new DocumentValidationError(
+            'حجم الملف يتجاوز الحد الأقصى المسموح به (25 ميجابايت).',
+            { file: 'حجم الملف يتجاوز 25 ميجابايت' },
+            'PAYLOAD_TOO_LARGE'
+          );
+        }
       } catch (err) {
         await handle.close().catch(() => {});
         throw err;
@@ -672,6 +690,13 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
         if (!st.isFile() || st.size <= 0) {
           throw new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.');
         }
+        if (st.size > MAX_DOCUMENT_BYTES) {
+          throw new DocumentValidationError(
+            'حجم الملف يتجاوز الحد الأقصى المسموح به (25 ميجابايت).',
+            { file: 'حجم الملف يتجاوز 25 ميجابايت' },
+            'PAYLOAD_TOO_LARGE'
+          );
+        }
         return handle.createReadStream({ autoClose: true });
       } catch (err) {
         await handle.close().catch(() => {});
@@ -691,7 +716,14 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
         if (!st.isFile() || st.size <= 0) {
           throw new DocumentNotFoundError('ملف المستند غير متاح في التخزين الخاص.');
         }
-        return await handle.readFile();
+        if (st.size > MAX_DOCUMENT_BYTES) {
+          throw new DocumentValidationError(
+            'حجم الملف يتجاوز الحد الأقصى المسموح به (25 ميجابايت).',
+            { file: 'حجم الملف يتجاوز 25 ميجابايت' },
+            'PAYLOAD_TOO_LARGE'
+          );
+        }
+        return await readHandleFromZero(handle, st.size);
       } finally {
         await handle.close().catch(() => {});
       }

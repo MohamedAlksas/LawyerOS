@@ -43,6 +43,25 @@ export function PartyListClient({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const requestGenRef = useRef(0);
+  const [prevInitialProps, setPrevInitialProps] = useState({ initialResult, initialError, initialKind });
+  if (
+    prevInitialProps.initialResult !== initialResult ||
+    prevInitialProps.initialError !== initialError ||
+    prevInitialProps.initialKind !== initialKind
+  ) {
+    setPrevInitialProps({ initialResult, initialError, initialKind });
+    setSelectedKind(initialKind);
+    setPartiesResult(
+      initialResult || {
+        parties: [],
+        totalCount: 0,
+        page: 1,
+        totalPages: 1,
+      }
+    );
+    setError(initialError ?? null);
+    setPage(initialResult?.page ?? 1);
+  }
 
   const fetchParties = useCallback(
     async (searchQuery: string, kind?: PartyKind, pageNum: number = 1) => {
@@ -73,6 +92,7 @@ export function PartyListClient({
         }
 
         setPartiesResult(res.data);
+        setPage(res.data.page);
         setIsLoading(false);
       } catch {
         if (currentGen !== requestGenRef.current) {

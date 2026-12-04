@@ -63,6 +63,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
   const savingRef = useRef(false);
   const savedRef = useRef(false);
+  const needsIdentityReentry = Boolean(pending?.identity && !pending.identity.number.trim());
   const identityNumberError = fieldErrors.identityNumber ?? fieldErrors['identity.number'];
   const additionalPhonesError =
     fieldErrors.additionalPhones ??
@@ -77,7 +78,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
     else if (!pending) editable.keep({
       id: party?.id, expectedVersion: editable.restored?.expectedVersion ?? party?.version,
       kind, name, primaryPhone, additionalPhones: additionalPhones.split(',').map((phone) => phone.trim()), email, address, notes,
-      ...(hasIdentity ? { identity: { identificationType, number: identityNumber } } : {}), idempotencyKey: '',
+      ...(hasIdentity ? { identity: { identificationType, number: '' } } : {}), idempotencyKey: '',
     });
   });
 
@@ -92,6 +93,21 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
     if (primaryPhone.trim() && (primaryPhone.trim().length < 7 || primaryPhone.trim().length > 25)) {
       errors.primaryPhone = 'رقم الهاتف الأساسي يجب أن يتراوح بين 7 و 25 حرفاً/رقماً.';
+    }
+
+    const parsedAdditionalPhones = additionalPhones
+      .split(',')
+      .map((phone) => phone.trim())
+      .filter(Boolean);
+    if (parsedAdditionalPhones.length > 10) {
+      errors.additionalPhones = 'لا يمكن إضافة أكثر من 10 أرقام هواتف إضافية.';
+    } else {
+      const invalidAdditional = parsedAdditionalPhones.find(
+        (phone) => phone.length < 7 || phone.length > 25
+      );
+      if (invalidAdditional) {
+        errors.additionalPhones = 'كل رقم هاتف إضافي يجب أن يتراوح بين 7 و 25 حرفاً/رقماً.';
+      }
     }
 
     if (email.trim()) {
@@ -123,13 +139,34 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
   const doSaveParty = async () => {
     if (savingRef.current || !draft.isCurrent()) return;
+    if (pending?.identity && !pending.identity.number.trim()) {
+      const reentered = identityNumber.trim();
+      if (!reentered) {
+        setFieldErrors({
+          identityNumber: 'يرجى إعادة إدخال رقم الوثيقة لإتمام إعادة المحاولة بنفس الطلب.',
+        });
+        setGeneralError('يرجى إعادة إدخال رقم الوثيقة أولاً لإتمام إعادة المحاولة.');
+        requestAnimationFrame(() =>
+          (document.getElementById('pending-identity-number') ?? document.getElementById('identityNumber'))?.focus()
+        );
+        return;
+      }
+    }
+
     savingRef.current = true;
     setIsSubmitting(true);
     setGeneralError(null);
     setSessionExpired(false);
     setHasConcurrencyConflict(false);
 
-    const payload: SavePartyInput = pending ?? {
+    const payload: SavePartyInput = pending
+      ? pending.identity && !pending.identity.number.trim()
+        ? {
+            ...pending,
+            identity: { ...pending.identity, number: identityNumber.trim() },
+          }
+        : pending
+      : {
       id: party?.id,
       kind,
       name: name.trim(),
@@ -146,7 +183,12 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
     };
 
     setPending(payload);
-    draft.keep(payload);
+    draft.keep({
+      ...payload,
+      ...(payload.identity
+        ? { identity: { identificationType: payload.identity.identificationType, number: '' } }
+        : {}),
+    });
 
     try {
       const result = await savePartyAction(payload);
@@ -250,6 +292,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
   };
 
   const handleReloadLatest = () => {
+    draft.clear();
     editable.clear();
     window.location.reload();
   };
@@ -782,27 +825,59 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
       {/* 5. Actions Footer */}
       {pending && !isSubmitting && (
-        <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-sky-50 border border-sky-200 rounded-[6px]">
-          <p role="status" className="text-sm text-[#14566B]">البيانات الأصلية محفوظة في هذه الجلسة حتى يتأكد الحفظ.</p>
-          <button
-            type="button"
-            data-testid="party-start-new-button"
-            onClick={() => {
-              setPending(null);
-              draft.clear();
-              setGeneralError(null);
-              setSessionExpired(false);
-            }}
-            className="px-3 py-1.5 bg-white border border-[#D5DFE3] text-[#172A35] text-xs font-semibold rounded-[6px] hover:bg-slate-100 min-h-[44px]"
-          >
-            بدء طلب جديد
-          </button>
+        <div className="space-y-3 p-3 bg-sky-50 border border-sky-200 rounded-[6px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p role="status" className="text-sm text-[#14566B]">البيانات الأصلية محفوظة في هذه الجلسة حتى يتأكد الحفظ.</p>
+            <button
+              type="button"
+              data-testid="party-start-new-button"
+              onClick={() => {
+                setPending(null);
+                draft.clear();
+                setGeneralError(null);
+                setSessionExpired(false);
+              }}
+              className="px-3 py-1.5 bg-white border border-[#D5DFE3] text-[#172A35] text-xs font-semibold rounded-[6px] hover:bg-slate-100 min-h-[44px]"
+            >
+              بدء طلب جديد
+            </button>
+          </div>
+          {needsIdentityReentry && (
+            <div>
+              <label htmlFor="pending-identity-number" className="block text-xs font-semibold text-[#172A35] mb-1">
+                أعد إدخال رقم الوثيقة لإتمام الحفظ بنفس الطلب (لا يُخزَّن الرقم في مسودة الجلسة للخصوصية)
+              </label>
+              <input
+                id="pending-identity-number"
+                type="text"
+                value={identityNumber}
+                onChange={(e) => {
+                  setIdentityNumber(e.target.value);
+                  if (fieldErrors.identityNumber || fieldErrors['identity.number']) {
+                    setFieldErrors((prev) => {
+                      const n = { ...prev };
+                      delete n.identityNumber;
+                      delete n['identity.number'];
+                      return n;
+                    });
+                  }
+                }}
+                dir="ltr"
+                placeholder="29001011234567"
+                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right font-mono"
+              />
+            </div>
+          )}
         </div>
       )}
       <div className="flex items-center justify-between gap-4 pt-2">
         <Link
           href={party ? `/parties/${party.id}` : '/parties'}
-          onNavigate={editable.clear}
+          onNavigate={() => {
+            setPending(null);
+            draft.clear();
+            editable.clear();
+          }}
           data-testid="cancel-party-button"
           className="px-5 py-2.5 text-sm font-medium text-[#4D606A] hover:text-[#172A35] hover:bg-slate-200 rounded-[6px] transition-colors min-h-[44px] flex items-center justify-center"
         >

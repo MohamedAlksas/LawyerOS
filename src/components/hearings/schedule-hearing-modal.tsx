@@ -100,6 +100,7 @@ export function ScheduleHearingModal({
       pending.current = input;
       draft.keep(input);
       const res = await scheduleHearingAction(input);
+      if (!draft.isCurrent()) return;
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -139,6 +140,7 @@ export function ScheduleHearingModal({
       onSuccess(res.data);
       onClose();
     } catch {
+      if (!draft.isCurrent()) return;
       // Network timeout / unexpected crash: retain input in memory, keep key, enable frozen retry
       setIsFrozenRetry(true);
       setError('تعذر تأكيد الحفظ. يمكنك إعادة محاولة نفس الطلب.');

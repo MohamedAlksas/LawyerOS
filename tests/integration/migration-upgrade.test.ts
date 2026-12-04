@@ -1684,6 +1684,17 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         '20261128060000_t13_fee_charge_deferred_parity',
         '20261128070000_t13_fee_charge_parity_lock_and_message',
       ];
+      const t13AndLaterMigrations = fs
+        .readdirSync(migrationsRoot)
+        .filter((name) => {
+          const sqlPath = path.join(migrationsRoot, name, 'migration.sql');
+          return fs.existsSync(sqlPath) && name >= '20261127000000_t13_balanced_ledger_fees_receipts';
+        })
+        .sort();
+      for (const expectedName of expectedT13Migrations) {
+        expect(t13AndLaterMigrations).toContain(expectedName);
+      }
+
       const migRows = await db.pool.query(
         `SELECT migration_name, finished_at
          FROM _prisma_migrations
@@ -1701,7 +1712,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const totalMigRes = await db.pool.query(
         `SELECT COUNT(*)::int AS total FROM _prisma_migrations WHERE finished_at IS NOT NULL`
       );
-      expect(totalMigRes.rows[0].total).toBe(priorMigrations.length + expectedT13Migrations.length);
+      expect(totalMigRes.rows[0].total).toBe(priorMigrations.length + t13AndLaterMigrations.length);
 
       // Verify pre-existing synthetic T12 records preserved
       const preservedMp = await db.pool.query(
@@ -1867,6 +1878,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       // 1b) APPROVED fee_agreement with 0 fee_charge rows or mismatched sum raises at SQL level on COMMIT
       const zeroChargeTxId = crypto.randomUUID();
       const zeroChargeClient = await db.pool.connect();
+      let zeroChargeCommitAttempted = false;
       try {
         await zeroChargeClient.query('BEGIN');
         await zeroChargeClient.query(
@@ -1888,11 +1900,14 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
            VALUES ($1, $2, $3, 'اتفاق بدون أقساط', 100000, 'EGP', CURRENT_DATE, 'FIXED', 'APPROVED', $4, NOW(), $5, 2, $5, $5, NOW())`,
           [crypto.randomUUID(), matterId, mpId, zeroChargeTxId, userId]
         );
+        zeroChargeCommitAttempted = true;
         await expect(zeroChargeClient.query('COMMIT')).rejects.toThrow(
           /requires SUM\(fee_charge\.amount_piastres\)/i
         );
       } finally {
-        await zeroChargeClient.query('ROLLBACK').catch(() => {});
+        if (!zeroChargeCommitAttempted) {
+          await zeroChargeClient.query('ROLLBACK').catch(() => {});
+        }
         zeroChargeClient.release();
       }
 
@@ -1900,6 +1915,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const mismatchRecvLineId = crypto.randomUUID();
       const mismatchAgId = crypto.randomUUID();
       const mismatchClient = await db.pool.connect();
+      let mismatchCommitAttempted = false;
       try {
         await mismatchClient.query('BEGIN');
         await mismatchClient.query(
@@ -1928,11 +1944,14 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
            VALUES ($1, $2, $3, $4, 1, 'قسط ناقص', 50000, 'EGP', $5, $6)`,
           [crypto.randomUUID(), mismatchAgId, matterId, mpId, mismatchRecvLineId, userId]
         );
+        mismatchCommitAttempted = true;
         await expect(mismatchClient.query('COMMIT')).rejects.toThrow(
           /requires SUM\(fee_charge\.amount_piastres\)/i
         );
       } finally {
-        await mismatchClient.query('ROLLBACK').catch(() => {});
+        if (!mismatchCommitAttempted) {
+          await mismatchClient.query('ROLLBACK').catch(() => {});
+        }
         mismatchClient.release();
       }
 
@@ -1942,6 +1961,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const lineMismatchRecvLine2Id = crypto.randomUUID();
       const lineMismatchAgId = crypto.randomUUID();
       const lineMismatchClient = await db.pool.connect();
+      let lineMismatchCommitAttempted = false;
       try {
         await lineMismatchClient.query('BEGIN');
         await lineMismatchClient.query(
@@ -1979,11 +1999,14 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
           `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
           [lineMismatchTxId, userId]
         );
+        lineMismatchCommitAttempted = true;
         await expect(lineMismatchClient.query('COMMIT')).rejects.toThrow(
           /fee_charge rows for fee_agreement .* must match agreement/i
         );
       } finally {
-        await lineMismatchClient.query('ROLLBACK').catch(() => {});
+        if (!lineMismatchCommitAttempted) {
+          await lineMismatchClient.query('ROLLBACK').catch(() => {});
+        }
         lineMismatchClient.release();
       }
 
@@ -1993,6 +2016,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const sideSwapBasisLineId = crypto.randomUUID();
       const sideSwapAgId = crypto.randomUUID();
       const sideSwapClient = await db.pool.connect();
+      let sideSwapCommitAttempted = false;
       try {
         await sideSwapClient.query('BEGIN');
         await sideSwapClient.query(
@@ -2030,11 +2054,14 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
           `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
           [sideSwapTxId, userId]
         );
+        sideSwapCommitAttempted = true;
         await expect(sideSwapClient.query('COMMIT')).rejects.toThrow(
           /fee_charge rows for fee_agreement .* parity checks:.*DEBIT\/FEE_RECEIVABLE/i
         );
       } finally {
-        await sideSwapClient.query('ROLLBACK').catch(() => {});
+        if (!sideSwapCommitAttempted) {
+          await sideSwapClient.query('ROLLBACK').catch(() => {});
+        }
         sideSwapClient.release();
       }
 
@@ -2046,6 +2073,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const otherMpId = crypto.randomUUID();
       const otherRecvAcctId = crypto.randomUUID();
       const cmpMismatchClient = await db.pool.connect();
+      let cmpMismatchCommitAttempted = false;
       try {
         await cmpMismatchClient.query('BEGIN');
         await cmpMismatchClient.query(
@@ -2098,11 +2126,14 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
           `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
           [cmpMismatchTxId, userId]
         );
+        cmpMismatchCommitAttempted = true;
         await expect(cmpMismatchClient.query('COMMIT')).rejects.toThrow(
           /fee_charge rows for fee_agreement .* parity checks:/i
         );
       } finally {
-        await cmpMismatchClient.query('ROLLBACK').catch(() => {});
+        if (!cmpMismatchCommitAttempted) {
+          await cmpMismatchClient.query('ROLLBACK').catch(() => {});
+        }
         cmpMismatchClient.release();
       }
 
@@ -2164,6 +2195,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
 
       // 3) Empty POSTED money_transaction fails deferred balance trigger on COMMIT
       const deferredClient = await db.pool.connect();
+      let deferredCommitAttempted = false;
       try {
         await deferredClient.query('BEGIN');
         await deferredClient.query(
@@ -2172,9 +2204,12 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
            VALUES ($1, 'FEE_PAYMENT', 'POSTED', CURRENT_DATE, 'EGP', 50000, 'empty deferred check', $2, $3, NOW(), $3)`,
           [crypto.randomUUID(), matterId, userId]
         );
+        deferredCommitAttempted = true;
         await expect(deferredClient.query('COMMIT')).rejects.toThrow(/unbalanced or incomplete/i);
       } finally {
-        await deferredClient.query('ROLLBACK').catch(() => {});
+        if (!deferredCommitAttempted) {
+          await deferredClient.query('ROLLBACK').catch(() => {});
+        }
         deferredClient.release();
       }
 

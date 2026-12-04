@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { IdempotencyPayloadMismatchError, IdempotencyConcurrentConflictError } from '@/lib/idempotency';
 import { CalendarValidationError } from '@/lib/cairo-date';
@@ -112,7 +113,11 @@ export function financeError(error: unknown): FinanceActionResult<never> {
     };
   }
 
-  if (error instanceof ConcurrencyConflictError || isPgConcurrencyOrDeadlockError(error)) {
+  if (
+    error instanceof ConcurrencyConflictError ||
+    isPgConcurrencyOrDeadlockError(error) ||
+    (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
+  ) {
     return {
       success: false,
       error:

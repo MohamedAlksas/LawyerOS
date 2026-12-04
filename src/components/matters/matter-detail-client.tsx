@@ -128,26 +128,6 @@ export function MatterDetailClient({
   }, [initialFinanceSummary, matter.id, matter.fileCode, matter.title, matter.status]);
   const tabRefs = useRef<Partial<Record<'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary', HTMLButtonElement | null>>>({});
 
-  const handleMatterTabKeyDown = (
-    e: React.KeyboardEvent<HTMLButtonElement>,
-    currentTab: 'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
-  ) => {
-    const tabs = canReadFinance
-      ? (['parties', 'proceedings', 'authorizations', 'tasksDeadlines', 'finance', 'summary'] as const)
-      : (['parties', 'proceedings', 'authorizations', 'tasksDeadlines', 'summary'] as const);
-    const idx = (tabs as readonly string[]).indexOf(currentTab);
-    let nextIdx = -1;
-    if (e.key === 'ArrowLeft') nextIdx = (idx + 1) % tabs.length;
-    else if (e.key === 'ArrowRight') nextIdx = (idx - 1 + tabs.length) % tabs.length;
-    else if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = tabs.length - 1;
-    if (nextIdx === -1) return;
-    e.preventDefault();
-    const nextTab = tabs[nextIdx];
-    setActiveTab(nextTab);
-    tabRefs.current[nextTab]?.focus();
-  };
-
   // Party Linking Modal / Form State (C11 guarded async lifecycle)
   const [showAddPartyModal, setShowAddPartyModal] = useState(false);
   const [partySearchQuery, setPartySearchQuery] = useState('');
@@ -346,6 +326,44 @@ export function MatterDetailClient({
     | { kind: 'poa'; auth: MatterAuthorizationSummaryDTO }
     | null
   >(null);
+
+  const switchMatterTab = (
+    nextTab: 'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
+  ) => {
+    if (
+      isAssocSubmitting ||
+      isSubmittingParty ||
+      isSubmittingPoa ||
+      Boolean(pendingAssocOp) ||
+      isLifecycleSubmitting ||
+      isProceedingLifecycleSubmitting ||
+      Boolean(pendingLifecycleOp)
+    ) {
+      setActionError('يرجى إتمام أو حسم العملية النشطة أو المجمّدة قبل الانتقال إلى تبويب آخر.');
+      return;
+    }
+    setActiveTab(nextTab);
+  };
+
+  const handleMatterTabKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    currentTab: 'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
+  ) => {
+    const tabs = canReadFinance
+      ? (['parties', 'proceedings', 'authorizations', 'tasksDeadlines', 'finance', 'summary'] as const)
+      : (['parties', 'proceedings', 'authorizations', 'tasksDeadlines', 'summary'] as const);
+    const idx = (tabs as readonly string[]).indexOf(currentTab);
+    let nextIdx = -1;
+    if (e.key === 'ArrowLeft') nextIdx = (idx + 1) % tabs.length;
+    else if (e.key === 'ArrowRight') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = tabs.length - 1;
+    if (nextIdx === -1) return;
+    e.preventDefault();
+    const nextTab = tabs[nextIdx];
+    switchMatterTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
 
   const parties = matter.parties || [];
   const proceedings = matter.proceedings || [];
@@ -616,10 +634,21 @@ export function MatterDetailClient({
       setPartyNotes('');
       setIsPrimaryContact(false);
       router.refresh();
-      setMatter((prev) => ({
-        ...prev,
-        parties: [...(prev.parties || []), res.data],
-      }));
+      setMatter((prev) => {
+        const existingParties = (prev.parties || []).map((p) =>
+          res.data.role === 'CLIENT' && res.data.isPrimaryContact && p.id !== res.data.id
+            ? { ...p, isPrimaryContact: false }
+            : p
+        );
+        const alreadyPresent = existingParties.some((p) => p.id === res.data.id);
+        return {
+          ...prev,
+          version: prev.version + 1,
+          parties: alreadyPresent
+            ? existingParties.map((p) => (p.id === res.data.id ? res.data : p))
+            : [...existingParties, res.data],
+        };
+      });
       setActionMessage('تم ربط الطرف بالملف بنجاح.');
     } catch (err: unknown) {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
@@ -824,7 +853,14 @@ export function MatterDetailClient({
       }
       setMatter((prev) => ({
         ...prev,
-        parties: prev.parties?.map((p) => (p.id === op.targetId ? res.data : p)),
+        version: prev.version + 1,
+        parties: prev.parties?.map((p) => {
+          if (p.id === op.targetId) return res.data;
+          if (res.data.isPrimaryContact && p.role === 'CLIENT') {
+            return { ...p, isPrimaryContact: false };
+          }
+          return p;
+        }),
       }));
       router.refresh();
       setActionMessage('تم تحديث جهة الاتصال الأساسية بنجاح.');
@@ -964,10 +1000,17 @@ export function MatterDetailClient({
       poaLoadGenRef.current++;
       setSelectedPoaId('');
       router.refresh();
-      setMatter((prev) => ({
-        ...prev,
-        authorizations: [...(prev.authorizations || []), res.data],
-      }));
+      setMatter((prev) => {
+        const existingAuths = prev.authorizations || [];
+        const alreadyPresent = existingAuths.some((a) => a.id === res.data.id);
+        return {
+          ...prev,
+          version: prev.version + 1,
+          authorizations: alreadyPresent
+            ? existingAuths.map((a) => (a.id === res.data.id ? res.data : a))
+            : [...existingAuths, res.data],
+        };
+      });
       setActionMessage('تم ربط التوكيل بالملف بنجاح.');
     } catch (err: unknown) {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
@@ -1065,6 +1108,7 @@ export function MatterDetailClient({
       }
       setMatter((prev) => ({
         ...prev,
+        version: prev.version + 1,
         authorizations: prev.authorizations?.filter((a) => a.id !== op.targetId),
       }));
       router.refresh();
@@ -1143,6 +1187,7 @@ export function MatterDetailClient({
         ...op.payload,
         idempotencyKey: op.key,
       }, ownerId);
+      if (!lifecycleDraft.isCurrent()) return;
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -1234,6 +1279,7 @@ export function MatterDetailClient({
         ...op.payload,
         idempotencyKey: op.key,
       }, ownerId);
+      if (!lifecycleDraft.isCurrent()) return;
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -1325,6 +1371,7 @@ export function MatterDetailClient({
         ...op.payload,
         idempotencyKey: op.key,
       }, ownerId);
+      if (!lifecycleDraft.isCurrent()) return;
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -1425,6 +1472,7 @@ export function MatterDetailClient({
         ...op.payload,
         idempotencyKey: op.key,
       }, ownerId);
+      if (!lifecycleDraft.isCurrent()) return;
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -1900,7 +1948,7 @@ export function MatterDetailClient({
             aria-controls={activeTab === 'parties' ? 'matter-tabpanel-parties' : undefined}
             tabIndex={activeTab === 'parties' ? 0 : -1}
             data-testid="tab-parties"
-            onClick={() => setActiveTab('parties')}
+            onClick={() => switchMatterTab('parties')}
             onKeyDown={(e) => handleMatterTabKeyDown(e, 'parties')}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
               activeTab === 'parties'
@@ -1922,7 +1970,7 @@ export function MatterDetailClient({
             aria-controls={activeTab === 'proceedings' ? 'matter-tabpanel-proceedings' : undefined}
             tabIndex={activeTab === 'proceedings' ? 0 : -1}
             data-testid="tab-proceedings"
-            onClick={() => setActiveTab('proceedings')}
+            onClick={() => switchMatterTab('proceedings')}
             onKeyDown={(e) => handleMatterTabKeyDown(e, 'proceedings')}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
               activeTab === 'proceedings'
@@ -1944,7 +1992,7 @@ export function MatterDetailClient({
             aria-controls={activeTab === 'authorizations' ? 'matter-tabpanel-authorizations' : undefined}
             tabIndex={activeTab === 'authorizations' ? 0 : -1}
             data-testid="tab-authorizations"
-            onClick={() => setActiveTab('authorizations')}
+            onClick={() => switchMatterTab('authorizations')}
             onKeyDown={(e) => handleMatterTabKeyDown(e, 'authorizations')}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
               activeTab === 'authorizations'
@@ -1966,7 +2014,7 @@ export function MatterDetailClient({
             aria-controls={activeTab === 'tasksDeadlines' ? 'matter-tabpanel-tasksDeadlines' : undefined}
             tabIndex={activeTab === 'tasksDeadlines' ? 0 : -1}
             data-testid="tab-tasks-deadlines"
-            onClick={() => setActiveTab('tasksDeadlines')}
+            onClick={() => switchMatterTab('tasksDeadlines')}
             onKeyDown={(e) => handleMatterTabKeyDown(e, 'tasksDeadlines')}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
               activeTab === 'tasksDeadlines'
@@ -1989,7 +2037,7 @@ export function MatterDetailClient({
               aria-controls={activeTab === 'finance' ? 'matter-tabpanel-finance' : undefined}
               tabIndex={activeTab === 'finance' ? 0 : -1}
               data-testid="tab-finance"
-              onClick={() => setActiveTab('finance')}
+              onClick={() => switchMatterTab('finance')}
               onKeyDown={(e) => handleMatterTabKeyDown(e, 'finance')}
               className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
                 activeTab === 'finance'
@@ -2012,7 +2060,7 @@ export function MatterDetailClient({
             aria-controls={activeTab === 'summary' ? 'matter-tabpanel-summary' : undefined}
             tabIndex={activeTab === 'summary' ? 0 : -1}
             data-testid="tab-summary"
-            onClick={() => setActiveTab('summary')}
+            onClick={() => switchMatterTab('summary')}
             onKeyDown={(e) => handleMatterTabKeyDown(e, 'summary')}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
               activeTab === 'summary'
@@ -2386,6 +2434,9 @@ export function MatterDetailClient({
                         </button>
                       )}
                     </div>
+                    {oth.notes && (
+                      <p className="text-xs text-[#4D606A] [overflow-wrap:anywhere]">{oth.notes}</p>
+                    )}
                   </div>
                 ))}
               </div>
@@ -2435,7 +2486,7 @@ export function MatterDetailClient({
           ) : (
             <div className="space-y-4">
               {proceedings.map((proc) => {
-                const isDraft = proc.status === 'DRAFT' || !hasCompleteProceedingRegistration(proc);
+                const isIncompleteDocket = !hasCompleteProceedingRegistration(proc);
                 const isProcArchived = Boolean(proc.archivedAt);
 
                 return (
@@ -2460,7 +2511,7 @@ export function MatterDetailClient({
                             >
                               <span>مؤرشف</span>
                             </span>
-                          ) : isDraft ? (
+                          ) : isIncompleteDocket ? (
                             <span
                               data-testid="proceeding-draft-badge"
                               className="text-xs font-bold px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 inline-flex items-center gap-1"

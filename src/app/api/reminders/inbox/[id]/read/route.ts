@@ -8,5 +8,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     pathIdKey: 'deliveryId',
     pathIdValue: id,
     mapper: reminderError,
+    allowEmptyBody: true,
   });
 }

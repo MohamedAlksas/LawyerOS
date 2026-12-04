@@ -20,6 +20,7 @@ export default async function HomePage() {
   // Format current Cairo time in Egyptian Arabic
   const todayFormatted = new Intl.DateTimeFormat('ar-EG', {
     timeZone: 'Africa/Cairo',
+    calendar: 'gregory',
     weekday: 'long',
     day: 'numeric',
     month: 'long',

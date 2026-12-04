@@ -68,20 +68,30 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
+  const offlineFallbackResponse = () =>
+    caches.open(CACHE_NAME).then((cache) =>
+      cache.match("/offline.html").then((cached) => {
+        return (
+          cached ||
+          new Response("تعذر الاتصال بالخادم حالياً.", {
+            status: 503,
+            headers: { "Content-Type": "text/plain; charset=utf-8" },
+          })
+        );
+      })
+    );
+
   // STRICT ZERO-TRUST: Never cache authenticated home, auth, or sensitive pages
   if (
     url.pathname === "/" ||
     url.pathname.startsWith("/login") ||
     url.pathname.startsWith("/verify") ||
+    url.pathname === "/settings" ||
     url.pathname.startsWith("/settings/")
   ) {
     // For navigational requests to these pages, allow network fetch with offline fallback
     if (event.request.mode === "navigate") {
-      event.respondWith(
-        fetch(event.request).catch(() => {
-          return caches.match("/offline.html");
-        })
-      );
+      event.respondWith(fetch(event.request).catch(offlineFallbackResponse));
     }
     return;
   }
@@ -89,19 +99,17 @@ self.addEventListener("fetch", (event) => {
   // Strictly enumerated public static asset matching
   if (STATIC_ALLOWLIST.includes(url.pathname)) {
     event.respondWith(
-      caches.match(event.request).then((cached) => {
-        return cached || fetch(event.request);
-      })
+      caches.open(CACHE_NAME).then((cache) =>
+        cache.match(event.request, { ignoreSearch: true }).then((cached) => {
+          return cached || fetch(event.request);
+        })
+      )
     );
     return;
   }
 
   // Navigational HTML fallback for unlisted routes
   if (event.request.mode === "navigate") {
-    event.respondWith(
-      fetch(event.request).catch(() => {
-        return caches.match("/offline.html");
-      })
-    );
+    event.respondWith(fetch(event.request).catch(offlineFallbackResponse));
   }
 });

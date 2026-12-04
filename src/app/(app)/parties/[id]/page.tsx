@@ -5,8 +5,7 @@ import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { authorize } from '@/modules/identity/authorize';
-import { getPrismaClient } from '@/lib/auth';
-import { listDocuments } from '@/modules/documents/document-service';
+import { listPartyLinkableDocuments } from '@/modules/documents/document-service';
 import { getClientProfile, NotFoundError } from '@/modules/parties/service';
 import type { LinkableDocumentSummary } from '@/modules/parties/types';
 import { PartyProfileClient } from '@/components/parties/party-profile-client';
@@ -79,47 +78,7 @@ export default async function PartyDetailPage({ params }: PartyDetailPageProps) 
   let poaDocumentsError: string | undefined;
   if (!party.archivedAt && canReadDocuments) {
     try {
-      const prisma = getPrismaClient();
-      const [partyDocsRes, clientMatters] = await Promise.all([
-        listDocuments(actor, { partyId: party.id, limit: 100 }),
-        prisma.matterParty.findMany({
-          where: {
-            partyId: party.id,
-            role: 'CLIENT',
-            matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
-          },
-          select: { matterId: true },
-          take: 50,
-        }),
-      ]);
-      const matterDocsSettled = await Promise.allSettled(
-        clientMatters.map((m) => listDocuments(actor, { matterId: m.matterId, limit: 100 }))
-      );
-      if (matterDocsSettled.some((res) => res.status === 'rejected')) {
-        poaDocumentsError = 'تعذر تحميل بعض مستندات القضايا المرتبطة بالطرف من الخادم.';
-      }
-      const seen = new Set<string>();
-      const allDocs = [
-        ...partyDocsRes.documents,
-        ...matterDocsSettled.flatMap((res) =>
-          res.status === 'fulfilled' ? res.value.documents : []
-        ),
-      ];
-      for (const doc of allDocs) {
-        if (seen.has(doc.id)) continue;
-        if (doc.archivedAt || !doc.currentVersionId || !doc.currentVersion?.isReady) continue;
-        seen.add(doc.id);
-        availablePoaDocuments.push({
-          id: doc.id,
-          title: doc.title,
-          documentType: doc.documentType,
-          currentVersionId: doc.currentVersionId,
-          scanStatus: doc.currentVersion.scanStatus,
-          scanStatusLabel: doc.currentVersion.scanStatusLabel,
-          proceedingId: doc.proceedingId,
-          hearingId: doc.hearingId,
-        });
-      }
+      availablePoaDocuments = await listPartyLinkableDocuments(actor, party.id);
     } catch {
       availablePoaDocuments = [];
       poaDocumentsError = 'تعذر تحميل المستندات المتاحة للربط بالتوكيل من الخادم.';

@@ -76,10 +76,16 @@ export async function GET(
   }
 }
 
-// HEAD must not run the download audit or open a file stream.
-export function HEAD() {
+// HEAD and non-GET mutations must not run the download audit or open a file stream.
+function methodNotAllowedResponse() {
   return new NextResponse(null, {
     status: 405,
     headers: { ...DOCUMENT_NO_STORE_HEADERS, Allow: 'GET' },
   });
 }
+
+export const HEAD = methodNotAllowedResponse;
+export const POST = methodNotAllowedResponse;
+export const PUT = methodNotAllowedResponse;
+export const PATCH = methodNotAllowedResponse;
+export const DELETE = methodNotAllowedResponse;

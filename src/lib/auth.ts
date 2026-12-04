@@ -3,7 +3,7 @@ import { prismaAdapter } from '@better-auth/prisma-adapter';
 import { twoFactor } from 'better-auth/plugins';
 import { createAuthMiddleware } from 'better-auth/api';
 import { PrismaClient } from '@prisma/client';
-import { PrismaPg } from '@prisma/adapter-pg';
+import { createPrismaPgAdapter } from './prisma-pg-adapter';
 import { getDbPool, registerDbPoolCloseHook } from './db';
 import { getEnv, parseTrustedProxyIps } from './env';
 
@@ -41,7 +41,7 @@ export function getPrismaClient(): PrismaClient {
   }
 
   const pool = getDbPool();
-  const adapter = new PrismaPg(pool);
+  const adapter = createPrismaPgAdapter(pool);
   const client = new PrismaClient({ adapter });
 
   global.__lawoffice_prisma = client;
@@ -170,11 +170,15 @@ function createAuthInstance() {
                       (c) =>
                         !c.startsWith('better-auth.trust_device=') &&
                         !c.startsWith('__Secure-better-auth.trust_device=') &&
-                        !c.startsWith('better-auth.dont_remember_device=') &&
-                        !c.startsWith('__Secure-better-auth.dont_remember_device=')
+                        !c.startsWith('better-auth.dont_remember=') &&
+                        !c.startsWith('__Secure-better-auth.dont_remember=')
                     )
                     .join('; ');
-                  ctx.headers?.set('cookie', cleaned);
+                  try {
+                    ctx.headers?.set('cookie', cleaned);
+                  } catch {
+                    // Ignore immutable Request headers outside route wrapper
+                  }
                 }
               }),
             },

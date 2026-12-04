@@ -648,6 +648,7 @@ export interface FeeAgreementDTO {
   matterId: string;
   matterFileCode: string;
   matterTitle: string;
+  matterArchived?: boolean;
   clientMatterPartyId: string;
   clientPartyId: string;
   clientName: string;
@@ -725,6 +726,7 @@ export interface ReceiptHeaderSnapshot {
   matterId: string;
   matterFileCode: string;
   matterTitle: string;
+  matterArchived?: boolean;
   clientMatterPartyId: string;
   clientName: string;
   payerPartyId: string;
@@ -775,6 +777,7 @@ export interface MatterFinanceSummaryDTO {
   matterId: string;
   matterFileCode: string;
   matterTitle: string;
+  matterArchived?: boolean;
   matterStatus: string;
   currency: 'EGP';
   feesChargedPiastres: string;

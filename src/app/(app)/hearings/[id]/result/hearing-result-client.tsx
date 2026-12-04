@@ -107,11 +107,38 @@ export function HearingResultClient({
   const correctionDraft = useFormDraft<CorrectHearingResultInput>(`${actorId}:hearing-correction`, path);
   const pendingResult = useRef(resultDraft.restored);
   const pendingCorrection = useRef(correctionDraft.restored);
+  const [docsList, setDocsList] = useState<LinkableDocumentSummary[]>(availableDocuments);
+  const [docsError, setDocsError] = useState<string | null>(documentsLoadError ?? null);
   const [linkedNext, setLinkedNext] = useState(nextHearing);
   const [currentStatus, setCurrentStatus] = useState<HearingStatus>(initialStatus);
   const [latestResult, setLatestResult] = useState(initialLatestResult);
-  const [docsList, setDocsList] = useState<LinkableDocumentSummary[]>(availableDocuments);
-  const [docsError, setDocsError] = useState<string | null>(documentsLoadError ?? null);
+  const [prevServerSync, setPrevServerSync] = useState({
+    initialStatus,
+    initialLatestResult,
+    nextHearing,
+    availableDocuments,
+    documentsLoadError,
+  });
+  if (
+    prevServerSync.initialStatus !== initialStatus ||
+    prevServerSync.initialLatestResult !== initialLatestResult ||
+    prevServerSync.nextHearing !== nextHearing ||
+    prevServerSync.availableDocuments !== availableDocuments ||
+    prevServerSync.documentsLoadError !== documentsLoadError
+  ) {
+    setPrevServerSync({
+      initialStatus,
+      initialLatestResult,
+      nextHearing,
+      availableDocuments,
+      documentsLoadError,
+    });
+    setCurrentStatus(initialStatus);
+    setLatestResult(initialLatestResult);
+    setLinkedNext(nextHearing);
+    setDocsList(availableDocuments);
+    setDocsError(documentsLoadError ?? null);
+  }
   const [isRetryingDocs, setIsRetryingDocs] = useState(false);
   const retryDocsAbortRef = useRef<AbortController | null>(null);
   const isMountedRef = useRef(true);
@@ -674,13 +701,31 @@ export function HearingResultClient({
               </Link>
             </div>
           )}
-          <div className="pt-1 flex gap-2">
+          <div className="pt-1 flex flex-wrap gap-2">
             <Link
               href={`/hearings/${hearingId}`}
               className="px-3 py-1.5 bg-emerald-700 text-white rounded-[4px] text-xs font-bold min-h-[44px] inline-flex items-center"
             >
               عرض تفاصيل الجلسة
             </Link>
+            {latestResult && (
+              <button
+                type="button"
+                data-testid="post-save-correct-result-button"
+                onClick={() => {
+                  setSavedSuccess(false);
+                  setIsCorrecting(true);
+                  setCorrectionReason('');
+                  setCorrectionSuccess(false);
+                  setCorrectionError(null);
+                  setCorrectedDecision(latestResult.decisionText || savedDecision);
+                  setCorrectedDecisionDocumentId(latestResult.decisionDocumentId ?? '');
+                }}
+                className="px-3 py-1.5 bg-white border border-emerald-700 text-emerald-900 rounded-[4px] text-xs font-bold min-h-[44px] inline-flex items-center"
+              >
+                تصحيح النتيجة المسجلة
+              </button>
+            )}
           </div>
         </div>
       )}

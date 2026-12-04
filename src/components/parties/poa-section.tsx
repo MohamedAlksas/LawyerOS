@@ -82,6 +82,7 @@ export function PoaSection({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [errorField, setErrorField] = useState<'poaNumberText' | 'poaYearLabel' | 'notarizationOffice' | null>(null);
+  const [hasConcurrencyConflict, setHasConcurrencyConflict] = useState(false);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
 
@@ -110,7 +111,15 @@ export function PoaSection({
     setEditing(record ? { id: record.id, version: record.version, linkedDocument: record.linkedDocument } : null);
     setIsDirty(false);
     setPoaNumberText(record?.poaNumberText ?? '');
-    setPoaYearLabel(record?.poaYearLabel ?? new Intl.DateTimeFormat('en', { year: 'numeric', timeZone: 'Africa/Cairo' }).format());
+    setPoaYearLabel(
+      record?.poaYearLabel ??
+        new Intl.DateTimeFormat('en', {
+          year: 'numeric',
+          timeZone: 'Africa/Cairo',
+          calendar: 'gregory',
+          numberingSystem: 'latn',
+        }).format()
+    );
     setNotarizationOffice(record?.notarizationOffice ?? '');
     setPoaType(record?.poaType ?? 'LITIGATION');
     setIssueDate(record?.issueDate ?? '');
@@ -119,6 +128,7 @@ export function PoaSection({
     setNotes(record?.notes ?? '');
     setError(null);
     setErrorField(null);
+    setHasConcurrencyConflict(false);
     setSessionExpired(false);
     idempotencyKeyRef.current = null;
     setPending(null);
@@ -138,6 +148,7 @@ export function PoaSection({
     setNotes('');
     setError(null);
     setErrorField(null);
+    setHasConcurrencyConflict(false);
     setSessionExpired(false);
     setShowDiscardConfirm(false);
     idempotencyKeyRef.current = null;
@@ -162,6 +173,7 @@ export function PoaSection({
     draft.clear();
     setError(null);
     setErrorField(null);
+    setHasConcurrencyConflict(false);
     setSessionExpired(false);
   };
 
@@ -170,6 +182,7 @@ export function PoaSection({
     if (savingRef.current || isSubmitting || !draft.isCurrent()) return;
     setError(null);
     setErrorField(null);
+    setHasConcurrencyConflict(false);
     setSessionExpired(false);
 
     if (!poaNumberText.trim()) {
@@ -225,6 +238,11 @@ export function PoaSection({
           setPending(payload);
           setSessionExpired(true);
           setError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة محاولة الحفظ الأصلي.');
+        } else if (result.code === 'CONCURRENCY_CONFLICT') {
+          setHasConcurrencyConflict(true);
+          setError(result.error || 'تم تعديل بيانات التوكيل من جلسة أخرى. يرجى تحديث الصفحة.');
+          setPending(null);
+          idempotencyKeyRef.current = null;
         } else {
           setError(result.error || 'تعذر حفظ التوكيل.');
           if (isUncertainMutationOutcome(result.code)) {
@@ -326,9 +344,21 @@ export function PoaSection({
               id="poa-form-error"
               role="alert"
               data-testid="poa-form-error"
-              className="p-2.5 bg-red-50 border border-red-200 rounded text-xs text-[#A4262C]"
+              className="p-2.5 bg-red-50 border border-red-200 rounded text-xs text-[#A4262C] space-y-2"
             >
-              {error}
+              <div>{error}</div>
+              {hasConcurrencyConflict && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetAndCloseForm();
+                    router.refresh();
+                  }}
+                  className="px-3 py-1.5 bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold rounded min-h-[44px]"
+                >
+                  تحديث القائمة لأحدث نسخة
+                </button>
+              )}
             </div>
           )}
 
@@ -532,10 +562,10 @@ export function PoaSection({
             <button
               type="submit"
               data-testid="save-poa-button"
-              disabled={isSubmitting}
+              disabled={isSubmitting || hasConcurrencyConflict}
               className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-xs font-bold rounded min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
             >
-              {isSubmitting ? 'جارٍ الحفظ...' : 'حفظ بيانات التوكيل'}
+              {isSubmitting ? 'جارٍ الحفظ...' : editing ? 'حفظ التعديلات' : 'حفظ بيانات التوكيل'}
             </button>
           </div>
           </fieldset>

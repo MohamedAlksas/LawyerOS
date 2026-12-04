@@ -65,6 +65,7 @@ export function MatterListClient({
   sessionId,
 }: MatterListClientProps) {
   const [query, setQuery] = useState('');
+  const appliedQueryRef = useRef('');
   const [selectedClient, setSelectedClient] = useState<ClientOption>();
   const selectedClientId = selectedClient?.id;
   const [view, setView] = useState<MatterView>({
@@ -82,6 +83,59 @@ export function MatterListClient({
   const [totalCount, setTotalCount] = useState(initialTotal);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
+  const [prevInitialProps, setPrevInitialProps] = useState({
+    initialMatters,
+    initialTotal,
+    initialPage,
+    initialTotalPages,
+    initialLimit,
+    initialKind,
+    initialStatus,
+    initialCourtId,
+    initialIncompleteData,
+    initialIncludeArchived,
+    initialError,
+  });
+  if (
+    prevInitialProps.initialMatters !== initialMatters ||
+    prevInitialProps.initialTotal !== initialTotal ||
+    prevInitialProps.initialPage !== initialPage ||
+    prevInitialProps.initialTotalPages !== initialTotalPages ||
+    prevInitialProps.initialLimit !== initialLimit ||
+    prevInitialProps.initialKind !== initialKind ||
+    prevInitialProps.initialStatus !== initialStatus ||
+    prevInitialProps.initialCourtId !== initialCourtId ||
+    prevInitialProps.initialIncompleteData !== initialIncompleteData ||
+    prevInitialProps.initialIncludeArchived !== initialIncludeArchived ||
+    prevInitialProps.initialError !== initialError
+  ) {
+    setPrevInitialProps({
+      initialMatters,
+      initialTotal,
+      initialPage,
+      initialTotalPages,
+      initialLimit,
+      initialKind,
+      initialStatus,
+      initialCourtId,
+      initialIncompleteData,
+      initialIncludeArchived,
+      initialError,
+    });
+    setView({
+      kind: initialKind,
+      status: initialStatus,
+      courtId: initialCourtId,
+      incompleteData: initialIncompleteData,
+      includeArchived: initialIncludeArchived,
+      page: initialPage,
+      limit: initialLimit,
+    });
+    setMatters(initialMatters);
+    setTotalCount(initialTotal);
+    setTotalPages(initialTotalPages);
+    setError(initialError ?? null);
+  }
   const requestGenRef = useRef(0);
   const cancelMatterSearch = useCallback(() => {
     requestGenRef.current++;
@@ -234,9 +288,11 @@ export function MatterListClient({
     bindSearchSession(sessionId);
     const restore = (filters: MatterView) => {
       const saved = readSearchHistory(sessionId);
-      setQuery(saved?.query ?? '');
+      const nextQuery = saved?.query ?? '';
+      appliedQueryRef.current = nextQuery;
+      setQuery(nextQuery);
       setSelectedClient(saved?.client);
-      void fetchMatters(saved?.query ?? '', filters, saved?.client);
+      void fetchMatters(nextQuery, filters, saved?.client);
     };
     const initial = {
       kind: initialKind,
@@ -258,8 +314,23 @@ export function MatterListClient({
     };
     // Back navigation can reuse an earlier render's server props.
     const saved = readSearchHistory(sessionId);
-    const hasSearchFilters = Boolean(saved?.query?.trim() || saved?.client);
-    const firstRestore = hasSearchFilters ? setTimeout(onHistory, 0) : undefined;
+    const currentParams = new URLSearchParams(window.location.search);
+    const urlFilters = matterSearchFilters((name) => readParam(currentParams, name));
+    const matchesInitial =
+      saved?.query === '' &&
+      !saved?.client &&
+      urlFilters.kind === initial.kind &&
+      urlFilters.status === initial.status &&
+      urlFilters.courtId === initial.courtId &&
+      urlFilters.incompleteData === initial.incompleteData &&
+      urlFilters.includeArchived === initial.includeArchived &&
+      urlFilters.page === initial.page &&
+      urlFilters.limit === initial.limit;
+    const hasSavedHistory = Boolean(saved?.query?.trim() || saved?.client);
+    const firstRestore =
+      (saved && !matchesInitial) || hasSavedHistory
+        ? setTimeout(onHistory, 0)
+        : undefined;
     if (!saved) syncHistory('', initial);
     window.addEventListener('popstate', onHistory);
     return () => {
@@ -269,10 +340,11 @@ export function MatterListClient({
       window.removeEventListener('popstate', onHistory);
     };
   }, [cancelClientSearch, cancelMatterSearch, closeClientPicker, fetchClientOptions, fetchMatters, initialCourtId, initialIncludeArchived,
-    initialIncompleteData, initialKind, initialLimit, initialPage, initialStatus, sessionId, syncHistory]);
+    initialIncompleteData, initialKind, initialLimit, initialMatters.length, initialPage, initialStatus, sessionId, syncHistory]);
 
   const handleSearchSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    appliedQueryRef.current = query;
     void fetchMatters(query, { ...view, page: 1 }, selectedClient);
   };
 
@@ -289,7 +361,7 @@ export function MatterListClient({
       }
       void fetchClientOptions('', 1, nextScope);
     }
-    void fetchMatters(query, { ...filters, page: 1 }, client);
+    void fetchMatters(appliedQueryRef.current, { ...filters, page: 1 }, client);
   };
 
   const handleKindChange = (kind?: MatterKind) => applyFilters({ ...view, kind });
@@ -300,10 +372,11 @@ export function MatterListClient({
 
   const handleClientChange = (client?: ClientOption) => {
     setSelectedClient(client);
-    void fetchMatters(query, { ...view, page: 1 }, client);
+    void fetchMatters(appliedQueryRef.current, { ...view, page: 1 }, client);
   };
 
   const handleClearFilters = () => {
+    appliedQueryRef.current = '';
     setQuery('');
     setSelectedClient(undefined);
     closeClientPicker();
@@ -313,7 +386,7 @@ export function MatterListClient({
   };
 
   const handlePageChange = (page: number) => {
-    void fetchMatters(query, { ...view, page }, selectedClient);
+    void fetchMatters(appliedQueryRef.current, { ...view, page }, selectedClient);
   };
 
   const hasActiveFilters = Boolean(

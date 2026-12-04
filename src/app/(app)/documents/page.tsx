@@ -8,7 +8,8 @@ import { listDocuments } from '@/modules/documents/document-service';
 import { DocumentType, type DocumentDTO } from '@/modules/documents/document-types';
 import { listSelectableMatters } from '@/modules/productivity';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
-import { searchParties } from '@/modules/parties/service';
+import { getClientProfile, searchParties } from '@/modules/parties/service';
+import { getMatter } from '@/modules/matters/matter-service';
 import { readParam } from '@/lib/search-params';
 import { DocumentsView } from '@/components/documents/documents-view';
 import type { SelectablePartyOption } from '@/components/documents/document-ui-helpers';
@@ -102,11 +103,43 @@ export default async function DocumentsPage({ searchParams }: DocumentsPageProps
     initialPage = docsResult.page;
     initialTotalPages = Math.max(1, docsResult.totalPages);
     selectableMatters = matters;
+    if (matterId && canReadClientData && !selectableMatters.some((m) => m.id === matterId)) {
+      const selectedMatter = await getMatter(matterId, actor).catch(() => null);
+      if (selectedMatter) {
+        selectableMatters = [
+          {
+            id: selectedMatter.id,
+            fileCode: selectedMatter.fileCode,
+            title: selectedMatter.title,
+            status: selectedMatter.status,
+            proceedings: (selectedMatter.proceedings ?? [])
+              .filter((pr) => !pr.archivedAt)
+              .map((pr) => ({
+                id: pr.id,
+                label: `${pr.courtName} — ${pr.numberText && pr.yearLabel ? `${pr.numberText}/${pr.yearLabel}` : 'قيد مسودة'}`,
+                courtId: pr.courtId,
+                courtName: pr.courtName,
+              })),
+          },
+          ...selectableMatters,
+        ];
+      }
+    }
     selectableParties = partiesResult.parties.map((party) => ({
       id: party.id,
       name: party.name,
       kind: party.kind,
     }));
+    if (partyId && canReadClientData && !selectableParties.some((p) => p.id === partyId)) {
+      const selectedParty = await getClientProfile(actor, partyId).catch(() => null);
+      if (selectedParty) {
+        selectableParties.unshift({
+          id: selectedParty.id,
+          name: selectedParty.name,
+          kind: selectedParty.kind,
+        });
+      }
+    }
   } catch (error) {
     if (error instanceof AuthorizationError) {
       return (

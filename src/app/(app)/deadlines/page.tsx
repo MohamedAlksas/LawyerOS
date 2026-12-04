@@ -49,10 +49,19 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
   let initialError: string | undefined;
 
   try {
-    const [deadlines, matters] = await Promise.all([
-      listDeadlines(actor, { includeClosed: true }),
+    const [activeDeadlines, allDeadlines, matters] = await Promise.all([
+      listDeadlines(actor, { includeClosed: false, limit: 100 }),
+      listDeadlines(actor, { includeClosed: true, limit: 100 }),
       listSelectableMatters(actor),
     ]);
+    const seenIds = new Set<string>();
+    const deadlines: DeadlineDTO[] = [];
+    for (const d of [...activeDeadlines, ...allDeadlines]) {
+      if (!seenIds.has(d.id)) {
+        seenIds.add(d.id);
+        deadlines.push(d);
+      }
+    }
     initialDeadlines = deadlines;
     selectableMatters = matters;
 

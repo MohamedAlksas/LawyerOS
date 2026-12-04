@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Readable } from 'node:stream';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { Prisma } from '@prisma/client';
 import nextConfig from '../../next.config';
@@ -37,7 +41,14 @@ import { GET as agendaGet } from '@/app/api/agenda/route';
 import { GET as deadlinesGet } from '@/app/api/deadlines/route';
 import { GET as tasksGet } from '@/app/api/tasks/route';
 import { GET as documentsGet } from '@/app/api/documents/route';
-import { GET as documentContentGet } from '@/app/api/documents/[id]/content/route';
+import {
+  GET as documentContentGet,
+  HEAD as documentContentHead,
+  POST as documentContentPost,
+  PUT as documentContentPut,
+  PATCH as documentContentPatch,
+  DELETE as documentContentDelete,
+} from '@/app/api/documents/[id]/content/route';
 import { extractRawTokens, getUserCredentialVersionByEmail } from '@/modules/identity/credential-version';
 import { sanitizeAuditPayload } from '@/lib/audit';
 import {
@@ -66,10 +77,28 @@ import { hearingError, isSerializationOrDeadlockError } from '@/modules/scheduli
 import { reminderError } from '@/modules/reminders/reminder-errors';
 import { productivityError } from '@/modules/productivity/productivity-errors';
 import { documentError } from '@/modules/documents/document-errors';
-import { addCairoDays, CalendarValidationError } from '@/lib/cairo-date';
+import {
+  addCairoDays,
+  CalendarValidationError,
+  formatUtcDateToIsoDate,
+  isCairoDateOverdue,
+  validateOptionalCalendarTime,
+} from '@/lib/cairo-date';
+import { normalizeArabicText } from '@/lib/normalization';
+import {
+  EnvironmentValidationError,
+  isWorkerDispatchDisabled,
+  validateEnv,
+} from '@/lib/env';
+import { createLocalDocumentStorage } from '@/modules/documents/document-storage';
+import { DocumentValidationError, MAX_DOCUMENT_BYTES } from '@/modules/documents/document-types';
+import { selectNextScheduledReminderRule } from '@/modules/reminders/reminder-outbox';
+import { bindSearchSession, clearSearchSessionStore, writeSearchHistory } from '@/lib/search-session-store';
 import { SchedulingValidationError } from '@/modules/scheduling/hearing-types';
 import { financeError } from '@/modules/finance/finance-errors';
+import { applyLineToBucket, emptyBucket } from '@/modules/finance/finance-service';
 import { statusFromFinanceErrorCode } from '@/modules/finance/finance-http';
+import { confirmDeadlineSchema } from '@/modules/scheduling/deadline-types';
 
 describe('Audit fixes unit regressions', () => {
   describe('extractRawTokens', () => {
@@ -579,6 +608,202 @@ describe('Audit fixes unit regressions', () => {
       );
       expect(contentVersionRes.status).toBe(400);
       expect(authorizeDownloadMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Remediation regression unit checks', () => {
+    it('redacts idNumber, Buffer/Uint8Array, non-finite numbers, and drops undefined entries in sanitizeAuditPayload', () => {
+      const sanitized = sanitizeAuditPayload({
+        idNumber: '29901011234567',
+        rawBytes: Buffer.from('secret-pdf'),
+        typedBytes: new Uint8Array([1, 2, 3]),
+        badFloat: Number.NaN,
+        infFloat: Number.POSITIVE_INFINITY,
+        omitted: undefined,
+        kept: 'ok',
+      }) as Record<string, unknown>;
+
+      expect(sanitized.idNumber).toBe('[REDACTED_SECRET]');
+      expect(sanitized.rawBytes).toBe('[REDACTED_BINARY]');
+      expect(sanitized.typedBytes).toBe('[REDACTED_BINARY]');
+      expect(sanitized.badFloat).toBeNull();
+      expect(sanitized.infFloat).toBeNull();
+      expect('omitted' in sanitized).toBe(false);
+      expect(sanitized.kept).toBe('ok');
+    });
+
+    it('rejects non-finite numbers and binary buffers in canonicalizeJson and normalizes -0 to 0', () => {
+      expect(() => canonicalizeJson({ amount: Number.NaN })).toThrow(/finite/);
+      expect(() => canonicalizeJson({ amount: Number.POSITIVE_INFINITY })).toThrow(/finite/);
+      expect(() => canonicalizeJson({ bytes: Buffer.from('abc') })).toThrow(/Binary buffer/);
+      expect(canonicalizeJson({ zero: -0 })).toBe('{"zero":0}');
+    });
+
+    it('handles invalid Date and trims input in Cairo date helpers', () => {
+      expect(formatUtcDateToIsoDate(new Date('invalid'))).toBeNull();
+      expect(isCairoDateOverdue(' 2020-01-01 ', ' 2026-06-01 ')).toBe(true);
+    });
+
+    it('strips directional formatting and zero-width marks in normalizeArabicText', () => {
+      const dirty = 'أحمد\u200F \u061Cمحمد\u202A علي\uFEFF';
+      expect(normalizeArabicText(dirty)).toBe('احمد محمد علي');
+    });
+
+    it('validates RESTORE_MODE strings strictly in validateEnv and fails closed in isWorkerDispatchDisabled', () => {
+      expect(isWorkerDispatchDisabled({ RESTORE_MODE: 'invalid-yes' })).toBe(true);
+      expect(isWorkerDispatchDisabled({ RESTORE_MODE: 'false', REMINDER_DISPATCH_DISABLED: '0' })).toBe(false);
+      expect(() =>
+        validateEnv({
+          NODE_ENV: 'development',
+          DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/law_dev',
+          BETTER_AUTH_SECRET: 'synthetic_development_secret_32_bytes_minimum_length_required',
+          RESTORE_MODE: 'yes',
+        })
+      ).toThrowError(EnvironmentValidationError);
+    });
+
+    it('maps Prisma P2025 to CONCURRENCY_CONFLICT in hearingError and financeError', () => {
+      const p2025 = new Prisma.PrismaClientKnownRequestError('Record not found', {
+        code: 'P2025',
+        clientVersion: 'test',
+      });
+      for (const mapper of [hearingError, financeError]) {
+        const mapped = mapper(p2025);
+        expect(mapped.success).toBe(false);
+        if (!mapped.success) {
+          expect(mapped.code).toBe('CONCURRENCY_CONFLICT');
+        }
+      }
+    });
+
+    it('writeSearchHistory safely no-ops when window is undefined', () => {
+      bindSearchSession('ssr-session');
+      try {
+        expect(() =>
+          writeSearchHistory('ssr-session', { query: 'test' }, new URLSearchParams())
+        ).not.toThrow();
+      } finally {
+        clearSearchSessionStore();
+      }
+    });
+
+    it('selects next future reminder rule for short-notice events without backfilling expired offsets', () => {
+      const rules = [
+        { id: 'r7', dayOffset: 7, reminderTime: '09:00' },
+        { id: 'r3', dayOffset: 3, reminderTime: '09:00' },
+        { id: 'r1', dayOffset: 1, reminderTime: '09:00' },
+      ];
+      // Hearing on 2027-06-15 created on 2027-06-13 12:00Z (after offset_7 and offset_3, before offset_1)
+      const selected = selectNextScheduledReminderRule(
+        '2027-06-15',
+        rules,
+        new Date('2027-06-13T12:00:00.000Z')
+      );
+      expect(selected?.rule.dayOffset).toBe(1);
+
+      // Urgent same-day hearing created after all offsets fall back cleanly to closest offset (r1), not r7
+      const urgent = selectNextScheduledReminderRule(
+        '2027-06-15',
+        rules,
+        new Date('2027-06-15T12:00:00.000Z')
+      );
+      expect(urgent?.rule.dayOffset).toBe(1);
+    });
+
+    it('classifies quarantine streams > MAX_DOCUMENT_BYTES as PAYLOAD_TOO_LARGE even when expectedSizeBytes is smaller', async () => {
+      const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-storage-remed-'));
+      try {
+        const storage = createLocalDocumentStorage(tempRoot);
+        const key = storage.generateQuarantineKey('attempt-1', '.pdf');
+        const oversizedChunk = Buffer.alloc(MAX_DOCUMENT_BYTES + 1024, 0x25);
+        await expect(
+          storage.writeQuarantineStream(key, Readable.from([oversizedChunk]), 1024)
+        ).rejects.toMatchObject({
+          name: DocumentValidationError.name,
+          reasonCode: 'PAYLOAD_TOO_LARGE',
+        });
+      } finally {
+        fs.rmSync(tempRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('rejects contradictory lawyerReviewed/confirmationAccepted booleans in confirmDeadlineSchema', () => {
+      const base = {
+        deadlineId: '00000000-0000-4000-8000-000000000001',
+        expectedVersion: 1,
+        dueDate: '2026-12-20',
+        source: 'قانون المرافعات',
+        basisNotes: 'تمت المراجعة اليدوية',
+        idempotencyKey: 'k1',
+      };
+      expect(
+        confirmDeadlineSchema.safeParse({ ...base, lawyerReviewed: false, confirmationAccepted: true }).success
+      ).toBe(false);
+      expect(
+        confirmDeadlineSchema.safeParse({ ...base, lawyerReviewed: true, confirmationAccepted: false }).success
+      ).toBe(false);
+      expect(
+        confirmDeadlineSchema.safeParse({ ...base, lawyerReviewed: true, confirmationAccepted: true }).success
+      ).toBe(true);
+    });
+
+    it('masks surrogate-pair strings safely in sanitizeAuditPayload without splitting code points', () => {
+      const sanitized = sanitizeAuditPayload({
+        number: 'AB😀CD',
+      }) as Record<string, unknown>;
+      expect(sanitized.number).toBe('****B😀CD');
+      expect(Number.isNaN((sanitized.number as string).codePointAt(5))).toBe(false);
+    });
+
+    it('uses hearingDate error key in validateOptionalCalendarTime when fieldName is hearingTime', () => {
+      expect(() => validateOptionalCalendarTime('2026-02-30', '10:00', 'hearingTime')).toThrowError(
+        expect.objectContaining({
+          fieldErrors: { hearingDate: expect.any(String) },
+        })
+      );
+    });
+
+    it('applies private no-store and frame headers to /settings and nested /api/documents/*/content/* paths', async () => {
+      const rules = await nextConfig.headers!();
+      const hasSettingsNoStore = rules.some(
+        (r) => r.source === '/settings' && r.headers.some((h) => h.key === 'Cache-Control' && h.value === 'private, no-store')
+      );
+      expect(hasSettingsNoStore).toBe(true);
+
+      const pageSecRule = rules.find((r) =>
+        r.headers.some((h) => h.key === 'X-Frame-Options' && h.value === 'DENY')
+      );
+      expect(pageSecRule?.source).toBe('/:path((?!api/documents/[^/]+/content$).*)');
+
+      const apiNoStoreRule = rules.find((r) => r.source.startsWith('/api/:path'));
+      expect(apiNoStoreRule?.source).toBe('/api/:path((?!documents/[^/]+/content$).*)');
+    });
+
+    it('returns 405 with no-store, DENY, and Allow: GET for HEAD and mutating methods on document content route', () => {
+      for (const handler of [
+        documentContentHead,
+        documentContentPost,
+        documentContentPut,
+        documentContentPatch,
+        documentContentDelete,
+      ]) {
+        const res = handler();
+        expect(res.status).toBe(405);
+        expect(res.headers.get('Allow')).toBe('GET');
+        expect(res.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(res.headers.get('X-Frame-Options')).toBe('DENY');
+      }
+    });
+
+    it('keeps feesChargedPiastres and feesCollectedPiastres accurate on REVERSAL and FEE_ADJUSTMENT', () => {
+      const b = emptyBucket();
+      applyLineToBucket(b, 'FEE_RECEIVABLE', 'DEBIT', 10000n, 'FEE_CHARGE');
+      applyLineToBucket(b, 'FEE_RECEIVABLE', 'CREDIT', 4000n, 'FEE_PAYMENT');
+      applyLineToBucket(b, 'FEE_RECEIVABLE', 'CREDIT', 2000n, 'FEE_ADJUSTMENT');
+      applyLineToBucket(b, 'FEE_RECEIVABLE', 'DEBIT', 1000n, 'REVERSAL');
+      expect(b.feeReceivableDebit).toBe(8000n);
+      expect(b.feeReceivableCredit).toBe(3000n);
+      expect(b.feeReceivableDebit - b.feeReceivableCredit).toBe(5000n);
     });
   });
 });

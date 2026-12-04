@@ -45,14 +45,20 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const [layerId] = useState(() => Symbol('tablet-drawer'));
   const isMaintainer = userRole === 'MAINTAINER';
   const prevPathnameRef = useRef(pathname);
+  const shouldRestoreFocusRef = useRef(true);
 
   const handleClose = useCallback(() => {
+    if (isLoggingOut) return;
     setLogoutError(null);
-    setIsLoggingOut(false);
     setShowLogoutConfirm(false);
     onClose();
-  }, [onClose]);
+  }, [onClose, isLoggingOut]);
   const handleCloseRef = useRef(handleClose);
+
+  const handleNavigateClose = useCallback(() => {
+    shouldRestoreFocusRef.current = false;
+    handleClose();
+  }, [handleClose]);
 
   useEffect(() => {
     handleCloseRef.current = handleClose;
@@ -70,6 +76,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   useEffect(() => {
     if (!isOpen) return;
 
+    shouldRestoreFocusRef.current = true;
     const previouslyFocused = triggerRef?.current || (document.activeElement as HTMLElement | null);
     registerModalLayer(layerId, drawerRef.current);
 
@@ -138,10 +145,11 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
       cancelAnimationFrame(frameId);
       document.removeEventListener('keydown', handleKeyDown);
       unregisterModalLayer(layerId);
-      setShowLogoutConfirm(false);
-      requestAnimationFrame(() => {
-        restoreFocus();
-      });
+      if (shouldRestoreFocusRef.current) {
+        requestAnimationFrame(() => {
+          restoreFocus();
+        });
+      }
     };
   }, [isOpen, triggerRef, layerId]);
 
@@ -241,7 +249,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
               href="/"
               data-testid="nav-link-home"
               aria-current={isHomeActive ? 'page' : undefined}
-              onNavigate={handleClose}
+              onNavigate={handleNavigateClose}
               className={navItemClass(isHomeActive)}
             >
               <IconDashboard className="w-5 h-5 shrink-0" />
@@ -254,7 +262,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/today"
                   data-testid="nav-link-today"
                   aria-current={isTodayActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isTodayActive)}
                 >
                   <IconToday className="w-5 h-5 shrink-0" />
@@ -265,7 +273,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/agenda"
                   data-testid="nav-link-agenda"
                   aria-current={isAgendaActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isAgendaActive)}
                 >
                   <IconCalendar className="w-5 h-5 shrink-0" />
@@ -276,7 +284,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/tasks"
                   data-testid="nav-link-tasks"
                   aria-current={isTasksActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isTasksActive)}
                 >
                   <IconTask className="w-5 h-5 shrink-0" />
@@ -287,7 +295,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/deadlines"
                   data-testid="nav-link-deadlines"
                   aria-current={isDeadlinesActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isDeadlinesActive)}
                 >
                   <IconDeadline className="w-5 h-5 shrink-0" />
@@ -298,7 +306,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/matters"
                   data-testid="nav-link-matters"
                   aria-current={isMattersActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isMattersActive)}
                 >
                   <IconFolder className="w-5 h-5 shrink-0" />
@@ -309,7 +317,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/parties"
                   data-testid="nav-link-parties"
                   aria-current={isPartiesActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isPartiesActive)}
                 >
                   <IconUsers className="w-5 h-5 shrink-0" />
@@ -320,7 +328,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/documents"
                   data-testid="nav-link-documents"
                   aria-current={isDocumentsActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isDocumentsActive)}
                 >
                   <IconDocument className="w-5 h-5 shrink-0" />
@@ -331,7 +339,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/finance"
                   data-testid="nav-link-finance"
                   aria-current={isFinanceActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isFinanceActive)}
                 >
                   <IconWallet className="w-5 h-5 shrink-0" />
@@ -342,7 +350,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/settings/security"
                   data-testid="nav-link-security"
                   aria-current={isSecurityActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isSecurityActive)}
                 >
                   <IconShield className="w-5 h-5 shrink-0" />
@@ -353,7 +361,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/search"
                   data-testid="nav-link-search"
                   aria-current={isSearchActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isSearchActive)}
                 >
                   <IconSearch className="w-5 h-5 shrink-0" />
@@ -364,7 +372,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   href="/settings/reference"
                   data-testid="nav-link-reference"
                   aria-current={isReferenceActive ? 'page' : undefined}
-                  onNavigate={handleClose}
+                  onNavigate={handleNavigateClose}
                   className={navItemClass(isReferenceActive)}
                 >
                   <IconSettings className="w-5 h-5 shrink-0" />

@@ -214,7 +214,7 @@ export interface RecordHearingResultInput {
   nextHearingTime?: string | null;
   tasks?: RecordHearingResultTaskInput[];
   decisionDocumentId?: string | null;
-  proceedingStatusUpdate?: ProceedingStatus | null;
+  proceedingStatusUpdate?: null;
   idempotencyKey?: string;
 }
 
@@ -289,8 +289,8 @@ export const scheduleHearingSchema = z.object({
   purpose: z.string().trim().max(200, 'الغرض من الجلسة لا يتجاوز 200 حرف').nullable().optional(),
   hearingPurpose: z.string().trim().max(200, 'الغرض من الجلسة لا يتجاوز 200 حرف').nullable().optional(),
   rollNumber: z.string().trim().max(50, 'رقم الرول لا يتجاوز 50 حرف').nullable().optional(),
-  courtName: z.string().nullable().optional(),
-  circuit: z.string().nullable().optional(),
+  courtName: z.string().trim().max(200).nullable().optional(),
+  circuit: z.string().trim().max(200).nullable().optional(),
   idempotencyKey: z.string().trim().min(1).max(100),
 }).strict();
 
@@ -306,8 +306,8 @@ export const recordHearingResultNextHearingSchema = z.object({
   hearingTime: z.string().nullable().optional(),
   courtHall: z.string().trim().max(100).nullable().optional(),
   locationRoom: z.string().trim().max(100).nullable().optional(),
-  courtName: z.string().nullable().optional(),
-  circuit: z.string().nullable().optional(),
+  courtName: z.string().trim().max(200).nullable().optional(),
+  circuit: z.string().trim().max(200).nullable().optional(),
   purpose: z.string().trim().max(200).nullable().optional(),
   rollNumber: z.string().trim().max(50).nullable().optional(),
 }).strict();
@@ -315,9 +315,9 @@ export const recordHearingResultNextHearingSchema = z.object({
 export const recordHearingResultSchema = z.object({
   hearingId: z.string().uuid('معرف الجلسة غير صالح'),
   expectedVersion: z.number().int().min(1, 'رقم الإصدار غير صالح'),
-  decision: z.string().trim().optional(),
-  decisionText: z.string().trim().optional(),
-  courtDecision: z.string().trim().optional(),
+  decision: z.string().trim().max(5000, 'منطوق القرار لا يتجاوز 5000 حرف').optional(),
+  decisionText: z.string().trim().max(5000, 'منطوق القرار لا يتجاوز 5000 حرف').optional(),
+  courtDecision: z.string().trim().max(5000, 'منطوق القرار لا يتجاوز 5000 حرف').optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
   attendance: z.string().trim().max(500).nullable().optional(),
   notes: z.string().trim().max(2000).nullable().optional(),
@@ -345,8 +345,8 @@ export const rescheduleHearingSchema = z.object({
   reason: z.string().trim().min(1, 'سبب إعادة الجدولة مطلوب').max(500, 'السبب لا يتجاوز 500 حرف'),
   courtHall: z.string().trim().max(100).nullable().optional(),
   locationRoom: z.string().trim().max(100).nullable().optional(),
-  courtName: z.string().nullable().optional(),
-  circuit: z.string().nullable().optional(),
+  courtName: z.string().trim().max(200).nullable().optional(),
+  circuit: z.string().trim().max(200).nullable().optional(),
   purpose: z.string().trim().max(200).nullable().optional(),
   rollNumber: z.string().trim().max(50).nullable().optional(),
   taskChanges: z
@@ -378,11 +378,11 @@ export const correctHearingResultSchema = z.object({
   hearingId: z.string().uuid('معرف الجلسة غير صالح'),
   expectedVersion: z.number().int().min(1).optional(),
   currentResultId: z.string().uuid().optional(),
-  reason: z.string().trim().optional(),
-  correctionReason: z.string().trim().optional(),
-  decision: z.string().trim().optional(),
-  decisionText: z.string().trim().optional(),
-  courtDecision: z.string().trim().optional(),
+  reason: z.string().trim().max(1000, 'سبب تصويب القرار لا يتجاوز 1000 حرف').optional(),
+  correctionReason: z.string().trim().max(1000, 'سبب تصويب القرار لا يتجاوز 1000 حرف').optional(),
+  decision: z.string().trim().max(5000, 'منطوق القرار لا يتجاوز 5000 حرف').optional(),
+  decisionText: z.string().trim().max(5000, 'منطوق القرار لا يتجاوز 5000 حرف').optional(),
+  courtDecision: z.string().trim().max(5000, 'منطوق القرار لا يتجاوز 5000 حرف').optional(),
   summary: z.string().trim().max(1000).nullable().optional(),
   attendance: z.string().trim().max(500).nullable().optional(),
   notes: z.string().trim().max(2000).nullable().optional(),

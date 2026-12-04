@@ -292,7 +292,7 @@ async function loadFeeAgreementsDTO(
   const rows = await tx.feeAgreement.findMany({
     where,
     include: {
-      matter: { select: { fileCode: true, title: true } },
+      matter: { select: { fileCode: true, title: true, status: true, archivedAt: true } },
       clientMatterParty: {
         select: {
           partyId: true,
@@ -317,6 +317,7 @@ async function loadFeeAgreementsDTO(
     matterId: ag.matterId,
     matterFileCode: ag.matter.fileCode,
     matterTitle: ag.matter.title,
+    matterArchived: ag.matter.archivedAt !== null || ag.matter.status === 'ARCHIVED',
     clientMatterPartyId: ag.clientMatterPartyId,
     clientPartyId: ag.clientMatterParty.partyId,
     clientName: ag.clientMatterParty.party.name,
@@ -366,7 +367,7 @@ async function loadTransactionsDTO(
   const rows = await tx.moneyTransaction.findMany({
     where,
     include: {
-      matter: { select: { fileCode: true, title: true } },
+      matter: { select: { fileCode: true, title: true, status: true, archivedAt: true } },
       payerParty: { select: { name: true } },
       receipt: { select: { id: true, receiptNumber: true } },
       lines: {
@@ -495,7 +496,7 @@ interface AccountBucketTotals {
   clientAdvanceDebit: bigint;
 }
 
-function emptyBucket(): AccountBucketTotals {
+export function emptyBucket(): AccountBucketTotals {
   return {
     feeReceivableDebit: 0n,
     feeReceivableCredit: 0n,
@@ -506,15 +507,36 @@ function emptyBucket(): AccountBucketTotals {
   };
 }
 
-function applyLineToBucket(
+export function applyLineToBucket(
   bucket: AccountBucketTotals,
   accountType: MoneyAccountType,
   side: 'DEBIT' | 'CREDIT',
-  amount: bigint
+  amount: bigint,
+  txKind?: string
 ): void {
   if (accountType === 'FEE_RECEIVABLE') {
-    if (side === 'DEBIT') bucket.feeReceivableDebit += amount;
-    else bucket.feeReceivableCredit += amount;
+    if (
+      txKind === 'FEE_CHARGE' ||
+      txKind === 'OPENING_BALANCE' ||
+      txKind === 'FEE_ADJUSTMENT'
+    ) {
+      if (side === 'DEBIT') bucket.feeReceivableDebit += amount;
+      else bucket.feeReceivableDebit -= amount;
+    } else if (
+      txKind === 'FEE_PAYMENT' ||
+      txKind === 'ADVANCE_TO_FEE' ||
+      txKind === 'MIXED_RECEIPT'
+    ) {
+      if (side === 'CREDIT') bucket.feeReceivableCredit += amount;
+      else bucket.feeReceivableCredit -= amount;
+    } else if (txKind === 'REVERSAL' || txKind === 'REFUND') {
+      // Reversing a charge credits FEE_RECEIVABLE; reversing a collection debits it.
+      if (side === 'CREDIT') bucket.feeReceivableDebit -= amount;
+      else bucket.feeReceivableCredit -= amount;
+    } else {
+      if (side === 'DEBIT') bucket.feeReceivableDebit += amount;
+      else bucket.feeReceivableCredit += amount;
+    }
   } else if (accountType === 'EXPENSE_RECEIVABLE') {
     if (side === 'DEBIT') bucket.expenseReceivableDebit += amount;
     else bucket.expenseReceivableCredit += amount;
@@ -550,6 +572,7 @@ async function computeMatterFinanceSummaryInternal(
     },
     include: {
       account: { select: { type: true } },
+      transaction: { select: { kind: true } },
     },
   });
 
@@ -557,10 +580,22 @@ async function computeMatterFinanceSummaryInternal(
   const perClientBuckets = new Map<string, AccountBucketTotals>();
 
   for (const line of postedLines) {
-    applyLineToBucket(matterBucket, line.account.type, line.side, line.amountPiastres);
+    applyLineToBucket(
+      matterBucket,
+      line.account.type,
+      line.side,
+      line.amountPiastres,
+      line.transaction.kind
+    );
     if (line.clientMatterPartyId) {
       const cb = perClientBuckets.get(line.clientMatterPartyId) ?? emptyBucket();
-      applyLineToBucket(cb, line.account.type, line.side, line.amountPiastres);
+      applyLineToBucket(
+        cb,
+        line.account.type,
+        line.side,
+        line.amountPiastres,
+        line.transaction.kind
+      );
       perClientBuckets.set(line.clientMatterPartyId, cb);
     }
   }
@@ -594,6 +629,7 @@ async function computeMatterFinanceSummaryInternal(
     matterId: matter.id,
     matterFileCode: matter.fileCode,
     matterTitle: matter.title,
+    matterArchived: matter.archivedAt !== null || matter.status === 'ARCHIVED',
     matterStatus: matter.status,
     currency: EGP_CURRENCY,
     feesChargedPiastres: matterBucket.feeReceivableDebit.toString(),
@@ -1808,14 +1844,17 @@ export async function getClientStatement(
 
       const postedLines = await tx.moneyLine.findMany({
         where: lineWhere,
-        include: { account: { select: { type: true } } },
+        include: {
+          account: { select: { type: true } },
+          transaction: { select: { kind: true } },
+        },
       });
 
       const bucket = emptyBucket();
       const txIds = new Set<string>();
       for (const l of postedLines) {
         txIds.add(l.transactionId);
-        applyLineToBucket(bucket, l.account.type, l.side, l.amountPiastres);
+        applyLineToBucket(bucket, l.account.type, l.side, l.amountPiastres, l.transaction.kind);
       }
 
       const chargeWhere: Prisma.FeeChargeWhereInput = {
@@ -1935,21 +1974,29 @@ export async function listFinanceOverview(
           Array<{
             account_type: MoneyAccountType;
             side: 'DEBIT' | 'CREDIT';
+            tx_kind: string;
             total_piastres: string;
           }>
         >`
           SELECT ma."type"::text AS account_type,
                  ml."side"::text AS side,
+                 mt."kind"::text AS tx_kind,
                  COALESCE(SUM(ml."amount_piastres"), 0)::text AS total_piastres
           FROM public."money_line" ml
           JOIN public."money_account" ma ON ma."id" = ml."account_id"
           JOIN public."money_transaction" mt ON mt."id" = ml."transaction_id"
           WHERE mt."status" = 'POSTED'::"MoneyTransactionStatus"
-          GROUP BY ma."type"::text, ml."side"::text
+          GROUP BY ma."type"::text, ml."side"::text, mt."kind"::text
         `;
         const bucket = emptyBucket();
         for (const row of groupedTotals) {
-          applyLineToBucket(bucket, row.account_type, row.side, BigInt(row.total_piastres));
+          applyLineToBucket(
+            bucket,
+            row.account_type,
+            row.side,
+            BigInt(row.total_piastres),
+            row.tx_kind
+          );
         }
         totals = {
           feesChargedPiastres: bucket.feeReceivableDebit.toString(),
@@ -2060,13 +2107,16 @@ export async function listFinanceOverview(
         ...(qOrConditions.length > 0 ? { OR: qOrConditions } : {}),
       };
 
-      const skip = (params.page - 1) * params.limit;
       let totalAgreements: number;
+      let effectivePage: number;
       let agreements: FeeAgreementDTO[];
       let openCharges: FeeChargeDTO[];
 
       if (selectedMatterSummary && !qRaw) {
         totalAgreements = selectedMatterSummary.agreements.length;
+        const totalPages = Math.max(1, Math.ceil(totalAgreements / params.limit));
+        effectivePage = Math.min(params.page, totalPages);
+        const skip = (effectivePage - 1) * params.limit;
         agreements = selectedMatterSummary.agreements.slice(skip, skip + params.limit);
         openCharges = selectedMatterSummary.charges
           .filter((c) => BigInt(c.remainingPiastres) > 0n)
@@ -2121,6 +2171,9 @@ export async function listFinanceOverview(
         const whereSql = Prisma.join(sqlConditions, ' AND ');
 
         const count = await tx.feeAgreement.count({ where: agreementWhere });
+        const totalPages = Math.max(1, Math.ceil(count / params.limit));
+        effectivePage = Math.min(params.page, totalPages);
+        const skip = (effectivePage - 1) * params.limit;
         const pagedAgreements = await loadFeeAgreementsDTO(tx, agreementWhere, {
           skip,
           take: params.limit,
@@ -2301,7 +2354,7 @@ export async function listFinanceOverview(
         openCharges,
         recentTransactions,
         selectedMatterSummary,
-        page: params.page,
+        page: effectivePage,
         limit: params.limit,
         totalAgreements,
       };

@@ -3217,6 +3217,10 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
     const client = await pool.connect();
     try {
+      await client.query(
+        'DELETE FROM "verification" WHERE value = $1 OR identifier LIKE $2',
+        [provisionedOwner.userId, '2fa-cred-ver-%']
+      );
       await client.query(`
         CREATE OR REPLACE FUNCTION fail_companion_insert() RETURNS trigger AS $$
         BEGIN

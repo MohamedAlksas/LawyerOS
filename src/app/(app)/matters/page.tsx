@@ -1,4 +1,5 @@
 import React from 'react';
+import { redirect } from 'next/navigation';
 import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
@@ -37,6 +38,17 @@ export default async function MattersPage({ searchParams }: MattersPageProps) {
   }
 
   const filters = matterSearchFilters((name) => readParam(params, name));
+  if (params.query !== undefined || params.q !== undefined) {
+    const sp = new URLSearchParams();
+    if (filters.kind) sp.set('kind', filters.kind);
+    if (filters.status) sp.set('status', filters.status);
+    if (filters.courtId) sp.set('courtId', filters.courtId);
+    if (filters.incompleteData) sp.set('incompleteData', 'true');
+    if (filters.includeArchived) sp.set('includeArchived', 'true');
+    if (filters.page > 1) sp.set('page', String(filters.page));
+    const qs = sp.toString();
+    redirect(qs ? `/matters?${qs}` : '/matters');
+  }
   const includeArchived = filters.includeArchived || filters.status === 'ARCHIVED';
 
   const [courtsResult, clientsResult] = await Promise.allSettled([

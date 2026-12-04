@@ -322,7 +322,11 @@ export function CommunicationNotesSection({
                 type="checkbox"
                 data-testid="note-follow-up-checkbox"
                 checked={followUpRequired}
-                onChange={(e) => setFollowUpRequired(e.target.checked)}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setFollowUpRequired(checked);
+                  if (!checked) setFollowUpDate('');
+                }}
                 className="w-4 h-4 text-[#14566B] focus:ring-[#14566B] rounded"
               />
               <span className="text-xs font-medium text-[#172A35]">

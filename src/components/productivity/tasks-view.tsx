@@ -127,11 +127,20 @@ export function TasksView({
   const cancelDialogRef = useRef<HTMLDivElement>(null);
   const cancelReasonInputRef = useRef<HTMLTextAreaElement>(null);
 
+  const isTaskModalDirty = editingTask
+    ? title !== editingTask.title ||
+      details !== (editingTask.details ?? '') ||
+      dueDate !== (editingTask.dueDate ?? '') ||
+      dueTime !== (editingTask.dueTime ?? '') ||
+      priority !== editingTask.priority ||
+      editStatus !== (editingTask.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'OPEN')
+    : Boolean(title || details || dueDate || dueTime);
+
   const createDirty =
     isFrozenCreateRetry ||
     Boolean(frozenUpdateTaskId) ||
     Boolean(frozenCancelRequest) ||
-    (isCreateOpen && Boolean(title || details || dueDate || dueTime)) ||
+    (isCreateOpen && isTaskModalDirty) ||
     (Boolean(cancelTarget) && Boolean(cancelReason));
   const hasPendingOperations =
     isSubmittingCreate ||
@@ -230,18 +239,43 @@ export function TasksView({
     setIsLoading(true);
     setLoadError(null);
     try {
-      const sp = new URLSearchParams({ includeCompleted: 'true' });
-      if (lockedMatterId) sp.set('matterId', lockedMatterId);
-      const res = await fetch(`/api/tasks?${sp.toString()}`, { cache: 'no-store', signal: controller.signal });
-      const body = (await res.json().catch(() => null)) as ActionResult<TaskItemDTO[]> | null;
-      if (isAuthFailureResponse(res, body && !body.success ? body.code : undefined) && typeof window !== 'undefined') {
+      const activeSp = new URLSearchParams({ includeCompleted: 'false', limit: '100' });
+      const allSp = new URLSearchParams({ includeCompleted: 'true', limit: '100' });
+      if (lockedMatterId) {
+        activeSp.set('matterId', lockedMatterId);
+        allSp.set('matterId', lockedMatterId);
+      }
+      const [activeRes, allRes] = await Promise.all([
+        fetch(`/api/tasks?${activeSp.toString()}`, { cache: 'no-store', signal: controller.signal }),
+        fetch(`/api/tasks?${allSp.toString()}`, { cache: 'no-store', signal: controller.signal }),
+      ]);
+      const [activeBody, allBody] = (await Promise.all([
+        activeRes.json().catch(() => null),
+        allRes.json().catch(() => null),
+      ])) as [ActionResult<TaskItemDTO[]> | null, ActionResult<TaskItemDTO[]> | null];
+      if (
+        (isAuthFailureResponse(activeRes, activeBody && !activeBody.success ? activeBody.code : undefined) ||
+          isAuthFailureResponse(allRes, allBody && !allBody.success ? allBody.code : undefined)) &&
+        typeof window !== 'undefined'
+      ) {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
       }
       if (seq !== refreshSeqRef.current) return;
-      if (!res.ok || !body || !body.success) {
-        throw new Error(body && !body.success ? body.error : 'تعذر تحميل قائمة المهام من الخادم.');
+      if (!activeRes.ok || !activeBody || !activeBody.success) {
+        throw new Error(activeBody && !activeBody.success ? activeBody.error : 'تعذر تحميل قائمة المهام من الخادم.');
       }
-      setTasks(body.data);
+      if (!allRes.ok || !allBody || !allBody.success) {
+        throw new Error(allBody && !allBody.success ? allBody.error : 'تعذر تحميل قائمة المهام من الخادم.');
+      }
+      const seenIds = new Set<string>();
+      const merged: TaskItemDTO[] = [];
+      for (const item of [...activeBody.data, ...allBody.data]) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          merged.push(item);
+        }
+      }
+      setTasks(merged);
       setConflictNotice(null);
     } catch (err) {
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;

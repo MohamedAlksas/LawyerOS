@@ -233,7 +233,7 @@ export function DocumentDetailView({
     }
   }
 
-  const isArchived = Boolean(docState.archivedAt);
+  const isArchived = Boolean(docState.archivedAt || docState.parentArchived);
   const isReadOnly = isArchived || !canWriteDocuments;
   const isMetadataDirty = !isSameMetadata(draft, docState);
 
@@ -543,6 +543,7 @@ export function DocumentDetailView({
           }
           return {
             ...prev,
+            ...(failure.isConcurrencyConflict ? makeFreshVersionKeys() : {}),
             status: failure.status,
             errorMessage: failure.message,
             isConcurrencyConflict: failure.isConcurrencyConflict,
@@ -1256,11 +1257,6 @@ export function DocumentDetailView({
                     )}
                     <span>{previewVersion.scanStatusLabel}</span>
                   </span>
-                  {previewVersion.scanStatus === 'NOT_SCANNED_POLICY' && (
-                    <span className="text-xs text-[#7A4A00]">
-                      ({UNSCANNED_POLICY_NOTICE_AR})
-                    </span>
-                  )}
                 </div>
               </div>
             )}
@@ -1374,9 +1370,21 @@ export function DocumentDetailView({
               data-testid="document-preview-iframe"
               className="w-full h-[360px] sm:h-[540px] max-h-[70vh] border border-[#D5DFE3] rounded-[6px] bg-white"
             />
-            <p className="text-xs text-[#4D606A]">
-              إذا تعذّر عرض ملف <bdi dir="ltr">PDF</bdi> داخل المتصفح، يمكنك فتح المعاينة في تبويب جديد أو استخدام زر «تحميل النسخة الرقمية» أعلاه بعد التحقق من الجلسة.
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4D606A]">
+              <p>
+                قد يمنع النظام العرض المباشر لملفات <bdi dir="ltr">PDF</bdi> التي تحتوي على خصائص نشطة أو مضغوطة لحماية الجلسة، وفي هذه الحالة يبدأ التنزيل الآمن بدلاً من المعاينة.
+              </p>
+              {downloadUrl && (
+                <a
+                  href={downloadUrl}
+                  download
+                  className="inline-flex items-center gap-1 font-semibold text-[#14566B] hover:underline shrink-0"
+                >
+                  <IconDownload className="w-3.5 h-3.5" />
+                  <span>فتح / تحميل مباشر</span>
+                </a>
+              )}
+            </div>
           </div>
         ) : (
           <p className="text-sm text-[#4D606A]">
