@@ -100,6 +100,7 @@ export function ScheduleHearingModal({
       pending.current = input;
       draft.keep(input);
       const res = await scheduleHearingAction(input);
+      if (!draft.isCurrent()) return;
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -139,6 +140,7 @@ export function ScheduleHearingModal({
       onSuccess(res.data);
       onClose();
     } catch {
+      if (!draft.isCurrent()) return;
       // Network timeout / unexpected crash: retain input in memory, keep key, enable frozen retry
       setIsFrozenRetry(true);
       setError('تعذر تأكيد الحفظ. يمكنك إعادة محاولة نفس الطلب.');
@@ -174,8 +176,8 @@ export function ScheduleHearingModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            disabled={isSubmitting}
+            onClick={() => { if (!isSubmitting && !isFrozenRetry) onClose(); }}
+            disabled={isSubmitting || isFrozenRetry}
             aria-label="إغلاق النافذة"
             className="p-1.5 text-[#4D606A] hover:text-[#172A35] hover:bg-gray-100 rounded-[6px] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           >
@@ -406,8 +408,8 @@ export function ScheduleHearingModal({
           <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-[#E8EEF1]">
             <button
               type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
+              onClick={() => { if (!isSubmitting && !isFrozenRetry) onClose(); }}
+              disabled={isSubmitting || isFrozenRetry}
               data-testid="schedule-hearing-cancel-button"
               className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >

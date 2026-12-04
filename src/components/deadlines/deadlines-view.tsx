@@ -357,12 +357,21 @@ export function DeadlinesView({
     isSubmittingComplete ||
     isSubmittingCancel;
 
+  const isDraftModalDirty = editingDeadline
+    ? title !== editingDeadline.title ||
+      dueDate !== (editingDeadline.dueDate ?? '') ||
+      dueTime !== (editingDeadline.dueTime ?? '') ||
+      source !== (editingDeadline.source ?? '') ||
+      basisNotes !== (editingDeadline.basisNotes ?? '') ||
+      sourceDocumentId !== (editingDeadline.sourceDocumentId ?? '')
+    : Boolean(title || dueDate || dueTime || source || basisNotes || sourceDocumentId);
+
   const anyDirty =
     isFrozenDraftRetry ||
     isFrozenDateRetry ||
     isFrozenCompleteRetry ||
     Boolean(frozenCancelRequest) ||
-    (isDraftModalOpen && Boolean(title || dueDate || dueTime || source || basisNotes || sourceDocumentId)) ||
+    (isDraftModalOpen && isDraftModalDirty) ||
     (Boolean(changeDateTarget) && Boolean(dateChangeReason)) ||
     (Boolean(completeTarget) && Boolean(completionNotes)) ||
     (Boolean(cancelTarget) && Boolean(cancelReason));
@@ -464,18 +473,43 @@ export function DeadlinesView({
     setIsLoading(true);
     setLoadError(null);
     try {
-      const sp = new URLSearchParams({ includeClosed: 'true' });
-      if (lockedMatterId) sp.set('matterId', lockedMatterId);
-      const res = await fetch(`/api/deadlines?${sp.toString()}`, { cache: 'no-store', signal: controller.signal });
-      const body = (await res.json().catch(() => null)) as ActionResult<DeadlineDTO[]> | null;
-      if (isAuthFailureResponse(res, body && !body.success ? body.code : undefined) && typeof window !== 'undefined') {
+      const activeSp = new URLSearchParams({ includeClosed: 'false', limit: '100' });
+      const allSp = new URLSearchParams({ includeClosed: 'true', limit: '100' });
+      if (lockedMatterId) {
+        activeSp.set('matterId', lockedMatterId);
+        allSp.set('matterId', lockedMatterId);
+      }
+      const [activeRes, allRes] = await Promise.all([
+        fetch(`/api/deadlines?${activeSp.toString()}`, { cache: 'no-store', signal: controller.signal }),
+        fetch(`/api/deadlines?${allSp.toString()}`, { cache: 'no-store', signal: controller.signal }),
+      ]);
+      const [activeBody, allBody] = (await Promise.all([
+        activeRes.json().catch(() => null),
+        allRes.json().catch(() => null),
+      ])) as [ActionResult<DeadlineDTO[]> | null, ActionResult<DeadlineDTO[]> | null];
+      if (
+        (isAuthFailureResponse(activeRes, activeBody && !activeBody.success ? activeBody.code : undefined) ||
+          isAuthFailureResponse(allRes, allBody && !allBody.success ? allBody.code : undefined)) &&
+        typeof window !== 'undefined'
+      ) {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
       }
       if (seq !== refreshSeqRef.current) return;
-      if (!res.ok || !body || !body.success) {
-        throw new Error(body && !body.success ? body.error : 'تعذر تحميل قائمة المواعيد القانونية.');
+      if (!activeRes.ok || !activeBody || !activeBody.success) {
+        throw new Error(activeBody && !activeBody.success ? activeBody.error : 'تعذر تحميل قائمة المواعيد القانونية.');
       }
-      setDeadlines(body.data);
+      if (!allRes.ok || !allBody || !allBody.success) {
+        throw new Error(allBody && !allBody.success ? allBody.error : 'تعذر تحميل قائمة المواعيد القانونية.');
+      }
+      const seenIds = new Set<string>();
+      const merged: DeadlineDTO[] = [];
+      for (const item of [...activeBody.data, ...allBody.data]) {
+        if (!seenIds.has(item.id)) {
+          seenIds.add(item.id);
+          merged.push(item);
+        }
+      }
+      setDeadlines(merged);
       setFetchedDocsByMatter({});
       setDocsLoadErrorByMatter({});
       setDocsFetchNonce((n) => n + 1);
@@ -826,6 +860,7 @@ export function DeadlinesView({
     setIsSubmittingDraftModal(true);
     try {
       let activeOp: PendingDeadlineDraftOp = op;
+      let createdDraftDuringCombined = false;
       let res: ActionResult<DeadlineDTO>;
 
       if (activeOp.kind === 'createAndConfirm') {
@@ -833,6 +868,7 @@ export function DeadlinesView({
         if (!createdRes.success) {
           res = createdRes;
         } else {
+          createdDraftDuringCombined = true;
           setEditingDeadline(createdRes.data);
           upsertDeadline(createdRes.data);
           const nextConfirmOp: PendingDeadlineDraftOp = {
@@ -905,9 +941,18 @@ export function DeadlinesView({
           draftModalDraft.clear();
         }
         if (res.code === 'CONCURRENCY_CONFLICT') {
-          setDraftConflictError('تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل الحفظ.');
+          setDraftConflictError(
+            createdDraftDuringCombined
+              ? 'تم حفظ الموعد كمسودة، لكن تعذر اعتماده بسبب تعارض متزامن. يرجى تحديث القائمة ومراجعة أحدث نسخة.'
+              : 'تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل الحفظ.'
+          );
         } else {
-          setDraftFormError(res.error || 'تعذر تنفيذ العملية.');
+          const baseErr = res.error || 'تعذر تنفيذ العملية.';
+          setDraftFormError(
+            createdDraftDuringCombined
+              ? `تم حفظ الموعد كمسودة، لكن تعذر اعتماده: ${baseErr}`
+              : baseErr
+          );
           if (res.fieldErrors) {
             setDraftFieldErrors(res.fieldErrors);
             const firstKey = Object.keys(res.fieldErrors)[0];

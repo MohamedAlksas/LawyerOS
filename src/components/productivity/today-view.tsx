@@ -487,27 +487,69 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
       )}
 
       {!hasAnyItems ? (
-        <div data-testid="agenda-empty-state">
-          <EmptyStateContainer
-            title="لا توجد جلسات أو مواعيد أو مهام مستحقة اليوم"
-            description="يومك خالٍ من الأعمال المجدولة حالياً. يمكنك مراجعة الأجندة الكاملة أو إضافة مهمة جديدة أو موعد قانوني."
-            action={
-              <div className="flex flex-wrap justify-center gap-2">
-                <Link
-                  href="/agenda"
-                  className="px-4 py-2 bg-[#14566B] text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center"
-                >
-                  عرض الأجندة
-                </Link>
-                <Link
-                  href="/tasks"
-                  className="px-4 py-2 bg-white text-[#14566B] border border-[#D5DFE3] text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center"
-                >
-                  إضافة مهمة
-                </Link>
+        <div className="space-y-6">
+          <div data-testid="agenda-empty-state">
+            <EmptyStateContainer
+              title="لا توجد جلسات أو مواعيد أو مهام مستحقة اليوم"
+              description="يومك خالٍ من الأعمال المجدولة حالياً. يمكنك مراجعة الأجندة الكاملة أو إضافة مهمة جديدة أو موعد قانوني."
+              action={
+                <div className="flex flex-wrap justify-center gap-2">
+                  <Link
+                    href="/agenda"
+                    className="px-4 py-2 bg-[#14566B] text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center"
+                  >
+                    عرض الأجندة
+                  </Link>
+                  <Link
+                    href="/tasks"
+                    className="px-4 py-2 bg-white text-[#14566B] border border-[#D5DFE3] text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center"
+                  >
+                    إضافة مهمة
+                  </Link>
+                </div>
+              }
+            />
+          </div>
+
+          <section
+            aria-label="ملخص الأسبوع الحالي"
+            className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 shadow-xs space-y-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E5ECEE]">
+              <div className="flex items-center gap-2">
+                <IconCalendar className="w-5 h-5 text-[#14566B]" />
+                <h2 className="text-base font-bold text-[#172A35]">ملخص الأسبوع الحالي</h2>
               </div>
-            }
-          />
+              <span className="text-xs font-medium text-[#4D606A] bg-[#F8FAFB] px-2.5 py-1 rounded border border-[#D5DFE3]">
+                من <bdi dir="ltr">{weeklySummary.startDate}</bdi> إلى <bdi dir="ltr">{weeklySummary.endDate}</bdi>
+              </span>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+              <div className="p-3.5 bg-[#F8FAFB] rounded-[6px] border border-[#D5DFE3]">
+                <span className="text-xs text-[#4D606A] block">جلسات الأسبوع المحددة</span>
+                <strong className="text-xl font-bold text-[#14566B] mt-1 block">{weeklySummary.hearingsCount}</strong>
+              </div>
+              <div className="p-3.5 bg-[#F8FAFB] rounded-[6px] border border-[#D5DFE3]">
+                <span className="text-xs text-[#4D606A] block">مواعيد قانونية مؤكدة</span>
+                <strong className="text-xl font-bold text-[#14566B] mt-1 block">{weeklySummary.confirmedDeadlinesCount}</strong>
+              </div>
+              <div className="p-3.5 bg-[#F8FAFB] rounded-[6px] border border-[#D5DFE3]">
+                <span className="text-xs text-[#4D606A] block">مهام مجدولة هذا الأسبوع</span>
+                <strong className="text-xl font-bold text-[#14566B] mt-1 block">{weeklySummary.tasksCount}</strong>
+              </div>
+            </div>
+
+            <div className="text-xs text-[#4D606A] leading-relaxed bg-[#F8FAFB] p-3 rounded-[4px] border border-[#E5ECEE] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <p>{operatingAlerts.workerStatusNote}</p>
+              <Link
+                href="/inbox"
+                className="shrink-0 font-bold text-[#14566B] hover:underline min-h-[44px] inline-flex items-center"
+              >
+                عرض صندوق التنبيهات وحالة العامل
+              </Link>
+            </div>
+          </section>
         </div>
       ) : (
         /* Stitch S02 Two-Column Split Grid (8 cols right hearings/summary, 4 cols left deadlines/tasks) */

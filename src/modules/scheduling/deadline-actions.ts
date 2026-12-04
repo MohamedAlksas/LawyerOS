@@ -2,16 +2,6 @@
 
 import { verifyActionSecurity } from '@/modules/identity/action-security';
 import { hearingError } from './hearing-errors';
-import {
-  createDeadline,
-  updateDeadlineDraft,
-  confirmDeadline,
-  changeDeadlineDate,
-  completeDeadline,
-  cancelDeadline,
-  getDeadline,
-  listDeadlines,
-} from './deadline-service';
 import type {
   ActionResult,
   DeadlineDTO,
@@ -24,6 +14,24 @@ import type {
   ListDeadlinesParams,
 } from './deadline-types';
 
+function deadlineError(error: unknown): ActionResult<never> {
+  const mapped = hearingError(error);
+  if (!mapped.success && mapped.code === 'INTERNAL_ERROR') {
+    return { ...mapped, error: 'حدث خطأ غير متوقع أثناء معالجة الموعد القانوني.' };
+  }
+  return mapped;
+}
+import {
+  createDeadline,
+  updateDeadlineDraft,
+  confirmDeadline,
+  changeDeadlineDate,
+  completeDeadline,
+  cancelDeadline,
+  getDeadline,
+  listDeadlines,
+} from './deadline-service';
+
 export async function createDeadlineAction(
   input: CreateDeadlineInput
 ): Promise<ActionResult<DeadlineDTO>> {
@@ -31,7 +39,7 @@ export async function createDeadlineAction(
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     return { success: true, data: await createDeadline(actor, input) };
   } catch (error) {
-    return hearingError(error);
+    return deadlineError(error);
   }
 }
 
@@ -42,7 +50,7 @@ export async function updateDeadlineDraftAction(
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     return { success: true, data: await updateDeadlineDraft(actor, input) };
   } catch (error) {
-    return hearingError(error);
+    return deadlineError(error);
   }
 }
 
@@ -53,7 +61,7 @@ export async function confirmDeadlineAction(
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     return { success: true, data: await confirmDeadline(actor, input) };
   } catch (error) {
-    return hearingError(error);
+    return deadlineError(error);
   }
 }
 
@@ -64,7 +72,7 @@ export async function changeDeadlineDateAction(
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     return { success: true, data: await changeDeadlineDate(actor, input) };
   } catch (error) {
-    return hearingError(error);
+    return deadlineError(error);
   }
 }
 
@@ -75,7 +83,7 @@ export async function completeDeadlineAction(
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     return { success: true, data: await completeDeadline(actor, input) };
   } catch (error) {
-    return hearingError(error);
+    return deadlineError(error);
   }
 }
 
@@ -86,7 +94,7 @@ export async function cancelDeadlineAction(
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     return { success: true, data: await cancelDeadline(actor, input) };
   } catch (error) {
-    return hearingError(error);
+    return deadlineError(error);
   }
 }
 
@@ -95,7 +103,7 @@ export async function getDeadlineAction(deadlineId: string): Promise<ActionResul
     const actor = await verifyActionSecurity('READ_CLIENT_DATA');
     return { success: true, data: await getDeadline(actor, deadlineId) };
   } catch (error) {
-    return hearingError(error);
+    return deadlineError(error);
   }
 }
 
@@ -106,6 +114,6 @@ export async function listDeadlinesAction(
     const actor = await verifyActionSecurity('READ_CLIENT_DATA');
     return { success: true, data: await listDeadlines(actor, params) };
   } catch (error) {
-    return hearingError(error);
+    return deadlineError(error);
   }
 }

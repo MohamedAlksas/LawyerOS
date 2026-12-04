@@ -110,7 +110,11 @@ export function hearingError(error: unknown): ActionResult<never> {
     };
   }
 
-  if (error instanceof ConcurrencyConflictError || isSerializationOrDeadlockError(error)) {
+  if (
+    error instanceof ConcurrencyConflictError ||
+    isSerializationOrDeadlockError(error) ||
+    (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
+  ) {
     return {
       success: false,
       error:
@@ -195,7 +199,7 @@ export function hearingError(error: unknown): ActionResult<never> {
 
   return {
     success: false,
-    error: 'حدث خطأ غير متوقع أثناء معالجة الجلسة. حاول مرة أخرى.',
+    error: 'حدث خطأ غير متوقع أثناء تنفيذ العملية. حاول مرة أخرى.',
     code: 'INTERNAL_ERROR',
   };
 }

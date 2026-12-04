@@ -37,13 +37,10 @@ export async function PUT(
         throw new DocumentValidationError('ترويسة طول المحتوى (Content-Length) غير صالحة.');
       }
       const parsedLength = Number(trimmedLength);
-      if (!Number.isSafeInteger(parsedLength) || parsedLength < 0) {
-        throw new DocumentValidationError('ترويسة طول المحتوى (Content-Length) غير صالحة.');
-      }
       if (parsedLength === 0) {
         throw new DocumentValidationError('محتوى الملف فارغ (0 بايت).');
       }
-      if (parsedLength > MAX_DOCUMENT_BYTES) {
+      if (!Number.isSafeInteger(parsedLength) || parsedLength > MAX_DOCUMENT_BYTES) {
         // Records the attempt as REJECTED (not stuck INITIATED) and throws 413 PAYLOAD_TOO_LARGE.
         await rejectOversizedUpload(actor, attemptId);
       }

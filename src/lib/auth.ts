@@ -170,11 +170,15 @@ function createAuthInstance() {
                       (c) =>
                         !c.startsWith('better-auth.trust_device=') &&
                         !c.startsWith('__Secure-better-auth.trust_device=') &&
-                        !c.startsWith('better-auth.dont_remember_device=') &&
-                        !c.startsWith('__Secure-better-auth.dont_remember_device=')
+                        !c.startsWith('better-auth.dont_remember=') &&
+                        !c.startsWith('__Secure-better-auth.dont_remember=')
                     )
                     .join('; ');
-                  ctx.headers?.set('cookie', cleaned);
+                  try {
+                    ctx.headers?.set('cookie', cleaned);
+                  } catch {
+                    // Ignore immutable Request headers outside route wrapper
+                  }
                 }
               }),
             },

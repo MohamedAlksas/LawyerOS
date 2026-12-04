@@ -28,6 +28,7 @@ export async function regenerateRecoveryCodes(
     backupCodes: string;
     failedVerificationCount: number;
     lockedUntil: Date | null;
+    verified: boolean;
   }
 
   type TxResult =
@@ -39,16 +40,17 @@ export async function regenerateRecoveryCodes(
 
   const outcome = await prisma.$transaction(async (tx): Promise<TxResult> => {
     // Acquire row-level lock on twoFactor record to serialize concurrent attempts (R09)
-    const rows = await tx.$queryRawUnsafe<TwoFactorRow[]>(
-      `SELECT id, "userId", secret, "backupCodes", "failedVerificationCount", "lockedUntil"
-       FROM "twoFactor"
-       WHERE "userId" = $1
-       FOR UPDATE`,
-      actor.id
-    );
+    const rows = await tx.$queryRaw<TwoFactorRow[]>`
+      SELECT id, "userId", secret, "backupCodes", "failedVerificationCount", "lockedUntil", verified
+      FROM "twoFactor"
+      WHERE "userId" = ${actor.id}
+      ORDER BY id ASC
+      LIMIT 1
+      FOR UPDATE
+    `;
 
     const twoFactorRecord = rows[0];
-    if (!twoFactorRecord) {
+    if (!twoFactorRecord || !twoFactorRecord.verified) {
       return { status: 'NO_MFA' };
     }
 

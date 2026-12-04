@@ -71,6 +71,16 @@ export function AppShell({ children }: AppShellProps) {
     pathname.startsWith('/verify') ||
     pathname.startsWith('/offline');
 
+  const [prevPublicAuthPage, setPrevPublicAuthPage] = useState(isPublicAuthPage);
+  if (prevPublicAuthPage !== isPublicAuthPage) {
+    setPrevPublicAuthPage(isPublicAuthPage);
+    // A return from the public auth screens needs a new check before the private shell paints.
+    if (isPublicAuthPage) {
+      setSessionStatus('checking');
+      setViewUser(null);
+    }
+  }
+
   useEffect(() => {
     setDrawerShellInert(!isPublicAuthPage && isDrawerOpen);
     return () => setDrawerShellInert(false);
@@ -107,8 +117,9 @@ export function AppShell({ children }: AppShellProps) {
   }, [isPublicAuthPage, sessionStatus]);
 
   useLayoutEffect(() => {
-    // A return from the public auth screens needs a new check before the private shell paints.
-    if (!isPublicAuthPage && privateViewRef.current) privateViewRef.current.hidden = true;
+    if (!isPublicAuthPage && privateViewRef.current) {
+      privateViewRef.current.hidden = true;
+    }
   }, [isPublicAuthPage]);
 
   useEffect(() => {
@@ -255,7 +266,7 @@ export function AppShell({ children }: AppShellProps) {
         <SkipLink />
 
         {/* 2-4. Sticky Top Bar (Connectivity Banner + Accessible Header) */}
-        <div ref={topBarRef} className="sticky top-0 z-30">
+        <div ref={topBarRef} className="sticky top-0 z-40">
           <ConnectivityBanner sticky={false} />
 
           {/* 3. Session Expiry Feedback if triggered */}

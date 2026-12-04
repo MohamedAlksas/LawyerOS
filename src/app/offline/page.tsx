@@ -28,8 +28,6 @@ export default function OfflinePage() {
             انقطع الاتصال — غير متصل بالشبكة
           </h1>
           <div
-            role="status"
-            aria-live="polite"
             data-testid="connectivity-banner"
             className="bg-[#FFF8E1] border border-[#FFE082] text-[#7A4A00] p-2.5 rounded-[4px] text-sm font-semibold"
           >

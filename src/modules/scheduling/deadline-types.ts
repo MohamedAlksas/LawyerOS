@@ -188,10 +188,16 @@ export const confirmDeadlineSchema = z
     idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.').max(128),
   })
   .strict()
-  .refine((data) => data.lawyerReviewed === true || data.confirmationAccepted === true, {
-    message: 'يلزم إقرار المحامي بمراجعة الموعد واعتماده («راجعت الموعد واعتمدته»).',
-    path: ['confirmationAccepted'],
-  });
+  .refine(
+    (data) =>
+      data.lawyerReviewed !== false &&
+      data.confirmationAccepted !== false &&
+      (data.lawyerReviewed === true || data.confirmationAccepted === true),
+    {
+      message: 'يلزم إقرار المحامي بمراجعة الموعد واعتماده («راجعت الموعد واعتمدته»).',
+      path: ['confirmationAccepted'],
+    }
+  );
 
 export const changeDeadlineDateSchema = z
   .object({

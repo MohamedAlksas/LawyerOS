@@ -19,7 +19,7 @@ const NO_STORE_HEADER = [{ key: 'Cache-Control', value: 'private, no-store' }];
 
 const NO_STORE_PATHS = [
   // Preserve /api/documents/:id/content route-level Cache-Control ('private, no-store, max-age=0' on 200 downloads, 'private, no-store' on errors).
-  '/api/:path((?!documents/[^/]+/content(?:/.*)?$).*)',
+  '/api/:path((?!documents/[^/]+/content$).*)',
   '/',
   '/today',
   '/agenda',
@@ -36,8 +36,10 @@ const NO_STORE_PATHS = [
   '/documents/:path*',
   '/finance',
   '/finance/:path*',
+  '/hearings',
   '/hearings/:path*',
   '/search',
+  '/settings',
   '/settings/:path*',
   '/login',
   '/verify',
@@ -49,7 +51,7 @@ const nextConfig: NextConfig = {
     return [
       { source: '/(.*)', headers: SECURITY_HEADERS },
       {
-        source: '/:path((?!api/documents/[^/]+/content(?:/.*)?$).*)',
+        source: '/:path((?!api/documents/[^/]+/content$).*)',
         headers: PAGE_SECURITY_HEADERS,
       },
       ...NO_STORE_PATHS.map((source) => ({ source, headers: NO_STORE_HEADER })),

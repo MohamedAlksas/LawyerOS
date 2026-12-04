@@ -30,7 +30,7 @@ export function writeSearchHistory(
   entry: PrivateSearchState,
   params: URLSearchParams,
 ): void {
-  if (boundSession !== session) return;
+  if (boundSession !== session || typeof window === 'undefined') return;
   const state = window.history.state;
   const key = typeof state?.navKey === 'string'
     ? state.navKey

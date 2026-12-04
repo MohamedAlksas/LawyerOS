@@ -100,6 +100,7 @@ export function formatCairoDateOnly(isoString?: string | null): string {
     if (isNaN(d.getTime())) return isoString;
     return new Intl.DateTimeFormat('ar-EG', {
       timeZone: 'Africa/Cairo',
+      calendar: 'gregory',
       year: 'numeric',
       month: 'long',
       day: 'numeric',
@@ -124,6 +125,8 @@ export function generateClientRequestId(prefix: string): string {
 export function getCairoTodayDate(now: Date = new Date()): string {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Africa/Cairo',
+    calendar: 'gregory',
+    numberingSystem: 'latn',
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',

@@ -3,12 +3,12 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import Link from 'next/link';
 
-type LeaveGuard = () => boolean;
-const NavigationGuards = createContext<Set<LeaveGuard> | null>(null);
+type GuardEntry = { dirty: boolean; pending: boolean };
+const NavigationGuards = createContext<Set<GuardEntry> | null>(null);
 const FormDrafts = createContext<Map<string, unknown> | null>(null);
 
 export function NavigationGuardProvider({ children }: { children: ReactNode }) {
-  const [guards] = useState(() => new Set<LeaveGuard>());
+  const [guards] = useState(() => new Set<GuardEntry>());
   const [drafts] = useState(() => new Map<string, unknown>());
   return (
     <NavigationGuards value={guards}>
@@ -49,22 +49,16 @@ export function useLeaveGuard(dirty: boolean, pending: boolean) {
   useEffect(() => {
     if (!dirty && !pending) return;
 
-    const canLeave = () => {
-      if (pending) {
-        window.alert('انتظر نتيجة الحفظ أو أعد محاولة العملية الأصلية قبل مغادرة الصفحة.');
-        return false;
-      }
-      return window.confirm('لديك تغييرات غير محفوظة. هل تريد مغادرة الصفحة؟');
-    };
+    const entry: GuardEntry = { dirty, pending };
     const beforeUnload = (event: BeforeUnloadEvent) => {
       event.preventDefault();
       event.returnValue = '';
     };
 
-    guards?.add(canLeave);
+    guards?.add(entry);
     window.addEventListener('beforeunload', beforeUnload);
     return () => {
-      guards?.delete(canLeave);
+      guards?.delete(entry);
       window.removeEventListener('beforeunload', beforeUnload);
     };
   }, [dirty, guards, pending]);
@@ -72,7 +66,18 @@ export function useLeaveGuard(dirty: boolean, pending: boolean) {
 
 export function useCanLeavePage() {
   const guards = useContext(NavigationGuards);
-  return () => !guards || Array.from(guards).every((canLeave) => canLeave());
+  return () => {
+    if (!guards || guards.size === 0) return true;
+    const entries = Array.from(guards);
+    if (entries.some((entry) => entry.pending)) {
+      window.alert('انتظر نتيجة الحفظ أو أعد محاولة العملية الأصلية قبل مغادرة الصفحة.');
+      return false;
+    }
+    if (entries.some((entry) => entry.dirty)) {
+      return window.confirm('لديك تغييرات غير محفوظة. هل تريد مغادرة الصفحة؟');
+    }
+    return true;
+  };
 }
 
 export function GuardedLink({ onNavigate, ...props }: ComponentProps<typeof Link>) {

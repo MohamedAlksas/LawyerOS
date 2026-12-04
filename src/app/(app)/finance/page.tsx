@@ -1,5 +1,5 @@
 import React from 'react';
-import { notFound } from 'next/navigation';
+import { notFound, redirect } from 'next/navigation';
 import { z } from 'zod';
 import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
@@ -48,6 +48,10 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
 
   if (rawMatterId && !matterId) {
     notFound();
+  }
+
+  if (params.q !== undefined || params.query !== undefined) {
+    redirect(matterId ? `/finance?matterId=${matterId}` : '/finance');
   }
 
   let overview;

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { Readable } from 'node:stream';
+import { Readable } from 'node:stream';
 import { Prisma, type PrismaClient, type UploadAttemptStatus } from '@prisma/client';
 import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
@@ -17,7 +17,7 @@ import {
   resolveConcurrentIdempotency,
   runWithIdempotencyRetry,
 } from '@/lib/idempotency';
-import { normalizeArabicText } from '@/lib/normalization';
+import { normalizeArabicDigits, normalizeArabicText } from '@/lib/normalization';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import type { Actor, Permission } from '@/modules/identity/types';
 import {
@@ -196,17 +196,18 @@ type DocumentVersionRow = Prisma.DocumentVersionGetPayload<object>;
 
 type DocumentWithRelations = Prisma.DocumentGetPayload<{
   include: {
-    matter: { select: { id: true; fileCode: true; title: true } };
-    party: { select: { id: true; name: true } };
+    matter: { select: { id: true; fileCode: true; title: true; status: true; archivedAt: true } };
+    party: { select: { id: true; name: true; archivedAt: true } };
     proceeding: {
       select: {
         id: true;
         numberText: true;
         yearLabel: true;
+        archivedAt: true;
         court: { select: { name: true } };
       };
     };
-    hearing: { select: { id: true; hearingDate: true } };
+    hearing: { select: { id: true; hearingDate: true; proceeding: { select: { archivedAt: true } } } };
     currentVersion: true;
     versions: true;
   };
@@ -214,17 +215,18 @@ type DocumentWithRelations = Prisma.DocumentGetPayload<{
 
 /** List rows need the current version only; skip loading every version of every document. */
 const documentListInclude = {
-  matter: { select: { id: true, fileCode: true, title: true } },
-  party: { select: { id: true, name: true } },
+  matter: { select: { id: true, fileCode: true, title: true, status: true, archivedAt: true } },
+  party: { select: { id: true, name: true, archivedAt: true } },
   proceeding: {
     select: {
       id: true,
       numberText: true,
       yearLabel: true,
+      archivedAt: true,
       court: { select: { name: true } },
     },
   },
-  hearing: { select: { id: true, hearingDate: true } },
+  hearing: { select: { id: true, hearingDate: true, proceeding: { select: { archivedAt: true } } } },
   currentVersion: true,
 } satisfies Prisma.DocumentInclude;
 
@@ -289,6 +291,13 @@ function mapDocumentToDTO(
     currentVersion: doc.currentVersion ? mapVersionToDTO(doc.currentVersion) : null,
     ...(includeVersions ? { versions: (doc.versions ?? []).map(mapVersionToDTO) } : {}),
     archivedAt: doc.archivedAt ? doc.archivedAt.toISOString() : null,
+    parentArchived: Boolean(
+      doc.matter?.archivedAt ||
+        doc.matter?.status === 'ARCHIVED' ||
+        doc.party?.archivedAt ||
+        doc.proceeding?.archivedAt ||
+        doc.hearing?.proceeding?.archivedAt
+    ),
     version: doc.version,
     createdAt: doc.createdAt.toISOString(),
     updatedAt: doc.updatedAt.toISOString(),
@@ -557,18 +566,75 @@ export async function rejectOversizedUpload(
   assertActorAuthorized(actor, 'WRITE_DOCUMENTS');
   const validAttemptId = assertUuidOrThrow(attemptId, 'محاولة الرفع');
   const db = getDb(options);
+  const storage = getStorage(options);
+  const now = options?.now ?? new Date();
   const attempt = await loadOwnedAttempt(db, actor, validAttemptId);
+
+  if (attempt.status === 'FINALIZED') {
+    throw new ConcurrencyConflictError('تم اعتماد محاولة الرفع هذه مسبقاً ولا يمكن تعديل بياناتها.');
+  }
+  if (attempt.status === 'VALIDATING') {
+    throw new ConcurrencyConflictError('محاولة الرفع قيد التحقق والاعتماد حالياً، لا يمكن تعديل بياناتها.');
+  }
+  if (attempt.status === 'REJECTED') {
+    throw new DocumentValidationError(
+      attempt.failureReason || 'تم رفض محاولة الرفع هذه ولا يمكن إعادة استخدامها.'
+    );
+  }
+  if (attempt.status === 'EXPIRED' || attempt.expiresAt.getTime() <= now.getTime()) {
+    await closeOpenAttempt(db, storage, attempt, {
+      status: 'EXPIRED',
+      failureReason: EXPIRED_ATTEMPT_REASON_AR,
+    });
+    throw new DocumentValidationError('انتهت صلاحية محاولة الرفع. يرجى بدء محاولة رفع جديدة.');
+  }
+
   const err = new DocumentValidationError(
     'حجم الملف يتجاوز الحد الأقصى المسموح به (25 ميجابايت).',
     { file: 'حجم الملف يتجاوز 25 ميجابايت' },
     'PAYLOAD_TOO_LARGE'
   );
-  await closeOpenAttempt(db, getStorage(options), attempt, {
-    status: 'REJECTED',
-    bytesWritten: 0,
-    sha256: null,
-    failureReason: toSafeFailureReason(err),
+  const safeReason = toSafeFailureReason(err);
+  const closed = await db.$transaction(async (tx) => {
+    const res = await tx.uploadAttempt.updateMany({
+      where: {
+        id: attempt.id,
+        status: { in: OPEN_UPLOAD_STATUSES },
+        quarantineKey: attempt.quarantineKey,
+        expiresAt: { gt: now },
+      },
+      data: {
+        status: 'REJECTED',
+        bytesWritten: 0,
+        sha256: null,
+        failureReason: safeReason,
+      },
+    });
+    if (res.count === 0) {
+      return false;
+    }
+    await recordAuditEvent(tx, {
+      userId: actor.id,
+      action: 'REJECT_DOCUMENT_UPLOAD',
+      entityType: 'UploadAttempt',
+      entityId: attempt.id,
+      changedFields: {
+        status: 'REJECTED',
+        documentId: attempt.documentId ?? null,
+        originalFilename: attempt.originalFilename,
+        declaredMime: attempt.declaredMime,
+        expectedSizeBytes: attempt.expectedSizeBytes,
+      },
+      reason: safeReason,
+    });
+    return true;
   });
+  if (!closed) {
+    throw new ConcurrencyConflictError(
+      'تغيرت حالة محاولة الرفع أو انتهت صلاحيتها قبل تسجيل رفض الحجم.'
+    );
+  }
+  await storage.deleteQuarantine(attempt.quarantineKey).catch(() => false);
   throw err;
 }
 
@@ -1047,7 +1113,7 @@ export async function uploadAttemptBytes(
     const written = await storage.writeQuarantineStream(
       newQuarantineKey,
       source,
-      Math.min(MAX_DOCUMENT_BYTES, attempt.expectedSizeBytes + 1)
+      MAX_DOCUMENT_BYTES
     );
 
     if (written.bytesWritten !== attempt.expectedSizeBytes) {
@@ -1102,15 +1168,34 @@ export async function uploadAttemptBytes(
 
     const isOversized =
       err instanceof DocumentValidationError && err.reasonCode === 'PAYLOAD_TOO_LARGE';
+    const finalErr = err;
+    const safeReason = toSafeFailureReason(finalErr);
 
     await closeOpenAttempt(db, storage, attempt, {
       status: isOversized ? 'REJECTED' : 'FAILED',
       bytesWritten: 0,
       sha256: null,
-      failureReason: toSafeFailureReason(err),
+      failureReason: safeReason,
     }).catch(() => false);
 
-    throw err;
+    if (isOversized) {
+      await recordAuditEvent(db, {
+        userId: actor.id,
+        action: 'REJECT_DOCUMENT_UPLOAD',
+        entityType: 'UploadAttempt',
+        entityId: attempt.id,
+        changedFields: {
+          status: 'REJECTED',
+          documentId: attempt.documentId ?? null,
+          originalFilename: attempt.originalFilename,
+          declaredMime: attempt.declaredMime,
+          expectedSizeBytes: attempt.expectedSizeBytes,
+        },
+        reason: safeReason,
+      }).catch(() => false);
+    }
+
+    throw finalErr;
   }
 }
 export async function finalizeUpload(
@@ -1180,14 +1265,11 @@ export async function finalizeUpload(
   const attemptActorId = attempt.actorId;
 
   async function tryResolveValidatingReplay(): Promise<DocumentDTO | null> {
-    if (attemptActorId !== actor.id) {
-      return null;
-    }
     const maxPolls = 8;
     const pollDelayMs = 100;
     for (let i = 0; i < maxPolls; i++) {
       const resolved = await resolveConcurrentIdempotency(db, {
-        actorId: actor.id,
+        actorId: attemptActorId,
         commandType: 'finalizeDocumentUpload',
         key: idemKey,
         payload: payloadForIdempotency,
@@ -1209,7 +1291,7 @@ export async function finalizeUpload(
       if (!currentAttempt || currentAttempt.status !== 'VALIDATING') {
         if (currentAttempt?.status === 'FINALIZED') {
           const finalResolved = await resolveConcurrentIdempotency(db, {
-            actorId: actor.id,
+            actorId: attemptActorId,
             commandType: 'finalizeDocumentUpload',
             key: idemKey,
             payload: payloadForIdempotency,
@@ -1840,8 +1922,13 @@ export async function finalizeUpload(
     return mapDocumentToDTO(committedDoc);
   } catch (err) {
     if (readyKey) {
-      // Delete any promoted ready file so no orphan ready file remains on disk
-      await storage.deleteReady(readyKey).catch(() => false);
+      // Only remove the promoted ready/ object if no committed DocumentVersion owns it.
+      const committedOwner = await db.documentVersion
+        .findFirst({ where: { objectKey: readyKey }, select: { id: true } })
+        .catch(() => ({ id: 'unknown' }));
+      if (!committedOwner) {
+        await storage.deleteReady(readyKey).catch(() => false);
+      }
     }
 
     if (!statusFinalizedOrReverted && ownsValidatingClaim) {
@@ -1878,6 +1965,7 @@ export async function finalizeUpload(
             documentId: attempt.documentId ?? null,
             failureReason: toSafeFailureReason(err),
           },
+          reason: toSafeFailureReason(err),
         }).catch(() => false);
       }
     }
@@ -1946,9 +2034,11 @@ export async function authorizeDownload(
     let effectiveDisposition: 'inline' | 'attachment' =
       requestedDisposition === 'inline' && isSafePreviewMime ? 'inline' : 'attachment';
 
+    let inspectedPdfBytes: Buffer | null = null;
     if (effectiveDisposition === 'inline' && detectedMime === 'application/pdf') {
-      const pdfBytes = await openedFile.readBytesForInspection();
-      if (hasActivePdfFeatures(pdfBytes)) {
+      inspectedPdfBytes = await openedFile.readBytesForInspection();
+      await openedFile.close().catch(() => {});
+      if (hasActivePdfFeatures(inspectedPdfBytes)) {
         effectiveDisposition = 'attachment';
       }
     }
@@ -1998,8 +2088,20 @@ export async function authorizeDownload(
       document: mapDocumentToDTO(doc),
       version: mapVersionToDTO(targetVersion),
       headers,
-      openStream: async () => openedFile.createStream(),
-      readBytes: () => openedFile.readBytes(),
+      openStream: async () => {
+        if (inspectedPdfBytes) {
+          await openedFile.close().catch(() => {});
+          return Readable.from(inspectedPdfBytes);
+        }
+        return openedFile.createStream();
+      },
+      readBytes: async () => {
+        if (inspectedPdfBytes) {
+          await openedFile.close().catch(() => {});
+          return inspectedPdfBytes;
+        }
+        return await openedFile.readBytes();
+      },
       close: () => openedFile.close(),
     };
   } catch (err) {
@@ -2052,16 +2154,29 @@ export async function listDocuments(
   }
 
   if (normalizedQuery) {
+    const trimmedRaw = parsed.q!.trim();
+    const digitNormalizedRaw = normalizeArabicDigits(trimmedRaw);
     andClauses.push({
       OR: [
         { titleNormalized: { contains: normalizedQuery } },
         {
           currentVersion: {
             is: {
-              originalFilename: { contains: parsed.q!.trim(), mode: 'insensitive' },
+              originalFilename: { contains: trimmedRaw, mode: 'insensitive' },
             },
           },
         },
+        ...(digitNormalizedRaw && digitNormalizedRaw !== trimmedRaw
+          ? [
+              {
+                currentVersion: {
+                  is: {
+                    originalFilename: { contains: digitNormalizedRaw, mode: 'insensitive' as const },
+                  },
+                },
+              },
+            ]
+          : []),
       ],
     });
   }
@@ -2093,6 +2208,83 @@ export async function listDocuments(
     totalPages,
     limit: parsed.limit,
   };
+}
+
+/**
+ * Fetches linkable ready documents for a party's POA selector in one indexed query
+ * (documents directly attached to the party OR to active matters where the party is CLIENT).
+ */
+export async function listPartyLinkableDocuments(
+  actor: Actor,
+  partyId: string,
+  options?: DocumentServiceOptions
+): Promise<LinkableDocumentSummary[]> {
+  assertActorAuthorized(actor, 'READ_DOCUMENTS');
+  const validPartyId = assertUuidOrThrow(partyId, 'الطرف');
+  const db = getDb(options);
+
+  const rows = await db.document.findMany({
+    where: {
+      archivedAt: null,
+      currentVersionId: { not: null },
+      currentVersion: {
+        is: {
+          uploadStatus: 'READY',
+          scanStatus: { in: ['NOT_SCANNED_POLICY', 'CLEAN'] },
+        },
+      },
+      AND: [
+        { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+        { OR: [{ hearingId: null }, { hearing: { proceeding: { archivedAt: null } } }] },
+        { OR: [{ partyId: null }, { party: { archivedAt: null } }] },
+      ],
+      OR: [
+        {
+          partyId: validPartyId,
+          party: { archivedAt: null },
+        },
+        {
+          matter: {
+            archivedAt: null,
+            status: { not: 'ARCHIVED' },
+            parties: { some: { partyId: validPartyId, role: 'CLIENT', party: { archivedAt: null } } },
+          },
+        },
+      ],
+    },
+    select: {
+      id: true,
+      title: true,
+      documentType: true,
+      currentVersionId: true,
+      proceedingId: true,
+      hearingId: true,
+      currentVersion: {
+        select: {
+          scanStatus: true,
+        },
+      },
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+    take: 200,
+  });
+
+  return rows.flatMap((doc) =>
+    doc.currentVersionId && doc.currentVersion
+      ? [
+          {
+            id: doc.id,
+            title: doc.title,
+            documentType: doc.documentType,
+            currentVersionId: doc.currentVersionId,
+            scanStatus: doc.currentVersion.scanStatus,
+            scanStatusLabel: getScanStatusLabel(doc.currentVersion.scanStatus),
+            proceedingId: doc.proceedingId,
+            hearingId: doc.hearingId,
+          },
+        ]
+      : []
+  );
 }
 
 export async function getDocumentDetail(
@@ -3034,10 +3226,7 @@ export async function reconcileAndCleanupDocumentStorage(
       },
       {
         status: 'VALIDATING',
-        OR: [
-          { expiresAt: { gt: cutoff } },
-          { updatedAt: { gt: staleValidatingCutoff } },
-        ],
+        updatedAt: { gt: staleValidatingCutoff },
       },
     ],
   };

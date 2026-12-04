@@ -371,6 +371,37 @@ describe('Identity & Authorization Unit Tests', () => {
         expect(res.status).toBe(403);
       }
     });
+
+    it('rejects verify-totp and verify-backup-code without a two_factor cookie and blocks disableSession on verify-backup-code', async () => {
+      const trustedOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+      for (const path of ['/api/auth/two-factor/verify-totp', '/api/auth/two-factor/verify-backup-code']) {
+        const res = await authRoutePost(
+          new NextRequest(`${trustedOrigin}${path}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              origin: trustedOrigin,
+              cookie: 'better-auth.session_token=forged-or-inactive-session',
+            },
+            body: '{"code":"123456"}',
+          })
+        );
+        expect(res.status).toBe(401);
+      }
+
+      const disableSessionRes = await authRoutePost(
+        new NextRequest(`${trustedOrigin}/api/auth/two-factor/verify-backup-code`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin: trustedOrigin,
+            cookie: 'better-auth.two_factor=some-token',
+          },
+          body: '{"code":"BACKUP12","disableSession":true}',
+        })
+      );
+      expect(disableSessionRes.status).toBe(400);
+    });
   });
 
   afterAll(async () => {

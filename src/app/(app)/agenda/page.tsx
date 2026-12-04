@@ -4,7 +4,7 @@ import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { listAgenda, ProductivityValidationError } from '@/modules/productivity';
 import type { AgendaDTO, AgendaItemType, AgendaView as AgendaViewMode } from '@/modules/productivity/productivity-types';
-import { getCairoTodayDateString } from '@/lib/cairo-date';
+import { getCairoTodayDateString, validateStrictCalendarDate } from '@/lib/cairo-date';
 import { readParam } from '@/lib/search-params';
 import { AgendaView } from '@/components/productivity/agenda-view';
 
@@ -44,7 +44,11 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
     rawView && (VALID_VIEWS as readonly string[]).includes(rawView)
       ? (rawView as AgendaViewMode)
       : 'list';
-  const anchorDate = readParam(params, 'anchorDate') || getCairoTodayDateString();
+  const rawAnchorDate = readParam(params, 'anchorDate');
+  const anchorDate =
+    rawAnchorDate && validateStrictCalendarDate(rawAnchorDate)
+      ? rawAnchorDate
+      : getCairoTodayDateString();
   const courtId = readParam(params, 'courtId') || '';
   const rawType = readParam(params, 'type') || readParam(params, 'types') || '';
   const itemType: 'ALL' | AgendaItemType =

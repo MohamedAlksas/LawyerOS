@@ -489,7 +489,7 @@ export async function recordHearingResult(
   }
 
   const nextDateStr = input.nextHearing?.hearingDate || input.nextHearingDate || null;
-  const nextTimeStr = input.nextHearing?.hearingTime || input.nextHearingTime || null;
+  const nextTimeStr = input.nextHearing?.hearingTime?.trim() || input.nextHearingTime?.trim() || null;
 
   if (input.nextDateDisposition === 'KNOWN' && !nextDateStr) {
     throw new SchedulingValidationError('يجب تحديد موعد الجلسة القادمة عند اختيار موعد محدد.');
@@ -867,8 +867,14 @@ export async function correctHearingResult(
       const link = await tx.hearingLink.findFirst({
         where: { fromHearingId: input.hearingId, relation: 'ADJOURNED_TO' }, include: { toHearing: true },
       });
-      if (
-        !link ||
+      if (!link) {
+        if (
+          (input.nextHearingDate !== undefined && input.nextHearingDate !== null) ||
+          nextHearingTime !== null
+        ) {
+          throw new SchedulingValidationError('تغيير موعد الجلسة التالية يحتاج إجراءً منفصلاً.');
+        }
+      } else if (
         (input.nextHearingDate !== undefined && input.nextHearingDate !== toDateString(link.toHearing.hearingDate)) ||
         (input.nextHearingTime !== undefined && nextHearingTime !== link.toHearing.hearingTime)
       ) {
@@ -1139,8 +1145,8 @@ export async function rescheduleHearing(
         },
       });
       if (updated.count !== 1) throw new ConcurrencyConflictError('تم تغيير إحدى مهام الجلسة. أعد فتح النموذج.');
+      const nextTaskVersion = task.expectedVersion + 1;
       if (dueDateChanged) {
-        const nextTaskVersion = task.expectedVersion + 1;
         const updatedTask = task.dueDate
           ? await tx.task.findUniqueOrThrow({
               where: { id: task.taskId },
@@ -1152,6 +1158,18 @@ export async function rescheduleHearing(
           dueDate: task.dueDate,
           nextTaskVersion,
           updatedTask,
+        });
+      } else {
+        await recordAuditEvent(tx, {
+          userId: actor.id,
+          action: 'UPDATE_TASK',
+          entityType: 'Task',
+          entityId: task.taskId,
+          changedFields: {
+            version: nextTaskVersion,
+            hearingId: replacementHearing.id,
+            changedByReschedule: true,
+          },
         });
       }
     }
@@ -1375,6 +1393,54 @@ export async function getHearing(
   }
 
   return mapHearingToDTO(hearing, false, canReadDocuments);
+}
+
+export async function getHearingPageData(actor: Actor, hearingId: string) {
+  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+
+  const hearing = await prisma.hearing.findUnique({
+    where: { id: hearingId },
+    include: {
+      proceeding: {
+        include: {
+          court: true,
+          matter: true,
+        },
+      },
+      results: {
+        orderBy: { revision: 'desc' },
+        ...(canReadDocuments ? { include: { decisionDocument: DECISION_DOCUMENT_INCLUDE } } : {}),
+      },
+      linksFrom: {
+        where: { relation: 'ADJOURNED_TO' },
+        select: { toHearing: { select: { id: true, hearingDate: true, status: true } } },
+      },
+    },
+  });
+
+  if (!hearing) {
+    return null;
+  }
+
+  let nextHearing = hearing.linksFrom[0]?.toHearing;
+  const visited = new Set<string>();
+  while (nextHearing?.status === 'RESCHEDULED' && !visited.has(nextHearing.id) && visited.size < 50) {
+    visited.add(nextHearing.id);
+    const replacement = await prisma.hearing.findFirst({
+      where: { supersedesHearingId: nextHearing.id, proceedingId: hearing.proceedingId },
+      select: { id: true, hearingDate: true, status: true },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!replacement) break;
+    nextHearing = replacement;
+  }
+
+  return {
+    hearing,
+    canReadDocuments,
+    nextHearing,
+  };
 }
 
 export async function listHearingsForProceeding(

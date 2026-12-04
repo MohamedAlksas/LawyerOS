@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import NextLink from 'next/link';
 import type {
   ClientStatementDTO,
@@ -164,13 +164,6 @@ export function FinanceWorkspace({
   const defaultDate = getCairoTodayDateString();
 
   const [overview, setOverview] = useState<FinanceOverviewDTO>(initialOverview);
-  const prevInitialOverviewRef = useRef(initialOverview);
-  useEffect(() => {
-    if (initialOverview !== prevInitialOverviewRef.current) {
-      prevInitialOverviewRef.current = initialOverview;
-      setOverview(initialOverview);
-    }
-  }, [initialOverview]);
 
   const [selectedMatterId, setSelectedMatterId] = useState<string>(
     lockedMatterId || initialOverview.selectedMatterSummary?.matterId || ''
@@ -256,6 +249,29 @@ export function FinanceWorkspace({
   const [activeReceipt, setActiveReceipt] = useState<ReceiptDTO | null>(null);
   const [isLoadingReceipt, setIsLoadingReceipt] = useState(false);
 
+  const [prevOverviewProps, setPrevOverviewProps] = useState({ initialOverview, lockedMatterId });
+  if (
+    prevOverviewProps.initialOverview !== initialOverview ||
+    prevOverviewProps.lockedMatterId !== lockedMatterId
+  ) {
+    const lockedChanged = prevOverviewProps.lockedMatterId !== lockedMatterId;
+    setPrevOverviewProps({ initialOverview, lockedMatterId });
+    setOverview(initialOverview);
+    if (lockedChanged) {
+      const nextMatter = lockedMatterId || initialOverview.selectedMatterSummary?.matterId || '';
+      setSelectedMatterId(nextMatter);
+      setPayMatterId(nextMatter || initialOverview.openCharges[0]?.matterId || '');
+      setPayClientId('');
+      setPayClientTouched(false);
+      setDraftMatterId(nextMatter || initialOverview.selectableMatters[0]?.matterId || '');
+      setDraftClientId('');
+      setDraftClientTouched(false);
+      setStatementClientKey('');
+      setLoadedStatement(null);
+      setChargeAllocations({});
+    }
+  }
+
   const errorBannerRef = useRef<HTMLDivElement>(null);
   const receiptModalRef = useRef<HTMLDivElement>(null);
   const closeReceiptBtnRef = useRef<HTMLButtonElement>(null);
@@ -274,7 +290,8 @@ export function FinanceWorkspace({
   const receiptGenRef = useRef(0);
 
   const summary = overview.selectedMatterSummary;
-  const effectiveReadOnly = isReadOnly || summary?.matterStatus === 'ARCHIVED';
+  const effectiveReadOnly =
+    isReadOnly || Boolean(summary?.matterArchived || summary?.matterStatus === 'ARCHIVED');
 
   const hasUnsavedInput = Boolean(
     (showDraftForm &&
@@ -351,13 +368,17 @@ export function FinanceWorkspace({
 
   const refreshOverview = async (
     matterFilter: string,
-    activeStatementClientId: string | null = loadedStatement?.scope.clientMatterPartyId ?? null
+    activeStatementClientId: string | null = loadedStatement?.scope.clientMatterPartyId ?? null,
+    pageNumber: number = overview.page
   ) => {
     const gen = ++overviewGenRef.current;
     setIsLoadingOverview(true);
     setActionError(null);
     try {
-      const qs = matterFilter ? `?matterId=${encodeURIComponent(matterFilter)}` : '';
+      const searchParams = new URLSearchParams();
+      if (matterFilter) searchParams.set('matterId', matterFilter);
+      if (pageNumber > 1) searchParams.set('page', String(pageNumber));
+      const qs = searchParams.toString() ? `?${searchParams.toString()}` : '';
       const res = await fetch(`/api/finance${qs}`, { cache: 'no-store' });
       const json = await res.json().catch(() => null);
       if (gen !== overviewGenRef.current) return;
@@ -469,11 +490,14 @@ export function FinanceWorkspace({
       : payClientTouched && payClientId === ''
         ? ''
         : defaultPayClientId;
-  const payEligibleCharges = allOpenCharges.filter(
-    (c) =>
-      (!effectivePayMatterId || c.matterId === effectivePayMatterId) &&
-      (!effectivePayClientId || c.clientMatterPartyId === effectivePayClientId)
-  );
+  const payEligibleCharges =
+    effectivePayMatterId && effectivePayClientId
+      ? allOpenCharges.filter(
+          (c) =>
+            c.matterId === effectivePayMatterId &&
+            c.clientMatterPartyId === effectivePayClientId
+        )
+      : [];
 
   const editingAgreement = editingAgreementId
     ? agreements.find((a) => a.id === editingAgreementId) ?? null
@@ -519,6 +543,8 @@ export function FinanceWorkspace({
   };
 
   const openEditDraftForm = (ag: FeeAgreementDTO) => {
+    setApprovingAgreementId(null);
+    setFrozenApprovePayload(null);
     setEditingAgreementId(ag.id);
     setEditingAgreementVersion(ag.version);
     setDraftMatterId(ag.matterId);
@@ -581,6 +607,9 @@ export function FinanceWorkspace({
             if (srvErrors.agreementDate) mappedErrors['draft-date-input'] = srvErrors.agreementDate;
             if (srvErrors.chargingMethod) mappedErrors['draft-method-select'] = srvErrors.chargingMethod;
             if (srvErrors.notes) mappedErrors['draft-notes-input'] = srvErrors.notes;
+          }
+          if (json?.code === 'CONCURRENCY_CONFLICT') {
+            await refreshOverview(selectedMatterId);
           }
           setFieldErrors(mappedErrors);
           focusFirstErrorTarget(mappedErrors);
@@ -664,6 +693,7 @@ export function FinanceWorkspace({
   };
 
   const openApprovePanel = (ag: FeeAgreementDTO) => {
+    resetDraftFormState();
     setApprovingAgreementId(ag.id);
     setApproveDate(getCairoTodayDateString());
     setFrozenApprovePayload(null);
@@ -758,6 +788,9 @@ export function FinanceWorkspace({
               }
             }
           }
+          if (json?.code === 'CONCURRENCY_CONFLICT') {
+            await refreshOverview(selectedMatterId);
+          }
           setFieldErrors(mappedErrors);
           focusFirstErrorTarget(mappedErrors);
         }
@@ -772,12 +805,14 @@ export function FinanceWorkspace({
         `تم اعتماد اتفاق الأتعاب وترحيل ${payload.installments.length} استحقاق مالي متوازن.`
       );
       setApprovingAgreementId(null);
-      if (matchedAg) {
+      if (matchedAg && !frozenPaymentPayload) {
         setPayMatterId(matchedAg.matterId);
         setPayClientId(matchedAg.clientMatterPartyId);
         setPayClientTouched(false);
       }
-      setChargeAllocations({});
+      if (!frozenPaymentPayload) {
+        setChargeAllocations({});
+      }
       await refreshOverview(selectedMatterId);
       onDataChanged?.();
     } catch {
@@ -877,19 +912,16 @@ export function FinanceWorkspace({
   if (
     payEligibleCharges.length === 1 &&
     !(payEligibleCharges[0].id in chargeAllocations) &&
-    payAmountEgp.trim() !== ''
+    payAmountEgp.trim() !== '' &&
+    parsedPaymentAmount !== null
   ) {
     const singleCh = payEligibleCharges[0];
-    if (parsedPaymentAmount === null) {
-      invalidAllocationChargeIds.push(singleCh.id);
-    } else {
-      resolvedAllocations.push({
-        feeChargeId: singleCh.id,
-        amountPiastres: parsedPaymentAmount,
-      });
-      if (parsedPaymentAmount > BigInt(singleCh.remainingPiastres)) {
-        overAllocatedChargeIds.push(singleCh.id);
-      }
+    resolvedAllocations.push({
+      feeChargeId: singleCh.id,
+      amountPiastres: parsedPaymentAmount,
+    });
+    if (parsedPaymentAmount > BigInt(singleCh.remainingPiastres)) {
+      overAllocatedChargeIds.push(singleCh.id);
     }
   }
 
@@ -942,6 +974,9 @@ export function FinanceWorkspace({
             if (srvErrors.reference) mappedErrors['pay-reference-input'] = srvErrors.reference;
             if (srvErrors.description) mappedErrors['pay-description-input'] = srvErrors.description;
           }
+          if (json?.code === 'CONCURRENCY_CONFLICT') {
+            await refreshOverview(selectedMatterId);
+          }
           setFieldErrors(mappedErrors);
           focusFirstErrorTarget(mappedErrors);
         }
@@ -962,7 +997,7 @@ export function FinanceWorkspace({
         <>
           تم تحصيل <EgpAmount piastres={data.receipt.amountPiastres} /> وإصدار الإيصال رقم{' '}
           <bdi dir="ltr">{data.receipt.receiptNumber}</bdi>. باقي الأتعاب:{' '}
-          <EgpAmount piastres={data.matterSummary.feesDuePiastres} />.
+          <EgpAmount piastres={data.receipt.headerSnapshot.feesRemainingAfterPiastres} />.
         </>
       );
       receiptGenRef.current += 1;
@@ -1194,7 +1229,7 @@ export function FinanceWorkspace({
         setDraftClientTouched(false);
       }
     }
-    void refreshOverview(nextId, null);
+    void refreshOverview(nextId, null, 1);
   };
 
   return (
@@ -1485,7 +1520,12 @@ export function FinanceWorkspace({
               type="button"
               data-testid="toggle-draft-agreement-button"
               aria-expanded={showDraftForm}
-              disabled={isSavingDraft || Boolean(frozenDraftPayload)}
+              disabled={
+                isSavingDraft ||
+                isApproving ||
+                Boolean(frozenDraftPayload) ||
+                Boolean(frozenApprovePayload)
+              }
               onClick={() => {
                 if (showDraftForm) {
                   resetDraftFormState();
@@ -1877,12 +1917,17 @@ export function FinanceWorkspace({
                     <span className="text-base font-bold text-[#14566B]">
                       <EgpAmount piastres={ag.totalAmountPiastres} />
                     </span>
-                    {ag.status === 'DRAFT' && canWriteFinance && !effectiveReadOnly && (
+                    {ag.status === 'DRAFT' && canWriteFinance && !effectiveReadOnly && !ag.matterArchived && (
                       <>
                         <button
                           type="button"
                           data-testid={`edit-draft-agreement-${ag.id}`}
-                          disabled={isSavingDraft || Boolean(frozenDraftPayload)}
+                          disabled={
+                            isSavingDraft ||
+                            isApproving ||
+                            Boolean(frozenDraftPayload) ||
+                            Boolean(frozenApprovePayload)
+                          }
                           onClick={() => openEditDraftForm(ag)}
                           className="px-3 py-2 bg-white hover:bg-[#E9F2F5] border border-[#14566B]/40 text-[#14566B] text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
                         >
@@ -1892,7 +1937,12 @@ export function FinanceWorkspace({
                           type="button"
                           data-testid={`open-approve-agreement-${ag.id}`}
                           aria-expanded={approvingAgreementId === ag.id}
-                          disabled={isApproving || Boolean(frozenApprovePayload)}
+                          disabled={
+                            isSavingDraft ||
+                            isApproving ||
+                            Boolean(frozenDraftPayload) ||
+                            Boolean(frozenApprovePayload)
+                          }
                           onClick={() =>
                             approvingAgreementId === ag.id
                               ? setApprovingAgreementId(null)
@@ -1903,6 +1953,11 @@ export function FinanceWorkspace({
                           {approvingAgreementId === ag.id ? 'إلغاء الاعتماد' : 'اعتماد وترحيل'}
                         </button>
                       </>
+                    )}
+                    {ag.status === 'DRAFT' && ag.matterArchived && (
+                      <span className="text-xs font-semibold px-2 py-1 rounded bg-slate-100 text-slate-700 border border-slate-300">
+                        ملف مؤرشف
+                      </span>
                     )}
                   </div>
                 </div>
@@ -2156,6 +2211,33 @@ export function FinanceWorkspace({
                 )}
               </div>
             ))}
+          </div>
+        )}
+        {!summary && overview.totalAgreements > overview.limit && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8EEF1] text-sm">
+            <span className="text-[#4D606A]">
+              صفحة <bdi dir="ltr">{overview.page}</bdi> من{' '}
+              <bdi dir="ltr">{Math.max(1, Math.ceil(overview.totalAgreements / overview.limit))}</bdi> (
+              <bdi dir="ltr">{overview.totalAgreements}</bdi> اتفاق)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={overview.page <= 1 || isLoadingOverview}
+                onClick={() => void refreshOverview(selectedMatterId, loadedStatement?.scope.clientMatterPartyId ?? null, overview.page - 1)}
+                className="px-3 py-1.5 border border-[#D5DFE3] rounded-[6px] text-[#172A35] hover:bg-[#F4F6F7] disabled:opacity-50 min-h-[44px]"
+              >
+                السابق
+              </button>
+              <button
+                type="button"
+                disabled={overview.page >= Math.ceil(overview.totalAgreements / overview.limit) || isLoadingOverview}
+                onClick={() => void refreshOverview(selectedMatterId, loadedStatement?.scope.clientMatterPartyId ?? null, overview.page + 1)}
+                className="px-3 py-1.5 border border-[#D5DFE3] rounded-[6px] text-[#172A35] hover:bg-[#F4F6F7] disabled:opacity-50 min-h-[44px]"
+              >
+                التالي
+              </button>
+            </div>
           </div>
         )}
       </section>

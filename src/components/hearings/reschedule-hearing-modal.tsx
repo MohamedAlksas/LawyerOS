@@ -38,8 +38,12 @@ export function RescheduleHearingModal({
   const submittingRef = useRef(false);
   const [initialDate] = useState(() => getCairoTodayDate());
   const [newHearingDate, setNewHearingDate] = useState(() => draft.restored?.newHearingDate ?? initialDate);
-  const [hasSpecificTime, setHasSpecificTime] = useState(() => Boolean(draft.restored?.newHearingTime));
-  const [newHearingTime, setNewHearingTime] = useState(() => draft.restored?.newHearingTime ?? '');
+  const [hasSpecificTime, setHasSpecificTime] = useState(() =>
+    Boolean(draft.restored?.newHearingTime ?? hearing.hearingTime)
+  );
+  const [newHearingTime, setNewHearingTime] = useState(
+    () => draft.restored?.newHearingTime ?? hearing.hearingTime ?? ''
+  );
   const [reason, setReason] = useState(() => draft.restored?.reason ?? '');
   const [locationRoom, setLocationRoom] = useState(() => draft.restored?.locationRoom ?? hearing.locationRoom ?? '');
 
@@ -50,9 +54,9 @@ export function RescheduleHearingModal({
   const [isFrozenRetry, setIsFrozenRetry] = useState(Boolean(draft.restored));
   const [sessionExpired, setSessionExpired] = useState(false);
   const dirty = isOpen && Boolean(
-    hasSpecificTime ||
-    newHearingTime ||
-    reason ||
+    hasSpecificTime !== Boolean(hearing.hearingTime) ||
+    newHearingTime !== (hearing.hearingTime ?? '') ||
+    reason.trim() ||
     locationRoom !== (hearing.locationRoom ?? '') ||
     taskChanges.length > 0 ||
     newHearingDate !== initialDate
@@ -109,6 +113,7 @@ export function RescheduleHearingModal({
       pending.current = input;
       draft.keep(input);
       const res = await rescheduleHearingAction(input);
+      if (!draft.isCurrent()) return;
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -144,6 +149,7 @@ export function RescheduleHearingModal({
       onSuccess(res.data.newHearing || res.data.replacementHearing);
       onClose();
     } catch {
+      if (!draft.isCurrent()) return;
       setIsFrozenRetry(true);
       setError('تعذر تأكيد الحفظ. يمكنك إعادة محاولة نفس الطلب.');
     } finally {
@@ -178,8 +184,8 @@ export function RescheduleHearingModal({
           </div>
           <button
             type="button"
-            onClick={onClose}
-            disabled={isSubmitting}
+            onClick={() => { if (!isSubmitting && !isFrozenRetry) onClose(); }}
+            disabled={isSubmitting || isFrozenRetry}
             aria-label="إغلاق النافذة"
             className="p-1.5 text-[#4D606A] hover:text-[#172A35] hover:bg-gray-100 rounded-[6px] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           >
@@ -412,7 +418,7 @@ export function RescheduleHearingModal({
                     <label className="flex items-center gap-2 min-h-[44px] cursor-pointer">
                       <input type="checkbox" checked={Boolean(selected)} onChange={(event) => {
                         setTaskChanges(event.target.checked
-                          ? [...taskChanges, { taskId: task.id, expectedVersion: task.version, dueDate: newHearingDate }]
+                          ? [...taskChanges, { taskId: task.id, expectedVersion: task.version, dueDate: newHearingDate || null }]
                           : taskChanges.filter(({ taskId }) => taskId !== task.id));
                       }} />
                       نقل {task.title} (الموعد الحالي: {task.dueDate ? formatHearingDateDisplay(task.dueDate) : 'غير محدد'})
@@ -439,8 +445,8 @@ export function RescheduleHearingModal({
           <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-[#E8EEF1]">
             <button
               type="button"
-              onClick={onClose}
-              disabled={isSubmitting}
+              onClick={() => { if (!isSubmitting && !isFrozenRetry) onClose(); }}
+              disabled={isSubmitting || isFrozenRetry}
               data-testid="reschedule-cancel-button"
               className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >

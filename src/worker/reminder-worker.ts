@@ -414,6 +414,11 @@ async function evaluateLiveSourceEligibility(
         proceeding: {
           select: { archivedAt: true },
         },
+        deadline: {
+          select: {
+            proceeding: { select: { archivedAt: true } },
+          },
+        },
       },
     });
 
@@ -427,7 +432,8 @@ async function evaluateLiveSourceEligibility(
     if (
       (task.matter &&
         (task.matter.archivedAt !== null || task.matter.status === 'ARCHIVED')) ||
-      (task.proceeding && task.proceeding.archivedAt !== null)
+      (task.proceeding && task.proceeding.archivedAt !== null) ||
+      (task.deadline?.proceeding && task.deadline.proceeding.archivedAt !== null)
     ) {
       return { eligible: false, reason: 'source_ineligible' };
     }
@@ -514,35 +520,64 @@ async function lockSourceHierarchyForReminder(
   if (sourceType === 'Task') {
     const task = await tx.task.findUnique({
       where: { id: sourceId },
-      select: { id: true, matterId: true },
+      select: {
+        id: true,
+        matterId: true,
+        proceedingId: true,
+        deadlineId: true,
+        deadline: { select: { proceedingId: true } },
+      },
     });
     if (!task) return;
     if (task.matterId) {
       await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${task.matterId} FOR SHARE`;
     }
     const [authoritative] = await tx.$queryRaw<
-      Array<{ matter_id: string | null; proceeding_id: string | null }>
+      Array<{ matter_id: string | null; proceeding_id: string | null; deadline_id: string | null }>
     >`
-      SELECT "matter_id", "proceeding_id" FROM "task" WHERE "id" = ${task.id}
+      SELECT "matter_id", "proceeding_id", "deadline_id" FROM "task" WHERE "id" = ${task.id}
     `;
     if (authoritative?.matter_id && authoritative.matter_id !== task.matterId) {
       await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${authoritative.matter_id} FOR SHARE`;
     }
-    if (authoritative?.proceeding_id) {
-      await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${authoritative.proceeding_id} FOR SHARE`;
+    const deadlineProceedingId =
+      authoritative?.deadline_id && authoritative.deadline_id !== task.deadlineId
+        ? (
+            await tx.deadline.findUnique({
+              where: { id: authoritative.deadline_id },
+              select: { proceedingId: true },
+            })
+          )?.proceedingId ?? null
+        : task.deadline?.proceedingId ?? null;
+    const proceedingIdsToLock = Array.from(
+      new Set(
+        [authoritative?.proceeding_id ?? null, deadlineProceedingId].filter(
+          (id): id is string => Boolean(id)
+        )
+      )
+    ).sort((a, b) => a.localeCompare(b));
+    for (const pid of proceedingIdsToLock) {
+      await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${pid} FOR SHARE`;
+    }
+    const lockDeadlineId = authoritative?.deadline_id ?? task.deadlineId;
+    if (lockDeadlineId) {
+      await tx.$queryRaw`SELECT "id" FROM "deadline" WHERE "id" = ${lockDeadlineId} FOR SHARE`;
     }
     const [lockedTask] = await tx.$queryRaw<
-      Array<{ matter_id: string | null; proceeding_id: string | null }>
+      Array<{ matter_id: string | null; proceeding_id: string | null; deadline_id: string | null }>
     >`
-      SELECT "matter_id", "proceeding_id" FROM "task" WHERE "id" = ${task.id} FOR SHARE
+      SELECT "matter_id", "proceeding_id", "deadline_id" FROM "task" WHERE "id" = ${task.id} FOR SHARE
     `;
     const lockedMatterId = authoritative?.matter_id ?? task.matterId;
-    if (lockedTask?.matter_id && lockedTask.matter_id !== lockedMatterId) {
-      await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${lockedTask.matter_id} FOR SHARE`;
-      if (lockedTask.proceeding_id) {
-        await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${lockedTask.proceeding_id} FOR SHARE`;
-      }
-      await tx.$queryRaw`SELECT "id" FROM "task" WHERE "id" = ${task.id} FOR SHARE`;
+    const lockedProceedingId = authoritative?.proceeding_id ?? null;
+    const lockedDeadlineId = authoritative?.deadline_id ?? task.deadlineId;
+    if (
+      (lockedTask?.matter_id && lockedTask.matter_id !== lockedMatterId) ||
+      (lockedTask?.proceeding_id && lockedTask.proceeding_id !== lockedProceedingId) ||
+      (lockedTask?.deadline_id && lockedTask.deadline_id !== lockedDeadlineId)
+    ) {
+      // Never lock parent after child; abort and let worker retry with canonical order.
+      throw new Error('CONCURRENT_TASK_SCOPE_CHANGE');
     }
   }
 }
@@ -578,6 +613,8 @@ export async function processClaimedReminderJob(
         source_type: string;
         source_id: string;
         source_version: number;
+        scheduled_at: Date;
+        created_at: Date;
         max_attempts: number;
         payload: unknown;
       }>
@@ -590,6 +627,8 @@ export async function processClaimedReminderJob(
         "source_type",
         "source_id",
         "source_version",
+        "scheduled_at",
+        "created_at",
         "max_attempts",
         "payload"
       FROM "job_run"
@@ -658,7 +697,10 @@ export async function processClaimedReminderJob(
       .sort((a, b) => a.instant.getTime() - b.instant.getTime());
 
     const dueRules = rulesWithInstants.filter(
-      (entry) => entry.instant.getTime() <= now.getTime()
+      (entry) =>
+        entry.instant.getTime() <= now.getTime() &&
+        (entry.instant.getTime() >= lockedJob.scheduled_at.getTime() ||
+          entry.instant.getTime() >= lockedJob.created_at.getTime())
     );
     const futureRules = rulesWithInstants.filter(
       (entry) => entry.instant.getTime() > now.getTime()
@@ -951,7 +993,9 @@ async function upsertHeartbeat(
       workerId: data.workerId,
       lastPollAt: data.lastPollAt,
       restoreMode: data.restoreMode,
-      ...(data.lastSuccessAt !== undefined ? { lastSuccessAt: data.lastSuccessAt } : {}),
+      ...(data.lastSuccessAt !== undefined
+        ? { lastSuccessAt: data.lastSuccessAt, lastError: null, lastErrorAt: null }
+        : {}),
       ...(data.lastErrorAt !== undefined ? { lastErrorAt: data.lastErrorAt } : {}),
       ...(data.lastError !== undefined ? { lastError: data.lastError } : {}),
     },
@@ -1080,7 +1124,7 @@ export async function runReminderWorkerTick(
   }
 
   const endNow = getNow();
-  if (failedCount > 0) {
+  if (terminalFailedCount > 0) {
     await upsertHeartbeat(prisma, {
       workerId,
       lastPollAt: endNow,
@@ -1088,11 +1132,27 @@ export async function runReminderWorkerTick(
       lastError: lastRedactedError ?? 'Reminder delivery job failed',
       restoreMode: false,
     });
-  } else {
+  } else if (deliveredCount > 0 || cancelledCount > 0) {
     await upsertHeartbeat(prisma, {
       workerId,
       lastPollAt: endNow,
       lastSuccessAt: endNow,
+      restoreMode: false,
+    });
+  } else {
+    const existingHb = await prisma.workerHeartbeat.findUnique({
+      where: { id: 'reminder-worker' },
+      select: { lastErrorAt: true, lastSuccessAt: true },
+    });
+    const hasUnresolvedError = Boolean(
+      existingHb?.lastErrorAt &&
+        (!existingHb.lastSuccessAt ||
+          existingHb.lastErrorAt.getTime() > existingHb.lastSuccessAt.getTime())
+    );
+    await upsertHeartbeat(prisma, {
+      workerId,
+      lastPollAt: endNow,
+      ...(hasUnresolvedError ? {} : { lastSuccessAt: endNow }),
       restoreMode: false,
     });
   }

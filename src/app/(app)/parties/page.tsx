@@ -14,6 +14,7 @@ export const metadata = {
 interface PartiesPageProps {
   searchParams?: Promise<{
     query?: string | string[];
+    q?: string | string[];
     kind?: string | string[];
   }>;
 }
@@ -43,7 +44,7 @@ export default async function PartiesPage({ searchParams }: PartiesPageProps) {
       ? params.kind
       : undefined;
 
-  if (params.query !== undefined) {
+  if (params.query !== undefined || params.q !== undefined) {
     redirect(validKind ? `/parties?kind=${validKind}` : '/parties');
   }
 

@@ -29,6 +29,7 @@ interface UnifiedSearchClientProps {
   initialPage?: number;
   initialLimit?: number;
   initialError?: string;
+  canReadDocuments?: boolean;
   sessionId: string;
 }
 
@@ -99,11 +100,13 @@ export function UnifiedSearchClient({
   initialPage = 1,
   initialLimit = DEFAULT_SEARCH_LIMIT,
   initialError,
+  canReadDocuments = true,
   sessionId,
 }: UnifiedSearchClientProps) {
+  const effectiveInitialType = !canReadDocuments && initialType === 'DOCUMENT' ? 'ALL' : initialType;
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState({
-    type: initialType,
+    type: effectiveInitialType,
     includeArchived: initialIncludeArchived,
     page: initialPage,
     limit: initialLimit,
@@ -112,6 +115,47 @@ export function UnifiedSearchClient({
   const [searchResult, setSearchResult] = useState(initialResult);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
+  const [prevInitialProps, setPrevInitialProps] = useState({
+    initialResult,
+    initialType: effectiveInitialType,
+    initialIncludeArchived,
+    initialPage,
+    initialLimit,
+    initialError,
+    sessionId,
+  });
+
+  if (
+    prevInitialProps.initialResult !== initialResult ||
+    prevInitialProps.initialType !== effectiveInitialType ||
+    prevInitialProps.initialIncludeArchived !== initialIncludeArchived ||
+    prevInitialProps.initialPage !== initialPage ||
+    prevInitialProps.initialLimit !== initialLimit ||
+    prevInitialProps.initialError !== initialError ||
+    prevInitialProps.sessionId !== sessionId
+  ) {
+    setPrevInitialProps({
+      initialResult,
+      initialType: effectiveInitialType,
+      initialIncludeArchived,
+      initialPage,
+      initialLimit,
+      initialError,
+      sessionId,
+    });
+    setFilters({
+      type: effectiveInitialType,
+      includeArchived: initialIncludeArchived,
+      page: initialPage,
+      limit: initialLimit,
+    });
+    setSearchResult(initialResult);
+    setError(initialError ?? null);
+    setIsLoading(false);
+    if (prevInitialProps.sessionId !== sessionId) {
+      setQuery('');
+    }
+  }
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const requestGeneration = useRef(0);
   const cancelSearch = useCallback(() => {
@@ -211,23 +255,28 @@ export function UnifiedSearchClient({
 
   const handleFormSubmit = (event: React.FormEvent) => {
     event.preventDefault();
+    clearTimeout(debounceTimer.current);
     void executeSearch(query, { ...filters, page: 1 });
   };
 
   const handleClear = () => {
+    clearTimeout(debounceTimer.current);
     setQuery('');
     void executeSearch('', { ...filters, type: 'ALL', includeArchived: false, page: 1 });
   };
 
   const handleTypeChange = (type: UnifiedSearchType) => {
+    clearTimeout(debounceTimer.current);
     void executeSearch(query, { ...filters, type, page: 1 });
   };
 
   const handleIncludeArchivedChange = (includeArchived: boolean) => {
+    clearTimeout(debounceTimer.current);
     void executeSearch(query, { ...filters, includeArchived, page: 1 });
   };
 
   const handlePageChange = (page: number) => {
+    clearTimeout(debounceTimer.current);
     void executeSearch(query, { ...filters, page });
   };
 
@@ -377,6 +426,7 @@ export function UnifiedSearchClient({
               </span>
             </button>
 
+            {canReadDocuments && (
             <button
               type="button"
               aria-pressed={searchType === 'DOCUMENT'}
@@ -397,6 +447,7 @@ export function UnifiedSearchClient({
                 {counts.documents}
               </span>
             </button>
+            )}
           </div>
 
           {/* Include Archived Toggle */}

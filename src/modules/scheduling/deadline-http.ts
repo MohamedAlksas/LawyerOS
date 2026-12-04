@@ -70,7 +70,8 @@ export function isCrossSiteRequest(request: Request): boolean {
 
 export async function parseBoundedJsonBody(
   request: Request,
-  invalidBodyMessage = 'بيانات الطلب غير صالحة.'
+  invalidBodyMessage = 'بيانات الطلب غير صالحة.',
+  options: { allowEmpty?: boolean; requireJsonContentTypeWhenNonEmpty?: boolean } = {}
 ): Promise<Record<string, unknown>> {
   const contentLengthHeader = request.headers.get('content-length');
   if (contentLengthHeader !== null) {
@@ -85,6 +86,7 @@ export async function parseBoundedJsonBody(
   }
 
   if (!request.body) {
+    if (options.allowEmpty) return {};
     throw new SchedulingValidationError(invalidBodyMessage);
   }
 
@@ -117,7 +119,14 @@ export async function parseBoundedJsonBody(
   }
 
   if (totalBytes === 0) {
+    if (options.allowEmpty) return {};
     throw new SchedulingValidationError(invalidBodyMessage);
+  }
+  if (options.requireJsonContentTypeWhenNonEmpty) {
+    const ct = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (ct !== 'application/json') {
+      throw new SchedulingValidationError('صيغة البيانات غير صحيحة (يجب إرسال JSON).');
+    }
   }
 
   let body: unknown = null;
@@ -208,6 +217,7 @@ export async function writeSchedulingFromRequest<T, R>(
     pathIdKey?: string;
     pathIdValue?: string;
     mapper?: (err: unknown) => ActionResult<never>;
+    allowEmptyBody?: boolean;
   } = {}
 ) {
   const mapper = options.mapper ?? hearingError;
@@ -230,11 +240,14 @@ export async function writeSchedulingFromRequest<T, R>(
     });
 
     const contentType = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
-    if (contentType !== 'application/json') {
+    if (contentType !== 'application/json' && !(options.allowEmptyBody && contentType === undefined)) {
       throw new SchedulingValidationError('صيغة البيانات غير صحيحة (يجب إرسال JSON).');
     }
 
-    const body = await parseBoundedJsonBody(request, 'بيانات الطلب غير صالحة.');
+    const body = await parseBoundedJsonBody(request, 'بيانات الطلب غير صالحة.', {
+      allowEmpty: options.allowEmptyBody,
+      requireJsonContentTypeWhenNonEmpty: Boolean(options.allowEmptyBody),
+    });
     const payload: Record<string, unknown> = { ...body };
     if (options.pathIdKey && options.pathIdValue) {
       if (options.pathIdKey in payload && payload[options.pathIdKey] !== options.pathIdValue) {

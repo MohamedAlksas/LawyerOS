@@ -288,6 +288,7 @@ export interface DocumentDTO {
   currentVersion: DocumentVersionDTO | null;
   versions?: DocumentVersionDTO[];
   archivedAt: string | null;
+  parentArchived?: boolean;
   version: number;
   createdAt: string;
   updatedAt: string;

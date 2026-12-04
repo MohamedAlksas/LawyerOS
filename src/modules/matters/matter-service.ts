@@ -463,7 +463,12 @@ function mapMatterToDTO(raw: MatterWithRelations): MatterDTO {
       instance: pr.instance,
       parentProceedingId: pr.parentProceedingId ?? null,
       parentProceedingSummary: pr.parentProceeding
-        ? `${pr.parentProceeding.court?.name ?? ''} - ${pr.parentProceeding.numberText ?? ''}/${pr.parentProceeding.yearLabel ?? ''}`
+        ? [
+            pr.parentProceeding.court?.name,
+            [pr.parentProceeding.numberText, pr.parentProceeding.yearLabel].filter(Boolean).join('/') || null,
+          ]
+            .filter(Boolean)
+            .join(' - ') || null
         : null,
       registerType: pr.registerType ?? null,
       circuit: pr.circuit ?? null,
@@ -607,7 +612,12 @@ async function getProceedingDTO(
     instance: proceeding.instance,
     parentProceedingId: proceeding.parentProceedingId,
     parentProceedingSummary: proceeding.parentProceeding
-      ? `${proceeding.parentProceeding.court.name} - ${proceeding.parentProceeding.numberText ?? ''}/${proceeding.parentProceeding.yearLabel ?? ''}`
+      ? [
+          proceeding.parentProceeding.court.name,
+          [proceeding.parentProceeding.numberText, proceeding.parentProceeding.yearLabel].filter(Boolean).join('/') || null,
+        ]
+          .filter(Boolean)
+          .join(' - ') || null
       : null,
     registerType: proceeding.registerType,
     circuit: proceeding.circuit,
@@ -1176,8 +1186,9 @@ export async function linkMatterParty(
         throw new MatterValidationError('هذا الطرف مضاف بالفعل بهذه الصفة في الملف.');
       }
 
-      // Primary contact check
-      if (input.isPrimaryContact) {
+      // Primary contact check (restricted to CLIENT role)
+      const isPrimaryClient = input.role === 'CLIENT' && Boolean(input.isPrimaryContact);
+      if (isPrimaryClient) {
         const existingPrimary = await tx.matterParty.findFirst({
           where: { matterId: input.matterId, isPrimaryContact: true },
         });
@@ -1191,7 +1202,7 @@ export async function linkMatterParty(
           matterId: input.matterId,
           partyId: input.partyId,
           role: input.role,
-          isPrimaryContact: Boolean(input.isPrimaryContact),
+          isPrimaryContact: isPrimaryClient,
           billingEnabled: input.role === 'CLIENT' ? Boolean(input.billingEnabled) : false,
           notes: input.notes?.trim() || null,
           version: 1,
@@ -1213,7 +1224,7 @@ export async function linkMatterParty(
         action: 'LINK_MATTER_PARTY',
         entityType: 'MatterParty',
         entityId: created.id,
-        changedFields: { role: input.role, isPrimaryContact: input.isPrimaryContact },
+        changedFields: { role: input.role, isPrimaryContact: isPrimaryClient },
       });
 
       const dto: MatterPartySummaryDTO = {
@@ -1401,6 +1412,15 @@ export async function updateMatterParty(
       }
 
       if (input.role !== existing.role) {
+        if (input.role === 'CLIENT') {
+          const linkedParty = await tx.party.findUnique({
+            where: { id: existing.partyId },
+            select: { archivedAt: true },
+          });
+          if (!linkedParty || linkedParty.archivedAt !== null) {
+            throw new MatterValidationError('لا يمكن ترقية طرف مؤرشف إلى صفة موكل بالملف.');
+          }
+        }
         const duplicateRole = await tx.matterParty.findUnique({
           where: {
             matterId_partyId_role: {
@@ -1457,8 +1477,10 @@ export async function updateMatterParty(
         }
       }
 
-      // Primary contact check
-      if (input.isPrimaryContact && !existing.isPrimaryContact) {
+      // Primary contact check (restricted to CLIENT role)
+      const nextIsPrimary =
+        input.role === 'CLIENT' ? (input.isPrimaryContact ?? existing.isPrimaryContact) : false;
+      if (nextIsPrimary && !existing.isPrimaryContact) {
         const existingPrimary = await tx.matterParty.findFirst({
           where: { matterId: input.matterId, isPrimaryContact: true, id: { not: input.id } },
         });
@@ -1473,7 +1495,7 @@ export async function updateMatterParty(
         where: { id: input.id },
         data: {
           role: input.role,
-          isPrimaryContact: input.isPrimaryContact ?? existing.isPrimaryContact,
+          isPrimaryContact: nextIsPrimary,
           billingEnabled:
             input.role === 'CLIENT' ? (input.billingEnabled ?? existing.billingEnabled) : false,
           notes: input.notes !== undefined ? (input.notes?.trim() || null) : existing.notes,
@@ -1495,7 +1517,7 @@ export async function updateMatterParty(
         action: 'UPDATE_MATTER_PARTY',
         entityType: 'MatterParty',
         entityId: updated.id,
-        changedFields: { role: input.role, isPrimaryContact: input.isPrimaryContact },
+        changedFields: { role: input.role, isPrimaryContact: nextIsPrimary },
       });
 
       const dto: MatterPartySummaryDTO = {
@@ -2986,6 +3008,12 @@ export async function searchMatters(
         role: 'CLIENT',
       },
     };
+  } else if (params.role) {
+    where.parties = {
+      some: {
+        role: params.role,
+      },
+    };
   }
 
   if (params.courtId) {
@@ -3583,12 +3611,13 @@ export async function reopenMatter(
               OR: [
                 { matterId: input.matterId },
                 { proceeding: { matterId: input.matterId } },
+                { deadline: { proceeding: { matterId: input.matterId } } },
               ],
             },
             {
-              OR: [
-                { proceedingId: null },
-                { proceeding: { archivedAt: null } },
+              AND: [
+                { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+                { OR: [{ deadlineId: null }, { deadline: { proceedingId: null } }, { deadline: { proceeding: { archivedAt: null } } }] },
               ],
             },
           ],
@@ -3830,8 +3859,11 @@ export async function archiveProceeding(
 
       const openTasks = await tx.task.findMany({
         where: {
-          proceedingId: input.proceedingId,
           status: { in: ['OPEN', 'IN_PROGRESS'] },
+          OR: [
+            { proceedingId: input.proceedingId },
+            { deadline: { proceedingId: input.proceedingId } },
+          ],
         },
         select: { id: true },
       });
@@ -4030,9 +4062,12 @@ export async function reopenProceeding(
       const todayUtc = parseCalendarDateToUtcDate(getCairoTodayDateString(now))!;
       const openTasks = await tx.task.findMany({
         where: {
-          proceedingId: input.proceedingId,
           status: { in: ['OPEN', 'IN_PROGRESS'] },
           dueDate: { gte: todayUtc },
+          OR: [
+            { proceedingId: input.proceedingId },
+            { AND: [{ proceedingId: null }, { deadline: { proceedingId: input.proceedingId } }] },
+          ],
         },
         select: {
           id: true,
@@ -4335,7 +4370,11 @@ function mapProceedingToUnifiedItem(p: {
   court: { name: string };
   matter: { title: string; fileCode: string; status?: string; archivedAt?: Date | null };
 }): UnifiedSearchResultItem {
-  const docket = `${p.numberText ?? 'بدون رقم'}/${p.yearLabel ?? ''}`;
+  const docket = p.numberText
+    ? p.yearLabel
+      ? `${p.numberText}/${p.yearLabel}`
+      : p.numberText
+    : 'بدون رقم';
   const isArchived = Boolean(p.archivedAt) || Boolean(p.matter.archivedAt) || p.matter.status === 'ARCHIVED';
   const badge = isArchived
     ? 'مؤرشف'

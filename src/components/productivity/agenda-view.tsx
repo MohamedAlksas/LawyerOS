@@ -11,7 +11,12 @@ import type {
   AgendaTaskItemDTO,
   AgendaView as AgendaViewMode,
 } from '@/modules/productivity/productivity-types';
-import { addCairoDays, formatCairoDateArabic } from '@/lib/cairo-date';
+import {
+  addCairoDays,
+  formatCairoDateArabic,
+  getCairoTodayDateString,
+  validateStrictCalendarDate,
+} from '@/lib/cairo-date';
 import { LoadingIndicator, EmptyStateContainer } from '@/components/presentation-state';
 import {
   IconCalendar,
@@ -34,6 +39,10 @@ import {
   renderArabicTimeLabel,
   shiftCairoMonth,
 } from './productivity-ui-types';
+import {
+  HEARING_STATUS_CLASSES,
+  HEARING_STATUS_LABELS,
+} from '@/components/hearings/hearing-ui-types';
 import { isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 
 interface AgendaViewProps {
@@ -166,6 +175,20 @@ export function AgendaView({
     setItemType(nextItemType);
     setIncludeCompleted(nextIncludeCompleted);
 
+    if (typeof window !== 'undefined' && window.location.pathname === '/agenda') {
+      const sp = new URLSearchParams();
+      if (nextView !== 'list') sp.set('view', nextView);
+      if (nextAnchorDate) sp.set('anchorDate', nextAnchorDate);
+      if (nextCourtId) sp.set('courtId', nextCourtId);
+      if (nextItemType !== 'ALL') sp.set('types', nextItemType);
+      if (nextIncludeCompleted) sp.set('includeCompleted', 'true');
+      const qs = sp.toString();
+      const targetUrl = qs ? `/agenda?${qs}` : '/agenda';
+      if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
+        window.history.replaceState(window.history.state, '', targetUrl);
+      }
+    }
+
     void fetchAgenda({
       nextView,
       nextAnchorDate,
@@ -176,15 +199,16 @@ export function AgendaView({
   };
 
   const stepPeriod = (direction: -1 | 1) => {
-    let nextDate = anchorDate;
+    const safeAnchor = validateStrictCalendarDate(anchorDate) ? anchorDate : getCairoTodayDateString();
+    let nextDate = safeAnchor;
     if (view === 'day' || view === 'today') {
-      nextDate = addCairoDays(anchorDate, direction);
+      nextDate = addCairoDays(safeAnchor, direction);
     } else if (view === 'week') {
-      nextDate = addCairoDays(anchorDate, direction * 7);
+      nextDate = addCairoDays(safeAnchor, direction * 7);
     } else if (view === 'month') {
-      nextDate = shiftCairoMonth(anchorDate, direction);
+      nextDate = shiftCairoMonth(safeAnchor, direction);
     } else {
-      nextDate = addCairoDays(anchorDate, direction * 7);
+      nextDate = addCairoDays(safeAnchor, direction * 7);
     }
     applyFilterChange({ anchorDate: nextDate });
   };
@@ -213,6 +237,11 @@ export function AgendaView({
               <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-0.5 rounded bg-[#E9F2F5] text-[#14566B] border border-[#C2D9E2]">
                 <IconGavel className="w-3.5 h-3.5" />
                 <span>جلسة قضائية</span>
+              </span>
+              <span
+                className={`text-xs font-semibold px-2 py-0.5 rounded ${HEARING_STATUS_CLASSES[h.status]}`}
+              >
+                {HEARING_STATUS_LABELS[h.status]}
               </span>
               <Link
                 href={`/matters/${h.matterId}`}
@@ -302,7 +331,7 @@ export function AgendaView({
           </div>
 
           <div className="print:hidden">
-            <Link href="/deadlines" className="text-sm font-bold text-[#14566B] hover:underline min-h-[44px] inline-flex items-center">
+            <Link href={`/deadlines?review=${d.id}`} className="text-sm font-bold text-[#14566B] hover:underline min-h-[44px] inline-flex items-center">
               فتح شاشة المواعيد القانونية ←
             </Link>
           </div>
@@ -480,7 +509,7 @@ export function AgendaView({
           <div className="border-b-2 border-black pb-3 flex items-start justify-between gap-4">
             <div className="space-y-1">
               <h1 className="text-xl font-bold text-black">
-                {view === 'day'
+                {view === 'day' || view === 'today'
                   ? 'مكتب المحامي — أجندة العمل اليومية'
                   : view === 'week'
                   ? 'مكتب المحامي — أجندة العمل الأسبوعية'
@@ -710,8 +739,9 @@ export function AgendaView({
           <button
             type="button"
             data-testid="agenda-print-button"
+            disabled={isLoading || !agenda}
             onClick={() => window.print()}
-            className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+            className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
           >
             <IconPrint className="w-4 h-4" />
             <span>طباعة كشف الأجندة</span>
@@ -730,22 +760,25 @@ export function AgendaView({
                 { id: 'week', label: 'أسبوع', testId: 'agenda-view-week' },
                 { id: 'month', label: 'شهر', testId: 'agenda-view-month' },
               ] as const
-            ).map((opt) => (
+            ).map((opt) => {
+              const isSelected = view === opt.id || (opt.id === 'day' && view === 'today');
+              return (
               <button
                 key={opt.id}
                 type="button"
                 data-testid={opt.testId}
-                aria-pressed={view === opt.id}
+                aria-pressed={isSelected}
                 onClick={() => applyFilterChange({ view: opt.id })}
                 className={`px-4 py-2 rounded-[6px] text-sm font-bold border transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
-                  view === opt.id
+                  isSelected
                     ? 'bg-[#14566B] text-white border-[#14566B]'
                     : 'bg-white text-[#172A35] border-[#D5DFE3] hover:bg-[#F4F6F7]'
                 }`}
               >
                 {opt.label}
               </button>
-            ))}
+              );
+            })}
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

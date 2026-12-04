@@ -196,7 +196,7 @@ model PartyIdentity {
 model CommunicationNote {
   id                 String               @id @default(uuid())
   partyId            String
-  matterId           String?              // Optional reference reserved for T06; unlinked in T05
+  matterId           String?              // Optional matter link
   communicationAt    DateTime             @db.Timestamptz(3) // Absolute instant (timestamptz)
   channel            CommunicationChannel
   summary            String
@@ -451,10 +451,10 @@ model Proceeding {
   documents          Document[]
 
   @@index([matterId])
-  @@index([courtId])
   @@index([parentProceedingId])
   @@index([numberText, yearLabel])
   @@index([numberNormalized, yearLabel])
+  @@index([numberNormalized, yearNormalized])
   @@index([courtId, numberNormalized])
   @@index([archivedAt])
   @@map("proceeding")

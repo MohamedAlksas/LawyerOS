@@ -418,6 +418,7 @@ export function DocumentUploadForm({
           'تعذر إتمام التحقق من الملف على الخادم.'
         );
         updateQueueItem(queueId, {
+          ...(failure.isConcurrencyConflict ? freshAttemptPatch() : {}),
           status: failure.status,
           errorMessage: failure.message,
           ...(failure.status === 'REJECTED'

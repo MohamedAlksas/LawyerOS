@@ -7,6 +7,7 @@ import { usePathname } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
 import { ConfirmModal } from './confirm-modal';
 import {
+  IconBell,
   IconCalendar,
   IconDashboard,
   IconDeadline,
@@ -55,6 +56,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
 
   const isHomeActive = pathname === '/';
   const isTodayActive = pathname === '/today' || pathname.startsWith('/today/');
+  const isInboxActive = pathname === '/inbox' || pathname.startsWith('/inbox/');
   const isAgendaActive = pathname === '/agenda' || pathname.startsWith('/agenda/');
   const isTasksActive = pathname === '/tasks' || pathname.startsWith('/tasks/');
   const isDeadlinesActive = pathname === '/deadlines' || pathname.startsWith('/deadlines/');
@@ -100,6 +102,16 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
               >
                 <IconToday className={`w-5 h-5 shrink-0 ${isTodayActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
                 <span>أجندة اليوم</span>
+              </Link>
+
+              <Link
+                href="/inbox"
+                data-testid="nav-link-inbox"
+                aria-current={isInboxActive ? 'page' : undefined}
+                className={navItemClass(isInboxActive)}
+              >
+                <IconBell className={`w-5 h-5 shrink-0 ${isInboxActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <span>صندوق التذكيرات</span>
               </Link>
 
               <Link

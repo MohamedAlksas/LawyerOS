@@ -60,11 +60,17 @@ export function canonicalizeJson(value: unknown): string {
   if (value === null || value === undefined) {
     return 'null';
   }
-  if (typeof value === 'number' || typeof value === 'boolean') {
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) {
+      throw new TypeError('Non-finite number cannot be canonicalized.');
+    }
+    return JSON.stringify(Object.is(value, -0) ? 0 : value);
+  }
+  if (typeof value === 'boolean' || typeof value === 'string') {
     return JSON.stringify(value);
   }
-  if (typeof value === 'string') {
-    return JSON.stringify(value);
+  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+    throw new TypeError('Binary buffer cannot be canonicalized as JSON.');
   }
   if (Array.isArray(value)) {
     return '[' + value.map((item) => canonicalizeJson(item)).join(',') + ']';

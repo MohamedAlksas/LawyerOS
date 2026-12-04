@@ -407,6 +407,19 @@ const baseEnvSchema = z.object({
       });
     }
   }
+  for (const flagKey of ['RESTORE_MODE', 'REMINDER_DISPATCH_DISABLED'] as const) {
+    const raw = env[flagKey];
+    if (raw !== undefined && raw.trim().length > 0) {
+      const norm = raw.trim().toLowerCase();
+      if (norm !== 'true' && norm !== 'false' && norm !== '1' && norm !== '0') {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [flagKey],
+          message: `${flagKey} must be a boolean string ("true", "false", "1", or "0")`,
+        });
+      }
+    }
+  }
 
   if (
     env.PARTY_IDENTITY_ENCRYPTION_KEY !== undefined &&
@@ -605,13 +618,16 @@ export function getEnv(reload = false): AppEnv {
  * fails fast with actionable sanitized error reporting.
  */
 export function validateStartupEnv(): AppEnv {
-  return validateEnv(process.env);
+  cachedEnv = validateEnv(process.env);
+  return cachedEnv;
 }
 
 function isTruthyFlag(val: string | undefined): boolean {
   if (!val) return false;
   const norm = val.trim().toLowerCase();
-  return norm === 'true' || norm === '1';
+  if (!norm || norm === 'false' || norm === '0') return false;
+  // Fail-closed: any non-empty unrecognized value disables worker dispatch safely.
+  return true;
 }
 
 /**

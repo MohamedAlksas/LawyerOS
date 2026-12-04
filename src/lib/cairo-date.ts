@@ -53,7 +53,7 @@ export function parseCalendarDateToUtcDate(val: string | null | undefined): Date
 }
 
 export function formatUtcDateToIsoDate(d: Date | null | undefined): string | null {
-  if (!d) return null;
+  if (!d || Number.isNaN(d.getTime())) return null;
   return d.toISOString().slice(0, 10);
 }
 
@@ -140,13 +140,15 @@ export function isCairoDateOverdue(
   dueDate: string | null | undefined,
   todayCairo: string = getCairoTodayDateString()
 ): boolean {
-  if (!validateStrictCalendarDate(todayCairo)) {
+  const normalizedToday = todayCairo.trim();
+  const normalizedDue = dueDate?.trim();
+  if (!validateStrictCalendarDate(normalizedToday)) {
     throw new CalendarValidationError('تاريخ المرجع بتوقيت القاهرة غير صالح.');
   }
-  if (!dueDate || !validateStrictCalendarDate(dueDate)) {
+  if (!normalizedDue || !validateStrictCalendarDate(normalizedDue)) {
     return false;
   }
-  return dueDate < todayCairo;
+  return normalizedDue < normalizedToday;
 }
 
 /**
@@ -155,7 +157,8 @@ export function isCairoDateOverdue(
 export function validateOptionalCalendarTime(
   dueDate: string | null | undefined,
   dueTime: string | null | undefined,
-  fieldName = 'dueTime'
+  fieldName = 'dueTime',
+  dateFieldName?: string
 ): string | null {
   if (dueTime === null || dueTime === undefined) return null;
   const trimmedTime = dueTime.trim();
@@ -168,8 +171,9 @@ export function validateOptionalCalendarTime(
     });
   }
   if (!validateStrictCalendarDate(trimmedDate)) {
+    const resolvedDateField = dateFieldName ?? (fieldName === 'hearingTime' ? 'hearingDate' : 'dueDate');
     throw new CalendarValidationError('تاريخ غير صالح في التقويم.', {
-      dueDate: 'صيغة التاريخ غير صالحة (YYYY-MM-DD)',
+      [resolvedDateField]: 'صيغة التاريخ غير صالحة (YYYY-MM-DD)',
     });
   }
 

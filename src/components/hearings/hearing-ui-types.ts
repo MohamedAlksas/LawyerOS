@@ -1,3 +1,4 @@
+import { validateStrictCalendarDate } from '@/lib/cairo-date';
 import {
   HearingStatus,
   NextDateDisposition,
@@ -54,25 +55,27 @@ export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
  */
 export function formatHearingDateDisplay(dateStr?: string | null): string {
   if (!dateStr) return '—';
+  const trimmed = dateStr.trim();
+  if (!trimmed) return '—';
+  if (!validateStrictCalendarDate(trimmed)) return dateStr;
   try {
-    const parts = dateStr.split('-');
-    if (parts.length === 3) {
-      const year = parseInt(parts[0], 10);
-      const month = parseInt(parts[1], 10) - 1;
-      const day = parseInt(parts[2], 10);
-      const d = new Date(Date.UTC(year, month, day, 12, 0, 0));
-      return new Intl.DateTimeFormat('ar-EG', {
-        timeZone: 'Africa/Cairo',
-        year: 'numeric',
-        month: 'long',
-        day: 'numeric',
-        weekday: 'long',
-      }).format(d);
-    }
+    const parts = trimmed.split('-');
+    const year = parseInt(parts[0], 10);
+    const month = parseInt(parts[1], 10) - 1;
+    const day = parseInt(parts[2], 10);
+    const d = new Date(Date.UTC(2000, month, day, 12, 0, 0));
+    d.setUTCFullYear(year);
+    return new Intl.DateTimeFormat('ar-EG', {
+      timeZone: 'Africa/Cairo',
+      calendar: 'gregory',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+      weekday: 'long',
+    }).format(d);
   } catch {
-    // fallback
+    return dateStr;
   }
-  return dateStr;
 }
 
 /**
@@ -89,6 +92,10 @@ export function formatHearingTimeDisplay(timeStr?: string | null): string {
     return trimmed;
   }
   const hours = parseInt(match[1], 10);
+  const minutesNum = parseInt(match[2], 10);
+  if (hours < 0 || hours > 23 || minutesNum < 0 || minutesNum > 59) {
+    return trimmed;
+  }
   const minutes = match[2];
   const isPM = hours >= 12;
   const displayHours = hours % 12 === 0 ? 12 : hours % 12;

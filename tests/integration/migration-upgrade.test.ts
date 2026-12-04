@@ -1684,6 +1684,17 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         '20261128060000_t13_fee_charge_deferred_parity',
         '20261128070000_t13_fee_charge_parity_lock_and_message',
       ];
+      const t13AndLaterMigrations = fs
+        .readdirSync(migrationsRoot)
+        .filter((name) => {
+          const sqlPath = path.join(migrationsRoot, name, 'migration.sql');
+          return fs.existsSync(sqlPath) && name >= '20261127000000_t13_balanced_ledger_fees_receipts';
+        })
+        .sort();
+      for (const expectedName of expectedT13Migrations) {
+        expect(t13AndLaterMigrations).toContain(expectedName);
+      }
+
       const migRows = await db.pool.query(
         `SELECT migration_name, finished_at
          FROM _prisma_migrations
@@ -1701,7 +1712,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const totalMigRes = await db.pool.query(
         `SELECT COUNT(*)::int AS total FROM _prisma_migrations WHERE finished_at IS NOT NULL`
       );
-      expect(totalMigRes.rows[0].total).toBe(priorMigrations.length + expectedT13Migrations.length);
+      expect(totalMigRes.rows[0].total).toBe(priorMigrations.length + t13AndLaterMigrations.length);
 
       // Verify pre-existing synthetic T12 records preserved
       const preservedMp = await db.pool.query(

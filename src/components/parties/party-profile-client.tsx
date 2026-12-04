@@ -46,6 +46,7 @@ export function PartyProfileClient({
   const [mattersError, setMattersError] = useState<string | null>(null);
   const [mattersPage, setMattersPage] = useState(0);
   const requestedMattersPage = useRef(0);
+  const revealMutexRef = useRef(false);
   const [mattersTotal, setMattersTotal] = useState(0);
   const mattersGenRef = useRef(0);
   const MATTERS_PAGE_SIZE = 50;
@@ -124,6 +125,8 @@ export function PartyProfileClient({
   }, [party.id]);
 
   const handleRevealIdentity = async () => {
+    if (revealMutexRef.current) return;
+    revealMutexRef.current = true;
     setIsRevealing(true);
     setRevealError(null);
 
@@ -138,14 +141,14 @@ export function PartyProfileClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
         setRevealError(res.error || 'تعذر فك تشفير رقم الهوية.');
-        setIsRevealing(false);
         return;
       }
 
       setRevealedNumber(res.data.number);
-      setIsRevealing(false);
     } catch {
       setRevealError('حدث خطأ أثناء الاتصال بالخادم لكشف الهوية.');
+    } finally {
+      revealMutexRef.current = false;
       setIsRevealing(false);
     }
   };

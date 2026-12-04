@@ -7,6 +7,7 @@ services:
       POSTGRES_USER: lawoffice_user
       POSTGRES_PASSWORD: lawoffice_dev_secret
       POSTGRES_DB: lawoffice_dev
+      TZ: UTC
     ports:
       # Strictly bound to loopback interface to prevent public exposure.
       # Default host port is 5432 (configurable via PGPORT for Windows Hyper-V port exclusion ranges).
@@ -14,7 +15,7 @@ services:
     volumes:
       - lawoffice_pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U lawoffice_user -d lawoffice_dev"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U lawoffice_user -d lawoffice_dev"]
       interval: 5s
       timeout: 5s
       retries: 5

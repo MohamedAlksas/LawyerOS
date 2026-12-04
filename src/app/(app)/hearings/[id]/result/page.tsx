@@ -3,13 +3,9 @@ import { notFound, redirect } from 'next/navigation';
 import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
-import { authorize } from '@/modules/identity/authorize';
-import { getPrismaClient } from '@/lib/auth';
+import { getHearingPageData } from '@/modules/scheduling/hearing-service';
 import { listDocuments } from '@/modules/documents/document-service';
-import {
-  LINKABLE_DOCUMENT_SELECT,
-  type LinkableDocumentRow,
-} from '@/modules/documents/document-types';
+import type { LinkableDocumentRow } from '@/modules/documents/document-types';
 import { mapLinkableDocumentSummary, type LinkableDocumentSummary } from '@/modules/scheduling/hearing-types';
 import { HearingResultClient } from './hearing-result-client';
 
@@ -48,39 +44,11 @@ export default async function HearingResultPage({ params }: HearingResultPagePro
     notFound();
   }
 
-  const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
-  const prisma = getPrismaClient();
-  const hearing = await prisma.hearing.findUnique({
-    where: { id },
-    include: {
-      proceeding: {
-        include: {
-          court: true,
-          matter: true,
-        },
-      },
-      results: {
-        orderBy: { revision: 'desc' },
-        ...(canReadDocuments
-          ? {
-              include: {
-                decisionDocument: {
-                  select: LINKABLE_DOCUMENT_SELECT,
-                },
-              },
-            }
-          : {}),
-      },
-      linksFrom: {
-        where: { relation: 'ADJOURNED_TO' },
-        select: { toHearing: { select: { id: true, hearingDate: true, status: true } } },
-      },
-    },
-  });
-
-  if (!hearing) {
+  const pageData = await getHearingPageData(actor, id);
+  if (!pageData) {
     notFound();
   }
+  const { hearing, canReadDocuments, nextHearing } = pageData;
   if (hearing.proceeding.archivedAt || hearing.proceeding.matter.archivedAt || hearing.proceeding.matter.status === 'ARCHIVED') {
     redirect(`/hearings/${id}`);
   }
@@ -91,18 +59,6 @@ export default async function HearingResultPage({ params }: HearingResultPagePro
       ? (latestResult.decisionDocument as LinkableDocumentRow | null | undefined)
       : null;
   const dateIso = hearing.hearingDate.toISOString().slice(0, 10);
-  let nextHearing = hearing.linksFrom[0]?.toHearing;
-  const visited = new Set<string>();
-  while (nextHearing?.status === 'RESCHEDULED' && !visited.has(nextHearing.id)) {
-    visited.add(nextHearing.id);
-    const replacement = await prisma.hearing.findFirst({
-      where: { supersedesHearingId: nextHearing.id, proceedingId: hearing.proceedingId },
-      select: { id: true, hearingDate: true, status: true },
-      orderBy: { createdAt: 'desc' },
-    });
-    if (!replacement) break;
-    nextHearing = replacement;
-  }
 
   let availableDocuments: LinkableDocumentSummary[] = [];
   let documentsLoadError: string | undefined;

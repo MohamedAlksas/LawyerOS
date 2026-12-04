@@ -38,8 +38,10 @@ interface SecurityClientProps {
 function formatCairoDate(isoStr: string) {
   try {
     const d = new Date(isoStr);
+    if (Number.isNaN(d.getTime())) return isoStr;
     return new Intl.DateTimeFormat('ar-EG', {
       timeZone: 'Africa/Cairo',
+      calendar: 'gregory',
       dateStyle: 'full',
       timeStyle: 'medium',
     }).format(d);
@@ -115,7 +117,9 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        closeRegenModal();
+        if (!regeneratingRef.current) {
+          closeRegenModal();
+        }
         return;
       }
 
@@ -221,7 +225,13 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
         return;
       }
       setSessions((prev) => prev.filter((s) => s.isCurrent));
-      setActionSuccess(`تم إنهاء ${res.count} جلسة أخرى بنجاح.`);
+      setActionSuccess(
+        res.count === 1
+          ? 'تم إنهاء جلسة واحدة أخرى بنجاح.'
+          : res.count === 2
+            ? 'تم إنهاء جلستين أخريين بنجاح.'
+            : `تم إنهاء ${res.count} جلسات أخرى بنجاح.`
+      );
       router.refresh();
     } catch {
       setActionError('تعذر الاتصال بالخادم لإنهاء الجلسات. يرجى المحاولة لاحقاً.');
@@ -459,7 +469,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                       عنوان <bdi dir="ltr">IP</bdi>: <bdi dir="ltr" className="break-all">{session.ipAddress}</bdi>
                     </span>
                     <span>
-                      آخر نشاط (توقيت القاهرة): <bdi>{formatCairoDate(session.updatedAt)}</bdi>
+                      آخر نشاط (توقيت القاهرة): {formatCairoDate(session.updatedAt)}
                     </span>
                   </div>
                 </div>
@@ -505,7 +515,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
           }`}
           role="presentation"
           onClick={(e) => {
-            if (e.target === e.currentTarget) {
+            if (e.target === e.currentTarget && !isRegeneratingCodes) {
               closeRegenModal();
             }
           }}
@@ -524,9 +534,10 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
               </h2>
               <button
                 type="button"
+                disabled={isRegeneratingCodes}
                 onClick={closeRegenModal}
                 aria-label="إغلاق النافذة"
-                className="text-[#4D606A] hover:text-[#172A35] rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B] print:hidden"
+                className="text-[#4D606A] hover:text-[#172A35] disabled:opacity-50 rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B] print:hidden"
               >
                 <span aria-hidden="true">✕</span>
               </button>
@@ -559,19 +570,21 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                     type="password"
                     required
                     autoFocus={!newCodes}
+                    disabled={isRegeneratingCodes}
                     value={passwordForCodes}
                     onChange={(e) => setPasswordForCodes(e.target.value)}
                     aria-invalid={Boolean(regenError)}
                     aria-describedby={regenError ? 'regen-codes-error' : undefined}
-                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] min-h-[44px] disabled:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
                 </div>
 
                 <div className="flex gap-2 justify-end pt-2">
                   <button
                     type="button"
+                    disabled={isRegeneratingCodes}
                     onClick={closeRegenModal}
-                    className="px-4 py-2 text-sm text-[#4D606A] hover:bg-slate-100 rounded min-h-[44px] focus:outline-none focus:ring-2 focus:ring-slate-400"
+                    className="px-4 py-2 text-sm text-[#4D606A] hover:bg-slate-100 disabled:opacity-50 rounded min-h-[44px] focus:outline-none focus:ring-2 focus:ring-slate-400"
                   >
                     إلغاء
                   </button>
@@ -611,7 +624,14 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                   </p>
                 </div>
 
-                <div className="flex justify-end pt-2 print:hidden">
+                <div className="flex gap-2 justify-end pt-2 print:hidden">
+                  <button
+                    type="button"
+                    onClick={() => window.print()}
+                    className="px-4 py-2 text-sm font-medium text-[#14566B] bg-white border border-[#14566B] hover:bg-slate-50 rounded min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  >
+                    طباعة الرموز
+                  </button>
                   <button
                     ref={dismissCodesButtonRef}
                     type="button"

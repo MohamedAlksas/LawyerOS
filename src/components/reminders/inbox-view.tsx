@@ -105,8 +105,40 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
     }
     return initial;
   });
+  const [prevInitialProps, setPrevInitialProps] = useState({ initialOverview, initialError });
+  if (
+    prevInitialProps.initialOverview !== initialOverview ||
+    prevInitialProps.initialError !== initialError
+  ) {
+    const prevRules = prevInitialProps.initialOverview?.rules ?? [];
+    const prevRuleMap = new Map(prevRules.map((r) => [r.id, r]));
+    setPrevInitialProps({ initialOverview, initialError });
+    setOverview(initialOverview);
+    setLoadError(initialError ?? null);
+    if (initialOverview?.rules) {
+      const next: Record<string, { dayOffset: string; reminderTime: string; enabled: boolean }> = {};
+      for (const r of initialOverview.rules) {
+        const prevDraft = ruleDrafts[r.id];
+        const prevRule = prevRuleMap.get(r.id);
+        const isDirty = Boolean(
+          prevDraft &&
+            prevRule &&
+            (prevDraft.dayOffset !== String(prevRule.dayOffset) ||
+              prevDraft.reminderTime !== prevRule.reminderTime ||
+              prevDraft.enabled !== prevRule.enabled)
+        );
+        next[r.id] = isDirty
+          ? prevDraft
+          : { dayOffset: String(r.dayOffset), reminderTime: r.reminderTime, enabled: r.enabled };
+      }
+      setRuleDrafts(next);
+    }
+  }
 
   const overviewRef = useRef<InboxOverviewDTO | null>(initialOverview);
+  useEffect(() => {
+    overviewRef.current = overview;
+  }, [overview]);
   const retryJobKeysRef = useRef<Map<string, string>>(new Map());
   const ruleKeysRef = useRef<Map<string, string>>(new Map());
   const refreshAbortRef = useRef<AbortController | null>(null);

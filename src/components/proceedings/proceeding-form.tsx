@@ -135,7 +135,7 @@ export function ProceedingForm({
       const existing = existingPartiesMap.get(mp.id);
       initial[mp.id] = existing
         ? {
-            legalCapacity: existing.legalCapacity ?? 'OTHER',
+            legalCapacity: existing.legalCapacity ?? '',
             capacityText: existing.capacityText ?? '',
           }
         : {
@@ -177,7 +177,7 @@ export function ProceedingForm({
       if (existing) {
         newIncluded.add(mp.id);
         newCapacities[mp.id] = {
-          legalCapacity: existing.legalCapacity ?? 'OTHER',
+          legalCapacity: existing.legalCapacity ?? '',
           capacityText: existing.capacityText ?? '',
         };
       } else {
@@ -324,6 +324,7 @@ export function ProceedingForm({
   }, [courtId, numberText, yearLabel, registerType, circuit, currentSnapshotKey, initialProceeding?.id, similarRetryNonce]);
 
   const togglePartyInclusion = (partyId: string, included: boolean) => {
+    setIsDirty(true);
     setIncludedPartyIds((prev) => {
       const next = new Set(prev);
       if (included) {
@@ -348,6 +349,12 @@ export function ProceedingForm({
     try {
     let operation = pendingOperationRef.current;
     if (!operation) {
+      if (!courtId) {
+        setGeneralError('يرجى اختيار المحكمة المختصة.');
+        setFieldErrors({ courtId: 'المحكمة مطلوبة.' });
+        setIsSaving(false);
+        return;
+      }
       // U7: Resolve similarity lookup before creation decision so advisory cannot arrive after record creation
       if (!isEdit && courtId && numberText.trim()) {
         const snapshotKey = currentSnapshotKey;
@@ -515,7 +522,6 @@ export function ProceedingForm({
           : await addProceedingAction(operation.payload as AddProceedingInput);
 
       if (!draft.isCurrent()) {
-        setOperationPending(true);
         setIsSaving(false);
         return;
       }
@@ -562,6 +568,7 @@ export function ProceedingForm({
       setOperationPending(false);
       setIsDirty(false);
       router.replace(`/matters/${matter.id}`);
+      router.refresh();
     } catch {
       setOperationPending(true);
       setGeneralError(
@@ -656,6 +663,8 @@ export function ProceedingForm({
             <button
               type="button"
               onClick={() => {
+                pendingOperationRef.current = null;
+                setOperationPending(false);
                 draft.clear();
                 setIsDirty(false);
                 setIdempotencyKey(generateClientRequestId('proc'));
@@ -676,7 +685,7 @@ export function ProceedingForm({
               data-testid="conflict-dismiss-button"
               className="px-3 py-1.5 bg-white border border-amber-400 text-amber-900 font-semibold rounded-[6px] hover:bg-amber-100 transition-colors min-h-[44px]"
             >
-              متابعة المحاولة بالبيانات الحالية
+              إخفاء التنبيه
             </button>
           </div>
         </div>
@@ -720,7 +729,7 @@ export function ProceedingForm({
       )}
 
       {/* Frozen original operation (uncertain outcome) */}
-      {operationPending && (
+      {operationPending && !sessionExpired && (
         <div
           role="alert"
           data-testid="operation-pending-banner"
@@ -743,14 +752,16 @@ export function ProceedingForm({
             >
               إعادة محاولة العملية الأصلية
             </button>
-            <button
-              type="button"
-              onClick={handleStartNewEdit}
-              data-testid="operation-start-new-button"
-              className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px]"
-            >
-              بدء تعديل جديد (يتخلى عن العملية المعلّقة)
-            </button>
+            {isEdit && (
+              <button
+                type="button"
+                onClick={handleStartNewEdit}
+                data-testid="operation-start-new-button"
+                className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px]"
+              >
+                بدء تعديل جديد (يتخلى عن العملية المعلّقة)
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -776,7 +787,7 @@ export function ProceedingForm({
 
       {/* Similarity preflight (C18/U7): server-backed, court-scoped and
           normalized, so cross-matter and post-load records are visible. */}
-      {similarLookupError && (
+      {!isEdit && similarLookupError && (
         <div
           role="alert"
           data-testid="similarity-lookup-error"
@@ -797,7 +808,7 @@ export function ProceedingForm({
         </div>
       )}
 
-      {isLookingUpSimilar && !similarLookupError && (
+      {!isEdit && isLookingUpSimilar && !similarLookupError && (
         <p
           role="status"
           data-testid="similarity-lookup-pending"
@@ -807,7 +818,7 @@ export function ProceedingForm({
         </p>
       )}
 
-      {!isLookingUpSimilar && candidateSnapshotKey === currentSnapshotKey && similarCandidates.length > 0 && (
+      {!isEdit && !isLookingUpSimilar && candidateSnapshotKey === currentSnapshotKey && similarCandidates.length > 0 && (
         <div
           role="status"
           aria-live="polite"
@@ -958,11 +969,24 @@ export function ProceedingForm({
               className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
             >
               <option value="">— بدون ارتباط (دعوى مستقلة) —</option>
-              {candidateParents.map((cp) => (
-                <option key={cp.id} value={cp.id}>
-                  {cp.courtName} — {cp.numberText ? `${cp.numberText} لسنة ${cp.yearLabel}` : '(مسودة قيد)'} ({PROCEEDING_INSTANCE_LABELS[cp.instance]})
-                </option>
-              ))}
+              {candidateParents.map((cp) => {
+                const isParentArchived = Boolean(cp.archivedAt);
+                const docketText = cp.numberText
+                  ? cp.yearLabel
+                    ? `${cp.numberText} لسنة ${cp.yearLabel}`
+                    : cp.numberText
+                  : '(مسودة قيد)';
+                return (
+                  <option
+                    key={cp.id}
+                    value={cp.id}
+                    disabled={isParentArchived && cp.id !== parentProceedingId}
+                  >
+                    {cp.courtName} — {docketText} ({PROCEEDING_INSTANCE_LABELS[cp.instance]})
+                    {isParentArchived ? ' — مؤرشف' : ''}
+                  </option>
+                );
+              })}
             </select>
             <p className="text-[11px] text-[#4D606A]">
               عند استئناف دعوى، اختر الحكم الابتدائي السابق لربط التسلسل القضائي ومنع الحلقات الدائرية.
@@ -985,33 +1009,31 @@ export function ProceedingForm({
                   الرقم غير مستكمل (مسودة قيد)
                 </span>
               )}
-              {isEdit && (
-                <div className="flex items-center gap-2">
-                  <label htmlFor={`${formId}-status`} className="text-xs font-bold text-[#172A35]">
-                    حالة القيد:
-                  </label>
-                  <select
-                    id={`${formId}-status`}
-                    value={status}
-                    onChange={(e) => {
-                      setStatus(e.target.value as ProceedingStatus);
-                      setIncompleteDraftAcknowledged(false);
-                    }}
-                    data-testid="proceeding-status-select"
-                    className="px-2.5 py-1 text-base sm:text-xs font-semibold bg-white border border-[#D5DFE3] rounded-[6px] text-[#14566B] min-h-[44px] focus:outline-none focus:ring-1 focus:ring-[#14566B]"
-                  >
-                    <option value="ACTIVE">قيد نشط بالمحكمة</option>
-                    <option value="AWAITING_JUDGMENT">حجز للحكم</option>
-                    <option value="DECIDED">محكوم فيه</option>
-                    <option value="CLOSED">منتهي ومغلق</option>
-                    <option value="DRAFT">مسودة قيد</option>
-                  </select>
-                </div>
-              )}
+              <div className="flex items-center gap-2">
+                <label htmlFor={`${formId}-status`} className="text-xs font-bold text-[#172A35]">
+                  حالة القيد:
+                </label>
+                <select
+                  id={`${formId}-status`}
+                  value={status}
+                  onChange={(e) => {
+                    setStatus(e.target.value as ProceedingStatus);
+                    setIncompleteDraftAcknowledged(false);
+                  }}
+                  data-testid="proceeding-status-select"
+                  className="px-2.5 py-1 text-base sm:text-xs font-semibold bg-white border border-[#D5DFE3] rounded-[6px] text-[#14566B] min-h-[44px] focus:outline-none focus:ring-1 focus:ring-[#14566B]"
+                >
+                  <option value="ACTIVE">قيد نشط بالمحكمة</option>
+                  <option value="AWAITING_JUDGMENT">حجز للحكم</option>
+                  <option value="DECIDED">محكوم فيه</option>
+                  <option value="CLOSED">منتهي ومغلق</option>
+                  <option value="DRAFT">مسودة قيد</option>
+                </select>
+              </div>
             </div>
           </div>
 
-          {isDocketIncomplete && isEdit && status !== 'DRAFT' && (
+          {isDocketIncomplete && status !== 'DRAFT' && (
             <div className="p-3 bg-amber-50 border border-amber-200 rounded-[6px] space-y-1">
               <label
                 htmlFor={`${formId}-incompleteAck`}
@@ -1338,6 +1360,8 @@ export function ProceedingForm({
             href={`/matters/${matter.id}`}
             replace
             onNavigate={() => {
+              pendingOperationRef.current = null;
+              setOperationPending(false);
               draft.clear();
               setIsDirty(false);
             }}

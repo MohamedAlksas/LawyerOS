@@ -9,6 +9,15 @@ function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const returnTo = sanitizeReturnTo(searchParams.get('returnTo'));
+  const urlErrorCode = searchParams.get('error');
+  const sessionBannerMessage =
+    urlErrorCode === 'session_inactive'
+      ? 'تم قفل الجلسة بسبب عدم النشاط. يرجى تسجيل الدخول مجدداً.'
+      : urlErrorCode === 'session_expired'
+        ? 'انتهت صلاحية الجلسة. يرجى تسجيل الدخول مجدداً.'
+        : urlErrorCode === 'mfa_required'
+          ? 'يلزم تسجيل الدخول وإتمام التحقق الثنائي للمتابعة.'
+          : null;
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -72,10 +81,12 @@ function LoginForm() {
       if (res.data && 'twoFactorRedirect' in res.data && res.data.twoFactorRedirect) {
         const verifyUrl = returnTo !== '/' ? `/verify?returnTo=${encodeURIComponent(returnTo)}` : '/verify';
         router.push(verifyUrl);
+        router.refresh();
         return;
       }
 
       router.push(returnTo);
+      router.refresh();
     } catch {
       setError('حدث خطأ أثناء محاولة تسجيل الدخول. برجاء المحاولة مجدداً.');
       submittingRef.current = false;
@@ -100,7 +111,7 @@ function LoginForm() {
         <p className="text-sm text-[#4D606A]">نظام إدارة مكتب المحاماة — LawOffice OS</p>
       </div>
 
-      {error && (
+      {(error || sessionBannerMessage) && (
         <div
           ref={errorAlertRef}
           id="login-error-alert"
@@ -108,7 +119,7 @@ function LoginForm() {
           tabIndex={-1}
           className="mb-4 p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
         >
-          <span>{error}</span>
+          <span>{error || sessionBannerMessage}</span>
         </div>
       )}
 

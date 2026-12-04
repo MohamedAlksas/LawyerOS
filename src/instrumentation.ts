@@ -6,7 +6,7 @@ export async function register() {
       try {
         const { validateStartupEnv } = await import('@/lib/env');
         const env = validateStartupEnv();
-        if (env.NODE_ENV === 'production' && !env.PARTY_IDENTITY_ENCRYPTION_KEY) {
+        if (env.NODE_ENV === 'production' && !env.PARTY_IDENTITY_ENCRYPTION_KEY?.trim()) {
           process.stderr.write(
             '[Startup Warning] PARTY_IDENTITY_ENCRYPTION_KEY is not configured; saving or revealing party identity numbers will fail until set.\n'
           );

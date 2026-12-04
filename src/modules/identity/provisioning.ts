@@ -1,5 +1,6 @@
 import { getPrismaClient } from '@/lib/auth';
 import { getEnv } from '@/lib/env';
+import { recordAuditEvent } from '@/lib/audit';
 import { hashPassword, verifyPassword, symmetricEncrypt, symmetricDecrypt, generateRandomString } from 'better-auth/crypto';
 import { z } from 'zod';
 import { base32 } from '@better-auth/utils/base32';
@@ -343,6 +344,14 @@ export async function provisionOwner(input: ProvisionOwnerInput): Promise<Provis
       );
     }
 
+    const emailInUse = await tx.user.findUnique({ where: { email }, select: { id: true } });
+    if (emailInUse) {
+      throw new ProvisioningError(
+        'OWNER_ALREADY_EXISTS',
+        'البريد الإلكتروني مسجل بالفعل لمستخدم آخر.'
+      );
+    }
+
     const user = await tx.user.create({
       data: {
         id: userId,
@@ -443,6 +452,14 @@ export async function confirmOwnerProvisioning(userId: string, totpCode: string)
       return { status: 'NO_RECORD' };
     }
 
+    const ownerUser = await tx.user.findUnique({
+      where: { id: userId },
+      select: { role: true },
+    });
+    if (!ownerUser || ownerUser.role !== 'OWNER') {
+      return { status: 'NO_RECORD' };
+    }
+
     const bootstrap = await tx.officeBootstrap.findUnique({
       where: { id: 'singleton' },
       select: { isClosed: true },
@@ -517,6 +534,19 @@ export async function confirmOwnerProvisioning(userId: string, totpCode: string)
         ownerId: userId,
       },
     });
+
+    const [{ hasAuditTable }] = await tx.$queryRaw<Array<{ hasAuditTable: boolean }>>`
+      SELECT to_regclass('public.audit_event') IS NOT NULL AS "hasAuditTable"
+    `;
+    if (hasAuditTable) {
+      await recordAuditEvent(tx, {
+        userId,
+        action: 'CONFIRM_OWNER_PROVISIONING',
+        entityType: 'OfficeBootstrap',
+        entityId: 'singleton',
+        changedFields: { isClosed: true, ownerId: userId },
+      });
+    }
 
     return { status: 'SUCCESS' };
   });

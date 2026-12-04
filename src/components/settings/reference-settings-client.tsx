@@ -58,21 +58,6 @@ export function ReferenceSettingsClient({
   const [activeTab, setActiveTab] = useState<ReferenceTab>(restored?.tab ?? 'office');
   const tabRefs = useRef<Partial<Record<ReferenceTab, HTMLButtonElement | null>>>({});
 
-  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentTab: ReferenceTab) => {
-    const tabs: ReferenceTab[] = ['office', 'courts', 'practice_areas', 'storage_locations'];
-    const idx = tabs.indexOf(currentTab);
-    let nextIdx = -1;
-    if (e.key === 'ArrowLeft') nextIdx = (idx + 1) % tabs.length;
-    else if (e.key === 'ArrowRight') nextIdx = (idx - 1 + tabs.length) % tabs.length;
-    else if (e.key === 'Home') nextIdx = 0;
-    else if (e.key === 'End') nextIdx = tabs.length - 1;
-    if (nextIdx === -1) return;
-    e.preventDefault();
-    const nextTab = tabs[nextIdx];
-    setActiveTab(nextTab);
-    tabRefs.current[nextTab]?.focus();
-  };
-
   // Office Settings State
   const [officeSettings, setOfficeSettings] = useState<OfficeSettingsDTO>(initialOfficeSettings);
   const restoredOffice = restored?.office?.payload ?? initialOfficeSettings;
@@ -99,57 +84,6 @@ export function ReferenceSettingsClient({
   const [courts, setCourts] = useState<ReferenceItemDTO[]>(initialCourts);
   const [practiceAreas, setPracticeAreas] = useState<ReferenceItemDTO[]>(initialPracticeAreas);
   const [storageLocations, setStorageLocations] = useState<ReferenceItemDTO[]>(initialStorageLocations);
-
-  // Reconcile props on external updates / retry reload (U8)
-  const [prevProps, setPrevProps] = useState({
-    courts: initialCourts,
-    practiceAreas: initialPracticeAreas,
-    storageLocations: initialStorageLocations,
-    officeSettings: initialOfficeSettings,
-  });
-
-  if (
-    prevProps.courts !== initialCourts ||
-    prevProps.practiceAreas !== initialPracticeAreas ||
-    prevProps.storageLocations !== initialStorageLocations ||
-    prevProps.officeSettings !== initialOfficeSettings
-  ) {
-    setPrevProps({
-      courts: initialCourts,
-      practiceAreas: initialPracticeAreas,
-      storageLocations: initialStorageLocations,
-      officeSettings: initialOfficeSettings,
-    });
-    setCourts(initialCourts);
-    setPracticeAreas(initialPracticeAreas);
-    setStorageLocations(initialStorageLocations);
-
-    // U8/C10: Reconcile editable office fields and version as ONE single baseline.
-    // If the form is clean, refresh everything from incoming props.
-    // If the form is dirty or pending, KEEP the original baseline and version so concurrent edits conflict cleanly.
-    const isFormClean =
-      !officeDirty &&
-      !officePending &&
-      !officeConflictPending &&
-      !isSavingOffice &&
-      !isReconcilingOffice &&
-      officeName === prevProps.officeSettings.officeName &&
-      lawyerName === (prevProps.officeSettings.lawyerName || '') &&
-      phone === (prevProps.officeSettings.phone || '') &&
-      email === (prevProps.officeSettings.email || '') &&
-      address === (prevProps.officeSettings.address || '') &&
-      taxNumber === (prevProps.officeSettings.taxNumber || '');
-
-    if (isFormClean) {
-      setOfficeSettings(initialOfficeSettings);
-      setOfficeName(initialOfficeSettings.officeName);
-      setLawyerName(initialOfficeSettings.lawyerName || '');
-      setPhone(initialOfficeSettings.phone || '');
-      setEmail(initialOfficeSettings.email || '');
-      setAddress(initialOfficeSettings.address || '');
-      setTaxNumber(initialOfficeSettings.taxNumber || '');
-    }
-  }
 
   // New Reference Item Input State
   const [newItemName, setNewItemName] = useState(restored?.create?.payload.name ?? '');
@@ -185,6 +119,73 @@ export function ReferenceSettingsClient({
   const editPendingRef = useRef<ReferenceDraft['edit']>(restored?.edit ?? null);
   const editDialogRef = useRef<HTMLDivElement>(null);
   const editNameInputRef = useRef<HTMLInputElement>(null);
+  const officeSubmitMutexRef = useRef(false);
+  const createItemMutexRef = useRef(false);
+  const editItemMutexRef = useRef(false);
+  const toggleItemMutexRef = useRef(false);
+
+  // Reconcile props on external updates / retry reload (U8)
+  const [prevProps, setPrevProps] = useState({
+    courts: initialCourts,
+    practiceAreas: initialPracticeAreas,
+    storageLocations: initialStorageLocations,
+    officeSettings: initialOfficeSettings,
+  });
+
+  if (
+    prevProps.courts !== initialCourts ||
+    prevProps.practiceAreas !== initialPracticeAreas ||
+    prevProps.storageLocations !== initialStorageLocations ||
+    prevProps.officeSettings !== initialOfficeSettings
+  ) {
+    setPrevProps({
+      courts: initialCourts,
+      practiceAreas: initialPracticeAreas,
+      storageLocations: initialStorageLocations,
+      officeSettings: initialOfficeSettings,
+    });
+    setCourts(initialCourts);
+    setPracticeAreas(initialPracticeAreas);
+    setStorageLocations(initialStorageLocations);
+    if (editingItem && !editItemPending && !isSavingEditItem) {
+      const updatedSource =
+        editingItem.type === 'COURT'
+          ? initialCourts
+          : editingItem.type === 'PRACTICE_AREA'
+            ? initialPracticeAreas
+            : initialStorageLocations;
+      const latestItem = updatedSource.find((i) => i.id === editingItem.id);
+      if (latestItem && latestItem.version !== editingItem.version) {
+        setEditingItem(latestItem);
+      }
+    }
+
+    // U8/C10: Reconcile editable office fields and version as ONE single baseline.
+    // If the form is clean, refresh everything from incoming props.
+    // If the form is dirty or pending, KEEP the original baseline and version so concurrent edits conflict cleanly.
+    const isFormClean =
+      !officeDirty &&
+      !officePending &&
+      !officeConflictPending &&
+      !isSavingOffice &&
+      !isReconcilingOffice &&
+      officeName === prevProps.officeSettings.officeName &&
+      lawyerName === (prevProps.officeSettings.lawyerName || '') &&
+      phone === (prevProps.officeSettings.phone || '') &&
+      email === (prevProps.officeSettings.email || '') &&
+      address === (prevProps.officeSettings.address || '') &&
+      taxNumber === (prevProps.officeSettings.taxNumber || '');
+
+    if (isFormClean) {
+      setOfficeSettings(initialOfficeSettings);
+      setOfficeName(initialOfficeSettings.officeName);
+      setLawyerName(initialOfficeSettings.lawyerName || '');
+      setPhone(initialOfficeSettings.phone || '');
+      setEmail(initialOfficeSettings.email || '');
+      setAddress(initialOfficeSettings.address || '');
+      setTaxNumber(initialOfficeSettings.taxNumber || '');
+    }
+  }
 
   // Modal State Ref for stable callbacks without effect re-runs (U9)
   const editModalStateRef = useRef({
@@ -235,7 +236,36 @@ export function ReferenceSettingsClient({
       draft.clear();
     }
   };
-  useLayoutEffect(keepPendingOperations);
+  useLayoutEffect(() => {
+    keepPendingOperations();
+  });
+
+  const switchTab = (nextTab: ReferenceTab) => {
+    setActiveTab(nextTab);
+    if (!itemPendingRef.current && !isCreatingItem) {
+      setNewItemName('');
+      setNewItemCode('');
+      setItemDraftDirty(false);
+      setItemFieldErrors({});
+      setItemError(null);
+      setItemSuccessMessage(null);
+    }
+  };
+
+  const handleTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, currentTab: ReferenceTab) => {
+    const tabs: ReferenceTab[] = ['office', 'courts', 'practice_areas', 'storage_locations'];
+    const idx = tabs.indexOf(currentTab);
+    let nextIdx = -1;
+    if (e.key === 'ArrowLeft') nextIdx = (idx + 1) % tabs.length;
+    else if (e.key === 'ArrowRight') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (e.key === 'Home') nextIdx = 0;
+    else if (e.key === 'End') nextIdx = tabs.length - 1;
+    if (nextIdx === -1) return;
+    e.preventDefault();
+    const nextTab = tabs[nextIdx];
+    switchTab(nextTab);
+    tabRefs.current[nextTab]?.focus();
+  };
 
   const handleCloseEditModal = useCallback(() => {
     const {
@@ -288,7 +318,8 @@ export function ReferenceSettingsClient({
 
   const handleSaveOffice = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteSettings || isSavingOffice || isReconcilingOffice) return;
+    if (!canWriteSettings || officeSubmitMutexRef.current || isSavingOffice || isReconcilingOffice) return;
+    officeSubmitMutexRef.current = true;
 
     const requestId = ++officeSaveRequestIdRef.current;
     setIsSavingOffice(true);
@@ -381,16 +412,16 @@ export function ReferenceSettingsClient({
       setIsSavingOffice(false);
       setOfficeIdempotencyKey(generateClientRequestId('off'));
       router.refresh();
-    } catch (err: unknown) {
+    } catch {
       if (requestId !== officeSaveRequestIdRef.current) return;
       setOfficePending(true);
       setOfficeConflictPending(false);
       setOfficeError(
-        err instanceof Error
-          ? err.message
-          : 'حدث خطأ في الاتصال أثناء حفظ بيانات المكتب. العملية الأصلية محفوظة ويمكنك إعادة المحاولة بأمان.'
+        'حدث خطأ في الاتصال أثناء حفظ بيانات المكتب. العملية الأصلية محفوظة ويمكنك إعادة المحاولة بأمان.'
       );
       setIsSavingOffice(false);
+    } finally {
+      officeSubmitMutexRef.current = false;
     }
   };
 
@@ -459,7 +490,8 @@ export function ReferenceSettingsClient({
   const [createItemKey, setCreateItemKey] = useState(() => generateClientRequestId('ritem'));
 
   const handleCreateItem = async (type: ReferenceItemType) => {
-    if (isCreatingItem || !newItemName.trim()) return;
+    if (createItemMutexRef.current || isCreatingItem || !newItemName.trim()) return;
+    createItemMutexRef.current = true;
     setIsCreatingItem(true);
     setItemError(null);
     setItemSuccessMessage(null);
@@ -536,10 +568,12 @@ export function ReferenceSettingsClient({
       setIsCreatingItem(false);
       setCreateItemKey(generateClientRequestId('ritem'));
       router.refresh();
-    } catch (err: unknown) {
+    } catch {
       setItemPending(true);
-      setItemError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال أثناء إضافة العنصر المرجعي.');
+      setItemError('حدث خطأ في الاتصال أثناء إضافة العنصر المرجعي.');
       setIsCreatingItem(false);
+    } finally {
+      createItemMutexRef.current = false;
     }
   };
 
@@ -571,7 +605,8 @@ export function ReferenceSettingsClient({
   // Handle Save Edited Reference Item (C19/U1/U9)
   const handleSaveEditItem = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canWriteSettings || isSavingEditItem || !editingItem || !editItemName.trim()) return;
+    if (!canWriteSettings || editItemMutexRef.current || isSavingEditItem || !editingItem || !editItemName.trim()) return;
+    editItemMutexRef.current = true;
     setIsSavingEditItem(true);
     setEditItemError(null);
     setEditItemFieldErrors({});
@@ -611,6 +646,7 @@ export function ReferenceSettingsClient({
           editPendingRef.current = null;
           setEditItemPending(false);
           setEditItemError('تعارض في التعديل المتزامن: تم تعديل هذا العنصر من مستخدم آخر.');
+          router.refresh();
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -629,7 +665,6 @@ export function ReferenceSettingsClient({
           setEditItemError(res.error || 'تعذر حفظ تعديلات العنصر المرجعي.');
           if (res.fieldErrors) setEditItemFieldErrors(res.fieldErrors);
         }
-        setIsSavingEditItem(false);
         return;
       }
 
@@ -646,11 +681,12 @@ export function ReferenceSettingsClient({
 
       setItemSuccessMessage('تم حفظ تعديلات العنصر المرجعي بنجاح.');
       setEditingItem(null);
-      setIsSavingEditItem(false);
       router.refresh();
-    } catch (err: unknown) {
+    } catch {
       setEditItemPending(true);
-      setEditItemError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال أثناء حفظ تعديلات العنصر.');
+      setEditItemError('حدث خطأ في الاتصال أثناء حفظ تعديلات العنصر.');
+    } finally {
+      editItemMutexRef.current = false;
       setIsSavingEditItem(false);
     }
   };
@@ -665,12 +701,13 @@ export function ReferenceSettingsClient({
 
   // Handle Toggle Active/Inactive (U1/U3: frozen key and recovery)
   const handleToggleActive = async (item: ReferenceItemDTO) => {
-    if (!canWriteSettings || isTogglingActive) return;
+    if (!canWriteSettings || toggleItemMutexRef.current || isTogglingActive) return;
 
     if (togglePendingRef.current && togglePendingRef.current.item.id !== item.id) {
       setItemError('توجد عملية تعديل حالة معلّقة لعنصر آخر. يرجى حسم العملية العالقة أولاً.');
       return;
     }
+    toggleItemMutexRef.current = true;
 
     setItemError(null);
     setItemSuccessMessage(null);
@@ -724,6 +761,9 @@ export function ReferenceSettingsClient({
             setTogglePendingItem(null);
           }
           setItemError(res.error || 'تعذر تعديل حالة العنصر.');
+          if (res.code === 'CONCURRENCY_CONFLICT') {
+            router.refresh();
+          }
         }
         return;
       }
@@ -746,11 +786,12 @@ export function ReferenceSettingsClient({
         res.data.isActive ? 'تم تفعيل العنصر المرجعي بنجاح.' : 'تم تعطيل العنصر المرجعي (لن يتاح للاختيار الجديد).'
       );
       router.refresh();
-    } catch (err: unknown) {
+    } catch {
       setTogglePending(true);
       setTogglePendingItem(op.item);
-      setItemError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال أثناء تعديل حالة العنصر.');
+      setItemError('حدث خطأ في الاتصال أثناء تعديل حالة العنصر.');
     } finally {
+      toggleItemMutexRef.current = false;
       setIsTogglingActive(false);
     }
   };
@@ -829,7 +870,7 @@ export function ReferenceSettingsClient({
             aria-controls={activeTab === 'office' ? 'ref-tabpanel-office' : undefined}
             tabIndex={activeTab === 'office' ? 0 : -1}
             data-testid="tab-office-profile"
-            onClick={() => setActiveTab('office')}
+            onClick={() => switchTab('office')}
             onKeyDown={(e) => handleTabKeyDown(e, 'office')}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               activeTab === 'office'
@@ -851,7 +892,7 @@ export function ReferenceSettingsClient({
             aria-controls={activeTab === 'courts' ? 'ref-tabpanel-courts' : undefined}
             tabIndex={activeTab === 'courts' ? 0 : -1}
             data-testid="tab-courts"
-            onClick={() => setActiveTab('courts')}
+            onClick={() => switchTab('courts')}
             onKeyDown={(e) => handleTabKeyDown(e, 'courts')}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               activeTab === 'courts'
@@ -873,7 +914,7 @@ export function ReferenceSettingsClient({
             aria-controls={activeTab === 'practice_areas' ? 'ref-tabpanel-practice_areas' : undefined}
             tabIndex={activeTab === 'practice_areas' ? 0 : -1}
             data-testid="tab-practice-areas"
-            onClick={() => setActiveTab('practice_areas')}
+            onClick={() => switchTab('practice_areas')}
             onKeyDown={(e) => handleTabKeyDown(e, 'practice_areas')}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               activeTab === 'practice_areas'
@@ -895,7 +936,7 @@ export function ReferenceSettingsClient({
             aria-controls={activeTab === 'storage_locations' ? 'ref-tabpanel-storage_locations' : undefined}
             tabIndex={activeTab === 'storage_locations' ? 0 : -1}
             data-testid="tab-storage-locations"
-            onClick={() => setActiveTab('storage_locations')}
+            onClick={() => switchTab('storage_locations')}
             onKeyDown={(e) => handleTabKeyDown(e, 'storage_locations')}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               activeTab === 'storage_locations'
