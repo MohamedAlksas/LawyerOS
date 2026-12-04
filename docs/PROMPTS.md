@@ -1,16 +1,16 @@
 # Antigravity implementation prompts — one task at a time
 
-Each linked card contains one complete, copyable prompt. Give Antigravity only the currently assigned card. Codex plans and reviews; the selected Gemini model implements. English documentation and Arabic RTL application requirements remain unchanged.
+Each linked card contains one complete, copyable prompt. Give Antigravity only the currently assigned card. The project owner reviews PRs and authorizes merges; the selected Gemini model implements. English documentation and Arabic RTL application requirements remain unchanged.
 
 ## Start now
 
-Open `D:\Lawyer` in Antigravity and copy the full prompt in [T01](tasks/T01.md). It explicitly loads `lawoffice-delivery` and `lawoffice-foundation` from their actual `.agents/skills/` files. T01 is the only task without a predecessor acceptance requirement. The generated output `LawOffice-OS-Antigravity-T01.md` contains the same prompt.
+Open `D:\Lawyer` in Antigravity and copy the full prompt in [T01](tasks/T01.md). It explicitly loads `lawoffice-delivery` and `lawoffice-foundation` from their actual `.agents/skills/` files. T01 is the only task without a predecessor merge requirement. The generated output `LawOffice-OS-Antigravity-T01.md` contains the same prompt.
 
 It also selects the lead and supports from their installed SKILL.md paths and requires real native invocation through the bundled `.agents/agents/` definitions. Same-session persona passes are not a fallback. The following table maps every task to its profiles. See [Agency usage](AGENCY_AGENTS.md) and [the routing registry](AGENCY_AGENT_ROUTING.json) for the capability/evidence contract. Static validation does not claim actual execution in Antigravity.
 
 ## Task and skill map
 
-Every task loads `lawoffice-delivery`. Additional skills are listed below; every card includes their exact paths. See [Antigravity setup](ANTIGRAVITY.md) for the bundled skills. Do not load all skills or execute all cards together. Each predecessor refers to an actual `docs/reviews/<ID>-review.md` decision stating `ACCEPTED`, with delivered files inspected. A submission is not acceptance.
+Every task loads `lawoffice-delivery`. Additional skills are listed below; every card includes their exact paths. See [Antigravity setup](ANTIGRAVITY.md) for the bundled skills. Do not load all skills or execute all cards together. Each predecessor must be merged into `origin/main` with its delivered files verified before dependent work starts.
 
 | Task | Exact card | Required predecessor | Agency lead | Agency support | Additional project skills |
 |---|---|---|---|---|---|
@@ -40,18 +40,18 @@ Every task loads `lawoffice-delivery`. Additional skills are listed below; every
 
 ## What every prompt specifies
 
-- One exact task ID and accepted-predecessor gate.
+- One exact task ID and merged-predecessor gate.
 - Required skill names and actual `SKILL.md` paths to read before editing.
 - Relevant plan files/sections, owned code paths, and exclusions.
 - Concrete implementation steps, domain invariants, positive and negative checks.
 - Exact submission report path, actual command exit statuses, and `NOT RUN` limitations.
-- A stop for Codex review, without implementing missing predecessors or the next task.
+- A stop after submission for owner review, without implementing missing predecessors or the next task.
 
-These cards are specific to the planned architecture. Ordinary file-layout details must be reconciled with the accepted checkout, not an imagined scaffold. If Codex accepts a documented design change, it updates the affected card before dispatch. Do not weaken the plan to fit an incomplete implementation.
+These cards are specific to the planned architecture. Ordinary file-layout details must be reconciled with the accepted checkout, not an imagined scaffold. If the project owner approves a documented design change, update the affected card before dispatch. Do not weaken the plan to fit an incomplete implementation.
 
 ## Submission and review
 
-The implementer uses the exact `docs/reviews/Txx-submission.md` path named by its card and the format in [REVIEW_PROTOCOL](REVIEW_PROTOCOL.md), including loaded skill paths. Codex reviews actual changes and evidence and writes the matching `*-review.md`. On `CHANGES_REQUESTED`, the implementer fixes that same task's findings, reruns affected checks, updates its submission, and stops again. Do not fill in a review decision on Codex's behalf.
+The implementer uses the exact `docs/reviews/Txx-submission.md` path named by its card and the format in [REVIEW_PROTOCOL](REVIEW_PROTOCOL.md), including loaded skill paths and actual test/CI evidence. The project owner reviews the PR and authorizes merging into `main`. On requested fixes, update the same task branch and submission report before merging.
 
 Future production/pilot cards do not authorize unknown destinations, credentials, service purchases, or guessed data. Missing actual prerequisites are reported honestly; prepare independent authorized work and mark unexecuted checks `NOT RUN`.
 

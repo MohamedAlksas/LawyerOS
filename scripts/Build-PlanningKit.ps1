@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $outputRoot = Join-Path $projectRoot 'outputs'
 [System.IO.Directory]::CreateDirectory($outputRoot) | Out-Null
@@ -40,7 +40,7 @@ $linkCount = 0
 $bundle = [System.Text.StringBuilder]::new()
 [void]$bundle.AppendLine('# LawOffice OS — Complete Implementation and Review Plan')
 [void]$bundle.AppendLine()
-[void]$bundle.AppendLine('November 10, 2026 — Planning documentation only. Codex plans and reviews; Gemini implements incrementally. Local links point to canonical project references. The described targets and tests have not yet been executed. Documentation is in English; the intended application remains Arabic RTL.')
+[void]$bundle.AppendLine('November 10, 2026 — Planning documentation only. The project owner reviews PRs and authorizes merges; Antigravity implements incrementally one task at a time. Local links point to canonical project references. The described targets and tests have not yet been executed. Documentation is in English; the intended application remains Arabic RTL.')
 [void]$bundle.AppendLine()
 foreach ($relativePath in $documents) {
     $sourcePath = Join-Path $projectRoot $relativePath

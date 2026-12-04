@@ -26,8 +26,7 @@ $taskChecks = foreach ($taskId in $taskIds) {
     }
     $position = [array]::IndexOf($taskIds, $taskId)
     $previous = if ($position -eq 0) { $null } else { $taskIds[$position - 1] }
-    if ($previous -and -not $body.Contains('docs/reviews/' + $previous + '-review.md')) { $errors.Add('Wrong predecessor: ' + $taskId) }
-    if ($previous -and -not $body.Contains('ACCEPTED')) { $errors.Add('Missing acceptance gate: ' + $taskId) }
+    if ($previous -and (-not $body.Contains($previous) -or -not $body.Contains('origin/main'))) { $errors.Add('Wrong predecessor: ' + $taskId) }
     if (-not $body.Contains('docs/reviews/' + $taskId + '-submission.md')) { $errors.Add('Wrong submission path: ' + $taskId) }
     if (-not $body.Contains('https://github.com/MohamedAlksas/LawyerOS.git') -or -not $body.Contains('docs/GIT_WORKFLOW.md')) { $errors.Add('Missing canonical Git workflow: ' + $taskId) }
     $branchMatch = [regex]::Match($body, 'Use the dedicated branch (feature/[a-z0-9/-]+)\.')
@@ -46,7 +45,7 @@ $report = [ordered]@{
     missingSkillFiles = 0
     invalidPredecessors = 0
     unfinishedTemplates = 0
-    independentForwardTest = 'Read-only: T01 has no predecessor task but requires the integrated planning baseline; T14 stops without accepted T13; T18/T19 do not authorize unknown live targets'
+    independentForwardTest = 'Read-only: T01 has no predecessor task but requires the integrated planning baseline; T14 stops without merged T13 on origin/main; T18/T19 do not authorize unknown live targets'
     antigravityRuntimeDiscovery = 'NOT RUN: no Antigravity session operated'
     pythonSkillCreatorValidator = 'NOT RUN: WindowsApps Python launcher unavailable; frontmatter, names, references and scoped behavior checked independently'
     checks = $taskChecks
