@@ -117,9 +117,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (!regeneratingRef.current) {
-          closeRegenModal();
-        }
+        closeRegenModal();
         return;
       }
 
@@ -515,7 +513,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
           }`}
           role="presentation"
           onClick={(e) => {
-            if (e.target === e.currentTarget && !isRegeneratingCodes) {
+            if (e.target === e.currentTarget) {
               closeRegenModal();
             }
           }}
@@ -534,10 +532,9 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
               </h2>
               <button
                 type="button"
-                disabled={isRegeneratingCodes}
                 onClick={closeRegenModal}
                 aria-label="إغلاق النافذة"
-                className="text-[#4D606A] hover:text-[#172A35] disabled:opacity-50 rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B] print:hidden"
+                className="text-[#4D606A] hover:text-[#172A35] rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B] print:hidden"
               >
                 <span aria-hidden="true">✕</span>
               </button>
@@ -579,12 +576,11 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                   />
                 </div>
 
-                <div className="flex gap-2 justify-end pt-2">
+                <div className="flex flex-wrap gap-2 justify-end pt-2">
                   <button
                     type="button"
-                    disabled={isRegeneratingCodes}
                     onClick={closeRegenModal}
-                    className="px-4 py-2 text-sm text-[#4D606A] hover:bg-slate-100 disabled:opacity-50 rounded min-h-[44px] focus:outline-none focus:ring-2 focus:ring-slate-400"
+                    className="px-4 py-2 text-sm text-[#4D606A] hover:bg-slate-100 rounded min-h-[44px] focus:outline-none focus:ring-2 focus:ring-slate-400"
                   >
                     إلغاء
                   </button>
@@ -624,7 +620,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                   </p>
                 </div>
 
-                <div className="flex gap-2 justify-end pt-2 print:hidden">
+                <div className="flex flex-wrap gap-2 justify-end pt-2 print:hidden">
                   <button
                     type="button"
                     onClick={() => window.print()}
