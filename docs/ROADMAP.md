@@ -2,13 +2,13 @@
 
 ## Delivery approach
 
-Each milestone contains small tasks, each with references, scope, tests, and a submission. Gemini implements one task at a time; Codex reviews the diff, behavior, and evidence. Do not automatically advance to work that depends on an unreviewed result. If the tools do not share the same folder, the project owner transfers assignments and submissions; this plan assumes no automatic connection between them.
+Each milestone contains small tasks, each with references, scope, tests, and a submission. Implement one task at a time; the project owner reviews PRs and authorizes merges to `main`. Do not automatically advance to work that depends on an unmerged predecessor. If the tools do not share the same folder, the project owner transfers assignments and submissions; this plan assumes no automatic connection between them.
 
 There are 21 main task numbers. T15 is divided into three independent assignments, making 23 initial delivery units. If a task proves too large for a reviewable change, split it before implementation while retaining its number and documenting why.
 
-Task states: `READY → IN_PROGRESS → SUBMITTED → CHANGES_REQUESTED / ACCEPTED`. `BLOCKED` identifies missing information or a dependency, rather than difficulty alone. Requested fixes remain part of the same task. Do not change requirements merely to make a test pass. Product decisions, legal rules, and real data questions return to the project owner and the lawyer when needed.
+Task states: `READY → IN_PROGRESS → SUBMITTED → MERGED`. `BLOCKED` identifies missing information or a dependency, rather than difficulty alone. Requested fixes remain part of the same task. Do not change requirements merely to make a test pass. Product decisions, legal rules, and real data questions return to the project owner and the lawyer when needed.
 
-An initial organizational estimate is 6–10 weeks of part-time work, including user testing and reviews, not a delivery promise. Record implementation/review time for the first two tasks, then re-estimate. Progress means accepted tasks, not files generated or coding speed.
+An initial organizational estimate is 6–10 weeks of part-time work, including user testing and reviews, not a delivery promise. Record implementation/review time for the first two tasks, then re-estimate. Progress means merged, working tasks, not files generated or coding speed.
 
 ## M0 — Reproducible environment
 

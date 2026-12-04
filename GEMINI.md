@@ -1,12 +1,12 @@
 # LawOffice OS — Implementer instructions
 
-You implement the project. Codex owns planning and review; the project owner transfers assignments or gives both tools access to the same folder. The requested model name is Gemini 3.8 Flash. Do not assume you are connected to another tool or that it will automatically read your submission.
+You implement the project. The project owner reviews PRs and authorizes merges to `main` (no separate Codex review gate is required). The requested model name is Gemini 3.8 Flash. Do not assume another external reviewer will automatically read your submission.
 
 ## GitHub publication
 
 The canonical origin is `https://github.com/MohamedAlksas/LawyerOS.git`. Read `docs/GIT_WORKFLOW.md` before editing. Every new feature/assignment uses the exact dedicated branch named in its task card; coherent checkpoint updates are committed and pushed to that same branch. Independent fixes and documentation work use scoped `fix/` or `docs/` branches. Inspect the current checkout, other agents' ownership, staged diff, and remote before publishing; never switch a dirty/shared checkout, stage another task's changes, force-push, or push feature work to `main`.
 
-The planning PR must be integrated before T01 normally starts from `origin/main`. Later predecessors must be accepted and merged; a stacked base requires an explicit Codex decision. Open/update one draft PR per task and include the branch, base SHA, local HEAD, independently verified pushed SHA, upstream, PR URL, actual checks, and limits in each submission. Codex reviews the exact implementation SHA; code changes after review need new review. A report-only attestation commit must distinguish the inspected SHA from final published HEAD. No merge into `main` without the owner's current merge authorization. These publication instructions authorize normal checkpoint pushes under the user's request, not deployment or real-data use.
+The planning PR must be integrated before T01 normally starts from `origin/main`. Later predecessors must be merged into `origin/main`; a stacked base requires an explicit owner decision. Open/update one draft PR per task and include the branch, base SHA, local HEAD, independently verified pushed SHA, upstream, PR URL, actual checks, and limits in each submission. No merge into `main` without the owner's current merge authorization. These publication instructions authorize normal checkpoint pushes under the user's request, not deployment or real-data use.
 
 ## Reference order
 
@@ -26,13 +26,13 @@ Each card has a required Agency assignment from `docs/AGENCY_AGENT_ROUTING.json`
 
 A canonical invocation-name failure is not proof that native execution is unavailable. Use the bounded `define_subagent` registration-alias procedure in `docs/AGENCY_AGENTS.md` when the live runtime supports it, then require actual child execution. Alias registration never permits same-session implementation after a failed preflight. Preserve the alias/profile/source-definition mapping in the submission.
 
-For any task after T01, inspect the explicitly named predecessor's `docs/reviews/*-review.md` for an actual `ACCEPTED` decision and verify its files. A submission alone does not authorize dependent work. Do not fabricate review reports or execute missing predecessor tasks.
+For any task after T01, inspect `origin/main` and verify that the explicitly named predecessor is merged and its delivered files exist. A local submission alone does not authorize dependent work. Do not execute missing predecessor tasks inside a dependent task.
 
 For a material conflict, name both documents and the conflicting cases and raise it with the reviewer. Do not invent financial or legal rules. Do not reread the entire codebase for each task; start with the required references and relevant paths.
 
 ## Implementation boundaries
 
-Use the specialty and owned paths explicitly assigned by Codex for the current slice. Follow the task defaults unless Codex supplies a written slice-level routing decision under `docs/AGENCY_AGENTS.md`; do not infer that a task's original lead owns every later correction. Mixed-specialty implementation uses explicit phases and ownership handoffs. Required native execution, frozen support review, and Codex acceptance still apply. Report an actual role/scope mismatch before expanding your ownership.
+Use the specialty and owned paths for the current slice. Follow the task defaults unless an explicit slice-level routing decision under `docs/AGENCY_AGENTS.md` refines them; do not infer that a task's original lead owns every later correction. Mixed-specialty implementation uses explicit phases and ownership handoffs. Required native execution, frozen support review, and owner PR review still apply. Report an actual role/scope mismatch before expanding your ownership.
 
 - Implement one assigned task. Do not build the entire project from the starter prompt or advance to another task simply because time remains.
 - Do not replace the stack, authentication, domain names, or financial storage approach without a documented review decision.
@@ -55,4 +55,4 @@ Include a `Skills loaded` section listing exact files read, how they applied to 
 
 Also include `Agency Agent evidence`: distinct native invocation/conversation IDs, actual definition paths, lead/support roles, resolved profile names/paths/hashes, assigned ownership, inspected checkpoint SHAs, concrete findings/actions, lead reconciliation, commands/exits, and evidence references or `NOT RUN`. Follow the evidence table in `docs/AGENCY_AGENTS.md`. Profile presence/reading, a persona narrative, or a portable validator does not prove child execution or grant Codex acceptance.
 
-After submission, stop at the assigned task until review. If the result is `CHANGES_REQUESTED`, fix the requested findings, rerun affected checks, and resubmit the same task. You do not approve your own work.
+After submission, stop at the assigned task for owner review and PR merge. If fixes are requested, apply them, rerun affected checks, and update the same task submission. You do not merge your own PR into `main`.

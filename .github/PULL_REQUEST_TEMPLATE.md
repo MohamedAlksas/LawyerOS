@@ -16,4 +16,4 @@ Describe schema/configuration changes, safe application and recovery, material l
 
 ## Review and publication
 
-Record the base SHA, published head SHA, and `docs/reviews/` report. Codex acceptance identifies the exact inspected implementation SHA; explain any later documentation-only attestation commit separately. New implementation changes require renewed review. Merge requires the owner's explicit approval for the current PR/head.
+Record the base SHA, published head SHA, and `docs/reviews/` submission report. Any later implementation/test changes after review require updated checks before merge. Merge requires the owner's explicit approval for the current PR/head.

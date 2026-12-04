@@ -4,20 +4,19 @@
 
 | Participant | Responsibility | Decisions requiring the project owner |
 |---|---|---|
-| Codex | Planning, domain-rule definition, Gemini assignments, diff/test/behavior review, prioritizing fixes | Material product changes, real-data operation, an unresolved external service or cost decision |
-| Gemini 3.8 Flash | Implement the defined assignment, run tests, explain results, fix review findings | Blockers or contradictions preventing compliance; do not invent answers or expand scope |
-| Project owner | Operate the tools, provide necessary local access, transfer submissions when needed | Permissions, hosting location, budget, and data approval |
+| Project owner | Reviews PRs, authorizes merges to `main`, material product decisions, and real-data operation | Hosting location, budget, external services, and production data approval |
+| Gemini 3.8 Flash | Implement the assigned task, run tests, explain results, fix review findings | Blockers or contradictions preventing compliance; do not invent answers or expand scope |
 | Project owner's father | Validate professional reality, legal deadlines, data accuracy, and usability | Any legal rule or financial decision specific to a real agreement |
 
 The Gemini name is used as requested. The plan does not verify a particular model's availability, context capacity, or automatic access to project files. If it cannot read the project directly, transfer the task and only its required references, retaining the same submission format. Do not paste client documents or secrets into implementation chats.
 
 ## One-task cycle
 
-1. Codex identifies the task ID, current state, base commit if Git exists, owned files, exclusions, and proposed test Interfaces.
-2. Gemini reads the specified references, briefly summarizes its understanding, then implements the same task in small increments. Split a large task in coordination with Codex.
+1. Identify the task ID, current state, base commit on `origin/main`, owned files, exclusions, and test Interfaces.
+2. Gemini reads the specified references, briefly summarizes its understanding, then implements the same task in small increments.
 3. Submit inspectable changes, actual commands/results, and a manual scenario. Do not say tests passed without running them; use `NOT RUN` with a reason.
-4. Codex reviews the diff and business rules and reruns appropriate checks in the available environment. Another model's report alone is insufficient evidence.
-5. Return specific findings as fixes within the same task. After success, record `ACCEPTED` with evidence. The accepted task becomes the basis for dependent work.
+4. Review the diff, business rules, and CI results; rerun appropriate checks in the available environment.
+5. Return specific findings as fixes within the same task. Once verified and merged to `origin/main` by the project owner, the merged task becomes the basis for dependent work.
 
 ## Required submission format
 
@@ -42,15 +41,15 @@ Rollback / recovery notes:
 Unresolved decisions:
 ```
 
-During implementation, save submissions as `docs/reviews/Txx-submission.md`. Codex saves its review as `docs/reviews/Txx-review.md`, stating `ACCEPTED`, `CHANGES_REQUESTED`, or `BLOCKED` and an inspectable reason. Never copy credentials or real data into evidence.
+During implementation, save submissions as `docs/reviews/Txx-submission.md`. The project owner reviews the PR and authorizes merging into `main` (the earlier separate `docs/reviews/Txx-review.md` `ACCEPTED` gate has been retired). Never copy credentials or real data into evidence.
 
-For assignments under the native-agent policy, follow [AGENCY_AGENTS](AGENCY_AGENTS.md). Every routed lead/support needs a distinct observable native invocation and result. Same-session persona passes do not meet this requirement; missing capability is `BLOCKED_NATIVE_AGENTS` before dependent implementation. Portable validation cannot prove runtime execution. This policy is prospective: do not rewrite earlier submission evidence or withdraw an earlier acceptance solely because the policy changed. Native support reviews supplement Codex's independent acceptance rather than replacing it.
+For assignments under the native-agent policy, follow [AGENCY_AGENTS](AGENCY_AGENTS.md). Every routed lead/support needs a distinct observable native invocation and result. Same-session persona passes do not meet this requirement; missing capability is `BLOCKED_NATIVE_AGENTS` before dependent implementation. Portable validation cannot prove runtime execution. This policy is prospective: do not rewrite earlier submission evidence or withdraw an earlier acceptance solely because the policy changed. Native support reviews supplement PR verification rather than replacing owner merge approval.
 
 ## Finding severity
 
 - `P0`: risk of data loss/disclosure or corrupted money/deadlines. Immediately blocks operation or merge.
 - `P1`: broken core journey, missing authorization, failed transaction or restore. Must be fixed before milestone acceptance.
-- `P2`: meaningful issue with a clear workaround. Record it; Codex and the project owner decide whether it blocks the milestone based on impact.
+- `P2`: meaningful issue with a clear workaround. Record it; the project owner decides whether it blocks the milestone based on impact.
 - `P3`: limited non-blocking improvement. Add to the backlog without blocking acceptance without a reason.
 
 Each finding includes a trigger/reproduction steps, expected/actual behavior, file and diff line at review time, and practical impact. Changing the specification to justify a defect requires an explicit decision. Do not weaken tests to conceal a failure.
@@ -88,10 +87,10 @@ For financial rules and sensitive transitions, start with one failing behavioral
 
 After M0, expose consistent commands: `lint`, `typecheck`, `test`, `test:integration`, `test:e2e`, and `build`. Run checks appropriate to the change; CI runs the agreed set. A `NOT RUN` check prevents acceptance of the part lacking evidence, but does not invalidate independent parts actually reviewed.
 
-For publication, follow [GIT_WORKFLOW](GIT_WORKFLOW.md). A submission identifies the exact pushed implementation SHA and its PR. A later review-only attestation commit records both inspected implementation SHA and final published HEAD, with its documentation-only diff verified. Any implementation/configuration/test changes after the inspected SHA need new review. Acceptance does not grant merge authorization; dependent tasks normally start only after accepted work is integrated into `origin/main`.
+For publication, follow [GIT_WORKFLOW](GIT_WORKFLOW.md). A submission identifies the exact pushed implementation SHA and its PR. Any implementation/configuration/test changes before merge need updated checks. Merging into `main` requires the owner's authorization; dependent tasks normally start only after predecessor work is integrated into `origin/main`.
 
 For UI changes, inspect the rendered result in a real browser at the required sizes and error states, rather than relying on source code or one screenshot. For migrations, provide readable SQL and test both an empty database and the prior schema with synthetic data. `db push` and database reset are not production migration paths. Never use real secrets in tests.
 
 ## Milestone definition of done
 
-Required behavior works; important negative cases are covered; TypeScript and build checks are clean; audit behavior and migrations are understandable; no TODO conceals core logic. Operational documents are current and new product decisions are recorded. Codex states what it did and did not test. Production has a separate recovery-and-lawyer-pilot gate; code approval alone is insufficient.
+Required behavior works; important negative cases are covered; TypeScript and build checks are clean; audit behavior and migrations are understandable; no TODO conceals core logic. Operational documents are current and new product decisions are recorded. Submissions state what was and was not tested. Production has a separate recovery-and-lawyer-pilot gate; code approval alone is insufficient.
