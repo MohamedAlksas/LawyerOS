@@ -2983,7 +2983,7 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
         `UPDATE public."matter_party" SET "role" = 'OPPONENT' WHERE "id" = $1`,
         [m1ClientMpId]
       )
-    ).rejects.toThrow(/Cannot modify matterId or role of matter_party .* while referenced by financial records/i);
+    ).rejects.toThrow(/Cannot modify matterId, role, or partyId of matter_party .* while referenced by financial records/i);
 
     // 5. refund_of_id validation in trg_money_transaction_reversal_guard
     await expect(

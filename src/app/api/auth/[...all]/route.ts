@@ -986,12 +986,13 @@ export async function POST(request: NextRequest) {
         // If inserting 2fa-cred-ver-${verifUserId}-${rawToken} fails, clean up created verification record,
         // clear 2FA cookies, and return HTTP 500 fail-closed
         if (verifRecordId || candidateIdentifiers.length > 0 || companionCandidates.length > 0) {
+          const attemptCandidates = candidateIdentifiers.map((id) => `2fa-attempts-${id}`);
           await prisma.verification.deleteMany({
             where: {
               OR: [
                 ...(verifRecordId ? [{ id: verifRecordId }] : []),
                 ...(candidateIdentifiers.length > 0
-                  ? [{ identifier: { in: candidateIdentifiers } }]
+                  ? [{ identifier: { in: [...candidateIdentifiers, ...attemptCandidates] } }]
                   : []),
                 ...(companionCandidates.length > 0
                   ? [{ identifier: { in: companionCandidates } }]
