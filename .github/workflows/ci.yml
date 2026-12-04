@@ -1,15 +1,30 @@
 name: CI
 
 on:
+  workflow_dispatch:
   pull_request:
+    paths-ignore:
+      - 'docs/**'
+      - 'outputs/**'
+      - '*.md'
+      - '.agents/**'
+      - 'scripts/*.ps1'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/workflows/planning-validation.yml'
   push:
     branches:
       - main
-      - 'feature/**'
-      - 'fix/**'
+    paths-ignore:
+      - 'docs/**'
+      - 'outputs/**'
+      - '*.md'
+      - '.agents/**'
+      - 'scripts/*.ps1'
+      - '.github/PULL_REQUEST_TEMPLATE.md'
+      - '.github/workflows/planning-validation.yml'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
@@ -38,6 +53,7 @@ jobs:
 
     env:
       CI: 'true'
+      NODE_ENV: test
       DATABASE_URL: postgresql://lawoffice_user:lawoffice_dev_secret@localhost:5432/lawoffice_dev?schema=public
       TEST_DATABASE_URL: postgresql://lawoffice_user:lawoffice_dev_secret@localhost:5432/lawoffice_test?schema=public
       BETTER_AUTH_SECRET: synthetic_development_secret_32_bytes_minimum_length_required
@@ -58,53 +74,53 @@ jobs:
       - name: Clean installation from lockfile
         run: npm ci
 
-      - name: Cache Playwright Chromium browser
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
-
-      - name: Install Playwright Chromium browser
-        run: npx playwright install --with-deps chromium
-
-      - name: Generate Prisma Client
-        run: npx prisma generate
-
-      - name: Deploy Prisma database migrations
-        run: npx prisma migrate deploy
-        env:
-          DATABASE_URL: postgresql://lawoffice_user:lawoffice_dev_secret@localhost:5432/lawoffice_test?schema=public
-
-
       - name: Lint check
         run: npm run lint
-        env:
-          NODE_ENV: test
 
       - name: TypeScript strict typecheck
         run: npm run typecheck
-        env:
-          NODE_ENV: test
 
       - name: Run unit tests
         run: npm run test
-        env:
-          NODE_ENV: test
+
+      - name: Cache Next.js build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .next/cache
+          key: ${{ runner.os }}-nextjs-${{ hashFiles('package-lock.json') }}-${{ hashFiles('src/**', 'prisma/schema.prisma', 'next.config.ts') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-${{ hashFiles('package-lock.json') }}-
 
       - name: Production build
         run: npm run build
         env:
           NODE_ENV: production
 
+      - name: Deploy Prisma database migrations
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
+
       - name: Run integration tests
         run: npm run test:integration
-        env:
-          NODE_ENV: test
+
+      - name: Cache Playwright Chromium browser
+        id: playwright-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+
+      - name: Install Playwright Chromium system deps (cache hit)
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: npx playwright install-deps chromium
+
+      - name: Install Playwright Chromium browser (cache miss)
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install --with-deps chromium
 
       - name: Run Playwright E2E tests
         run: npm run test:e2e
-        env:
-          NODE_ENV: test
 
       - name: Upload test artifacts on failure
         if: ${{ !cancelled() && failure() }}
