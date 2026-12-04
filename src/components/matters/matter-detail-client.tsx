@@ -398,7 +398,6 @@ export function MatterDetailClient({
 
   const hasUnsavedModalInput = Boolean(
     pendingAssocOp ||
-      pendingLifecycleOp ||
       ((showArchiveMatterModal || showReopenMatterModal) && matterLifecycleReason.trim()) ||
       (selectedProceedingForLifecycle && proceedingLifecycleReason.trim()) ||
       (showAddPartyModal && (selectedPartyId || partyNotes.trim())) ||
