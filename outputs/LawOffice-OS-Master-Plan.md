@@ -31,7 +31,7 @@ There are 21 main task numbers, initially divided into 23 delivery assignments a
 
 Estimates, colors, sizes, and resource figures are recommendations to validate. The lawyer reviews legal deadlines and real data. No VPS provider, location, or offsite backup service has been selected. Paper records and originals are not automatically retired.
 
-Canonical references live at the repository root and in `docs/`. [outputs]() contains derived reading and handoff packages. The current plan review is in [PLAN_REVIEW](../docs/PLAN_REVIEW.md) and is updated as checks are completed.
+Canonical references live at the repository root and in `docs/`. [outputs](.) contains derived reading and handoff packages. The current plan review is in [PLAN_REVIEW](../docs/PLAN_REVIEW.md) and is updated as checks are completed.
 
 The documentation is in English. The product remains an Arabic RTL application for an Egyptian law office.
 
