@@ -298,7 +298,7 @@ export function HearingResultClient({
         ...(canReadDocuments ? { decisionDocumentId: decisionDocumentId || null } : {}),
         nextDateDisposition,
         nextHearing: nextDateDisposition === 'KNOWN'
-          ? { hearingDate: nextHearingDate, hearingTime: nextHearingTime || null, courtName, circuit }
+          ? { hearingDate: nextHearingDate, hearingTime: nextHearingTime || null }
           : null,
         tasks: tasks.map(({ title, dueDate, priority }) => ({ title: title.trim(), dueDate: dueDate || null, priority })),
         idempotencyKey: generateClientRequestId('res'),

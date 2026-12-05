@@ -138,13 +138,12 @@ export async function regenerateBackupCodesAction(
         };
       }
       if (err.code === 'INVALID_CREDENTIALS') {
-        const match = err.message.match(/المحاولات المتبقية:\s*(\d+)/);
-        const remainingAttempts = match ? parseInt(match[1], 10) : undefined;
+        const remainingAttempts = err.remainingAttempts;
         return {
           success: false,
           code: 'INVALID_PASSWORD',
           message: err.message || 'كلمة المرور الحالية غير صحيحة.',
-          remainingAttempts,
+          ...(remainingAttempts !== undefined ? { remainingAttempts } : {}),
         };
       }
       if (

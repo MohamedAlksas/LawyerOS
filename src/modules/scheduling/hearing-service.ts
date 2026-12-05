@@ -1,10 +1,13 @@
 import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
-import type { Prisma } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import { recordAuditEvent } from '@/lib/audit';
-import { validateOptionalCalendarTime } from '@/lib/cairo-date';
+import {
+  parseCalendarDateToUtcDate,
+  validateOptionalCalendarTime,
+} from '@/lib/cairo-date';
 import { claimIdempotencyKey, completeIdempotencyKey, resolveConcurrentIdempotency, runWithIdempotencyRetry } from '@/lib/idempotency';
 import {
   cancelSourceReminderJobs,
@@ -40,7 +43,6 @@ import {
   MatterArchivedError,
   ProceedingArchivedError,
   UnauthorizedError,
-  parseCalendarDateToUtc,
   validateAndNormalizeHearingTime,
   scheduleHearingSchema,
   recordHearingResultSchema,
@@ -139,6 +141,67 @@ interface TaskRecord {
   version: number;
   createdAt: Date;
   updatedAt: Date;
+}
+
+async function resolveFinalRescheduledHearing(
+  db: PrismaClient | Prisma.TransactionClient,
+  startHearing: { id: string; hearingDate: Date; hearingTime?: string | null; status: HearingStatus },
+  proceedingId: string
+): Promise<{ id: string; hearingDate: Date; hearingTime: string | null; status: HearingStatus }> {
+  if (startHearing.status !== 'RESCHEDULED') {
+    return {
+      id: startHearing.id,
+      hearingDate: startHearing.hearingDate,
+      hearingTime: startHearing.hearingTime ?? null,
+      status: startHearing.status,
+    };
+  }
+  const [resolved] = await db.$queryRaw<
+    Array<{ id: string; hearingDate: Date; hearingTime: string | null; status: HearingStatus }>
+  >`
+    WITH RECURSIVE chain AS (
+      SELECT
+        h."id",
+        h."hearing_date" AS "hearingDate",
+        h."hearing_time" AS "hearingTime",
+        h."status"::text AS "status",
+        1 AS "depth",
+        ARRAY[h."id"] AS "visited"
+      FROM "hearing" h
+      WHERE h."id" = ${startHearing.id}
+      UNION ALL
+      SELECT
+        next_h."id",
+        next_h."hearing_date" AS "hearingDate",
+        next_h."hearing_time" AS "hearingTime",
+        next_h."status"::text AS "status",
+        c."depth" + 1,
+        c."visited" || next_h."id"
+      FROM chain c
+      JOIN LATERAL (
+        SELECT r."id", r."hearing_date", r."hearing_time", r."status"
+        FROM "hearing" r
+        WHERE r."supersedes_hearing_id" = c."id"
+          AND r."proceeding_id" = ${proceedingId}
+          AND NOT (r."id" = ANY(c."visited"))
+        ORDER BY r."created_at" DESC
+        LIMIT 1
+      ) next_h ON TRUE
+      WHERE c."status" = 'RESCHEDULED' AND c."depth" < 51
+    )
+    SELECT "id", "hearingDate", "hearingTime", "status"
+    FROM chain
+    ORDER BY "depth" DESC
+    LIMIT 1
+  `;
+  return (
+    resolved ?? {
+      id: startHearing.id,
+      hearingDate: startHearing.hearingDate,
+      hearingTime: startHearing.hearingTime ?? null,
+      status: startHearing.status,
+    }
+  );
 }
 
 function mapHearingToDTO(
@@ -379,7 +442,7 @@ export async function scheduleHearing(
   }
   const input = parsed.data;
 
-  const hearingDateUtc = parseCalendarDateToUtc(input.hearingDate);
+  const hearingDateUtc = parseCalendarDateToUtcDate(input.hearingDate);
   if (!hearingDateUtc) {
     throw new SchedulingValidationError('تاريخ الجلسة مطلوب وتنسيقه غير صالح.');
   }
@@ -634,7 +697,7 @@ export async function recordHearingResult(
     // 5. If adjournment next date is KNOWN, create linked next hearing & reminder outbox
     let nextHearingDTO: HearingDTO | null = null;
     if (input.nextDateDisposition === 'KNOWN' && nextDateStr) {
-      const nextDateUtc = parseCalendarDateToUtc(nextDateStr);
+      const nextDateUtc = parseCalendarDateToUtcDate(nextDateStr);
       if (!nextDateUtc) {
         throw new SchedulingValidationError('تاريخ الجلسة القادمة غير صالح.');
       }
@@ -708,7 +771,7 @@ export async function recordHearingResult(
     const taskIds: string[] = [];
     if (tasks.length > 0) {
       for (const { title, dueDate, dueTime, priority } of tasks) {
-        const taskDueDate = parseCalendarDateToUtc(dueDate);
+        const taskDueDate = parseCalendarDateToUtcDate(dueDate);
         const task = await tx.task.create({
           data: {
             matterId: hearing.proceeding.matterId,
@@ -869,21 +932,9 @@ export async function correctHearingResult(
         where: { fromHearingId: input.hearingId, relation: 'ADJOURNED_TO' },
         include: { toHearing: true },
       });
-      let targetNextHearing = link?.toHearing ?? null;
-      const visitedNext = new Set<string>();
-      while (
-        targetNextHearing?.status === 'RESCHEDULED' &&
-        !visitedNext.has(targetNextHearing.id) &&
-        visitedNext.size < 50
-      ) {
-        visitedNext.add(targetNextHearing.id);
-        const replacement = await tx.hearing.findFirst({
-          where: { supersedesHearingId: targetNextHearing.id, proceedingId },
-          orderBy: { createdAt: 'desc' },
-        });
-        if (!replacement) break;
-        targetNextHearing = replacement;
-      }
+      const targetNextHearing = link?.toHearing
+        ? await resolveFinalRescheduledHearing(tx, link.toHearing, proceedingId)
+        : null;
       if (!targetNextHearing) {
         if (
           (input.nextHearingDate !== undefined && input.nextHearingDate !== null) ||
@@ -997,7 +1048,7 @@ export async function rescheduleHearing(
   }
   const input = parsed.data;
 
-  const newDateUtc = parseCalendarDateToUtc(input.newHearingDate);
+  const newDateUtc = parseCalendarDateToUtcDate(input.newHearingDate);
   if (!newDateUtc) {
     throw new SchedulingValidationError('تاريخ الجلسة الجديد غير صالح.');
   }
@@ -1155,7 +1206,7 @@ export async function rescheduleHearing(
         where: { id: task.taskId, proceedingId: hearing.proceedingId, hearingId: { in: taskSources }, status: { in: ['OPEN', 'IN_PROGRESS'] }, version: task.expectedVersion },
         data: {
           hearingId: replacementHearing.id,
-          dueDate: parseCalendarDateToUtc(task.dueDate),
+          dueDate: parseCalendarDateToUtcDate(task.dueDate),
           ...(task.dueDate === null ? { dueTime: null } : {}),
           version: { increment: 1 },
           updatedById: actor.id,
@@ -1446,18 +1497,17 @@ export async function getHearingPageData(actor: Actor, hearingId: string) {
     return null;
   }
 
-  let nextHearing = hearing.linksFrom[0]?.toHearing;
-  const visited = new Set<string>();
-  while (nextHearing?.status === 'RESCHEDULED' && !visited.has(nextHearing.id) && visited.size < 50) {
-    visited.add(nextHearing.id);
-    const replacement = await prisma.hearing.findFirst({
-      where: { supersedesHearingId: nextHearing.id, proceedingId: hearing.proceedingId },
-      select: { id: true, hearingDate: true, status: true },
-      orderBy: { createdAt: 'desc' },
-    });
-    if (!replacement) break;
-    nextHearing = replacement;
-  }
+  const linkedNext = hearing.linksFrom[0]?.toHearing;
+  const resolvedNext = linkedNext
+    ? await resolveFinalRescheduledHearing(prisma, linkedNext, hearing.proceedingId)
+    : null;
+  const nextHearing = resolvedNext
+    ? {
+        id: resolvedNext.id,
+        hearingDate: resolvedNext.hearingDate,
+        status: resolvedNext.status,
+      }
+    : undefined;
 
   const maskedHearing = canReadDocuments
     ? hearing

@@ -88,6 +88,22 @@ export function GuardedLink({ onNavigate, ...props }: ComponentProps<typeof Link
     <Link
       {...props}
       onNavigate={(event) => {
+        const href = typeof props.href === 'string' ? props.href : props.href.pathname ?? '';
+        if (typeof window !== 'undefined' && href) {
+          try {
+            const targetUrl = new URL(href, window.location.href);
+            if (
+              targetUrl.origin === window.location.origin &&
+              targetUrl.pathname === window.location.pathname &&
+              targetUrl.search === window.location.search
+            ) {
+              onNavigate?.(event);
+              return;
+            }
+          } catch {
+            // Fall through to standard leave guard check
+          }
+        }
         if (!canLeavePage()) {
           event.preventDefault();
           return;

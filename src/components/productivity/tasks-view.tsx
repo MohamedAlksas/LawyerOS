@@ -247,43 +247,26 @@ export function TasksView({
     setIsLoading(true);
     setLoadError(null);
     try {
-      const activeSp = new URLSearchParams({ includeCompleted: 'false', limit: '100' });
-      const allSp = new URLSearchParams({ includeCompleted: 'true', limit: '100' });
+      const sp = new URLSearchParams({ includeCompleted: 'true', limit: '200' });
       if (lockedMatterId) {
-        activeSp.set('matterId', lockedMatterId);
-        allSp.set('matterId', lockedMatterId);
+        sp.set('matterId', lockedMatterId);
       }
-      const [activeRes, allRes] = await Promise.all([
-        fetch(`/api/tasks?${activeSp.toString()}`, { cache: 'no-store', signal: controller.signal }),
-        fetch(`/api/tasks?${allSp.toString()}`, { cache: 'no-store', signal: controller.signal }),
-      ]);
-      const [activeBody, allBody] = (await Promise.all([
-        activeRes.json().catch(() => null),
-        allRes.json().catch(() => null),
-      ])) as [ActionResult<TaskItemDTO[]> | null, ActionResult<TaskItemDTO[]> | null];
+      const res = await fetch(`/api/tasks?${sp.toString()}`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const body = (await res.json().catch(() => null)) as ActionResult<TaskItemDTO[]> | null;
       if (
-        (isAuthFailureResponse(activeRes, activeBody && !activeBody.success ? activeBody.code : undefined) ||
-          isAuthFailureResponse(allRes, allBody && !allBody.success ? allBody.code : undefined)) &&
+        isAuthFailureResponse(res, body && !body.success ? body.code : undefined) &&
         typeof window !== 'undefined'
       ) {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
       }
       if (seq !== refreshSeqRef.current) return;
-      if (!activeRes.ok || !activeBody || !activeBody.success) {
-        throw new Error(activeBody && !activeBody.success ? activeBody.error : 'تعذر تحميل قائمة المهام من الخادم.');
+      if (!res.ok || !body || !body.success) {
+        throw new Error(body && !body.success ? body.error : 'تعذر تحميل قائمة المهام من الخادم.');
       }
-      if (!allRes.ok || !allBody || !allBody.success) {
-        throw new Error(allBody && !allBody.success ? allBody.error : 'تعذر تحميل قائمة المهام من الخادم.');
-      }
-      const seenIds = new Set<string>();
-      const merged: TaskItemDTO[] = [];
-      for (const item of [...activeBody.data, ...allBody.data]) {
-        if (!seenIds.has(item.id)) {
-          seenIds.add(item.id);
-          merged.push(item);
-        }
-      }
-      setTasks(merged);
+      setTasks(body.data);
       setConflictNotice(null);
     } catch (err) {
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;

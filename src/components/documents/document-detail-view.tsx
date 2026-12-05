@@ -157,7 +157,11 @@ export function DocumentDetailView({
   canWriteDocuments = false,
 }: DocumentDetailViewProps) {
   const router = useRouter();
-  const propStamp = `${initialDocument.version}:${initialDocument.updatedAt}`;
+  const propStamp = `${initialDocument.version}:${initialDocument.updatedAt}:${Boolean(
+    initialDocument.archivedAt || initialDocument.parentArchived
+  )}:${initialDocument.matterTitle ?? ''}:${initialDocument.partyName ?? ''}:${
+    initialDocument.proceedingLabel ?? ''
+  }`;
   const [prevPropStamp, setPrevPropStamp] = useState(propStamp);
   const [docState, setDocState] = useState<DocumentDetailDTO>(initialDocument);
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(
@@ -173,6 +177,7 @@ export function DocumentDetailView({
   const versionInputRef = useRef<HTMLInputElement>(null);
   const candidateRef = useRef<VersionCandidateState | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const uploadAbortReasonRef = useRef<'user' | 'timeout' | null>(null);
   const refreshAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
 
@@ -465,10 +470,22 @@ export function DocumentDetailView({
     });
   };
 
+  const cancelServerAttemptBestEffort = (attemptId?: string) => {
+    if (!attemptId) return;
+    void fetch(`/api/documents/uploads/${attemptId}`, {
+      method: 'DELETE',
+      keepalive: true,
+    }).catch(() => {});
+  };
+
   const handleClearCandidate = () => {
     if (isUploadingVersion) return;
-    if (candidateRef.current?.localPreviewUrl) {
-      URL.revokeObjectURL(candidateRef.current.localPreviewUrl);
+    const current = candidateRef.current;
+    if (current?.status !== 'READY') {
+      cancelServerAttemptBestEffort(current?.attemptId);
+    }
+    if (current?.localPreviewUrl) {
+      URL.revokeObjectURL(current.localPreviewUrl);
     }
     syncCandidate(null);
   };
@@ -599,6 +616,13 @@ export function DocumentDetailView({
     }
 
     setVersionSuccessMessage(null);
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    uploadAbortReasonRef.current = null;
+    const timeoutId = window.setTimeout(() => {
+      uploadAbortReasonRef.current = 'timeout';
+      controller.abort();
+    }, 120_000);
     setIsUploadingVersion(true);
 
     try {
@@ -680,6 +704,7 @@ export function DocumentDetailView({
               }
               return {
                 ...prev,
+                ...(failure.isConcurrencyConflict ? makeFreshVersionKeys() : {}),
                 status: failure.status,
                 errorMessage: failure.message,
                 isConcurrencyConflict: failure.isConcurrencyConflict,
@@ -747,6 +772,7 @@ export function DocumentDetailView({
               }
               return {
                 ...prev,
+                ...(failure.isConcurrencyConflict ? makeFreshVersionKeys() : {}),
                 status: failure.status,
                 errorMessage: failure.message,
                 isConcurrencyConflict: failure.isConcurrencyConflict,
@@ -777,7 +803,10 @@ export function DocumentDetailView({
       const finKey = latest?.finalizeIdempotencyKey ?? working.finalizeIdempotencyKey;
       await runVersionFinalize(attemptId, false, finKey);
     } finally {
+      window.clearTimeout(timeoutId);
       if (isMountedRef.current) {
+        uploadAbortRef.current = new AbortController();
+        uploadAbortReasonRef.current = null;
         setIsUploadingVersion(false);
       }
     }
@@ -786,6 +815,13 @@ export function DocumentDetailView({
   const handleConfirmVersionDuplicate = async () => {
     const current = candidateRef.current;
     if (!current?.attemptId || isUploadingVersion || isReadOnly) return;
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    uploadAbortReasonRef.current = null;
+    const timeoutId = window.setTimeout(() => {
+      uploadAbortReasonRef.current = 'timeout';
+      controller.abort();
+    }, 120_000);
     setIsUploadingVersion(true);
     try {
       await runVersionFinalize(
@@ -794,10 +830,19 @@ export function DocumentDetailView({
         current.confirmDuplicateIdempotencyKey
       );
     } finally {
+      window.clearTimeout(timeoutId);
       if (isMountedRef.current) {
+        uploadAbortRef.current = new AbortController();
+        uploadAbortReasonRef.current = null;
         setIsUploadingVersion(false);
       }
     }
+  };
+
+  const handleAbortVersionUpload = () => {
+    if (!isUploadingVersion) return;
+    uploadAbortReasonRef.current = 'user';
+    uploadAbortRef.current?.abort();
   };
 
   // =========================================================================
@@ -1376,30 +1421,52 @@ export function DocumentDetailView({
             </div>
           )
         ) : isPdf ? (
-          <div className="space-y-2">
-            <iframe
-              key={inlineUrl}
-              src={inlineUrl}
-              title={`معاينة مستند PDF: ${docState.title} — الإصدار ${previewVersion.versionNumber}`}
-              data-testid="document-preview-iframe"
-              className="w-full h-[360px] sm:h-[540px] max-h-[70vh] border border-[#D5DFE3] rounded-[6px] bg-white"
-            />
-            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4D606A]">
-              <p>
-                قد يمنع النظام العرض المباشر لملفات <bdi dir="ltr">PDF</bdi> التي تحتوي على خصائص نشطة أو مضغوطة لحماية الجلسة، وفي هذه الحالة يبدأ التنزيل الآمن بدلاً من المعاينة.
+          previewVersion.inlinePreviewSafe === true ? (
+            <div className="space-y-2">
+              <iframe
+                key={inlineUrl}
+                src={inlineUrl}
+                title={`معاينة مستند PDF: ${docState.title} — الإصدار ${previewVersion.versionNumber}`}
+                data-testid="document-preview-iframe"
+                className="w-full h-[360px] sm:h-[540px] max-h-[70vh] border border-[#D5DFE3] rounded-[6px] bg-white"
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4D606A]">
+                <p>
+                  في حال تعذر العرض داخل المتصفح يمكنك تحميل الملف مباشرة إلى جهازك.
+                </p>
+                {downloadUrl && (
+                  <a
+                    href={downloadUrl}
+                    download
+                    className="inline-flex items-center gap-1 font-semibold text-[#14566B] hover:underline shrink-0"
+                  >
+                    <IconDownload className="w-3.5 h-3.5" />
+                    <span>فتح / تحميل مباشر</span>
+                  </a>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div
+              role="note"
+              data-testid="document-preview-blocked-active-pdf"
+              className="rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] p-4 text-sm text-[#7A4A00] space-y-3"
+            >
+              <p className="font-semibold">
+                المعاينة المباشرة معطلة لهذا الملف لأنه يحتوي على خصائص <bdi dir="ltr">PDF</bdi> نشطة أو مضغوطة لحماية جلستك.
               </p>
               {downloadUrl && (
                 <a
                   href={downloadUrl}
                   download
-                  className="inline-flex items-center gap-1 font-semibold text-[#14566B] hover:underline shrink-0"
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 >
-                  <IconDownload className="w-3.5 h-3.5" />
-                  <span>فتح / تحميل مباشر</span>
+                  <IconDownload className="w-4 h-4" />
+                  <span>تنزيل آمن للملف</span>
                 </a>
               )}
             </div>
-          </div>
+          )
         ) : (
           <p className="text-sm text-[#4D606A]">
             المعاينة المباشرة غير متاحة لهذه الصيغة، ويمكنك تنزيل النسخة الرقمية عبر الزر أعلاه.
@@ -1789,6 +1856,19 @@ export function DocumentDetailView({
                     إلغاء
                   </button>
                 </div>
+              </div>
+            )}
+
+            {isUploadingVersion && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  data-testid="version-upload-abort"
+                  onClick={handleAbortVersionUpload}
+                  className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] border border-red-200 text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+                >
+                  إيقاف الرفع
+                </button>
               </div>
             )}
 

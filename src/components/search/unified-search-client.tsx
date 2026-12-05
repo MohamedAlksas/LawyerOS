@@ -73,7 +73,7 @@ function renderSearchSubtitle(item: UnifiedSearchResultItem): React.ReactNode {
     return segments.map((seg, idx) => (
       <React.Fragment key={idx}>
         {idx > 0 && ' • '}
-        {/^[A-Za-z0-9/_.\-+]+$/.test(seg) ? (
+        {/^[A-Za-z0-9/_.\-+\s()]+$/.test(seg) ? (
           <bdi dir="ltr" className="font-mono">
             {seg}
           </bdi>
@@ -83,7 +83,7 @@ function renderSearchSubtitle(item: UnifiedSearchResultItem): React.ReactNode {
       </React.Fragment>
     ));
   }
-  if (/^[A-Za-z0-9/_.\-+]+$/.test(text)) {
+  if (/^[A-Za-z0-9/_.\-+\s()]+$/.test(text)) {
     return (
       <bdi dir="ltr" className="font-mono">
         {text}
@@ -135,6 +135,19 @@ export function UnifiedSearchClient({
     prevInitialProps.sessionId !== sessionId
   ) {
     const sessionChanged = prevInitialProps.sessionId !== sessionId;
+    const serverFilterChanged =
+      prevInitialProps.initialType !== effectiveInitialType ||
+      prevInitialProps.initialIncludeArchived !== initialIncludeArchived ||
+      prevInitialProps.initialPage !== initialPage ||
+      prevInitialProps.initialLimit !== initialLimit;
+    const hasActiveClientFilters = Boolean(
+      query.trim() ||
+        filters.type !== effectiveInitialType ||
+        filters.includeArchived !== initialIncludeArchived ||
+        filters.page !== initialPage ||
+        filters.limit !== initialLimit
+    );
+
     setPrevInitialProps({
       initialResult,
       initialType: effectiveInitialType,
@@ -144,17 +157,21 @@ export function UnifiedSearchClient({
       initialError,
       sessionId,
     });
-    setFilters({
-      type: effectiveInitialType,
-      includeArchived: initialIncludeArchived,
-      page: initialPage,
-      limit: initialLimit,
-    });
-    if (sessionChanged || !query.trim()) {
-      setSearchResult(initialResult);
+    if (sessionChanged || serverFilterChanged || !hasActiveClientFilters) {
+      if (sessionChanged || serverFilterChanged) {
+        setFilters({
+          type: effectiveInitialType,
+          includeArchived: initialIncludeArchived,
+          page: initialPage,
+          limit: initialLimit,
+        });
+      }
+      if (sessionChanged || !query.trim()) {
+        setSearchResult(initialResult);
+      }
+      setError(initialError ?? null);
+      setIsLoading(false);
     }
-    setError(initialError ?? null);
-    setIsLoading(false);
     if (sessionChanged) {
       setQuery('');
     }

@@ -9,6 +9,7 @@ import type { DeadlineDTO, LinkableDocumentSummary } from '@/modules/scheduling/
 import { listSelectableMatters } from '@/modules/productivity';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { readParam } from '@/lib/search-params';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { DeadlinesView } from '@/components/deadlines/deadlines-view';
 
 export const metadata = {
@@ -50,19 +51,10 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
   let initialError: string | undefined;
 
   try {
-    const [activeDeadlines, allDeadlines, matters] = await Promise.all([
-      listDeadlines(actor, { includeClosed: false, limit: 100 }),
-      listDeadlines(actor, { includeClosed: true, limit: 100 }),
+    const [deadlines, matters] = await Promise.all([
+      listDeadlines(actor, { includeClosed: true, limit: 200 }),
       listSelectableMatters(actor),
     ]);
-    const seenIds = new Set<string>();
-    const deadlines: DeadlineDTO[] = [];
-    for (const d of [...activeDeadlines, ...allDeadlines]) {
-      if (!seenIds.has(d.id)) {
-        seenIds.add(d.id);
-        deadlines.push(d);
-      }
-    }
     initialDeadlines = deadlines;
     selectableMatters = matters;
 
@@ -102,6 +94,7 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
         key={`${actor.id}:${reviewId ?? ''}`}
         actorId={actor.id}
         initialDeadlines={initialDeadlines}
+        initialTodayDate={getCairoTodayDateString()}
         selectableMatters={selectableMatters}
         canReadDocuments={canReadDocuments}
         isReadOnly={!canWriteClientData}

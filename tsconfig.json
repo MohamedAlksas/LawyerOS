@@ -38,6 +38,12 @@
   "exclude": [
     "node_modules",
     "work",
-    "graphify-out"
+    "graphify-out",
+    ".agents",
+    "out",
+    "build",
+    "coverage",
+    "test-results",
+    "playwright-report"
   ]
 }

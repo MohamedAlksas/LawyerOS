@@ -140,6 +140,7 @@ export function DocumentUploadForm({
   const queueRef = useRef<QueueItem[]>([]);
   const objectUrlsRef = useRef<Set<string>>(new Set());
   const uploadAbortRef = useRef<AbortController | null>(null);
+  const uploadAbortReasonRef = useRef<'user' | 'timeout' | null>(null);
   const isMountedRef = useRef(false);
   const titleEditedManuallyRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -261,11 +262,22 @@ export function DocumentUploadForm({
     syncSharedTitle(setQueueSynced((prev) => [...prev, ...newItems]));
   };
 
+  const cancelServerAttemptBestEffort = (attemptId?: string) => {
+    if (!attemptId) return;
+    void fetch(`/api/documents/uploads/${attemptId}`, {
+      method: 'DELETE',
+      keepalive: true,
+    }).catch(() => {});
+  };
+
   const handleRemoveQueueItem = (queueId: string) => {
     if (isUploading) return;
     const target = queueRef.current.find((item) => item.queueId === queueId);
     if (target) {
       revokePreviewUrl(target.previewUrl);
+      if (target.status !== 'READY') {
+        cancelServerAttemptBestEffort(target.attemptId);
+      }
     }
     syncSharedTitle(setQueueSynced((prev) => prev.filter((item) => item.queueId !== queueId)));
   };
@@ -439,7 +451,13 @@ export function DocumentUploadForm({
       return 'READY';
     } catch {
       if (!isMountedRef.current) return 'INCOMPLETE';
-      updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: NETWORK_ERROR_MESSAGE });
+      const abortMessage =
+        uploadAbortReasonRef.current === 'user'
+          ? 'تم إيقاف الرفع بناءً على طلبك.'
+          : uploadAbortReasonRef.current === 'timeout'
+            ? 'انتهت مهلة الاتصال بالخادم، يرجى إعادة المحاولة.'
+            : NETWORK_ERROR_MESSAGE;
+      updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: abortMessage });
       return 'INCOMPLETE';
     }
   };
@@ -517,6 +535,7 @@ export function DocumentUploadForm({
             setFieldErrors((prev) => ({ ...prev, ...serverFieldErrors }));
           }
           updateQueueItem(queueId, {
+            ...(failure.isConcurrencyConflict ? freshAttemptPatch() : {}),
             status: failure.status,
             errorMessage:
               (failure.status === 'REJECTED' && serverFieldErrors
@@ -533,7 +552,13 @@ export function DocumentUploadForm({
         updateQueueItem(queueId, { attemptId, sentTitle: frozenTitle });
       } catch {
         if (!isMountedRef.current) return 'INCOMPLETE';
-        updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: NETWORK_ERROR_MESSAGE });
+        const abortMessage =
+          uploadAbortReasonRef.current === 'user'
+            ? 'تم إيقاف الرفع بناءً على طلبك.'
+            : uploadAbortReasonRef.current === 'timeout'
+              ? 'انتهت مهلة الاتصال بالخادم، يرجى إعادة المحاولة.'
+              : NETWORK_ERROR_MESSAGE;
+        updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: abortMessage });
         return 'INCOMPLETE';
       }
     }
@@ -565,6 +590,7 @@ export function DocumentUploadForm({
             'تعذر رفع محتوى الملف إلى الحجر الخاص.'
           );
           updateQueueItem(queueId, {
+            ...(failure.isConcurrencyConflict ? freshAttemptPatch() : {}),
             status: failure.status,
             errorMessage: failure.message,
             ...(failure.status === 'REJECTED' ? { sentTitle: undefined } : {}),
@@ -576,7 +602,13 @@ export function DocumentUploadForm({
         updateQueueItem(queueId, { contentUploaded: true });
       } catch {
         if (!isMountedRef.current) return 'INCOMPLETE';
-        updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: NETWORK_ERROR_MESSAGE });
+        const abortMessage =
+          uploadAbortReasonRef.current === 'user'
+            ? 'تم إيقاف الرفع بناءً على طلبك.'
+            : uploadAbortReasonRef.current === 'timeout'
+              ? 'انتهت مهلة الاتصال بالخادم، يرجى إعادة المحاولة.'
+              : NETWORK_ERROR_MESSAGE;
+        updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: abortMessage });
         return 'INCOMPLETE';
       }
     }
@@ -587,12 +619,30 @@ export function DocumentUploadForm({
   };
 
   const runUploads = async (work: () => Promise<void>) => {
+    const controller = new AbortController();
+    uploadAbortRef.current = controller;
+    uploadAbortReasonRef.current = null;
+    const timeoutId = window.setTimeout(() => {
+      uploadAbortReasonRef.current = 'timeout';
+      controller.abort();
+    }, 120_000);
     setIsUploading(true);
     try {
       await work();
     } finally {
-      if (isMountedRef.current) setIsUploading(false);
+      window.clearTimeout(timeoutId);
+      if (isMountedRef.current) {
+        uploadAbortRef.current = new AbortController();
+        uploadAbortReasonRef.current = null;
+        setIsUploading(false);
+      }
     }
+  };
+
+  const handleAbortUploads = () => {
+    if (!isUploading) return;
+    uploadAbortReasonRef.current = 'user';
+    uploadAbortRef.current?.abort();
   };
 
   const handleSubmit = async (event: React.FormEvent) => {
@@ -681,11 +731,19 @@ export function DocumentUploadForm({
 
   const handleCancelDuplicate = (queueId: string) => {
     if (isUploading) return;
+    const target = queueRef.current.find((item) => item.queueId === queueId);
+    cancelServerAttemptBestEffort(target?.attemptId);
     syncSharedTitle(
       setQueueSynced((prev) =>
         prev.map((item) =>
           item.queueId === queueId
-            ? { ...item, status: 'CANCELLED', errorMessage: null, duplicateMatches: [] }
+            ? {
+                ...item,
+                ...freshAttemptPatch(),
+                status: 'CANCELLED',
+                errorMessage: null,
+                duplicateMatches: [],
+              }
             : item
         )
       )
@@ -1440,6 +1498,16 @@ export function DocumentUploadForm({
             >
               الملفات المتبقية بانتظار قرارك بشأن تطابق بصمة <bdi dir="ltr">SHA-256</bdi> أعلاه.
             </p>
+          )}
+          {isUploading && (
+            <button
+              type="button"
+              data-testid="upload-abort-button"
+              onClick={handleAbortUploads}
+              className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] border border-red-200 font-semibold text-sm rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+            >
+              إيقاف الرفع
+            </button>
           )}
           <button
             type="submit"

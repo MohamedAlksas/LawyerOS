@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
-import { recordAuditEvent } from '@/lib/audit';
+import { recordAuditEvent, sanitizeAuditPayload } from '@/lib/audit';
 import {
   cancelSourceReminderJobs,
   enqueueSourceReminderJob,
@@ -766,20 +766,20 @@ export async function updateDeadlineDraft(
               updatedById: actor.id,
             },
           });
-          for (const task of linkedTasks) {
-            await recordAuditEvent(tx, {
+          await tx.auditEvent.createMany({
+            data: linkedTasks.map((task) => ({
               userId: actor.id,
               action: 'UPDATE_TASK',
               entityType: 'Task',
               entityId: task.id,
-              changedFields: {
+              changedFields: sanitizeAuditPayload({
                 version: task.version + 1,
                 proceedingId: input.proceedingId,
                 previousProceedingId: task.proceedingId,
                 syncedFromDeadlineId: locked.id,
-              },
-            });
-          }
+              }),
+            })),
+          });
         }
       }
 

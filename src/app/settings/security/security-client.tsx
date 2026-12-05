@@ -1,15 +1,13 @@
 'use client';
 
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
 import { ConfirmModal } from '@/components/confirm-modal';
 import { formatCairoInstantArabic } from '@/lib/cairo-date';
 import {
-  isTopmostModalLayer,
-  registerModalLayer,
-  unregisterModalLayer,
+  useAccessibleModal,
 } from '@/components/productivity/productivity-ui-types';
 import {
   revokeSessionAction,
@@ -52,7 +50,6 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   const [actionError, setActionError] = useState<string | null>(null);
   const [isMutatingSession, setIsMutatingSession] = useState(false);
   const [isRegeneratingCodes, setIsRegeneratingCodes] = useState(false);
-  const [regenLayerId] = useState(() => Symbol('regen-codes-modal'));
   const [confirmSessionAction, setConfirmSessionAction] = useState<
     | { kind: 'logoutCurrent' }
     | { kind: 'revokeOne'; sessionId: string }
@@ -70,7 +67,6 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   const regeneratingRef = useRef(false);
 
   const closeRegenModal = useCallback(() => {
-    if (regeneratingRef.current) return;
     generationRef.current += 1;
     regeneratingRef.current = false;
     setIsRegeneratingCodes(false);
@@ -78,65 +74,17 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     setPasswordForCodes('');
     setNewCodes(null);
     setRegenError(null);
-    // Restore focus to the trigger button
-    requestAnimationFrame(() => {
-      triggerButtonRef.current?.focus();
-    });
   }, []);
 
-  // Trap focus and handle Escape inside recovery modal
-  useEffect(() => {
-    if (!showRegenModal) return;
-
-    // Focus initial interactive element immediately
-    const frameId = requestAnimationFrame(() => {
-      if (newCodes) {
-        dismissCodesButtonRef.current?.focus();
-      } else {
-        passwordInputRef.current?.focus();
-      }
-    });
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isTopmostModalLayer(regenLayerId)) return;
-      const dialog = dialogRef.current;
-      if (!dialog || dialog.closest('[hidden]') !== null || dialog.getClientRects().length === 0) return;
-
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeRegenModal();
-        return;
-      }
-
-      if (e.key === 'Tab') {
-        const focusable = dialog.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-        );
-        if (focusable.length === 0) return;
-
-        const firstElement = focusable[0];
-        const lastElement = focusable[focusable.length - 1];
-
-        if (e.shiftKey) {
-          if (document.activeElement === firstElement || !dialog.contains(document.activeElement)) {
-            e.preventDefault();
-            lastElement.focus();
-          }
-        } else {
-          if (document.activeElement === lastElement || !dialog.contains(document.activeElement)) {
-            e.preventDefault();
-            firstElement.focus();
-          }
-        }
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      cancelAnimationFrame(frameId);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [showRegenModal, newCodes, closeRegenModal, regenLayerId]);
+  useAccessibleModal({
+    isOpen: showRegenModal,
+    isSubmitting: false,
+    hasPending: false,
+    onClose: closeRegenModal,
+    dialogRef,
+    initialFocusRef: newCodes ? dismissCodesButtonRef : passwordInputRef,
+    returnFocusRef: triggerButtonRef,
+  });
 
   const executeLogoutCurrentSession = async () => {
     if (sessionMutationRef.current) return;
@@ -280,15 +228,6 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       }
     }
   };
-
-  // Ensure full shell background isolation when recovery codes modal is open (R04-02)
-  useEffect(() => {
-    if (!showRegenModal) return;
-    registerModalLayer(regenLayerId, dialogRef.current);
-    return () => {
-      unregisterModalLayer(regenLayerId);
-    };
-  }, [showRegenModal, regenLayerId]);
 
   return (
     <>

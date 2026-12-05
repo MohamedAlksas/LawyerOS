@@ -6,6 +6,7 @@ import { PrismaClient } from '@prisma/client';
 import { createPrismaPgAdapter } from './prisma-pg-adapter';
 import { getDbPool, registerDbPoolCloseHook } from './db';
 import { getEnv, parseTrustedProxyIps } from './env';
+import { stripCookiesByName } from '@/modules/identity/cookie-header';
 
 declare global {
   var __lawoffice_prisma: PrismaClient | undefined;
@@ -244,17 +245,16 @@ function createAuthInstance() {
               handler: createAuthMiddleware(async (ctx) => {
                 const cookieHeader = ctx.headers?.get('cookie');
                 if (cookieHeader) {
-                  const cleaned = cookieHeader
-                    .split(';')
-                    .map((c) => c.trim())
-                    .filter(
-                      (c) =>
-                        !c.startsWith('better-auth.trust_device=') &&
-                        !c.startsWith('__Secure-better-auth.trust_device=') &&
-                        !c.startsWith('better-auth.dont_remember=') &&
-                        !c.startsWith('__Secure-better-auth.dont_remember=')
-                    )
-                    .join('; ');
+                  const cleaned =
+                    stripCookiesByName(
+                      cookieHeader,
+                      new Set([
+                        'better-auth.trust_device',
+                        '__Secure-better-auth.trust_device',
+                        'better-auth.dont_remember',
+                        '__Secure-better-auth.dont_remember',
+                      ])
+                    ) ?? '';
                   try {
                     if (cleaned === '') {
                       ctx.headers?.delete('cookie');

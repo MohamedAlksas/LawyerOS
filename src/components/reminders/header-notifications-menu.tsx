@@ -69,6 +69,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
   const abortRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
   const markReadMutexRef = useRef(false);
+  const lastVisibilityRefreshAtRef = useRef(0);
 
   const runFetch = useCallback((controller: AbortController, seq: number) => {
     fetchInboxPreview(controller.signal)
@@ -150,6 +151,11 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
     };
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {
+        const nowMs = Date.now();
+        if (nowMs - lastVisibilityRefreshAtRef.current < 1500) {
+          return;
+        }
+        lastVisibilityRefreshAtRef.current = nowMs;
         triggerRefresh();
       }
     };
@@ -291,7 +297,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
         {unreadCount > 0 && (
           <span
             data-testid="header-notifications-badge"
-            className="absolute -top-1 -left-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#A4262C] text-white text-[10px] font-bold leading-[18px] text-center shadow-xs"
+            className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#A4262C] text-white text-[10px] font-bold leading-[18px] text-center shadow-xs"
           >
             {unreadCount > 99 ? '99+' : unreadCount}
           </span>
@@ -300,7 +306,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
           <span
             data-testid="header-notifications-worker-dot"
             aria-hidden="true"
-            className="absolute bottom-1.5 right-1.5 w-2 h-2 rounded-full bg-[#D97706] ring-1 ring-white"
+            className="absolute bottom-1.5 start-1.5 w-2 h-2 rounded-full bg-[#D97706] ring-1 ring-white"
           />
         )}
       </button>
@@ -311,7 +317,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
           role="region"
           aria-label="قائمة التنبيهات"
           data-testid="header-notifications-popover"
-          className="absolute left-3 sm:left-0 top-full mt-2 z-50 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#D5DFE3] rounded-[8px] shadow-xl overflow-hidden text-right"
+          className="absolute end-3 sm:end-0 top-full mt-2 z-50 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#D5DFE3] rounded-[8px] shadow-xl overflow-hidden text-right"
         >
           {/* Header */}
           <div className="px-3.5 py-2.5 border-b border-[#D5DFE3] bg-[#F8FAFB] flex items-center justify-between gap-2">

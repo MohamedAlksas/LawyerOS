@@ -46,6 +46,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const isOwner = userRole === 'OWNER';
   const prevPathnameRef = useRef(pathname);
   const shouldRestoreFocusRef = useRef(true);
+  const restoreFrameRef = useRef<number | null>(null);
 
   const handleClose = useCallback(() => {
     if (isLoggingOut) return;
@@ -76,6 +77,10 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   useEffect(() => {
     if (!isOpen) return;
 
+    if (restoreFrameRef.current !== null) {
+      cancelAnimationFrame(restoreFrameRef.current);
+      restoreFrameRef.current = null;
+    }
     shouldRestoreFocusRef.current = true;
     const previouslyFocused = triggerRef?.current || (document.activeElement as HTMLElement | null);
     registerModalLayer(layerId, drawerRef.current);
@@ -117,8 +122,15 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
       }
 
       if (e.key === 'Tab') {
-        const focusableElements = drawer.querySelectorAll<HTMLElement>(
-          'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
+        const focusableElements = Array.from(
+          drawer.querySelectorAll<HTMLElement>(
+            'a[href], button:not(:disabled), input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter(
+          (el) =>
+            el.closest('[hidden]') === null &&
+            el.getClientRects().length > 0 &&
+            window.getComputedStyle(el).visibility !== 'hidden'
         );
         if (focusableElements.length === 0) return;
 
@@ -146,7 +158,8 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
       document.removeEventListener('keydown', handleKeyDown);
       unregisterModalLayer(layerId);
       if (shouldRestoreFocusRef.current) {
-        requestAnimationFrame(() => {
+        restoreFrameRef.current = requestAnimationFrame(() => {
+          restoreFrameRef.current = null;
           restoreFocus();
         });
       }

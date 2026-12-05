@@ -91,28 +91,34 @@ function parsePreviousKeysEnv(raw: string | undefined): Record<string, string> {
     if (!json || typeof json !== 'object' || Array.isArray(json)) {
       throw new CryptoConfigurationError('PARTY_IDENTITY_PREVIOUS_KEYS must be a JSON object mapping keyId to key.');
     }
+    const seenIds = new Set<string>();
     for (const [k, v] of Object.entries(json as Record<string, unknown>)) {
       const cleanId = k.trim();
-      if (!cleanId || typeof v !== 'string' || !v.trim()) {
-        throw new CryptoConfigurationError('PARTY_IDENTITY_PREVIOUS_KEYS entries must have non-empty string keyId and key.');
+      if (!cleanId || seenIds.has(cleanId) || typeof v !== 'string' || !v.trim()) {
+        throw new CryptoConfigurationError('PARTY_IDENTITY_PREVIOUS_KEYS entries must have unique non-empty string keyId and key.');
       }
+      seenIds.add(cleanId);
       parsedMap[cleanId] = v.trim();
     }
     return parsedMap;
   }
 
+  const seenIds = new Set<string>();
   for (const part of trimmed.split(',')) {
     const entry = part.trim();
-    if (!entry) continue;
+    if (!entry) {
+      throw new CryptoConfigurationError('Invalid PARTY_IDENTITY_PREVIOUS_KEYS entry; empty segment is not allowed.');
+    }
     const colonIdx = entry.indexOf(':');
     if (colonIdx <= 0) {
       throw new CryptoConfigurationError('Invalid PARTY_IDENTITY_PREVIOUS_KEYS entry; expected keyId:key.');
     }
     const cleanId = entry.slice(0, colonIdx).trim();
     const keyVal = entry.slice(colonIdx + 1).trim();
-    if (!cleanId || !keyVal) {
-      throw new CryptoConfigurationError('Invalid PARTY_IDENTITY_PREVIOUS_KEYS entry; expected non-empty keyId and key.');
+    if (!cleanId || !keyVal || seenIds.has(cleanId)) {
+      throw new CryptoConfigurationError('Invalid PARTY_IDENTITY_PREVIOUS_KEYS entry; expected unique non-empty keyId and key.');
     }
+    seenIds.add(cleanId);
     parsedMap[cleanId] = keyVal;
   }
 
@@ -227,6 +233,10 @@ export function decryptPartyIdentity(params: DecryptIdentityParams): string {
     throw new CryptoDecryptionError(`Unsupported encryption version: ${encryptionVersion}`);
   }
 
+  if (!keyId || !keyId.trim()) {
+    throw new CryptoDecryptionError('Cannot decrypt identity: missing keyId.');
+  }
+
   let keyBuffer: Buffer;
   if (overrideKeys !== undefined) {
     if (!Object.hasOwn(overrideKeys, keyId) || !overrideKeys[keyId]) {
@@ -284,11 +294,16 @@ export function decryptPartyIdentity(params: DecryptIdentityParams): string {
 /**
  * Formats display mask string (e.g. "****1234").
  */
-// Older envelopes could store the whole value as their suffix. GCM preserves the
-// plaintext byte length, so a suffix is safe only when some bytes are omitted.
+// Older envelopes could store short values with too much exposed suffix. GCM preserves the
+// plaintext byte length, so reveal the suffix only when at least 4 bytes remain masked.
 export function getIdentityMaskSuffix(envelope: { ciphertext: string; lastFour: string }): string {
+  if (!envelope.lastFour) return '';
+  const lastFourChars = Array.from(envelope.lastFour);
+  if (lastFourChars.length === 0) return '';
+  const suffixBytes = Buffer.byteLength(envelope.lastFour, 'utf8');
+  const minMaskedBytes = Math.max(4, Math.ceil(suffixBytes / lastFourChars.length) * 4);
   const ciphertextBytes = Buffer.from(envelope.ciphertext, 'base64').length;
-  return ciphertextBytes > Buffer.byteLength(envelope.lastFour, 'utf8') ? envelope.lastFour : '';
+  return ciphertextBytes >= suffixBytes + minMaskedBytes ? envelope.lastFour : '';
 }
 
 export function formatMaskedIdentity(lastFour: string): string {

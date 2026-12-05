@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useId, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useState, useId, useMemo, useEffect, useRef } from 'react';
+import { useIsomorphicLayoutEffect } from '@/lib/use-isomorphic-layout-effect';
 import NextLink from 'next/link';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { useRouter } from 'next/navigation';
@@ -208,7 +209,7 @@ export function ProceedingForm({
     filingDate, claimAmount, status, includedPartyIds, partyCapacities, incompleteDraftAcknowledged,
     expectedVersion, idempotencyKey, isDirty,
   };
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!draft.isCurrent()) return;
     const operation = pendingOperationRef.current;
     if (isDirty || operation) draft.keep({ ...fields, operation });
@@ -428,11 +429,13 @@ export function ProceedingForm({
         }
       }
 
-      // U2: Require explicit legal capacity on all included candidate parties
+      // U2: Require explicit legal capacity on all included candidate parties,
+      // while allowing existing proceedings that carry legacy capacityText-only entries.
       const includedPartiesList = (matter.parties || []).filter((mp) => includedPartyIds.has(mp.id));
       for (const mp of includedPartiesList) {
         const capState = partyCapacities[mp.id];
-        if (!capState || !capState.legalCapacity) {
+        const hasCapacityTextOnly = isEdit && Boolean(capState?.capacityText.trim());
+        if (!capState || (!capState.legalCapacity && !hasCapacityTextOnly)) {
           setGeneralError('يجب تحديد الصفة القانونية صراحةً لكل طرف تم ضمه إلى القيد القضائي.');
           setFieldErrors((prev) => ({
             ...prev,
@@ -463,7 +466,9 @@ export function ProceedingForm({
         const capState = partyCapacities[mp.id];
         return {
           matterPartyId: mp.id,
-          legalCapacity: (capState?.legalCapacity || 'OTHER') as ProceedingLegalCapacity,
+          ...(capState?.legalCapacity
+            ? { legalCapacity: capState.legalCapacity as ProceedingLegalCapacity }
+            : {}),
           capacityText: capState?.capacityText.trim() || undefined,
         };
       });
@@ -520,6 +525,17 @@ export function ProceedingForm({
         operation.kind === 'update'
           ? await updateProceedingAction(operation.payload as UpdateProceedingInput)
           : await addProceedingAction(operation.payload as AddProceedingInput);
+
+      const isDefinitiveFailure =
+        !res.success &&
+        !isAuthRecoveryCode(res.code) &&
+        Boolean(res.code) &&
+        res.code !== 'INTERNAL_ERROR' &&
+        res.code !== 'DATABASE_UNAVAILABLE' &&
+        res.code !== 'IDEMPOTENCY_CONCURRENT_CONFLICT';
+      if (res.success || isDefinitiveFailure) {
+        draft.clear();
+      }
 
       if (!draft.isCurrent()) {
         setIsSaving(false);

@@ -1,8 +1,14 @@
 import { auth, getPrismaClient, getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
-import { getEnv } from '@/lib/env';
+import { getEnv, redactErrorMessage } from '@/lib/env';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireActor } from '@/modules/identity/require-actor';
 import { regenerateRecoveryCodes } from '@/modules/identity/recovery-codes';
+import {
+  ACCOUNT_MAX_FAILED_ATTEMPTS,
+  isAccountLocked,
+  recordAccountAuthFailure,
+  resetAccountAuthFailure,
+} from '@/modules/identity/lockout';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { recordAuditEvent } from '@/lib/audit';
 import { randomUUID, createHmac, timingSafeEqual } from 'crypto';
@@ -13,6 +19,7 @@ import {
   isSessionCredentialVersionMismatched,
   extractRawTokens,
 } from '@/modules/identity/credential-version';
+import { stripCookiesByName } from '@/modules/identity/cookie-header';
 
 import { MAX_SESSION_LIFETIME_MS, INACTIVITY_TIMEOUT_MS } from '@/modules/identity/session-limits';
 
@@ -132,32 +139,26 @@ async function readBoundedAuthBody(
   return { bodyBytes: chunks.length > 0 ? Buffer.concat(chunks) : Buffer.alloc(0) };
 }
 
+const TRUSTED_DEVICE_COOKIE_NAMES = new Set([
+  'better-auth.trust_device',
+  '__Secure-better-auth.trust_device',
+  'better-auth.dont_remember',
+  '__Secure-better-auth.dont_remember',
+]);
+
+const MFA_STRIP_COOKIE_NAMES = new Set([
+  'better-auth.session_token',
+  '__Secure-better-auth.session_token',
+  'better-auth.dont_remember',
+  '__Secure-better-auth.dont_remember',
+]);
+
 function stripTrustedDeviceCookieHeader(cookieHeader: string | null): string | null {
-  if (!cookieHeader) return cookieHeader;
-  return cookieHeader
-    .split(';')
-    .map((c) => c.trim())
-    .filter(
-      (c) =>
-        !c.startsWith('better-auth.trust_device=') &&
-        !c.startsWith('__Secure-better-auth.trust_device=') &&
-        !c.startsWith('better-auth.dont_remember=') &&
-        !c.startsWith('__Secure-better-auth.dont_remember=')
-    )
-    .join('; ');
+  return stripCookiesByName(cookieHeader, TRUSTED_DEVICE_COOKIE_NAMES);
 }
 
-function stripSessionCookieHeader(cookieHeader: string | null): string | null {
-  if (!cookieHeader) return cookieHeader;
-  return cookieHeader
-    .split(';')
-    .map((c) => c.trim())
-    .filter(
-      (c) =>
-        !c.startsWith('better-auth.session_token=') &&
-        !c.startsWith('__Secure-better-auth.session_token=')
-    )
-    .join('; ');
+function stripMfaBypassCookieHeader(cookieHeader: string | null): string | null {
+  return stripCookiesByName(cookieHeader, MFA_STRIP_COOKIE_NAMES);
 }
 
 function buildBoundedNextRequest(request: NextRequest, bodyBytes: Buffer | null): NextRequest {
@@ -168,7 +169,9 @@ function buildBoundedNextRequest(request: NextRequest, bodyBytes: Buffer | null)
   nextHeaders.delete('content-length');
   if (request.nextUrl.pathname === '/api/auth/sign-in/email') {
     const cleaned = stripTrustedDeviceCookieHeader(nextHeaders.get('cookie'));
-    if (cleaned !== null) {
+    if (cleaned === '') {
+      nextHeaders.delete('cookie');
+    } else if (cleaned !== null) {
       nextHeaders.set('cookie', cleaned);
     }
   }
@@ -277,21 +280,53 @@ function findNonEmptyCookieEntries(cookies: string[], name: string): string[] {
   });
 }
 
-async function auditIdentityOutcome(userId: string, action: string) {
+function isUndefinedTableError(error: unknown): boolean {
+  let curr: unknown = error;
+  for (let depth = 0; depth < 6 && curr && typeof curr === 'object'; depth++) {
+    const obj = curr as { code?: unknown; message?: unknown; cause?: unknown };
+    if (obj.code === '42P01' || obj.code === 'P2021') {
+      return true;
+    }
+    if (typeof obj.message === 'string' && /relation\s+"?audit_event"?\s+does not exist/i.test(obj.message)) {
+      return true;
+    }
+    curr = obj.cause;
+  }
+  return false;
+}
+
+async function auditIdentityOutcome(
+  userId: string,
+  action: string,
+  options: { changedFields?: Record<string, unknown>; failClosed?: boolean } = {}
+) {
   try {
     await recordAuditEvent(getPrismaClient(), {
       userId,
       action,
       entityType: 'User',
       entityId: userId,
+      ...(options.changedFields ? { changedFields: options.changedFields } : {}),
     });
-  } catch {
-    console.error('[Identity Audit] Failed to persist authentication outcome');
+  } catch (err) {
+    if (options.failClosed && !isUndefinedTableError(err)) {
+      throw err;
+    }
+    console.error(`[Identity Audit] Failed to persist ${action}: ${redactErrorMessage(err)}`);
   }
 }
 
-function auditSignInMfa(userId: string, accepted: boolean) {
-  return auditIdentityOutcome(userId, accepted ? 'VERIFY_SIGN_IN_MFA' : 'REJECT_SIGN_IN_MFA');
+function auditSignInMfa(
+  userId: string,
+  accepted: boolean,
+  method: 'totp' | 'backup_code',
+  failClosed = false
+) {
+  return auditIdentityOutcome(
+    userId,
+    accepted ? 'VERIFY_SIGN_IN_MFA' : 'REJECT_SIGN_IN_MFA',
+    { changedFields: { method }, failClosed }
+  );
 }
 
 async function handleAuthSecurityGuards(
@@ -353,6 +388,7 @@ async function handleAuthSecurityGuards(
         const prisma = getPrismaClient();
         const account = await prisma.account.findFirst({
           where: { userId: session.userId, providerId: 'credential' },
+          orderBy: { id: 'asc' },
         });
         if (account && sessionCreatedAt < new Date(account.updatedAt).getTime()) {
           isCredentialInvalidated = true;
@@ -510,8 +546,13 @@ export async function POST(request: NextRequest) {
     return noStoreJson({ error: 'المسار غير موجود.' }, { status: 404 });
   }
 
-  const blocked = await handleAuthSecurityGuards(request, normalizedPath);
-  if (blocked) return blocked;
+  const skipsGuard =
+    normalizedPath === '/api/auth/two-factor/generate-backup-codes';
+
+  if (!skipsGuard) {
+    const blocked = await handleAuthSecurityGuards(request, normalizedPath);
+    if (blocked) return blocked;
+  }
 
   const { bodyBytes, errorResponse: bodyError } = await readBoundedAuthBody(request);
   if (bodyError) return bodyError;
@@ -572,6 +613,7 @@ export async function POST(request: NextRequest) {
   // Capture user's current credentialVersion before Better Auth executes.
   // Fail closed immediately with HTTP 500 if database query throws.
   let signInUserCredentialVersion: number | null = null;
+  let signInUserId: string | null = null;
   let normalizedSignInEmail: string | null = null;
   if (normalizedPath === '/api/auth/sign-in/email') {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
@@ -590,6 +632,27 @@ export async function POST(request: NextRequest) {
       normalizedSignInEmail = email.trim();
       try {
         signInUserCredentialVersion = await getUserCredentialVersionByEmail(normalizedSignInEmail);
+        if (signInUserCredentialVersion !== null) {
+          const userRow = await getPrismaClient().user.findFirst({
+            where: { email: { equals: normalizedSignInEmail, mode: 'insensitive' } },
+            select: { id: true },
+          });
+          if (userRow) {
+            signInUserId = userRow.id;
+            if (await isAccountLocked(userRow.id)) {
+            await auditIdentityOutcome(userRow.id, 'SIGN_IN_PASSWORD_FAILED', {
+              changedFields: { locked: true },
+            });
+            return noStoreJson(
+              {
+                error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+                code: 'RATE_LIMITED',
+              },
+              { status: 429 }
+            );
+            }
+          }
+        }
       } catch {
         return noStoreJson(
           { error: 'فشل في قراءة حالة أمان الحساب. يرجى إعادة المحاولة.' },
@@ -604,6 +667,8 @@ export async function POST(request: NextRequest) {
   let targetUserId: string | null = null;
   let expectedCredVer: number | null = null;
   let mfaRawToken: string | null = null;
+  const mfaMethod: 'totp' | 'backup_code' =
+    normalizedPath === '/api/auth/two-factor/verify-backup-code' ? 'backup_code' : 'totp';
 
   if (
     normalizedPath === '/api/auth/two-factor/verify-totp' ||
@@ -666,8 +731,13 @@ export async function POST(request: NextRequest) {
     if (!verifiedTwoFactorPayload) {
       return rejectMissingTwoFactorCookie();
     }
-    const { rawToken, candidateIdentifiers: allCandidateIdentifiers } = extractRawTokens(tfCookie);
-    const candidateIdentifiers = allCandidateIdentifiers.filter((id) => id.startsWith('2fa-'));
+    const strippedPayload = verifiedTwoFactorPayload.startsWith('s:')
+      ? verifiedTwoFactorPayload.slice(2)
+      : verifiedTwoFactorPayload;
+    const rawToken = strippedPayload.startsWith('2fa-')
+      ? strippedPayload.slice(4)
+      : strippedPayload;
+    const candidateIdentifiers = rawToken ? [`2fa-${rawToken}`] : [];
     if (!rawToken || candidateIdentifiers.length === 0) {
       return rejectMissingTwoFactorCookie();
     }
@@ -679,6 +749,21 @@ export async function POST(request: NextRequest) {
         where: { identifier: { in: candidateIdentifiers } },
       });
       if (!verifRecord) {
+        return rejectMissingTwoFactorCookie();
+      }
+      if (verifRecord.expiresAt && new Date(verifRecord.expiresAt).getTime() <= Date.now()) {
+        const companionCandidates = [
+          `2fa-cred-ver-${verifRecord.value}-${rawToken}`,
+          ...candidateIdentifiers.map((id) => `2fa-cred-ver-${verifRecord.value}-${id}`),
+        ];
+        await prisma.verification.deleteMany({
+          where: {
+            OR: [
+              { id: verifRecord.id },
+              { identifier: { in: [...candidateIdentifiers, ...attemptCandidates, ...companionCandidates] } },
+            ],
+          },
+        }).catch(() => {});
         return rejectMissingTwoFactorCookie();
       }
       challengeCreatedAt = new Date(verifRecord.createdAt);
@@ -720,7 +805,7 @@ export async function POST(request: NextRequest) {
         );
         clearAuthCookie(errRes, 'better-auth.two_factor');
         clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
-        await auditSignInMfa(targetUserId, false);
+        await auditSignInMfa(targetUserId, false, mfaMethod);
         return errRes;
       }
 
@@ -752,12 +837,13 @@ export async function POST(request: NextRequest) {
         );
         clearAuthCookie(errRes, 'better-auth.two_factor');
         clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
-        await auditSignInMfa(targetUserId, false);
+        await auditSignInMfa(targetUserId, false, mfaMethod);
         return errRes;
       }
 
       const account = await prisma.account.findFirst({
         where: { userId: targetUserId, providerId: 'credential' },
+        orderBy: { id: 'asc' },
       });
 
       const isStaleByAccount =
@@ -787,7 +873,7 @@ export async function POST(request: NextRequest) {
         );
         clearAuthCookie(errRes, 'better-auth.two_factor');
         clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
-        await auditSignInMfa(targetUserId, false);
+        await auditSignInMfa(targetUserId, false, mfaMethod);
         return errRes;
       }
     } catch {
@@ -800,13 +886,42 @@ export async function POST(request: NextRequest) {
 
   // R10-01: Change password pre-handler: ensure Better Auth receives revokeOtherSessions flag
   let reqToExecute = boundedRequest;
+  if (normalizedPath === '/api/auth/sign-in/email') {
+    const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType === 'application/x-www-form-urlencoded') {
+      const formParams = new URLSearchParams(bodyBytes ? bodyBytes.toString('utf8') : '');
+      if (formParams.has('rememberMe')) {
+        formParams.delete('rememberMe');
+        const nextHeaders = new Headers(boundedRequest.headers);
+        nextHeaders.delete('content-length');
+        reqToExecute = new NextRequest(boundedRequest.url, {
+          method: boundedRequest.method,
+          headers: nextHeaders,
+          body: formParams.toString(),
+        });
+      }
+    } else if (contentType === 'application/json') {
+      const parsedSignInBody = parseBoundedJsonObject(bodyBytes);
+      if (parsedSignInBody && 'rememberMe' in parsedSignInBody) {
+        const sanitizedBody = { ...parsedSignInBody };
+        delete sanitizedBody.rememberMe;
+        const nextHeaders = new Headers(boundedRequest.headers);
+        nextHeaders.delete('content-length');
+        reqToExecute = new NextRequest(boundedRequest.url, {
+          method: boundedRequest.method,
+          headers: nextHeaders,
+          body: JSON.stringify(sanitizedBody),
+        });
+      }
+    }
+  }
   if (
     normalizedPath === '/api/auth/two-factor/verify-totp' ||
     normalizedPath === '/api/auth/two-factor/verify-backup-code'
   ) {
-    // Strip session_token cookies so verifyTwoFactor() always runs sign-in lockout & attempt tracking.
+    // Strip session_token and dont_remember cookies so verifyTwoFactor() always runs sign-in lockout & 12h policy.
     const rawCookies = boundedRequest.headers.get('cookie');
-    const stripped = stripSessionCookieHeader(rawCookies);
+    const stripped = stripMfaBypassCookieHeader(rawCookies);
     if (stripped !== null && stripped !== rawCookies) {
       const nextHeaders = new Headers(boundedRequest.headers);
       if (stripped) {
@@ -821,7 +936,7 @@ export async function POST(request: NextRequest) {
       });
     }
   }
-  let passwordChangeActorId: string | undefined;
+  let passwordChangeUserId: string | null = null;
 
   if (normalizedPath === '/api/auth/change-password') {
     const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
@@ -834,20 +949,38 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      const actor = await requireActor({ headers: boundedRequest.headers, touchSession: false });
-      passwordChangeActorId = actor.id;
-    } catch (err) {
-      if (err instanceof AuthenticationError) {
-        const status = err.code === 'MFA_REQUIRED' ? 403 : 401;
-        return noStoreJson({ error: err.message }, { status });
+      const sessionData = await auth.api.getSession({
+        headers: boundedRequest.headers,
+        query: {
+          disableRefresh: true,
+          disableCookieCache: true,
+        },
+      });
+      passwordChangeUserId = sessionData?.session?.userId ?? null;
+    } catch {
+      // Non-blocking: audit best-effort
+    }
+
+    if (passwordChangeUserId) {
+      try {
+        if (await isAccountLocked(passwordChangeUserId)) {
+          await auditIdentityOutcome(passwordChangeUserId, 'REJECT_PASSWORD_CHANGE', {
+            changedFields: { locked: true },
+          });
+          return noStoreJson(
+            {
+              error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+              code: 'RATE_LIMITED',
+            },
+            { status: 429 }
+          );
+        }
+      } catch {
+        return noStoreJson(
+          { error: 'فشل في قراءة حالة أمان الحساب. يرجى إعادة المحاولة.' },
+          { status: 500 }
+        );
       }
-      if (err instanceof AuthorizationError) {
-        return noStoreJson({ error: err.message }, { status: 403 });
-      }
-      return noStoreJson(
-        { error: 'حدث خطأ غير متوقع أثناء التحقق من أمان الجلسة.' },
-        { status: 500 }
-      );
     }
 
     const nextHeaders = new Headers(boundedRequest.headers);
@@ -878,8 +1011,32 @@ export async function POST(request: NextRequest) {
 
   const response = await auth.handler(reqToExecute);
   // Successful rotations are audited atomically by DB trigger trg_audit_password_rotation ('CHANGE_PASSWORD').
-  if (passwordChangeActorId && !response.ok) {
-    await auditIdentityOutcome(passwordChangeActorId, 'REJECT_PASSWORD_CHANGE');
+  if (normalizedPath === '/api/auth/change-password' && passwordChangeUserId) {
+    if (!response.ok) {
+      let locked = false;
+      if (response.status === 400 || response.status === 401 || response.status === 403) {
+        try {
+          const lockRes = await recordAccountAuthFailure(passwordChangeUserId);
+          locked = lockRes.locked;
+        } catch {
+          // Best-effort lockout recording
+        }
+      }
+      await auditIdentityOutcome(passwordChangeUserId, 'REJECT_PASSWORD_CHANGE', {
+        ...(locked ? { changedFields: { locked: true } } : {}),
+      });
+      if (locked) {
+        return noStoreJson(
+          {
+            error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+            code: 'RATE_LIMITED',
+          },
+          { status: 429 }
+        );
+      }
+    } else {
+      await resetAccountAuthFailure(passwordChangeUserId).catch(() => {});
+    }
   }
   if (normalizedPath === '/api/auth/sign-out' && response.ok && signOutUserId) {
     await auditIdentityOutcome(signOutUserId, 'SIGN_OUT');
@@ -895,12 +1052,29 @@ export async function POST(request: NextRequest) {
       signInUserCredentialVersion !== null
     ) {
       try {
-        const failedUser = await getPrismaClient().user.findFirst({
-          where: { email: { equals: normalizedSignInEmail, mode: 'insensitive' } },
-          select: { id: true },
-        });
-        if (failedUser) {
-          await auditIdentityOutcome(failedUser.id, 'SIGN_IN_PASSWORD_FAILED');
+        const failedUserId =
+          signInUserId ??
+          (
+            await getPrismaClient().user.findFirst({
+              where: { email: { equals: normalizedSignInEmail, mode: 'insensitive' } },
+              select: { id: true },
+            })
+          )?.id ??
+          null;
+        if (failedUserId) {
+          const lockRes = await recordAccountAuthFailure(failedUserId);
+          await auditIdentityOutcome(failedUserId, 'SIGN_IN_PASSWORD_FAILED', {
+            changedFields: { locked: lockRes.locked },
+          });
+          if (lockRes.locked) {
+            return noStoreJson(
+              {
+                error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+                code: 'RATE_LIMITED',
+              },
+              { status: 429 }
+            );
+          }
         }
       } catch {
         console.error('[Identity Audit] Failed to resolve user for failed sign-in audit');
@@ -956,7 +1130,10 @@ export async function POST(request: NextRequest) {
             expiresAt,
           },
         });
-        await auditIdentityOutcome(verifUserId, 'SIGN_IN_MFA_CHALLENGE_ISSUED');
+        await resetAccountAuthFailure(verifUserId).catch(() => {});
+        await auditIdentityOutcome(verifUserId, 'SIGN_IN_MFA_CHALLENGE_ISSUED', {
+          failClosed: true,
+        });
       } catch {
         // R12-01: Prevent companion insert failure suppression!
         // If inserting 2fa-cred-ver-${verifUserId}-${rawToken} fails, clean up created verification record,
@@ -1013,8 +1190,25 @@ export async function POST(request: NextRequest) {
           throw new Error('Issued session not found in database');
         }
         directSessionId = session.id;
-        const postSignInCredVer = await getUserCredentialVersion(session.userId);
-        if (postSignInCredVer !== signInUserCredentialVersion) {
+        const postUser = await prisma.user.findUnique({
+          where: { id: session.userId },
+          select: { role: true, twoFactorEnabled: true, credentialVersion: true },
+        });
+        if (!postUser) {
+          throw new Error('Issued session user not found');
+        }
+        if (postUser.role === 'OWNER' || postUser.twoFactorEnabled === true) {
+          await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
+          const mfaBlockedRes = noStoreJson(
+            { error: 'المصادقة الثنائية إلزامية لحساب المالك ولا يمكن تجاوزها.' },
+            { status: 403 }
+          );
+          clearAuthCookie(mfaBlockedRes, 'better-auth.session_token');
+          clearAuthCookie(mfaBlockedRes, '__Secure-better-auth.session_token');
+          await auditIdentityOutcome(session.userId, 'REJECT_SIGN_IN_DIRECT');
+          return mfaBlockedRes;
+        }
+        if (postUser.credentialVersion !== signInUserCredentialVersion) {
           await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
           const rotatedRes = noStoreJson(
             { error: 'تم تغيير كلمة المرور أثناء تسجيل الدخول. يرجى المحاولة مجدداً.' },
@@ -1030,7 +1224,8 @@ export async function POST(request: NextRequest) {
           session.id,
           signInUserCredentialVersion
         );
-        await auditIdentityOutcome(session.userId, 'SIGN_IN_DIRECT');
+        await resetAccountAuthFailure(session.userId).catch(() => {});
+        await auditIdentityOutcome(session.userId, 'SIGN_IN_DIRECT', { failClosed: true });
       } catch {
         if (directSessionId) {
           await prisma.session.delete({ where: { id: directSessionId } }).catch(() => {});
@@ -1111,7 +1306,7 @@ export async function POST(request: NextRequest) {
           clearAuthCookie(errRes, '__Secure-better-auth.session_token');
           clearAuthCookie(errRes, 'better-auth.two_factor');
           clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
-          await auditSignInMfa(uid, false);
+          await auditSignInMfa(uid, false, mfaMethod);
           return errRes;
         }
 
@@ -1126,6 +1321,7 @@ export async function POST(request: NextRequest) {
             },
           }).catch(() => {});
         }
+        await auditSignInMfa(targetUserId, true, mfaMethod, true);
       } else {
         throw new Error('Expected session cookie missing after 2FA verification');
       }
@@ -1143,7 +1339,7 @@ export async function POST(request: NextRequest) {
       clearAuthCookie(errRes, 'better-auth.two_factor');
       clearAuthCookie(errRes, '__Secure-better-auth.two_factor');
       if (targetUserId) {
-        await auditSignInMfa(targetUserId, false);
+        await auditSignInMfa(targetUserId, false, mfaMethod);
       }
       return errRes;
     }
@@ -1151,10 +1347,28 @@ export async function POST(request: NextRequest) {
 
   if (
     targetUserId &&
+    response.status !== 200 &&
     (normalizedPath === '/api/auth/two-factor/verify-totp' ||
       normalizedPath === '/api/auth/two-factor/verify-backup-code')
   ) {
-    await auditSignInMfa(targetUserId, response.ok);
+    if (mfaRawToken) {
+      const prisma = getPrismaClient();
+      const stillExists = await prisma.verification.findFirst({
+        where: { identifier: `2fa-${mfaRawToken}` },
+        select: { id: true },
+      }).catch(() => ({ id: 'unknown' }));
+      if (!stillExists) {
+        await prisma.verification.deleteMany({
+          where: {
+            OR: [
+              { identifier: `2fa-cred-ver-${targetUserId}-${mfaRawToken}` },
+              { identifier: `2fa-cred-ver-${targetUserId}-2fa-${mfaRawToken}` },
+            ],
+          },
+        }).catch(() => {});
+      }
+    }
+    await auditSignInMfa(targetUserId, false, mfaMethod);
   }
   return privateAuthResponse(response);
 }

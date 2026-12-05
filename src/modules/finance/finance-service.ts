@@ -361,7 +361,15 @@ async function computeNetAllocatedMap(
       settlementLine: { transaction: { status: 'POSTED' } },
       OR: [
         { adjustmentTransactionId: null },
-        { adjustmentTransaction: { status: 'POSTED' } },
+        {
+          adjustmentTransaction: {
+            status: 'POSTED',
+            NOT: {
+              kind: 'REFUND',
+              reversedBy: { is: { status: 'POSTED', kind: 'REVERSAL' } },
+            },
+          },
+        },
       ],
     },
     select: {
@@ -778,10 +786,12 @@ export interface AccountBucketTotals {
   expenseReceivableDebit: bigint;
   expenseReceivableCredit: bigint;
   openingExpenseDebit: bigint;
+  openingExpenseCredit: bigint;
   expensesSpentFromAdvance: bigint;
   clientAdvanceCredit: bigint;
   clientAdvanceDebit: bigint;
   advancesReceived: bigint;
+  openingAdvanceRefunded: bigint;
   advancesSpent: bigint;
   advancesTransferredToFees: bigint;
   cashClearingDebit: bigint;
@@ -797,10 +807,12 @@ export function emptyBucket(): AccountBucketTotals {
     expenseReceivableDebit: 0n,
     expenseReceivableCredit: 0n,
     openingExpenseDebit: 0n,
+    openingExpenseCredit: 0n,
     expensesSpentFromAdvance: 0n,
     clientAdvanceCredit: 0n,
     clientAdvanceDebit: 0n,
     advancesReceived: 0n,
+    openingAdvanceRefunded: 0n,
     advancesSpent: 0n,
     advancesTransferredToFees: 0n,
     cashClearingDebit: 0n,
@@ -814,7 +826,8 @@ export function applyLineToBucket(
   side: 'DEBIT' | 'CREDIT',
   amount: bigint,
   txKind?: string,
-  originalTxKind?: string
+  originalTxKind?: string,
+  reversedRefundOrigKind?: string
 ): void {
   if (accountType === 'FEE_RECEIVABLE') {
     if (
@@ -892,6 +905,9 @@ export function applyLineToBucket(
         }
       } else {
         bucket.expenseReceivableCredit -= amount;
+        if (originalTxKind === 'OPENING_BALANCE') {
+          bucket.openingExpenseCredit -= amount;
+        }
       }
     } else if (txKind === 'REFUND') {
       if (side === 'DEBIT') bucket.expenseReceivableCredit -= amount;
@@ -902,6 +918,7 @@ export function applyLineToBucket(
         bucket.openingExpenseDebit += amount;
       } else {
         bucket.expenseReceivableCredit += amount;
+        bucket.openingExpenseCredit += amount;
       }
     } else {
       if (side === 'DEBIT') bucket.expenseReceivableDebit += amount;
@@ -916,7 +933,11 @@ export function applyLineToBucket(
         if (originalTxKind === 'ADVANCE_TO_FEE') {
           bucket.advancesTransferredToFees -= amount;
         } else if (originalTxKind === 'REFUND') {
-          bucket.advancesReceived += amount;
+          if (reversedRefundOrigKind === 'OPENING_BALANCE') {
+            bucket.openingAdvanceRefunded -= amount;
+          } else {
+            bucket.advancesReceived += amount;
+          }
         } else {
           bucket.advancesSpent -= amount;
           bucket.expensesSpentFromAdvance -= amount;
@@ -930,7 +951,11 @@ export function applyLineToBucket(
         bucket.advancesSpent += amount;
         bucket.expensesSpentFromAdvance += amount;
       } else if (txKind === 'REFUND') {
-        bucket.advancesReceived -= amount;
+        if (originalTxKind === 'OPENING_BALANCE') {
+          bucket.openingAdvanceRefunded += amount;
+        } else {
+          bucket.advancesReceived -= amount;
+        }
       } else if (txKind === 'REVERSAL') {
         if (originalTxKind === 'ADVANCE_RECEIPT' || originalTxKind === 'MIXED_RECEIPT') {
           bucket.advancesReceived -= amount;
@@ -948,11 +973,13 @@ function bucketToBreakdown(
   useDirectCashClearing = true
 ): FinanceBalanceBreakdown {
   const cashExpensesOutflow = bucket.expenseReceivableDebit - bucket.openingExpenseDebit;
+  const cashExpensesReimbursed = bucket.expenseReceivableCredit - bucket.openingExpenseCredit;
   const recordedCashNet = useDirectCashClearing
     ? bucket.cashClearingDebit - bucket.cashClearingCredit
     : bucket.feesCashCollected +
-      bucket.expenseReceivableCredit +
+      cashExpensesReimbursed +
       bucket.advancesReceived -
+      bucket.openingAdvanceRefunded -
       cashExpensesOutflow -
       bucket.advancesSpent;
 
@@ -1028,7 +1055,12 @@ async function computeMatterFinanceSummaryInternal(
       transaction: {
         select: {
           kind: true,
-          reversalOf: { select: { kind: true } },
+          reversalOf: {
+            select: {
+              kind: true,
+              refundOf: { select: { kind: true } },
+            },
+          },
           refundOf: { select: { kind: true } },
         },
       },
@@ -1040,13 +1072,15 @@ async function computeMatterFinanceSummaryInternal(
 
   for (const line of postedLines) {
     const origKind = line.transaction.reversalOf?.kind ?? line.transaction.refundOf?.kind;
+    const revRefOrigKind = line.transaction.reversalOf?.refundOf?.kind;
     applyLineToBucket(
       matterBucket,
       line.account.type,
       line.side,
       line.amountPiastres,
       line.transaction.kind,
-      origKind
+      origKind,
+      revRefOrigKind
     );
     if (line.clientMatterPartyId) {
       const cb = perClientBuckets.get(line.clientMatterPartyId) ?? emptyBucket();
@@ -1056,7 +1090,8 @@ async function computeMatterFinanceSummaryInternal(
         line.side,
         line.amountPiastres,
         line.transaction.kind,
-        origKind
+        origKind,
+        revRefOrigKind
       );
       perClientBuckets.set(line.clientMatterPartyId, cb);
     }
@@ -4188,8 +4223,14 @@ export async function getClientStatement(
           transaction: {
             select: {
               kind: true,
-              reversalOf: { select: { kind: true } },
+              reversalOf: {
+                select: {
+                  kind: true,
+                  refundOf: { select: { kind: true } },
+                },
+              },
               refundOf: { select: { kind: true } },
+              reversedBy: { select: { status: true, kind: true } },
             },
           },
         },
@@ -4200,13 +4241,15 @@ export async function getClientStatement(
       for (const l of postedLines) {
         txIds.add(l.transactionId);
         const origKind = l.transaction.reversalOf?.kind ?? l.transaction.refundOf?.kind;
+        const revRefOrigKind = l.transaction.reversalOf?.refundOf?.kind;
         applyLineToBucket(
           bucket,
           l.account.type,
           l.side,
           l.amountPiastres,
           l.transaction.kind,
-          origKind
+          origKind,
+          revRefOrigKind
         );
       }
 
@@ -4298,6 +4341,61 @@ export async function getClientStatement(
         .filter((e) => e.funding === 'LAWYER')
         .reduce((s, e) => s + BigInt(e.remainingPiastres), 0n);
 
+      const chargeReceivableIds = new Set(charges.map((c) => c.receivableLineId));
+      const expenseReceivableIds = new Set(
+        expenses.filter((e) => e.funding === 'LAWYER').map((e) => e.ledgerLineId)
+      );
+      const unbackedDebitLineIds: string[] = [];
+      for (const l of postedLines) {
+        const isReversed =
+          l.transaction.reversedBy?.status === 'POSTED' && l.transaction.reversedBy?.kind === 'REVERSAL';
+        if (isReversed) continue;
+        if (
+          l.account.type === 'FEE_RECEIVABLE' &&
+          l.side === 'DEBIT' &&
+          (l.transaction.kind === 'OPENING_BALANCE' || l.transaction.kind === 'FEE_ADJUSTMENT') &&
+          !chargeReceivableIds.has(l.id)
+        ) {
+          unbackedDebitLineIds.push(l.id);
+        } else if (
+          l.account.type === 'EXPENSE_RECEIVABLE' &&
+          l.side === 'DEBIT' &&
+          l.transaction.kind === 'OPENING_BALANCE' &&
+          !expenseReceivableIds.has(l.id)
+        ) {
+          unbackedDebitLineIds.push(l.id);
+        }
+      }
+      const unbackedAllocMap = await computeNetAllocatedMap(tx, unbackedDebitLineIds);
+      let unbackedFeeNet = 0n;
+      let unbackedExpenseNet = 0n;
+      for (const l of postedLines) {
+        const isReversed =
+          l.transaction.reversedBy?.status === 'POSTED' && l.transaction.reversedBy?.kind === 'REVERSAL';
+        if (isReversed) continue;
+        if (
+          l.account.type === 'FEE_RECEIVABLE' &&
+          (l.transaction.kind === 'OPENING_BALANCE' || l.transaction.kind === 'FEE_ADJUSTMENT') &&
+          !chargeReceivableIds.has(l.id)
+        ) {
+          if (l.side === 'DEBIT') {
+            unbackedFeeNet += l.amountPiastres - (unbackedAllocMap.get(l.id) ?? 0n);
+          } else {
+            unbackedFeeNet -= l.amountPiastres;
+          }
+        } else if (
+          l.account.type === 'EXPENSE_RECEIVABLE' &&
+          l.transaction.kind === 'OPENING_BALANCE' &&
+          !expenseReceivableIds.has(l.id)
+        ) {
+          if (l.side === 'DEBIT') {
+            unbackedExpenseNet += l.amountPiastres - (unbackedAllocMap.get(l.id) ?? 0n);
+          } else {
+            unbackedExpenseNet -= l.amountPiastres;
+          }
+        }
+      }
+
       return {
         scope: {
           matterId,
@@ -4312,7 +4410,9 @@ export async function getClientStatement(
         charges,
         expenses,
         transactions,
-        reconciled: chargesRemainingSum === feesDue && expensesRemainingSum === expensesDue,
+        reconciled:
+          chargesRemainingSum + unbackedFeeNet === feesDue &&
+          expensesRemainingSum + unbackedExpenseNet === expensesDue,
       };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }
@@ -4370,6 +4470,7 @@ export async function listFinanceOverview(
             side: 'DEBIT' | 'CREDIT';
             tx_kind: string;
             orig_kind: string | null;
+            rev_ref_kind: string | null;
             total_piastres: string;
           }>
         >`
@@ -4377,14 +4478,16 @@ export async function listFinanceOverview(
                  ml."side"::text AS side,
                  mt."kind"::text AS tx_kind,
                  COALESCE(orig_rev."kind", orig_ref."kind")::text AS orig_kind,
+                 orig_rev_ref."kind"::text AS rev_ref_kind,
                  COALESCE(SUM(ml."amount_piastres"), 0)::text AS total_piastres
           FROM public."money_line" ml
           JOIN public."money_account" ma ON ma."id" = ml."account_id"
           JOIN public."money_transaction" mt ON mt."id" = ml."transaction_id"
           LEFT JOIN public."money_transaction" orig_rev ON orig_rev."id" = mt."reversal_of_id"
+          LEFT JOIN public."money_transaction" orig_rev_ref ON orig_rev_ref."id" = orig_rev."refund_of_id"
           LEFT JOIN public."money_transaction" orig_ref ON orig_ref."id" = mt."refund_of_id"
           WHERE mt."status" = 'POSTED'::"MoneyTransactionStatus"
-          GROUP BY ma."type"::text, ml."side"::text, mt."kind"::text, COALESCE(orig_rev."kind", orig_ref."kind")::text
+          GROUP BY ma."type"::text, ml."side"::text, mt."kind"::text, COALESCE(orig_rev."kind", orig_ref."kind")::text, orig_rev_ref."kind"::text
         `;
         const bucket = emptyBucket();
         for (const row of groupedTotals) {
@@ -4394,7 +4497,8 @@ export async function listFinanceOverview(
             row.side,
             BigInt(row.total_piastres),
             row.tx_kind,
-            row.orig_kind ?? undefined
+            row.orig_kind ?? undefined,
+            row.rev_ref_kind ?? undefined
           );
         }
         totals = bucketToBreakdown(bucket, true);
@@ -4611,6 +4715,17 @@ export async function listFinanceOverview(
                 CASE
                   WHEN mt."status" = 'POSTED'::"MoneyTransactionStatus"
                     AND (ma."adjustment_transaction_id" IS NULL OR adj."status" = 'POSTED'::"MoneyTransactionStatus")
+                    AND NOT (
+                      ma."action" = 'RELEASE'::"MoneyAllocationAction"
+                      AND adj."kind" = 'REFUND'::"MoneyTransactionKind"
+                      AND EXISTS (
+                        SELECT 1
+                        FROM public."money_transaction" rev
+                        WHERE rev."reversal_of_id" = adj."id"
+                          AND rev."kind" = 'REVERSAL'::"MoneyTransactionKind"
+                          AND rev."status" = 'POSTED'::"MoneyTransactionStatus"
+                      )
+                    )
                   THEN CASE
                     WHEN ma."action" = 'APPLY'::"MoneyAllocationAction" THEN ma."amount_piastres"
                     ELSE -ma."amount_piastres"
@@ -4638,6 +4753,17 @@ export async function listFinanceOverview(
               CASE
                 WHEN mt."status" = 'POSTED'::"MoneyTransactionStatus"
                   AND (ma."adjustment_transaction_id" IS NULL OR adj."status" = 'POSTED'::"MoneyTransactionStatus")
+                  AND NOT (
+                    ma."action" = 'RELEASE'::"MoneyAllocationAction"
+                    AND adj."kind" = 'REFUND'::"MoneyTransactionKind"
+                    AND EXISTS (
+                      SELECT 1
+                      FROM public."money_transaction" rev
+                      WHERE rev."reversal_of_id" = adj."id"
+                        AND rev."kind" = 'REVERSAL'::"MoneyTransactionKind"
+                        AND rev."status" = 'POSTED'::"MoneyTransactionStatus"
+                    )
+                  )
                 THEN CASE
                   WHEN ma."action" = 'APPLY'::"MoneyAllocationAction" THEN ma."amount_piastres"
                   ELSE -ma."amount_piastres"
@@ -4860,6 +4986,17 @@ export async function listFinanceOverview(
               CASE
                 WHEN mt."status" = 'POSTED'::"MoneyTransactionStatus"
                   AND (ma."adjustment_transaction_id" IS NULL OR adj."status" = 'POSTED'::"MoneyTransactionStatus")
+                  AND NOT (
+                    ma."action" = 'RELEASE'::"MoneyAllocationAction"
+                    AND adj."kind" = 'REFUND'::"MoneyTransactionKind"
+                    AND EXISTS (
+                      SELECT 1
+                      FROM public."money_transaction" rev
+                      WHERE rev."reversal_of_id" = adj."id"
+                        AND rev."kind" = 'REVERSAL'::"MoneyTransactionKind"
+                        AND rev."status" = 'POSTED'::"MoneyTransactionStatus"
+                    )
+                  )
                 THEN CASE
                   WHEN ma."action" = 'APPLY'::"MoneyAllocationAction" THEN ma."amount_piastres"
                   ELSE -ma."amount_piastres"

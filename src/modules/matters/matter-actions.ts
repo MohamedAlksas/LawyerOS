@@ -249,9 +249,9 @@ function handleActionError(error: unknown): ActionResult<never> {
   };
 }
 
-function safeRevalidatePath(path: string): void {
+function safeRevalidatePath(path: string, type?: 'page' | 'layout'): void {
   try {
-    revalidatePath(path);
+    revalidatePath(path, type);
   } catch {
     // Ignore outside Next.js request context (e.g. unit/integration tests)
   }
@@ -365,6 +365,7 @@ export async function linkProceedingPartyAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await linkProceedingParty(actor, input);
+    safeRevalidatePath('/matters', 'layout');
     safeRevalidatePath('/matters');
     safeRevalidatePath('/search');
     return { success: true, data };
@@ -379,6 +380,7 @@ export async function unlinkProceedingPartyAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     await unlinkProceedingParty(actor, input);
+    safeRevalidatePath('/matters', 'layout');
     safeRevalidatePath('/matters');
     safeRevalidatePath('/search');
     return { success: true, data: { success: true } };

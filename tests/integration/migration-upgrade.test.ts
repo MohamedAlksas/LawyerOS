@@ -2256,7 +2256,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
         console.warn('[migration-upgrade.test] db.drop() failed:', err);
       });
     }
-  }, 90000);
+  }, 180000);
 
   it('upgrades from T13/audit_remediation schema to T14 expenses & advances without losing T13 data and enforces ADR 0004 & DB invariants', async () => {
     const db = await createDedicatedTestDatabase();

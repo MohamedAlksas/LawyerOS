@@ -538,6 +538,12 @@ export function AgendaView({
             </div>
           </div>
 
+          {agenda.truncated && (
+            <div className="p-2.5 border border-black text-xs font-bold text-black">
+              تنبيه: يحتوي أحد الأقسام على أكثر من 200 بند؛ تم عرض أول 200 بند فقط. يُنصح بتضييق نطاق التاريخ أو الفلاتر لطباعة القائمة كاملة.
+            </div>
+          )}
+
           {/* Table 1: Judicial Hearings Roll */}
           <section className="space-y-2">
             <h2 className="text-base font-bold text-black border-b border-black pb-1">
@@ -1004,6 +1010,19 @@ function AgendaResultsSection({
               <span>{c.message}</span>
             </div>
           ))}
+        </div>
+      )}
+
+      {agenda.truncated && (
+        <div
+          role="alert"
+          data-testid="agenda-truncated-warning"
+          className="p-3.5 bg-[#FFF7E6] border border-[#E0B46A] text-[#7A4A00] rounded-[6px] text-sm font-semibold flex items-center gap-2"
+        >
+          <IconWarning className="w-4 h-4 shrink-0" />
+          <span>
+            تنبيه: يحتوي أحد الأقسام على أكثر من 200 بند؛ تم عرض أول 200 بند فقط. يُنصح بتضييق نطاق التاريخ أو الفلاتر لعرض جميع البنود.
+          </span>
         </div>
       )}
 

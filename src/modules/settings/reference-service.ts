@@ -154,6 +154,12 @@ export async function updateOfficeSettings(
     throw err;
   }
 
+  if (!normalizeArabicText(input.officeName)) {
+    throw new ReferenceValidationError('اسم المكتب غير صالح ولا يمكن أن يحتوي فقط على علامات تشكيل أو تطويل.', {
+      officeName: 'اسم المكتب غير صالح',
+    });
+  }
+
   const prisma = options?.prisma || getPrismaClient();
 
   const payloadForIdempotency = {
@@ -459,6 +465,15 @@ export async function createReferenceItem(
     throw err;
   }
 
+  const trimmedName = input.name.trim();
+  const nameNormalized = normalizeArabicText(trimmedName);
+  if (!nameNormalized) {
+    throw new ReferenceValidationError('الاسم غير صالح ولا يمكن أن يحتوي فقط على علامات تشكيل أو تطويل.', {
+      name: 'الاسم غير صالح',
+    });
+  }
+  const normalizedCode = input.code?.trim() || null;
+
   const prisma = getPrismaClient();
 
   return runWithIdempotencyRetry(
@@ -483,8 +498,9 @@ export async function createReferenceItem(
         if (input.type === 'COURT') {
           const item = await tx.court.create({
             data: {
-              name: input.name.trim(),
-              code: input.code?.trim() || null,
+              name: trimmedName,
+              nameNormalized,
+              code: normalizedCode,
               circuitTypes: deduplicateCircuitTypes(input.circuitTypes),
               notes: input.notes?.trim() || null,
               isActive: true,
@@ -508,8 +524,9 @@ export async function createReferenceItem(
         } else if (input.type === 'PRACTICE_AREA') {
           const item = await tx.practiceArea.create({
             data: {
-              name: input.name.trim(),
-              code: input.code?.trim() || null,
+              name: trimmedName,
+              nameNormalized,
+              code: normalizedCode,
               notes: input.notes?.trim() || null,
               isActive: true,
               version: 1,
@@ -531,8 +548,9 @@ export async function createReferenceItem(
         } else if (input.type === 'STORAGE_LOCATION') {
           const item = await tx.storageLocation.create({
             data: {
-              name: input.name.trim(),
-              code: input.code?.trim() || null,
+              name: trimmedName,
+              nameNormalized,
+              code: normalizedCode,
               notes: input.notes?.trim() || null,
               isActive: true,
               version: 1,
@@ -622,6 +640,14 @@ export async function updateReferenceItem(
     throw err;
   }
 
+  const trimmedName = input.name.trim();
+  const nameNormalized = normalizeArabicText(trimmedName);
+  if (!nameNormalized) {
+    throw new ReferenceValidationError('الاسم غير صالح ولا يمكن أن يحتوي فقط على علامات تشكيل أو تطويل.', {
+      name: 'الاسم غير صالح',
+    });
+  }
+
   const prisma = getPrismaClient();
 
   const payloadForIdempotency = {
@@ -668,7 +694,8 @@ export async function updateReferenceItem(
           const item = await tx.court.update({
             where: { id: input.id },
             data: {
-              name: input.name.trim(),
+              name: trimmedName,
+              nameNormalized,
               ...optionalFields,
               circuitTypes: input.circuitTypes !== undefined ? deduplicateCircuitTypes(input.circuitTypes) : undefined,
               isActive: input.isActive,
@@ -698,7 +725,8 @@ export async function updateReferenceItem(
           const item = await tx.practiceArea.update({
             where: { id: input.id },
             data: {
-              name: input.name.trim(),
+              name: trimmedName,
+              nameNormalized,
               ...optionalFields,
               isActive: input.isActive,
               version: existing.version + 1,
@@ -726,7 +754,8 @@ export async function updateReferenceItem(
           const item = await tx.storageLocation.update({
             where: { id: input.id },
             data: {
-              name: input.name.trim(),
+              name: trimmedName,
+              nameNormalized,
               ...optionalFields,
               isActive: input.isActive,
               version: existing.version + 1,

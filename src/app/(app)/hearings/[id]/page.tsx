@@ -156,7 +156,7 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
           >
             <div className="space-y-0.5">
               <span className="font-bold">الرقم غير مستكمل</span>:
-              <span className="text-[#4D606A] mr-1">
+              <span className="text-[#4D606A] me-1">
                 هذه الجلسة مقيدة ضمن قيد قضائي مسودة لم يستكمل رقم القضية بالمحكمة بعد. الموعد ساري ومنظم.
               </span>
             </div>

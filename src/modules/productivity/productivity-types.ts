@@ -148,6 +148,7 @@ export interface AgendaDTO {
   undatedTasks: AgendaTaskItemDTO[];
   sameDayCourtConflicts: CourtConflictWarningDTO[];
   availableCourts: Array<{ id: string; name: string }>;
+  truncated?: boolean;
 }
 
 export interface TodayOverviewDTO {

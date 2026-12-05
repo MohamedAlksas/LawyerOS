@@ -1,4 +1,4 @@
-import { getTrustedOrigins } from '@/lib/auth';
+import { getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
 import { requireActor } from './require-actor';
 import { Actor, AuthorizationError, Permission } from './types';
 
@@ -20,6 +20,10 @@ export async function verifyActionSecurity(
 
   if (reqHeaders) {
     const trustedOrigins = getTrustedOrigins();
+    const host = reqHeaders.get('host');
+    if (host !== null && !isTrustedHostHeader(host, trustedOrigins)) {
+      throw new AuthorizationError('غير مصرح بالوصول من هذا المضيف.');
+    }
     const origin = reqHeaders.get('origin');
     const secFetchSite = reqHeaders.get('sec-fetch-site');
 

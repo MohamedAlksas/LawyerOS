@@ -261,6 +261,7 @@ export interface DocumentVersionDTO {
   scanError: string | null;
   scanStatusLabel: string;
   isReady: boolean;
+  inlinePreviewSafe: boolean | null;
   createdAt: string;
   createdById: string;
 }

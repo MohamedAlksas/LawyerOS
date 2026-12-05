@@ -40,6 +40,7 @@ import {
 interface DeadlinesViewProps {
   actorId: string;
   initialDeadlines: DeadlineDTO[];
+  initialTodayDate?: string;
   selectableMatters: SelectableMatterOptionDTO[];
   canReadDocuments?: boolean;
   matterDocuments?: LinkableDocumentSummary[];
@@ -74,6 +75,7 @@ type PendingCompleteOp = CompleteDeadlineInput;
 export function DeadlinesView({
   actorId,
   initialDeadlines,
+  initialTodayDate,
   selectableMatters,
   canReadDocuments = false,
   matterDocuments,
@@ -320,7 +322,7 @@ export function DeadlinesView({
   const initialCompleteMissing = Boolean(completeDraft.restored && !initialCompleteTarget);
   const [completeTarget, setCompleteTarget] = useState<DeadlineDTO | null>(initialCompleteTarget);
   const [completionDate, setCompletionDate] = useState(
-    () => (initialCompleteMissing ? undefined : completeDraft.restored?.completionDate) ?? getCairoTodayDateString()
+    () => (initialCompleteMissing ? undefined : completeDraft.restored?.completionDate) ?? initialTodayDate ?? getCairoTodayDateString()
   );
   const [completionNotes, setCompletionNotes] = useState(
     initialCompleteMissing ? '' : completeDraft.restored?.completionDescription ?? ''
@@ -505,43 +507,26 @@ export function DeadlinesView({
     setIsLoading(true);
     setLoadError(null);
     try {
-      const activeSp = new URLSearchParams({ includeClosed: 'false', limit: '100' });
-      const allSp = new URLSearchParams({ includeClosed: 'true', limit: '100' });
+      const sp = new URLSearchParams({ includeClosed: 'true', limit: '200' });
       if (lockedMatterId) {
-        activeSp.set('matterId', lockedMatterId);
-        allSp.set('matterId', lockedMatterId);
+        sp.set('matterId', lockedMatterId);
       }
-      const [activeRes, allRes] = await Promise.all([
-        fetch(`/api/deadlines?${activeSp.toString()}`, { cache: 'no-store', signal: controller.signal }),
-        fetch(`/api/deadlines?${allSp.toString()}`, { cache: 'no-store', signal: controller.signal }),
-      ]);
-      const [activeBody, allBody] = (await Promise.all([
-        activeRes.json().catch(() => null),
-        allRes.json().catch(() => null),
-      ])) as [ActionResult<DeadlineDTO[]> | null, ActionResult<DeadlineDTO[]> | null];
+      const res = await fetch(`/api/deadlines?${sp.toString()}`, {
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+      const body = (await res.json().catch(() => null)) as ActionResult<DeadlineDTO[]> | null;
       if (
-        (isAuthFailureResponse(activeRes, activeBody && !activeBody.success ? activeBody.code : undefined) ||
-          isAuthFailureResponse(allRes, allBody && !allBody.success ? allBody.code : undefined)) &&
+        isAuthFailureResponse(res, body && !body.success ? body.code : undefined) &&
         typeof window !== 'undefined'
       ) {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
       }
       if (seq !== refreshSeqRef.current) return;
-      if (!activeRes.ok || !activeBody || !activeBody.success) {
-        throw new Error(activeBody && !activeBody.success ? activeBody.error : 'تعذر تحميل قائمة المواعيد القانونية.');
+      if (!res.ok || !body || !body.success) {
+        throw new Error(body && !body.success ? body.error : 'تعذر تحميل قائمة المواعيد القانونية.');
       }
-      if (!allRes.ok || !allBody || !allBody.success) {
-        throw new Error(allBody && !allBody.success ? allBody.error : 'تعذر تحميل قائمة المواعيد القانونية.');
-      }
-      const seenIds = new Set<string>();
-      const merged: DeadlineDTO[] = [];
-      for (const item of [...activeBody.data, ...allBody.data]) {
-        if (!seenIds.has(item.id)) {
-          seenIds.add(item.id);
-          merged.push(item);
-        }
-      }
-      setDeadlines(merged);
+      setDeadlines(body.data);
       setFetchedDocsByMatter({});
       setDocsLoadErrorByMatter({});
       setDocsFetchNonce((n) => n + 1);
@@ -1380,7 +1365,7 @@ export function DeadlinesView({
       return;
     }
     setCompleteTarget(deadline);
-    setCompletionDate(getCairoTodayDateString());
+    setCompletionDate(initialTodayDate ?? getCairoTodayDateString());
     setCompletionNotes('');
     setCompleteError(null);
     setCompleteErrorField(null);
@@ -1829,7 +1814,11 @@ export function DeadlinesView({
       <div className="bg-white border-s-4 border-s-[#14566B] border border-[#D5DFE3] rounded-[6px] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <h2 className="text-sm font-bold text-[#14566B]">الضابط الإجرائي المُلزم للمكتب</h2>
+            {lockedMatterId ? (
+              <h4 className="text-sm font-bold text-[#14566B]">الضابط الإجرائي المُلزم للمكتب</h4>
+            ) : (
+              <h2 className="text-sm font-bold text-[#14566B]">الضابط الإجرائي المُلزم للمكتب</h2>
+            )}
             <span className="bg-red-50 text-[#A4262C] border border-red-200 px-2 py-0.5 rounded text-xs font-semibold">
               مبدأ حتمي
             </span>

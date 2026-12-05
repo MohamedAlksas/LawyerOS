@@ -7,6 +7,9 @@ declare global {
 }
 
 let singletonPool: Pool | undefined;
+const inFlightReadinessProbes = new Map<string, Promise<ReadinessCheckResult>>();
+const READINESS_CACHE_TTL_MS = 2_000;
+const readinessCache = new Map<string, { expiresAt: number; result: ReadinessCheckResult }>();
 
 function getCloseHooks(): Set<() => void> {
   if (!globalThis.__lawoffice_db_close_hooks) {
@@ -95,6 +98,47 @@ export async function checkDatabaseReadiness(
     };
   }
 
+  // Coalesce concurrent unpooled probes on the same target URL and cache briefly (outside tests)
+  // so unauthenticated /api/health/ready bursts cannot exhaust PostgreSQL max_connections.
+  if (!pool && probeConnectionString) {
+    const useCache = process.env.NODE_ENV !== 'test';
+    if (useCache) {
+      const cached = readinessCache.get(probeConnectionString);
+      if (cached && cached.expiresAt > Date.now()) {
+        return cached.result;
+      }
+    }
+    const existingProbe = inFlightReadinessProbes.get(probeConnectionString);
+    if (existingProbe) {
+      return existingProbe;
+    }
+    const probeRun = runDatabaseReadinessProbe(timeoutMs, undefined, probeConnectionString)
+      .then((result) => {
+        if (useCache) {
+          readinessCache.set(probeConnectionString!, {
+            expiresAt: Date.now() + READINESS_CACHE_TTL_MS,
+            result,
+          });
+        }
+        return result;
+      })
+      .finally(() => {
+        if (inFlightReadinessProbes.get(probeConnectionString!) === probeRun) {
+          inFlightReadinessProbes.delete(probeConnectionString!);
+        }
+      });
+    inFlightReadinessProbes.set(probeConnectionString, probeRun);
+    return probeRun;
+  }
+
+  return runDatabaseReadinessProbe(timeoutMs, pool, probeConnectionString);
+}
+
+async function runDatabaseReadinessProbe(
+  timeoutMs: number,
+  pool: Pool | undefined,
+  probeConnectionString: string | undefined
+): Promise<ReadinessCheckResult> {
   const start = Date.now();
   let client: PoolClient | undefined;
   let dedicatedClient: Client | undefined;
@@ -104,8 +148,17 @@ export async function checkDatabaseReadiness(
   let timedOut = false;
   let timeoutTimer: NodeJS.Timeout | undefined;
 
-  const closeDedicatedClient = (): Promise<void> => {
-    if (!dedicatedClient || dedicatedEnded) {
+  const closeDedicatedClient = (forceDestroySocket = false): Promise<void> => {
+    if (!dedicatedClient) {
+      return Promise.resolve();
+    }
+    if (forceDestroySocket) {
+      try {
+        const stream = (dedicatedClient as unknown as { connection?: { stream?: { destroy?: () => void } } }).connection?.stream;
+        stream?.destroy?.();
+      } catch {}
+    }
+    if (dedicatedEnded) {
       return Promise.resolve();
     }
     dedicatedEnded = true;
@@ -180,7 +233,7 @@ export async function checkDatabaseReadiness(
       } catch {}
     }
     if (error instanceof Error && error.message === 'DATABASE_PROBE_TIMEOUT') {
-      void closeDedicatedClient();
+      void closeDedicatedClient(true);
     } else {
       await closeDedicatedClient();
     }
@@ -225,6 +278,7 @@ export async function checkDatabaseReadiness(
  * Closes the active database connection pool (for teardown in tests or graceful shutdown).
  */
 export async function closeDbPool(): Promise<void> {
+  readinessCache.clear();
   for (const hook of getCloseHooks()) {
     try {
       hook();

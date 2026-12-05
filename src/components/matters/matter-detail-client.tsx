@@ -53,6 +53,7 @@ import type { FinanceOverviewDTO, MatterFinanceSummaryDTO } from '@/modules/fina
 interface MatterDetailClientProps {
   ownerId: string;
   initialMatter: MatterDTO;
+  initialTodayDate?: string;
   initialTasks?: TaskItemDTO[];
   initialDeadlines?: DeadlineDTO[];
   initialDocuments?: LinkableDocumentSummary[];
@@ -69,6 +70,7 @@ interface MatterDetailClientProps {
 export function MatterDetailClient({
   ownerId,
   initialMatter,
+  initialTodayDate,
   initialTasks = [],
   initialDeadlines = [],
   initialDocuments,
@@ -253,13 +255,15 @@ export function MatterDetailClient({
       };
 
   function updatePendingLifecycleOp(operation: LifecycleOp | null) {
+    if (operation === null) {
+      lifecycleDraft.clear();
+    } else if (!lifecycleDraft.isCurrent()) {
+      return;
+    } else {
+      lifecycleDraft.keep(operation);
+    }
     if (!lifecycleDraft.isCurrent()) return;
     pendingLifecycleOpRef.current = operation;
-    if (operation) {
-      lifecycleDraft.keep(operation);
-    } else {
-      lifecycleDraft.clear();
-    }
     setPendingLifecycleOp(operation);
   }
 
@@ -337,6 +341,10 @@ export function MatterDetailClient({
 
   const pendingAssocOpRef = useRef<AssociationOp | null>(null);
   const [pendingAssocOp, setPendingAssocOp] = useState<AssociationOp | null>(null);
+  const updatePendingAssocOp = (op: AssociationOp | null) => {
+    pendingAssocOpRef.current = op;
+    setPendingAssocOp(op);
+  };
   const [assocSessionExpired, setAssocSessionExpired] = useState(false);
   const [isAssocSubmitting, setIsAssocSubmitting] = useState(false);
   const assocSubmittingRef = useRef(false);
@@ -428,7 +436,6 @@ export function MatterDetailClient({
     isLifecycleSubmitting ||
       isProceedingLifecycleSubmitting ||
       isAssocSubmitting ||
-      pendingLifecycleOp ||
       isSubmittingParty ||
       isSubmittingPoa
   );
@@ -616,7 +623,7 @@ export function MatterDetailClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setAssocSessionExpired(true);
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-            setPendingAssocOp(op);
+            updatePendingAssocOp(op);
           }
           setPartyActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
@@ -626,7 +633,7 @@ export function MatterDetailClient({
           res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
         ) {
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-            setPendingAssocOp(op);
+            updatePendingAssocOp(op);
           }
           setPartyActionError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
@@ -635,8 +642,7 @@ export function MatterDetailClient({
           );
         } else {
           if (pendingAssocOpRef.current?.key === op.key) {
-            pendingAssocOpRef.current = null;
-            setPendingAssocOp(null);
+            updatePendingAssocOp(null);
           }
           setPartyActionError(res.error || 'تعذر ربط الطرف بالملف.');
         }
@@ -644,8 +650,7 @@ export function MatterDetailClient({
       }
 
       if (pendingAssocOpRef.current?.key === op.key) {
-        pendingAssocOpRef.current = null;
-        setPendingAssocOp(null);
+        updatePendingAssocOp(null);
         setAssocSessionExpired(false);
       }
       setShowAddPartyModal(false);
@@ -674,8 +679,7 @@ export function MatterDetailClient({
       setActionMessage('تم ربط الطرف بالملف بنجاح.');
     } catch (err: unknown) {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-        pendingAssocOpRef.current = op;
-        setPendingAssocOp(op);
+        updatePendingAssocOp(op);
       }
       setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
     } finally {
@@ -738,7 +742,7 @@ export function MatterDetailClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setAssocSessionExpired(true);
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-            setPendingAssocOp(op);
+            updatePendingAssocOp(op);
           }
           setPartyActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
@@ -748,7 +752,7 @@ export function MatterDetailClient({
           res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
         ) {
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-            setPendingAssocOp(op);
+            updatePendingAssocOp(op);
           }
           setPartyActionError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
@@ -757,8 +761,7 @@ export function MatterDetailClient({
           );
         } else {
           if (pendingAssocOpRef.current?.key === op.key) {
-            pendingAssocOpRef.current = null;
-            setPendingAssocOp(null);
+            updatePendingAssocOp(null);
           }
           setPartyActionError(res.error || 'تعذر إزالة الطرف.');
         }
@@ -766,8 +769,7 @@ export function MatterDetailClient({
       }
 
       if (pendingAssocOpRef.current?.key === op.key) {
-        pendingAssocOpRef.current = null;
-        setPendingAssocOp(null);
+        updatePendingAssocOp(null);
         setAssocSessionExpired(false);
       }
       setMatter((prev) => ({
@@ -779,8 +781,7 @@ export function MatterDetailClient({
       setActionMessage('تمت إزالة الطرف من الملف بنجاح.');
     } catch (err: unknown) {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-        pendingAssocOpRef.current = op;
-        setPendingAssocOp(op);
+        updatePendingAssocOp(op);
       }
       setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
     } finally {
@@ -843,7 +844,7 @@ export function MatterDetailClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setAssocSessionExpired(true);
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-            setPendingAssocOp(op);
+            updatePendingAssocOp(op);
           }
           setPartyActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
@@ -853,7 +854,7 @@ export function MatterDetailClient({
           res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
         ) {
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-            setPendingAssocOp(op);
+            updatePendingAssocOp(op);
           }
           setPartyActionError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
@@ -862,8 +863,7 @@ export function MatterDetailClient({
           );
         } else {
           if (pendingAssocOpRef.current?.key === op.key) {
-            pendingAssocOpRef.current = null;
-            setPendingAssocOp(null);
+            updatePendingAssocOp(null);
           }
           setPartyActionError(res.error || 'تعذر تعديل جهة الاتصال الأساسية.');
         }
@@ -871,8 +871,7 @@ export function MatterDetailClient({
       }
 
       if (pendingAssocOpRef.current?.key === op.key) {
-        pendingAssocOpRef.current = null;
-        setPendingAssocOp(null);
+        updatePendingAssocOp(null);
         setAssocSessionExpired(false);
       }
       setMatter((prev) => ({
@@ -890,8 +889,7 @@ export function MatterDetailClient({
       setActionMessage('تم تحديث جهة الاتصال الأساسية بنجاح.');
     } catch (err: unknown) {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-        pendingAssocOpRef.current = op;
-        setPendingAssocOp(op);
+        updatePendingAssocOp(op);
       }
       setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
     } finally {
@@ -989,7 +987,7 @@ export function MatterDetailClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setAssocSessionExpired(true);
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-            setPendingAssocOp(op);
+            updatePendingAssocOp(op);
           }
           setPoaActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
@@ -999,7 +997,7 @@ export function MatterDetailClient({
           res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
         ) {
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-            setPendingAssocOp(op);
+            updatePendingAssocOp(op);
           }
           setPoaActionError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
@@ -1008,8 +1006,7 @@ export function MatterDetailClient({
           );
         } else {
           if (pendingAssocOpRef.current?.key === op.key) {
-            pendingAssocOpRef.current = null;
-            setPendingAssocOp(null);
+            updatePendingAssocOp(null);
           }
           setPoaActionError(res.error || 'تعذر ربط التوكيل بالملف.');
         }
@@ -1017,8 +1014,7 @@ export function MatterDetailClient({
       }
 
       if (pendingAssocOpRef.current?.key === op.key) {
-        pendingAssocOpRef.current = null;
-        setPendingAssocOp(null);
+        updatePendingAssocOp(null);
         setAssocSessionExpired(false);
       }
       setShowAddPoaModal(false);
@@ -1039,8 +1035,7 @@ export function MatterDetailClient({
       setActionMessage('تم ربط التوكيل بالملف بنجاح.');
     } catch (err: unknown) {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-        pendingAssocOpRef.current = op;
-        setPendingAssocOp(op);
+        updatePendingAssocOp(op);
       }
       setPoaActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
     } finally {
@@ -1100,7 +1095,7 @@ export function MatterDetailClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setAssocSessionExpired(true);
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-            setPendingAssocOp(op);
+            updatePendingAssocOp(op);
           }
           setActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
@@ -1110,7 +1105,7 @@ export function MatterDetailClient({
           res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
         ) {
           if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-            setPendingAssocOp(op);
+            updatePendingAssocOp(op);
           }
           setActionError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
@@ -1119,8 +1114,7 @@ export function MatterDetailClient({
           );
         } else {
           if (pendingAssocOpRef.current?.key === op.key) {
-            pendingAssocOpRef.current = null;
-            setPendingAssocOp(null);
+            updatePendingAssocOp(null);
           }
           setActionError(`تعذر إلغاء الربط: ${res.error}`);
         }
@@ -1128,8 +1122,7 @@ export function MatterDetailClient({
       }
 
       if (pendingAssocOpRef.current?.key === op.key) {
-        pendingAssocOpRef.current = null;
-        setPendingAssocOp(null);
+        updatePendingAssocOp(null);
         setAssocSessionExpired(false);
       }
       setMatter((prev) => ({
@@ -1141,8 +1134,7 @@ export function MatterDetailClient({
       setActionMessage('تم إلغاء ربط التوكيل بنجاح.');
     } catch {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
-        pendingAssocOpRef.current = op;
-        setPendingAssocOp(op);
+        updatePendingAssocOp(op);
       }
       setActionError('حدث خطأ أثناء إلغاء الربط.');
     } finally {
@@ -1214,6 +1206,16 @@ export function MatterDetailClient({
         ...op.payload,
         idempotencyKey: op.key,
       }, ownerId);
+      const isDefinitiveFailure =
+        !res.success &&
+        !isAuthRecoveryCode(res.code) &&
+        Boolean(res.code) &&
+        res.code !== 'INTERNAL_ERROR' &&
+        res.code !== 'DATABASE_UNAVAILABLE' &&
+        res.code !== 'IDEMPOTENCY_CONCURRENT_CONFLICT';
+      if (res.success || isDefinitiveFailure) {
+        lifecycleDraft.clear();
+      }
       if (!lifecycleDraft.isCurrent()) return;
 
       if (!res.success) {
@@ -1307,6 +1309,16 @@ export function MatterDetailClient({
         ...op.payload,
         idempotencyKey: op.key,
       }, ownerId);
+      const isDefinitiveFailure =
+        !res.success &&
+        !isAuthRecoveryCode(res.code) &&
+        Boolean(res.code) &&
+        res.code !== 'INTERNAL_ERROR' &&
+        res.code !== 'DATABASE_UNAVAILABLE' &&
+        res.code !== 'IDEMPOTENCY_CONCURRENT_CONFLICT';
+      if (res.success || isDefinitiveFailure) {
+        lifecycleDraft.clear();
+      }
       if (!lifecycleDraft.isCurrent()) return;
 
       if (!res.success) {
@@ -1400,6 +1412,16 @@ export function MatterDetailClient({
         ...op.payload,
         idempotencyKey: op.key,
       }, ownerId);
+      const isDefinitiveFailure =
+        !res.success &&
+        !isAuthRecoveryCode(res.code) &&
+        Boolean(res.code) &&
+        res.code !== 'INTERNAL_ERROR' &&
+        res.code !== 'DATABASE_UNAVAILABLE' &&
+        res.code !== 'IDEMPOTENCY_CONCURRENT_CONFLICT';
+      if (res.success || isDefinitiveFailure) {
+        lifecycleDraft.clear();
+      }
       if (!lifecycleDraft.isCurrent()) return;
 
       if (!res.success) {
@@ -1434,6 +1456,7 @@ export function MatterDetailClient({
       // NOTE (Spec 4): Closed Proceeding must not be presented as archived, and archiving keeps existing status
       setMatter((prev) => ({
         ...prev,
+        version: prev.version + 1,
         proceedings: prev.proceedings?.map((p) =>
           p.id === op.proceedingId
             ? { ...p, archivedAt: res.data.archivedAt, version: res.data.version }
@@ -1502,6 +1525,16 @@ export function MatterDetailClient({
         ...op.payload,
         idempotencyKey: op.key,
       }, ownerId);
+      const isDefinitiveFailure =
+        !res.success &&
+        !isAuthRecoveryCode(res.code) &&
+        Boolean(res.code) &&
+        res.code !== 'INTERNAL_ERROR' &&
+        res.code !== 'DATABASE_UNAVAILABLE' &&
+        res.code !== 'IDEMPOTENCY_CONCURRENT_CONFLICT';
+      if (res.success || isDefinitiveFailure) {
+        lifecycleDraft.clear();
+      }
       if (!lifecycleDraft.isCurrent()) return;
 
       if (!res.success) {
@@ -1535,6 +1568,7 @@ export function MatterDetailClient({
       updatePendingLifecycleOp(null);
       setMatter((prev) => ({
         ...prev,
+        version: prev.version + 1,
         proceedings: prev.proceedings?.map((p) =>
           p.id === op.proceedingId
             ? { ...p, status: (res.data.status as ProceedingStatus) || p.status, archivedAt: null, version: res.data.version }
@@ -1691,6 +1725,7 @@ export function MatterDetailClient({
             <button
               type="button"
               data-testid="reopen-unresolved-lifecycle-button"
+              disabled={isLifecycleSubmitting || isProceedingLifecycleSubmitting}
               onClick={() => {
                 if (pendingLifecycleOp.kind === 'archiveMatter') {
                   setShowArchiveMatterModal(true);
@@ -1718,6 +1753,7 @@ export function MatterDetailClient({
             <button
               type="button"
               data-testid="reset-unresolved-lifecycle-button"
+              disabled={isLifecycleSubmitting || isProceedingLifecycleSubmitting}
               onClick={() => {
                 updatePendingLifecycleOp(null);
                 setLifecycleSessionExpired(false);
@@ -1829,23 +1865,24 @@ export function MatterDetailClient({
             <button
               type="button"
               onClick={handleRetryPendingAssoc}
+              disabled={isAssocSubmitting}
               data-testid="assoc-session-retry-button"
-              className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px]"
+              className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] disabled:opacity-50 transition-colors min-h-[44px]"
             >
               إعادة محاولة العملية
             </button>
             <button
               type="button"
+              disabled={isAssocSubmitting}
               onClick={() => {
-                pendingAssocOpRef.current = null;
-                setPendingAssocOp(null);
+                updatePendingAssocOp(null);
                 setAssocSessionExpired(false);
                 setPartyActionError(null);
                 setPoaActionError(null);
                 setActionError(null);
               }}
               data-testid="assoc-session-reset-button"
-              className="px-3 py-1.5 border border-amber-400 text-amber-900 bg-white text-xs font-semibold rounded-[6px] hover:bg-amber-100 transition-colors min-h-[44px]"
+              className="px-3 py-1.5 border border-amber-400 text-amber-900 bg-white text-xs font-semibold rounded-[6px] hover:bg-amber-100 disabled:opacity-50 transition-colors min-h-[44px]"
             >
               بدء طلب جديد
             </button>
@@ -1870,23 +1907,24 @@ export function MatterDetailClient({
             <button
               type="button"
               onClick={handleRetryPendingAssoc}
+              disabled={isAssocSubmitting}
               data-testid="assoc-operation-retry-button"
-              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px]"
+              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] disabled:opacity-50 min-h-[44px]"
             >
               إعادة محاولة العملية الأصلية
             </button>
             <button
               type="button"
+              disabled={isAssocSubmitting}
               onClick={() => {
-                pendingAssocOpRef.current = null;
-                setPendingAssocOp(null);
+                updatePendingAssocOp(null);
                 setAssocSessionExpired(false);
                 setPartyActionError(null);
                 setPoaActionError(null);
                 setActionError(null);
               }}
               data-testid="assoc-operation-reset-button"
-              className="px-3 py-1.5 bg-white border border-sky-400 text-sky-900 text-xs font-semibold rounded-[6px] min-h-[44px]"
+              className="px-3 py-1.5 bg-white border border-sky-400 text-sky-900 text-xs font-semibold rounded-[6px] disabled:opacity-50 min-h-[44px]"
             >
               بدء طلب جديد
             </button>
@@ -2176,10 +2214,11 @@ export function MatterDetailClient({
                     id="link-party-search-input"
                     type="text"
                     value={partySearchQuery}
+                    disabled={isSubmittingParty || Boolean(pendingAssocOp)}
                     onChange={(e) => handleSearchParties(e.target.value)}
                     placeholder="اكتب اسم الطرف للبحث..."
                     data-testid="party-search-input"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:bg-[#F4F6F7] disabled:opacity-70"
                   />
 
                   {isSearchingParty && (
@@ -2227,6 +2266,7 @@ export function MatterDetailClient({
                     <select
                       id="link-party-role-select"
                       value={selectedPartyRole}
+                      disabled={isSubmittingParty || Boolean(pendingAssocOp)}
                       onChange={(e) => {
                         const nextRole = e.target.value as MatterPartyRole;
                         setSelectedPartyRole(nextRole);
@@ -2235,7 +2275,7 @@ export function MatterDetailClient({
                         }
                       }}
                       data-testid="party-role-select"
-                      className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                      className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:bg-[#F4F6F7] disabled:opacity-70"
                     >
                       <option value="CLIENT">{MATTER_PARTY_ROLE_LABELS.CLIENT}</option>
                       <option value="OPPONENT">{MATTER_PARTY_ROLE_LABELS.OPPONENT}</option>
@@ -2250,9 +2290,10 @@ export function MatterDetailClient({
                         <input
                           type="checkbox"
                           checked={isPrimaryContact}
+                          disabled={isSubmittingParty || Boolean(pendingAssocOp)}
                           onChange={(e) => setIsPrimaryContact(e.target.checked)}
                           data-testid="primary-contact-checkbox"
-                          className="w-4 h-4 text-[#14566B] rounded border-[#D5DFE3]"
+                          className="w-4 h-4 text-[#14566B] rounded border-[#D5DFE3] disabled:opacity-50"
                         />
                         <span className="font-bold text-[#172A35]">
                           تعيين كجهة اتصال أساسية لهذا الملف <span aria-hidden="true">⭐</span>
@@ -2271,9 +2312,10 @@ export function MatterDetailClient({
                     id="link-party-notes-input"
                     type="text"
                     value={partyNotes}
+                    disabled={isSubmittingParty || Boolean(pendingAssocOp)}
                     onChange={(e) => setPartyNotes(e.target.value)}
                     placeholder="مثال: يتابع الملف بالنيابة عن باقي الورثة"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:bg-[#F4F6F7] disabled:opacity-70"
                   />
                 </div>
 
@@ -2781,9 +2823,10 @@ export function MatterDetailClient({
                     <select
                       id="poa-select-input"
                       value={selectedPoaId}
+                      disabled={isSubmittingPoa || Boolean(pendingAssocOp)}
                       onChange={(e) => setSelectedPoaId(e.target.value)}
                       data-testid="poa-select"
-                      className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                      className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:bg-[#F4F6F7] disabled:opacity-70"
                     >
                       <option value="">— اختر التوكيل —</option>
                       {availablePoas.map((poa) => (
@@ -2888,6 +2931,7 @@ export function MatterDetailClient({
           <DeadlinesView
             actorId={ownerId}
             initialDeadlines={initialDeadlines}
+            initialTodayDate={initialTodayDate}
             canReadDocuments={canReadDocuments}
             matterDocuments={initialDocuments}
             documentsLoadError={documentsError}
@@ -2947,6 +2991,7 @@ export function MatterDetailClient({
           ) : financeInitialOverview ? (
             <FinanceWorkspace
               initialOverview={financeInitialOverview}
+              initialTodayDate={initialTodayDate}
               lockedMatterId={matter.id}
               isReadOnly={isMatterArchived}
               canWriteFinance={canWriteFinance}

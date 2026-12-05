@@ -1304,20 +1304,17 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
         }
 
         const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
-        const cleanEnv: NodeJS.ProcessEnv = {
-          ...process.env,
-          DATABASE_URL: connParams.canonicalUrl,
-          PGOPTIONS: '-c search_path=public',
-        };
+        const cleanEnv = buildPrismaSubprocessEnv(connParams.canonicalUrl);
         const deployResult = spawnSync(process.execPath, [prismaJs, 'migrate', 'deploy'], {
           env: cleanEnv,
           encoding: 'utf-8',
         });
         if (deployResult.error || deployResult.status !== 0) {
+          const detail = redactErrorMessage(
+            deployResult.error?.message || deployResult.stderr || deployResult.stdout || 'Unknown error'
+          );
           throw new Error(
-            `Prisma migrate deploy failed during already-baselined check (status ${deployResult.status}): ${
-              deployResult.error?.message || deployResult.stderr || deployResult.stdout || 'Unknown error'
-            }`
+            `Prisma migrate deploy failed during already-baselined check (status ${deployResult.status}): ${detail}`
           );
         }
 
@@ -1466,13 +1463,19 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
 
     log('[Identity Baseline] Schema verified. Recording migration in Prisma history table...');
 
-    // 4. Record applied migrations in Prisma migration history table
+    function buildPrismaSubprocessEnv(canonicalUrl: string): NodeJS.ProcessEnv {
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(cleanEnv)) {
+    if (key.startsWith('PG')) {
+      delete cleanEnv[key];
+    }
+  }
+  cleanEnv.DATABASE_URL = canonicalUrl;
+  cleanEnv.PGOPTIONS = '-c search_path=public';
+  return cleanEnv;
+}
     const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
-    const cleanEnv: NodeJS.ProcessEnv = {
-      ...process.env,
-      DATABASE_URL: connParams.canonicalUrl,
-    };
-    cleanEnv.PGOPTIONS = '-c search_path=public';
+    const cleanEnv = buildPrismaSubprocessEnv(connParams.canonicalUrl);
 
     const resolveMigration = (migName: string) => {
       const resolveResult = spawnSync(
@@ -1485,10 +1488,11 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
       );
 
       if (resolveResult.error || resolveResult.status !== 0) {
+        const detail = redactErrorMessage(
+          resolveResult.error?.message || resolveResult.stderr || resolveResult.stdout || 'Unknown error'
+        );
         throw new Error(
-          `Prisma migrate resolve failed for '${migName}' (status ${resolveResult.status}): ${
-            resolveResult.error?.message || resolveResult.stderr || resolveResult.stdout || 'Unknown error'
-          }`
+          `Prisma migrate resolve failed for '${migName}' (status ${resolveResult.status}): ${detail}`
         );
       }
     };
@@ -1514,10 +1518,11 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
     );
 
     if (deployResult.error || deployResult.status !== 0) {
+      const detail = redactErrorMessage(
+        deployResult.error?.message || deployResult.stderr || deployResult.stdout || 'Unknown error'
+      );
       throw new Error(
-        `Prisma migrate deploy failed during forward migration step (status ${deployResult.status}): ${
-          deployResult.error?.message || deployResult.stderr || deployResult.stdout || 'Unknown error'
-        }`
+        `Prisma migrate deploy failed during forward migration step (status ${deployResult.status}): ${detail}`
       );
     }
 
@@ -1532,10 +1537,11 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
     );
 
     if (statusResult.error || statusResult.status !== 0) {
+      const detail = redactErrorMessage(
+        statusResult.error?.message || statusResult.stderr || statusResult.stdout || 'Unknown error'
+      );
       throw new Error(
-        `Prisma migrate status reported errors (status ${statusResult.status}): ${
-          statusResult.error?.message || statusResult.stderr || statusResult.stdout || 'Unknown error'
-        }`
+        `Prisma migrate status reported errors (status ${statusResult.status}): ${detail}`
       );
     }
 

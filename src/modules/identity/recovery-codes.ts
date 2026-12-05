@@ -68,6 +68,7 @@ export async function regenerateRecoveryCodes(
         userId: actor.id,
         providerId: 'credential',
       },
+      orderBy: { id: 'asc' },
     });
 
     if (!account || !account.password) {
@@ -166,7 +167,8 @@ export async function regenerateRecoveryCodes(
 
     throw new AuthenticationError(
       'INVALID_CREDENTIALS',
-      `كلمة المرور الحالية غير صحيحة. المحاولات المتبقية: ${outcome.remainingAttempts}.`
+      `كلمة المرور الحالية غير صحيحة. المحاولات المتبقية: ${outcome.remainingAttempts}.`,
+      outcome.remainingAttempts
     );
   }
 

@@ -283,7 +283,8 @@ test.describe('T14 E2E: Reimbursable Matter Expenses & Client Advances (S11 RTL)
     );
     expect(overflow).toBe(false);
 
-    // Keyboard Tab focus & visible focus check
+    // Keyboard Tab focus & visible focus check from start of main landmark
+    await page.getByTestId('main-content').focus();
     const tabbed = await tabToTestId(page, 'toggle-record-expense-button', 30);
     expect(tabbed).toBe(true);
     await expectVisibleFocus(page, page.getByTestId('toggle-record-expense-button'));

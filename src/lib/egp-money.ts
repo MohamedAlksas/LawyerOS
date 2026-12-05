@@ -1,4 +1,4 @@
-import { normalizeArabicDigits } from '@/lib/normalization';
+import { normalizeArabicDigits, stripBidiMarks } from '@/lib/normalization';
 
 export const EGP_CURRENCY = 'EGP' as const;
 export const MAX_PIASTRE_AMOUNT = 10_000_000_000_000_000n;
@@ -51,7 +51,7 @@ export function parsePositivePiastres(value: unknown, fieldName = 'amountPiastre
   }
 
   if (typeof value === 'string') {
-    const trimmed = value.trim();
+    const trimmed = stripBidiMarks(value).trim();
     if (trimmed.length > MAX_AMOUNT_INPUT_LENGTH) {
       throw new FinanceValidationError('المبلغ يتجاوز الحد الأقصى المسموح به.', {
         [fieldName]: 'طول المبلغ النصي يتجاوز الحد الأقصى المسموح به',
@@ -93,7 +93,7 @@ export function parseEgpToPiastres(value: unknown, fieldName = 'amountEgp'): big
     });
   }
 
-  const trimmed = value.trim();
+  const trimmed = stripBidiMarks(value).trim();
   if (!trimmed) {
     throw new FinanceValidationError('المبلغ مطلوب.', {
       [fieldName]: 'المبلغ مطلوب',

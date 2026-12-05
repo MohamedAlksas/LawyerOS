@@ -110,7 +110,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
     prevInitialProps.initialOverview !== initialOverview ||
     prevInitialProps.initialError !== initialError
   ) {
-    const prevRules = prevInitialProps.initialOverview?.rules ?? [];
+    const prevRules = overview?.rules ?? prevInitialProps.initialOverview?.rules ?? [];
     const prevRuleMap = new Map(prevRules.map((r) => [r.id, r]));
     setPrevInitialProps({ initialOverview, initialError });
     setOverview(initialOverview);
@@ -332,10 +332,6 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
     if (saveRuleMutexRef.current || savingRuleId) return;
     const draft = ruleDrafts[rule.id];
     if (!draft) return;
-    saveRuleMutexRef.current = true;
-
-    setActionError(null);
-    setActionNotice(null);
 
     const trimmedOffset = normalizeArabicDigits(draft.dayOffset).trim();
     if (!/^\d+$/.test(trimmedOffset)) {
@@ -347,6 +343,11 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
       setActionError('عدد الأيام يجب أن يكون رقماً صحيحاً بين 0 و 365.');
       return;
     }
+
+    saveRuleMutexRef.current = true;
+
+    setActionError(null);
+    setActionNotice(null);
 
     const opKey = `rule:${rule.id}:${rule.version}:${parsedDayOffset}:${draft.reminderTime}:${draft.enabled}`;
     const idempotencyKey =

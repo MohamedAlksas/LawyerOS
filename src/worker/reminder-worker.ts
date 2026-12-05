@@ -732,7 +732,7 @@ export async function processClaimedReminderJob(
       }))
       .sort((a, b) => a.instant.getTime() - b.instant.getTime());
 
-    const dueRules = rulesWithInstants.filter(
+    const rawDueRules = rulesWithInstants.filter(
       (entry) =>
         entry.instant.getTime() <= now.getTime() &&
         (entry.instant.getTime() >= lockedJob.scheduled_at.getTime() ||
@@ -758,6 +758,15 @@ export async function processClaimedReminderJob(
       },
     });
     const deliveriesByRuleKey = new Map(existingDeliveries.map((d) => [d.ruleKey, d]));
+
+    const hasAnySentDelivery = existingDeliveries.some((d) => d.status === 'SENT');
+    const dueRules =
+      rawDueRules.length === 0 &&
+      futureRules.length === 0 &&
+      rulesWithInstants.length > 0 &&
+      !hasAnySentDelivery
+        ? [rulesWithInstants[rulesWithInstants.length - 1]!]
+        : rawDueRules;
 
     const deliveredIds: string[] = [];
     for (const { rule, instant } of dueRules) {
@@ -1171,18 +1180,14 @@ export async function runReminderWorkerTick(
       lastError: lastRedactedError ?? 'Reminder delivery job failed',
       restoreMode: false,
     });
-  } else if (deliveredCount > 0 || cancelledCount > 0) {
-    await upsertHeartbeat(prisma, {
-      workerId,
-      lastPollAt: endNow,
-      lastSuccessAt: endNow,
-      restoreMode: false,
-    });
   } else {
     const unresolvedJob = await prisma.jobRun.findFirst({
       where: {
         jobType: 'REMINDER_DELIVERY',
-        OR: [{ status: 'FAILED' }, { status: 'PENDING', attemptCount: { gt: 0 } }],
+        OR: [
+          { status: 'FAILED' },
+          { status: 'PENDING', attemptCount: { gt: 0 }, availableAt: { lte: endNow } },
+        ],
       },
       select: { id: true },
     });

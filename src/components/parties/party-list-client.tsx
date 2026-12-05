@@ -49,18 +49,26 @@ export function PartyListClient({
     prevInitialProps.initialError !== initialError ||
     prevInitialProps.initialKind !== initialKind
   ) {
-    setPrevInitialProps({ initialResult, initialError, initialKind });
-    setSelectedKind(initialKind);
-    setPartiesResult(
-      initialResult || {
-        parties: [],
-        totalCount: 0,
-        page: 1,
-        totalPages: 1,
-      }
+    const serverKindChanged = prevInitialProps.initialKind !== initialKind;
+    const hasActiveClientFilters = Boolean(
+      appliedQuery.trim() || selectedKind !== initialKind || page > 1
     );
-    setError(initialError ?? null);
-    setPage(initialResult?.page ?? 1);
+    setPrevInitialProps({ initialResult, initialError, initialKind });
+    if (serverKindChanged || !hasActiveClientFilters) {
+      if (serverKindChanged) {
+        setSelectedKind(initialKind);
+      }
+      setPartiesResult(
+        initialResult || {
+          parties: [],
+          totalCount: 0,
+          page: 1,
+          totalPages: 1,
+        }
+      );
+      setError(initialError ?? null);
+      setPage(initialResult?.page ?? 1);
+    }
   }
 
   const fetchParties = useCallback(

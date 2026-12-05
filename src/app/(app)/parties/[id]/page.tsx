@@ -6,6 +6,8 @@ import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { authorize } from '@/modules/identity/authorize';
 import { listPartyLinkableDocuments } from '@/modules/documents/document-service';
+import { getPartyMatterAssociations } from '@/modules/matters/matter-service';
+import type { PartyMatterAssociationsResult } from '@/modules/matters/matter-types';
 import { getClientProfile, NotFoundError } from '@/modules/parties/service';
 import type { LinkableDocumentSummary } from '@/modules/parties/types';
 import { PartyProfileClient } from '@/components/parties/party-profile-client';
@@ -76,13 +78,27 @@ export default async function PartyDetailPage({ params }: PartyDetailPageProps) 
   const canReadFinance = authorize(actor, 'READ_FINANCE');
   let availablePoaDocuments: LinkableDocumentSummary[] = [];
   let poaDocumentsError: string | undefined;
-  if (!party.archivedAt && canReadDocuments) {
-    try {
-      availablePoaDocuments = await listPartyLinkableDocuments(actor, party.id);
-    } catch {
-      availablePoaDocuments = [];
-      poaDocumentsError = 'تعذر تحميل المستندات المتاحة للربط بالتوكيل من الخادم.';
-    }
+  let initialMattersResult: PartyMatterAssociationsResult | undefined;
+  let initialMattersError: string | undefined;
+
+  const [poaDocsSettled, mattersSettled] = await Promise.allSettled([
+    !party.archivedAt && canReadDocuments
+      ? listPartyLinkableDocuments(actor, party.id)
+      : Promise.resolve([] as LinkableDocumentSummary[]),
+    getPartyMatterAssociations(actor, { partyId: party.id, limit: 50, offset: 0 }),
+  ]);
+
+  if (poaDocsSettled.status === 'fulfilled') {
+    availablePoaDocuments = poaDocsSettled.value;
+  } else {
+    availablePoaDocuments = [];
+    poaDocumentsError = 'تعذر تحميل المستندات المتاحة للربط بالتوكيل من الخادم.';
+  }
+
+  if (mattersSettled.status === 'fulfilled') {
+    initialMattersResult = mattersSettled.value;
+  } else {
+    initialMattersError = 'تعذر تحميل ملفات القضايا المرتبطة بهذا الطرف.';
   }
 
   return (
@@ -95,6 +111,8 @@ export default async function PartyDetailPage({ params }: PartyDetailPageProps) 
         canReadFinance={canReadFinance}
         availablePoaDocuments={availablePoaDocuments}
         poaDocumentsError={poaDocumentsError}
+        initialMattersResult={initialMattersResult}
+        initialMattersError={initialMattersError}
       />
     </div>
   );

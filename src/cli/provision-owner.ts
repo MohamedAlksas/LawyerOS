@@ -91,12 +91,18 @@ async function main() {
     const existingOwner = await prisma.user.findFirst({
       where: { role: 'OWNER' },
       include: {
-        twoFactors: true,
+        twoFactors: { orderBy: { id: 'asc' } },
       },
     });
 
     if (existingOwner && existingOwner.twoFactors[0]?.verified === true) {
       console.error('[خطأ أمني]: حساب المالك مهيأ ومكتمل بالفعل في النظام.');
+      process.exitCode = 1;
+      return;
+    }
+
+    if (existingOwner && existingOwner.twoFactors.length === 0) {
+      console.error('[خطأ أمني]: يوجد حساب مالك غير مكتمل بدون سجل مصادقة ثنائية (twoFactor). يرجى مراجعة قاعدة البيانات.');
       process.exitCode = 1;
       return;
     }
@@ -128,10 +134,11 @@ async function main() {
         password,
       });
     } else {
-      // Fresh owner provisioning
-      if (!isInteractive && !process.env.OWNER_TOTP_CODE) {
+      // Fresh owner provisioning requires an interactive TTY to display the newly generated TOTP secret
+      // and recovery codes before confirming possession.
+      if (!isInteractive) {
         console.error(
-          '[خطأ]: يتطلب الإعداد غير التفاعلي تمرير OWNER_TOTP_CODE أو التشغيل عبر طرفية تفاعلية (TTY).'
+          '[خطأ]: إنشاء حساب المالك لأول مرة يتطلب طرفية تفاعلية (TTY) لعرض مفتاح المصادقة الثنائية وتأكيده قبل الحفظ.'
         );
         process.exitCode = 1;
         return;

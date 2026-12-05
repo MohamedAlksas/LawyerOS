@@ -364,7 +364,8 @@ const baseEnvSchema = z.object({
     .optional(),
   BETTER_AUTH_SECRET: z
     .string()
-    .refine((val) => val.trim().length >= 32, {
+    .transform((val) => val.trim())
+    .refine((val) => val.length >= 32, {
       message: 'BETTER_AUTH_SECRET must be at least 32 characters',
     }),
   BETTER_AUTH_URL: z

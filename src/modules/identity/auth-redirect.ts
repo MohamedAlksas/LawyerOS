@@ -1,7 +1,13 @@
 import { headers } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
+import { hasNonEmptyCookie } from './cookie-header';
 import type { AuthenticationError } from './types';
+
+const SESSION_COOKIE_NAMES = new Set([
+  'better-auth.session_token',
+  '__Secure-better-auth.session_token',
+]);
 
 export async function redirectOnAuthError(error: AuthenticationError, returnTo?: string): Promise<never> {
   const safeReturnTo = returnTo !== undefined ? sanitizeReturnTo(returnTo) : undefined;
@@ -10,7 +16,7 @@ export async function redirectOnAuthError(error: AuthenticationError, returnTo?:
     redirect(qs ? `/verify?${qs}` : '/verify');
   }
   const cookie = (await headers()).get('cookie') || '';
-  const hasSessionCookie = /(?:^|;\s*)(?:__Secure-)?better-auth\.session_token=[^;\s]+/i.test(cookie);
+  const hasSessionCookie = hasNonEmptyCookie(cookie, SESSION_COOKIE_NAMES);
   const params = new URLSearchParams();
   if (error.code === 'SESSION_INACTIVE') {
     params.set('error', 'session_inactive');

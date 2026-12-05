@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { normalizeArabicDigits, normalizePhone } from '@/lib/normalization';
+import { normalizeArabicDigits, normalizePhone, stripBidiMarks } from '@/lib/normalization';
 import { MAX_SEARCH_PAGE } from '@/lib/search-params';
 
 export class ValidationError extends Error {
@@ -21,8 +21,9 @@ export class ValidationError extends Error {
 const phoneAllowedCharRegex = /^[\d\u0660-\u0669\u06F0-\u06F9\s+()\-]{7,25}$/;
 
 export function isValidPhoneNumber(val: string): boolean {
-  if (!phoneAllowedCharRegex.test(val)) return false;
-  const digitsOnly = normalizeArabicDigits(val).replace(/\D/g, '');
+  const cleaned = stripBidiMarks(val);
+  if (!phoneAllowedCharRegex.test(cleaned)) return false;
+  const digitsOnly = normalizeArabicDigits(cleaned).replace(/\D/g, '');
   return digitsOnly.length >= 7 && digitsOnly.length <= 20;
 }
 

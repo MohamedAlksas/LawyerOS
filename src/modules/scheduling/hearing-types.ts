@@ -191,8 +191,6 @@ export interface RecordHearingResultNextHearingInput {
   hearingTime?: string | null;
   courtHall?: string | null;
   locationRoom?: string | null;
-  courtName?: string | null;
-  circuit?: string | null;
   purpose?: string | null;
   rollNumber?: string | null;
 }
@@ -300,8 +298,6 @@ export const recordHearingResultNextHearingSchema = z.object({
   hearingTime: z.string().nullable().optional(),
   courtHall: z.string().trim().max(100).nullable().optional(),
   locationRoom: z.string().trim().max(100).nullable().optional(),
-  courtName: z.string().trim().max(200).nullable().optional(),
-  circuit: z.string().trim().max(200).nullable().optional(),
   purpose: z.string().trim().max(200).nullable().optional(),
   rollNumber: z.string().trim().max(50).nullable().optional(),
 }).strict();

@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useIsomorphicLayoutEffect } from '@/lib/use-isomorphic-layout-effect';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import {
@@ -19,6 +20,7 @@ import {
   listReferenceItemsAction,
 } from '@/modules/settings/reference-actions';
 import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
 import { renderModalPortal, useAccessibleModal } from '@/components/productivity/productivity-ui-types';
 import { ConfirmModal } from '@/components/confirm-modal';
 
@@ -219,8 +221,7 @@ export function ReferenceSettingsClient({
     isSavingOffice || isCreatingItem || isSavingEditItem || isTogglingActive
   );
 
-  const keepPendingOperations = () => {
-    if (!draft.isCurrent()) return;
+  const flushPendingOperationsSnapshot = () => {
     const office = officePendingRef.current;
     const create = itemPendingRef.current;
     const edit = editPendingRef.current;
@@ -231,7 +232,12 @@ export function ReferenceSettingsClient({
       draft.clear();
     }
   };
-  useLayoutEffect(() => {
+
+  const keepPendingOperations = () => {
+    if (!draft.isCurrent()) return;
+    flushPendingOperationsSnapshot();
+  };
+  useIsomorphicLayoutEffect(() => {
     keepPendingOperations();
   });
 
@@ -348,7 +354,16 @@ export function ReferenceSettingsClient({
     try {
       const res = await updateOfficeSettingsAction(op.payload);
 
-      if (requestId !== officeSaveRequestIdRef.current || !draft.isCurrent()) return;
+      if (requestId !== officeSaveRequestIdRef.current || !draft.isCurrent()) {
+        if (!res.success && !isAuthRecoveryCode(res.code) && !isUncertainMutationOutcome(res.code)) {
+          officePendingRef.current = null;
+          flushPendingOperationsSnapshot();
+        } else if (res.success) {
+          officePendingRef.current = null;
+          flushPendingOperationsSnapshot();
+        }
+        return;
+      }
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -512,7 +527,13 @@ export function ReferenceSettingsClient({
 
     try {
       const res = await createReferenceItemAction(op.payload);
-      if (!draft.isCurrent()) return;
+      if (!draft.isCurrent()) {
+        if (res.success || (!isAuthRecoveryCode(res.code) && !isUncertainMutationOutcome(res.code))) {
+          itemPendingRef.current = null;
+          flushPendingOperationsSnapshot();
+        }
+        return;
+      }
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -632,7 +653,13 @@ export function ReferenceSettingsClient({
 
     try {
       const res = await updateReferenceItemAction(op.payload);
-      if (!draft.isCurrent()) return;
+      if (!draft.isCurrent()) {
+        if (res.success || (!isAuthRecoveryCode(res.code) && !isUncertainMutationOutcome(res.code))) {
+          editPendingRef.current = null;
+          flushPendingOperationsSnapshot();
+        }
+        return;
+      }
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -707,7 +734,7 @@ export function ReferenceSettingsClient({
     setIsReconcilingEditItem(true);
     setEditItemError(null);
     try {
-      const res = await listReferenceItemsAction(editingItem.type);
+      const res = await listReferenceItemsAction(editingItem.type, true);
       if (!draft.isCurrent()) return;
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -790,7 +817,15 @@ export function ReferenceSettingsClient({
         isActive: !op.item.isActive,
         idempotencyKey: op.key,
       });
-      if (!draft.isCurrent()) return;
+      if (!draft.isCurrent()) {
+        if (res.success || (!isAuthRecoveryCode(res.code) && !isUncertainMutationOutcome(res.code))) {
+          if (togglePendingRef.current?.key === op.key) {
+            togglePendingRef.current = null;
+            flushPendingOperationsSnapshot();
+          }
+        }
+        return;
+      }
 
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {

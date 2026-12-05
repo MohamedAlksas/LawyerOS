@@ -18,7 +18,7 @@ import {
   formatCairoInstantArabic,
   getCairoTodayDateString,
 } from '@/lib/cairo-date';
-import { parseEgpToPiastres } from '@/lib/egp-money';
+import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
 import {
   isUncertainMutationOutcome,
   renderModalPortal,
@@ -97,21 +97,10 @@ function formatPiastresToInputEgp(piastresStr: string): string {
   return frac === 0n ? `${sign}${whole.toString()}` : `${sign}${whole.toString()}.${frac.toString().padStart(2, '0')}`;
 }
 
-function formatEgpNumber(piastresInput: bigint | string): string {
-  const val = typeof piastresInput === 'bigint' ? piastresInput : BigInt(piastresInput || '0');
-  const neg = val < 0n;
-  const abs = neg ? -val : val;
-  const whole = abs / 100n;
-  const frac = abs % 100n;
-  const grouped = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  const fracStr = frac > 0n ? `.${frac.toString().padStart(2, '0')}` : '';
-  return `${neg ? '-' : ''}${grouped}${fracStr}`;
-}
-
 function EgpAmount({ piastres }: { piastres: bigint | string }) {
   return (
     <span className="whitespace-nowrap">
-      <bdi dir="ltr">{formatEgpNumber(piastres)}</bdi> <span>ج.م.</span>
+      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi> <span>ج.م.</span>
     </span>
   );
 }
@@ -260,7 +249,9 @@ export function FinanceWorkspace({
       prevOverviewProps.initialOverview.selectedMatterSummary?.matterId !==
       initialOverview.selectedMatterSummary?.matterId;
     setPrevOverviewProps({ initialOverview, lockedMatterId });
-    setOverview(initialOverview);
+    if (lockedChanged || selectedMatterChanged || lockedMatterId || !selectedMatterId) {
+      setOverview(initialOverview);
+    }
     if (lockedChanged || selectedMatterChanged) {
       const nextMatter = lockedMatterId || initialOverview.selectedMatterSummary?.matterId || '';
       setSelectedMatterId(nextMatter);
@@ -309,7 +300,11 @@ export function FinanceWorkspace({
     };
   }, []);
 
-  const summary = overview.selectedMatterSummary;
+  const summary =
+    overview.selectedMatterSummary &&
+    (!selectedMatterId || overview.selectedMatterSummary.matterId === selectedMatterId)
+      ? overview.selectedMatterSummary
+      : null;
   const effectiveReadOnly =
     isReadOnly || Boolean(summary?.matterArchived || summary?.matterStatus === 'ARCHIVED');
 
@@ -392,7 +387,7 @@ export function FinanceWorkspace({
     matterFilter: string,
     activeStatementClientId: string | null = loadedStatement?.scope.clientMatterPartyId ?? null,
     pageNumber: number = overview.page
-  ) => {
+  ): Promise<FinanceOverviewDTO | null> => {
     overviewAbortRef.current?.abort();
     const controller = new AbortController();
     overviewAbortRef.current = controller;
@@ -406,24 +401,35 @@ export function FinanceWorkspace({
       const qs = searchParams.toString() ? `?${searchParams.toString()}` : '';
       const res = await fetch(`/api/finance${qs}`, { cache: 'no-store', signal: controller.signal });
       const json = await res.json().catch(() => null);
-      if (controller.signal.aborted || gen !== overviewGenRef.current) return;
+      if (controller.signal.aborted || gen !== overviewGenRef.current) return null;
 
       if (isAuthErrorResponse(res.status, json?.code)) {
         setSessionExpired(true);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة.');
-        return;
+        return null;
       }
       if (!res.ok || !json?.success) {
         setActionError(json?.error || 'تعذر تحديث البيانات المالية.');
-        return;
+        return null;
       }
       const next = json.data as FinanceOverviewDTO;
       setOverview(next);
       setSessionExpired(false);
-      if (!lockedMatterId && next.openCharges.length > 0 && !payMatterIdRef.current) {
-        setPayMatterId(next.openCharges[0].matterId);
-        setPayClientId(next.openCharges[0].clientMatterPartyId);
+      if (!lockedMatterId) {
+        const payInSelectable =
+          payMatterIdRef.current &&
+          (next.selectableMatters.some((m) => m.matterId === payMatterIdRef.current) ||
+            next.selectedMatterSummary?.matterId === payMatterIdRef.current);
+        if (!payInSelectable) {
+          const fallbackMatter = next.openCharges[0]?.matterId || next.selectableMatters[0]?.matterId || '';
+          const fallbackClient =
+            next.openCharges[0]?.clientMatterPartyId ||
+            next.selectableMatters.find((m) => m.matterId === fallbackMatter)?.clients[0]?.clientMatterPartyId ||
+            '';
+          setPayMatterId(fallbackMatter);
+          setPayClientId(fallbackClient);
+        }
       }
       if (activeStatementClientId) {
         statementAbortRef.current?.abort();
@@ -437,7 +443,7 @@ export function FinanceWorkspace({
             { cache: 'no-store', signal: stmtController.signal }
           );
           const stmtJson = await stmtRes.json().catch(() => null);
-          if (stmtController.signal.aborted || gen !== overviewGenRef.current || stmtGen !== statementGenRef.current) return;
+          if (stmtController.signal.aborted || gen !== overviewGenRef.current || stmtGen !== statementGenRef.current) return null;
 
           if (isAuthErrorResponse(stmtRes.status, stmtJson?.code)) {
             setSessionExpired(true);
@@ -445,7 +451,7 @@ export function FinanceWorkspace({
             setStatementClientKey('');
             window.dispatchEvent(new Event('lawoffice:recheck-session'));
             setActionError('انتهت الجلسة أثناء تحديث كشف الحساب. يرجى تسجيل الدخول في نافذة جديدة.');
-            return;
+            return next;
           }
           if (stmtRes.ok && stmtJson?.success) {
             setLoadedStatement(stmtJson.data as ClientStatementDTO);
@@ -460,10 +466,12 @@ export function FinanceWorkspace({
           }
         }
       }
+      return next;
     } catch {
       if (!controller.signal.aborted && gen === overviewGenRef.current) {
         setActionError('تعذر الاتصال بالخادم لتحديث البيانات المالية.');
       }
+      return null;
     } finally {
       if (gen === overviewGenRef.current) {
         setIsLoadingOverview(false);
@@ -647,7 +655,14 @@ export function FinanceWorkspace({
             if (srvErrors.notes) mappedErrors['draft-notes-input'] = srvErrors.notes;
           }
           if (json?.code === 'CONCURRENCY_CONFLICT') {
-            await refreshOverview(selectedMatterId);
+            const refreshed = await refreshOverview(selectedMatterId);
+            if (refreshed && editingAgreementId) {
+              const pool = refreshed.selectedMatterSummary?.agreements ?? refreshed.agreements;
+              const latestAg = pool.find((a) => a.id === editingAgreementId);
+              if (latestAg && latestAg.status === 'DRAFT') {
+                setEditingAgreementVersion(latestAg.version);
+              }
+            }
           }
           setFieldErrors(mappedErrors);
           focusFirstErrorTarget(mappedErrors);
@@ -829,7 +844,14 @@ export function FinanceWorkspace({
             }
           }
           if (json?.code === 'CONCURRENCY_CONFLICT') {
-            await refreshOverview(selectedMatterId);
+            const refreshed = await refreshOverview(selectedMatterId);
+            if (refreshed && editingAgreementId) {
+              const pool = refreshed.selectedMatterSummary?.agreements ?? refreshed.agreements;
+              const latestAg = pool.find((a) => a.id === editingAgreementId);
+              if (latestAg && latestAg.status === 'DRAFT') {
+                setEditingAgreementVersion(latestAg.version);
+              }
+            }
           }
           setFieldErrors(mappedErrors);
           focusFirstErrorTarget(mappedErrors);
@@ -1017,7 +1039,14 @@ export function FinanceWorkspace({
             if (srvErrors.description) mappedErrors['pay-description-input'] = srvErrors.description;
           }
           if (json?.code === 'CONCURRENCY_CONFLICT') {
-            await refreshOverview(selectedMatterId);
+            const refreshed = await refreshOverview(selectedMatterId);
+            if (refreshed && editingAgreementId) {
+              const pool = refreshed.selectedMatterSummary?.agreements ?? refreshed.agreements;
+              const latestAg = pool.find((a) => a.id === editingAgreementId);
+              if (latestAg && latestAg.status === 'DRAFT') {
+                setEditingAgreementVersion(latestAg.version);
+              }
+            }
           }
           setFieldErrors(mappedErrors);
           focusFirstErrorTarget(mappedErrors);
@@ -1266,16 +1295,17 @@ export function FinanceWorkspace({
         setDraftClientTouched(false);
       }
     } else {
-      const fallbackPayMatterId = overview.openCharges[0]?.matterId || matterOptions[0]?.matterId || '';
+      const activeMatters = overview.selectableMatters;
+      const fallbackPayMatterId = overview.openCharges[0]?.matterId || activeMatters[0]?.matterId || '';
       const fallbackPayClientId =
         overview.openCharges[0]?.clientMatterPartyId ||
-        matterOptions.find((item) => item.matterId === fallbackPayMatterId)?.clients[0]?.clientMatterPartyId ||
+        activeMatters.find((item) => item.matterId === fallbackPayMatterId)?.clients[0]?.clientMatterPartyId ||
         '';
       setPayMatterId(fallbackPayMatterId);
       setPayClientId(fallbackPayClientId);
       setPayClientTouched(false);
       if (editingAgreementId === null || hasUnsavedInput) {
-        const firstMatter = matterOptions[0];
+        const firstMatter = activeMatters[0];
         setDraftMatterId(firstMatter?.matterId || '');
         setDraftClientId(firstMatter?.clients[0]?.clientMatterPartyId || '');
         setDraftClientTouched(false);
@@ -2778,6 +2808,9 @@ export function FinanceWorkspace({
         headingLevel={headingLevel}
         onDirtyChange={setExpensesDirty}
         onPendingChange={setExpensesPending}
+        onRefreshNeeded={() => {
+          void refreshOverview(selectedMatterId);
+        }}
         onTransactionPosted={(result) => {
           if (result.receipt) {
             receiptGenRef.current += 1;
@@ -3153,7 +3186,13 @@ export function FinanceWorkspace({
                     </p>
                   )}
                   <p className="text-sm text-[#4D606A]">
-                    إيصال تحصيل إداري رقم:{' '}
+                    {activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
+                      ? 'إيصال سداد مصاريف مستردة رقم:'
+                      : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
+                        ? 'إيصال استلام عهدة موكل رقم:'
+                        : activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT'
+                          ? 'إيصال تحصيل مختلط رقم:'
+                          : 'إيصال تحصيل أتعاب رقم:'}{' '}
                     <bdi dir="ltr" data-testid="receipt-number" className="font-mono font-bold text-[#14566B]">
                       {activeReceipt.receiptNumber}
                     </bdi>
@@ -3209,32 +3248,67 @@ export function FinanceWorkspace({
                     {formatCairoInstantArabic(activeReceipt.issuedAt)}
                   </dd>
                 </div>
+                {activeReceipt.headerSnapshot.description && (
+                  <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                    <dt className="text-[#4D606A]">البيان:</dt>
+                    <dd className="font-semibold text-[#172A35]">
+                      {activeReceipt.headerSnapshot.description}
+                    </dd>
+                  </div>
+                )}
                 <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere] pt-2 border-t border-[#E8EEF1]">
                   <dt className="font-bold text-[#172A35]">المبلغ المحصل:</dt>
                   <dd className="text-base font-bold text-emerald-800" data-testid="receipt-amount">
                     <EgpAmount piastres={activeReceipt.amountPiastres} />
                   </dd>
                 </div>
-                <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                  <dt className="font-bold text-[#172A35]">
-                    {activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
-                      ? 'باقي المصاريف المستردة بعد العملية:'
-                      : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
-                        ? 'رصيد الدفعة المقدمة بعد العملية:'
-                        : 'باقي الأتعاب بعد العملية:'}
-                  </dt>
-                  <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
-                    <EgpAmount
-                      piastres={
-                        activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
-                          ? (activeReceipt.headerSnapshot.expensesRemainingAfterPiastres ?? '0')
-                          : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
-                            ? (activeReceipt.headerSnapshot.advanceAvailableAfterPiastres ?? '0')
-                            : activeReceipt.headerSnapshot.feesRemainingAfterPiastres
-                      }
-                    />
-                  </dd>
-                </div>
+                {activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT' ? (
+                  <>
+                    <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                      <dt className="font-bold text-[#172A35]">باقي الأتعاب بعد العملية:</dt>
+                      <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
+                        <EgpAmount piastres={activeReceipt.headerSnapshot.feesRemainingAfterPiastres} />
+                      </dd>
+                    </div>
+                    {activeReceipt.headerSnapshot.expensesRemainingAfterPiastres !== undefined && (
+                      <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                        <dt className="font-bold text-[#172A35]">باقي المصاريف المستردة بعد العملية:</dt>
+                        <dd className="font-bold text-[#14566B]">
+                          <EgpAmount piastres={activeReceipt.headerSnapshot.expensesRemainingAfterPiastres} />
+                        </dd>
+                      </div>
+                    )}
+                    {activeReceipt.headerSnapshot.advanceAvailableAfterPiastres !== undefined && (
+                      <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                        <dt className="font-bold text-[#172A35]">رصيد الدفعة المقدمة بعد العملية:</dt>
+                        <dd className="font-bold text-[#14566B]">
+                          <EgpAmount piastres={activeReceipt.headerSnapshot.advanceAvailableAfterPiastres} />
+                        </dd>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                    <dt className="font-bold text-[#172A35]">
+                      {activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
+                        ? 'باقي المصاريف المستردة بعد العملية:'
+                        : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
+                          ? 'رصيد الدفعة المقدمة بعد العملية:'
+                          : 'باقي الأتعاب بعد العملية:'}
+                    </dt>
+                    <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
+                      <EgpAmount
+                        piastres={
+                          activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
+                            ? (activeReceipt.headerSnapshot.expensesRemainingAfterPiastres ?? '0')
+                            : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
+                              ? (activeReceipt.headerSnapshot.advanceAvailableAfterPiastres ?? '0')
+                              : activeReceipt.headerSnapshot.feesRemainingAfterPiastres
+                        }
+                      />
+                    </dd>
+                  </div>
+                )}
               </dl>
 
               {activeReceipt.headerSnapshot.allocations.length > 0 && (

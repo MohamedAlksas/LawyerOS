@@ -6,7 +6,7 @@ import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import { DOCUMENT_TYPE_LABELS_AR } from '@/modules/documents/document-types';
 import { recordAuditEvent } from '@/lib/audit';
 import { MAX_SEARCH_PAGE } from '@/lib/search-params';
-import { normalizeArabicDigits, normalizeArabicText, normalizePhone } from '@/lib/normalization';
+import { normalizeArabicDigits, normalizeArabicText, normalizePhone, stripBidiMarks } from '@/lib/normalization';
 import {
   claimIdempotencyKey,
   completeIdempotencyKey,
@@ -325,24 +325,24 @@ function resolveDefaultCapacityText(capacityText?: string | null, legalCapacity?
 }
 
 async function querySimilarProceedingRows(tx: Prisma.TransactionClient, params: FindSimilarProceedingsParams) {
-  const normNumber = normalizeArabicDigits(params.numberText.trim());
-  const normYear = normalizeArabicDigits(params.yearLabel?.trim() ?? '');
+  const normNumber = normalizeArabicDigits(stripBidiMarks(params.numberText).trim()).toLowerCase();
+  const normYear = normalizeArabicDigits(stripBidiMarks(params.yearLabel ?? '').trim()).toLowerCase();
   const registerType = normalizeArabicText(params.registerType ?? '');
   const normCircuit = normalizeArabicText(params.circuit ?? '');
-  const normalizedYear = Prisma.sql`COALESCE(p."yearNormalized", trim(translate(p."yearLabel", '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')), '')`;
+  const normalizedYear = Prisma.sql`COALESCE(p."yearNormalized", lower(trim(translate(p."yearLabel", '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789'))))`;
   const yearMatches = normYear ? Prisma.sql`${normalizedYear} = ${normYear}` : Prisma.sql`FALSE`;
   const directMatch = normYear && registerType && normCircuit
     ? Prisma.sql`(${yearMatches}
-        AND btrim(lower(regexp_replace(
+        AND COALESCE(p."registerTypeNormalized", btrim(lower(regexp_replace(
           translate(regexp_replace(coalesce(p."registerType", ''), '[ً-ٰٟـ\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]', '', 'g'),
             '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹أإآٱةىئؤ', '01234567890123456789ااااهييو'),
           '[[:space:]]+', ' ', 'g'
-        ))) = ${registerType}
-        AND btrim(lower(regexp_replace(
+        )))) = ${registerType}
+        AND COALESCE(p."circuitNormalized", btrim(lower(regexp_replace(
           translate(regexp_replace(coalesce(p."circuit", ''), '[ً-ٰٟـ\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]', '', 'g'),
             '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹أإآٱةىئؤ', '01234567890123456789ااااهييو'),
           '[[:space:]]+', ' ', 'g'
-        ))) = ${normCircuit})`
+        )))) = ${normCircuit})`
     : Prisma.sql`FALSE`;
   const exclude = params.excludeProceedingId
     ? Prisma.sql`AND p."id" <> ${params.excludeProceedingId}`
@@ -1014,7 +1014,12 @@ export async function updateMatter(
       }
 
       const openingDateVal = input.openingDate !== undefined ? parseCalendarDateToUtc(input.openingDate) : undefined;
-      const closingDateVal = input.closingDate !== undefined ? parseCalendarDateToUtc(input.closingDate) : undefined;
+      const closingDateVal =
+        input.closingDate !== undefined
+          ? parseCalendarDateToUtc(input.closingDate)
+          : existing.status === 'CLOSED' && input.status !== 'CLOSED'
+            ? null
+            : undefined;
       const effectiveOpeningDate = openingDateVal !== undefined ? openingDateVal : existing.openingDate;
       const effectiveClosingDate = closingDateVal !== undefined ? closingDateVal : existing.closingDate;
       if (
@@ -1438,10 +1443,9 @@ export async function updateMatterParty(
 
       if (input.role !== existing.role) {
         if (input.role === 'CLIENT') {
-          const linkedParty = await tx.party.findUnique({
-            where: { id: existing.partyId },
-            select: { archivedAt: true },
-          });
+          const [linkedParty] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+            SELECT "id", "archivedAt" FROM "party" WHERE "id" = ${existing.partyId} FOR NO KEY UPDATE;
+          `;
           if (!linkedParty || linkedParty.archivedAt !== null) {
             throw new MatterValidationError('لا يمكن ترقية طرف مؤرشف إلى صفة موكل بالملف.');
           }
@@ -1890,8 +1894,18 @@ export async function addProceeding(
 
       const filingDateVal = parseCalendarDateToUtc(input.filingDate);
 
-      const normNumber = input.numberText?.trim() ? normalizeArabicDigits(input.numberText.trim()) : null;
-      const normYear = input.yearLabel?.trim() ? normalizeArabicDigits(input.yearLabel.trim()) : null;
+      const normNumber = input.numberText?.trim()
+        ? normalizeArabicDigits(stripBidiMarks(input.numberText).trim()).toLowerCase() || null
+        : null;
+      const normYear = input.yearLabel?.trim()
+        ? normalizeArabicDigits(stripBidiMarks(input.yearLabel).trim()).toLowerCase() || null
+        : null;
+      const normRegisterType = input.registerType?.trim()
+        ? normalizeArabicText(input.registerType.trim()) || null
+        : null;
+      const normCircuit = input.circuit?.trim()
+        ? normalizeArabicText(input.circuit.trim()) || null
+        : null;
 
       const proceeding = await tx.proceeding.create({
         data: {
@@ -1900,7 +1914,9 @@ export async function addProceeding(
           instance: input.instance,
           parentProceedingId: input.parentProceedingId ?? null,
           registerType: input.registerType?.trim() || null,
+          registerTypeNormalized: normRegisterType,
           circuit: input.circuit?.trim() || null,
+          circuitNormalized: normCircuit,
           numberText: input.numberText?.trim() || null,
           yearLabel: input.yearLabel?.trim() || null,
           numberNormalized: normNumber,
@@ -1921,18 +1937,38 @@ export async function addProceeding(
 
       // Atomically link initial parties/capacities if provided
       if (input.parties && input.parties.length > 0) {
+        const matterPartyRows = await tx.matterParty.findMany({
+          where: { id: { in: Array.from(new Set(input.parties.map((p) => p.matterPartyId))) } },
+          select: { id: true, matterId: true, partyId: true },
+        });
+        const matterPartyById = new Map(matterPartyRows.map((row) => [row.id, row]));
+
         for (const partyInput of input.parties) {
-          const matterParty = await tx.matterParty.findUnique({
-            where: { id: partyInput.matterPartyId },
-            select: { id: true, matterId: true, partyId: true },
-          });
+          const matterParty = matterPartyById.get(partyInput.matterPartyId);
           if (!matterParty) throw new NotFoundError('طرف الملف غير موجود.');
           if (matterParty.matterId !== input.matterId) {
             throw new CrossMatterLinkForbiddenError('لا يمكن ربط صفة تقاضي لطرف غير منضم لنفس ملف القضية.');
           }
-          const [lockedParty] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
-            SELECT "id", "archivedAt" FROM "party" WHERE "id" = ${matterParty.partyId} FOR NO KEY UPDATE;
-          `;
+        }
+
+        const sortedPartyIds = Array.from(
+          new Set(matterPartyRows.map((row) => row.partyId))
+        ).sort();
+        const lockedParties =
+          sortedPartyIds.length > 0
+            ? await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+                SELECT "id", "archivedAt"
+                FROM "party"
+                WHERE "id" IN (${Prisma.join(sortedPartyIds)})
+                ORDER BY "id" ASC
+                FOR NO KEY UPDATE;
+              `
+            : [];
+        const lockedPartyById = new Map(lockedParties.map((row) => [row.id, row]));
+
+        for (const partyInput of input.parties) {
+          const matterParty = matterPartyById.get(partyInput.matterPartyId)!;
+          const lockedParty = lockedPartyById.get(matterParty.partyId);
           if (!lockedParty || lockedParty.archivedAt !== null) {
             throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
           }
@@ -2167,10 +2203,20 @@ export async function updateProceeding(
 
       const filingDateVal = input.filingDate !== undefined ? parseCalendarDateToUtc(input.filingDate) : undefined;
       const normNumber = input.numberText !== undefined
-        ? (effectiveNumberText ? normalizeArabicDigits(effectiveNumberText) : null)
+        ? (effectiveNumberText
+            ? normalizeArabicDigits(stripBidiMarks(effectiveNumberText).trim()).toLowerCase() || null
+            : null)
         : undefined;
       const normYear = input.yearLabel !== undefined
-        ? (effectiveYearLabel ? normalizeArabicDigits(effectiveYearLabel) : null)
+        ? (effectiveYearLabel
+            ? normalizeArabicDigits(stripBidiMarks(effectiveYearLabel).trim()).toLowerCase() || null
+            : null)
+        : undefined;
+      const normRegisterType = input.registerType !== undefined
+        ? (effectiveRegisterType ? normalizeArabicText(effectiveRegisterType) || null : null)
+        : undefined;
+      const normCircuit = input.circuit !== undefined
+        ? (effectiveCircuit ? normalizeArabicText(effectiveCircuit) || null : null)
         : undefined;
 
       const nextVersion = existing.version + 1;
@@ -2181,8 +2227,8 @@ export async function updateProceeding(
           courtId: input.courtId,
           instance: input.instance,
           ...(input.parentProceedingId !== undefined ? { parentProceedingId: input.parentProceedingId ?? null } : {}),
-          ...(input.registerType !== undefined ? { registerType: effectiveRegisterType } : {}),
-          ...(input.circuit !== undefined ? { circuit: effectiveCircuit } : {}),
+          ...(input.registerType !== undefined ? { registerType: effectiveRegisterType, registerTypeNormalized: normRegisterType } : {}),
+          ...(input.circuit !== undefined ? { circuit: effectiveCircuit, circuitNormalized: normCircuit } : {}),
           ...(input.numberText !== undefined ? { numberText: effectiveNumberText, numberNormalized: normNumber } : {}),
           ...(input.yearLabel !== undefined ? { yearLabel: effectiveYearLabel, yearNormalized: normYear } : {}),
           ...(filingDateVal !== undefined ? { filingDate: filingDateVal } : {}),
@@ -2223,23 +2269,50 @@ export async function updateProceeding(
           }
         }
 
+        const matterPartyRows =
+          input.parties.length > 0
+            ? await tx.matterParty.findMany({
+                where: { id: { in: Array.from(new Set(input.parties.map((p) => p.matterPartyId))) } },
+                select: { id: true, matterId: true, partyId: true },
+              })
+            : [];
+        const matterPartyById = new Map(matterPartyRows.map((row) => [row.id, row]));
+
+        const existingProceedingParties = await tx.proceedingParty.findMany({
+          where: { proceedingId: input.id },
+        });
+        const existingProceedingPartyByMatterPartyId = new Map(
+          existingProceedingParties.map((row) => [row.matterPartyId, row])
+        );
+
+        const partyIdsToLock = new Set<string>();
         for (const partyInput of input.parties) {
-          const matterParty = await tx.matterParty.findUnique({
-            where: { id: partyInput.matterPartyId },
-            select: { id: true, matterId: true, partyId: true },
-          });
+          const matterParty = matterPartyById.get(partyInput.matterPartyId);
           if (!matterParty) throw new NotFoundError('طرف الملف غير موجود.');
           if (matterParty.matterId !== input.matterId) {
             throw new CrossMatterLinkForbiddenError('لا يمكن ربط صفة تقاضي لطرف غير منضم لنفس ملف القضية.');
           }
-          const existingParty = await tx.proceedingParty.findUnique({
-            where: {
-              proceedingId_matterPartyId: {
-                proceedingId: input.id,
-                matterPartyId: partyInput.matterPartyId,
-              },
-            },
-          });
+          if (!existingProceedingPartyByMatterPartyId.has(partyInput.matterPartyId)) {
+            partyIdsToLock.add(matterParty.partyId);
+          }
+        }
+
+        const sortedPartyIds = Array.from(partyIdsToLock).sort();
+        const lockedParties =
+          sortedPartyIds.length > 0
+            ? await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+                SELECT "id", "archivedAt"
+                FROM "party"
+                WHERE "id" IN (${Prisma.join(sortedPartyIds)})
+                ORDER BY "id" ASC
+                FOR NO KEY UPDATE;
+              `
+            : [];
+        const lockedPartyById = new Map(lockedParties.map((row) => [row.id, row]));
+
+        for (const partyInput of input.parties) {
+          const matterParty = matterPartyById.get(partyInput.matterPartyId)!;
+          const existingParty = existingProceedingPartyByMatterPartyId.get(partyInput.matterPartyId);
           if (existingParty) {
             const nextLegalCapacity =
               partyInput.legalCapacity !== undefined
@@ -2283,9 +2356,7 @@ export async function updateProceeding(
               });
             }
           } else {
-            const [lockedParty] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
-              SELECT "id", "archivedAt" FROM "party" WHERE "id" = ${matterParty.partyId} FOR NO KEY UPDATE;
-            `;
+            const lockedParty = lockedPartyById.get(matterParty.partyId);
             if (!lockedParty || lockedParty.archivedAt !== null) {
               throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
             }
@@ -3301,6 +3372,23 @@ export async function searchMatterClients(
     }
     if (phoneNorm && !/\p{L}/u.test(rawQuery)) {
       orClauses.push({ primaryPhoneNormalized: { contains: phoneNorm } });
+      orClauses.push({ additionalPhonesNormalized: { has: phoneNorm } });
+      if (typeof prisma.$queryRaw === 'function') {
+        const escapedPhoneLike = `%${phoneNorm.replace(/[!%_]/g, '!$&')}%`;
+        const additionalMatches = await prisma.$queryRaw<Array<{ id: string }>>`
+          SELECT "id"
+          FROM "party"
+          WHERE EXISTS (
+            SELECT 1
+            FROM unnest("additionalPhonesNormalized") AS ap
+            WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
+          )
+          LIMIT 500
+        `;
+        if (additionalMatches.length > 0) {
+          orClauses.push({ id: { in: additionalMatches.map((m) => m.id) } });
+        }
+      }
     }
     if (orClauses.length > 0) {
       where.OR = orClauses;
@@ -4333,7 +4421,6 @@ export async function searchProceedings(
     const q = params.query.trim();
     const normDigits = normalizeArabicDigits(q);
     const normText = normalizeArabicText(q);
-    const variants = Array.from(new Set(expandSearchVariants(q)));
 
     const orClauses: Prisma.ProceedingWhereInput[] = [
       ...proceedingDocketPair(q),
@@ -4350,18 +4437,15 @@ export async function searchProceedings(
     }
 
     if (normText) {
-      orClauses.push({ court: { name: { contains: normText, mode: 'insensitive' } } });
+      orClauses.push({ court: { nameNormalized: { contains: normText, mode: 'insensitive' } } });
+      orClauses.push({ circuitNormalized: { contains: normText, mode: 'insensitive' } });
+      orClauses.push({ registerTypeNormalized: { contains: normText, mode: 'insensitive' } });
       orClauses.push({ matter: { titleNormalized: { contains: normText, mode: 'insensitive' } } });
     } else {
+      orClauses.push({ court: { name: { contains: q, mode: 'insensitive' } } });
+      orClauses.push({ circuit: { contains: q, mode: 'insensitive' } });
+      orClauses.push({ registerType: { contains: q, mode: 'insensitive' } });
       orClauses.push({ matter: { title: { contains: q, mode: 'insensitive' } } });
-    }
-
-    for (const v of variants) {
-      orClauses.push({ circuit: { contains: v, mode: 'insensitive' } });
-      orClauses.push({ registerType: { contains: v, mode: 'insensitive' } });
-      if (v !== normText) {
-        orClauses.push({ court: { name: { contains: v, mode: 'insensitive' } } });
-      }
     }
 
     where.OR = orClauses;
@@ -4634,6 +4718,25 @@ export async function unifiedSearch(
       for (const normPhoneTerm of Array.from(new Set([qDigits, qPhone].filter(Boolean)))) {
         orClauses.push({ primaryPhoneNormalized: { contains: normPhoneTerm, mode: 'insensitive' } });
       }
+      if (qPhone) {
+        orClauses.push({ additionalPhonesNormalized: { has: qPhone } });
+        if (typeof prisma.$queryRaw === 'function') {
+          const escapedPhoneLike = `%${qPhone.replace(/[!%_]/g, '!$&')}%`;
+          const additionalMatches = await prisma.$queryRaw<Array<{ id: string }>>`
+            SELECT "id"
+            FROM "party"
+            WHERE EXISTS (
+              SELECT 1
+              FROM unnest("additionalPhonesNormalized") AS ap
+              WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
+            )
+            LIMIT 500
+          `;
+          if (additionalMatches.length > 0) {
+            orClauses.push({ id: { in: additionalMatches.map((m) => m.id) } });
+          }
+        }
+      }
     }
     partyWhere.OR = orClauses;
   }
@@ -4670,7 +4773,6 @@ export async function unifiedSearch(
   if (query) {
     const qDigits = normalizeArabicDigits(query);
     const normText = normalizeArabicText(query);
-    const variants = Array.from(new Set(expandSearchVariants(query)));
 
     const orClauses: Prisma.ProceedingWhereInput[] = [
       ...proceedingDocketPair(query),
@@ -4687,18 +4789,15 @@ export async function unifiedSearch(
     }
 
     if (normText) {
-      orClauses.push({ court: { name: { contains: normText, mode: 'insensitive' } } });
+      orClauses.push({ court: { nameNormalized: { contains: normText, mode: 'insensitive' } } });
+      orClauses.push({ circuitNormalized: { contains: normText, mode: 'insensitive' } });
+      orClauses.push({ registerTypeNormalized: { contains: normText, mode: 'insensitive' } });
       orClauses.push({ matter: { titleNormalized: { contains: normText, mode: 'insensitive' } } });
     } else {
+      orClauses.push({ court: { name: { contains: query, mode: 'insensitive' } } });
+      orClauses.push({ circuit: { contains: query, mode: 'insensitive' } });
+      orClauses.push({ registerType: { contains: query, mode: 'insensitive' } });
       orClauses.push({ matter: { title: { contains: query, mode: 'insensitive' } } });
-    }
-
-    for (const v of variants) {
-      orClauses.push({ circuit: { contains: v, mode: 'insensitive' } });
-      orClauses.push({ registerType: { contains: v, mode: 'insensitive' } });
-      if (v !== normText) {
-        orClauses.push({ court: { name: { contains: v, mode: 'insensitive' } } });
-      }
     }
 
     procWhere.OR = orClauses;

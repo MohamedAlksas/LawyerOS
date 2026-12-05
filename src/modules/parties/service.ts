@@ -155,6 +155,7 @@ export async function findDuplicateWarnings(
 
   if (normalizedPhone) {
     orConditions.push({ primaryPhoneNormalized: normalizedPhone });
+    orConditions.push({ additionalPhonesNormalized: { has: normalizedPhone } });
   }
 
   if (orConditions.length === 0) {
@@ -174,7 +175,9 @@ export async function findDuplicateWarnings(
   return matches.map((match) => {
     const nameMatches = match.nameNormalized === normalizedName;
     const phoneMatches = Boolean(
-      normalizedPhone && match.primaryPhoneNormalized === normalizedPhone
+      normalizedPhone &&
+        (match.primaryPhoneNormalized === normalizedPhone ||
+          match.additionalPhonesNormalized.includes(normalizedPhone))
     );
 
     let matchType: 'NAME' | 'PHONE' | 'BOTH' = 'NAME';
@@ -346,6 +349,16 @@ export async function saveParty(
         }
 
         const primaryPhoneNormalized = normalizePhone(input.primaryPhone) || null;
+        const additionalPhonesNormalized =
+          input.additionalPhones !== undefined
+            ? Array.from(
+                new Set(
+                  input.additionalPhones
+                    .map((p) => normalizePhone(p))
+                    .filter((p) => p.length > 0)
+                )
+              )
+            : undefined;
 
     let targetPartyId: string;
     let resultingParty: Prisma.PartyGetPayload<{ include: { identities: true } }>;
@@ -381,6 +394,7 @@ export async function saveParty(
           primaryPhone: input.primaryPhone,
           primaryPhoneNormalized: input.primaryPhone === undefined ? undefined : primaryPhoneNormalized,
           additionalPhones: input.additionalPhones,
+          ...(additionalPhonesNormalized !== undefined ? { additionalPhonesNormalized } : {}),
           email: input.email,
           address: input.address,
           notes: input.notes,
@@ -492,6 +506,7 @@ export async function saveParty(
           primaryPhone: input.primaryPhone,
           primaryPhoneNormalized,
           additionalPhones: input.additionalPhones ?? [],
+          additionalPhonesNormalized: additionalPhonesNormalized ?? [],
           email: input.email,
           address: input.address,
           notes: input.notes,
@@ -641,6 +656,23 @@ export async function searchParties(
     }
     if (phoneNorm && !/\p{L}/u.test(rawQuery)) {
       orClauses.push({ primaryPhoneNormalized: { contains: phoneNorm } });
+      orClauses.push({ additionalPhonesNormalized: { has: phoneNorm } });
+      if (typeof prisma.$queryRaw === 'function') {
+        const escapedPhoneLike = `%${phoneNorm.replace(/[!%_]/g, '!$&')}%`;
+        const additionalMatches = await prisma.$queryRaw<Array<{ id: string }>>`
+          SELECT "id"
+          FROM "party"
+          WHERE EXISTS (
+            SELECT 1
+            FROM unnest("additionalPhonesNormalized") AS ap
+            WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
+          )
+          LIMIT 500
+        `;
+        if (additionalMatches.length > 0) {
+          orClauses.push({ id: { in: additionalMatches.map((m) => m.id) } });
+        }
+      }
     }
 
     if (orClauses.length > 0) {
@@ -926,6 +958,8 @@ export async function savePowerOfAttorney(
           return await buildReplayPowerOfAttorneyResult(tx, claim, canReadDocuments);
         }
 
+        let lockPartyForUpdate = false;
+
         if (input.documentId) {
           const doc = await tx.document.findUnique({
             where: { id: input.documentId },
@@ -964,6 +998,8 @@ export async function savePowerOfAttorney(
                 WHERE "id" = ${doc.matterId}
                 FOR UPDATE
               `;
+            } else if (doc.partyId === input.partyId) {
+              lockPartyForUpdate = true;
             }
             const effectiveProceedingId = doc.proceedingId ?? doc.hearing?.proceedingId;
             if (effectiveProceedingId) {
@@ -977,12 +1013,19 @@ export async function savePowerOfAttorney(
           }
         }
 
-        const [party] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
-          SELECT "id", "archivedAt"
-          FROM "party"
-          WHERE "id" = ${input.partyId}
-          FOR NO KEY UPDATE
-        `;
+        const [party] = lockPartyForUpdate
+          ? await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+              SELECT "id", "archivedAt"
+              FROM "party"
+              WHERE "id" = ${input.partyId}
+              FOR UPDATE
+            `
+          : await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+              SELECT "id", "archivedAt"
+              FROM "party"
+              WHERE "id" = ${input.partyId}
+              FOR NO KEY UPDATE
+            `;
 
         if (!party || party.archivedAt !== null) {
           throw new NotFoundError('الطرف المحدد لإصدار التوكيل غير موجود.');

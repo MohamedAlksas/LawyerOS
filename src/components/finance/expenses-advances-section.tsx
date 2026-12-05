@@ -2,6 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
+import { ConfirmModal } from '@/components/confirm-modal';
 import { GuardedLink } from '@/components/navigation-guard';
 import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
 import type {
@@ -79,6 +80,7 @@ interface ExpensesAdvancesSectionProps {
   effectiveReadOnly: boolean;
   headingLevel?: 'h2' | 'h3';
   onTransactionPosted: (result: PostTransactionResult) => void;
+  onRefreshNeeded?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
 }
@@ -91,12 +93,17 @@ export function ExpensesAdvancesSection({
   effectiveReadOnly,
   headingLevel = 'h2',
   onTransactionPosted,
+  onRefreshNeeded,
   onDirtyChange,
   onPendingChange,
 }: ExpensesAdvancesSectionProps) {
   const SectionHeading = headingLevel;
   const SubHeading = headingLevel === 'h2' ? 'h3' : 'h4';
-  const summary = overview.selectedMatterSummary;
+  const summary =
+    overview.selectedMatterSummary &&
+    (!selectedMatterId || overview.selectedMatterSummary.matterId === selectedMatterId)
+      ? overview.selectedMatterSummary
+      : null;
   const selectedMatter = useMemo(
     () => overview.selectableMatters.find((m) => m.matterId === selectedMatterId) ?? null,
     [overview.selectableMatters, selectedMatterId]
@@ -108,11 +115,14 @@ export function ExpensesAdvancesSection({
 
   const [activeTab, setActiveTab] = useState<ActiveFormTab>(null);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [statusSuccess, setStatusSuccess] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const submittingRef = useRef(false);
+  const errorBannerRef = useRef<HTMLDivElement>(null);
   const [frozenPayload, setFrozenPayload] = useState<Record<string, unknown> | null>(null);
+  const [confirmCancelFrozen, setConfirmCancelFrozen] = useState(false);
 
   const defaultClientId = clients[0]?.clientMatterPartyId ?? '';
   const todayStr = initialTodayDate ?? getCairoTodayDateString();
@@ -279,10 +289,71 @@ export function ExpensesAdvancesSection({
   const baseAdvanceAvail = BigInt(scopedClientBalance?.advanceAvailablePiastres ?? summary?.advanceAvailablePiastres ?? overview.totals.advanceAvailablePiastres);
   const baseCashNet = BigInt(summary?.recordedCashNetPiastres ?? overview.totals.recordedCashNetPiastres);
 
+  const clearTabInputs = (tab: ActiveFormTab) => {
+    setFieldErrors({});
+    if (tab === 'expense') {
+      setExpAmountEgp('');
+      setExpAdvancePartEgp('');
+      setExpLawyerPartEgp('');
+      setExpDescription('');
+      setExpProceedingId('');
+      setExpEvidenceDocId('');
+      setExpReference('');
+    } else if (tab === 'advance_receipt') {
+      setAdvAmountEgp('');
+      setAdvDescription('');
+      setAdvReference('');
+    } else if (tab === 'reimburse') {
+      setReimbAmountEgp('');
+      setReimbDescription('');
+      setReimbReference('');
+      setReimbAllocInputs({});
+    } else if (tab === 'advance_to_fee') {
+      setAtfAmountEgp('');
+      setAtfReason('');
+      setAtfConfirmed(false);
+      setAtfAllocInputs({});
+    }
+  };
+
+  const closeActiveTab = () => {
+    setStatusError(null);
+    setStatusSuccess(null);
+    if (activeTab) {
+      clearTabInputs(activeTab);
+    }
+    setActiveTab(null);
+  };
+
+  const switchOrCloseTab = (targetTab: ActiveFormTab) => {
+    setStatusError(null);
+    setStatusSuccess(null);
+    if (activeTab && activeTab !== targetTab) {
+      clearTabInputs(activeTab);
+    }
+    setActiveTab((prev) => {
+      const next = prev === targetTab ? null : targetTab;
+      if (next === null && prev !== null) {
+        clearTabInputs(prev);
+      }
+      return next;
+    });
+  };
+
+  const focusErrorBanner = () => {
+    requestAnimationFrame(() => {
+      if (errorBannerRef.current) {
+        errorBannerRef.current.scrollIntoView({ block: 'nearest' });
+        errorBannerRef.current.focus();
+      }
+    });
+  };
+
   const submitFrozenOrNew = async (payload: Record<string, unknown>, successMsg: string) => {
     if (submittingRef.current) return;
     submittingRef.current = true;
     setStatusError(null);
+    setFieldErrors({});
     setStatusSuccess(null);
     setIsSubmitting(true);
     try {
@@ -297,16 +368,24 @@ export function ExpensesAdvancesSection({
         setFrozenPayload(payload);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         setStatusError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس مفتاح منع التكرار.');
+        focusErrorBanner();
         return;
       }
       if (!res.ok || !json?.success) {
         const msg = json?.error ?? 'تعذر ترحيل العملية المالية. يرجى التحقق من البيانات.';
         setStatusError(msg);
+        if (json?.fieldErrors && typeof json.fieldErrors === 'object') {
+          setFieldErrors(json.fieldErrors as Record<string, string>);
+        }
+        if (res.status === 409 || json?.code === 'CONCURRENCY_CONFLICT') {
+          onRefreshNeeded?.();
+        }
         if (res.status >= 500 || isUncertainMutationOutcome(json?.code)) {
           setFrozenPayload(payload);
         } else {
           setFrozenPayload(null);
         }
+        focusErrorBanner();
         return;
       }
 
@@ -615,11 +694,7 @@ export function ExpensesAdvancesSection({
               type="button"
               data-testid="toggle-record-expense-button"
               disabled={isSubmitting || Boolean(frozenPayload)}
-              onClick={() => {
-                setStatusError(null);
-                setStatusSuccess(null);
-                setActiveTab((prev) => (prev === 'expense' ? null : 'expense'));
-              }}
+              onClick={() => switchOrCloseTab('expense')}
               className="px-3 py-2 text-sm font-bold rounded-[6px] min-h-[44px] bg-[#14566B] text-white hover:bg-[#0F4354] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
             >
               تسجيل مصروف قضية
@@ -628,11 +703,7 @@ export function ExpensesAdvancesSection({
               type="button"
               data-testid="toggle-receive-advance-button"
               disabled={isSubmitting || Boolean(frozenPayload)}
-              onClick={() => {
-                setStatusError(null);
-                setStatusSuccess(null);
-                setActiveTab((prev) => (prev === 'advance_receipt' ? null : 'advance_receipt'));
-              }}
+              onClick={() => switchOrCloseTab('advance_receipt')}
               className="px-3 py-2 text-sm font-bold rounded-[6px] min-h-[44px] border border-[#14566B] text-[#14566B] bg-white hover:bg-[#E9F2F5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
             >
               استلام دفعة مقدمة
@@ -641,11 +712,7 @@ export function ExpensesAdvancesSection({
               type="button"
               data-testid="toggle-reimburse-expense-button"
               disabled={isSubmitting || Boolean(frozenPayload)}
-              onClick={() => {
-                setStatusError(null);
-                setStatusSuccess(null);
-                setActiveTab((prev) => (prev === 'reimburse' ? null : 'reimburse'));
-              }}
+              onClick={() => switchOrCloseTab('reimburse')}
               className="px-3 py-2 text-sm font-bold rounded-[6px] min-h-[44px] border border-[#D5DFE3] text-[#172A35] bg-white hover:bg-[#F9FBFC] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
             >
               سداد مصروف مسترد
@@ -654,11 +721,7 @@ export function ExpensesAdvancesSection({
               type="button"
               data-testid="toggle-advance-to-fee-button"
               disabled={isSubmitting || Boolean(frozenPayload)}
-              onClick={() => {
-                setStatusError(null);
-                setStatusSuccess(null);
-                setActiveTab((prev) => (prev === 'advance_to_fee' ? null : 'advance_to_fee'));
-              }}
+              onClick={() => switchOrCloseTab('advance_to_fee')}
               className="px-3 py-2 text-sm font-bold rounded-[6px] min-h-[44px] border border-[#D5DFE3] text-[#172A35] bg-white hover:bg-[#F9FBFC] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
             >
               تحويل صريح للأتعاب
@@ -669,20 +732,32 @@ export function ExpensesAdvancesSection({
 
       {statusError && (
         <div
+          id="expenses-advances-error-banner"
+          ref={errorBannerRef}
+          tabIndex={-1}
           role="alert"
           data-testid="expenses-advances-error"
-          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-sm text-[#A4262C] flex flex-wrap items-center justify-between gap-2"
+          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-sm text-[#A4262C] space-y-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
         >
-          <p>{statusError}</p>
-          {sessionExpired && (
-            <Link
-              href="/login"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-3 py-2 bg-[#14566B] text-white rounded-[6px] min-h-[44px] inline-flex items-center text-sm font-semibold"
-            >
-              تسجيل الدخول في نافذة جديدة
-            </Link>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p>{statusError}</p>
+            {sessionExpired && (
+              <Link
+                href="/login"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-2 bg-[#14566B] text-white rounded-[6px] min-h-[44px] inline-flex items-center text-sm font-semibold"
+              >
+                تسجيل الدخول في نافذة جديدة
+              </Link>
+            )}
+          </div>
+          {Object.keys(fieldErrors).length > 0 && (
+            <ul className="list-disc list-inside text-xs space-y-0.5">
+              {Object.entries(fieldErrors).map(([k, msg]) => (
+                <li key={k}>{msg}</li>
+              ))}
+            </ul>
           )}
         </div>
       )}
@@ -710,11 +785,7 @@ export function ExpensesAdvancesSection({
               type="button"
               data-testid="reset-frozen-expense-tx-button"
               disabled={isSubmitting}
-              onClick={() => {
-                setFrozenPayload(null);
-                setStatusError(null);
-                setSessionExpired(false);
-              }}
+              onClick={() => setConfirmCancelFrozen(true)}
               className="px-3 py-2 bg-white hover:bg-red-50 border border-red-300 text-[#A4262C] text-xs font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
               إلغاء وتعديل الطلب
@@ -1028,7 +1099,7 @@ export function ExpensesAdvancesSection({
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setActiveTab(null)}
+              onClick={closeActiveTab}
               className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
               إلغاء
@@ -1142,7 +1213,7 @@ export function ExpensesAdvancesSection({
             <div><span className="block text-[#4D606A]">{clients.length > 1 ? 'صافي النقدية المسجلة (للملف):' : 'صافي النقدية المسجلة:'}</span><EgpAmount piastres={baseCashNet + parsedAdvAmt} className="font-bold" /></div>
           </div>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setActiveTab(null)} className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">إلغاء</button>
+            <button type="button" onClick={closeActiveTab} className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">إلغاء</button>
             <button type="submit" data-testid="submit-receive-advance-button" disabled={isSubmitting || Boolean(frozenPayload)} className="px-5 py-2 bg-[#14566B] text-white rounded-[6px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">
               {isSubmitting ? 'جارٍ الترحيل...' : 'استلام الدفعة وإصدار الإيصال'}
             </button>
@@ -1262,7 +1333,7 @@ export function ExpensesAdvancesSection({
             <div><span className="block text-[#4D606A]">{clients.length > 1 ? 'صافي النقدية المسجلة (للملف):' : 'صافي النقدية المسجلة:'}</span><EgpAmount piastres={baseCashNet + parsedReimbAmt} className="font-bold" /></div>
           </div>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setActiveTab(null)} className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">إلغاء</button>
+            <button type="button" onClick={closeActiveTab} className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">إلغاء</button>
             <button type="submit" data-testid="submit-reimburse-expense-button" disabled={isSubmitting || Boolean(frozenPayload)} className="px-5 py-2 bg-[#14566B] text-white rounded-[6px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">
               {isSubmitting ? 'جارٍ الترحيل...' : 'تسجيل الاسترداد وإصدار الإيصال'}
             </button>
@@ -1363,7 +1434,7 @@ export function ExpensesAdvancesSection({
             <div><span className="block text-[#4D606A]">{clients.length > 1 ? 'صافي النقدية المسجلة (للملف — لا يتغير):' : 'صافي النقدية المسجلة (لا يتغير):'}</span><EgpAmount piastres={baseCashNet} className="font-bold" /></div>
           </div>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={() => setActiveTab(null)} className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">إلغاء</button>
+            <button type="button" onClick={closeActiveTab} className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">إلغاء</button>
             <button type="submit" data-testid="submit-advance-to-fee-button" disabled={isSubmitting || Boolean(frozenPayload)} className="px-5 py-2 bg-[#14566B] text-white rounded-[6px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">
               {isSubmitting ? 'جارٍ الترحيل...' : 'تنفيذ التحويل الصريح'}
             </button>
@@ -1428,6 +1499,22 @@ export function ExpensesAdvancesSection({
           </div>
         )}
       </div>
+      <ConfirmModal
+        isOpen={confirmCancelFrozen}
+        title="إلغاء الطلب المجمّد"
+        message="تنبيه: قد تكون العملية المالية السابقة قد نُفذت بالفعل على الخادم أثناء انقطاع الاتصال. إلغاء الطلب سيُنشئ مفتاحاً جديداً عند إعادة الإرسال. هل تأكدت من كشف الحساب قبل المتابعة؟"
+        confirmLabel="نعم، إلغاء الطلب وتعديله"
+        cancelLabel="البقاء وإعادة المحاولة"
+        tone="danger"
+        onConfirm={() => {
+          setConfirmCancelFrozen(false);
+          setFrozenPayload(null);
+          setStatusError(null);
+          setFieldErrors({});
+          setSessionExpired(false);
+        }}
+        onCancel={() => setConfirmCancelFrozen(false)}
+      />
     </section>
   );
 }

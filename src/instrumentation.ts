@@ -11,6 +11,11 @@ export async function register() {
             '[Startup Warning] PARTY_IDENTITY_ENCRYPTION_KEY is not configured; saving or revealing party identity numbers will fail until set.\n'
           );
         }
+        if (env.NODE_ENV === 'production' && !env.PARTY_IDEMPOTENCY_SECRET?.trim()) {
+          process.stderr.write(
+            '[Startup Warning] PARTY_IDEMPOTENCY_SECRET is not configured; party idempotency digests fall back to BETTER_AUTH_SECRET.\n'
+          );
+        }
       } catch (err: unknown) {
         const { EnvironmentValidationError, redactErrorMessage } = await import('@/lib/env');
         const message =

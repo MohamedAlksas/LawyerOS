@@ -87,7 +87,7 @@ export async function provisionOwner(input: ProvisionOwnerInput): Promise<Provis
     throw new ProvisioningError('INVALID_INPUT', 'صيغة البريد الإلكتروني غير صالحة.');
   }
 
-  if (!password || password.length < 8) {
+  if (!password || password.trim().length === 0 || password.length < 8) {
     throw new ProvisioningError('INVALID_INPUT', 'كلمة المرور يجب أن لا تقل عن 8 أحرف.');
   }
 

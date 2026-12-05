@@ -56,8 +56,9 @@ export function normalizeArabicText(input: string): string {
  */
 export function normalizePhone(input: string | null | undefined): string {
   if (!input) return '';
-  const hasLeadingPlus = /^\s*\+/.test(input);
-  let digits = normalizeArabicDigits(input).replace(/\D/g, '');
+  const cleaned = stripBidiMarks(input);
+  const hasLeadingPlus = /^\s*\+/.test(cleaned);
+  let digits = normalizeArabicDigits(cleaned).replace(/\D/g, '');
   if (hasLeadingPlus && digits.startsWith('20')) {
     const rest = digits.slice(2);
     if (!rest) return '';

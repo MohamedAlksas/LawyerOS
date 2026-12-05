@@ -12,7 +12,7 @@ if (!process.env.TEST_DATABASE_URL) {
 
 import { validateTestEnvironment } from './tests/helpers/test-db';
 
-const PORT = 3100;
+const PORT = Number(process.env.PLAYWRIGHT_PORT || 3100);
 const BASE_URL = `http://127.0.0.1:${PORT}`;
 
 // Strictly validate test environment before starting test runner or web server (R07)

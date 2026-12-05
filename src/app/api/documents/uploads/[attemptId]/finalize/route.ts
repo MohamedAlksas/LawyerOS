@@ -41,7 +41,7 @@ export async function POST(
         isZeroLength = parsedLength === 0;
       }
       if (!isZeroLength) {
-        body = await parseJsonMutationBody(request);
+        body = await parseJsonMutationBody(request, { allowEmpty: true });
         if ('attemptId' in body && body.attemptId !== attemptId) {
           throw new DocumentValidationError('معرف محاولة الرفع لا يطابق المسار.');
         }

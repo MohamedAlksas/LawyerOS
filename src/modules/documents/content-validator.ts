@@ -10,6 +10,7 @@ import {
 
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const MAX_PNG_DIMENSION = 16_384;
+const MAX_JPEG_DIMENSION = 16_384;
 const BIDI_AND_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/;
 
 export interface SanitizedFilenameResult {
@@ -251,7 +252,9 @@ function isValidJpegBytes(buffer: Buffer): boolean {
       if (segLen < 8) return false;
       const height = buffer.readUInt16BE(pos + 3);
       const width = buffer.readUInt16BE(pos + 5);
-      if (height === 0 || width === 0) return false;
+      if (height === 0 || width === 0 || height > MAX_JPEG_DIMENSION || width > MAX_JPEG_DIMENSION) {
+        return false;
+      }
       seenSof = true;
     }
     pos += segLen;

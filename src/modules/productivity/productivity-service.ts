@@ -1207,16 +1207,19 @@ export async function listAgenda(
       : []),
   ];
 
+  const AGENDA_BUCKET_LIMIT = 200;
+  const bucketTake = AGENDA_BUCKET_LIMIT + 1;
+
   const [
     availableCourts,
-    inWindowHearings,
-    pastUnrecordedHearings,
-    inWindowDeadlines,
-    overdueBucketDeadlines,
-    draftBucketDeadlines,
-    inWindowTasks,
-    overdueBucketTasks,
-    undatedBucketTasks,
+    inWindowHearingsRaw,
+    pastUnrecordedHearingsRaw,
+    inWindowDeadlinesRaw,
+    overdueBucketDeadlinesRaw,
+    draftBucketDeadlinesRaw,
+    inWindowTasksRaw,
+    overdueBucketTasksRaw,
+    undatedBucketTasksRaw,
   ] = await Promise.all([
     prisma.court.findMany({
       where: { isActive: true },
@@ -1236,7 +1239,7 @@ export async function listAgenda(
           },
           include: hearingInclude,
           orderBy: [{ hearingDate: 'asc' }, { hearingTime: 'asc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeHearings && view === 'list'
@@ -1248,7 +1251,7 @@ export async function listAgenda(
           },
           include: hearingInclude,
           orderBy: [{ hearingDate: 'asc' }, { hearingTime: 'asc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeDeadlines
@@ -1263,7 +1266,7 @@ export async function listAgenda(
           },
           include: deadlineInclude,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeDeadlines
@@ -1275,7 +1278,7 @@ export async function listAgenda(
           },
           include: deadlineInclude,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeDeadlines
@@ -1294,7 +1297,7 @@ export async function listAgenda(
           },
           include: deadlineInclude,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeTasks
@@ -1309,7 +1312,7 @@ export async function listAgenda(
           },
           include: agendaTaskIncludeConfig,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeTasks
@@ -1321,7 +1324,7 @@ export async function listAgenda(
           },
           include: agendaTaskIncludeConfig,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeTasks
@@ -1333,10 +1336,29 @@ export async function listAgenda(
           },
           include: agendaTaskIncludeConfig,
           orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
   ]);
+
+  const truncated =
+    inWindowHearingsRaw.length > AGENDA_BUCKET_LIMIT ||
+    pastUnrecordedHearingsRaw.length > AGENDA_BUCKET_LIMIT ||
+    inWindowDeadlinesRaw.length > AGENDA_BUCKET_LIMIT ||
+    overdueBucketDeadlinesRaw.length > AGENDA_BUCKET_LIMIT ||
+    draftBucketDeadlinesRaw.length > AGENDA_BUCKET_LIMIT ||
+    inWindowTasksRaw.length > AGENDA_BUCKET_LIMIT ||
+    overdueBucketTasksRaw.length > AGENDA_BUCKET_LIMIT ||
+    undatedBucketTasksRaw.length > AGENDA_BUCKET_LIMIT;
+
+  const inWindowHearings = inWindowHearingsRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const pastUnrecordedHearings = pastUnrecordedHearingsRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const inWindowDeadlines = inWindowDeadlinesRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const overdueBucketDeadlines = overdueBucketDeadlinesRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const draftBucketDeadlines = draftBucketDeadlinesRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const inWindowTasks = inWindowTasksRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const overdueBucketTasks = overdueBucketTasksRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const undatedBucketTasks = undatedBucketTasksRaw.slice(0, AGENDA_BUCKET_LIMIT);
 
   const rawHearings = Array.from(
     new Map([...pastUnrecordedHearings, ...inWindowHearings].map((h) => [h.id, h])).values()
@@ -1549,6 +1571,7 @@ export async function listAgenda(
     undatedTasks,
     sameDayCourtConflicts,
     availableCourts,
+    truncated,
   };
 }
 
@@ -1574,11 +1597,6 @@ export async function getTodayOverview(
     tasksCount,
     draftDeadlinesCount,
     overdueDeadlinesCount,
-    overdueTasksCount,
-    unrecordedPastHearingsCount,
-    unreadRemindersCount,
-    failedRemindersCount,
-    workerHeartbeat,
   ] = await Promise.all([
     prisma.hearing.count({
       where: {
@@ -1635,6 +1653,15 @@ export async function getTodayOverview(
         OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
       },
     }),
+  ]);
+
+  const [
+    overdueTasksCount,
+    unrecordedPastHearingsCount,
+    unreadRemindersCount,
+    failedRemindersCount,
+    workerHeartbeat,
+  ] = await Promise.all([
     prisma.task.count({
       where: {
         status: { in: ['OPEN', 'IN_PROGRESS'] },
