@@ -8,6 +8,7 @@ import { AuthenticationError, AuthorizationError } from '@/modules/identity/type
 import { listFinanceOverview } from '@/modules/finance/finance-service';
 import { FinanceValidationError, NotFoundError } from '@/modules/finance/finance-types';
 import { readParam } from '@/lib/search-params';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { FinanceWorkspace } from '@/components/finance/finance-workspace';
 
 export const metadata = {
@@ -79,7 +80,9 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
       </div>
 
       <FinanceWorkspace
+        key={`${actor.id}:${matterId ?? ''}`}
         initialOverview={overview}
+        initialTodayDate={getCairoTodayDateString()}
         canWriteFinance={canWriteFinance}
         headingLevel="h2"
       />

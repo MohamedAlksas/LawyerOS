@@ -1,7 +1,7 @@
 'use server';
 
+import { revalidatePath } from 'next/cache';
 import { verifyActionSecurity } from '@/modules/identity/action-security';
-import { assertAuthorized } from '@/modules/identity/authorize';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { CryptoDecryptionError } from '@/lib/crypto/party-identity';
 import { getPrismaClient } from '@/lib/auth';
@@ -144,12 +144,23 @@ function handleActionError(error: unknown): ActionResult<never> {
   };
 }
 
+function safeRevalidatePath(path: string): void {
+  try {
+    revalidatePath(path);
+  } catch {
+    // Ignore outside Next.js request context (e.g. unit/integration tests)
+  }
+}
+
 export async function savePartyAction(
   input: SavePartyInput
 ): Promise<ActionResult<SavePartyResult>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const result = await saveParty(actor, input);
+    safeRevalidatePath('/parties');
+    safeRevalidatePath(`/parties/${result.party.id}`);
+    safeRevalidatePath('/matters');
     return { success: true, data: result };
   } catch (error) {
     return handleActionError(error);
@@ -186,6 +197,7 @@ export async function addCommunicationNoteAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const result = await addCommunicationNote(actor, input);
+    safeRevalidatePath(`/parties/${result.partyId}`);
     return { success: true, data: result };
   } catch (error) {
     return handleActionError(error);
@@ -198,6 +210,8 @@ export async function savePowerOfAttorneyAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const result = await savePowerOfAttorney(actor, input);
+    safeRevalidatePath(`/parties/${result.partyId}`);
+    safeRevalidatePath('/matters');
     return { success: true, data: result };
   } catch (error) {
     return handleActionError(error);
@@ -223,8 +237,7 @@ export async function checkPartyDuplicatesAction(
   excludePartyId?: string
 ): Promise<ActionResult<DuplicateWarningDTO[]>> {
   try {
-    const actor = await verifyActionSecurity('READ_CLIENT_DATA');
-    assertAuthorized(actor, 'READ_CLIENT_DATA');
+    await verifyActionSecurity('READ_CLIENT_DATA');
     const validated = validateInput(checkPartyDuplicatesSchema, {
       name,
       primaryPhone,

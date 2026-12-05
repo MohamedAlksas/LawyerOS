@@ -35,5 +35,8 @@ export async function verifyActionSecurity(
     }
   }
 
-  return await requireActor(requiredPermission ? { requiredPermission } : {});
+  return await requireActor({
+    ...(requiredPermission ? { requiredPermission } : {}),
+    ...(reqHeaders ? { headers: reqHeaders } : {}),
+  });
 }

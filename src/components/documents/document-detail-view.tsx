@@ -402,10 +402,16 @@ export function DocumentDetailView({
     }
   };
 
-  const handleImageError = () => {
+  const handleImageError = async () => {
     setImageLoadError(true);
-    if (typeof window !== 'undefined') {
-      window.dispatchEvent(new Event('lawoffice:recheck-session'));
+    if (typeof window === 'undefined') return;
+    try {
+      const res = await fetch('/api/auth/view-session', { cache: 'no-store' });
+      if (res.status === 401 && isMountedRef.current) {
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+      }
+    } catch {
+      // Ignore probe failure; image error banner is already visible
     }
   };
 
@@ -825,6 +831,13 @@ export function DocumentDetailView({
     setMetadataIdempotencyKey(generateClientRequestId('doc-meta'));
   };
 
+  const handleUnlockFrozenMetadata = () => {
+    if (isSavingMetadata || isReadOnly) return;
+    setFrozenMetadataRequest(null);
+    setMetadataIdempotencyKey(generateClientRequestId('doc-meta'));
+    setMetadataError(null);
+  };
+
   const handleSaveMetadata = async (event: React.FormEvent) => {
     event.preventDefault();
     if (metadataSubmittingRef.current || isSavingMetadata || isReadOnly) return;
@@ -866,6 +879,7 @@ export function DocumentDetailView({
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(requestToSend.payload),
+        signal: AbortSignal.timeout(15_000),
       });
 
       const body = (await response.json().catch(() => null)) as
@@ -1643,7 +1657,7 @@ export function DocumentDetailView({
                   >
                     <IconDocument className="w-6 h-6" />
                     <span className="text-[11px] font-mono mt-0.5">
-                      {isPdfFile(candidate.file) ? 'PDF' : 'FILE'}
+                      {isPdfFile(candidate.file) ? 'PDF' : 'ملف'}
                     </span>
                   </div>
                 )}
@@ -1873,7 +1887,7 @@ export function DocumentDetailView({
                 className={INPUT_CLASS}
               />
               {metadataFieldErrors.title && (
-                <p id="metadata-title-error" className={FIELD_ERROR_CLASS}>
+                <p id="metadata-title-error" role="alert" className={FIELD_ERROR_CLASS}>
                   {metadataFieldErrors.title}
                 </p>
               )}
@@ -1906,7 +1920,7 @@ export function DocumentDetailView({
                 ))}
               </select>
               {metadataFieldErrors.documentType && (
-                <p id="metadata-type-error" className={FIELD_ERROR_CLASS}>
+                <p id="metadata-type-error" role="alert" className={FIELD_ERROR_CLASS}>
                   {metadataFieldErrors.documentType}
                 </p>
               )}
@@ -1935,7 +1949,7 @@ export function DocumentDetailView({
                 className={INPUT_CLASS}
               />
               {metadataFieldErrors.documentDate && (
-                <p id="metadata-date-error" className={FIELD_ERROR_CLASS}>
+                <p id="metadata-date-error" role="alert" className={FIELD_ERROR_CLASS}>
                   {metadataFieldErrors.documentDate}
                 </p>
               )}
@@ -1970,7 +1984,7 @@ export function DocumentDetailView({
                 ))}
               </select>
               {metadataFieldErrors.sensitivity && (
-                <p id="metadata-sensitivity-error" className={FIELD_ERROR_CLASS}>
+                <p id="metadata-sensitivity-error" role="alert" className={FIELD_ERROR_CLASS}>
                   {metadataFieldErrors.sensitivity}
                 </p>
               )}
@@ -2007,7 +2021,7 @@ export function DocumentDetailView({
                 ))}
               </select>
               {metadataFieldErrors.originalPresent && (
-                <p id="metadata-original-present-error" className={FIELD_ERROR_CLASS}>
+                <p id="metadata-original-present-error" role="alert" className={FIELD_ERROR_CLASS}>
                   {metadataFieldErrors.originalPresent}
                 </p>
               )}
@@ -2039,7 +2053,7 @@ export function DocumentDetailView({
                 className={INPUT_CLASS}
               />
               {metadataFieldErrors.originalLocation && (
-                <p id="metadata-original-location-error" className={FIELD_ERROR_CLASS}>
+                <p id="metadata-original-location-error" role="alert" className={FIELD_ERROR_CLASS}>
                   {metadataFieldErrors.originalLocation}
                 </p>
               )}
@@ -2069,7 +2083,7 @@ export function DocumentDetailView({
               className={INPUT_CLASS}
             />
             {metadataFieldErrors.description && (
-              <p id="metadata-description-error" className={FIELD_ERROR_CLASS}>
+              <p id="metadata-description-error" role="alert" className={FIELD_ERROR_CLASS}>
                 {metadataFieldErrors.description}
               </p>
             )}
@@ -2077,6 +2091,17 @@ export function DocumentDetailView({
 
           {canWriteDocuments && (
             <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-[#E5ECEE]">
+              {Boolean(frozenMetadataRequest) && !isReadOnly && (
+                <button
+                  type="button"
+                  data-testid="metadata-unlock-button"
+                  disabled={isSavingMetadata}
+                  onClick={handleUnlockFrozenMetadata}
+                  className="inline-flex items-center justify-center px-4 py-2 bg-amber-50 hover:bg-amber-100 text-[#7A4A00] border border-amber-300 text-sm font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  بدء طلب جديد
+                </button>
+              )}
               {(isMetadataDirty || Boolean(frozenMetadataRequest)) && !isReadOnly && (
                 <button
                   type="button"

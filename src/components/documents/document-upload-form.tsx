@@ -632,12 +632,25 @@ export function DocumentUploadForm({
     const item = queueRef.current.find((entry) => entry.queueId === queueId);
     if (!item) return;
 
+    const pending = pendingOf(queueRef.current);
     const nextErrors: Record<string, string> = {};
     if (linkMode === 'MATTER' && !matterId) nextErrors.matterId = 'يجب اختيار ملف القضية.';
     if (linkMode === 'PARTY' && !partyId) nextErrors.partyId = 'يجب اختيار الطرف.';
+    const effectiveTitle = resolveEffectiveTitle(item, pending);
+    if (!effectiveTitle) {
+      nextErrors[`queue-title-${item.queueId}`] = 'عنوان هذا المستند مطلوب.';
+      nextErrors.title = 'عنوان المستند مطلوب.';
+    }
     if (Object.keys(nextErrors).length > 0) {
       setFieldErrors(nextErrors);
-      setFormError('يرجى تحديد الجهة المرتبطة قبل إعادة المحاولة.');
+      setFormError('يرجى استكمال الحقول المطلوبة قبل إعادة المحاولة.');
+      if (nextErrors.matterId) matterSelectRef.current?.focus();
+      else if (nextErrors.partyId) partySelectRef.current?.focus();
+      else if (pending.length > 1) {
+        document.getElementById(`queue-title-${item.queueId}`)?.focus();
+      } else {
+        titleInputRef.current?.focus();
+      }
       return;
     }
 
@@ -862,7 +875,7 @@ export function DocumentUploadForm({
                           >
                             <IconDocument className="w-6 h-6" />
                             <span className="text-[11px] font-mono mt-0.5">
-                              {isPdfFile(item.file) ? 'PDF' : 'FILE'}
+                              {isPdfFile(item.file) ? 'PDF' : 'ملف'}
                             </span>
                           </div>
                         )}

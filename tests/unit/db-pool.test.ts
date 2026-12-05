@@ -379,4 +379,12 @@ describe('serializePgTransaction (pg@9.0 concurrent query guard)', () => {
       'RELEASE SAVEPOINT sp1',
     ]);
   });
+
+  it('handles dedicated readiness probe connection refusal cleanly without unhandled errors', async () => {
+    process.env.TEST_DATABASE_URL = 'postgresql://lawoffice_user:secret@127.0.0.1:1/lawoffice_test?schema=public';
+    getEnv(true);
+    const res = await checkDatabaseReadiness(200);
+    expect(res.ok).toBe(false);
+    expect(typeof res.error).toBe('string');
+  });
 });

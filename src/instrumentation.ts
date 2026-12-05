@@ -12,7 +12,9 @@ export async function register() {
           );
         }
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : String(err);
+        const { EnvironmentValidationError, redactErrorMessage } = await import('@/lib/env');
+        const message =
+          err instanceof EnvironmentValidationError ? err.message : redactErrorMessage(err);
         process.stderr.write(`[Startup Failure] ${message}\n`);
         process.exit(1);
       }

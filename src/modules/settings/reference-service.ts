@@ -4,6 +4,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import { recordAuditEvent } from '@/lib/audit';
+import { normalizeArabicText } from '@/lib/normalization';
 import {
   claimIdempotencyKey,
   completeIdempotencyKey,
@@ -216,22 +217,9 @@ export async function updateOfficeSettings(
 
         const nextVersion = current.version + 1;
 
-        const updated = await tx.officeSettings.upsert({
+        const updated = await tx.officeSettings.update({
           where: { id: SINGLETON_ID },
-          create: {
-            id: SINGLETON_ID,
-            officeName: input.officeName.trim(),
-            lawyerName: input.lawyerName?.trim() || null,
-            phone: input.phone?.trim() || null,
-            email: input.email?.trim() || null,
-            address: input.address?.trim() || null,
-            taxNumber: input.taxNumber?.trim() || null,
-            currency: 'EGP',
-            timeZone: 'Africa/Cairo',
-            version: nextVersion,
-            updatedById: actor.id,
-          },
-          update: {
+          data: {
             officeName: input.officeName.trim(),
             ...(input.lawyerName !== undefined ? { lawyerName: input.lawyerName?.trim() || null } : {}),
             ...(input.phone !== undefined ? { phone: input.phone?.trim() || null } : {}),
@@ -313,73 +301,93 @@ export async function listReferenceItems(
   }
 
   const prisma = getPrismaClient();
+  const where = includeInactive ? undefined : { isActive: true };
+
+  const [courts, areas, locations] = await Promise.all([
+    !type || type === 'COURT'
+      ? prisma.court.findMany({
+          where,
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+          take: 500,
+        })
+      : Promise.resolve([]),
+    !type || type === 'PRACTICE_AREA'
+      ? prisma.practiceArea.findMany({
+          where,
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+          take: 500,
+        })
+      : Promise.resolve([]),
+    !type || type === 'STORAGE_LOCATION'
+      ? prisma.storageLocation.findMany({
+          where,
+          orderBy: [{ name: 'asc' }, { id: 'asc' }],
+          take: 500,
+        })
+      : Promise.resolve([]),
+  ]);
+
   const results: ReferenceItemDTO[] = [];
 
-  if (!type || type === 'COURT') {
-    const courts = await prisma.court.findMany({
-      where: includeInactive ? undefined : { isActive: true },
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
-      take: 500,
+  for (const c of courts) {
+    results.push({
+      id: c.id,
+      type: 'COURT',
+      name: c.name,
+      code: c.code,
+      circuitTypes: c.circuitTypes,
+      notes: c.notes,
+      isActive: c.isActive,
+      version: c.version,
+      createdAt: c.createdAt.toISOString(),
+      updatedAt: c.updatedAt.toISOString(),
     });
-    for (const c of courts) {
-      results.push({
-        id: c.id,
-        type: 'COURT',
-        name: c.name,
-        code: c.code,
-        circuitTypes: c.circuitTypes,
-        notes: c.notes,
-        isActive: c.isActive,
-        version: c.version,
-        createdAt: c.createdAt.toISOString(),
-        updatedAt: c.updatedAt.toISOString(),
-      });
-    }
   }
 
-  if (!type || type === 'PRACTICE_AREA') {
-    const areas = await prisma.practiceArea.findMany({
-      where: includeInactive ? undefined : { isActive: true },
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
-      take: 500,
+  for (const a of areas) {
+    results.push({
+      id: a.id,
+      type: 'PRACTICE_AREA',
+      name: a.name,
+      code: a.code,
+      notes: a.notes,
+      isActive: a.isActive,
+      version: a.version,
+      createdAt: a.createdAt.toISOString(),
+      updatedAt: a.updatedAt.toISOString(),
     });
-    for (const a of areas) {
-      results.push({
-        id: a.id,
-        type: 'PRACTICE_AREA',
-        name: a.name,
-        code: a.code,
-        notes: a.notes,
-        isActive: a.isActive,
-        version: a.version,
-        createdAt: a.createdAt.toISOString(),
-        updatedAt: a.updatedAt.toISOString(),
-      });
-    }
   }
 
-  if (!type || type === 'STORAGE_LOCATION') {
-    const locations = await prisma.storageLocation.findMany({
-      where: includeInactive ? undefined : { isActive: true },
-      orderBy: [{ name: 'asc' }, { id: 'asc' }],
-      take: 500,
+  for (const l of locations) {
+    results.push({
+      id: l.id,
+      type: 'STORAGE_LOCATION',
+      name: l.name,
+      code: l.code,
+      notes: l.notes,
+      isActive: l.isActive,
+      version: l.version,
+      createdAt: l.createdAt.toISOString(),
+      updatedAt: l.updatedAt.toISOString(),
     });
-    for (const l of locations) {
-      results.push({
-        id: l.id,
-        type: 'STORAGE_LOCATION',
-        name: l.name,
-        code: l.code,
-        notes: l.notes,
-        isActive: l.isActive,
-        version: l.version,
-        createdAt: l.createdAt.toISOString(),
-        updatedAt: l.updatedAt.toISOString(),
-      });
-    }
   }
 
   return results;
+}
+
+function deduplicateCircuitTypes(circuitTypes: string[] | undefined): string[] {
+  if (!circuitTypes || circuitTypes.length === 0) return [];
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const raw of circuitTypes) {
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    const key = normalizeArabicText(trimmed) || trimmed;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(trimmed);
+  }
+  return deduped;
 }
 
 async function getReferenceItemDTO(
@@ -477,7 +485,7 @@ export async function createReferenceItem(
             data: {
               name: input.name.trim(),
               code: input.code?.trim() || null,
-              circuitTypes: input.circuitTypes ?? [],
+              circuitTypes: deduplicateCircuitTypes(input.circuitTypes),
               notes: input.notes?.trim() || null,
               isActive: true,
               version: 1,
@@ -552,7 +560,16 @@ export async function createReferenceItem(
           action: `CREATE_${input.type}`,
           entityType: input.type,
           entityId: createdDTO.id,
-          changedFields: { name: createdDTO.name, code: createdDTO.code },
+          changedFields: {
+            name: createdDTO.name,
+            code: createdDTO.code ?? null,
+            ...(createdDTO.type === 'COURT'
+              ? { circuitTypes: createdDTO.circuitTypes ?? [] }
+              : {}),
+            notes: createdDTO.notes ?? null,
+            isActive: createdDTO.isActive,
+            version: createdDTO.version,
+          },
         });
 
         await completeIdempotencyKey(tx, {
@@ -653,7 +670,7 @@ export async function updateReferenceItem(
             data: {
               name: input.name.trim(),
               ...optionalFields,
-              circuitTypes: input.circuitTypes ?? undefined,
+              circuitTypes: input.circuitTypes !== undefined ? deduplicateCircuitTypes(input.circuitTypes) : undefined,
               isActive: input.isActive,
               version: existing.version + 1,
               updatedById: actor.id,

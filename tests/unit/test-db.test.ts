@@ -1,4 +1,5 @@
 ﻿import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import net from 'node:net';
 import { Client } from 'pg';
 import { createValidatedTestPool, createDedicatedTestDatabase, validateTestEnvironment } from '../helpers/test-db';
 import { EnvironmentValidationError } from '@/lib/env';
@@ -295,11 +296,20 @@ describe('Test Database Isolation & Pool Construction Helpers (Phase A)', () => 
     // 3. Valid bounded name (<= 63 chars) passes regex & env validation
     // (createDedicatedTestDatabase will attempt connection to valid_db_test, confirming validation passed)
     const validBounded = `${'a'.repeat(30)}_test`; // 35 chars
+    const closedPort = await new Promise<number>((resolve, reject) => {
+      const srv = net.createServer();
+      srv.once('error', reject);
+      srv.listen(0, '127.0.0.1', () => {
+        const addr = srv.address();
+        const port = typeof addr === 'object' && addr ? addr.port : 0;
+        srv.close((err) => (err ? reject(err) : resolve(port)));
+      });
+    });
     // Syntax and test-DB naming validation pass; error is thrown only at connection attempt
     let caughtError: unknown;
     try {
       await createDedicatedTestDatabase(validBounded, {
-        TEST_DATABASE_URL: 'postgresql://invalid_host:5432/valid_db_test?connect_timeout=1',
+        TEST_DATABASE_URL: `postgresql://127.0.0.1:${closedPort}/valid_db_test?connect_timeout=1`,
       });
     } catch (err) {
       caughtError = err;

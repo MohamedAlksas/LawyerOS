@@ -43,7 +43,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [layerId] = useState(() => Symbol('tablet-drawer'));
-  const isMaintainer = userRole === 'MAINTAINER';
+  const isOwner = userRole === 'OWNER';
   const prevPathnameRef = useRef(pathname);
   const shouldRestoreFocusRef = useRef(true);
 
@@ -194,7 +194,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const navItemClass = (active: boolean) =>
     `flex items-center gap-2.5 px-3 py-2.5 text-sm transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1 ${
       active
-        ? 'bg-[#E9F2F5] text-[#14566B] border-r-4 border-[#14566B] font-bold rounded-l-[4px]'
+        ? 'bg-[#E9F2F5] text-[#14566B] border-s-4 border-[#14566B] font-bold rounded-e-[4px]'
         : 'text-[#4D606A] hover:bg-[#F4F6F7] hover:text-[#172A35] font-medium rounded-[4px]'
     }`;
 
@@ -237,7 +237,6 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
               onClick={handleClose}
               className="flex items-center justify-center w-11 h-11 rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] min-w-[44px] transition-colors"
             >
-              <span className="sr-only">إغلاق القائمة</span>
               <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
               </svg>
@@ -256,7 +255,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
               <span>الرئيسية</span>
             </Link>
 
-            {!isMaintainer && (
+            {isOwner && (
               <>
                 <Link
                   href="/today"

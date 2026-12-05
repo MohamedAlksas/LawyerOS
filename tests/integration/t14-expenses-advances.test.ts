@@ -656,4 +656,296 @@ describe('T14 Integration Tests: Reimbursable Matter Expenses & Client Advances 
     const overview = await listFinanceOverview(owner, { matterId: matter1Id });
     expect(overview.selectedMatterSummary?.matterId).toBe(matter1Id);
   });
+
+  it('Audit hardening: concurrent cross-matter CASH tx do not deadlock, DRAFT->POSTED negative advance fails, receipt feesRemainingAfterPiastres is accurate, and 50/50 MIXED untyped lines succeed', async () => {
+    const prisma = getPrismaClient();
+
+    // 1. Concurrent CASH transactions on two distinct matters complete without 40P01 deadlock
+    const concurrentResults = await Promise.all([
+      receiveClientAdvance(owner, {
+        kind: 'ADVANCE_RECEIPT',
+        matterId: matter1Id,
+        clientMatterPartyId: matter1ClientAMpId,
+        transactionDate: '2026-12-05',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '100000',
+        idempotencyKey: `t14-conc-m1-${crypto.randomUUID()}`,
+      }),
+      receiveClientAdvance(owner, {
+        kind: 'ADVANCE_RECEIPT',
+        matterId: matter2Id,
+        clientMatterPartyId: matter2ClientBMpId,
+        transactionDate: '2026-12-05',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '100000',
+        idempotencyKey: `t14-conc-m2-${crypto.randomUUID()}`,
+      }),
+    ]);
+    expect(concurrentResults).toHaveLength(2);
+    // matter1ClientAMpId still has unpaid fees > 0; receipt snapshot must NOT hardcode '0'
+    const m1SummaryAfterAdv = await getMatterFinanceSummary(owner, matter1Id);
+    expect(concurrentResults[0].receipt.headerSnapshot.feesRemainingAfterPiastres).toBe(
+      m1SummaryAfterAdv.feesDuePiastres
+    );
+    expect(BigInt(concurrentResults[0].receipt.headerSnapshot.feesRemainingAfterPiastres)).toBeGreaterThan(0n);
+
+    // 2. 50/50 MIXED split with untyped explicit DEBIT lines succeeds
+    const splitRes = await recordMatterExpense(owner, {
+      kind: 'REIMBURSABLE_EXPENSE',
+      matterId: matter1Id,
+      clientMatterPartyId: matter1ClientAMpId,
+      expenseDate: '2026-12-05',
+      paymentMethod: 'CASH',
+      category: 'COURT_FEES',
+      description: 'رسوم 50/50 بدون accountType',
+      totalAmountPiastres: '20000',
+      fundingMode: 'MIXED',
+      advancePartPiastres: '10000',
+      lawyerPartPiastres: '10000',
+      lines: [
+        { side: 'DEBIT', amountPiastres: '10000' },
+        { side: 'DEBIT', amountPiastres: '10000' },
+        { side: 'CREDIT', amountPiastres: '20000' },
+      ],
+      idempotencyKey: `t14-split5050-${crypto.randomUUID()}`,
+    });
+    expect(splitRes.transaction.id).toBeTruthy();
+
+    // 3. DRAFT -> POSTED transition that would make CLIENT_ADVANCE negative is rejected by DB trigger
+    const advAcct = await prisma.moneyAccount.findFirstOrThrow({
+      where: { type: 'CLIENT_ADVANCE', matterId: matter2Id, clientMatterPartyId: matter2ClientBMpId },
+    });
+    const cashAcct = await prisma.moneyAccount.findFirstOrThrow({
+      where: { type: 'CASH_CLEARING', cashMethod: 'CASH' },
+    });
+    const draftTx = await prisma.moneyTransaction.create({
+      data: {
+        kind: 'ADVANCE_SPEND',
+        status: 'DRAFT',
+        transactionDate: new Date('2026-12-05T00:00:00.000Z'),
+        totalAmountPiastres: 999_999_999n,
+        paymentMethod: 'CASH',
+        description: 'محاولة سحب مفرط عبر مسودة',
+        matterId: matter2Id,
+        createdById: owner.id,
+        lines: {
+          create: [
+            {
+              accountId: advAcct.id,
+              side: 'DEBIT',
+              amountPiastres: 999_999_999n,
+              matterId: matter2Id,
+              clientMatterPartyId: matter2ClientBMpId,
+            },
+            {
+              accountId: cashAcct.id,
+              side: 'CREDIT',
+              amountPiastres: 999_999_999n,
+            },
+          ],
+        },
+      },
+    });
+    await expect(
+      prisma.moneyTransaction.update({
+        where: { id: draftTx.id },
+        data: { status: 'POSTED', postedById: owner.id, postedAt: new Date() },
+      })
+    ).rejects.toThrow();
+
+    // 4. Reversing a REFUND of ADVANCE_RECEIPT restores spendable balance in DB trigger & statement,
+    //    and reversed LAWYER expense shows remainingPiastres === '0' in listFinanceOverview
+    const advReceiptTx = await receiveClientAdvance(owner, {
+      kind: 'ADVANCE_RECEIPT',
+      matterId: matter2Id,
+      clientMatterPartyId: matter2ClientBMpId,
+      transactionDate: '2026-12-05',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      description: 'دفعة مقدمة لاختبار عكس رد الدفعة',
+      idempotencyKey: `t14-rev-ref-adv-${crypto.randomUUID()}`,
+    });
+
+    const summaryBeforeRefund = await getMatterFinanceSummary(owner, matter2Id);
+    const advAvailBeforeRefund = BigInt(summaryBeforeRefund.advanceAvailablePiastres);
+
+    const advReceiptDebitLine = await prisma.moneyLine.findFirstOrThrow({
+      where: {
+        transactionId: advReceiptTx.transaction.id,
+        side: 'CREDIT',
+        account: { type: 'CLIENT_ADVANCE' },
+      },
+    });
+    const m2AdvAcct = await prisma.moneyAccount.findFirstOrThrow({
+      where: { type: 'CLIENT_ADVANCE', matterId: matter2Id, clientMatterPartyId: matter2ClientBMpId },
+    });
+
+    // Post a REFUND of the advance receipt (40000) via SQL DRAFT -> POSTED
+    const refundTxId = crypto.randomUUID();
+    const refundAdvLineId = crypto.randomUUID();
+    await prisma.$transaction(async (tx) => {
+      await tx.moneyTransaction.create({
+        data: {
+          id: refundTxId,
+          kind: 'REFUND',
+          status: 'DRAFT',
+          transactionDate: new Date('2026-12-05T00:00:00.000Z'),
+          totalAmountPiastres: 40000n,
+          paymentMethod: 'CASH',
+          description: 'رد جزء من الدفعة المقدمة',
+          reason: 'رد جزء من الدفعة للموكل',
+          matterId: matter2Id,
+          refundOfId: advReceiptTx.transaction.id,
+          createdById: owner.id,
+          lines: {
+            create: [
+              {
+                id: refundAdvLineId,
+                accountId: m2AdvAcct.id,
+                side: 'DEBIT',
+                amountPiastres: 40000n,
+                matterId: matter2Id,
+                clientMatterPartyId: matter2ClientBMpId,
+                originalLineId: advReceiptDebitLine.id,
+              },
+              {
+                accountId: cashAcct.id,
+                side: 'CREDIT',
+                amountPiastres: 40000n,
+              },
+            ],
+          },
+        },
+      });
+      await tx.moneyTransaction.update({
+        where: { id: refundTxId },
+        data: { status: 'POSTED', postedById: owner.id, postedAt: new Date() },
+      });
+    });
+
+    // Now reverse that REFUND so the full 40000 becomes spendable again in PostgreSQL trigger & TS service
+    const reverseRefundTxId = crypto.randomUUID();
+    await prisma.$transaction(async (tx) => {
+      await tx.moneyTransaction.create({
+        data: {
+          id: reverseRefundTxId,
+          kind: 'REVERSAL',
+          status: 'DRAFT',
+          transactionDate: new Date('2026-12-05T00:00:00.000Z'),
+          totalAmountPiastres: 40000n,
+          paymentMethod: 'CASH',
+          description: 'عكس رد الدفعة المقدمة',
+          reason: 'خطأ في الرد',
+          matterId: matter2Id,
+          reversalOfId: refundTxId,
+          createdById: owner.id,
+          lines: {
+            create: [
+              {
+                accountId: m2AdvAcct.id,
+                side: 'CREDIT',
+                amountPiastres: 40000n,
+                matterId: matter2Id,
+                clientMatterPartyId: matter2ClientBMpId,
+                originalLineId: refundAdvLineId,
+              },
+              {
+                accountId: cashAcct.id,
+                side: 'DEBIT',
+                amountPiastres: 40000n,
+              },
+            ],
+          },
+        },
+      });
+      await tx.moneyTransaction.update({
+        where: { id: reverseRefundTxId },
+        data: { status: 'POSTED', postedById: owner.id, postedAt: new Date() },
+      });
+    });
+
+    const summaryAfterReverseRefund = await getMatterFinanceSummary(owner, matter2Id);
+    expect(BigInt(summaryAfterReverseRefund.advanceAvailablePiastres)).toBe(advAvailBeforeRefund);
+
+    // Spend the restored advance (proves trg_advance_application_bounds ignores reversed REFUNDs)
+    const spendRestoredRes = await recordMatterExpense(owner, {
+      kind: 'ADVANCE_SPEND',
+      matterId: matter2Id,
+      clientMatterPartyId: matter2ClientBMpId,
+      expenseDate: '2026-12-05',
+      paymentMethod: 'CASH',
+      category: 'COURT_FEES',
+      description: 'صرف من دفعة أُعيد رصيدها بعكس الرد',
+      totalAmountPiastres: advAvailBeforeRefund.toString(),
+      idempotencyKey: `t14-spend-after-rev-ref-${crypto.randomUUID()}`,
+    });
+    expect(spendRestoredRes.transaction.id).toBeTruthy();
+
+    const m2Statement = await getClientStatement(owner, {
+      matterId: matter2Id,
+      clientMatterPartyId: matter2ClientBMpId,
+    });
+    expect(m2Statement.reconciled).toBe(true);
+
+    // Reversed LAWYER expense reports remainingPiastres === '0' in listFinanceOverview transactions
+    const revExpRes = await recordMatterExpense(owner, {
+      kind: 'REIMBURSABLE_EXPENSE',
+      matterId: matter2Id,
+      clientMatterPartyId: matter2ClientBMpId,
+      expenseDate: '2026-12-05',
+      paymentMethod: 'CASH',
+      category: 'PHOTOCOPY_PRINTING',
+      description: 'مصروف سيتم عكسه',
+      totalAmountPiastres: '15000',
+      fundingMode: 'LAWYER',
+      idempotencyKey: `t14-rev-lawyer-exp-${crypto.randomUUID()}`,
+    });
+    const m2ExpRecvAcct = await prisma.moneyAccount.findFirstOrThrow({
+      where: { type: 'EXPENSE_RECEIVABLE', matterId: matter2Id, clientMatterPartyId: matter2ClientBMpId },
+    });
+    const revLawyerExpTxId = crypto.randomUUID();
+    await prisma.$transaction(async (tx) => {
+      await tx.moneyTransaction.create({
+        data: {
+          id: revLawyerExpTxId,
+          kind: 'REVERSAL',
+          status: 'DRAFT',
+          transactionDate: new Date('2026-12-05T00:00:00.000Z'),
+          totalAmountPiastres: 15000n,
+          paymentMethod: 'CASH',
+          description: 'عكس مصروف محامي',
+          reason: 'إلغاء القيد',
+          matterId: matter2Id,
+          reversalOfId: revExpRes.transaction.id,
+          createdById: owner.id,
+          lines: {
+            create: [
+              {
+                accountId: m2ExpRecvAcct.id,
+                side: 'CREDIT',
+                amountPiastres: 15000n,
+                matterId: matter2Id,
+                clientMatterPartyId: matter2ClientBMpId,
+              },
+              {
+                accountId: cashAcct.id,
+                side: 'DEBIT',
+                amountPiastres: 15000n,
+              },
+            ],
+          },
+        },
+      });
+      await tx.moneyTransaction.update({
+        where: { id: revLawyerExpTxId },
+        data: { status: 'POSTED', postedById: owner.id, postedAt: new Date() },
+      });
+    });
+
+    const m2OverviewAfterRev = await listFinanceOverview(owner, { matterId: matter2Id });
+    const reversedExpenseTxRow = m2OverviewAfterRev.recentTransactions.find(
+      (t) => t.id === revExpRes.transaction.id
+    );
+    expect(reversedExpenseTxRow?.expenses[0]?.remainingPiastres).toBe('0');
+  });
 });

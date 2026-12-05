@@ -41,6 +41,7 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
 
   const reviewId = readParam(params, 'review') || undefined;
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+  const canWriteClientData = authorize(actor, 'WRITE_CLIENT_DATA');
 
   let initialDeadlines: DeadlineDTO[] = [];
   let selectableMatters: SelectableMatterOptionDTO[] = [];
@@ -103,6 +104,7 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
         initialDeadlines={initialDeadlines}
         selectableMatters={selectableMatters}
         canReadDocuments={canReadDocuments}
+        isReadOnly={!canWriteClientData}
         initialDocumentsByMatter={initialDocumentsByMatter}
         documentsLoadError={documentsLoadError}
         initialError={initialError}

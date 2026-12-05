@@ -178,12 +178,14 @@ export function MatterListClient({
   const hidePrivateResults = useCallback(() => {
     clearSearchSessionStore();
     cancelMatterSearch();
+    appliedQueryRef.current = '';
     setQuery('');
     setSelectedClient(undefined);
     setClientsList([]);
     setClientPickerQuery('');
     setMatters([]);
     setTotalCount(0);
+    setTotalPages(1);
     setIsLoading(false);
     closeClientPicker();
     window.dispatchEvent(new Event('lawoffice:recheck-session'));
@@ -340,7 +342,7 @@ export function MatterListClient({
       window.removeEventListener('popstate', onHistory);
     };
   }, [cancelClientSearch, cancelMatterSearch, closeClientPicker, fetchClientOptions, fetchMatters, initialCourtId, initialIncludeArchived,
-    initialIncompleteData, initialKind, initialLimit, initialMatters.length, initialPage, initialStatus, sessionId, syncHistory]);
+    initialIncompleteData, initialKind, initialLimit, initialPage, initialStatus, sessionId, syncHistory]);
 
   const handleSearchSubmit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -738,7 +740,10 @@ export function MatterListClient({
         <ErrorContainer
           title="تعذر تحميل ملفات القضايا"
           message={error}
-          onRetry={() => fetchMatters(query, view, selectedClient)}
+          onRetry={() => {
+            appliedQueryRef.current = query;
+            return fetchMatters(query, view, selectedClient);
+          }}
           headingLevel="h2"
         />
       ) : matters.length === 0 ? (

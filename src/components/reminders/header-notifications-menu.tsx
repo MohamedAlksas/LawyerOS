@@ -68,6 +68,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
   const buttonRef = useRef<HTMLButtonElement>(null);
   const abortRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
+  const markReadMutexRef = useRef(false);
 
   const runFetch = useCallback((controller: AbortController, seq: number) => {
     fetchInboxPreview(controller.signal)
@@ -207,7 +208,8 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
   };
 
   const handleMarkRead = async (item: InboxItemDTO) => {
-    if (markingId || item.isRead) return;
+    if (markReadMutexRef.current || markingId || item.isRead) return;
+    markReadMutexRef.current = true;
     setMarkError(null);
     setMarkingId(item.id);
     try {
@@ -245,6 +247,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
     } catch {
       setMarkError('تعذر الاتصال بالخادم لتأشير التنبيه كمقروء.');
     } finally {
+      markReadMutexRef.current = false;
       setMarkingId(null);
     }
   };

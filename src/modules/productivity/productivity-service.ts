@@ -1,4 +1,5 @@
 ﻿import type { Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
@@ -255,9 +256,9 @@ const agendaTaskIncludeConfig = {
       title: true,
       paperLocation: { select: { name: true } },
       parties: {
-        where: { role: 'CLIENT' as const },
+        where: { role: 'CLIENT' as const, party: { archivedAt: null } },
         select: { party: { select: { name: true } } },
-        orderBy: { isPrimaryContact: 'desc' as const },
+        orderBy: [{ isPrimaryContact: 'desc' as const }, { createdAt: 'asc' as const }, { id: 'asc' as const }],
       },
     },
   },
@@ -477,7 +478,8 @@ export async function createTask(
   const normTime = validateOptionalCalendarTime(dueDateStr, input.dueTime, 'dueTime');
   const details = input.details?.trim() || null;
   const priority = input.priority ?? 'NORMAL';
-  const cairoToday = getCairoTodayDateString(opts?.now);
+  const now = opts?.now ?? new Date();
+  const cairoToday = getCairoTodayDateString(now);
 
   const intent = {
     title: input.title,
@@ -595,22 +597,27 @@ export async function createTask(
       });
 
       if (dueDateStr) {
-        await enqueueSourceReminderJob(tx, {
-          sourceType: 'Task',
-          sourceId: created.id,
-          sourceVersion: created.version,
-          eventDateYmd: dueDateStr,
-          deduplicationKey: `task_reminder_${created.id}_v${created.version}`,
-          payload: {
-            taskId: created.id,
-            matterId: effectiveMatterId,
-            proceedingId: effectiveProceedingId,
-            dueDate: dueDateStr,
-            dueTime: normTime,
+        await enqueueSourceReminderJob(
+          tx,
+          {
+            sourceType: 'Task',
+            sourceId: created.id,
             sourceVersion: created.version,
-            recipientUserId: actor.id,
+            eventDateYmd: dueDateStr,
+            deduplicationKey: `task_reminder_${created.id}_v${created.version}`,
+            payload: {
+              taskId: created.id,
+              matterId: effectiveMatterId,
+              proceedingId: effectiveProceedingId,
+              dueDate: dueDateStr,
+              dueTime: normTime,
+              sourceVersion: created.version,
+              recipientUserId: actor.id,
+            },
           },
-        });
+          undefined,
+          now
+        );
       }
 
       await recordAuditEvent(
@@ -735,7 +742,8 @@ export async function updateTask(
                 recipientUserId: actor.id,
               },
             },
-            enabledTaskRules
+            enabledTaskRules,
+            now
           );
         }
       }
@@ -927,9 +935,14 @@ export async function getTask(
   opts?: { now?: Date }
 ): Promise<TaskItemDTO> {
   assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  const validTaskId = parseOrThrow(
+    z.string().uuid('معرف المهمة غير صالح.'),
+    taskId,
+    'معرف المهمة غير صالح.'
+  );
 
   const row = await prisma.task.findUnique({
-    where: { id: taskId },
+    where: { id: validTaskId },
     include: taskItemIncludeConfig,
   });
   if (!row) {
@@ -1118,9 +1131,9 @@ export async function listAgenda(
             title: true,
             paperLocation: { select: { name: true } },
             parties: {
-              where: { role: 'CLIENT' as const },
+              where: { role: 'CLIENT' as const, party: { archivedAt: null } },
               select: { party: { select: { name: true } } },
-              orderBy: { isPrimaryContact: 'desc' as const },
+              orderBy: [{ isPrimaryContact: 'desc' as const }, { createdAt: 'asc' as const }, { id: 'asc' as const }],
             },
           },
         },
@@ -1141,9 +1154,9 @@ export async function listAgenda(
         title: true,
         paperLocation: { select: { name: true } },
         parties: {
-          where: { role: 'CLIENT' as const },
+          where: { role: 'CLIENT' as const, party: { archivedAt: null } },
           select: { party: { select: { name: true } } },
-          orderBy: { isPrimaryContact: 'desc' as const },
+          orderBy: [{ isPrimaryContact: 'desc' as const }, { createdAt: 'asc' as const }, { id: 'asc' as const }],
         },
       },
     },
@@ -1382,6 +1395,7 @@ export async function listAgenda(
     const counts = await prisma.jobRun.groupBy({
       by: ['sourceId'],
       where: {
+        jobType: 'REMINDER_DELIVERY',
         sourceType: 'Deadline',
         sourceId: { in: rawDeadlines.map((d) => d.id) },
         status: 'PENDING',
@@ -1551,8 +1565,10 @@ export async function getTodayOverview(
   const weekStartUtc = parseCalendarDateToUtcDate(weekRange.startDate)!;
   const weekEndUtc = parseCalendarDateToUtcDate(weekRange.endDate)!;
 
+  // Batch in 2 waves so concurrent queries stay within the 10-connection pool.
+  const agenda = await listAgenda(actor, { view: 'today', anchorDate: cairoToday }, { now });
+
   const [
-    agenda,
     hearingsCount,
     confirmedDeadlinesCount,
     tasksCount,
@@ -1564,7 +1580,6 @@ export async function getTodayOverview(
     failedRemindersCount,
     workerHeartbeat,
   ] = await Promise.all([
-    listAgenda(actor, { view: 'today', anchorDate: cairoToday }, { now }),
     prisma.hearing.count({
       where: {
         status: 'SCHEDULED',

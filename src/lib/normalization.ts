@@ -1,4 +1,12 @@
 /**
+ * Strips invisible BiDi directional and zero-width formatting characters.
+ */
+export function stripBidiMarks(input: string): string {
+  if (!input) return '';
+  return input.replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
+}
+
+/**
  * Normalizes Eastern Arabic-Indic digits (٠-٩) and Persian digits (۰-۹) to standard ASCII (0-9).
  * Preserves leading zeroes and does not strip non-digit characters.
  */
@@ -25,8 +33,7 @@ export function normalizeArabicDigits(input: string): string {
  */
 export function normalizeArabicText(input: string): string {
   if (!input) return '';
-  return normalizeArabicDigits(input)
-    .replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '') // Invisible directional/zero-width marks
+  return stripBidiMarks(normalizeArabicDigits(input))
     .replace(/[\u064B-\u065F\u0670]/g, '') // Tashkeel
     .replace(/\u0640/g, '')                 // Tatweel
     .replace(/[أإآٱ]/g, 'ا')                 // Alef variants

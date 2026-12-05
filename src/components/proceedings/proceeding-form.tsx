@@ -1222,7 +1222,7 @@ export function ProceedingForm({
                     .filter((mp) => includedPartyIds.has(mp.id))
                     .map((mp) => {
                       const currentCap = partyCapacities[mp.id] || {
-                        legalCapacity: 'OTHER' as ProceedingLegalCapacity,
+                        legalCapacity: '' as const,
                         capacityText: '',
                       };
 
@@ -1253,8 +1253,8 @@ export function ProceedingForm({
                                     setPartyCapacities((prev) => ({
                                       ...prev,
                                       [mp.id]: {
-                                        ...prev[mp.id],
-                                        legalCapacity: e.target.value as ProceedingLegalCapacity,
+                                        legalCapacity: e.target.value as ProceedingLegalCapacity | '',
+                                        capacityText: prev[mp.id]?.capacityText ?? '',
                                       },
                                     }))
                                   }
@@ -1286,7 +1286,7 @@ export function ProceedingForm({
                                   setPartyCapacities((prev) => ({
                                     ...prev,
                                     [mp.id]: {
-                                      ...prev[mp.id],
+                                      legalCapacity: prev[mp.id]?.legalCapacity ?? '',
                                       capacityText: e.target.value,
                                     },
                                   }))

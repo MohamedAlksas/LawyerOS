@@ -22,7 +22,11 @@ foreach ($config in @('package.json', 'tsconfig.json')) {
 if (-not $GraphifyExecutable) {
     $command = Get-Command graphify -ErrorAction SilentlyContinue
     if ($command) { $GraphifyExecutable = $command.Source }
-    else { $GraphifyExecutable = Join-Path $env:USERPROFILE '.local/bin/graphify.exe' }
+    else {
+        $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { [Environment]::GetFolderPath('UserProfile') }
+        $exeName = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'graphify.exe' } else { 'graphify' }
+        $GraphifyExecutable = Join-Path $homeDir ('.local/bin/' + $exeName)
+    }
 }
 if (-not (Test-Path -LiteralPath $GraphifyExecutable -PathType Leaf)) {
     throw 'Graphify CLI not found. Follow docs/GRAPHIFY.md to install the pinned release.'

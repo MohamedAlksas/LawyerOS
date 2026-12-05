@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { expect, test } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
+import { deleteAuditEventsForTest } from '../helpers/test-db';
 import {
   approveFeeAgreement,
   postTransaction,
@@ -34,7 +36,7 @@ test.describe('T14 E2E: Reimbursable Matter Expenses & Client Advances (S11 RTL)
   let readyDocId: string;
   let partyId: string;
 
-  test.beforeAll(async () => {
+  test.beforeEach(async () => {
     setupTestEncryptionKeys();
     const prisma = getPrismaClient();
     const suffix = crypto.randomUUID().slice(0, 8);
@@ -131,15 +133,23 @@ test.describe('T14 E2E: Reimbursable Matter Expenses & Client Advances (S11 RTL)
     });
   });
 
-  test.afterAll(async () => {
+  test.afterEach(async () => {
     const prisma = getPrismaClient();
-    await cleanupMatterFixtures(prisma, [matterId]).catch(() => {});
-    await prisma.party.deleteMany({ where: { id: partyId } }).catch(() => {});
-    if (owner?.id) {
-      await prisma.idempotencyRecord.deleteMany({ where: { actorId: owner.id } }).catch(() => {});
-      await prisma.auditEvent.deleteMany({ where: { userId: owner.id } }).catch(() => {});
-      await deleteT04Owner(owner.id).catch(() => {});
+    if (matterId) {
+      await cleanupMatterFixtures(prisma, [matterId]);
     }
+    if (partyId) {
+      await prisma.party.deleteMany({ where: { id: partyId } });
+    }
+    if (owner?.id) {
+      await prisma.idempotencyRecord.deleteMany({ where: { actorId: owner.id } });
+      await deleteAuditEventsForTest(prisma, { userId: owner.id });
+      await deleteT04Owner(owner.id);
+    }
+  });
+
+  test.afterAll(async () => {
+    await closeDbPool();
   });
 
   test('T14-TC-01..03 & T14-TC-05: lawyer expense, reimbursement, advance receipt/spend, mixed funding with evidence, no office expense', async ({
@@ -275,13 +285,8 @@ test.describe('T14 E2E: Reimbursable Matter Expenses & Client Advances (S11 RTL)
 
     // Keyboard Tab focus & visible focus check
     const tabbed = await tabToTestId(page, 'toggle-record-expense-button', 30);
-    if (tabbed) {
-      await expectVisibleFocus(page, page.getByTestId('toggle-record-expense-button'));
-    } else {
-      await page.keyboard.press('Tab');
-      const activeTag = await page.evaluate(() => document.activeElement?.tagName ?? '');
-      expect(activeTag.length).toBeGreaterThan(0);
-    }
+    expect(tabbed).toBe(true);
+    await expectVisibleFocus(page, page.getByTestId('toggle-record-expense-button'));
 
     const storageSnap = await snapshotStorage(page);
     const cookies = await page.context().cookies();

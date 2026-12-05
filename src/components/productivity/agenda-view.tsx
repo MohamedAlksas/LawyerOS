@@ -503,7 +503,7 @@ export function AgendaView({
       `}</style>
 
       {/* Formal Word-Style Black & White Print Document */}
-      {agenda && (
+      {agenda && !loadError && (
         <div className="hidden print:block text-black bg-white space-y-6">
           {/* Formal Letterhead Header */}
           <div className="border-b-2 border-black pb-3 flex items-start justify-between gap-4">
@@ -739,7 +739,7 @@ export function AgendaView({
           <button
             type="button"
             data-testid="agenda-print-button"
-            disabled={isLoading || !agenda}
+            disabled={isLoading || !agenda || Boolean(loadError)}
             onClick={() => window.print()}
             className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
           >

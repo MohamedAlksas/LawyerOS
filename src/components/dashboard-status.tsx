@@ -29,6 +29,35 @@ async function probeHealthReady(signal: AbortSignal) {
   }
 }
 
+function startHealthProbe(
+  abortRef: React.MutableRefObject<AbortController | null>,
+  onSuccess: () => void,
+  onError: (message: string) => void
+) {
+  abortRef.current?.abort();
+  const controller = new AbortController();
+  abortRef.current = controller;
+
+  probeHealthReady(controller.signal)
+    .then(() => {
+      if (!controller.signal.aborted && abortRef.current === controller) {
+        onSuccess();
+      }
+    })
+    .catch(() => {
+      if (!controller.signal.aborted && abortRef.current === controller) {
+        onError('تعذر تحميل بيانات لوحة المتابعة. يرجى التحقق من الاتصال والمحاولة مجدداً.');
+      }
+    })
+    .finally(() => {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+    });
+
+  return controller;
+}
+
 export function DashboardStatus({
   actorEmail,
   canReadClientData = false,
@@ -39,53 +68,28 @@ export function DashboardStatus({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
 
-  const executeStatusCheck = useCallback(async () => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
+  const executeStatusCheck = useCallback(() => {
     setStatus('loading');
     setErrorMessage(null);
-    try {
-      await probeHealthReady(controller.signal);
-      if (!controller.signal.aborted && abortRef.current === controller) {
-        setStatus('settled');
-      }
-    } catch {
-      if (!controller.signal.aborted && abortRef.current === controller) {
+    startHealthProbe(
+      abortRef,
+      () => setStatus('settled'),
+      (msg) => {
         setStatus('error');
-        setErrorMessage('تعذر تحميل بيانات لوحة المتابعة. يرجى التحقق من الاتصال والمحاولة مجدداً.');
+        setErrorMessage(msg);
       }
-    } finally {
-      if (abortRef.current === controller) {
-        abortRef.current = null;
-      }
-    }
+    );
   }, []);
 
   useEffect(() => {
-    abortRef.current?.abort();
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    probeHealthReady(controller.signal)
-      .then(() => {
-        if (!controller.signal.aborted && abortRef.current === controller) {
-          setStatus('settled');
-        }
-      })
-      .catch(() => {
-        if (!controller.signal.aborted && abortRef.current === controller) {
-          setStatus('error');
-          setErrorMessage('تعذر تحميل بيانات لوحة المتابعة. يرجى التحقق من الاتصال والمحاولة مجدداً.');
-        }
-      })
-      .finally(() => {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-        }
-      });
-
+    const controller = startHealthProbe(
+      abortRef,
+      () => setStatus('settled'),
+      (msg) => {
+        setStatus('error');
+        setErrorMessage(msg);
+      }
+    );
     return () => {
       controller.abort();
     };

@@ -176,10 +176,19 @@ export function MatterDetailClient({
   const [actionMessage, setActionMessage] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
+  const lifecycleDraft = useFormDraft<LifecycleOp>(ownerId, `/matters/${initialMatter.id}`);
+  const pendingLifecycleOpRef = useRef<LifecycleOp | null>(lifecycleDraft.restored ?? null);
+  const [pendingLifecycleOp, setPendingLifecycleOp] = useState<LifecycleOp | null>(lifecycleDraft.restored ?? null);
+
   // Matter Archive/Reopen State
   const [showArchiveMatterModal, setShowArchiveMatterModal] = useState(false);
   const [showReopenMatterModal, setShowReopenMatterModal] = useState(false);
-  const [matterLifecycleReason, setMatterLifecycleReason] = useState('');
+  const [matterLifecycleReason, setMatterLifecycleReason] = useState(() =>
+    lifecycleDraft.restored &&
+    (lifecycleDraft.restored.kind === 'archiveMatter' || lifecycleDraft.restored.kind === 'reopenMatter')
+      ? lifecycleDraft.restored.payload.reason
+      : ''
+  );
   const [isLifecycleSubmitting, setIsLifecycleSubmitting] = useState(false);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
   const [lifecycleSessionExpired, setLifecycleSessionExpired] = useState(false);
@@ -187,7 +196,12 @@ export function MatterDetailClient({
   // Proceeding Archive/Reopen State
   const [selectedProceedingForLifecycle, setSelectedProceedingForLifecycle] = useState<ProceedingSummaryDTO | null>(null);
   const [proceedingLifecycleAction, setProceedingLifecycleAction] = useState<'archive' | 'reopen' | null>(null);
-  const [proceedingLifecycleReason, setProceedingLifecycleReason] = useState('');
+  const [proceedingLifecycleReason, setProceedingLifecycleReason] = useState(() =>
+    lifecycleDraft.restored &&
+    (lifecycleDraft.restored.kind === 'archiveProceeding' || lifecycleDraft.restored.kind === 'reopenProceeding')
+      ? lifecycleDraft.restored.payload.reason
+      : ''
+  );
   const [isProceedingLifecycleSubmitting, setIsProceedingLifecycleSubmitting] = useState(false);
   const [proceedingLifecycleError, setProceedingLifecycleError] = useState<string | null>(null);
 
@@ -237,10 +251,6 @@ export function MatterDetailClient({
         };
         description: string;
       };
-
-  const lifecycleDraft = useFormDraft<LifecycleOp>(ownerId, `/matters/${initialMatter.id}`);
-  const pendingLifecycleOpRef = useRef<LifecycleOp | null>(lifecycleDraft.restored ?? null);
-  const [pendingLifecycleOp, setPendingLifecycleOp] = useState<LifecycleOp | null>(lifecycleDraft.restored ?? null);
 
   function updatePendingLifecycleOp(operation: LifecycleOp | null) {
     if (!lifecycleDraft.isCurrent()) return;
@@ -418,6 +428,7 @@ export function MatterDetailClient({
     isLifecycleSubmitting ||
       isProceedingLifecycleSubmitting ||
       isAssocSubmitting ||
+      pendingLifecycleOp ||
       isSubmittingParty ||
       isSubmittingPoa
   );
@@ -761,12 +772,14 @@ export function MatterDetailClient({
       }
       setMatter((prev) => ({
         ...prev,
+        version: prev.version + 1,
         parties: prev.parties?.filter((p) => p.id !== op.targetId),
       }));
       router.refresh();
       setActionMessage('تمت إزالة الطرف من الملف بنجاح.');
     } catch (err: unknown) {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
+        pendingAssocOpRef.current = op;
         setPendingAssocOp(op);
       }
       setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
@@ -877,6 +890,7 @@ export function MatterDetailClient({
       setActionMessage('تم تحديث جهة الاتصال الأساسية بنجاح.');
     } catch (err: unknown) {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
+        pendingAssocOpRef.current = op;
         setPendingAssocOp(op);
       }
       setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
@@ -1025,6 +1039,7 @@ export function MatterDetailClient({
       setActionMessage('تم ربط التوكيل بالملف بنجاح.');
     } catch (err: unknown) {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
+        pendingAssocOpRef.current = op;
         setPendingAssocOp(op);
       }
       setPoaActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
@@ -1126,6 +1141,7 @@ export function MatterDetailClient({
       setActionMessage('تم إلغاء ربط التوكيل بنجاح.');
     } catch {
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
+        pendingAssocOpRef.current = op;
         setPendingAssocOp(op);
       }
       setActionError('حدث خطأ أثناء إلغاء الربط.');
@@ -1240,6 +1256,7 @@ export function MatterDetailClient({
       setActionMessage('تمت أرشفة ملف القضية بنجاح.');
       router.refresh();
     } catch (err: unknown) {
+      if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
       setLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
     } finally {
@@ -1332,6 +1349,7 @@ export function MatterDetailClient({
       setActionMessage('تمت إعادة فتح ملف القضية بنجاح.');
       router.refresh();
     } catch (err: unknown) {
+      if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
       setLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
     } finally {
@@ -1428,6 +1446,7 @@ export function MatterDetailClient({
       setActionMessage('تمت أرشفة القيد القضائي بنجاح.');
       router.refresh();
     } catch (err: unknown) {
+      if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
       setProceedingLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
     } finally {
@@ -1528,6 +1547,7 @@ export function MatterDetailClient({
       setActionMessage('تمت إعادة فتح القيد القضائي بنجاح.');
       router.refresh();
     } catch (err: unknown) {
+      if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
       setProceedingLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
     } finally {
@@ -1822,6 +1842,7 @@ export function MatterDetailClient({
                 setAssocSessionExpired(false);
                 setPartyActionError(null);
                 setPoaActionError(null);
+                setActionError(null);
               }}
               data-testid="assoc-session-reset-button"
               className="px-3 py-1.5 border border-amber-400 text-amber-900 bg-white text-xs font-semibold rounded-[6px] hover:bg-amber-100 transition-colors min-h-[44px]"
@@ -1862,6 +1883,7 @@ export function MatterDetailClient({
                 setAssocSessionExpired(false);
                 setPartyActionError(null);
                 setPoaActionError(null);
+                setActionError(null);
               }}
               data-testid="assoc-operation-reset-button"
               className="px-3 py-1.5 bg-white border border-sky-400 text-sky-900 text-xs font-semibold rounded-[6px] min-h-[44px]"

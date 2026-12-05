@@ -16,6 +16,7 @@ import {
   createReferenceItemAction,
   updateReferenceItemAction,
   getOfficeSettingsAction,
+  listReferenceItemsAction,
 } from '@/modules/settings/reference-actions';
 import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { renderModalPortal, useAccessibleModal } from '@/components/productivity/productivity-ui-types';
@@ -89,7 +90,7 @@ export function ReferenceSettingsClient({
   const [newItemName, setNewItemName] = useState(restored?.create?.payload.name ?? '');
   const [newItemCode, setNewItemCode] = useState(restored?.create?.payload.code ?? '');
   const [isCreatingItem, setIsCreatingItem] = useState(false);
-  const [itemError, setItemError] = useState<string | null>(null);
+  const [createItemError, setCreateItemError] = useState<string | null>(null);
   const [itemSuccessMessage, setItemSuccessMessage] = useState<string | null>(null);
   const [itemFieldErrors, setItemFieldErrors] = useState<Record<string, string>>({});
   const [itemPending, setItemPending] = useState(Boolean(restored?.create));
@@ -102,6 +103,7 @@ export function ReferenceSettingsClient({
   const [togglePending, setTogglePending] = useState(Boolean(restored?.toggle));
   const [togglePendingItem, setTogglePendingItem] = useState<ReferenceItemDTO | null>(restored?.toggle?.item ?? null);
   const [toggleSessionExpired, setToggleSessionExpired] = useState(false);
+  const [toggleItemError, setToggleItemError] = useState<string | null>(null);
   const [isTogglingActive, setIsTogglingActive] = useState(false);
 
   // Edit Item Modal State (C19/U9)
@@ -114,6 +116,9 @@ export function ReferenceSettingsClient({
   const [editItemError, setEditItemError] = useState<string | null>(null);
   const [editItemFieldErrors, setEditItemFieldErrors] = useState<Record<string, string>>({});
   const [editItemPending, setEditItemPending] = useState(Boolean(restored?.edit));
+  const [editItemConflictPending, setEditItemConflictPending] = useState(false);
+  const [editReconcilePreview, setEditReconcilePreview] = useState<ReferenceItemDTO | null>(null);
+  const [isReconcilingEditItem, setIsReconcilingEditItem] = useState(false);
   const [editItemSessionExpired, setEditItemSessionExpired] = useState(false);
   const [showCloseEditConfirm, setShowCloseEditConfirm] = useState(false);
   const editPendingRef = useRef<ReferenceDraft['edit']>(restored?.edit ?? null);
@@ -147,18 +152,8 @@ export function ReferenceSettingsClient({
     setCourts(initialCourts);
     setPracticeAreas(initialPracticeAreas);
     setStorageLocations(initialStorageLocations);
-    if (editingItem && !editItemPending && !isSavingEditItem) {
-      const updatedSource =
-        editingItem.type === 'COURT'
-          ? initialCourts
-          : editingItem.type === 'PRACTICE_AREA'
-            ? initialPracticeAreas
-            : initialStorageLocations;
-      const latestItem = updatedSource.find((i) => i.id === editingItem.id);
-      if (latestItem && latestItem.version !== editingItem.version) {
-        setEditingItem(latestItem);
-      }
-    }
+    // Keep editingItem and its version frozen while the edit modal is open so
+    // concurrent server updates trigger explicit conflict reconciliation instead of silent overwrite.
 
     // U8/C10: Reconcile editable office fields and version as ONE single baseline.
     // If the form is clean, refresh everything from incoming props.
@@ -247,7 +242,8 @@ export function ReferenceSettingsClient({
       setNewItemCode('');
       setItemDraftDirty(false);
       setItemFieldErrors({});
-      setItemError(null);
+      setCreateItemError(null);
+      setToggleItemError(null);
       setItemSuccessMessage(null);
     }
   };
@@ -493,7 +489,7 @@ export function ReferenceSettingsClient({
     if (createItemMutexRef.current || isCreatingItem || !newItemName.trim()) return;
     createItemMutexRef.current = true;
     setIsCreatingItem(true);
-    setItemError(null);
+    setCreateItemError(null);
     setItemSuccessMessage(null);
     setItemFieldErrors({});
     setItemSessionExpired(false);
@@ -523,7 +519,7 @@ export function ReferenceSettingsClient({
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
           setItemSessionExpired(true);
           setItemPending(true);
-          setItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setCreateItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت العملية مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -531,7 +527,7 @@ export function ReferenceSettingsClient({
           res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
         ) {
           setItemPending(true);
-          setItemError(
+          setCreateItemError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
               ? 'العملية قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
               : res.error || 'لم يتأكد وصول العملية إلى الخادم. أُبقيت العملية مجمّدة.'
@@ -540,7 +536,7 @@ export function ReferenceSettingsClient({
           itemPendingRef.current = null;
           setItemPending(false);
           setCreateItemKey(generateClientRequestId('ritem'));
-          setItemError(res.error || 'تعذر إضافة العنصر المرجعي.');
+          setCreateItemError(res.error || 'تعذر إضافة العنصر المرجعي.');
           if (res.fieldErrors) setItemFieldErrors(res.fieldErrors);
         }
         setIsCreatingItem(false);
@@ -570,7 +566,7 @@ export function ReferenceSettingsClient({
       router.refresh();
     } catch {
       setItemPending(true);
-      setItemError('حدث خطأ في الاتصال أثناء إضافة العنصر المرجعي.');
+      setCreateItemError('حدث خطأ في الاتصال أثناء إضافة العنصر المرجعي.');
       setIsCreatingItem(false);
     } finally {
       createItemMutexRef.current = false;
@@ -582,7 +578,7 @@ export function ReferenceSettingsClient({
     itemPendingRef.current = null;
     setItemPending(false);
     setItemSessionExpired(false);
-    setItemError(null);
+    setCreateItemError(null);
     setCreateItemKey(generateClientRequestId('ritem'));
     setItemDraftDirty(true);
   };
@@ -598,6 +594,8 @@ export function ReferenceSettingsClient({
     setEditItemError(null);
     setEditItemFieldErrors({});
     setEditItemPending(false);
+    setEditItemConflictPending(false);
+    setEditReconcilePreview(null);
     setEditItemSessionExpired(false);
     editPendingRef.current = null;
   };
@@ -645,8 +643,9 @@ export function ReferenceSettingsClient({
         } else if (res.code === 'CONCURRENCY_CONFLICT') {
           editPendingRef.current = null;
           setEditItemPending(false);
-          setEditItemError('تعارض في التعديل المتزامن: تم تعديل هذا العنصر من مستخدم آخر.');
-          router.refresh();
+          setEditItemConflictPending(true);
+          setEditReconcilePreview(null);
+          setEditItemError(null);
         } else if (
           !res.code ||
           res.code === 'INTERNAL_ERROR' ||
@@ -670,6 +669,8 @@ export function ReferenceSettingsClient({
 
       editPendingRef.current = null;
       setEditItemPending(false);
+      setEditItemConflictPending(false);
+      setEditReconcilePreview(null);
       setEditItemSessionExpired(false);
 
       const updater = (prev: ReferenceItemDTO[]) =>
@@ -692,11 +693,68 @@ export function ReferenceSettingsClient({
   };
 
   const handleStartNewEditItem = () => {
-    if (isSavingEditItem) return;
+    if (isSavingEditItem || isReconcilingEditItem) return;
     editPendingRef.current = null;
     setEditItemPending(false);
+    setEditItemConflictPending(false);
+    setEditReconcilePreview(null);
     setEditItemSessionExpired(false);
     setEditItemError(null);
+  };
+
+  const handleFetchEditItemForReconcile = async () => {
+    if (!editingItem || isSavingEditItem || isReconcilingEditItem) return;
+    setIsReconcilingEditItem(true);
+    setEditItemError(null);
+    try {
+      const res = await listReferenceItemsAction(editingItem.type);
+      if (!draft.isCurrent()) return;
+      if (!res.success) {
+        if (isAuthRecoveryCode(res.code)) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        setEditItemError(res.error || 'تعذر جلب أحدث بيانات العنصر من الخادم. تم الاحتفاظ بمسودتك.');
+        return;
+      }
+      const latest = res.data.find((i) => i.id === editingItem.id);
+      if (!latest) {
+        setEditItemError('تعذر العثور على هذا العنصر على الخادم.');
+        return;
+      }
+      setEditReconcilePreview(latest);
+    } catch (err: unknown) {
+      setEditItemError(
+        err instanceof Error
+          ? err.message
+          : 'تعذر الاتصال بالخادم لجلب أحدث البيانات. تم الاحتفاظ بمسودتك.'
+      );
+    } finally {
+      setIsReconcilingEditItem(false);
+    }
+  };
+
+  const handleConfirmEditReconcile = () => {
+    if (!editReconcilePreview) return;
+    const latest = editReconcilePreview;
+    setEditingItem(latest);
+    setEditItemName(latest.name);
+    setEditItemCode(latest.code || '');
+    setEditItemNotes(latest.notes || '');
+    setEditItemIsActive(latest.isActive);
+
+    const updater = (prev: ReferenceItemDTO[]) =>
+      prev.map((i) => (i.id === latest.id ? latest : i));
+    if (latest.type === 'COURT') setCourts(updater);
+    else if (latest.type === 'PRACTICE_AREA') setPracticeAreas(updater);
+    else if (latest.type === 'STORAGE_LOCATION') setStorageLocations(updater);
+
+    setEditReconcilePreview(null);
+    setEditItemConflictPending(false);
+    setEditItemPending(false);
+    editPendingRef.current = null;
+    setEditItemSessionExpired(false);
+    setEditItemError(null);
+    router.refresh();
   };
 
   // Handle Toggle Active/Inactive (U1/U3: frozen key and recovery)
@@ -704,12 +762,12 @@ export function ReferenceSettingsClient({
     if (!canWriteSettings || toggleItemMutexRef.current || isTogglingActive) return;
 
     if (togglePendingRef.current && togglePendingRef.current.item.id !== item.id) {
-      setItemError('توجد عملية تعديل حالة معلّقة لعنصر آخر. يرجى حسم العملية العالقة أولاً.');
+      setToggleItemError('توجد عملية تعديل حالة معلّقة لعنصر آخر. يرجى حسم العملية العالقة أولاً.');
       return;
     }
     toggleItemMutexRef.current = true;
 
-    setItemError(null);
+    setToggleItemError(null);
     setItemSuccessMessage(null);
 
     let op = togglePendingRef.current;
@@ -739,7 +797,7 @@ export function ReferenceSettingsClient({
           setToggleSessionExpired(true);
           setTogglePending(true);
           setTogglePendingItem(op.item);
-          setItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت عملية تعديل الحالة مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
+          setToggleItemError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. أُبقيت عملية تعديل الحالة مجمّدة؛ سجّل الدخول في نافذة جديدة ثم أعد المحاولة.');
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         } else if (
           !res.code ||
@@ -749,7 +807,7 @@ export function ReferenceSettingsClient({
         ) {
           setTogglePending(true);
           setTogglePendingItem(op.item);
-          setItemError(
+          setToggleItemError(
             res.code === 'IDEMPOTENCY_CONCURRENT_CONFLICT'
               ? 'عملية تعديل الحالة قيد المعالجة حالياً على الخادم. أُبقيت العملية مجمّدة؛ أعد المحاولة بنفس المفتاح.'
               : res.error || 'لم يتأكد وصول عملية تعديل الحالة إلى الخادم. أُبقيت العملية مجمّدة.'
@@ -760,7 +818,7 @@ export function ReferenceSettingsClient({
             setTogglePending(false);
             setTogglePendingItem(null);
           }
-          setItemError(res.error || 'تعذر تعديل حالة العنصر.');
+          setToggleItemError(res.error || 'تعذر تعديل حالة العنصر.');
           if (res.code === 'CONCURRENCY_CONFLICT') {
             router.refresh();
           }
@@ -789,7 +847,7 @@ export function ReferenceSettingsClient({
     } catch {
       setTogglePending(true);
       setTogglePendingItem(op.item);
-      setItemError('حدث خطأ في الاتصال أثناء تعديل حالة العنصر.');
+      setToggleItemError('حدث خطأ في الاتصال أثناء تعديل حالة العنصر.');
     } finally {
       toggleItemMutexRef.current = false;
       setIsTogglingActive(false);
@@ -802,7 +860,7 @@ export function ReferenceSettingsClient({
     setTogglePending(false);
     setTogglePendingItem(null);
     setToggleSessionExpired(false);
-    setItemError(null);
+    setToggleItemError(null);
   };
 
   return (
@@ -1259,7 +1317,7 @@ export function ReferenceSettingsClient({
                     data-testid="office-tax-input"
                     aria-invalid={Boolean(officeFieldErrors['taxNumber'])}
                     aria-describedby={officeFieldErrors['taxNumber'] ? 'office-tax-error' : undefined}
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-right focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
                   {officeFieldErrors['taxNumber'] && (
                     <p id="office-tax-error" role="alert" className="text-xs text-red-600 font-semibold">
@@ -1496,13 +1554,23 @@ export function ReferenceSettingsClient({
             </div>
           )}
 
-          {itemError && !itemSessionExpired && !itemPending && (
+          {toggleItemError && !toggleSessionExpired && !togglePending && (
+            <div
+              role="alert"
+              data-testid="reference-toggle-error-banner"
+              className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs font-semibold"
+            >
+              {toggleItemError}
+            </div>
+          )}
+
+          {createItemError && !itemSessionExpired && !itemPending && (
             <div
               role="alert"
               data-testid="reference-error-banner"
               className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs font-semibold"
             >
-              {itemError}
+              {createItemError}
             </div>
           )}
 
@@ -1581,7 +1649,7 @@ export function ReferenceSettingsClient({
                     data-testid="reference-item-code-input"
                     aria-invalid={Boolean(itemFieldErrors['code'])}
                     aria-describedby={itemFieldErrors['code'] ? 'reference-item-code-error' : undefined}
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-left focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] font-mono text-right focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                   />
                   {itemFieldErrors['code'] && (
                     <p id="reference-item-code-error" role="alert" className="text-xs text-red-600 font-semibold">
@@ -1788,8 +1856,69 @@ export function ReferenceSettingsClient({
               </div>
             )}
 
+            {/* Confirmed Concurrency Conflict Banner for Edit Modal (matching Office Settings) */}
+            {editItemConflictPending && (
+              <div
+                role="alert"
+                data-testid="edit-item-conflict-banner"
+                className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-950 space-y-2.5 text-xs"
+              >
+                <div className="font-bold text-sm">
+                  تعارض في التعديل المتزامن: بيانات أحدث موجودة على الخادم
+                </div>
+                <p className="leading-relaxed">
+                  تم تحديث هذا العنصر المرجعي من مستخدم أو نافذة أخرى. مسودتك المحلية محفوظة. استعرض بيانات الخادم ثم اعتمدها لبدء تعديل من النسخة الحالية.
+                </p>
+                {editReconcilePreview ? (
+                  <div data-testid="edit-item-reconcile-preview" className="p-2.5 bg-white border border-amber-200 rounded-[6px] space-y-2">
+                    <div className="font-semibold text-amber-900">
+                      البيانات الحالية على الخادم (النسخة {editReconcilePreview.version}):
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-gray-700">
+                      <div><span className="font-medium">الاسم:</span> {editReconcilePreview.name}</div>
+                      <div><span className="font-medium">الكود:</span> {editReconcilePreview.code ? <bdi dir="ltr">{editReconcilePreview.code}</bdi> : '—'}</div>
+                      <div><span className="font-medium">الحالة:</span> {editReconcilePreview.isActive ? 'نشط' : 'معطّل'}</div>
+                      <div><span className="font-medium">ملاحظات:</span> {editReconcilePreview.notes || '—'}</div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        data-testid="edit-item-reconcile-confirm-button"
+                        onClick={handleConfirmEditReconcile}
+                        disabled={isSavingEditItem || isReconcilingEditItem}
+                        className="px-3 py-1.5 bg-[#14566B] hover:bg-[#114252] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
+                      >
+                        تأكيد اعتماد بيانات الخادم
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="edit-item-reconcile-cancel-button"
+                        onClick={() => setEditReconcilePreview(null)}
+                        disabled={isSavingEditItem || isReconcilingEditItem}
+                        className="px-3 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      >
+                        إلغاء والاحتفاظ بالمسودة
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleFetchEditItemForReconcile}
+                      disabled={isSavingEditItem || isReconcilingEditItem}
+                      data-testid="edit-item-reconcile-server-button"
+                      className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    >
+                      {isReconcilingEditItem ? 'جارٍ جلب بيانات الخادم...' : 'استعراض وتحديث بأحدث بيانات من الخادم'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             {/* Frozen Operation Banner for Edit Modal (U1) */}
-            {editItemPending && !editItemSessionExpired && (
+            {editItemPending && !editItemConflictPending && !editItemSessionExpired && (
               <div
                 role="alert"
                 data-testid="edit-operation-pending-banner"
@@ -1824,7 +1953,7 @@ export function ReferenceSettingsClient({
             )}
 
             <form id="edit-reference-item-form" onSubmit={handleSaveEditItem} noValidate className="space-y-4">
-              <fieldset disabled={!canWriteSettings || isSavingEditItem || editItemPending} className="space-y-4 border-0 p-0 m-0 min-w-0">
+              <fieldset disabled={!canWriteSettings || isSavingEditItem || isReconcilingEditItem || editItemPending || editItemConflictPending || !!editReconcilePreview} className="space-y-4 border-0 p-0 m-0 min-w-0">
                 <div className="space-y-1">
                   <label htmlFor="edit-reference-name-input" className="block font-bold text-[#172A35]">
                     الاسم <span className="text-red-600">*</span>
@@ -1909,7 +2038,7 @@ export function ReferenceSettingsClient({
                   </button>
                   <button
                     type="submit"
-                    disabled={!canWriteSettings || isSavingEditItem || editItemPending || !editItemName.trim()}
+                    disabled={!canWriteSettings || isSavingEditItem || isReconcilingEditItem || editItemPending || editItemConflictPending || !editItemName.trim()}
                     data-testid="save-edit-reference-item-button"
                     className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
                   >

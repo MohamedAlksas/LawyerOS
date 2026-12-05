@@ -60,7 +60,7 @@ export function parseKeyBuffer(raw: string | Buffer): Buffer {
   }
 
   // Base64 (44 characters with '=' padding or 43 unpadded) with strict canonical round-trip check
-  if (/^[A-Za-z0-9+/]{43}=?$/.test(trimmed) || /^[A-Za-z0-9+/]{44}$/.test(trimmed)) {
+  if (/^[A-Za-z0-9+/]{43}=?$/.test(trimmed)) {
     const buf = Buffer.from(trimmed, 'base64');
     if (buf.length === 32) {
       const canonical = buf.toString('base64');
@@ -126,21 +126,24 @@ export function resolveEncryptionKey(
   targetKeyId?: string,
   overrideKey?: string | Buffer
 ): { keyBuffer: Buffer; keyId: string } {
+  const trimmedEnvKeyId = process.env.PARTY_IDENTITY_KEY_ID?.trim();
+  const trimmedTargetKeyId = targetKeyId?.trim();
+
   if (overrideKey) {
     const keyBuffer = parseKeyBuffer(overrideKey);
-    const keyId = targetKeyId || process.env.PARTY_IDENTITY_KEY_ID || 'k_override';
+    const keyId = trimmedTargetKeyId || trimmedEnvKeyId || 'k_override';
     return { keyBuffer, keyId };
   }
 
   const envKey = process.env.PARTY_IDENTITY_ENCRYPTION_KEY;
-  const envKeyId = process.env.PARTY_IDENTITY_KEY_ID || 'k2026_01';
+  const envKeyId = trimmedEnvKeyId || 'k2026_01';
 
-  if (targetKeyId && targetKeyId !== envKeyId) {
+  if (trimmedTargetKeyId && trimmedTargetKeyId !== envKeyId) {
     const previousKeys = parsePreviousKeysEnv(process.env.PARTY_IDENTITY_PREVIOUS_KEYS);
-    if (Object.hasOwn(previousKeys, targetKeyId)) {
-      return { keyBuffer: parseKeyBuffer(previousKeys[targetKeyId]), keyId: targetKeyId };
+    if (Object.hasOwn(previousKeys, trimmedTargetKeyId)) {
+      return { keyBuffer: parseKeyBuffer(previousKeys[trimmedTargetKeyId]), keyId: trimmedTargetKeyId };
     }
-    throw new CryptoConfigurationError(`Key ID '${targetKeyId}' is not available in current key configuration.`);
+    throw new CryptoConfigurationError(`Key ID '${trimmedTargetKeyId}' is not available in current key configuration.`);
   }
 
   if (!envKey) {
@@ -156,8 +159,8 @@ export function resolveEncryptionKey(
  * Binds ciphertext strictly to partyId and identificationType.
  */
 export function buildContextAad(partyId: string, identificationType: string): string {
-  if (!partyId || !identificationType) {
-    throw new CryptoConfigurationError('Context binding requires valid partyId and identificationType.');
+  if (!partyId || !identificationType || partyId.includes(':') || identificationType.includes(':')) {
+    throw new CryptoConfigurationError('Context binding requires valid partyId and identificationType without colons.');
   }
   return `partyId:${partyId}:type:${identificationType}`;
 }
@@ -188,10 +191,10 @@ export function encryptPartyIdentity(params: EncryptIdentityParams): EncryptedId
 
   const authTag = cipher.getAuthTag();
 
-  // Extract last 4 characters for display masking
+  // Extract last 4 characters for display masking only when length >= 8
   const trimmed = plaintext.trim();
   const characters = Array.from(trimmed);
-  const lastFour = characters.length > 4 ? characters.slice(-4).join('') : '';
+  const lastFour = characters.length >= 8 ? characters.slice(-4).join('') : '';
 
   return {
     ciphertext: ciphertextBuf.toString('base64'),
@@ -225,8 +228,18 @@ export function decryptPartyIdentity(params: DecryptIdentityParams): string {
   }
 
   let keyBuffer: Buffer;
-  if (overrideKeys && Object.hasOwn(overrideKeys, keyId) && overrideKeys[keyId]) {
-    keyBuffer = parseKeyBuffer(overrideKeys[keyId]);
+  if (overrideKeys !== undefined) {
+    if (!Object.hasOwn(overrideKeys, keyId) || !overrideKeys[keyId]) {
+      throw new CryptoDecryptionError(`Cannot decrypt identity: key '${keyId}' not found in overrideKeys.`);
+    }
+    try {
+      keyBuffer = parseKeyBuffer(overrideKeys[keyId]);
+    } catch (err) {
+      if (err instanceof CryptoConfigurationError) {
+        throw new CryptoDecryptionError(`Cannot decrypt identity: ${err.message}`);
+      }
+      throw err;
+    }
   } else {
     try {
       const resolved = resolveEncryptionKey(keyId);

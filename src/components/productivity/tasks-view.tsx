@@ -134,7 +134,15 @@ export function TasksView({
       dueTime !== (editingTask.dueTime ?? '') ||
       priority !== editingTask.priority ||
       editStatus !== (editingTask.status === 'IN_PROGRESS' ? 'IN_PROGRESS' : 'OPEN')
-    : Boolean(title || details || dueDate || dueTime);
+    : Boolean(
+        title ||
+          details ||
+          dueDate ||
+          dueTime ||
+          priority !== 'NORMAL' ||
+          (!lockedMatterId && Boolean(matterId)) ||
+          proceedingId
+      );
 
   const createDirty =
     isFrozenCreateRetry ||
@@ -515,10 +523,12 @@ export function TasksView({
       createDraft.keep(payload);
     }
 
+    if (!createDraft.isCurrent()) return;
     submitCreateOrUpdateRef.current = true;
     setIsSubmittingCreate(true);
     try {
       const res = await createTaskAction(pendingCreateRef.current);
+      if (!createDraft.isCurrent()) return;
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
           if (typeof window !== 'undefined') {
@@ -562,6 +572,7 @@ export function TasksView({
       onDataChanged?.();
       router.refresh();
     } catch {
+      if (!createDraft.isCurrent()) return;
       setIsFrozenCreateRetry(true);
       setCreateError('تعذر استلام تأكيد الحفظ من الخادم. يمكنك إعادة المحاولة بنفس المفتاح دون تكرار.');
     } finally {

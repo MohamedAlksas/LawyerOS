@@ -1,4 +1,4 @@
-import { Pool, PoolClient } from 'pg';
+import { Client, Pool, PoolClient } from 'pg';
 import { getEnv, redactErrorMessage } from './env';
 
 declare global {
@@ -76,9 +76,14 @@ export async function checkDatabaseReadiness(
   timeoutMs = 3000,
   overridePool?: Pool
 ): Promise<ReadinessCheckResult> {
-  let pool: Pool;
+  let pool: Pool | undefined;
+  let probeConnectionString: string | undefined;
   try {
-    pool = overridePool ?? getDbPool();
+    if (overridePool) {
+      pool = overridePool;
+    } else {
+      probeConnectionString = getEnv().DATABASE_URL;
+    }
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : 'Database configuration error';
     return {
@@ -92,31 +97,57 @@ export async function checkDatabaseReadiness(
 
   const start = Date.now();
   let client: PoolClient | undefined;
+  let dedicatedClient: Client | undefined;
+  let dedicatedEnded = false;
   let clientAcquired = false;
   let released = false;
   let timedOut = false;
   let timeoutTimer: NodeJS.Timeout | undefined;
 
+  const closeDedicatedClient = (): Promise<void> => {
+    if (!dedicatedClient || dedicatedEnded) {
+      return Promise.resolve();
+    }
+    dedicatedEnded = true;
+    return dedicatedClient.end().catch(() => {});
+  };
+
   try {
     const probePromise = (async () => {
-      // 1. Acquire client from pool
-      client = await pool.connect();
-      clientAcquired = true;
+      if (pool) {
+        // 1. Acquire client from overridePool
+        client = await pool.connect();
+        clientAcquired = true;
 
-      // If timeout already fired while waiting for connection, destroy client immediately
-      if (timedOut) {
-        if (!released) {
-          released = true;
-          try {
-            client.release(true);
-          } catch {}
+        if (timedOut) {
+          if (!released) {
+            released = true;
+            try {
+              client.release(true);
+            } catch {}
+          }
+          return false;
         }
-        return false;
+
+        const res = await client.query('SELECT 1 AS probe');
+        return res.rows[0]?.probe === 1;
       }
 
-      // 2. Query execution (bounded by enclosing timeout and eviction)
-      const res = await client.query('SELECT 1 AS probe');
-
+      dedicatedClient = new Client({
+        connectionString: probeConnectionString,
+        connectionTimeoutMillis: timeoutMs,
+        statement_timeout: timeoutMs,
+        query_timeout: timeoutMs,
+      });
+      dedicatedClient.on('error', () => {
+        // Prevent unhandled EventEmitter 'error' crashes during readiness probes
+      });
+      await dedicatedClient.connect();
+      if (timedOut) {
+        void closeDedicatedClient();
+        return false;
+      }
+      const res = await dedicatedClient.query('SELECT 1 AS probe');
       return res.rows[0]?.probe === 1;
     })();
     // Prevent unhandled rejection if client.release(true) rejects the in-flight query after timeout
@@ -147,6 +178,11 @@ export async function checkDatabaseReadiness(
       try {
         client.release(true); // destroy client and evict from pool
       } catch {}
+    }
+    if (error instanceof Error && error.message === 'DATABASE_PROBE_TIMEOUT') {
+      void closeDedicatedClient();
+    } else {
+      await closeDedicatedClient();
     }
 
     if (error instanceof Error) {
@@ -181,6 +217,7 @@ export async function checkDatabaseReadiness(
         client.release();
       } catch {}
     }
+    await closeDedicatedClient();
   }
 }
 
@@ -197,13 +234,15 @@ export async function closeDbPool(): Promise<void> {
   const g = globalThis as { __lawoffice_prisma?: { $disconnect?: () => Promise<void> } };
   const prisma = g.__lawoffice_prisma;
   g.__lawoffice_prisma = undefined;
-  if (prisma && typeof prisma.$disconnect === 'function') {
-    await prisma.$disconnect().catch(() => {});
-  }
 
   const pool = global.__lawoffice_pg_pool ?? singletonPool;
   global.__lawoffice_pg_pool = undefined;
   singletonPool = undefined;
+
+  if (prisma && typeof prisma.$disconnect === 'function') {
+    await prisma.$disconnect().catch(() => {});
+  }
+
   if (pool) {
     await pool.end();
   }

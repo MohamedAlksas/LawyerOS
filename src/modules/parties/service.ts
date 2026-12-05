@@ -43,6 +43,8 @@ import {
   addCommunicationNoteSchema,
   savePowerOfAttorneySchema,
   searchPartiesSchema,
+  partyIdSchema,
+  revealPartyIdentitySchema,
   validateInput,
   ValidationError,
 } from './validation';
@@ -201,7 +203,7 @@ async function buildReplaySavePartyResult(
     throw new NotFoundError('الطرف المطلوب غير موجود.');
   }
   const party = await txOrPrisma.party.findUnique({
-    where: { id: partyId, archivedAt: null },
+    where: { id: partyId },
     include: PARTY_IDENTITY_INCLUDE,
   });
   if (!party) {
@@ -433,6 +435,10 @@ export async function saveParty(
             },
           });
         }
+      } else if (input.identity === null && existing.identities.length > 0) {
+        await tx.partyIdentity.deleteMany({
+          where: { partyId: targetPartyId },
+        });
       }
 
       resultingParty = (await tx.party.findUniqueOrThrow({
@@ -462,6 +468,13 @@ export async function saveParty(
               ? {
                   identity: {
                     identificationType: input.identity.identificationType,
+                  },
+                }
+              : input.identity === null && existing.identities.length > 0
+              ? {
+                  identity: {
+                    deleted: true,
+                    identificationType: existing.identities[0].identificationType,
                   },
                 }
               : {}),
@@ -693,11 +706,12 @@ export async function getClientProfile(
   options: ServiceExecutionOptions = {}
 ): Promise<ClientProfileDTO> {
   assertAuthorized(actor, 'READ_CLIENT_DATA');
+  const validatedPartyId = validateInput(partyIdSchema, partyId);
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   const prisma = options.prismaOverride ?? getPrismaClient();
 
   const party = await prisma.party.findUnique({
-    where: { id: partyId },
+    where: { id: validatedPartyId },
     include: {
       ...PARTY_IDENTITY_INCLUDE,
       communicationNotes: {
@@ -827,8 +841,12 @@ export async function addCommunicationNote(
             entityId: note.id,
             changedFields: {
               partyId: note.partyId,
+              matterId: note.matterId,
               channel: note.channel,
               communicationAt: note.communicationAt.toISOString(),
+              summary: note.summary,
+              followUpRequired: note.followUpRequired,
+              followUpDate: result.followUpDate,
             },
           },
           { simulateFailure: options.simulateAuditFailure }
@@ -1186,10 +1204,11 @@ export async function revealPartyIdentity(
   options: ServiceExecutionOptions = {}
 ): Promise<{ identificationType: string; number: string }> {
   assertAuthorized(actor, 'WRITE_CLIENT_DATA'); // Requires full OWNER permission
+  const validated = validateInput(revealPartyIdentitySchema, { partyId, reason });
   const prisma = options.prismaOverride ?? getPrismaClient();
 
   const party = await prisma.party.findUnique({
-    where: { id: partyId, archivedAt: null },
+    where: { id: validated.partyId },
     include: PARTY_IDENTITY_INCLUDE,
   });
 
@@ -1220,9 +1239,10 @@ export async function revealPartyIdentity(
         partyId: party.id,
         identificationType: identity.identificationType,
       },
-      reason: reason && ALLOWED_IDENTITY_REVEAL_REASONS.has(reason)
-        ? reason
-        : 'Authoritative identity view',
+      reason:
+        validated.reason && ALLOWED_IDENTITY_REVEAL_REASONS.has(validated.reason)
+          ? validated.reason
+          : 'Authoritative identity view',
     },
     { simulateFailure: options.simulateAuditFailure }
   );

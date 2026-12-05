@@ -1,5 +1,6 @@
 'use server';
 
+import { revalidatePath } from 'next/cache';
 import { verifyActionSecurity } from '@/modules/identity/action-security';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import {
@@ -112,6 +113,14 @@ function handleActionError(error: unknown): ActionResult<never> {
   };
 }
 
+function safeRevalidatePath(path: string): void {
+  try {
+    revalidatePath(path);
+  } catch {
+    // Ignore outside Next.js request context (e.g. unit/integration tests)
+  }
+}
+
 export async function getOfficeSettingsAction(): Promise<ActionResult<OfficeSettingsDTO>> {
   try {
     const actor = await verifyActionSecurity('READ_CLIENT_DATA');
@@ -128,6 +137,7 @@ export async function updateOfficeSettingsAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await updateOfficeSettings(actor, input);
+    safeRevalidatePath('/settings/reference');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -153,6 +163,8 @@ export async function createReferenceItemAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await createReferenceItem(actor, input);
+    safeRevalidatePath('/settings/reference');
+    safeRevalidatePath('/matters');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -165,6 +177,8 @@ export async function updateReferenceItemAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await updateReferenceItem(actor, input);
+    safeRevalidatePath('/settings/reference');
+    safeRevalidatePath('/matters');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);

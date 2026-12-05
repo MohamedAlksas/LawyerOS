@@ -127,13 +127,14 @@ export function selectNextScheduledReminderRule<
 export async function enqueueSourceReminderJob(
   tx: Prisma.TransactionClient,
   params: EnqueueSourceReminderParams,
-  preloadedRules?: ReminderRule[]
+  preloadedRules?: ReminderRule[],
+  referenceDate: Date = new Date()
 ): Promise<{ id: string; scheduledAt: Date } | null> {
   const eventType = reminderEventTypeFromSourceType(params.sourceType);
   if (!eventType) return null;
 
   const rules = preloadedRules ?? (await listEnabledRulesForEventType(tx, eventType));
-  const selected = selectNextScheduledReminderRule(params.eventDateYmd, rules, new Date());
+  const selected = selectNextScheduledReminderRule(params.eventDateYmd, rules, referenceDate);
   if (!selected) {
     return null;
   }

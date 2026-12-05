@@ -334,12 +334,12 @@ async function querySimilarProceedingRows(tx: Prisma.TransactionClient, params: 
   const directMatch = normYear && registerType && normCircuit
     ? Prisma.sql`(${yearMatches}
         AND btrim(lower(regexp_replace(
-          translate(regexp_replace(coalesce(p."registerType", ''), '[ً-ٰٟـ]', '', 'g'),
+          translate(regexp_replace(coalesce(p."registerType", ''), '[ً-ٰٟـ\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]', '', 'g'),
             '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹أإآٱةىئؤ', '01234567890123456789ااااهييو'),
           '[[:space:]]+', ' ', 'g'
         ))) = ${registerType}
         AND btrim(lower(regexp_replace(
-          translate(regexp_replace(coalesce(p."circuit", ''), '[ً-ٰٟـ]', '', 'g'),
+          translate(regexp_replace(coalesce(p."circuit", ''), '[ً-ٰٟـ\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]', '', 'g'),
             '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹أإآٱةىئؤ', '01234567890123456789ااااهييو'),
           '[[:space:]]+', ' ', 'g'
         ))) = ${normCircuit})`
@@ -550,11 +550,13 @@ function toEasternArabicDigits(str: string): string {
 
 function normalizeArabicLetters(str: string): string {
   return str
+    .replace(/[\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '')
+    .replace(/[\u064B-\u065F\u0670]/g, '')
+    .replace(/\u0640/g, '')
     .replace(/[أإآٱ]/g, 'ا')
     .replace(/ة/g, 'ه')
     .replace(/[ىئ]/g, 'ي')
-    .replace(/ؤ/g, 'و')
-    .replace(/[\u064B-\u065F]/g, '');
+    .replace(/ؤ/g, 'و');
 }
 
 function expandSearchVariants(query: string): string[] {
@@ -839,7 +841,19 @@ export async function openMatter(
         action: 'CREATE_MATTER',
         entityType: 'Matter',
         entityId: matter.id,
-        changedFields: { fileCode: matter.fileCode, title: matter.title, status: matter.status },
+        changedFields: {
+          fileCode: matter.fileCode,
+          title: matter.title,
+          kind: matter.kind,
+          status: matter.status,
+          practiceAreaId: matter.practiceAreaId,
+          paperLocationId: matter.paperLocationId,
+          openingDate: matter.openingDate ? matter.openingDate.toISOString().slice(0, 10) : null,
+          summary: matter.summary,
+          hasNotes: Boolean(matter.notes),
+          initialClientId: input.initialClientId ?? null,
+          version: 1,
+        },
       });
 
       // 8. Fetch complete created Matter DTO
@@ -901,7 +915,7 @@ export async function updateMatter(
 
   const statusStr = String(input.status);
   if (statusStr === 'ARCHIVED' || statusStr === 'DELETED') {
-    throw new UnsupportedTransitionError('الانتقال إلى الأرشفة أو الحذف غير مدعوم في هذا الإصدار.');
+    throw new UnsupportedTransitionError('لا يمكن أرشفة الملف أو حذفه عبر التعديل المباشر. استخدم أمر الأرشفة المخصص.');
   }
 
   if (input.title !== undefined) {
@@ -1055,7 +1069,14 @@ export async function updateMatter(
         entityType: 'Matter',
         entityId: input.id,
         changedFields: {
-          title: input.title, status: input.status, kind: input.kind,
+          title: input.title.trim(),
+          status: input.status,
+          kind: input.kind,
+          practiceAreaId: input.practiceAreaId !== undefined ? (input.practiceAreaId ?? null) : existing.practiceAreaId,
+          openingDate: effectiveOpeningDate ? effectiveOpeningDate.toISOString().slice(0, 10) : null,
+          closingDate: effectiveClosingDate ? effectiveClosingDate.toISOString().slice(0, 10) : null,
+          ...(input.summary !== undefined ? { summary: input.summary?.trim() || null } : {}),
+          version: nextVersion,
           ...(notesChanged ? { noteRevision: nextVersion } : {}),
           ...(paperLocationId !== existing.paperLocationId ? { paperLocationId: { from: existing.paperLocationId, to: paperLocationId } } : {}),
         },
@@ -1215,7 +1236,7 @@ export async function linkMatterParty(
       // Increment parent matter version
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${input.matterId};
       `;
 
@@ -1512,7 +1533,7 @@ export async function updateMatterParty(
       // Increment parent matter version
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${input.matterId};
       `;
 
@@ -1734,7 +1755,7 @@ export async function unlinkMatterParty(
         // Advance each affected proceeding's version
         await tx.$executeRaw`
           UPDATE "proceeding"
-          SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+          SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
           WHERE "id" IN (${Prisma.join(affectedProceedingIds)});
         `;
 
@@ -1763,7 +1784,7 @@ export async function unlinkMatterParty(
       const nextMatterVersion = matter.version + 1;
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = ${nextMatterVersion}, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = ${nextMatterVersion}, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${input.matterId};
       `;
 
@@ -1903,13 +1924,16 @@ export async function addProceeding(
         for (const partyInput of input.parties) {
           const matterParty = await tx.matterParty.findUnique({
             where: { id: partyInput.matterPartyId },
-            include: { party: { select: { archivedAt: true } } },
+            select: { id: true, matterId: true, partyId: true },
           });
           if (!matterParty) throw new NotFoundError('طرف الملف غير موجود.');
           if (matterParty.matterId !== input.matterId) {
             throw new CrossMatterLinkForbiddenError('لا يمكن ربط صفة تقاضي لطرف غير منضم لنفس ملف القضية.');
           }
-          if (matterParty.party.archivedAt !== null) {
+          const [lockedParty] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+            SELECT "id", "archivedAt" FROM "party" WHERE "id" = ${matterParty.partyId} FOR NO KEY UPDATE;
+          `;
+          if (!lockedParty || lockedParty.archivedAt !== null) {
             throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
           }
           const capacityVal = resolveDefaultCapacityText(partyInput.capacityText, partyInput.legalCapacity);
@@ -1945,7 +1969,7 @@ export async function addProceeding(
       // Increment parent matter version
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${input.matterId};
       `;
 
@@ -1954,7 +1978,20 @@ export async function addProceeding(
         action: 'ADD_PROCEEDING',
         entityType: 'Proceeding',
         entityId: proceeding.id,
-        changedFields: { courtId: input.courtId, instance: input.instance, numberText: input.numberText },
+        changedFields: {
+          matterId: proceeding.matterId,
+          courtId: proceeding.courtId,
+          instance: proceeding.instance,
+          parentProceedingId: proceeding.parentProceedingId,
+          registerType: proceeding.registerType,
+          circuit: proceeding.circuit,
+          numberText: proceeding.numberText,
+          yearLabel: proceeding.yearLabel,
+          filingDate: proceeding.filingDate ? proceeding.filingDate.toISOString().slice(0, 10) : null,
+          claimAmount: proceeding.claimAmount,
+          status: proceeding.status,
+          version: 1,
+        },
       });
 
       const dto = await getProceedingDTO(tx, proceeding.id);
@@ -2189,15 +2226,11 @@ export async function updateProceeding(
         for (const partyInput of input.parties) {
           const matterParty = await tx.matterParty.findUnique({
             where: { id: partyInput.matterPartyId },
-            include: { party: { select: { archivedAt: true } } },
+            select: { id: true, matterId: true, partyId: true },
           });
           if (!matterParty) throw new NotFoundError('طرف الملف غير موجود.');
           if (matterParty.matterId !== input.matterId) {
             throw new CrossMatterLinkForbiddenError('لا يمكن ربط صفة تقاضي لطرف غير منضم لنفس ملف القضية.');
-          }
-          const capacityVal = resolveDefaultCapacityText(partyInput.capacityText, partyInput.legalCapacity);
-          if (!capacityVal) {
-            throw new MatterValidationError('الصفة القضائية مطلوبة للطرف في القيد القضائي.');
           }
           const existingParty = await tx.proceedingParty.findUnique({
             where: {
@@ -2208,28 +2241,57 @@ export async function updateProceeding(
             },
           });
           if (existingParty) {
-            const updatedParty = await tx.proceedingParty.update({
-              where: { id: existingParty.id },
-              data: {
-                capacityText: capacityVal,
-                legalCapacity: partyInput.legalCapacity ?? null,
-                notes: partyInput.notes !== undefined ? (partyInput.notes?.trim() || null) : existingParty.notes,
-              },
-            });
-            await recordAuditEvent(tx, {
-              userId: actor.id,
-              action: 'UPDATE_PROCEEDING_PARTY',
-              entityType: 'ProceedingParty',
-              entityId: updatedParty.id,
-              changedFields: {
-                capacityText: capacityVal,
-                legalCapacity: partyInput.legalCapacity ?? null,
-                ...(partyInput.notes !== undefined ? { hasNotes: Boolean(partyInput.notes?.trim()) } : {}),
-              },
-            });
+            const nextLegalCapacity =
+              partyInput.legalCapacity !== undefined
+                ? partyInput.legalCapacity
+                : existingParty.legalCapacity;
+            const nextCapacityVal =
+              resolveDefaultCapacityText(partyInput.capacityText, nextLegalCapacity) ??
+              existingParty.capacityText;
+            if (!nextCapacityVal) {
+              throw new MatterValidationError('الصفة القضائية مطلوبة للطرف في القيد القضائي.');
+            }
+            const nextNotes =
+              partyInput.notes !== undefined
+                ? (partyInput.notes?.trim() || null)
+                : existingParty.notes;
+
+            const hasChanged =
+              nextCapacityVal !== existingParty.capacityText ||
+              nextLegalCapacity !== existingParty.legalCapacity ||
+              nextNotes !== existingParty.notes;
+
+            if (hasChanged) {
+              const updatedParty = await tx.proceedingParty.update({
+                where: { id: existingParty.id },
+                data: {
+                  capacityText: nextCapacityVal,
+                  legalCapacity: nextLegalCapacity,
+                  notes: nextNotes,
+                },
+              });
+              await recordAuditEvent(tx, {
+                userId: actor.id,
+                action: 'UPDATE_PROCEEDING_PARTY',
+                entityType: 'ProceedingParty',
+                entityId: updatedParty.id,
+                changedFields: {
+                  capacityText: nextCapacityVal,
+                  legalCapacity: nextLegalCapacity,
+                  ...(partyInput.notes !== undefined ? { hasNotes: Boolean(nextNotes) } : {}),
+                },
+              });
+            }
           } else {
-            if (matterParty.party.archivedAt !== null) {
+            const [lockedParty] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+              SELECT "id", "archivedAt" FROM "party" WHERE "id" = ${matterParty.partyId} FOR NO KEY UPDATE;
+            `;
+            if (!lockedParty || lockedParty.archivedAt !== null) {
               throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
+            }
+            const capacityVal = resolveDefaultCapacityText(partyInput.capacityText, partyInput.legalCapacity);
+            if (!capacityVal) {
+              throw new MatterValidationError('الصفة القضائية مطلوبة للطرف في القيد القضائي.');
             }
             const createdParty = await tx.proceedingParty.create({
               data: {
@@ -2261,7 +2323,7 @@ export async function updateProceeding(
       // Increment parent matter version
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${input.matterId};
       `;
 
@@ -2270,7 +2332,19 @@ export async function updateProceeding(
         action: 'UPDATE_PROCEEDING',
         entityType: 'Proceeding',
         entityId: updated.id,
-        changedFields: { numberText: updated.numberText, status: updated.status },
+        changedFields: {
+          courtId: updated.courtId,
+          instance: updated.instance,
+          parentProceedingId: updated.parentProceedingId,
+          registerType: updated.registerType,
+          circuit: updated.circuit,
+          numberText: updated.numberText,
+          yearLabel: updated.yearLabel,
+          filingDate: updated.filingDate ? updated.filingDate.toISOString().slice(0, 10) : null,
+          claimAmount: updated.claimAmount,
+          status: updated.status,
+          version: updated.version,
+        },
       });
 
       const dto = await getProceedingDTO(tx, updated.id);
@@ -2381,7 +2455,7 @@ export async function linkProceedingParty(
 
       const matterParty = await tx.matterParty.findUnique({
         where: { id: input.matterPartyId },
-        include: { party: true },
+        select: { id: true, matterId: true, partyId: true },
       });
       if (!matterParty) throw new NotFoundError('طرف الملف غير موجود.');
 
@@ -2389,7 +2463,10 @@ export async function linkProceedingParty(
         throw new CrossMatterLinkForbiddenError('لا يمكن ربط صفة تقاضي لطرف غير منضم لنفس ملف القضية.');
       }
 
-      if (matterParty.party.archivedAt !== null) {
+      const [lockedParty] = await tx.$queryRaw<Array<{ id: string; name: string; archivedAt: Date | null }>>`
+        SELECT "id", "name", "archivedAt" FROM "party" WHERE "id" = ${matterParty.partyId} FOR NO KEY UPDATE;
+      `;
+      if (!lockedParty || lockedParty.archivedAt !== null) {
         throw new MatterValidationError('الطرف المحدد مؤرشف ولا يمكن ربطه بالقيد القضائي.');
       }
 
@@ -2437,14 +2514,14 @@ export async function linkProceedingParty(
       // Increment proceeding version
       await tx.$executeRaw`
         UPDATE "proceeding"
-        SET "version" = ${nextProceedingVersion}, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = ${nextProceedingVersion}, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${proceeding.id};
       `;
 
       // Increment parent matter version
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${proceeding.matterId};
       `;
 
@@ -2464,7 +2541,7 @@ export async function linkProceedingParty(
         id: partyRecord.id,
         proceedingId: partyRecord.proceedingId,
         matterPartyId: partyRecord.matterPartyId,
-        partyName: matterParty.party.name,
+        partyName: lockedParty.name,
         capacityText: partyRecord.capacityText,
         legalCapacity: partyRecord.legalCapacity,
         notes: partyRecord.notes,
@@ -2584,14 +2661,14 @@ export async function unlinkProceedingParty(
       // Increment proceeding version
       await tx.$executeRaw`
         UPDATE "proceeding"
-        SET "version" = ${nextProceedingVersion}, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = ${nextProceedingVersion}, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${proceeding.id};
       `;
 
       // Increment parent matter version
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${proceeding.matterId};
       `;
 
@@ -2681,15 +2758,41 @@ export async function linkMatterAuthorization(
         throw new MatterArchivedError('ملف القضية مؤرشف ولا يمكن ربط توكيلات به.');
       }
 
-      const poa = await tx.powerOfAttorney.findUnique({
+      const poaLookup = await tx.powerOfAttorney.findUnique({
+        where: { id: input.powerOfAttorneyId },
+        select: { id: true, partyId: true },
+      });
+      if (!poaLookup) throw new NotFoundError('سند التوكيل غير موجود.');
+
+      // Lock party FOR NO KEY UPDATE, then power_of_attorney FOR SHARE in canonical order
+      const [lockedParty] = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+        SELECT "id", "archivedAt" FROM "party" WHERE "id" = ${poaLookup.partyId} FOR NO KEY UPDATE;
+      `;
+      if (!lockedParty) throw new NotFoundError('طرف سند التوكيل غير موجود.');
+
+      const [lockedPoa] = await tx.$queryRaw<Array<{ id: string; humanReviewStatus: string }>>`
+        SELECT "id", "humanReviewStatus" FROM "power_of_attorney" WHERE "id" = ${input.powerOfAttorneyId} FOR SHARE;
+      `;
+      if (!lockedPoa) throw new NotFoundError('سند التوكيل غير موجود.');
+
+      if (lockedParty.archivedAt !== null) {
+        throw new MatterValidationError('طرف سند التوكيل مؤرشف ولا يمكن ربطه بالملف.');
+      }
+
+      if (
+        lockedPoa.humanReviewStatus === 'REVOKED' ||
+        lockedPoa.humanReviewStatus === 'EXPIRED' ||
+        lockedPoa.humanReviewStatus === 'DEFECTIVE'
+      ) {
+        throw new MatterValidationError(
+          'لا يمكن ربط سند توكيل ملغى أو منتهي الصلاحية أو معيب بملف القضية.'
+        );
+      }
+
+      const poa = await tx.powerOfAttorney.findUniqueOrThrow({
         where: { id: input.powerOfAttorneyId },
         include: { party: true },
       });
-      if (!poa) throw new NotFoundError('سند التوكيل غير موجود.');
-
-      if (poa.party.archivedAt !== null) {
-        throw new MatterValidationError('طرف سند التوكيل مؤرشف ولا يمكن ربطه بالملف.');
-      }
 
       // Invariant: POA party must be a CLIENT in MatterParty for this matter under the lock
       const clientRelation = await tx.matterParty.findFirst({
@@ -2728,7 +2831,7 @@ export async function linkMatterAuthorization(
       // Increment parent matter version
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${input.matterId};
       `;
 
@@ -2843,7 +2946,7 @@ export async function unlinkMatterAuthorization(
       // Increment parent matter version
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${input.matterId};
       `;
 
@@ -2880,6 +2983,7 @@ export async function getMatter(matterId: string, actor?: Actor, includeNoteHist
     throw new UnauthorizedError('المستخدم غير مصرح له.');
   }
   assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  if (!z.uuid().safeParse(matterId).success) throw new MatterValidationError('معرف الملف غير صالح.');
 
   const prisma = getPrismaClient();
 
@@ -2937,10 +3041,18 @@ export async function listMatterAuthorizationOptions(matterId: string, actor: Ac
   }
   const options = await prisma.powerOfAttorney.findMany({
     where: {
+      humanReviewStatus: { notIn: ['REVOKED', 'EXPIRED', 'DEFECTIVE'] },
       party: { archivedAt: null, matterParties: { some: { matterId, role: 'CLIENT' } } },
       matterAuthorizations: { none: { matterId } },
     },
-    select: { id: true, poaNumberText: true, poaYearLabel: true, notarizationOffice: true, party: { select: { name: true } } },
+    select: {
+      id: true,
+      poaNumberText: true,
+      poaYearLabel: true,
+      notarizationOffice: true,
+      humanReviewStatus: true,
+      party: { select: { name: true } },
+    },
     orderBy: [{ party: { name: 'asc' } }, { createdAt: 'desc' }, { id: 'asc' }],
     take: 200,
   });
@@ -3031,17 +3143,19 @@ export async function searchMatters(
   }
 
   if (params.query && params.query.trim().length > 0) {
-    const queryVariants = expandSearchVariants(params.query);
-    const normQuery = normalizeArabicText(params.query);
+    const trimmedQuery = params.query.trim();
+    const digitsQuery = normalizeArabicDigits(trimmedQuery);
+    const normQuery = normalizeArabicText(trimmedQuery);
 
     const orClauses: Prisma.MatterWhereInput[] = [];
     if (normQuery) {
       orClauses.push({ titleNormalized: { contains: normQuery, mode: 'insensitive' } });
       orClauses.push(linkedPartyName(normQuery, Boolean(params.includeArchived || params.status === 'ARCHIVED')));
+    } else {
+      orClauses.push({ title: { contains: trimmedQuery, mode: 'insensitive' } });
     }
-    for (const v of queryVariants) {
-      orClauses.push({ title: { contains: v, mode: 'insensitive' } });
-      orClauses.push({ fileCode: { contains: v, mode: 'insensitive' } });
+    for (const codeTerm of Array.from(new Set([trimmedQuery, digitsQuery].filter(Boolean)))) {
+      orClauses.push({ fileCode: { contains: codeTerm, mode: 'insensitive' } });
     }
     where.OR = orClauses;
   }
@@ -3067,9 +3181,19 @@ export async function searchMatters(
   const hasExplicitOffset = params.page === undefined && params.offset !== undefined;
   const total = await prisma.matter.count({ where });
   const totalPages = Math.min(MAX_SEARCH_PAGE, Math.ceil(total / limit) || 1);
+  const rawOffset = hasExplicitOffset ? Math.max(0, Math.trunc(params.offset!)) : 0;
+  if (hasExplicitOffset && rawOffset >= total) {
+    return {
+      matters: [],
+      total,
+      page: totalPages,
+      totalPages,
+      limit,
+    };
+  }
   const maxSkip = (totalPages - 1) * limit;
   const skip = hasExplicitOffset
-    ? Math.min(Math.max(0, params.offset!), maxSkip)
+    ? Math.min(rawOffset, maxSkip)
     : (Math.min(Math.max(1, params.page ?? 1), totalPages) - 1) * limit;
   const page = hasExplicitOffset
     ? Math.min(Math.floor(skip / limit) + 1, totalPages)
@@ -3088,12 +3212,12 @@ export async function searchMatters(
         practiceArea: { select: { name: true } },
         paperLocation: { select: { name: true } },
         parties: {
-          where: { role: 'CLIENT' },
+          where: { role: 'CLIENT', party: { archivedAt: null } },
           orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
           take: 1,
           select: { party: { select: { name: true } } },
         },
-        _count: { select: { parties: { where: { role: 'CLIENT' } } } },
+        _count: { select: { parties: { where: { role: 'CLIENT', party: { archivedAt: null } } } } },
       },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
@@ -3119,13 +3243,6 @@ export async function searchMatters(
     totalPages,
     limit,
   };
-}
-
-export interface SearchMatterClientsParams {
-  query?: string;
-  page?: number;
-  limit?: number;
-  includeArchived?: boolean;
 }
 
 export interface SearchMatterClientsResult {
@@ -3430,6 +3547,9 @@ export async function archiveMatter(
           OR: [
             { matterId: input.matterId },
             { proceeding: { matterId: input.matterId } },
+            { hearing: { proceeding: { matterId: input.matterId } } },
+            { deadline: { matterId: input.matterId } },
+            { deadline: { proceeding: { matterId: input.matterId } } },
           ],
         },
         select: { id: true },
@@ -3598,6 +3718,7 @@ export async function reopenMatter(
           status: restoredStatus,
           archivedAt: null,
           archiveReason: null,
+          closingDate: null,
           version: nextVersion,
           updatedById: actor.id,
         },
@@ -3615,12 +3736,15 @@ export async function reopenMatter(
               OR: [
                 { matterId: input.matterId },
                 { proceeding: { matterId: input.matterId } },
+                { hearing: { proceeding: { matterId: input.matterId } } },
+                { deadline: { matterId: input.matterId } },
                 { deadline: { proceeding: { matterId: input.matterId } } },
               ],
             },
             {
               AND: [
                 { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+                { OR: [{ hearingId: null }, { hearing: { proceeding: { archivedAt: null } } }] },
                 { OR: [{ deadlineId: null }, { deadline: { proceedingId: null } }, { deadline: { proceeding: { archivedAt: null } } }] },
               ],
             },
@@ -3857,7 +3981,7 @@ export async function archiveProceeding(
       // Increment parent matter version
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${input.matterId};
       `;
 
@@ -3866,6 +3990,7 @@ export async function archiveProceeding(
           status: { in: ['OPEN', 'IN_PROGRESS'] },
           OR: [
             { proceedingId: input.proceedingId },
+            { hearing: { proceedingId: input.proceedingId } },
             { deadline: { proceedingId: input.proceedingId } },
           ],
         },
@@ -4058,7 +4183,7 @@ export async function reopenProceeding(
       // Increment parent matter version
       await tx.$executeRaw`
         UPDATE "matter"
-        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP
+        SET "version" = "version" + 1, "updatedAt" = CURRENT_TIMESTAMP, "updatedById" = ${actor.id}
         WHERE "id" = ${input.matterId};
       `;
 
@@ -4070,6 +4195,7 @@ export async function reopenProceeding(
           dueDate: { gte: todayUtc },
           OR: [
             { proceedingId: input.proceedingId },
+            { AND: [{ proceedingId: null }, { hearing: { proceedingId: input.proceedingId } }] },
             { AND: [{ proceedingId: null }, { deadline: { proceedingId: input.proceedingId } }] },
           ],
         },
@@ -4207,31 +4333,35 @@ export async function searchProceedings(
     const q = params.query.trim();
     const normDigits = normalizeArabicDigits(q);
     const normText = normalizeArabicText(q);
-    const variants = expandSearchVariants(q);
+    const variants = Array.from(new Set(expandSearchVariants(q)));
 
     const orClauses: Prisma.ProceedingWhereInput[] = [
       ...proceedingDocketPair(q),
-      { numberText: { contains: q, mode: 'insensitive' } },
       { numberNormalized: { contains: normDigits, mode: 'insensitive' } },
-      { yearLabel: { contains: q, mode: 'insensitive' } },
       { yearNormalized: { contains: normDigits, mode: 'insensitive' } },
-      { circuit: { contains: q, mode: 'insensitive' } },
-      { registerType: { contains: q, mode: 'insensitive' } },
-      { court: { name: { contains: q, mode: 'insensitive' } } },
-      { matter: { title: { contains: q, mode: 'insensitive' } } },
-      { matter: { fileCode: { contains: q, mode: 'insensitive' } } },
     ];
+    if (normDigits !== q) {
+      orClauses.push({ numberText: { contains: q, mode: 'insensitive' } });
+      orClauses.push({ yearLabel: { contains: q, mode: 'insensitive' } });
+    }
+
+    for (const codeTerm of Array.from(new Set([q, normDigits].filter(Boolean)))) {
+      orClauses.push({ matter: { fileCode: { contains: codeTerm, mode: 'insensitive' } } });
+    }
 
     if (normText) {
       orClauses.push({ court: { name: { contains: normText, mode: 'insensitive' } } });
       orClauses.push({ matter: { titleNormalized: { contains: normText, mode: 'insensitive' } } });
+    } else {
+      orClauses.push({ matter: { title: { contains: q, mode: 'insensitive' } } });
     }
 
     for (const v of variants) {
-      orClauses.push({ numberText: { contains: v, mode: 'insensitive' } });
       orClauses.push({ circuit: { contains: v, mode: 'insensitive' } });
       orClauses.push({ registerType: { contains: v, mode: 'insensitive' } });
-      orClauses.push({ court: { name: { contains: v, mode: 'insensitive' } } });
+      if (v !== normText) {
+        orClauses.push({ court: { name: { contains: v, mode: 'insensitive' } } });
+      }
     }
 
     where.OR = orClauses;
@@ -4241,11 +4371,21 @@ export async function searchProceedings(
   const hasExplicitOffset = params.page === undefined && params.offset !== undefined;
   const total = await prisma.proceeding.count({ where });
   const totalPages = Math.min(MAX_SEARCH_PAGE, Math.ceil(total / limit) || 1);
+  const rawOffset = hasExplicitOffset ? Math.max(0, Math.trunc(params.offset!)) : 0;
+  if (hasExplicitOffset && rawOffset >= total) {
+    return {
+      proceedings: [],
+      total,
+      page: totalPages,
+      totalPages,
+      limit,
+    };
+  }
   const maxSkip = (totalPages - 1) * limit;
   const rawPage = params.page ?? 1;
   const clampedPage = Number.isFinite(rawPage) ? Math.min(totalPages, Math.max(1, Math.trunc(rawPage))) : 1;
   const skip = hasExplicitOffset
-    ? Math.min(Math.max(0, Math.trunc(params.offset!)), maxSkip)
+    ? Math.min(rawOffset, maxSkip)
     : (clampedPage - 1) * limit;
   const page = hasExplicitOffset
     ? Math.min(Math.floor(skip / limit) + 1, totalPages)
@@ -4480,22 +4620,20 @@ export async function unifiedSearch(
     const qDigits = normalizeArabicDigits(query);
     const qPhone = normalizePhone(query);
     const qText = normalizeArabicText(query);
-    const variants = expandSearchVariants(query);
 
-    const orClauses: Prisma.PartyWhereInput[] = [
-      { name: { contains: query, mode: 'insensitive' } },
-      { primaryPhone: { contains: query, mode: 'insensitive' } },
-      { primaryPhone: { contains: qDigits, mode: 'insensitive' } },
-      { primaryPhoneNormalized: { contains: qDigits, mode: 'insensitive' } },
-    ];
-    if (qPhone && !/\p{L}/u.test(query)) {
-      orClauses.push({ primaryPhoneNormalized: { contains: qPhone, mode: 'insensitive' } });
-    }
+    const orClauses: Prisma.PartyWhereInput[] = [];
     if (qText) {
       orClauses.push({ nameNormalized: { contains: qText, mode: 'insensitive' } });
+    } else {
+      orClauses.push({ name: { contains: query, mode: 'insensitive' } });
     }
-    for (const v of variants) {
-      orClauses.push({ name: { contains: v, mode: 'insensitive' } });
+    if (!/\p{L}/u.test(query)) {
+      for (const phoneTerm of Array.from(new Set([query, qDigits].filter(Boolean)))) {
+        orClauses.push({ primaryPhone: { contains: phoneTerm, mode: 'insensitive' } });
+      }
+      for (const normPhoneTerm of Array.from(new Set([qDigits, qPhone].filter(Boolean)))) {
+        orClauses.push({ primaryPhoneNormalized: { contains: normPhoneTerm, mode: 'insensitive' } });
+      }
     }
     partyWhere.OR = orClauses;
   }
@@ -4507,17 +4645,18 @@ export async function unifiedSearch(
     matterWhere.status = { not: 'ARCHIVED' };
   }
   if (query) {
-    const queryVariants = expandSearchVariants(query);
+    const qDigits = normalizeArabicDigits(query);
     const normQuery = normalizeArabicText(query);
 
     const orClauses: Prisma.MatterWhereInput[] = [];
     if (normQuery) {
       orClauses.push({ titleNormalized: { contains: normQuery, mode: 'insensitive' } });
       orClauses.push(linkedPartyName(normQuery, includeArchived));
+    } else {
+      orClauses.push({ title: { contains: query, mode: 'insensitive' } });
     }
-    for (const v of queryVariants) {
-      orClauses.push({ title: { contains: v, mode: 'insensitive' } });
-      orClauses.push({ fileCode: { contains: v, mode: 'insensitive' } });
+    for (const codeTerm of Array.from(new Set([query, qDigits].filter(Boolean)))) {
+      orClauses.push({ fileCode: { contains: codeTerm, mode: 'insensitive' } });
     }
     matterWhere.OR = orClauses;
   }
@@ -4531,31 +4670,35 @@ export async function unifiedSearch(
   if (query) {
     const qDigits = normalizeArabicDigits(query);
     const normText = normalizeArabicText(query);
-    const variants = expandSearchVariants(query);
+    const variants = Array.from(new Set(expandSearchVariants(query)));
 
     const orClauses: Prisma.ProceedingWhereInput[] = [
       ...proceedingDocketPair(query),
-      { numberText: { contains: query, mode: 'insensitive' } },
       { numberNormalized: { contains: qDigits, mode: 'insensitive' } },
-      { yearLabel: { contains: query, mode: 'insensitive' } },
       { yearNormalized: { contains: qDigits, mode: 'insensitive' } },
-      { circuit: { contains: query, mode: 'insensitive' } },
-      { registerType: { contains: query, mode: 'insensitive' } },
-      { court: { name: { contains: query, mode: 'insensitive' } } },
-      { matter: { title: { contains: query, mode: 'insensitive' } } },
-      { matter: { fileCode: { contains: query, mode: 'insensitive' } } },
     ];
+    if (qDigits !== query) {
+      orClauses.push({ numberText: { contains: query, mode: 'insensitive' } });
+      orClauses.push({ yearLabel: { contains: query, mode: 'insensitive' } });
+    }
+
+    for (const codeTerm of Array.from(new Set([query, qDigits].filter(Boolean)))) {
+      orClauses.push({ matter: { fileCode: { contains: codeTerm, mode: 'insensitive' } } });
+    }
 
     if (normText) {
       orClauses.push({ court: { name: { contains: normText, mode: 'insensitive' } } });
       orClauses.push({ matter: { titleNormalized: { contains: normText, mode: 'insensitive' } } });
+    } else {
+      orClauses.push({ matter: { title: { contains: query, mode: 'insensitive' } } });
     }
 
     for (const v of variants) {
-      orClauses.push({ numberText: { contains: v, mode: 'insensitive' } });
       orClauses.push({ circuit: { contains: v, mode: 'insensitive' } });
       orClauses.push({ registerType: { contains: v, mode: 'insensitive' } });
-      orClauses.push({ court: { name: { contains: v, mode: 'insensitive' } } });
+      if (v !== normText) {
+        orClauses.push({ court: { name: { contains: v, mode: 'insensitive' } } });
+      }
     }
 
     procWhere.OR = orClauses;
@@ -4591,12 +4734,13 @@ export async function unifiedSearch(
       orClauses.push({ titleNormalized: { contains: normQuery, mode: 'insensitive' } });
       orClauses.push({ matter: { titleNormalized: { contains: normQuery, mode: 'insensitive' } } });
       orClauses.push({ party: { nameNormalized: { contains: normQuery, mode: 'insensitive' } } });
+    } else {
+      orClauses.push({ title: { contains: query, mode: 'insensitive' } });
+      orClauses.push({ matter: { title: { contains: query, mode: 'insensitive' } } });
+      orClauses.push({ party: { name: { contains: query, mode: 'insensitive' } } });
     }
-    for (const v of variants) {
-      orClauses.push({ title: { contains: v, mode: 'insensitive' } });
-      orClauses.push({ matter: { title: { contains: v, mode: 'insensitive' } } });
-      orClauses.push({ matter: { fileCode: { contains: v, mode: 'insensitive' } } });
-      orClauses.push({ party: { name: { contains: v, mode: 'insensitive' } } });
+    for (const codeTerm of Array.from(new Set([query, qDigits].filter(Boolean)))) {
+      orClauses.push({ matter: { fileCode: { contains: codeTerm, mode: 'insensitive' } } });
     }
     if (tagCandidates.length > 0) {
       orClauses.push({ tags: { hasSome: tagCandidates } });
@@ -4607,10 +4751,12 @@ export async function unifiedSearch(
         orClauses.push({ documentDate: parsedDate });
       }
     }
-    for (const [docType, label] of Object.entries(DOCUMENT_TYPE_LABELS_AR)) {
-      const normLabel = normalizeArabicText(label);
-      if ((normQuery && normLabel.includes(normQuery)) || docType.toLowerCase() === query.toLowerCase()) {
-        orClauses.push({ documentType: docType as DocumentType });
+    if (normQuery.length >= 3) {
+      for (const [docType, label] of Object.entries(DOCUMENT_TYPE_LABELS_AR)) {
+        const normLabel = normalizeArabicText(label);
+        if (normLabel.includes(normQuery) || docType.toLowerCase() === query.toLowerCase()) {
+          orClauses.push({ documentType: docType as DocumentType });
+        }
       }
     }
     if (orClauses.length > 0) {
@@ -4618,246 +4764,257 @@ export async function unifiedSearch(
     }
   }
 
-  // Always compute accurate counts for all categories regardless of active tab
-  const [partiesCount, mattersCount, proceedingsCount, documentsCount] = await Promise.all([
-    prisma.party.count({ where: partyWhere }),
-    prisma.matter.count({ where: matterWhere }),
-    prisma.proceeding.count({ where: procWhere }),
-    canReadDocuments ? prisma.document.count({ where: docWhere }) : Promise.resolve(0),
-  ]);
-  const totalAll = mattersCount + proceedingsCount + partiesCount + documentsCount;
+  const executeUnifiedSearch = async (db: PrismaClient | Prisma.TransactionClient) => {
+    // Always compute accurate counts for all categories regardless of active tab
+    const [partiesCount, mattersCount, proceedingsCount, documentsCount] = await Promise.all([
+      db.party.count({ where: partyWhere }),
+      db.matter.count({ where: matterWhere }),
+      db.proceeding.count({ where: procWhere }),
+      canReadDocuments ? db.document.count({ where: docWhere }) : Promise.resolve(0),
+    ]);
+    const totalAll = mattersCount + proceedingsCount + partiesCount + documentsCount;
 
-  const counts = {
-    all: totalAll,
-    parties: partiesCount,
-    matters: mattersCount,
-    proceedings: proceedingsCount,
-    documents: documentsCount,
+    const counts = {
+      all: totalAll,
+      parties: partiesCount,
+      matters: mattersCount,
+      proceedings: proceedingsCount,
+      documents: documentsCount,
+    };
+
+    let total: number;
+    if (searchType === 'PARTY') total = partiesCount;
+    else if (searchType === 'MATTER') total = mattersCount;
+    else if (searchType === 'PROCEEDING') total = proceedingsCount;
+    else if (searchType === 'DOCUMENT') total = documentsCount;
+    else total = totalAll;
+
+    const totalPages = Math.min(MAX_SEARCH_PAGE, Math.ceil(total / limit) || 1);
+    const page = Math.min(params.page ?? 1, totalPages);
+    const skip = (page - 1) * limit;
+
+    let items: UnifiedSearchResultItem[] = [];
+
+    if (searchType === 'PARTY') {
+      if (skip < partiesCount) {
+        const parties = await db.party.findMany({
+          where: partyWhere,
+          select: {
+            id: true,
+            name: true,
+            kind: true,
+            primaryPhone: true,
+            archivedAt: true,
+            updatedAt: true,
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip,
+          take: limit,
+        });
+        items = parties.map(mapPartyToUnifiedItem);
+      }
+    } else if (searchType === 'MATTER') {
+      if (skip < mattersCount) {
+        const matters = await db.matter.findMany({
+          where: matterWhere,
+          select: {
+            id: true,
+            fileCode: true,
+            title: true,
+            kind: true,
+            status: true,
+            archivedAt: true,
+            updatedAt: true,
+            parties: {
+              where: { role: 'CLIENT', party: { archivedAt: null } },
+              orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
+              take: 1,
+              select: { party: { select: { name: true } } },
+            },
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip,
+          take: limit,
+        });
+        items = matters.map(mapMatterToUnifiedItem);
+      }
+    } else if (searchType === 'PROCEEDING') {
+      if (skip < proceedingsCount) {
+        const proceedings = await db.proceeding.findMany({
+          where: procWhere,
+          select: {
+            id: true,
+            matterId: true,
+            courtId: true,
+            instance: true,
+            registerType: true,
+            circuit: true,
+            numberText: true,
+            yearLabel: true,
+            status: true,
+            archivedAt: true,
+            updatedAt: true,
+            court: { select: { name: true } },
+            matter: { select: { title: true, fileCode: true, status: true, archivedAt: true } },
+          },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip,
+          take: limit,
+        });
+        items = proceedings.map(mapProceedingToUnifiedItem);
+      }
+    } else if (searchType === 'DOCUMENT') {
+      if (canReadDocuments && skip < documentsCount) {
+        const documents = await db.document.findMany({
+          where: docWhere,
+          select: DOCUMENT_UNIFIED_SELECT,
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          skip,
+          take: limit,
+        });
+        items = documents.map(mapDocumentToUnifiedItem);
+      }
+    } else {
+      // searchType === 'ALL'
+      if (skip < totalAll) {
+        const s1 = mattersCount;
+        const s2 = proceedingsCount;
+        const s3 = partiesCount;
+        const s4 = documentsCount;
+
+        let take1 = 0;
+        let skip1 = 0;
+        if (skip < s1) {
+          skip1 = skip;
+          take1 = Math.min(limit, s1 - skip1);
+        }
+
+        let take2 = 0;
+        let skip2 = 0;
+        const rem1 = limit - take1;
+        if (rem1 > 0 && skip < s1 + s2) {
+          skip2 = Math.max(0, skip - s1);
+          take2 = Math.min(rem1, s2 - skip2);
+        }
+
+        let take3 = 0;
+        let skip3 = 0;
+        const rem2 = rem1 - take2;
+        if (rem2 > 0 && skip < s1 + s2 + s3) {
+          skip3 = Math.max(0, skip - (s1 + s2));
+          take3 = Math.min(rem2, s3 - skip3);
+        }
+
+        let take4 = 0;
+        let skip4 = 0;
+        const rem3 = rem2 - take3;
+        if (rem3 > 0 && skip < s1 + s2 + s3 + s4) {
+          skip4 = Math.max(0, skip - (s1 + s2 + s3));
+          take4 = Math.min(rem3, s4 - skip4);
+        }
+
+        const [matters, proceedings, parties, documents] = await Promise.all([
+          take1 > 0
+            ? db.matter.findMany({
+                where: matterWhere,
+                select: {
+                  id: true,
+                  fileCode: true,
+                  title: true,
+                  kind: true,
+                  status: true,
+                  archivedAt: true,
+                  updatedAt: true,
+                  parties: {
+                    where: { role: 'CLIENT', party: { archivedAt: null } },
+                    orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
+                    take: 1,
+                    select: { party: { select: { name: true } } },
+                  },
+                },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                skip: skip1,
+                take: take1,
+              })
+            : [],
+          take2 > 0
+            ? db.proceeding.findMany({
+                where: procWhere,
+                select: {
+                  id: true,
+                  matterId: true,
+                  courtId: true,
+                  instance: true,
+                  registerType: true,
+                  circuit: true,
+                  numberText: true,
+                  yearLabel: true,
+                  status: true,
+                  archivedAt: true,
+                  updatedAt: true,
+                  court: { select: { name: true } },
+                  matter: { select: { title: true, fileCode: true, status: true, archivedAt: true } },
+                },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                skip: skip2,
+                take: take2,
+              })
+            : [],
+          take3 > 0
+            ? db.party.findMany({
+                where: partyWhere,
+                select: {
+                  id: true,
+                  name: true,
+                  kind: true,
+                  primaryPhone: true,
+                  archivedAt: true,
+                  updatedAt: true,
+                },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                skip: skip3,
+                take: take3,
+              })
+            : [],
+          canReadDocuments && take4 > 0
+            ? db.document.findMany({
+                where: docWhere,
+                select: DOCUMENT_UNIFIED_SELECT,
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                skip: skip4,
+                take: take4,
+              })
+            : [],
+        ]);
+
+        items = [
+          ...matters.map(mapMatterToUnifiedItem),
+          ...proceedings.map(mapProceedingToUnifiedItem),
+          ...parties.map(mapPartyToUnifiedItem),
+          ...documents.map(mapDocumentToUnifiedItem),
+        ];
+      }
+    }
+
+    return {
+      query,
+      type: searchType,
+      includeArchived,
+      page,
+      limit,
+      total,
+      totalPages,
+      items,
+      counts,
+    };
   };
 
-  let total: number;
-  if (searchType === 'PARTY') total = partiesCount;
-  else if (searchType === 'MATTER') total = mattersCount;
-  else if (searchType === 'PROCEEDING') total = proceedingsCount;
-  else if (searchType === 'DOCUMENT') total = documentsCount;
-  else total = totalAll;
-
-  const totalPages = Math.min(MAX_SEARCH_PAGE, Math.ceil(total / limit) || 1);
-  const page = Math.min(params.page ?? 1, totalPages);
-  const skip = (page - 1) * limit;
-
-  let items: UnifiedSearchResultItem[] = [];
-
-  if (searchType === 'PARTY') {
-    if (skip < partiesCount) {
-      const parties = await prisma.party.findMany({
-        where: partyWhere,
-        select: {
-          id: true,
-          name: true,
-          kind: true,
-          primaryPhone: true,
-          archivedAt: true,
-          updatedAt: true,
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        skip,
-        take: limit,
-      });
-      items = parties.map(mapPartyToUnifiedItem);
-    }
-  } else if (searchType === 'MATTER') {
-    if (skip < mattersCount) {
-      const matters = await prisma.matter.findMany({
-        where: matterWhere,
-        select: {
-          id: true,
-          fileCode: true,
-          title: true,
-          kind: true,
-          status: true,
-          archivedAt: true,
-          updatedAt: true,
-          parties: {
-            where: { role: 'CLIENT' },
-            orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
-            take: 1,
-            select: { party: { select: { name: true } } },
-          },
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        skip,
-        take: limit,
-      });
-      items = matters.map(mapMatterToUnifiedItem);
-    }
-  } else if (searchType === 'PROCEEDING') {
-    if (skip < proceedingsCount) {
-      const proceedings = await prisma.proceeding.findMany({
-        where: procWhere,
-        select: {
-          id: true,
-          matterId: true,
-          courtId: true,
-          instance: true,
-          registerType: true,
-          circuit: true,
-          numberText: true,
-          yearLabel: true,
-          status: true,
-          archivedAt: true,
-          updatedAt: true,
-          court: { select: { name: true } },
-          matter: { select: { title: true, fileCode: true, status: true, archivedAt: true } },
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        skip,
-        take: limit,
-      });
-      items = proceedings.map(mapProceedingToUnifiedItem);
-    }
-  } else if (searchType === 'DOCUMENT') {
-    if (canReadDocuments && skip < documentsCount) {
-      const documents = await prisma.document.findMany({
-        where: docWhere,
-        select: DOCUMENT_UNIFIED_SELECT,
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-        skip,
-        take: limit,
-      });
-      items = documents.map(mapDocumentToUnifiedItem);
-    }
-  } else {
-    // searchType === 'ALL'
-    if (skip < totalAll) {
-      const s1 = mattersCount;
-      const s2 = proceedingsCount;
-      const s3 = partiesCount;
-      const s4 = documentsCount;
-
-      let take1 = 0;
-      let skip1 = 0;
-      if (skip < s1) {
-        skip1 = skip;
-        take1 = Math.min(limit, s1 - skip1);
-      }
-
-      let take2 = 0;
-      let skip2 = 0;
-      const rem1 = limit - take1;
-      if (rem1 > 0 && skip < s1 + s2) {
-        skip2 = Math.max(0, skip - s1);
-        take2 = Math.min(rem1, s2 - skip2);
-      }
-
-      let take3 = 0;
-      let skip3 = 0;
-      const rem2 = rem1 - take2;
-      if (rem2 > 0 && skip < s1 + s2 + s3) {
-        skip3 = Math.max(0, skip - (s1 + s2));
-        take3 = Math.min(rem2, s3 - skip3);
-      }
-
-      let take4 = 0;
-      let skip4 = 0;
-      const rem3 = rem2 - take3;
-      if (rem3 > 0 && skip < s1 + s2 + s3 + s4) {
-        skip4 = Math.max(0, skip - (s1 + s2 + s3));
-        take4 = Math.min(rem3, s4 - skip4);
-      }
-
-      const [matters, proceedings, parties, documents] = await Promise.all([
-        take1 > 0
-          ? prisma.matter.findMany({
-              where: matterWhere,
-              select: {
-                id: true,
-                fileCode: true,
-                title: true,
-                kind: true,
-                status: true,
-                archivedAt: true,
-                updatedAt: true,
-                parties: {
-                  where: { role: 'CLIENT' },
-                  orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
-                  take: 1,
-                  select: { party: { select: { name: true } } },
-                },
-              },
-              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-              skip: skip1,
-              take: take1,
-            })
-          : [],
-        take2 > 0
-          ? prisma.proceeding.findMany({
-              where: procWhere,
-              select: {
-                id: true,
-                matterId: true,
-                courtId: true,
-                instance: true,
-                registerType: true,
-                circuit: true,
-                numberText: true,
-                yearLabel: true,
-                status: true,
-                archivedAt: true,
-                updatedAt: true,
-                court: { select: { name: true } },
-                matter: { select: { title: true, fileCode: true, status: true, archivedAt: true } },
-              },
-              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-              skip: skip2,
-              take: take2,
-            })
-          : [],
-        take3 > 0
-          ? prisma.party.findMany({
-              where: partyWhere,
-              select: {
-                id: true,
-                name: true,
-                kind: true,
-                primaryPhone: true,
-                archivedAt: true,
-                updatedAt: true,
-              },
-              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-              skip: skip3,
-              take: take3,
-            })
-          : [],
-        canReadDocuments && take4 > 0
-          ? prisma.document.findMany({
-              where: docWhere,
-              select: DOCUMENT_UNIFIED_SELECT,
-              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-              skip: skip4,
-              take: take4,
-            })
-          : [],
-      ]);
-
-      items = [
-        ...matters.map(mapMatterToUnifiedItem),
-        ...proceedings.map(mapProceedingToUnifiedItem),
-        ...parties.map(mapPartyToUnifiedItem),
-        ...documents.map(mapDocumentToUnifiedItem),
-      ];
-    }
+  if (searchType === 'ALL') {
+    return await prisma.$transaction(
+      async (tx) => executeUnifiedSearch(tx),
+      { isolationLevel: 'RepeatableRead' }
+    );
   }
 
-  return {
-    query,
-    type: searchType,
-    includeArchived,
-    page,
-    limit,
-    total,
-    totalPages,
-    items,
-    counts,
-  };
+  return await executeUnifiedSearch(prisma);
 }

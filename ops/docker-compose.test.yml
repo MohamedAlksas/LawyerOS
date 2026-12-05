@@ -5,7 +5,7 @@ services:
     restart: "no"
     environment:
       POSTGRES_USER: lawoffice_user
-      POSTGRES_PASSWORD: lawoffice_dev_secret
+      POSTGRES_PASSWORD: ${TEST_POSTGRES_PASSWORD:-lawoffice_dev_secret}
       POSTGRES_DB: lawoffice_test
       TZ: UTC
     ports:

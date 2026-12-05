@@ -5,6 +5,7 @@ import { createPortal } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
 import { ConfirmModal } from '@/components/confirm-modal';
+import { formatCairoInstantArabic } from '@/lib/cairo-date';
 import {
   isTopmostModalLayer,
   registerModalLayer,
@@ -33,21 +34,6 @@ interface SecurityClientProps {
     role: string;
     twoFactorVerified: boolean;
   };
-}
-
-function formatCairoDate(isoStr: string) {
-  try {
-    const d = new Date(isoStr);
-    if (Number.isNaN(d.getTime())) return isoStr;
-    return new Intl.DateTimeFormat('ar-EG', {
-      timeZone: 'Africa/Cairo',
-      calendar: 'gregory',
-      dateStyle: 'full',
-      timeStyle: 'medium',
-    }).format(d);
-  } catch {
-    return isoStr;
-  }
 }
 
 export default function SecurityClient({ initialSessions, actor }: SecurityClientProps) {
@@ -84,6 +70,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
   const regeneratingRef = useRef(false);
 
   const closeRegenModal = useCallback(() => {
+    if (regeneratingRef.current) return;
     generationRef.current += 1;
     regeneratingRef.current = false;
     setIsRegeneratingCodes(false);
@@ -224,11 +211,15 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
       }
       setSessions((prev) => prev.filter((s) => s.isCurrent));
       setActionSuccess(
-        res.count === 1
-          ? 'تم إنهاء جلسة واحدة أخرى بنجاح.'
-          : res.count === 2
-            ? 'تم إنهاء جلستين أخريين بنجاح.'
-            : `تم إنهاء ${res.count} جلسات أخرى بنجاح.`
+        res.count === 0
+          ? 'لا توجد جلسات أخرى لإنهائها.'
+          : res.count === 1
+            ? 'تم إنهاء جلسة واحدة أخرى بنجاح.'
+            : res.count === 2
+              ? 'تم إنهاء جلستين أخريين بنجاح.'
+              : res.count <= 10
+                ? `تم إنهاء ${res.count} جلسات أخرى بنجاح.`
+                : `تم إنهاء ${res.count} جلسة أخرى بنجاح.`
       );
       router.refresh();
     } catch {
@@ -306,27 +297,6 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
         aria-hidden={showRegenModal ? true : undefined}
         inert={showRegenModal ? true : undefined}
       >
-        {!actor.twoFactorVerified && (
-          <div
-            role="alert"
-            className="p-4 bg-amber-50 border border-amber-200 text-[#7A4100] rounded-lg flex flex-wrap items-center justify-between gap-3 shadow-sm"
-          >
-            <div>
-              <div className="font-bold text-sm">تنبيه أمني: إعداد المصادقة الثنائية غير مكتمل</div>
-              <div className="text-xs text-[#7A4100]">
-                حسابك في وضع الإعداد المعلق. يلزم إدخال رمز التحقق من تطبيق المصادقة لإتمام تأكيد الحيازة.
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => router.push('/verify')}
-              className="px-3.5 py-2 text-xs font-semibold text-white bg-[#7A4100] hover:bg-[#623400] rounded transition-colors focus:outline-none focus:ring-2 focus:ring-[#7A4100] min-h-[44px]"
-            >
-              استكمال التحقق الآن
-            </button>
-          </div>
-        )}
-
         {actionSuccess && (
           <div
             role="status"
@@ -376,19 +346,13 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
             <div className="flex items-center gap-3">
               <span
                 aria-hidden="true"
-                className={`inline-flex items-center justify-center w-8 h-8 rounded-full ${
-                  actor.twoFactorVerified
-                    ? 'bg-green-100 text-[#176449]'
-                    : 'bg-amber-100 text-[#7A4100]'
-                }`}
+                className="inline-flex items-center justify-center w-8 h-8 rounded-full bg-green-100 text-[#176449]"
               >
-                {actor.twoFactorVerified ? '✓' : '!'}
+                ✓
               </span>
               <div>
                 <div className="text-sm font-semibold text-[#172A35]">
-                  {actor.twoFactorVerified
-                    ? `حالة الحماية: مفعلة ومحمية (${actor.name})`
-                    : `حالة الحماية: قيد الإعداد (${actor.name})`}
+                  {`حالة الحماية: مفعلة ومحمية (${actor.name})`}
                 </div>
                 <div className="text-xs text-[#4D606A]">
                   الحساب: <bdi dir="ltr" className="break-all">{actor.email}</bdi> • تطبيق المصادقة (<bdi dir="ltr">TOTP</bdi>) + رموز الاسترداد
@@ -467,7 +431,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                       عنوان <bdi dir="ltr">IP</bdi>: <bdi dir="ltr" className="break-all">{session.ipAddress}</bdi>
                     </span>
                     <span>
-                      آخر نشاط (توقيت القاهرة): {formatCairoDate(session.updatedAt)}
+                      آخر نشاط (توقيت القاهرة): {formatCairoInstantArabic(session.updatedAt)}
                     </span>
                   </div>
                 </div>
@@ -513,7 +477,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
           }`}
           role="presentation"
           onClick={(e) => {
-            if (e.target === e.currentTarget) {
+            if (e.target === e.currentTarget && !isRegeneratingCodes) {
               closeRegenModal();
             }
           }}
@@ -532,9 +496,10 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
               </h2>
               <button
                 type="button"
+                disabled={isRegeneratingCodes}
                 onClick={closeRegenModal}
                 aria-label="إغلاق النافذة"
-                className="text-[#4D606A] hover:text-[#172A35] rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B] print:hidden"
+                className="text-[#4D606A] hover:text-[#172A35] disabled:opacity-50 rounded p-1 min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#14566B] print:hidden"
               >
                 <span aria-hidden="true">✕</span>
               </button>
@@ -579,8 +544,9 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                 <div className="flex flex-wrap gap-2 justify-end pt-2">
                   <button
                     type="button"
+                    disabled={isRegeneratingCodes}
                     onClick={closeRegenModal}
-                    className="px-4 py-2 text-sm text-[#4D606A] hover:bg-slate-100 rounded min-h-[44px] focus:outline-none focus:ring-2 focus:ring-slate-400"
+                    className="px-4 py-2 text-sm text-[#4D606A] hover:bg-slate-100 disabled:opacity-50 rounded min-h-[44px] focus:outline-none focus:ring-2 focus:ring-slate-400"
                   >
                     إلغاء
                   </button>

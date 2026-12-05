@@ -70,6 +70,7 @@ export async function revokeSession(sessionId: string, actor: Actor): Promise<vo
         action: 'REVOKE_SESSION',
         entityType: 'User',
         entityId: target.userId,
+        changedFields: { targetSessionId: sessionId, selfRevoke: isSelf },
       });
     }
   });

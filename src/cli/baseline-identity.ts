@@ -130,7 +130,12 @@ export function parseTargetUrl(targetUrl: string): ParsedTargetUrl {
     throw new Error('Target database URL must specify an explicit hostname.');
   }
 
-  const database = decodeURIComponent(parsed.pathname.slice(1));
+  let database: string;
+  try {
+    database = decodeURIComponent(parsed.pathname.slice(1));
+  } catch {
+    throw new Error('Invalid percent-encoding in target database name.');
+  }
   if (!database || database.trim().length === 0) {
     throw new Error('Target database URL must specify an explicit database name in path.');
   }
@@ -210,8 +215,14 @@ export function parseTargetUrl(targetUrl: string): ParsedTargetUrl {
     ssl = false;
   }
 
-  const user = parsed.username ? decodeURIComponent(parsed.username) : undefined;
-  const password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
+  let user: string | undefined;
+  let password: string | undefined;
+  try {
+    user = parsed.username ? decodeURIComponent(parsed.username) : undefined;
+    password = parsed.password ? decodeURIComponent(parsed.password) : undefined;
+  } catch {
+    throw new Error('Invalid percent-encoding in target database credentials.');
+  }
 
   // Construct canonical target URL sharing identical validated endpoint and TLS policy
   let canonicalUrl = `${parsed.protocol}//`;
@@ -1270,6 +1281,9 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
               : r.migration_name === '20261114000000_credential_version' && options.forwardMigrationSqlPath
                 ? options.forwardMigrationSqlPath
                 : path.resolve(process.cwd(), 'prisma/migrations', r.migration_name, 'migration.sql');
+          if (!fs.existsSync(migrationPath)) {
+            throw new Error(`Migration SQL file not found for '${r.migration_name}': ${migrationPath}`);
+          }
           const migrationBytes = fs.readFileSync(migrationPath);
           const checksum = createHash('sha256').update(migrationBytes).digest('hex');
           if (r.checksum !== checksum || !r.finished_at || appliedSet.has(r.migration_name)) {
@@ -1286,6 +1300,24 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
         if (!verifyRes.equivalent) {
           throw new Error(
             `Migration history indicates all migrations are applied, but physical schema verification failed: ${verifyRes.errors.join('; ')}`
+          );
+        }
+
+        const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
+        const cleanEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          DATABASE_URL: connParams.canonicalUrl,
+          PGOPTIONS: '-c search_path=public',
+        };
+        const deployResult = spawnSync(process.execPath, [prismaJs, 'migrate', 'deploy'], {
+          env: cleanEnv,
+          encoding: 'utf-8',
+        });
+        if (deployResult.error || deployResult.status !== 0) {
+          throw new Error(
+            `Prisma migrate deploy failed during already-baselined check (status ${deployResult.status}): ${
+              deployResult.error?.message || deployResult.stderr || deployResult.stdout || 'Unknown error'
+            }`
           );
         }
 
@@ -1452,10 +1484,10 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
         }
       );
 
-      if (resolveResult.status !== 0) {
+      if (resolveResult.error || resolveResult.status !== 0) {
         throw new Error(
           `Prisma migrate resolve failed for '${migName}' (status ${resolveResult.status}): ${
-            resolveResult.stderr || resolveResult.stdout || 'Unknown error'
+            resolveResult.error?.message || resolveResult.stderr || resolveResult.stdout || 'Unknown error'
           }`
         );
       }
@@ -1481,10 +1513,10 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
       }
     );
 
-    if (deployResult.status !== 0) {
+    if (deployResult.error || deployResult.status !== 0) {
       throw new Error(
         `Prisma migrate deploy failed during forward migration step (status ${deployResult.status}): ${
-          deployResult.stderr || deployResult.stdout || 'Unknown error'
+          deployResult.error?.message || deployResult.stderr || deployResult.stdout || 'Unknown error'
         }`
       );
     }
@@ -1499,10 +1531,10 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
       }
     );
 
-    if (statusResult.status !== 0) {
+    if (statusResult.error || statusResult.status !== 0) {
       throw new Error(
         `Prisma migrate status reported errors (status ${statusResult.status}): ${
-          statusResult.stderr || statusResult.stdout || 'Unknown error'
+          statusResult.error?.message || statusResult.stderr || statusResult.stdout || 'Unknown error'
         }`
       );
     }
@@ -1545,7 +1577,12 @@ async function main() {
   }
 }
 
-if (require.main === module || process.argv[1]?.includes('baseline-identity')) {
+if (
+  require.main === module ||
+  (typeof __filename !== 'undefined' &&
+    Boolean(process.argv[1]) &&
+    path.resolve(process.argv[1]) === path.resolve(__filename))
+) {
   main().catch((err) => {
     console.error(redactErrorMessage(err));
     process.exit(1);

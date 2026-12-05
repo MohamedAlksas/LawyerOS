@@ -373,7 +373,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
               aria-busy={isLoading}
               className="px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
-              <IconRefresh className={`w-4 h-4 text-[#14566B] ${isLoading ? 'animate-spin' : ''}`} />
+              <IconRefresh className={`w-4 h-4 text-[#14566B] ${isLoading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
               <span>{isLoading ? 'جارٍ التحديث...' : 'تحديث'}</span>
             </button>
           </div>

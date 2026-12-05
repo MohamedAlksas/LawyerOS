@@ -401,6 +401,37 @@ describe('Identity & Authorization Unit Tests', () => {
         })
       );
       expect(disableSessionRes.status).toBe(400);
+
+      for (const path of ['/api/auth/two-factor/verify-totp', '/api/auth/two-factor/verify-backup-code']) {
+        const nonJsonRes = await authRoutePost(
+          new NextRequest(`${trustedOrigin}${path}`, {
+            method: 'POST',
+            headers: {
+              'content-type': 'application/x-www-form-urlencoded',
+              origin: trustedOrigin,
+              cookie: 'better-auth.two_factor=some-token',
+            },
+            body: 'code=123456',
+          })
+        );
+        expect(nonJsonRes.status).toBe(400);
+      }
+    });
+
+    it('rejects non-canonical Host headers on GET /api/auth/view-session', async () => {
+      const trustedOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
+      for (const badHost of ['', '127.1:3000', '127.0.0.1:03000']) {
+        const res = await viewSessionGet(
+          new Request(`${trustedOrigin}/api/auth/view-session`, {
+            method: 'GET',
+            headers: {
+              host: badHost,
+              origin: trustedOrigin,
+            },
+          })
+        );
+        expect(res.status).toBe(403);
+      }
     });
   });
 

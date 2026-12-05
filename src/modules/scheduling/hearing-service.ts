@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import type { Prisma } from '@prisma/client';
 import type { Actor, Permission } from '@/modules/identity/types';
@@ -865,9 +866,25 @@ export async function correctHearingResult(
     }
     if (input.nextHearingDate !== undefined || input.nextHearingTime !== undefined) {
       const link = await tx.hearingLink.findFirst({
-        where: { fromHearingId: input.hearingId, relation: 'ADJOURNED_TO' }, include: { toHearing: true },
+        where: { fromHearingId: input.hearingId, relation: 'ADJOURNED_TO' },
+        include: { toHearing: true },
       });
-      if (!link) {
+      let targetNextHearing = link?.toHearing ?? null;
+      const visitedNext = new Set<string>();
+      while (
+        targetNextHearing?.status === 'RESCHEDULED' &&
+        !visitedNext.has(targetNextHearing.id) &&
+        visitedNext.size < 50
+      ) {
+        visitedNext.add(targetNextHearing.id);
+        const replacement = await tx.hearing.findFirst({
+          where: { supersedesHearingId: targetNextHearing.id, proceedingId },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (!replacement) break;
+        targetNextHearing = replacement;
+      }
+      if (!targetNextHearing) {
         if (
           (input.nextHearingDate !== undefined && input.nextHearingDate !== null) ||
           nextHearingTime !== null
@@ -875,8 +892,8 @@ export async function correctHearingResult(
           throw new SchedulingValidationError('تغيير موعد الجلسة التالية يحتاج إجراءً منفصلاً.');
         }
       } else if (
-        (input.nextHearingDate !== undefined && input.nextHearingDate !== toDateString(link.toHearing.hearingDate)) ||
-        (input.nextHearingTime !== undefined && nextHearingTime !== link.toHearing.hearingTime)
+        (input.nextHearingDate !== undefined && input.nextHearingDate !== toDateString(targetNextHearing.hearingDate)) ||
+        (input.nextHearingTime !== undefined && nextHearingTime !== targetNextHearing.hearingTime)
       ) {
         throw new SchedulingValidationError('تغيير موعد الجلسة التالية يحتاج إجراءً منفصلاً.');
       }
@@ -1369,6 +1386,9 @@ export async function getHearing(
   hearingId: string
 ): Promise<HearingDTO> {
   assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  if (!z.string().uuid().safeParse(hearingId).success) {
+    throw new SchedulingValidationError('معرف الجلسة غير صالح.');
+  }
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
   const hearing = await prisma.hearing.findUnique({
@@ -1397,6 +1417,9 @@ export async function getHearing(
 
 export async function getHearingPageData(actor: Actor, hearingId: string) {
   assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  if (!z.string().uuid().safeParse(hearingId).success) {
+    throw new SchedulingValidationError('معرف الجلسة غير صالح.');
+  }
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
   const hearing = await prisma.hearing.findUnique({
@@ -1436,8 +1459,18 @@ export async function getHearingPageData(actor: Actor, hearingId: string) {
     nextHearing = replacement;
   }
 
+  const maskedHearing = canReadDocuments
+    ? hearing
+    : {
+        ...hearing,
+        results: hearing.results.map((r) => ({
+          ...r,
+          decisionDocumentId: null,
+        })),
+      };
+
   return {
-    hearing,
+    hearing: maskedHearing,
     canReadDocuments,
     nextHearing,
   };
@@ -1448,6 +1481,9 @@ export async function listHearingsForProceeding(
   proceedingId: string
 ): Promise<HearingDTO[]> {
   assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  if (!z.string().uuid().safeParse(proceedingId).success) {
+    throw new SchedulingValidationError('معرف القيد القضائي غير صالح.');
+  }
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
   const hearings = await prisma.hearing.findMany({

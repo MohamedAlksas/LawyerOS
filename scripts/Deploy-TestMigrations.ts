@@ -5,15 +5,11 @@ import { validateTestEnvironment } from '../tests/helpers/test-db';
 try {
   const env = validateTestEnvironment();
   const childEnv = { ...process.env };
-  delete childEnv.PGOPTIONS;
-  delete childEnv.PGDATABASE;
-  delete childEnv.PGPORT;
-  delete childEnv.PGHOST;
-  delete childEnv.PGUSER;
-  delete childEnv.PGPASSWORD;
-  delete childEnv.PGSSLMODE;
-  delete childEnv.PGSERVICE;
-  delete childEnv.PGPASSFILE;
+  for (const key of Object.keys(childEnv)) {
+    if (key.startsWith('PG')) {
+      delete childEnv[key];
+    }
+  }
 
   const repoRoot = path.resolve(__dirname, '..');
   const prismaBin = path.resolve(repoRoot, 'node_modules', 'prisma', 'build', 'index.js');
@@ -24,6 +20,9 @@ try {
   });
   if (result.error) {
     console.error(result.error.message);
+  }
+  if (result.signal) {
+    console.error(`prisma migrate deploy terminated by signal: ${result.signal}`);
   }
   process.exitCode = result.status ?? 1;
 } catch (error) {

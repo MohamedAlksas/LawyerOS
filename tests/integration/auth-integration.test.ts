@@ -1,4 +1,5 @@
 import { browserSessionToken } from '../helpers/browser-session';
+import { deleteAuditEventsForTest } from '../helpers/test-db';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import { Pool } from 'pg';
 import fs from 'fs';
@@ -4043,7 +4044,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       });
       expect(rejectAudits).toBeGreaterThanOrEqual(1);
     } finally {
-      await prisma.auditEvent.deleteMany({ where: { userId: unverifiedId } }).catch(() => {});
+      await deleteAuditEventsForTest(prisma, { userId: unverifiedId }).catch(() => {});
       await prisma.verification
         .deleteMany({
           where: {
@@ -4254,7 +4255,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       );
       expect(verifyARes.status).toBe(200);
     } finally {
-      await prisma.auditEvent.deleteMany({ where: { userId: { in: [userAId, userBId] } } }).catch(() => {});
+      await deleteAuditEventsForTest(prisma, { userId: { in: [userAId, userBId] } }).catch(() => {});
       await prisma.verification
         .deleteMany({
           where: {
@@ -4387,7 +4388,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
         })
       ).toBe(1);
     } finally {
-      await prisma.auditEvent.deleteMany({ where: { userId: directUserId } }).catch(() => {});
+      await deleteAuditEventsForTest(prisma, { userId: directUserId }).catch(() => {});
       await prisma.session.deleteMany({ where: { userId: directUserId } }).catch(() => {});
       await prisma.account.deleteMany({ where: { userId: directUserId } }).catch(() => {});
       await prisma.user.deleteMany({ where: { id: directUserId } }).catch(() => {});

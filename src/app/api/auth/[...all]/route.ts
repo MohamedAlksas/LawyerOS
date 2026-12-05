@@ -1,11 +1,11 @@
-import { auth, getPrismaClient, getTrustedOrigins } from '@/lib/auth';
+import { auth, getPrismaClient, getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
 import { getEnv } from '@/lib/env';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireActor } from '@/modules/identity/require-actor';
 import { regenerateRecoveryCodes } from '@/modules/identity/recovery-codes';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { recordAuditEvent } from '@/lib/audit';
-import { randomUUID } from 'crypto';
+import { randomUUID, createHmac, timingSafeEqual } from 'crypto';
 import {
   getUserCredentialVersion,
   getUserCredentialVersionByEmail,
@@ -39,57 +39,6 @@ function noStoreJson(body: unknown, init?: ResponseInit): NextResponse {
   return res;
 }
 
-function isCanonicalHostHeader(host: string): boolean {
-  if (!host || /[\s@/?#\\]/.test(host)) {
-    return false;
-  }
-
-  let hostPart = host;
-  let portPart: string | null = null;
-
-  if (host.startsWith('[')) {
-    const closeIdx = host.indexOf(']');
-    if (closeIdx <= 1) return false;
-    hostPart = host.slice(0, closeIdx + 1);
-    const rest = host.slice(closeIdx + 1);
-    if (rest.length > 0) {
-      if (!rest.startsWith(':')) return false;
-      portPart = rest.slice(1);
-    }
-  } else {
-    const firstColon = host.indexOf(':');
-    if (firstColon !== -1) {
-      if (host.indexOf(':', firstColon + 1) !== -1) {
-        return false;
-      }
-      hostPart = host.slice(0, firstColon);
-      portPart = host.slice(firstColon + 1);
-    }
-  }
-
-  if (portPart !== null) {
-    if (!/^[1-9]\d{0,4}$/.test(portPart) || Number(portPart) > 65535) {
-      return false;
-    }
-  }
-
-  if (!hostPart) return false;
-  if (hostPart.startsWith('[')) {
-    return /^\[[0-9a-fA-F:]+\]$/.test(hostPart);
-  }
-
-  // Reject shorthand, decimal, hex, or octal IPv4 forms (e.g. 127.1, 2130706433, 0x7f000001)
-  if (/^(?:\d+|0x[0-9a-fA-F]+)(?:\.(?:\d+|0x[0-9a-fA-F]+))*$/i.test(hostPart)) {
-    const octets = hostPart.split('.');
-    if (octets.length !== 4) return false;
-    return octets.every((o) => /^(?:0|[1-9]\d{0,2})$/.test(o) && Number(o) <= 255);
-  }
-
-  return /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$/i.test(
-    hostPart
-  );
-}
-
 function verifyAuthRequestOrigin(request: NextRequest): NextResponse | null {
   const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
   if (secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none') {
@@ -98,36 +47,8 @@ function verifyAuthRequestOrigin(request: NextRequest): NextResponse | null {
   try {
     const trustedOrigins = getTrustedOrigins();
     const host = request.headers.get('host');
-    if (host !== null) {
-      const isTrustedHost =
-        isCanonicalHostHeader(host) &&
-        Array.from(trustedOrigins).some((to) => {
-          try {
-            const parsedTo = new URL(to);
-            const parsedHost = new URL(`${parsedTo.protocol}//${host}`);
-            if (
-              parsedHost.username ||
-              parsedHost.password ||
-              parsedHost.pathname !== '/' ||
-              parsedHost.search ||
-              parsedHost.hash
-            ) {
-              return false;
-            }
-            const defaultPort = parsedTo.protocol === 'https:' ? '443' : '80';
-            const toPort = parsedTo.port || defaultPort;
-            const hostPort = parsedHost.port || defaultPort;
-            return (
-              parsedHost.hostname.toLowerCase() === parsedTo.hostname.toLowerCase() &&
-              hostPort === toPort
-            );
-          } catch {
-            return false;
-          }
-        });
-      if (!isTrustedHost) {
-        return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
-      }
+    if (host !== null && !isTrustedHostHeader(host, trustedOrigins)) {
+      return noStoreJson({ error: 'Origin غير صالح أو غير موثوق.' }, { status: 403 });
     }
     const origin = request.headers.get('origin');
     if (request.method === 'POST') {
@@ -308,6 +229,43 @@ function unquoteCookieValue(val: string): string {
   return val;
 }
 
+/**
+ * Verifies a Better Auth HMAC-SHA256 signed cookie entry (`name=value.base64Sig`).
+ * Returns the verified raw cookie payload if valid, or null on any format/signature mismatch.
+ */
+function verifySignedCookieEntry(cookieEntry: string, secret: string): string | null {
+  const pair = cookieEntry.split(';', 1)[0]?.trim() ?? '';
+  const eqIdx = pair.indexOf('=');
+  if (eqIdx === -1) return null;
+  const rawVal = unquoteCookieValue(pair.slice(eqIdx + 1).trim());
+  if (!rawVal) return null;
+
+  let decodedVal: string;
+  try {
+    decodedVal = decodeURIComponent(rawVal);
+  } catch {
+    return null;
+  }
+
+  const dotIdx = decodedVal.lastIndexOf('.');
+  if (dotIdx < 1) return null;
+
+  const signedValue = decodedVal.substring(0, dotIdx);
+  const signature = decodedVal.substring(dotIdx + 1);
+  if (signature.length !== 44 || !signature.endsWith('=')) {
+    return null;
+  }
+
+  const expectedSig = createHmac('sha256', secret).update(signedValue).digest('base64');
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expectedBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expectedBuf.length || !timingSafeEqual(sigBuf, expectedBuf)) {
+    return null;
+  }
+
+  return signedValue;
+}
+
 function findNonEmptyCookieEntries(cookies: string[], name: string): string[] {
   return cookies.filter((c) => {
     const eqIdx = c.indexOf('=');
@@ -444,6 +402,7 @@ async function handleAuthSecurityGuards(
           (!twoFactorRecord || twoFactorRecord.verified !== true);
 
         if (!dbUser || mfaRequiredForOwner || mfaIncomplete) {
+          await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
           const response = noStoreJson(
             {
               error: mfaRequiredForOwner
@@ -650,11 +609,19 @@ export async function POST(request: NextRequest) {
     normalizedPath === '/api/auth/two-factor/verify-totp' ||
     normalizedPath === '/api/auth/two-factor/verify-backup-code'
   ) {
-    if (normalizedPath === '/api/auth/two-factor/verify-backup-code') {
-      const parsedBody = parseBoundedJsonObject(bodyBytes);
-      if (parsedBody?.disableSession === true) {
-        return noStoreJson({ error: 'معامل تعطيل الجلسة غير مسموح.' }, { status: 400 });
-      }
+    const contentType = boundedRequest.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
+    if (contentType !== 'application/json') {
+      return noStoreJson({ error: 'صيغة الطلب غير صالحة.' }, { status: 400 });
+    }
+    const parsedMfaBody = parseBoundedJsonObject(bodyBytes);
+    if (parsedMfaBody?.trustDevice === true) {
+      return noStoreJson({ error: 'خيار الوثوق بالجهاز غير مسموح.' }, { status: 400 });
+    }
+    if (
+      normalizedPath === '/api/auth/two-factor/verify-backup-code' &&
+      parsedMfaBody?.disableSession === true
+    ) {
+      return noStoreJson({ error: 'معامل تعطيل الجلسة غير مسموح.' }, { status: 400 });
     }
 
     const rejectMissingTwoFactorCookie = () => {
@@ -695,10 +662,16 @@ export async function POST(request: NextRequest) {
     if (!tfCookie) {
       return rejectMissingTwoFactorCookie();
     }
-    const { rawToken, candidateIdentifiers } = extractRawTokens(tfCookie);
+    const verifiedTwoFactorPayload = verifySignedCookieEntry(tfCookie, getEnv().BETTER_AUTH_SECRET);
+    if (!verifiedTwoFactorPayload) {
+      return rejectMissingTwoFactorCookie();
+    }
+    const { rawToken, candidateIdentifiers: allCandidateIdentifiers } = extractRawTokens(tfCookie);
+    const candidateIdentifiers = allCandidateIdentifiers.filter((id) => id.startsWith('2fa-'));
     if (!rawToken || candidateIdentifiers.length === 0) {
       return rejectMissingTwoFactorCookie();
     }
+    const attemptCandidates = candidateIdentifiers.map((id) => `2fa-attempts-${id}`);
     try {
       mfaRawToken = rawToken;
       const prisma = getPrismaClient();
@@ -712,8 +685,11 @@ export async function POST(request: NextRequest) {
       targetUserId = verifRecord.value;
 
       // Load user-scoped companion 2fa-cred-ver-${targetUserId}-${rawToken}
-      const companionCandidates = candidateIdentifiers.map(
-        (id) => `2fa-cred-ver-${targetUserId}-${id}`
+      const companionCandidates = Array.from(
+        new Set([
+          `2fa-cred-ver-${targetUserId}-${rawToken}`,
+          ...candidateIdentifiers.map((id) => `2fa-cred-ver-${targetUserId}-${id}`),
+        ])
       );
 
       const targetUser = await prisma.user.findUnique({
@@ -733,7 +709,7 @@ export async function POST(request: NextRequest) {
           where: {
             OR: [
               { id: verifRecord.id },
-              { identifier: { in: candidateIdentifiers } },
+              { identifier: { in: [...candidateIdentifiers, ...attemptCandidates] } },
               { identifier: { in: companionCandidates } },
             ],
           },
@@ -762,7 +738,7 @@ export async function POST(request: NextRequest) {
           where: {
             OR: [
               { id: verifRecord.id },
-              { identifier: { in: candidateIdentifiers } },
+              { identifier: { in: [...candidateIdentifiers, ...attemptCandidates] } },
               { identifier: { in: companionCandidates } },
             ],
           },
@@ -796,7 +772,7 @@ export async function POST(request: NextRequest) {
           where: {
             OR: [
               { id: verifRecord.id },
-              { identifier: { in: candidateIdentifiers } },
+              { identifier: { in: [...candidateIdentifiers, ...attemptCandidates] } },
               { identifier: { in: companionCandidates } },
             ],
           },
@@ -1150,6 +1126,8 @@ export async function POST(request: NextRequest) {
             },
           }).catch(() => {});
         }
+      } else {
+        throw new Error('Expected session cookie missing after 2FA verification');
       }
     } catch {
       // R13-01: Fail closed if post-MFA security verification fails

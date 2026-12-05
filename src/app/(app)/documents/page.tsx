@@ -67,7 +67,7 @@ export default async function DocumentsPage({ searchParams }: DocumentsPageProps
   const requestedPage =
     Number.isSafeInteger(rawPage) && rawPage >= 1 ? Math.min(rawPage, 1000) : 1;
 
-  if (params.q !== undefined) {
+  if (params.q !== undefined || params.query !== undefined) {
     const sp = new URLSearchParams();
     if (documentType) sp.set('documentType', documentType);
     if (matterId) sp.set('matterId', matterId);

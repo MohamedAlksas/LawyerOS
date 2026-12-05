@@ -403,6 +403,9 @@ const ACTIVE_PDF_DICTIONARY_NAMES = new Set([
   '/ResetForm',
   '/Encrypt',
   '/ObjStm',
+  '/Named',
+  '/RichMediaExecute',
+  '/GoToDp',
 ]);
 
 function decodePdfNameToken(rawToken: string): string {

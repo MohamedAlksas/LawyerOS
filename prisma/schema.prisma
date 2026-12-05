@@ -456,7 +456,6 @@ model Proceeding {
   @@index([matterId])
   @@index([parentProceedingId])
   @@index([numberText, yearLabel])
-  @@index([numberNormalized, yearLabel])
   @@index([numberNormalized, yearNormalized])
   @@index([courtId, numberNormalized])
   @@index([archivedAt])
@@ -1191,6 +1190,7 @@ model MoneyTransaction {
   receipt               Receipt?
   approvedFeeAgreement  FeeAgreement?          @relation("FeeAgreementTransaction")
   expenses              Expense[]
+  advanceApplicationReversals AdvanceApplication[] @relation("AdvanceApplicationReversalTransaction")
 
   @@index([matterId, transactionDate])
   @@index([kind, status, transactionDate])
@@ -1413,6 +1413,7 @@ model AdvanceApplication {
   amountPiastres            BigInt    @map("amount_piastres")
   currency                  String    @default("EGP") @map("currency")
   reversalOfId              String?   @unique @map("reversal_of_id")
+  reversalTransactionId     String?   @map("reversal_transaction_id")
   createdAt                 DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
   createdById               String    @map("created_by_id")
 
@@ -1421,9 +1422,11 @@ model AdvanceApplication {
   targetLine                MoneyLine @relation("AdvanceTargetLine", fields: [targetLineId], references: [id], onDelete: Restrict)
   reversalOf                AdvanceApplication?  @relation("AdvanceApplicationReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
   reversedBy                AdvanceApplication?  @relation("AdvanceApplicationReversal")
+  reversalTransaction       MoneyTransaction?    @relation("AdvanceApplicationReversalTransaction", fields: [reversalTransactionId], references: [id], onDelete: Restrict)
 
   @@index([advanceSourceCreditLineId])
   @@index([advanceDebitLineId])
   @@index([targetLineId])
+  @@index([reversalTransactionId])
   @@map("advance_application")
 }

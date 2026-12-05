@@ -22,10 +22,57 @@ export async function POST(
 
     const rawContentType = request.headers.get('content-type');
     let body: Record<string, unknown> = {};
-    if (rawContentType) {
-      body = await parseJsonMutationBody(request);
-      if ('attemptId' in body && body.attemptId !== attemptId) {
-        throw new DocumentValidationError('معرف محاولة الرفع لا يطابق المسار.');
+    if (rawContentType !== null) {
+      const normalizedContentType = rawContentType.split(';', 1)[0].trim().toLowerCase();
+      if (normalizedContentType !== 'application/json') {
+        throw new DocumentValidationError('صيغة البيانات غير صحيحة (يجب إرسال JSON).');
+      }
+      const rawContentLength = request.headers.get('content-length');
+      let isZeroLength = false;
+      if (rawContentLength !== null) {
+        const trimmedLength = rawContentLength.trim();
+        if (!/^\d+$/.test(trimmedLength)) {
+          throw new DocumentValidationError('ترويسة طول المحتوى (Content-Length) غير صالحة.');
+        }
+        const parsedLength = Number(trimmedLength);
+        if (!Number.isSafeInteger(parsedLength)) {
+          throw new DocumentValidationError('ترويسة طول المحتوى (Content-Length) غير صالحة.');
+        }
+        isZeroLength = parsedLength === 0;
+      }
+      if (!isZeroLength) {
+        body = await parseJsonMutationBody(request);
+        if ('attemptId' in body && body.attemptId !== attemptId) {
+          throw new DocumentValidationError('معرف محاولة الرفع لا يطابق المسار.');
+        }
+      }
+    } else if (request.body) {
+      const reader = request.body.getReader();
+      let completed = false;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            completed = true;
+            break;
+          }
+          if (value && value.byteLength > 0) {
+            await reader.cancel().catch(() => {});
+            completed = true;
+            throw new DocumentValidationError(
+              'يجب إرسال ترويسة Content-Type: application/json مع بيانات الإنهاء.'
+            );
+          }
+        }
+      } finally {
+        if (!completed) {
+          await reader.cancel().catch(() => {});
+        }
+        try {
+          reader.releaseLock();
+        } catch {
+          // Ignore already released lock
+        }
       }
     }
 

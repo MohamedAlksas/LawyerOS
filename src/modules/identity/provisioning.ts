@@ -50,7 +50,7 @@ export async function isBootstrapClosed(): Promise<boolean> {
 }
 
 /**
- * Checks whether any completed OWNER account already exists in the system or bootstrap is closed.
+ * Checks whether any OWNER account already exists in the system or bootstrap is closed.
  */
 export async function hasAnyOwner(): Promise<boolean> {
   const prisma = getPrismaClient();
@@ -107,8 +107,8 @@ export async function provisionOwner(input: ProvisionOwnerInput): Promise<Provis
   const existingOwner = await prisma.user.findFirst({
     where: { role: 'OWNER' },
     include: {
-      accounts: { where: { providerId: 'credential' } },
-      twoFactors: true,
+      accounts: { where: { providerId: 'credential' }, orderBy: { id: 'asc' } },
+      twoFactors: { orderBy: { id: 'asc' } },
     },
   });
 
@@ -122,15 +122,14 @@ export async function provisionOwner(input: ProvisionOwnerInput): Promise<Provis
     }
 
     // Owner exists but is pending verification: Controlled resumption path
-    if (existingOwner.email !== email) {
+    if (existingOwner.email.toLowerCase() !== email) {
       throw new ProvisioningError(
         'OWNER_ALREADY_EXISTS',
         'يوجد بالفعل حساب مالك قيد الإعداد ببريد إلكتروني مختلف. لا يُسمح بإنشاء حساب مالك إضافي.'
       );
     }
 
-    const credentialAccount = existingOwner.accounts[0];
-    if (!credentialAccount?.password) {
+    if (!existingOwner.accounts[0]?.password) {
       throw new ProvisioningError(
         'INVALID_INPUT',
         'بيانات حساب المالك المعلق غير مكتملة.'
@@ -151,6 +150,8 @@ export async function provisionOwner(input: ProvisionOwnerInput): Promise<Provis
         `SELECT id, "userId", secret, "backupCodes", "failedVerificationCount", "lockedUntil", verified
          FROM "twoFactor"
          WHERE "userId" = $1
+         ORDER BY id ASC
+         LIMIT 1
          FOR UPDATE`,
         existingOwner.id
       );
@@ -176,8 +177,22 @@ export async function provisionOwner(input: ProvisionOwnerInput): Promise<Provis
         return { status: 'LOCKED' };
       }
 
+      const accountRows = await tx.$queryRawUnsafe<Array<{ id: string; password: string | null }>>(
+        `SELECT id, password
+         FROM "account"
+         WHERE "userId" = $1 AND "providerId" = 'credential'
+         ORDER BY id ASC
+         LIMIT 1
+         FOR UPDATE`,
+        existingOwner.id
+      );
+      const lockedAccount = accountRows[0];
+      if (!lockedAccount?.password) {
+        return { status: 'NO_RECORD' };
+      }
+
       const isPasswordValid = await verifyPassword({
-        hash: credentialAccount.password!,
+        hash: lockedAccount.password,
         password,
       });
 
@@ -443,6 +458,8 @@ export async function confirmOwnerProvisioning(userId: string, totpCode: string)
       `SELECT id, "userId", secret, "backupCodes", "failedVerificationCount", "lockedUntil", verified
        FROM "twoFactor"
        WHERE "userId" = $1
+       ORDER BY id ASC
+       LIMIT 1
        FOR UPDATE`,
       userId
     );

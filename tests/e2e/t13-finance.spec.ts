@@ -5,7 +5,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { linkMatterParty, openMatter } from '@/modules/matters/matter-service';
 import { createSyntheticActor } from '../helpers/party-test-helper';
-import { createValidatedTestPool } from '../helpers/test-db';
+import { createValidatedTestPool, deleteAuditEventsForTest } from '../helpers/test-db';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures } from '../helpers/matter-test-helper';
 import {
@@ -41,7 +41,7 @@ async function cleanupFinanceTestFixtures(matterIds: string[], partyIds: string[
   }
   for (const oid of ownerIds) {
     await prisma.idempotencyRecord.deleteMany({ where: { actorId: oid } });
-    await prisma.auditEvent.deleteMany({ where: { userId: oid } });
+    await deleteAuditEventsForTest(prisma, { userId: oid });
     await deleteT04Owner(oid);
   }
 }

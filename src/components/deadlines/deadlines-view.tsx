@@ -252,7 +252,9 @@ export function DeadlinesView({
           : initialDraftTarget?.sourceDocumentId ?? '')
       : initialDraftTarget?.sourceDocumentId ?? ''
   );
-  const [fetchedDocsByMatter, setFetchedDocsByMatter] = useState<Record<string, LinkableDocumentSummary[]>>({});
+  const [fetchedDocsByMatter, setFetchedDocsByMatter] = useState<Record<string, LinkableDocumentSummary[]>>(
+    () => initialDocumentsByMatter ?? {}
+  );
   const [docsLoadErrorByMatter, setDocsLoadErrorByMatter] = useState<Record<string, string>>({});
   const [ssrDocsLoadError, setSsrDocsLoadError] = useState<string | null | undefined>(documentsLoadError);
   const [docsFetchNonce, setDocsFetchNonce] = useState(0);
@@ -262,56 +264,82 @@ export function DeadlinesView({
       restoredDraftOp?.kind === 'updateAndConfirm'
   );
   const [isSubmittingDraftModal, setIsSubmittingDraftModal] = useState(false);
-  const [isFrozenDraftRetry, setIsFrozenDraftRetry] = useState(Boolean(draftModalDraft.restored));
+  const [isFrozenDraftRetry, setIsFrozenDraftRetry] = useState(
+    initialDraftMissing ? false : Boolean(draftModalDraft.restored)
+  );
   const [frozenDraftKind, setFrozenDraftKind] = useState<PendingDeadlineDraftOp['kind'] | null>(
-    draftModalDraft.restored?.kind ?? null
+    initialDraftMissing ? null : draftModalDraft.restored?.kind ?? null
   );
   const [draftSessionExpired, setDraftSessionExpired] = useState(false);
   const [draftFormError, setDraftFormError] = useState<string | null>(
-    draftModalDraft.restored ? 'تعذر تأكيد العملية السابقة على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.' : null
+    !initialDraftMissing && draftModalDraft.restored
+      ? 'تعذر تأكيد العملية السابقة على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+      : null
   );
   const [draftConflictError, setDraftConflictError] = useState<string | null>(null);
   const [draftFieldErrors, setDraftFieldErrors] = useState<Record<string, string>>({});
-  const pendingDraftOpRef = useRef<PendingDeadlineDraftOp | undefined>(draftModalDraft.restored);
+  const pendingDraftOpRef = useRef<PendingDeadlineDraftOp | undefined>(
+    initialDraftMissing ? undefined : draftModalDraft.restored
+  );
 
   // Change Date Modal State
-  const [changeDateTarget, setChangeDateTarget] = useState<DeadlineDTO | null>(() => {
-    const restoredId = changeDateDraft.restored?.deadlineId;
-    return restoredId ? initialDeadlines.find((d) => d.id === restoredId) ?? null : null;
-  });
-  const [newDueDate, setNewDueDate] = useState(changeDateDraft.restored?.dueDate ?? '');
-  const [newDueTime, setNewDueTime] = useState(changeDateDraft.restored?.dueTime ?? '');
-  const [dateChangeReason, setDateChangeReason] = useState(changeDateDraft.restored?.reason ?? '');
+  const initialChangeDateTarget = changeDateDraft.restored?.deadlineId
+    ? initialDeadlines.find((d) => d.id === changeDateDraft.restored!.deadlineId) ?? null
+    : null;
+  const initialChangeDateMissing = Boolean(changeDateDraft.restored && !initialChangeDateTarget);
+  const [changeDateTarget, setChangeDateTarget] = useState<DeadlineDTO | null>(initialChangeDateTarget);
+  const [newDueDate, setNewDueDate] = useState(
+    initialChangeDateMissing ? '' : changeDateDraft.restored?.dueDate ?? ''
+  );
+  const [newDueTime, setNewDueTime] = useState(
+    initialChangeDateMissing ? '' : changeDateDraft.restored?.dueTime ?? ''
+  );
+  const [dateChangeReason, setDateChangeReason] = useState(
+    initialChangeDateMissing ? '' : changeDateDraft.restored?.reason ?? ''
+  );
   const [isSubmittingDateChange, setIsSubmittingDateChange] = useState(false);
-  const [isFrozenDateRetry, setIsFrozenDateRetry] = useState(Boolean(changeDateDraft.restored));
+  const [isFrozenDateRetry, setIsFrozenDateRetry] = useState(
+    initialChangeDateMissing ? false : Boolean(changeDateDraft.restored)
+  );
   const [dateChangeSessionExpired, setDateChangeSessionExpired] = useState(false);
   const [dateChangeError, setDateChangeError] = useState<string | null>(
-    changeDateDraft.restored ? 'تعذر تأكيد تعديل التاريخ على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.' : null
+    !initialChangeDateMissing && changeDateDraft.restored
+      ? 'تعذر تأكيد تعديل التاريخ على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+      : null
   );
-  const [dateChangeErrorField, setDateChangeErrorField] = useState<'dueDate' | 'reason' | null>(null);
+  const [dateChangeErrorField, setDateChangeErrorField] = useState<'dueDate' | 'dueTime' | 'reason' | null>(null);
   const [dateChangeConflict, setDateChangeConflict] = useState<string | null>(null);
-  const pendingDateOpRef = useRef<PendingChangeDateOp | undefined>(changeDateDraft.restored);
+  const pendingDateOpRef = useRef<PendingChangeDateOp | undefined>(
+    initialChangeDateMissing ? undefined : changeDateDraft.restored
+  );
 
   // Complete Modal State
-  const [completeTarget, setCompleteTarget] = useState<DeadlineDTO | null>(() => {
-    const restoredId = completeDraft.restored?.deadlineId;
-    return restoredId ? initialDeadlines.find((d) => d.id === restoredId) ?? null : null;
-  });
+  const initialCompleteTarget = completeDraft.restored?.deadlineId
+    ? initialDeadlines.find((d) => d.id === completeDraft.restored!.deadlineId) ?? null
+    : null;
+  const initialCompleteMissing = Boolean(completeDraft.restored && !initialCompleteTarget);
+  const [completeTarget, setCompleteTarget] = useState<DeadlineDTO | null>(initialCompleteTarget);
   const [completionDate, setCompletionDate] = useState(
-    () => completeDraft.restored?.completionDate ?? getCairoTodayDateString()
+    () => (initialCompleteMissing ? undefined : completeDraft.restored?.completionDate) ?? getCairoTodayDateString()
   );
   const [completionNotes, setCompletionNotes] = useState(
-    completeDraft.restored?.completionDescription ?? ''
+    initialCompleteMissing ? '' : completeDraft.restored?.completionDescription ?? ''
   );
   const [isSubmittingComplete, setIsSubmittingComplete] = useState(false);
-  const [isFrozenCompleteRetry, setIsFrozenCompleteRetry] = useState(Boolean(completeDraft.restored));
+  const [isFrozenCompleteRetry, setIsFrozenCompleteRetry] = useState(
+    initialCompleteMissing ? false : Boolean(completeDraft.restored)
+  );
   const [completeSessionExpired, setCompleteSessionExpired] = useState(false);
   const [completeError, setCompleteError] = useState<string | null>(
-    completeDraft.restored ? 'تعذر تأكيد تسجيل الإتمام على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.' : null
+    !initialCompleteMissing && completeDraft.restored
+      ? 'تعذر تأكيد تسجيل الإتمام على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
+      : null
   );
   const [completeErrorField, setCompleteErrorField] = useState<'completionDate' | 'completionNotes' | null>(null);
   const [completeConflict, setCompleteConflict] = useState<string | null>(null);
-  const pendingCompleteOpRef = useRef<PendingCompleteOp | undefined>(completeDraft.restored);
+  const pendingCompleteOpRef = useRef<PendingCompleteOp | undefined>(
+    initialCompleteMissing ? undefined : completeDraft.restored
+  );
 
   // Cancel Modal State
   type FrozenCancelDeadlineRequest = {
@@ -359,12 +387,13 @@ export function DeadlinesView({
 
   const isDraftModalDirty = editingDeadline
     ? title !== editingDeadline.title ||
+      proceedingId !== (editingDeadline.proceedingId ?? '') ||
       dueDate !== (editingDeadline.dueDate ?? '') ||
       dueTime !== (editingDeadline.dueTime ?? '') ||
       source !== (editingDeadline.source ?? '') ||
       basisNotes !== (editingDeadline.basisNotes ?? '') ||
       sourceDocumentId !== (editingDeadline.sourceDocumentId ?? '')
-    : Boolean(title || dueDate || dueTime || source || basisNotes || sourceDocumentId);
+    : Boolean(title || proceedingId || dueDate || dueTime || source || basisNotes || sourceDocumentId);
 
   const anyDirty =
     isFrozenDraftRetry ||
@@ -372,7 +401,10 @@ export function DeadlinesView({
     isFrozenCompleteRetry ||
     Boolean(frozenCancelRequest) ||
     (isDraftModalOpen && isDraftModalDirty) ||
-    (Boolean(changeDateTarget) && Boolean(dateChangeReason)) ||
+    (Boolean(changeDateTarget) &&
+      (newDueDate !== (changeDateTarget?.dueDate ?? '') ||
+        newDueTime !== (changeDateTarget?.dueTime ?? '') ||
+        Boolean(dateChangeReason))) ||
     (Boolean(completeTarget) && Boolean(completionNotes)) ||
     (Boolean(cancelTarget) && Boolean(cancelReason));
 
@@ -531,10 +563,16 @@ export function DeadlinesView({
   }, [lockedMatterId]);
 
   useEffect(() => {
+    if (initialDraftMissing) draftModalDraft.clear();
+    if (initialChangeDateMissing) changeDateDraft.clear();
+    if (initialCompleteMissing) completeDraft.clear();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
     const activeMatterId = lockedMatterId || matterId;
     if (!canReadDocuments || !isDraftModalOpen || !activeMatterId) return;
     if (lockedMatterId && matterDocuments !== undefined) return;
-    if (initialDocumentsByMatter && activeMatterId in initialDocumentsByMatter) return;
     if (activeMatterId in fetchedDocsByMatter) return;
     if (activeMatterId in docsLoadErrorByMatter) return;
 
@@ -599,7 +637,6 @@ export function DeadlinesView({
     lockedMatterId,
     matterId,
     matterDocuments,
-    initialDocumentsByMatter,
     fetchedDocsByMatter,
     docsLoadErrorByMatter,
     docsFetchNonce,
@@ -816,9 +853,7 @@ export function DeadlinesView({
     : (selectableMatters.find((m) => m.id === matterId)?.proceedings ?? []);
 
   const activeDocsMatterId = lockedMatterId || matterId;
-  const hasPreloadedDocs =
-    (Boolean(lockedMatterId) && matterDocuments !== undefined) ||
-    Boolean(initialDocumentsByMatter && activeDocsMatterId in initialDocumentsByMatter);
+  const hasPreloadedDocs = Boolean(lockedMatterId && matterDocuments !== undefined);
   const docsLoadError =
     !hasPreloadedDocs && activeDocsMatterId
       ? (docsLoadErrorByMatter[activeDocsMatterId] ?? null)
@@ -833,7 +868,7 @@ export function DeadlinesView({
     lockedMatterId && matterDocuments !== undefined
       ? matterDocuments
       : activeDocsMatterId
-      ? (initialDocumentsByMatter?.[activeDocsMatterId] ?? fetchedDocsByMatter[activeDocsMatterId] ?? [])
+      ? (fetchedDocsByMatter[activeDocsMatterId] ?? [])
       : [];
   const isProceedingCompatible = (doc: LinkableDocumentSummary) =>
     !doc.proceedingId || !proceedingId || doc.proceedingId === proceedingId;
@@ -1293,7 +1328,7 @@ export function DeadlinesView({
         } else {
           setDateChangeError(res.error || 'تعذر تعديل تاريخ الموعد.');
           const firstKey = res.fieldErrors ? Object.keys(res.fieldErrors)[0] : undefined;
-          if (firstKey === 'dueDate' || firstKey === 'reason') {
+          if (firstKey === 'dueDate' || firstKey === 'dueTime' || firstKey === 'reason') {
             setDateChangeErrorField(firstKey);
           }
           requestAnimationFrame(() => {
@@ -1754,9 +1789,9 @@ export function DeadlinesView({
             </span>
           </div>
           {lockedMatterId ? (
-            <h2 className="text-lg font-bold text-[#172A35]">
+            <h3 className="text-lg font-bold text-[#172A35]">
               المواعيد القانونية الحرجة
-            </h2>
+            </h3>
           ) : (
             <h1 className="text-2xl font-bold text-[#172A35]">
               المواعيد القانونية الحرجة
@@ -1791,7 +1826,7 @@ export function DeadlinesView({
       </div>
 
       {/* Stitch S08b Strict Procedural Rule Banner */}
-      <div className="bg-white border-r-4 border-r-[#14566B] border border-[#D5DFE3] rounded-[6px] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
+      <div className="bg-white border-s-4 border-s-[#14566B] border border-[#D5DFE3] rounded-[6px] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-bold text-[#14566B]">الضابط الإجرائي المُلزم للمكتب</h2>
@@ -2560,6 +2595,8 @@ export function DeadlinesView({
                       value={newDueTime}
                       onChange={(e) => setNewDueTime(e.target.value)}
                       disabled={isSubmittingDateChange || isFrozenDateRetry}
+                      aria-invalid={dateChangeErrorField === 'dueTime'}
+                      aria-describedby={dateChangeErrorField === 'dueTime' ? 'deadline-date-change-error' : undefined}
                       className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                     />
                   </div>

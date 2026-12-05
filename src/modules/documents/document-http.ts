@@ -148,17 +148,20 @@ export async function* readBoundedRequestBody(
   const reader = body.getReader();
   let totalBytes = 0;
   let receivedAnyBytes = false;
+  let completed = false;
 
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        completed = true;
+        break;
+      }
       if (!value || value.byteLength === 0) continue;
 
       receivedAnyBytes = true;
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => {});
         throw new DocumentValidationError(
           'حجم الملف يتجاوز الحد الأقصى المسموح به (25 ميجابايت).',
           { file: 'حجم الملف يتجاوز 25 ميجابايت' },
@@ -173,6 +176,9 @@ export async function* readBoundedRequestBody(
       throw new DocumentValidationError('محتوى الملف فارغ (0 بايت).');
     }
   } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {});
+    }
     try {
       reader.releaseLock();
     } catch {

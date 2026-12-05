@@ -28,8 +28,6 @@ export function authorize(actor: Actor, permission: Permission): boolean {
  */
 export function assertAuthorized(actor: Actor, permission: Permission): void {
   if (!authorize(actor, permission)) {
-    throw new AuthorizationError(
-      `غير مصرح لهذا الحساب بالوصول إلى هذه البيانات أو تنفيذ هذه العملية (${permission}).`
-    );
+    throw new AuthorizationError('غير مصرح لهذا الحساب بالوصول إلى هذه البيانات أو تنفيذ هذه العملية.');
   }
 }

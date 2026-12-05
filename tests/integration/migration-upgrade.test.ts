@@ -1578,7 +1578,19 @@ describe('Supported Non-Destructive Migration Upgrade & Baseline Verification (T
       await expect(
         hardeningDb.pool.query(`UPDATE "hearing_result" SET "supersedes_result_id" = NULL WHERE "id" = 'hr-2';`)
       ).rejects.toThrow(/immutable/i);
-      await hardeningDb.pool.query(`DELETE FROM "hearing_result" WHERE "id" = 'hr-1';`);
+      const hrClient = await hardeningDb.pool.connect();
+      try {
+        await hrClient.query('BEGIN');
+        await hrClient.query('ALTER TABLE public."hearing_result" DISABLE TRIGGER trg_hearing_result_reject_delete');
+        await hrClient.query(`DELETE FROM "hearing_result" WHERE "id" = 'hr-1';`);
+        await hrClient.query('ALTER TABLE public."hearing_result" ENABLE TRIGGER trg_hearing_result_reject_delete');
+        await hrClient.query('COMMIT');
+      } catch (err) {
+        await hrClient.query('ROLLBACK').catch(() => {});
+        throw err;
+      } finally {
+        hrClient.release();
+      }
       const hr2AfterCascade = await hardeningDb.pool.query<{ supersedes_result_id: string | null }>(
         `SELECT "supersedes_result_id" FROM "hearing_result" WHERE "id" = 'hr-2';`
       );

@@ -15,7 +15,7 @@ interface MobileBottomNavProps {
 
 export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }: MobileBottomNavProps) {
   const pathname = usePathname();
-  const isMaintainer = userRole === 'MAINTAINER';
+  const isOwner = userRole === 'OWNER';
 
   const isHomeActive = pathname === '/';
   const isSearchActive = pathname === '/search' || pathname.startsWith('/search/');
@@ -44,7 +44,7 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
         <span className="text-xs leading-tight mt-0.5">الرئيسية</span>
       </Link>
 
-      {!isMaintainer && (
+      {isOwner && (
         <>
           <Link
             href="/search"

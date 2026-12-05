@@ -36,7 +36,7 @@ describe('sanitizeReturnTo (C21 / R04-06)', () => {
     it('allows /settings/security and subroutes/query', () => {
       expect(sanitizeReturnTo('/settings/security')).toBe('/settings/security');
       expect(sanitizeReturnTo('/settings/security?tab=audit')).toBe('/settings/security?tab=audit');
-      expect(sanitizeReturnTo('/settings/security/sessions')).toBe('/settings/security/sessions');
+      expect(sanitizeReturnTo('/settings/security/sessions')).toBe('/');
     });
 
     it('allows /settings/reference and query', () => {
@@ -85,10 +85,8 @@ describe('sanitizeReturnTo (C21 / R04-06)', () => {
       );
     });
 
-    it('allows matter proceedings list and new proceeding with valid UUID', () => {
-      expect(sanitizeReturnTo(`/matters/${VALID_UUID_1}/proceedings`)).toBe(
-        `/matters/${VALID_UUID_1}/proceedings`
-      );
+    it('rejects non-existent proceedings index and allows new proceeding with valid UUID', () => {
+      expect(sanitizeReturnTo(`/matters/${VALID_UUID_1}/proceedings`)).toBe('/');
       expect(sanitizeReturnTo(`/matters/${VALID_UUID_1}/proceedings/new`)).toBe(
         `/matters/${VALID_UUID_1}/proceedings/new`
       );

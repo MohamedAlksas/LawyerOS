@@ -11,7 +11,11 @@ foreach ($skill in $skillFiles) {
     if ($frontmatter.Groups[1].Value -ne $skill.Directory.Name) { $errors.Add('Skill name/folder mismatch: ' + $skill.FullName) }
     if ($body -match '\b(?:TODO|TBD)\b|C:/Users/|C:\\Users\\') { $errors.Add('Unfinished or host-specific skill: ' + $skill.FullName) }
     foreach ($link in [regex]::Matches($body, '\[[^\]]+\]\(([^)\s]+)\)')) {
-        $target = Join-Path $skill.DirectoryName $link.Groups[1].Value
+        $rawTarget = $link.Groups[1].Value
+        if ($rawTarget -match '^(?:https?://|#|mailto:)') { continue }
+        $cleanTarget = $rawTarget.Split('#')[0]
+        if (-not $cleanTarget) { continue }
+        $target = Join-Path $skill.DirectoryName $cleanTarget
         if (-not (Test-Path -LiteralPath $target)) { $errors.Add('Missing skill reference: ' + $target) }
     }
 }

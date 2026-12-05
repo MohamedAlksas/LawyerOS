@@ -143,6 +143,9 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
   const ruleKeysRef = useRef<Map<string, string>>(new Map());
   const refreshAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
+  const markReadMutexRef = useRef(false);
+  const retryJobMutexRef = useRef(false);
+  const saveRuleMutexRef = useRef(false);
 
   const hasUnsavedRuleDrafts = Boolean(
     overview?.rules.some((rule) => {
@@ -249,7 +252,8 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
   }, [refreshInbox]);
 
   const handleMarkRead = async (item: InboxItemDTO) => {
-    if (markingId || item.isRead) return;
+    if (markReadMutexRef.current || markingId || item.isRead) return;
+    markReadMutexRef.current = true;
     setActionError(null);
     setActionNotice(null);
     setMarkingId(item.id);
@@ -276,12 +280,14 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
     } catch {
       setActionError('تعذر الاتصال بالخادم لتأشير التنبيه. يمكنك إعادة المحاولة.');
     } finally {
+      markReadMutexRef.current = false;
       setMarkingId(null);
     }
   };
 
   const handleRetryFailedJob = async (job: FailedReminderJobDTO) => {
-    if (retryingJobId) return;
+    if (retryJobMutexRef.current || retryingJobId) return;
+    retryJobMutexRef.current = true;
     setActionError(null);
     setActionNotice(null);
 
@@ -317,14 +323,16 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
     } catch {
       setActionError('تعذر الاتصال بالخادم لإعادة تشغيل مهمة التذكير. يمكنك إعادة المحاولة.');
     } finally {
+      retryJobMutexRef.current = false;
       setRetryingJobId(null);
     }
   };
 
   const handleSaveRule = async (rule: ReminderRuleDTO) => {
-    if (savingRuleId) return;
+    if (saveRuleMutexRef.current || savingRuleId) return;
     const draft = ruleDrafts[rule.id];
     if (!draft) return;
+    saveRuleMutexRef.current = true;
 
     setActionError(null);
     setActionNotice(null);
@@ -395,6 +403,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
     } catch {
       setActionError('تعذر الاتصال بالخادم لحفظ سياسة التذكير.');
     } finally {
+      saveRuleMutexRef.current = false;
       setSavingRuleId(null);
     }
   };

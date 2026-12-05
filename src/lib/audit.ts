@@ -27,8 +27,36 @@ function sanitizeAuditValue(value: unknown, seen: WeakSet<object>): unknown {
   if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
     return '[REDACTED_BINARY]';
   }
+  if (typeof value === 'function' || typeof value === 'symbol') {
+    return '[REDACTED_NON_JSON]';
+  }
   if (value === undefined) {
     return null;
+  }
+  if (value instanceof Set) {
+    if (seen.has(value)) {
+      return '[CIRCULAR]';
+    }
+    seen.add(value);
+    try {
+      return Array.from(value.values()).map((item) => sanitizeAuditValue(item, seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (value instanceof Map) {
+    if (seen.has(value)) {
+      return '[CIRCULAR]';
+    }
+    seen.add(value);
+    try {
+      return Array.from(value.entries()).map(([k, v]) => [
+        sanitizeAuditValue(k, seen),
+        sanitizeAuditValue(v, seen),
+      ]);
+    } finally {
+      seen.delete(value);
+    }
   }
   if (Array.isArray(value)) {
     if (seen.has(value)) {
@@ -100,7 +128,7 @@ function sanitizeAuditRecord(
       if (normalizedKey === 'identity' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
         const idObj = value as Record<string, unknown>;
         sanitized[key] = {
-          identificationType: idObj.identificationType,
+          identificationType: sanitizeAuditValue(idObj.identificationType, seen),
         };
         continue;
       }

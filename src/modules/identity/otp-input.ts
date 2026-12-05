@@ -1,4 +1,6 @@
-﻿export type OtpValidationCode = 'EMPTY' | 'MALFORMED' | 'TOO_SHORT' | 'TOO_LONG';
+﻿import { normalizeArabicDigits, stripBidiMarks } from '@/lib/normalization';
+
+export type OtpValidationCode = 'EMPTY' | 'MALFORMED' | 'TOO_SHORT' | 'TOO_LONG';
 
 export type OtpValidationResult =
   | { valid: true; normalizedCode: string }
@@ -9,14 +11,12 @@ export type OtpValidationResult =
     };
 
 /**
- * Normalizes Eastern Arabic-Indic digits (٠-٩) and Persian digits (۰-۹) to standard ASCII (0-9).
- * Preserves leading zeroes and preserves non-digit characters without stripping.
+ * Strips invisible BiDi marks and normalizes Eastern Arabic-Indic digits (٠-٩) and Persian digits (۰-۹) to ASCII (0-9).
+ * Preserves leading zeroes and preserves non-digit visible characters without stripping.
  */
 export function normalizeOtpDigits(input: string): string {
   if (!input) return '';
-  return input
-    .replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-    .replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 0x06f0));
+  return stripBidiMarks(normalizeArabicDigits(input));
 }
 
 /**

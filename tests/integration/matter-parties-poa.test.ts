@@ -368,6 +368,26 @@ describe('T06-03 & T06-07: Office Roles, Primary Contacts & POA Associations', (
 
     const reloaded = await getMatter(matter.matter.id, actor);
     expect(reloaded.authorizations?.length).toBe(0);
+
+    // 5. Rejects linking REVOKED, EXPIRED, or DEFECTIVE PoAs
+    for (const badStatus of ['REVOKED', 'EXPIRED', 'DEFECTIVE'] as const) {
+      const badPoa = await savePowerOfAttorney(actor, {
+        partyId: clientLink.partyId,
+        poaNumberText: `099-${badStatus}`,
+        poaYearLabel: '2026',
+        notarizationOffice: 'مكتب توثيق التجمع',
+        poaType: 'LITIGATION',
+        humanReviewStatus: badStatus,
+        idempotencyKey: `poa-bad-${badStatus}-${crypto.randomUUID()}`,
+      });
+      await expect(
+        linkMatterAuthorization(actor, {
+          matterId: matter.matter.id,
+          powerOfAttorneyId: badPoa.id,
+          idempotencyKey: `link-bad-poa-${badStatus}-${crypto.randomUUID()}`,
+        })
+      ).rejects.toThrow(MatterValidationError);
+    }
   });
 });
 

@@ -67,7 +67,9 @@
       font-size: 0.875rem;
       margin-bottom: 24px;
     }
-    button {
+    a.retry-link {
+      display: inline-block;
+      text-decoration: none;
       background-color: #14566B;
       color: #FFFFFF;
       border: none;
@@ -78,11 +80,12 @@
       cursor: pointer;
       min-height: 44px;
       min-width: 44px;
+      box-sizing: border-box;
     }
-    button:hover {
+    a.retry-link:hover {
       background-color: #0F4354;
     }
-    button:focus {
+    a.retry-link:focus {
       outline: none;
       box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #14566B;
     }
@@ -98,9 +101,9 @@
     <p>
       أنت تعمل حالياً دون اتصال بالإنترنت. حفاظاً على سرية وسلامة بيانات القضايا والموكلين، لا يتم حفظ أي تعديلات محلياً أثناء انقطاع الشبكة.
     </p>
-    <button type="button" onclick="window.location.reload()">
+    <a class="retry-link" href="">
       إعادة المحاولة
-    </button>
+    </a>
   </div>
 </body>
 </html>

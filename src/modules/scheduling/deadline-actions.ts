@@ -2,6 +2,16 @@
 
 import { verifyActionSecurity } from '@/modules/identity/action-security';
 import { hearingError } from './hearing-errors';
+import {
+  createDeadline,
+  updateDeadlineDraft,
+  confirmDeadline,
+  changeDeadlineDate,
+  completeDeadline,
+  cancelDeadline,
+  getDeadline,
+  listDeadlines,
+} from './deadline-service';
 import type {
   ActionResult,
   DeadlineDTO,
@@ -21,16 +31,6 @@ function deadlineError(error: unknown): ActionResult<never> {
   }
   return mapped;
 }
-import {
-  createDeadline,
-  updateDeadlineDraft,
-  confirmDeadline,
-  changeDeadlineDate,
-  completeDeadline,
-  cancelDeadline,
-  getDeadline,
-  listDeadlines,
-} from './deadline-service';
 
 export async function createDeadlineAction(
   input: CreateDeadlineInput

@@ -176,9 +176,7 @@ export interface ScheduleHearingInput {
   purpose?: string | null;
   hearingPurpose?: string | null;
   rollNumber?: string | null;
-  courtName?: string | null;
-  circuit?: string | null;
-  idempotencyKey?: string;
+  idempotencyKey: string;
 }
 
 export interface RecordHearingResultTaskInput {
@@ -215,7 +213,7 @@ export interface RecordHearingResultInput {
   tasks?: RecordHearingResultTaskInput[];
   decisionDocumentId?: string | null;
   proceedingStatusUpdate?: null;
-  idempotencyKey?: string;
+  idempotencyKey: string;
 }
 
 export interface RecordHearingResultResult {
@@ -235,12 +233,10 @@ export interface RescheduleHearingInput {
   reason: string;
   courtHall?: string | null;
   locationRoom?: string | null;
-  courtName?: string | null;
-  circuit?: string | null;
   purpose?: string | null;
   rollNumber?: string | null;
   taskChanges?: { taskId: string; expectedVersion: number; dueDate: string | null }[];
-  idempotencyKey?: string;
+  idempotencyKey: string;
 }
 
 export interface RescheduleHearingResult {
@@ -253,7 +249,7 @@ export interface CancelHearingInput {
   hearingId: string;
   expectedVersion: number;
   reason: string;
-  idempotencyKey?: string;
+  idempotencyKey: string;
 }
 
 export interface CorrectHearingResultInput {
@@ -272,7 +268,7 @@ export interface CorrectHearingResultInput {
   nextDateDisposition?: NextDateDisposition;
   nextHearingDate?: string | null;
   nextHearingTime?: string | null;
-  idempotencyKey?: string;
+  idempotencyKey: string;
 }
 
 export type ActionResult<T> =
@@ -289,9 +285,7 @@ export const scheduleHearingSchema = z.object({
   purpose: z.string().trim().max(200, 'الغرض من الجلسة لا يتجاوز 200 حرف').nullable().optional(),
   hearingPurpose: z.string().trim().max(200, 'الغرض من الجلسة لا يتجاوز 200 حرف').nullable().optional(),
   rollNumber: z.string().trim().max(50, 'رقم الرول لا يتجاوز 50 حرف').nullable().optional(),
-  courtName: z.string().trim().max(200).nullable().optional(),
-  circuit: z.string().trim().max(200).nullable().optional(),
-  idempotencyKey: z.string().trim().min(1).max(100),
+  idempotencyKey: z.string().trim().min(1).max(128),
 }).strict();
 
 export const recordHearingResultTaskSchema = z.object({
@@ -328,7 +322,7 @@ export const recordHearingResultSchema = z.object({
   tasks: z.array(recordHearingResultTaskSchema).max(50, 'الحد الأقصى لمهام المتابعة في الجلسة الواحدة 50 مهمة').optional(),
   decisionDocumentId: z.string().uuid('معرف مستند القرار غير صالح.').nullable().optional(),
   proceedingStatusUpdate: z.null().optional(),
-  idempotencyKey: z.string().trim().min(1).max(100),
+  idempotencyKey: z.string().trim().min(1).max(128),
 }).strict().refine(data => {
   const dec = (data.decision || data.decisionText || data.courtDecision || '').trim();
   return dec.length > 0;
@@ -345,8 +339,6 @@ export const rescheduleHearingSchema = z.object({
   reason: z.string().trim().min(1, 'سبب إعادة الجدولة مطلوب').max(500, 'السبب لا يتجاوز 500 حرف'),
   courtHall: z.string().trim().max(100).nullable().optional(),
   locationRoom: z.string().trim().max(100).nullable().optional(),
-  courtName: z.string().trim().max(200).nullable().optional(),
-  circuit: z.string().trim().max(200).nullable().optional(),
   purpose: z.string().trim().max(200).nullable().optional(),
   rollNumber: z.string().trim().max(50).nullable().optional(),
   taskChanges: z
@@ -364,14 +356,14 @@ export const rescheduleHearingSchema = z.object({
       message: 'لا يمكن تكرار نفس المهمة في طلب تعديل موعد الجلسة.',
     })
     .optional(),
-  idempotencyKey: z.string().trim().min(1).max(100),
+  idempotencyKey: z.string().trim().min(1).max(128),
 }).strict();
 
 export const cancelHearingSchema = z.object({
   hearingId: z.string().uuid('معرف الجلسة غير صالح'),
   expectedVersion: z.number().int().min(1, 'رقم الإصدار غير صالح'),
   reason: z.string().trim().min(1, 'سبب الإلغاء مطلوب').max(500, 'السبب لا يتجاوز 500 حرف'),
-  idempotencyKey: z.string().trim().min(1).max(100),
+  idempotencyKey: z.string().trim().min(1).max(128),
 }).strict();
 
 export const correctHearingResultSchema = z.object({
@@ -390,7 +382,7 @@ export const correctHearingResultSchema = z.object({
   nextDateDisposition: z.nativeEnum(NextDateDisposition).optional(),
   nextHearingDate: strictDateSchema.nullable().optional(),
   nextHearingTime: z.string().nullable().optional(),
-  idempotencyKey: z.string().trim().min(1).max(100),
+  idempotencyKey: z.string().trim().min(1).max(128),
 }).strict()
 .refine(data => data.expectedVersion !== undefined || Boolean(data.currentResultId), {
   message: 'يلزم تحديد إصدار النتيجة المعروضة قبل التصحيح', path: ['expectedVersion'],

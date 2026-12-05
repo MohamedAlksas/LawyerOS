@@ -134,6 +134,7 @@ export function UnifiedSearchClient({
     prevInitialProps.initialError !== initialError ||
     prevInitialProps.sessionId !== sessionId
   ) {
+    const sessionChanged = prevInitialProps.sessionId !== sessionId;
     setPrevInitialProps({
       initialResult,
       initialType: effectiveInitialType,
@@ -149,10 +150,12 @@ export function UnifiedSearchClient({
       page: initialPage,
       limit: initialLimit,
     });
-    setSearchResult(initialResult);
+    if (sessionChanged || !query.trim()) {
+      setSearchResult(initialResult);
+    }
     setError(initialError ?? null);
     setIsLoading(false);
-    if (prevInitialProps.sessionId !== sessionId) {
+    if (sessionChanged) {
       setQuery('');
     }
   }
@@ -215,7 +218,7 @@ export function UnifiedSearchClient({
       void executeSearch(text, view);
     };
     const initial = {
-      type: initialType,
+      type: effectiveInitialType,
       includeArchived: initialIncludeArchived,
       page: initialPage,
       limit: initialLimit,
@@ -223,7 +226,12 @@ export function UnifiedSearchClient({
     const onHistory = () => {
       if (window.location.pathname !== '/search') return;
       const params = new URLSearchParams(window.location.search);
-      restore(unifiedSearchFilters((name) => readParam(params, name)), readSearchHistory(sessionId)?.query ?? '');
+      const parsed = unifiedSearchFilters((name) => readParam(params, name));
+      const clampedView =
+        !canReadDocuments && parsed.type === 'DOCUMENT'
+          ? { ...parsed, type: 'ALL' as const }
+          : parsed;
+      restore(clampedView, readSearchHistory(sessionId)?.query ?? '');
     };
     // Back navigation can reuse an earlier render's server props.
     const saved = readSearchHistory(sessionId);
@@ -244,7 +252,7 @@ export function UnifiedSearchClient({
       cancelSearch();
       window.removeEventListener('popstate', onHistory);
     };
-  }, [cancelSearch, executeSearch, hasInitialResult, initialIncludeArchived, initialLimit, initialPage, initialType, sessionId, syncHistory]);
+  }, [canReadDocuments, cancelSearch, effectiveInitialType, executeSearch, hasInitialResult, initialIncludeArchived, initialLimit, initialPage, sessionId, syncHistory]);
 
   const handleQueryChange = (text: string) => {
     setQuery(text);

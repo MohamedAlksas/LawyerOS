@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { ReferenceItemType } from '@prisma/client';
+import { isValidPhoneNumber } from '@/modules/parties/validation';
 
 export { ReferenceItemType };
 
@@ -86,6 +87,9 @@ export const updateOfficeSettingsSchema = z
       .string()
       .trim()
       .max(50)
+      .refine((val) => val === '' || isValidPhoneNumber(val), {
+        message: 'رقم الهاتف غير صالح',
+      })
       .transform((val) => (val === '' ? null : val))
       .nullable()
       .optional(),
@@ -122,12 +126,24 @@ export const createReferenceItemSchema = z
   .object({
     type: z.nativeEnum(ReferenceItemType, { message: 'نوع الجدول المرجعي غير صالح' }),
     name: z.string().trim().min(1, 'اسم العنصر المرجعي مطلوب').max(200, 'الاسم لا يتجاوز 200 حرف'),
-    code: z.string().max(50).nullable().optional(),
+    code: z
+      .string()
+      .trim()
+      .max(50)
+      .transform((val) => (val === '' ? null : val))
+      .nullable()
+      .optional(),
     circuitTypes: z
       .array(z.string().trim().min(1, 'نوع الدائرة لا يمكن أن يكون فارغاً').max(100))
       .max(50, 'الحد الأقصى لأنواع الدوائر هو 50 نوعاً')
       .optional(),
-    notes: z.string().max(1000).nullable().optional(),
+    notes: z
+      .string()
+      .trim()
+      .max(1000)
+      .transform((val) => (val === '' ? null : val))
+      .nullable()
+      .optional(),
     idempotencyKey: z.string().trim().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
   })
   .strict()
@@ -147,12 +163,24 @@ export const updateReferenceItemSchema = z
     id: z.string().uuid('معرف العنصر المرجعي غير صالح'),
     expectedVersion: z.number().int().positive('رقم النسخة المتوقعة مطلوب'),
     name: z.string().trim().min(1, 'اسم العنصر المرجعي مطلوب').max(200, 'الاسم لا يتجاوز 200 حرف'),
-    code: z.string().max(50).nullable().optional(),
+    code: z
+      .string()
+      .trim()
+      .max(50)
+      .transform((val) => (val === '' ? null : val))
+      .nullable()
+      .optional(),
     circuitTypes: z
       .array(z.string().trim().min(1, 'نوع الدائرة لا يمكن أن يكون فارغاً').max(100))
       .max(50, 'الحد الأقصى لأنواع الدوائر هو 50 نوعاً')
       .optional(),
-    notes: z.string().max(1000).nullable().optional(),
+    notes: z
+      .string()
+      .trim()
+      .max(1000)
+      .transform((val) => (val === '' ? null : val))
+      .nullable()
+      .optional(),
     isActive: z.boolean(),
     idempotencyKey: z.string().trim().min(1, 'مفتاح عدم التكرار مطلوب').max(128),
   })

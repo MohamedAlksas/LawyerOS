@@ -1,3 +1,4 @@
+import path from 'path';
 import readline from 'readline';
 import { Writable } from 'stream';
 import {
@@ -54,7 +55,7 @@ async function prompt(question: string, hidden = false): Promise<string> {
         mutableStdout.muted = false;
         process.stdout.write('\n');
         rl.close();
-        resolve(answer.trim());
+        resolve(answer);
       });
     });
   }
@@ -128,6 +129,14 @@ async function main() {
       });
     } else {
       // Fresh owner provisioning
+      if (!isInteractive && !process.env.OWNER_TOTP_CODE) {
+        console.error(
+          '[خطأ]: يتطلب الإعداد غير التفاعلي تمرير OWNER_TOTP_CODE أو التشغيل عبر طرفية تفاعلية (TTY).'
+        );
+        process.exitCode = 1;
+        return;
+      }
+
       const name =
         process.env.OWNER_NAME || (isInteractive ? await prompt('أدخل الاسم الكامل للمالك: ') : '');
       const email =
@@ -200,7 +209,12 @@ async function main() {
   }
 }
 
-if (require.main === module || process.argv[1]?.includes('provision-owner')) {
+if (
+  require.main === module ||
+  (typeof __filename !== 'undefined' &&
+    Boolean(process.argv[1]) &&
+    path.resolve(process.argv[1]) === path.resolve(__filename))
+) {
   main().catch((err) => {
     console.error(redactErrorMessage(err));
     process.exit(1);
