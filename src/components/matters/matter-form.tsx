@@ -1,6 +1,7 @@
 ﻿'use client';
 
-import React, { useState, useEffect, useLayoutEffect, useId, useRef } from 'react';
+import React, { useState, useEffect, useId, useRef } from 'react';
+import { useIsomorphicLayoutEffect } from '@/lib/use-isomorphic-layout-effect';
 import NextLink from 'next/link';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { useRouter } from 'next/navigation';
@@ -38,6 +39,7 @@ const EMPTY_PARTIES: ClientOptionItem[] = [];
 interface MatterFormProps {
   ownerId: string;
   initialMatter?: MatterDTO;
+  initialTodayDate?: string;
   practiceAreas: OptionItem[];
   storageLocations: OptionItem[];
   parties?: ClientOptionItem[];
@@ -71,6 +73,7 @@ interface MatterDraft {
 export function MatterForm({
   ownerId,
   initialMatter,
+  initialTodayDate,
   practiceAreas,
   storageLocations,
   parties = EMPTY_PARTIES,
@@ -90,7 +93,7 @@ export function MatterForm({
   const [practiceAreaId, setPracticeAreaId] = useState(restored?.practiceAreaId ?? initialMatter?.practiceAreaId ?? '');
   const [paperLocationId, setPaperLocationId] = useState(restored?.paperLocationId ?? initialMatter?.paperLocationId ?? '');
   const [openingDate, setOpeningDate] = useState<string>(
-    restored?.openingDate ?? (initialMatter ? initialMatter.openingDate ?? '' : getCairoTodayDate())
+    restored?.openingDate ?? (initialMatter ? initialMatter.openingDate ?? '' : (initialTodayDate ?? getCairoTodayDate()))
   );
   const [closingDate, setClosingDate] = useState(restored?.closingDate ?? initialMatter?.closingDate ?? '');
   const [summary, setSummary] = useState(restored?.summary ?? initialMatter?.summary ?? '');
@@ -145,7 +148,7 @@ export function MatterForm({
     title, kind, status, practiceAreaId, paperLocationId, openingDate, closingDate, summary,
     notes, expectedVersion, selectedClientId, selectedClientObj, idempotencyKey, isDirty,
   };
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!draft.isCurrent()) return;
     const operation = pendingOperationRef.current;
     if (isDirty || operation) draft.keep({ ...fields, operation });
@@ -300,6 +303,17 @@ export function MatterForm({
         operation.kind === 'update'
           ? await updateMatterAction(operation.payload as UpdateMatterInput)
           : await openMatterAction(operation.payload as OpenMatterInput);
+
+      const isDefinitiveFailure =
+        !res.success &&
+        !isAuthRecoveryCode(res.code) &&
+        Boolean(res.code) &&
+        res.code !== 'INTERNAL_ERROR' &&
+        res.code !== 'DATABASE_UNAVAILABLE' &&
+        res.code !== 'IDEMPOTENCY_CONCURRENT_CONFLICT';
+      if (res.success || isDefinitiveFailure) {
+        draft.clear();
+      }
 
       if (!draft.isCurrent()) {
         setIsSaving(false);

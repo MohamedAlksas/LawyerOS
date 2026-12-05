@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { normalizeArabicDigits } from '@/lib/normalization';
+import { normalizeArabicDigits, normalizePhone, stripBidiMarks } from '@/lib/normalization';
 import { MAX_SEARCH_PAGE } from '@/lib/search-params';
 
 export class ValidationError extends Error {
@@ -21,8 +21,9 @@ export class ValidationError extends Error {
 const phoneAllowedCharRegex = /^[\d\u0660-\u0669\u06F0-\u06F9\s+()\-]{7,25}$/;
 
 export function isValidPhoneNumber(val: string): boolean {
-  if (!phoneAllowedCharRegex.test(val)) return false;
-  const digitsOnly = normalizeArabicDigits(val).replace(/\D/g, '');
+  const cleaned = stripBidiMarks(val);
+  if (!phoneAllowedCharRegex.test(cleaned)) return false;
+  const digitsOnly = normalizeArabicDigits(cleaned).replace(/\D/g, '');
   return digitsOnly.length >= 7 && digitsOnly.length <= 20;
 }
 
@@ -195,6 +196,17 @@ export const savePartySchema = z
           })
       )
       .max(20, 'الحد الأقصى لأرقام الهواتف الإضافية هو 20 رقماً.')
+      .transform((phones) => {
+        const seen = new Set<string>();
+        const deduped: string[] = [];
+        for (const p of phones) {
+          const key = normalizePhone(p) || p;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          deduped.push(p);
+        }
+        return deduped;
+      })
       .optional(),
     email: z
       .string()
@@ -376,6 +388,20 @@ export const checkPartyDuplicatesSchema = z
     name: z.string().max(200, 'اسم الطرف لا يمكن أن يتجاوز 200 حرف.'),
     primaryPhone: z.string().max(50, 'رقم الهاتف لا يمكن أن يتجاوز 50 حرفاً.').nullable().optional(),
     excludePartyId: z.string().uuid('معرف الطرف المستبعد غير صالح.').optional(),
+  })
+  .strict();
+
+export const partyIdSchema = z.string().uuid('معرف الطرف غير صالح.');
+
+export const revealPartyIdentitySchema = z
+  .object({
+    partyId: z.string().uuid('معرف الطرف غير صالح.'),
+    reason: z
+      .string()
+      .trim()
+      .min(1, 'سبب عرض الهوية لا يمكن أن يكون فارغاً.')
+      .max(500, 'سبب عرض الهوية لا يمكن أن يتجاوز 500 حرف.')
+      .optional(),
   })
   .strict();
 

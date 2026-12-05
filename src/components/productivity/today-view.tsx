@@ -229,6 +229,14 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
     dueAndOverdueTasks.length > 0 ||
     agenda.undatedTasks.length > 0;
 
+  const formatScheduledHearingsCount = (count: number): string => {
+    if (count === 0) return 'لا توجد جلسات مُدرجة';
+    if (count === 1) return 'جلسة واحدة مُدرجة';
+    if (count === 2) return 'جلستان مُدرجتان';
+    if (count >= 3 && count <= 10) return `${count} جلسات مُدرجة`;
+    return `${count} جلسة مُدرجة`;
+  };
+
   const renderHearingRow = (h: AgendaHearingItemDTO) => (
     <article
       key={h.id}
@@ -236,7 +244,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
       className="p-5 hover:bg-[#FAFBFD] transition-colors flex flex-col sm:flex-row gap-4"
     >
       {/* Stitch Right Time Column */}
-      <div className="sm:w-32 shrink-0 flex sm:flex-col items-center sm:items-start justify-between sm:justify-start gap-1.5 sm:pt-0.5 sm:border-l sm:border-[#E5ECEE] sm:pl-3">
+      <div className="sm:w-32 shrink-0 flex sm:flex-col items-center sm:items-start justify-between sm:justify-start gap-1.5 sm:pt-0.5 sm:border-e sm:border-[#E5ECEE] sm:pe-3">
         {h.hearingTime ? (
           <>
             <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#14566B] bg-[#E9F2F5] border border-[#C2D9E2] px-2.5 py-1 rounded-[4px]">
@@ -362,7 +370,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
               <IconCalendar className="w-4 h-4 text-[#14566B]" />
               <span>
                 دفتر الجلسات اليومي:{' '}
-                <strong className="text-[#172A35] font-bold">{agenda.hearings.length} جلسات مُدرجة</strong>
+                <strong className="text-[#172A35] font-bold">{formatScheduledHearingsCount(agenda.hearings.length)}</strong>
               </span>
             </div>
             <button
@@ -373,7 +381,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
               aria-busy={isLoading}
               className="px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
             >
-              <IconRefresh className={`w-4 h-4 text-[#14566B] ${isLoading ? 'animate-spin' : ''}`} />
+              <IconRefresh className={`w-4 h-4 text-[#14566B] ${isLoading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
               <span>{isLoading ? 'جارٍ التحديث...' : 'تحديث'}</span>
             </button>
           </div>
@@ -398,7 +406,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
 
         {/* Stitch Quick Action Buttons Bar */}
         <div className="pt-3 border-t border-[#D5DFE3] flex flex-wrap items-center gap-2.5">
-          <span className="text-xs font-semibold text-[#4D606A] ml-1">إجراء سريع:</span>
+          <span className="text-xs font-semibold text-[#4D606A] me-1">إجراء سريع:</span>
           <Link
             href="/agenda"
             className="min-h-[44px] px-3.5 bg-[#14566B] hover:bg-[#0F4354] text-white rounded-[6px] text-sm font-semibold inline-flex items-center gap-2 transition-colors"

@@ -1,17 +1,18 @@
 import { Prisma } from '@prisma/client';
 
+const CAIRO_YEAR_FORMATTER = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Africa/Cairo',
+  calendar: 'gregory',
+  numberingSystem: 'latn',
+  year: 'numeric',
+});
+
 /**
  * Returns the current Gregorian year evaluated strictly in Africa/Cairo timezone.
  * Defends against client/server host time drift across year transitions.
  */
 export function getCairoYear(date: Date = new Date()): number {
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Africa/Cairo',
-    calendar: 'gregory',
-    numberingSystem: 'latn',
-    year: 'numeric',
-  });
-  return parseInt(formatter.format(date), 10);
+  return parseInt(CAIRO_YEAR_FORMATTER.format(date), 10);
 }
 
 /**

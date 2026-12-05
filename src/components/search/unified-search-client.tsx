@@ -73,7 +73,7 @@ function renderSearchSubtitle(item: UnifiedSearchResultItem): React.ReactNode {
     return segments.map((seg, idx) => (
       <React.Fragment key={idx}>
         {idx > 0 && ' • '}
-        {/^[A-Za-z0-9/_.\-+]+$/.test(seg) ? (
+        {/^[A-Za-z0-9/_.\-+\s()]+$/.test(seg) ? (
           <bdi dir="ltr" className="font-mono">
             {seg}
           </bdi>
@@ -83,7 +83,7 @@ function renderSearchSubtitle(item: UnifiedSearchResultItem): React.ReactNode {
       </React.Fragment>
     ));
   }
-  if (/^[A-Za-z0-9/_.\-+]+$/.test(text)) {
+  if (/^[A-Za-z0-9/_.\-+\s()]+$/.test(text)) {
     return (
       <bdi dir="ltr" className="font-mono">
         {text}
@@ -134,6 +134,20 @@ export function UnifiedSearchClient({
     prevInitialProps.initialError !== initialError ||
     prevInitialProps.sessionId !== sessionId
   ) {
+    const sessionChanged = prevInitialProps.sessionId !== sessionId;
+    const serverFilterChanged =
+      prevInitialProps.initialType !== effectiveInitialType ||
+      prevInitialProps.initialIncludeArchived !== initialIncludeArchived ||
+      prevInitialProps.initialPage !== initialPage ||
+      prevInitialProps.initialLimit !== initialLimit;
+    const hasActiveClientFilters = Boolean(
+      query.trim() ||
+        filters.type !== effectiveInitialType ||
+        filters.includeArchived !== initialIncludeArchived ||
+        filters.page !== initialPage ||
+        filters.limit !== initialLimit
+    );
+
     setPrevInitialProps({
       initialResult,
       initialType: effectiveInitialType,
@@ -143,16 +157,22 @@ export function UnifiedSearchClient({
       initialError,
       sessionId,
     });
-    setFilters({
-      type: effectiveInitialType,
-      includeArchived: initialIncludeArchived,
-      page: initialPage,
-      limit: initialLimit,
-    });
-    setSearchResult(initialResult);
-    setError(initialError ?? null);
-    setIsLoading(false);
-    if (prevInitialProps.sessionId !== sessionId) {
+    if (sessionChanged || serverFilterChanged || !hasActiveClientFilters) {
+      if (sessionChanged || serverFilterChanged) {
+        setFilters({
+          type: effectiveInitialType,
+          includeArchived: initialIncludeArchived,
+          page: initialPage,
+          limit: initialLimit,
+        });
+      }
+      if (sessionChanged || !query.trim()) {
+        setSearchResult(initialResult);
+      }
+      setError(initialError ?? null);
+      setIsLoading(false);
+    }
+    if (sessionChanged) {
       setQuery('');
     }
   }
@@ -215,7 +235,7 @@ export function UnifiedSearchClient({
       void executeSearch(text, view);
     };
     const initial = {
-      type: initialType,
+      type: effectiveInitialType,
       includeArchived: initialIncludeArchived,
       page: initialPage,
       limit: initialLimit,
@@ -223,7 +243,12 @@ export function UnifiedSearchClient({
     const onHistory = () => {
       if (window.location.pathname !== '/search') return;
       const params = new URLSearchParams(window.location.search);
-      restore(unifiedSearchFilters((name) => readParam(params, name)), readSearchHistory(sessionId)?.query ?? '');
+      const parsed = unifiedSearchFilters((name) => readParam(params, name));
+      const clampedView =
+        !canReadDocuments && parsed.type === 'DOCUMENT'
+          ? { ...parsed, type: 'ALL' as const }
+          : parsed;
+      restore(clampedView, readSearchHistory(sessionId)?.query ?? '');
     };
     // Back navigation can reuse an earlier render's server props.
     const saved = readSearchHistory(sessionId);
@@ -244,7 +269,7 @@ export function UnifiedSearchClient({
       cancelSearch();
       window.removeEventListener('popstate', onHistory);
     };
-  }, [cancelSearch, executeSearch, hasInitialResult, initialIncludeArchived, initialLimit, initialPage, initialType, sessionId, syncHistory]);
+  }, [canReadDocuments, cancelSearch, effectiveInitialType, executeSearch, hasInitialResult, initialIncludeArchived, initialLimit, initialPage, sessionId, syncHistory]);
 
   const handleQueryChange = (text: string) => {
     setQuery(text);

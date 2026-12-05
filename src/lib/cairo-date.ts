@@ -62,6 +62,9 @@ export function formatUtcDateToIsoDate(d: Date | null | undefined): string | nul
  * Uses Gregorian calendar and Latin digits explicitly so host/browser locale never shifts or localizes digits.
  */
 export function getCairoTodayDateString(now: Date = new Date()): string {
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+    throw new CalendarValidationError('التاريخ الممرر غير صالح.');
+  }
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: CAIRO_TIMEZONE,
     calendar: 'gregory',
@@ -199,7 +202,10 @@ export function formatCairoDateArabic(dateStr: string | null | undefined): strin
   if (!dateStr || !dateStr.trim()) return '—';
   const trimmed = dateStr.trim();
   if (!validateStrictCalendarDate(trimmed)) return trimmed;
-  const { year, month, day } = parseDateParts(trimmed);
+  const [yearStr, monthStr, dayStr] = trimmed.split('-');
+  const year = parseInt(yearStr, 10);
+  const month = parseInt(monthStr, 10);
+  const day = parseInt(dayStr, 10);
   const noonUtc = new Date(Date.UTC(2000, month - 1, day, 12, 0, 0));
   noonUtc.setUTCFullYear(year);
   return new Intl.DateTimeFormat('ar-EG', {
@@ -327,11 +333,15 @@ export function computeCairoReminderInstant(
   const offset2 = getCairoWallClockAsUtcMs(candidate1) - candidate1;
   const candidate2 = targetWallMs - offset2;
 
-  if (getCairoWallClockAsUtcMs(candidate2) === targetWallMs) {
-    return new Date(candidate2);
+  let resolvedMs = candidate2;
+  if (getCairoWallClockAsUtcMs(candidate2) !== targetWallMs) {
+    if (getCairoWallClockAsUtcMs(candidate1) === targetWallMs) {
+      resolvedMs = candidate1;
+    }
   }
-  if (getCairoWallClockAsUtcMs(candidate1) === targetWallMs) {
-    return new Date(candidate1);
+  const earlierMs = resolvedMs - 3_600_000;
+  if (getCairoWallClockAsUtcMs(earlierMs) === targetWallMs) {
+    resolvedMs = earlierMs;
   }
-  return new Date(candidate2);
+  return new Date(resolvedMs);
 }

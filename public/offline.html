@@ -9,16 +9,18 @@
     @font-face {
       font-family: "Noto Sans Arabic";
       src: url("/fonts/noto-sans-arabic-400.woff2") format("woff2");
-      font-weight: 400;
+      font-weight: 100 900;
       font-style: normal;
       font-display: swap;
+      unicode-range: U+0600-06FF, U+0750-077F, U+0870-0891, U+0897-08E1, U+08E3-08FF, U+FB50-FDFF, U+FE70-FE74, U+FE76-FEFC;
     }
     @font-face {
       font-family: "Noto Sans Arabic";
       src: url("/fonts/noto-sans-arabic-latin.woff2") format("woff2");
-      font-weight: 400;
+      font-weight: 100 900;
       font-style: normal;
       font-display: swap;
+      unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
     }
     body {
       font-family: "Noto Sans Arabic", Tahoma, Arial, sans-serif;
@@ -67,7 +69,9 @@
       font-size: 0.875rem;
       margin-bottom: 24px;
     }
-    button {
+    a.retry-link {
+      display: inline-block;
+      text-decoration: none;
       background-color: #14566B;
       color: #FFFFFF;
       border: none;
@@ -78,29 +82,43 @@
       cursor: pointer;
       min-height: 44px;
       min-width: 44px;
+      box-sizing: border-box;
     }
-    button:hover {
+    a.retry-link:hover {
       background-color: #0F4354;
     }
-    button:focus {
+    a.retry-link:focus {
       outline: none;
       box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 4px #14566B;
     }
   </style>
 </head>
 <body>
+  <main role="main" style="width:100%;display:flex;justify-content:center;">
   <div class="card" role="alert">
-    <div class="icon" aria-hidden="true">📡</div>
+    <div class="icon" aria-hidden="true">
+      <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" style="display:inline-block;vertical-align:middle;">
+        <path d="M12 9v4" />
+        <path d="M12 17h.01" />
+        <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+      </svg>
+    </div>
     <h1>انقطع الاتصال — غير متصل بالشبكة</h1>
-    <div class="alert-banner" role="status">
+    <div class="alert-banner">
       انقطع الاتصال بالإنترنت. التعديلات غير محفوظة
     </div>
     <p>
       أنت تعمل حالياً دون اتصال بالإنترنت. حفاظاً على سرية وسلامة بيانات القضايا والموكلين، لا يتم حفظ أي تعديلات محلياً أثناء انقطاع الشبكة.
     </p>
-    <button type="button" onclick="window.location.reload()">
-      إعادة المحاولة
-    </button>
+    <div style="display:flex;flex-direction:column;gap:10px;">
+      <a class="retry-link" href="">
+        إعادة المحاولة
+      </a>
+      <a class="retry-link" href="/" style="background-color:#F4F6F7;color:#172A35;border:1px solid #D5DFE3;">
+        العودة إلى الصفحة الرئيسية
+      </a>
+    </div>
   </div>
+  </main>
 </body>
 </html>

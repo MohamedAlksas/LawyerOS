@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { deleteAuditEventsForTest } from './test-db';
 
 export async function cleanupMatterFixtures(
   prisma: PrismaClient,
@@ -83,17 +84,18 @@ export async function cleanupMatterFixtures(
   }
   await prisma.reminderDelivery.deleteMany({ where: { matterId: { in: validIds } } });
 
-  const [hasFinanceTx, hasFinanceAg, hasFinanceAcct, hasFinanceLine, hasFinanceCharge] =
+  const [hasFinanceTx, hasFinanceAg, hasFinanceAcct, hasFinanceLine, hasFinanceCharge, hasFinanceExpense] =
     await Promise.all([
       prisma.moneyTransaction.count({ where: { matterId: { in: validIds } } }),
       prisma.feeAgreement.count({ where: { matterId: { in: validIds } } }),
       prisma.moneyAccount.count({ where: { matterId: { in: validIds } } }),
       prisma.moneyLine.count({ where: { matterId: { in: validIds } } }),
       prisma.feeCharge.count({ where: { matterId: { in: validIds } } }),
+      prisma.expense.count({ where: { matterId: { in: validIds } } }),
     ]);
 
   let financeEntityIds: string[] = [];
-  if (hasFinanceTx + hasFinanceAg + hasFinanceAcct + hasFinanceLine + hasFinanceCharge > 0) {
+  if (hasFinanceTx + hasFinanceAg + hasFinanceAcct + hasFinanceLine + hasFinanceCharge + hasFinanceExpense > 0) {
     financeEntityIds = await prisma.$transaction(
       async (tx) => {
         const [agreements, charges, txs] = await Promise.all([
@@ -112,7 +114,7 @@ export async function cleanupMatterFixtures(
           select: { id: true },
         });
         const lineIds = lines.map((r) => r.id);
-        const [receipts, allocs] = await Promise.all([
+        const [receipts, allocs, expenses, advanceApps] = await Promise.all([
           txIds.length > 0
             ? tx.receipt.findMany({ where: { transactionId: { in: txIds } }, select: { id: true } })
             : Promise.resolve([]),
@@ -129,9 +131,26 @@ export async function cleanupMatterFixtures(
                 select: { id: true },
               })
             : Promise.resolve([]),
+          tx.expense.findMany({ where: { matterId: { in: validIds } }, select: { id: true } }),
+          lineIds.length > 0
+            ? tx.advanceApplication.findMany({
+                where: {
+                  OR: [
+                    { advanceSourceCreditLineId: { in: lineIds } },
+                    { advanceDebitLineId: { in: lineIds } },
+                    { targetLineId: { in: lineIds } },
+                  ],
+                },
+                select: { id: true },
+              })
+            : Promise.resolve([]),
         ]);
 
         await tx.$executeRawUnsafe('ALTER TABLE public."receipt" DISABLE TRIGGER trg_receipt_immutable');
+        await tx.$executeRawUnsafe(
+          'ALTER TABLE public."advance_application" DISABLE TRIGGER trg_advance_application_immutable'
+        );
+        await tx.$executeRawUnsafe('ALTER TABLE public."expense" DISABLE TRIGGER trg_expense_immutable');
         await tx.$executeRawUnsafe(
           'ALTER TABLE public."money_allocation" DISABLE TRIGGER trg_money_allocation_immutable'
         );
@@ -154,6 +173,18 @@ export async function cleanupMatterFixtures(
         if (receipts.length > 0) {
           await tx.receipt.deleteMany({ where: { id: { in: receipts.map((r) => r.id) } } });
         }
+        if (lineIds.length > 0) {
+          await tx.advanceApplication.deleteMany({
+            where: {
+              OR: [
+                { advanceSourceCreditLineId: { in: lineIds } },
+                { advanceDebitLineId: { in: lineIds } },
+                { targetLineId: { in: lineIds } },
+              ],
+            },
+          });
+        }
+        await tx.expense.deleteMany({ where: { matterId: { in: validIds } } });
         if (allocs.length > 0) {
           await tx.moneyAllocation.deleteMany({ where: { id: { in: allocs.map((r) => r.id) } } });
         }
@@ -191,6 +222,10 @@ export async function cleanupMatterFixtures(
         await tx.$executeRawUnsafe(
           'ALTER TABLE public."money_allocation" ENABLE TRIGGER trg_money_allocation_immutable'
         );
+        await tx.$executeRawUnsafe('ALTER TABLE public."expense" ENABLE TRIGGER trg_expense_immutable');
+        await tx.$executeRawUnsafe(
+          'ALTER TABLE public."advance_application" ENABLE TRIGGER trg_advance_application_immutable'
+        );
         await tx.$executeRawUnsafe('ALTER TABLE public."receipt" ENABLE TRIGGER trg_receipt_immutable');
 
         return [
@@ -200,6 +235,8 @@ export async function cleanupMatterFixtures(
           ...lineIds,
           ...allocs.map((r) => r.id),
           ...receipts.map((r) => r.id),
+          ...expenses.map((r) => r.id),
+          ...advanceApps.map((r) => r.id),
         ];
       },
       { timeout: 15000 }
@@ -254,35 +291,35 @@ export async function cleanupMatterFixtures(
     ])
   );
 
-  await prisma.auditEvent.deleteMany({
-    where: {
-      entityType: {
-        in: [
-          'Matter',
-          'MATTER',
-          'MatterParty',
-          'Proceeding',
-          'PROCEEDING',
-          'ProceedingParty',
-          'MatterAuthorization',
-          'Hearing',
-          'HearingResult',
-          'Task',
-          'Deadline',
-          'Document',
-          'DOCUMENT',
-          'DocumentVersion',
-          'UploadAttempt',
-          'BackupFilePin',
-          'FeeAgreement',
-          'FeeCharge',
-          'MoneyTransaction',
-          'MoneyAllocation',
-          'Receipt',
-        ],
-      },
-      entityId: { in: allEntityIds },
+  await deleteAuditEventsForTest(prisma, {
+    entityType: {
+      in: [
+        'Matter',
+        'MATTER',
+        'MatterParty',
+        'Proceeding',
+        'PROCEEDING',
+        'ProceedingParty',
+        'MatterAuthorization',
+        'Hearing',
+        'HearingResult',
+        'Task',
+        'Deadline',
+        'Document',
+        'DOCUMENT',
+        'DocumentVersion',
+        'UploadAttempt',
+        'BackupFilePin',
+        'FeeAgreement',
+        'FeeCharge',
+        'Expense',
+        'AdvanceApplication',
+        'MoneyTransaction',
+        'MoneyAllocation',
+        'Receipt',
+      ],
     },
+    entityId: { in: allEntityIds },
   });
 
   await prisma.idempotencyRecord.deleteMany({
@@ -307,10 +344,8 @@ export async function cleanupReferenceFixtures(
   ];
 
   if (allRefIds.length > 0) {
-    await prisma.auditEvent.deleteMany({
-      where: {
-        entityId: { in: allRefIds },
-      },
+    await deleteAuditEventsForTest(prisma, {
+      entityId: { in: allRefIds },
     });
 
     await prisma.idempotencyRecord.deleteMany({

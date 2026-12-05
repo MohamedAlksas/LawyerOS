@@ -16,6 +16,10 @@ export async function regenerateRecoveryCodes(
     throw new AuthenticationError('INVALID_CREDENTIALS', 'كلمة المرور الحالية مطلوبة لتأكيد الهوية.');
   }
 
+  if (currentPassword.length > 128) {
+    throw new AuthenticationError('INVALID_CREDENTIALS', 'كلمة المرور الحالية غير صالحة.');
+  }
+
   assertAuthorized(actor, 'MANAGE_SECURITY');
 
   const prisma = getPrismaClient();
@@ -64,6 +68,7 @@ export async function regenerateRecoveryCodes(
         userId: actor.id,
         providerId: 'credential',
       },
+      orderBy: { id: 'asc' },
     });
 
     if (!account || !account.password) {
@@ -162,7 +167,8 @@ export async function regenerateRecoveryCodes(
 
     throw new AuthenticationError(
       'INVALID_CREDENTIALS',
-      `كلمة المرور الحالية غير صحيحة. المحاولات المتبقية: ${outcome.remainingAttempts}.`
+      `كلمة المرور الحالية غير صحيحة. المحاولات المتبقية: ${outcome.remainingAttempts}.`,
+      outcome.remainingAttempts
     );
   }
 

@@ -5,6 +5,9 @@ const SECURITY_HEADERS = [
   { key: 'Referrer-Policy', value: 'no-referrer' },
   { key: 'Permissions-Policy', value: 'camera=(), microphone=(), geolocation=()' },
   { key: 'Cross-Origin-Resource-Policy', value: 'same-origin' },
+  ...(process.env.NODE_ENV === 'production'
+    ? [{ key: 'Strict-Transport-Security', value: 'max-age=31536000; includeSubDomains' }]
+    : []),
 ];
 
 const PAGE_CSP_VALUE =
@@ -45,7 +48,15 @@ const NO_STORE_PATHS = [
   '/verify',
 ];
 
+const DEFAULT_DENY_NO_STORE_SOURCES = [
+  '/',
+  '/:path((?!_next/static/|icons/|fonts/|manifest\\.webmanifest$|offline\\.html$|sw\\.js$|api/documents/[^/]+/content$).*)',
+];
+
+const SW_NO_CACHE_HEADERS = [{ key: 'Cache-Control', value: 'no-cache' }];
+
 const nextConfig: NextConfig = {
+  poweredByHeader: false,
   reactStrictMode: true,
   async headers() {
     return [
@@ -54,6 +65,8 @@ const nextConfig: NextConfig = {
         source: '/:path((?!api/documents/[^/]+/content$).*)',
         headers: PAGE_SECURITY_HEADERS,
       },
+      { source: '/sw.js', headers: SW_NO_CACHE_HEADERS },
+      ...DEFAULT_DENY_NO_STORE_SOURCES.map((source) => ({ source, headers: NO_STORE_HEADER })),
       ...NO_STORE_PATHS.map((source) => ({ source, headers: NO_STORE_HEADER })),
     ];
   },

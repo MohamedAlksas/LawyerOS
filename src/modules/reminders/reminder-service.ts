@@ -9,6 +9,7 @@ import {
   runWithIdempotencyRetry,
 } from '@/lib/idempotency';
 import {
+  computeCairoReminderInstant,
   formatCairoDateArabic,
   formatTimeOrUnspecified,
   formatUtcDateToIsoDate,
@@ -21,8 +22,6 @@ import type { Actor, Permission } from '@/modules/identity/types';
 import {
   enqueueMissingSourceReminderJobsBatch,
   ensureDefaultReminderRules,
-  listEnabledRulesForEventType,
-  reminderEventTypeFromSourceType,
   selectNextScheduledReminderRule,
 } from './reminder-outbox';
 import {
@@ -284,6 +283,7 @@ function enrichDeliveryRow(
     body: string;
     matterId: string | null;
     jobRunId: string | null;
+    jobRun?: { createdAt: Date } | null;
     matter?: { fileCode: string; title: string } | null;
   },
   summary: SourceSummary | undefined,
@@ -292,12 +292,16 @@ function enrichDeliveryRow(
   const eventDate = summary?.eventDate ?? null;
   const eventTime = summary?.eventTime ?? null;
   const isOverdue = Boolean(summary?.isActive && isCairoDateOverdue(eventDate, cairoToday));
+  const effectiveScheduledMs = Math.max(
+    delivery.scheduledAt.getTime(),
+    delivery.jobRun?.createdAt?.getTime() ?? 0
+  );
   const isMissed =
     isOverdue ||
     Boolean(
       summary?.isActive &&
         delivery.deliveredAt &&
-        delivery.deliveredAt.getTime() - delivery.scheduledAt.getTime() > MISSED_DELIVERY_GRACE_MS
+        delivery.deliveredAt.getTime() - effectiveScheduledMs > MISSED_DELIVERY_GRACE_MS
     );
 
   return {
@@ -370,15 +374,6 @@ export function computeWorkerHealth(
   };
 }
 
-async function ensureAllEventTypeReminderRules(): Promise<void> {
-  const existingEventTypes = await prisma.reminderRule.groupBy({
-    by: ['eventType'],
-  });
-  if (existingEventTypes.length < 3) {
-    await prisma.$transaction((tx) => ensureDefaultReminderRules(tx));
-  }
-}
-
 export async function listInbox(
   actor: Actor,
   rawParams: ListInboxParams = {},
@@ -390,15 +385,12 @@ export async function listInbox(
   const now = opts?.now ?? new Date();
   const cairoToday = getCairoTodayDateString(now);
 
-  await ensureAllEventTypeReminderRules();
-
   const [
     unreadDeliveries,
-    readDeliveries,
     overdueCountRows,
     failedJobRows,
     heartbeat,
-    rules,
+    initialRules,
     unreadCount,
     failedCount,
   ] = await Promise.all([
@@ -410,27 +402,16 @@ export async function listInbox(
         },
         include: {
           matter: { select: { fileCode: true, title: true } },
+          jobRun: { select: { createdAt: true } },
         },
         orderBy: [{ deliveredAt: 'desc' }, { scheduledAt: 'desc' }, { id: 'asc' }],
         take: params.limit,
       }),
-      params.unreadOnly
-        ? Promise.resolve([])
-        : prisma.reminderDelivery.findMany({
-            where: {
-              recipientUserId: actor.id,
-              status: 'SENT',
-              readAt: { not: null },
-            },
-            include: {
-              matter: { select: { fileCode: true, title: true } },
-            },
-            orderBy: [{ deliveredAt: 'desc' }, { scheduledAt: 'desc' }, { id: 'asc' }],
-            take: params.limit,
-          }),
       prisma.$queryRaw<Array<{ overdue_count: number }>>`
         SELECT COUNT(*)::int AS overdue_count
         FROM "reminder_delivery" rd
+        LEFT JOIN "job_run" jr
+          ON jr."id" = rd."job_run_id"
         LEFT JOIN "hearing" h
           ON rd."source_type" = 'Hearing'
           AND h."id" = rd."source_id"
@@ -452,6 +433,14 @@ export async function listInbox(
           ON tm."id" = t."matter_id"
         LEFT JOIN "proceeding" tp
           ON tp."id" = t."proceeding_id"
+        LEFT JOIN "deadline" td
+          ON td."id" = t."deadline_id"
+        LEFT JOIN "proceeding" tdp
+          ON tdp."id" = td."proceeding_id"
+        LEFT JOIN "hearing" th
+          ON th."id" = t."hearing_id"
+        LEFT JOIN "proceeding" thp
+          ON thp."id" = th."proceeding_id"
         WHERE rd."recipient_user_id" = ${actor.id}
           AND rd."status" = 'SENT'::"ReminderDeliveryStatus"
           ${params.unreadOnly ? Prisma.sql`AND rd."read_at" IS NULL` : Prisma.empty}
@@ -466,7 +455,7 @@ export async function listInbox(
                 h."hearing_date" < ${cairoToday}::date
                 OR (
                   rd."delivered_at" IS NOT NULL
-                  AND rd."delivered_at" > rd."scheduled_at" + (${MISSED_DELIVERY_GRACE_MS} * INTERVAL '1 millisecond')
+                  AND rd."delivered_at" > GREATEST(rd."scheduled_at", COALESCE(jr."created_at", rd."scheduled_at")) + (${MISSED_DELIVERY_GRACE_MS} * INTERVAL '1 millisecond')
                 )
               )
             )
@@ -480,7 +469,7 @@ export async function listInbox(
                 (d."due_date" IS NOT NULL AND d."due_date" < ${cairoToday}::date)
                 OR (
                   rd."delivered_at" IS NOT NULL
-                  AND rd."delivered_at" > rd."scheduled_at" + (${MISSED_DELIVERY_GRACE_MS} * INTERVAL '1 millisecond')
+                  AND rd."delivered_at" > GREATEST(rd."scheduled_at", COALESCE(jr."created_at", rd."scheduled_at")) + (${MISSED_DELIVERY_GRACE_MS} * INTERVAL '1 millisecond')
                 )
               )
             )
@@ -493,10 +482,20 @@ export async function listInbox(
               )
               AND (t."proceeding_id" IS NULL OR (tp."id" IS NOT NULL AND tp."archivedAt" IS NULL))
               AND (
+                t."deadline_id" IS NULL
+                OR td."proceeding_id" IS NULL
+                OR (tdp."id" IS NOT NULL AND tdp."archivedAt" IS NULL)
+              )
+              AND (
+                t."hearing_id" IS NULL
+                OR th."proceeding_id" IS NULL
+                OR (thp."id" IS NOT NULL AND thp."archivedAt" IS NULL)
+              )
+              AND (
                 (t."due_date" IS NOT NULL AND t."due_date" < ${cairoToday}::date)
                 OR (
                   rd."delivered_at" IS NOT NULL
-                  AND rd."delivered_at" > rd."scheduled_at" + (${MISSED_DELIVERY_GRACE_MS} * INTERVAL '1 millisecond')
+                  AND rd."delivered_at" > GREATEST(rd."scheduled_at", COALESCE(jr."created_at", rd."scheduled_at")) + (${MISSED_DELIVERY_GRACE_MS} * INTERVAL '1 millisecond')
                 )
               )
             )
@@ -531,10 +530,32 @@ export async function listInbox(
       }),
     ]);
 
+  let rules = initialRules;
+  if (new Set(rules.map((r) => r.eventType)).size < 3) {
+    await prisma.$transaction((tx) => ensureDefaultReminderRules(tx));
+    rules = await prisma.reminderRule.findMany({
+      orderBy: [{ eventType: 'asc' }, { dayOffset: 'desc' }],
+    });
+  }
+
   const remainingCapacity = Math.max(0, params.limit - unreadDeliveries.length);
-  const deliveries = params.unreadOnly
-    ? unreadDeliveries
-    : [...unreadDeliveries, ...readDeliveries.slice(0, remainingCapacity)];
+  const readDeliveries =
+    params.unreadOnly || remainingCapacity === 0
+      ? []
+      : await prisma.reminderDelivery.findMany({
+          where: {
+            recipientUserId: actor.id,
+            status: 'SENT',
+            readAt: { not: null },
+          },
+          include: {
+            matter: { select: { fileCode: true, title: true } },
+            jobRun: { select: { createdAt: true } },
+          },
+          orderBy: [{ deliveredAt: 'desc' }, { scheduledAt: 'desc' }, { id: 'asc' }],
+          take: remainingCapacity,
+        });
+  const deliveries = [...unreadDeliveries, ...readDeliveries];
 
   const summaries = await loadSourceSummaries([
     ...deliveries.map((d) => ({ sourceType: d.sourceType, sourceId: d.sourceId })),
@@ -652,6 +673,7 @@ export async function markReminderRead(
       where: { id: locked.id },
       include: {
         matter: { select: { fileCode: true, title: true } },
+        jobRun: { select: { createdAt: true } },
       },
     });
     const summaries = await loadSourceSummaries(
@@ -682,7 +704,10 @@ export async function markReminderRead(
       if (claim.isReplay) {
         const updated = await tx.reminderDelivery.findUnique({
           where: { id: input.deliveryId },
-          include: { matter: { select: { fileCode: true, title: true } } },
+          include: {
+            matter: { select: { fileCode: true, title: true } },
+            jobRun: { select: { createdAt: true } },
+          },
         });
         if (!updated) throw new NotFoundError('التنبيه المطلوب غير موجود.');
         const summaries = await loadSourceSummaries(
@@ -712,7 +737,10 @@ export async function markReminderRead(
     const value = await prisma.$transaction(async (tx) => {
       const updated = await tx.reminderDelivery.findUnique({
         where: { id: claim.resultId! },
-        include: { matter: { select: { fileCode: true, title: true } } },
+        include: {
+          matter: { select: { fileCode: true, title: true } },
+          jobRun: { select: { createdAt: true } },
+        },
       });
       if (!updated) throw new NotFoundError('التنبيه المطلوب غير موجود.');
       const summaries = await loadSourceSummaries(
@@ -727,6 +755,76 @@ export async function markReminderRead(
     });
     return { resolved: true, value };
   });
+}
+
+export function selectRetryScheduleForFailedJob(
+  eventDateYmd: string,
+  remainingRules: Array<{ id: string; dayOffset: number; reminderTime: string }>,
+  options: {
+    now: Date;
+    jobScheduledAt: Date;
+    jobCreatedAt: Date;
+    hasSentDeliveries: boolean;
+  }
+): { scheduledAt: Date; availableAt: Date } {
+  const { now, jobScheduledAt, jobCreatedAt, hasSentDeliveries } = options;
+  if (remainingRules.length === 0) {
+    return { scheduledAt: jobScheduledAt, availableAt: now };
+  }
+  const rulesWithInstants = remainingRules
+    .map((rule) => ({
+      rule,
+      instant: computeCairoReminderInstant(eventDateYmd, rule.dayOffset, rule.reminderTime),
+    }))
+    .sort((a, b) => a.instant.getTime() - b.instant.getTime());
+
+  const rawDue = rulesWithInstants.filter(
+    (entry) =>
+      entry.instant.getTime() <= now.getTime() &&
+      (entry.instant.getTime() >= jobScheduledAt.getTime() ||
+        entry.instant.getTime() >= jobCreatedAt.getTime())
+  );
+  if (rawDue.length > 0) {
+    return { scheduledAt: rawDue[0]!.instant, availableAt: now };
+  }
+
+  const future = rulesWithInstants.filter((entry) => entry.instant.getTime() > now.getTime());
+  if (future.length === 0 && !hasSentDeliveries) {
+    return {
+      scheduledAt: rulesWithInstants[rulesWithInstants.length - 1]!.instant,
+      availableAt: now,
+    };
+  }
+  if (future.length > 0) {
+    return { scheduledAt: future[0]!.instant, availableAt: future[0]!.instant };
+  }
+  return { scheduledAt: jobScheduledAt, availableAt: now };
+}
+
+export function selectRescheduledRuleForPendingJob(
+  eventDateYmd: string,
+  remainingRules: Array<{ id: string; dayOffset: number; reminderTime: string }>,
+  options: {
+    jobCreatedAt: Date;
+    jobScheduledAt: Date;
+    hasSentDeliveries: boolean;
+  }
+) {
+  const { jobCreatedAt, jobScheduledAt, hasSentDeliveries } = options;
+  const next = selectNextScheduledReminderRule(eventDateYmd, remainingRules, jobCreatedAt, {
+    allowElapsedFallback: false,
+  });
+  if (next) return next;
+  if (
+    remainingRules.length > 0 &&
+    !hasSentDeliveries &&
+    jobScheduledAt.getTime() < jobCreatedAt.getTime()
+  ) {
+    return selectNextScheduledReminderRule(eventDateYmd, remainingRules, jobCreatedAt, {
+      allowElapsedFallback: true,
+    });
+  }
+  return null;
 }
 
 export async function retryFailedReminderJob(
@@ -762,10 +860,12 @@ export async function retryFailedReminderJob(
           status: string;
           source_type: string;
           source_id: string;
+          source_version: number;
           scheduled_at: Date;
+          created_at: Date;
         }>
       >`
-        SELECT "id", "status", "source_type", "source_id", "scheduled_at"
+        SELECT "id", "status", "source_type", "source_id", "source_version", "scheduled_at", "created_at"
         FROM "job_run"
         WHERE "id" = ${input.jobRunId}
           AND "job_type" = 'REMINDER_DELIVERY'
@@ -781,25 +881,48 @@ export async function retryFailedReminderJob(
         );
       }
 
-      const eventType = reminderEventTypeFromSourceType(locked.source_type);
       let nextScheduledAt = locked.scheduled_at;
-      if (eventType) {
-        const { byId: activeSources } = await loadActiveSourceEventDates(
-          tx,
-          locked.source_type as 'Hearing' | 'Deadline' | 'Task',
-          [locked.source_id]
+      let nextAvailableAt = now;
+      const retryEventType: ReminderRuleDTO['eventType'] | null =
+        locked.source_type === 'Hearing'
+          ? 'HEARING'
+          : locked.source_type === 'Deadline'
+            ? 'DEADLINE'
+            : locked.source_type === 'Task'
+              ? 'TASK'
+              : null;
+      if (retryEventType) {
+        const summaries = await loadSourceSummaries(
+          [{ sourceType: locked.source_type, sourceId: locked.source_id }],
+          tx
         );
-        const activeSource = activeSources.get(locked.source_id);
-        if (activeSource) {
-          const rules = await listEnabledRulesForEventType(tx, eventType);
-          const candidate = selectNextScheduledReminderRule(
-            activeSource.eventDateYmd,
-            rules,
-            now
-          );
-          if (candidate) {
-            nextScheduledAt = candidate.instant;
-          }
+        const eventDateYmd = summaries.get(`${locked.source_type}:${locked.source_id}`)?.eventDate ?? null;
+        if (eventDateYmd) {
+          const [enabledRules, sentDeliveries] = await Promise.all([
+            tx.reminderRule.findMany({
+              where: { eventType: retryEventType, enabled: true },
+              orderBy: [{ dayOffset: 'desc' }],
+            }),
+            tx.reminderDelivery.findMany({
+              where: {
+                sourceType: locked.source_type,
+                sourceId: locked.source_id,
+                sourceVersion: locked.source_version,
+                status: 'SENT',
+              },
+              select: { ruleKey: true },
+            }),
+          ]);
+          const sentKeys = new Set(sentDeliveries.map((d) => d.ruleKey));
+          const remainingRules = enabledRules.filter((r) => !sentKeys.has(`offset_${r.dayOffset}`));
+          const retrySchedule = selectRetryScheduleForFailedJob(eventDateYmd, remainingRules, {
+            now,
+            jobScheduledAt: locked.scheduled_at,
+            jobCreatedAt: locked.created_at,
+            hasSentDeliveries: sentKeys.size > 0,
+          });
+          nextScheduledAt = retrySchedule.scheduledAt;
+          nextAvailableAt = retrySchedule.availableAt;
         }
       }
 
@@ -809,8 +932,8 @@ export async function retryFailedReminderJob(
           status: 'PENDING',
           attemptCount: 0,
           scheduledAt: nextScheduledAt,
-          availableAt: now,
-          nextAttemptAt: now,
+          availableAt: nextAvailableAt,
+          nextAttemptAt: nextAvailableAt,
           leaseUntil: null,
           lockedBy: null,
           completedAt: null,
@@ -864,11 +987,15 @@ export async function retryFailedReminderJob(
 export async function listReminderRules(actor: Actor): Promise<ReminderRuleDTO[]> {
   assertActorAuthorized(actor, 'READ_CLIENT_DATA');
 
-  await ensureAllEventTypeReminderRules();
-
-  const rules = await prisma.reminderRule.findMany({
+  let rules = await prisma.reminderRule.findMany({
     orderBy: [{ eventType: 'asc' }, { dayOffset: 'desc' }],
   });
+  if (new Set(rules.map((r) => r.eventType)).size < 3) {
+    await prisma.$transaction((tx) => ensureDefaultReminderRules(tx));
+    rules = await prisma.reminderRule.findMany({
+      orderBy: [{ eventType: 'asc' }, { dayOffset: 'desc' }],
+    });
+  }
   return rules.map(mapRuleToDTO);
 }
 
@@ -945,6 +1072,12 @@ async function loadActiveSourceEventDates(
           ],
         },
         { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+        {
+          OR: [
+            { hearingId: null },
+            { hearing: { proceeding: { archivedAt: null } } },
+          ],
+        },
         {
           OR: [
             { deadlineId: null },
@@ -1145,10 +1278,14 @@ async function reschedulePendingReminderJobs(
         deliveredRuleKeysBySourceVer.get(`${job.sourceId}:${job.sourceVersion}`) ?? new Set<string>();
 
       const remainingRules = enabledRules.filter((r) => !deliveredKeys.has(`offset_${r.dayOffset}`));
-      const nextCandidate = selectNextScheduledReminderRule(
+      const nextCandidate = selectRescheduledRuleForPendingJob(
         source.eventDateYmd,
         remainingRules,
-        job.createdAt
+        {
+          jobCreatedAt: job.createdAt,
+          jobScheduledAt: job.scheduledAt,
+          hasSentDeliveries: deliveredKeys.size > 0,
+        }
       );
       if (!nextCandidate) {
         await tx.jobRun.updateMany({
@@ -1242,6 +1379,8 @@ async function reschedulePendingReminderJobs(
   }
 }
 
+const LOCK_SHARE_CHUNK_SIZE = 200;
+
 async function lockActiveMatterIdsForShare(
   tx: Prisma.TransactionClient,
   rawMatterIds: Array<string | null | undefined>
@@ -1250,19 +1389,22 @@ async function lockActiveMatterIdsForShare(
     (a, b) => a.localeCompare(b)
   );
   if (ids.length === 0) return new Set<string>();
-  const rows = await tx.$queryRaw<
-    Array<{ id: string; status: string; archivedAt: Date | null }>
-  >`
-    SELECT "id", "status", "archivedAt"
-    FROM "matter"
-    WHERE "id" IN (${Prisma.join(ids)})
-    ORDER BY "id" ASC
-    FOR SHARE
-  `;
   const active = new Set<string>();
-  for (const row of rows) {
-    if (row.archivedAt === null && row.status !== 'ARCHIVED') {
-      active.add(row.id);
+  for (let i = 0; i < ids.length; i += LOCK_SHARE_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + LOCK_SHARE_CHUNK_SIZE);
+    const rows = await tx.$queryRaw<
+      Array<{ id: string; status: string; archivedAt: Date | null }>
+    >`
+      SELECT "id", "status", "archivedAt"
+      FROM "matter"
+      WHERE "id" IN (${Prisma.join(chunk)})
+      ORDER BY "id" ASC
+      FOR SHARE
+    `;
+    for (const row of rows) {
+      if (row.archivedAt === null && row.status !== 'ARCHIVED') {
+        active.add(row.id);
+      }
     }
   }
   return active;
@@ -1276,19 +1418,22 @@ async function lockActiveProceedingIdsForShare(
     new Set(rawProceedingIds.filter((id): id is string => Boolean(id)))
   ).sort((a, b) => a.localeCompare(b));
   if (ids.length === 0) return new Map<string, string>();
-  const rows = await tx.$queryRaw<
-    Array<{ id: string; matterId: string; archivedAt: Date | null }>
-  >`
-    SELECT "id", "matterId", "archivedAt"
-    FROM "proceeding"
-    WHERE "id" IN (${Prisma.join(ids)})
-    ORDER BY "id" ASC
-    FOR SHARE
-  `;
   const active = new Map<string, string>();
-  for (const row of rows) {
-    if (row.archivedAt === null) {
-      active.set(row.id, row.matterId);
+  for (let i = 0; i < ids.length; i += LOCK_SHARE_CHUNK_SIZE) {
+    const chunk = ids.slice(i, i + LOCK_SHARE_CHUNK_SIZE);
+    const rows = await tx.$queryRaw<
+      Array<{ id: string; matterId: string; archivedAt: Date | null }>
+    >`
+      SELECT "id", "matterId", "archivedAt"
+      FROM "proceeding"
+      WHERE "id" IN (${Prisma.join(chunk)})
+      ORDER BY "id" ASC
+      FOR SHARE
+    `;
+    for (const row of rows) {
+      if (row.archivedAt === null) {
+        active.set(row.id, row.matterId);
+      }
     }
   }
   return active;
@@ -1330,7 +1475,7 @@ export async function updateReminderRule(
 
       const target = await tx.reminderRule.findUnique({
         where: { id: input.ruleId },
-        select: { id: true, eventType: true, enabled: true },
+        select: { id: true, eventType: true, enabled: true, dayOffset: true, reminderTime: true },
       });
 
       if (!target) {
@@ -1346,8 +1491,11 @@ export async function updateReminderRule(
             : 'Deadline';
 
       const willBeEnabled = input.enabled ?? target.enabled;
+      const enablingRule = input.enabled === true && !target.enabled;
+      const dayOffsetChanged = input.dayOffset !== undefined && input.dayOffset !== target.dayOffset;
+      const timeChanged = input.reminderTime !== undefined && input.reminderTime !== target.reminderTime;
       const shouldGatherBackfill =
-        willBeEnabled && (input.enabled === true || input.dayOffset !== undefined);
+        willBeEnabled && (enablingRule || dayOffsetChanged || timeChanged);
 
       // Gather ALL PENDING job_run sources for target.eventType (when rule is/stays enabled
       // or being toggled) PLUS backfill candidates, and lock matter -> proceeding -> source
@@ -1415,19 +1563,24 @@ export async function updateReminderRule(
           id: string;
           matterId: string | null;
           proceedingId: string | null;
+          hearingId: string | null;
           deadlineId: string | null;
+          hearing: { proceedingId: string } | null;
           deadline: { proceedingId: string | null } | null;
         }
       >();
       if (target.eventType === 'TASK') {
-        if (pendingSourceIds.length > 0) {
+        for (let i = 0; i < pendingSourceIds.length; i += BACKFILL_BATCH_SIZE) {
+          const chunkIds = pendingSourceIds.slice(i, i + BACKFILL_BATCH_SIZE);
           const pendingTasks = await tx.task.findMany({
-            where: { id: { in: pendingSourceIds } },
+            where: { id: { in: chunkIds } },
             select: {
               id: true,
               matterId: true,
               proceedingId: true,
+              hearingId: true,
               deadlineId: true,
+              hearing: { select: { proceedingId: true } },
               deadline: { select: { proceedingId: true } },
             },
           });
@@ -1451,6 +1604,12 @@ export async function updateReminderRule(
                   { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
                   {
                     OR: [
+                      { hearingId: null },
+                      { hearing: { proceeding: { archivedAt: null } } },
+                    ],
+                  },
+                  {
+                    OR: [
                       { deadlineId: null },
                       { deadline: { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] } },
                     ],
@@ -1461,7 +1620,9 @@ export async function updateReminderRule(
                 id: true,
                 matterId: true,
                 proceedingId: true,
+                hearingId: true,
                 deadlineId: true,
+                hearing: { select: { proceedingId: true } },
                 deadline: { select: { proceedingId: true } },
               },
               orderBy: { id: 'asc' },
@@ -1483,7 +1644,11 @@ export async function updateReminderRule(
           );
           activeProceedings = await lockActiveProceedingIdsForShare(
             tx,
-            candidates.flatMap((t) => [t.proceedingId, t.deadline?.proceedingId ?? null])
+            candidates.flatMap((t) => [
+              t.proceedingId,
+              t.hearing?.proceedingId ?? null,
+              t.deadline?.proceedingId ?? null,
+            ])
           );
           for (let i = 0; i < candidates.length; i += BACKFILL_BATCH_SIZE) {
             const chunkIds = candidates.slice(i, i + BACKFILL_BATCH_SIZE).map((t) => t.id);
@@ -1502,9 +1667,10 @@ export async function updateReminderRule(
           string,
           { id: string; proceedingId: string; matterId: string }
         >();
-        if (pendingSourceIds.length > 0) {
+        for (let i = 0; i < pendingSourceIds.length; i += BACKFILL_BATCH_SIZE) {
+          const chunkIds = pendingSourceIds.slice(i, i + BACKFILL_BATCH_SIZE);
           const pendingHearings = await tx.hearing.findMany({
-            where: { id: { in: pendingSourceIds } },
+            where: { id: { in: chunkIds } },
             select: {
               id: true,
               proceedingId: true,
@@ -1581,9 +1747,10 @@ export async function updateReminderRule(
           string,
           { id: string; matterId: string; proceedingId: string | null }
         >();
-        if (pendingSourceIds.length > 0) {
+        for (let i = 0; i < pendingSourceIds.length; i += BACKFILL_BATCH_SIZE) {
+          const chunkIds = pendingSourceIds.slice(i, i + BACKFILL_BATCH_SIZE);
           const pendingDeadlines = await tx.deadline.findMany({
-            where: { id: { in: pendingSourceIds } },
+            where: { id: { in: chunkIds } },
             select: { id: true, matterId: true, proceedingId: true },
           });
           for (const d of pendingDeadlines) candidateMap.set(d.id, d);
@@ -1661,58 +1828,94 @@ export async function updateReminderRule(
       }
 
       if (shouldGatherBackfill) {
-        const scannedIds =
+        const scannedSet = new Set(
           target.eventType === 'TASK'
             ? lockedTasksAll.map((r) => r.id)
             : target.eventType === 'HEARING'
               ? lockedHearingsAll.map((r) => r.id)
-              : lockedDeadlinesAll.map((r) => r.id);
-        const idFilter = scannedIds.length > 0 ? { id: { notIn: scannedIds } } : {};
-        const missedCandidate =
-          target.eventType === 'TASK'
-            ? await tx.task.findFirst({
-                where: {
-                  ...idFilter,
-                  status: { in: ['OPEN', 'IN_PROGRESS'] },
-                  dueDate: { gte: todayUtc },
-                  AND: [
-                    { OR: [{ matterId: null }, { matter: { archivedAt: null, status: { not: 'ARCHIVED' } } }] },
-                    { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
-                    {
-                      OR: [
-                        { deadlineId: null },
-                        { deadline: { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] } },
-                      ],
-                    },
-                  ],
-                },
-                select: { id: true },
-              })
-            : target.eventType === 'HEARING'
-              ? await tx.hearing.findFirst({
+              : lockedDeadlinesAll.map((r) => r.id)
+        );
+        let foundMissedCandidate = false;
+        let checkCursorId: string | undefined;
+        while (!foundMissedCandidate) {
+          const rows =
+            target.eventType === 'TASK'
+              ? await tx.task.findMany({
                   where: {
-                    ...idFilter,
-                    status: 'SCHEDULED',
-                    hearingDate: { gte: todayUtc },
-                    proceeding: {
-                      archivedAt: null,
-                      matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
-                    },
-                  },
-                  select: { id: true },
-                })
-              : await tx.deadline.findFirst({
-                  where: {
-                    ...idFilter,
-                    status: 'CONFIRMED',
-                    completedAt: null,
+                    ...(checkCursorId ? { id: { gt: checkCursorId } } : {}),
+                    status: { in: ['OPEN', 'IN_PROGRESS'] },
                     dueDate: { gte: todayUtc },
-                    matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
-                    OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
+                    AND: [
+                      { OR: [{ matterId: null }, { matter: { archivedAt: null, status: { not: 'ARCHIVED' } } }] },
+                      { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+                      {
+                        OR: [
+                          { hearingId: null },
+                          { hearing: { proceeding: { archivedAt: null } } },
+                        ],
+                      },
+                      {
+                        OR: [
+                          { deadlineId: null },
+                          { deadline: { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] } },
+                        ],
+                      },
+                    ],
                   },
                   select: { id: true },
-                });
-        if (missedCandidate) {
+                  orderBy: { id: 'asc' },
+                  take: BACKFILL_BATCH_SIZE,
+                })
+              : target.eventType === 'HEARING'
+                ? await tx.hearing.findMany({
+                    where: {
+                      ...(checkCursorId ? { id: { gt: checkCursorId } } : {}),
+                      status: 'SCHEDULED',
+                      hearingDate: { gte: todayUtc },
+                      proceeding: {
+                        archivedAt: null,
+                        matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
+                      },
+                    },
+                    select: { id: true },
+                    orderBy: { id: 'asc' },
+                    take: BACKFILL_BATCH_SIZE,
+                  })
+                : await tx.deadline.findMany({
+                    where: {
+                      ...(checkCursorId ? { id: { gt: checkCursorId } } : {}),
+                      status: 'CONFIRMED',
+                      completedAt: null,
+                      dueDate: { gte: todayUtc },
+                      matter: { archivedAt: null, status: { not: 'ARCHIVED' } },
+                      OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
+                    },
+                    select: { id: true },
+                    orderBy: { id: 'asc' },
+                    take: BACKFILL_BATCH_SIZE,
+                  });
+          if (rows.length === 0) break;
+          const missedIds = rows.map((r) => r.id).filter((id) => !scannedSet.has(id));
+          if (missedIds.length > 0) {
+            const activeJobRows = await tx.jobRun.findMany({
+              where: {
+                jobType: 'REMINDER_DELIVERY',
+                sourceType,
+                sourceId: { in: missedIds },
+                status: { in: ['PENDING', 'RUNNING'] },
+              },
+              select: { sourceId: true },
+            });
+            const activeJobIds = new Set(activeJobRows.map((j) => j.sourceId));
+            if (missedIds.some((id) => !activeJobIds.has(id))) {
+              foundMissedCandidate = true;
+              break;
+            }
+          }
+          checkCursorId = rows[rows.length - 1]!.id;
+          if (rows.length < BACKFILL_BATCH_SIZE) break;
+        }
+        if (foundMissedCandidate) {
           throw new ConcurrencyConflictError(
             'تمت إضافة موعد أو جلسة متزامنة أثناء تحديث سياسة التذكير. يرجى إعادة المحاولة.'
           );
@@ -1769,7 +1972,10 @@ export async function updateReminderRule(
         payload: Prisma.InputJsonValue;
       }> = [];
 
-      if (nextEnabled && (!locked.enabled || nextDayOffset !== locked.day_offset)) {
+      if (
+        nextEnabled &&
+        (!locked.enabled || nextDayOffset !== locked.day_offset || nextTime !== locked.reminder_time)
+      ) {
         if (locked.event_type === 'TASK') {
           for (const task of lockedTasksAll) {
             if (task.status !== 'OPEN' && task.status !== 'IN_PROGRESS') continue;
@@ -1778,11 +1984,17 @@ export async function updateReminderRule(
             if (task.matter_id !== null && !activeMatterIds.has(task.matter_id)) continue;
             if (task.proceeding_id !== null && !activeProceedings.has(task.proceeding_id)) continue;
             const candidate = taskCandidateMap.get(task.id);
-            if (candidate && candidate.deadlineId !== task.deadline_id) {
+            if (
+              candidate &&
+              (candidate.deadlineId !== task.deadline_id ||
+                candidate.proceedingId !== task.proceeding_id)
+            ) {
               throw new ConcurrencyConflictError(
                 'تم تعديل ارتباط المهمة أثناء تحديث سياسة التذكير. يرجى إعادة المحاولة.'
               );
             }
+            const hearingProceedingId = candidate?.hearing?.proceedingId ?? null;
+            if (hearingProceedingId !== null && !activeProceedings.has(hearingProceedingId)) continue;
             const deadlineProceedingId = candidate?.deadline?.proceedingId ?? null;
             if (deadlineProceedingId !== null && !activeProceedings.has(deadlineProceedingId)) continue;
             pendingBackfillItems.push({

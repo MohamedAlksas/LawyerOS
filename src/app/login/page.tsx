@@ -13,11 +13,9 @@ function LoginForm() {
   const sessionBannerMessage =
     urlErrorCode === 'session_inactive'
       ? 'تم قفل الجلسة بسبب عدم النشاط. يرجى تسجيل الدخول مجدداً.'
-      : urlErrorCode === 'session_expired'
-        ? 'انتهت صلاحية الجلسة. يرجى تسجيل الدخول مجدداً.'
-        : urlErrorCode === 'mfa_required'
-          ? 'يلزم تسجيل الدخول وإتمام التحقق الثنائي للمتابعة.'
-          : null;
+      : urlErrorCode === 'mfa_required'
+        ? 'يلزم تسجيل الدخول وإتمام التحقق الثنائي للمتابعة.'
+        : null;
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -65,6 +63,10 @@ function LoginForm() {
       if (res.error) {
         if (res.error.status === 429) {
           setError('تم تجاوز الحد المسموح به من المحاولات. برجاء الانتظار قليلاً والمحاولة لاحقاً.');
+        } else if (res.error.status === 403) {
+          setError('تعذر تسجيل الدخول حالياً. يرجى التحقق من حالة الحساب أو التواصل مع المسؤول.');
+        } else if (typeof res.error.status === 'number' && res.error.status >= 500) {
+          setError('حدث خطأ مؤقت في الخادم أثناء تسجيل الدخول. برجاء المحاولة مجدداً.');
         } else {
           // Generic sanitized error message (never reveals whether account exists)
           setError('البريد الإلكتروني أو كلمة المرور غير صحيحة.');
@@ -162,6 +164,7 @@ function LoginForm() {
             type="password"
             required
             autoComplete="current-password"
+            dir="ltr"
             value={password}
             onChange={(e) => {
               setPassword(e.target.value);

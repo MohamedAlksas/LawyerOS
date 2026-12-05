@@ -37,6 +37,7 @@ export interface WorkerTickOptions {
   baseBackoffMs?: number;
   maxBackoffMs?: number;
   prismaClient?: PrismaClient;
+  shouldStop?: () => boolean;
   _faultInject?: 'beforeCommit' | 'afterCommit';
   _faultErrorMessage?: string;
 }
@@ -164,8 +165,7 @@ async function claimOrRetireNextReminderJob(
           OR
           (
             "status" = 'RUNNING'
-            AND "lease_until" IS NOT NULL
-            AND "lease_until" <= ${now}
+            AND ("lease_until" IS NULL OR "lease_until" <= ${now})
           )
         )
       ORDER BY "available_at" ASC, "created_at" ASC
@@ -178,8 +178,11 @@ async function claimOrRetireNextReminderJob(
       return { kind: 'empty' as const };
     }
 
-    // If an expired RUNNING job had already reached max_attempts, move directly to terminal FAILED
-    if (row.status === 'RUNNING' && row.attempt_count >= row.max_attempts) {
+    // If an expired RUNNING or exhausted PENDING job had already reached max_attempts, move directly to terminal FAILED
+    if (
+      (row.status === 'RUNNING' || row.status === 'PENDING') &&
+      row.attempt_count >= row.max_attempts
+    ) {
       await tx.jobRun.update({
         where: { id: row.id },
         data: {
@@ -414,6 +417,11 @@ async function evaluateLiveSourceEligibility(
         proceeding: {
           select: { archivedAt: true },
         },
+        hearing: {
+          select: {
+            proceeding: { select: { archivedAt: true } },
+          },
+        },
         deadline: {
           select: {
             proceeding: { select: { archivedAt: true } },
@@ -433,6 +441,7 @@ async function evaluateLiveSourceEligibility(
       (task.matter &&
         (task.matter.archivedAt !== null || task.matter.status === 'ARCHIVED')) ||
       (task.proceeding && task.proceeding.archivedAt !== null) ||
+      (task.hearing?.proceeding && task.hearing.proceeding.archivedAt !== null) ||
       (task.deadline?.proceeding && task.deadline.proceeding.archivedAt !== null)
     ) {
       return { eligible: false, reason: 'source_ineligible' };
@@ -524,7 +533,9 @@ async function lockSourceHierarchyForReminder(
         id: true,
         matterId: true,
         proceedingId: true,
+        hearingId: true,
         deadlineId: true,
+        hearing: { select: { proceedingId: true } },
         deadline: { select: { proceedingId: true } },
       },
     });
@@ -533,13 +544,27 @@ async function lockSourceHierarchyForReminder(
       await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${task.matterId} FOR SHARE`;
     }
     const [authoritative] = await tx.$queryRaw<
-      Array<{ matter_id: string | null; proceeding_id: string | null; deadline_id: string | null }>
+      Array<{
+        matter_id: string | null;
+        proceeding_id: string | null;
+        hearing_id: string | null;
+        deadline_id: string | null;
+      }>
     >`
-      SELECT "matter_id", "proceeding_id", "deadline_id" FROM "task" WHERE "id" = ${task.id}
+      SELECT "matter_id", "proceeding_id", "hearing_id", "deadline_id" FROM "task" WHERE "id" = ${task.id}
     `;
     if (authoritative?.matter_id && authoritative.matter_id !== task.matterId) {
       await tx.$queryRaw`SELECT "id" FROM "matter" WHERE "id" = ${authoritative.matter_id} FOR SHARE`;
     }
+    const hearingProceedingId =
+      authoritative?.hearing_id && authoritative.hearing_id !== task.hearingId
+        ? (
+            await tx.hearing.findUnique({
+              where: { id: authoritative.hearing_id },
+              select: { proceedingId: true },
+            })
+          )?.proceedingId ?? null
+        : task.hearing?.proceedingId ?? null;
     const deadlineProceedingId =
       authoritative?.deadline_id && authoritative.deadline_id !== task.deadlineId
         ? (
@@ -551,7 +576,7 @@ async function lockSourceHierarchyForReminder(
         : task.deadline?.proceedingId ?? null;
     const proceedingIdsToLock = Array.from(
       new Set(
-        [authoritative?.proceeding_id ?? null, deadlineProceedingId].filter(
+        [authoritative?.proceeding_id ?? null, hearingProceedingId, deadlineProceedingId].filter(
           (id): id is string => Boolean(id)
         )
       )
@@ -559,21 +584,32 @@ async function lockSourceHierarchyForReminder(
     for (const pid of proceedingIdsToLock) {
       await tx.$queryRaw`SELECT "id" FROM "proceeding" WHERE "id" = ${pid} FOR SHARE`;
     }
+    const lockHearingId = authoritative?.hearing_id ?? task.hearingId;
+    if (lockHearingId) {
+      await tx.$queryRaw`SELECT "id" FROM "hearing" WHERE "id" = ${lockHearingId} FOR SHARE`;
+    }
     const lockDeadlineId = authoritative?.deadline_id ?? task.deadlineId;
     if (lockDeadlineId) {
       await tx.$queryRaw`SELECT "id" FROM "deadline" WHERE "id" = ${lockDeadlineId} FOR SHARE`;
     }
     const [lockedTask] = await tx.$queryRaw<
-      Array<{ matter_id: string | null; proceeding_id: string | null; deadline_id: string | null }>
+      Array<{
+        matter_id: string | null;
+        proceeding_id: string | null;
+        hearing_id: string | null;
+        deadline_id: string | null;
+      }>
     >`
-      SELECT "matter_id", "proceeding_id", "deadline_id" FROM "task" WHERE "id" = ${task.id} FOR SHARE
+      SELECT "matter_id", "proceeding_id", "hearing_id", "deadline_id" FROM "task" WHERE "id" = ${task.id} FOR SHARE
     `;
     const lockedMatterId = authoritative?.matter_id ?? task.matterId;
     const lockedProceedingId = authoritative?.proceeding_id ?? null;
+    const lockedHearingId = authoritative?.hearing_id ?? task.hearingId;
     const lockedDeadlineId = authoritative?.deadline_id ?? task.deadlineId;
     if (
       (lockedTask?.matter_id && lockedTask.matter_id !== lockedMatterId) ||
       (lockedTask?.proceeding_id && lockedTask.proceeding_id !== lockedProceedingId) ||
+      (lockedTask?.hearing_id && lockedTask.hearing_id !== lockedHearingId) ||
       (lockedTask?.deadline_id && lockedTask.deadline_id !== lockedDeadlineId)
     ) {
       // Never lock parent after child; abort and let worker retry with canonical order.
@@ -696,7 +732,7 @@ export async function processClaimedReminderJob(
       }))
       .sort((a, b) => a.instant.getTime() - b.instant.getTime());
 
-    const dueRules = rulesWithInstants.filter(
+    const rawDueRules = rulesWithInstants.filter(
       (entry) =>
         entry.instant.getTime() <= now.getTime() &&
         (entry.instant.getTime() >= lockedJob.scheduled_at.getTime() ||
@@ -722,6 +758,15 @@ export async function processClaimedReminderJob(
       },
     });
     const deliveriesByRuleKey = new Map(existingDeliveries.map((d) => [d.ruleKey, d]));
+
+    const hasAnySentDelivery = existingDeliveries.some((d) => d.status === 'SENT');
+    const dueRules =
+      rawDueRules.length === 0 &&
+      futureRules.length === 0 &&
+      rulesWithInstants.length > 0 &&
+      !hasAnySentDelivery
+        ? [rulesWithInstants[rulesWithInstants.length - 1]!]
+        : rawDueRules;
 
     const deliveredIds: string[] = [];
     for (const { rule, instant } of dueRules) {
@@ -1049,6 +1094,9 @@ export async function runReminderWorkerTick(
 
   const maxScans = pollLimit + MAX_EXPIRED_LEASE_RETIRES_PER_TICK;
   for (let scan = 0; scan < maxScans && claimedCount < pollLimit; scan++) {
+    if (options.shouldStop?.()) {
+      break;
+    }
     const attempt = await claimOrRetireNextReminderJob(prisma, {
       now: getNow(),
       workerId,
@@ -1124,7 +1172,7 @@ export async function runReminderWorkerTick(
   }
 
   const endNow = getNow();
-  if (terminalFailedCount > 0) {
+  if (terminalFailedCount > 0 || failedCount > 0) {
     await upsertHeartbeat(prisma, {
       workerId,
       lastPollAt: endNow,
@@ -1132,27 +1180,21 @@ export async function runReminderWorkerTick(
       lastError: lastRedactedError ?? 'Reminder delivery job failed',
       restoreMode: false,
     });
-  } else if (deliveredCount > 0 || cancelledCount > 0) {
-    await upsertHeartbeat(prisma, {
-      workerId,
-      lastPollAt: endNow,
-      lastSuccessAt: endNow,
-      restoreMode: false,
-    });
   } else {
-    const existingHb = await prisma.workerHeartbeat.findUnique({
-      where: { id: 'reminder-worker' },
-      select: { lastErrorAt: true, lastSuccessAt: true },
+    const unresolvedJob = await prisma.jobRun.findFirst({
+      where: {
+        jobType: 'REMINDER_DELIVERY',
+        OR: [
+          { status: 'FAILED' },
+          { status: 'PENDING', attemptCount: { gt: 0 }, availableAt: { lte: endNow } },
+        ],
+      },
+      select: { id: true },
     });
-    const hasUnresolvedError = Boolean(
-      existingHb?.lastErrorAt &&
-        (!existingHb.lastSuccessAt ||
-          existingHb.lastErrorAt.getTime() > existingHb.lastSuccessAt.getTime())
-    );
     await upsertHeartbeat(prisma, {
       workerId,
       lastPollAt: endNow,
-      ...(hasUnresolvedError ? {} : { lastSuccessAt: endNow }),
+      ...(unresolvedJob ? {} : { lastSuccessAt: endNow }),
       restoreMode: false,
     });
   }

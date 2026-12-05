@@ -5,6 +5,7 @@ import {
   parseKeyBuffer,
   resolveEncryptionKey,
   formatMaskedIdentity,
+  getIdentityMaskSuffix,
   CryptoConfigurationError,
   CryptoDecryptionError,
 } from '@/lib/crypto/party-identity';
@@ -332,6 +333,28 @@ describe('T05-07: Party Identity Authenticated Envelope Crypto (Unit)', () => {
         keyId: env.keyId,
       });
       expect(decrypted).toBe(nationalId);
+    });
+
+    it('rejects empty comma segments and duplicate key IDs in PARTY_IDENTITY_PREVIOUS_KEYS and hides short mask suffix', () => {
+      process.env.PARTY_IDENTITY_PREVIOUS_KEYS = `${OLD_KEY_ID}:${OLD_KEY_HEX},`;
+      expect(() => resolveEncryptionKey(OLD_KEY_ID)).toThrow(CryptoConfigurationError);
+
+      process.env.PARTY_IDENTITY_PREVIOUS_KEYS = `${OLD_KEY_ID}:${OLD_KEY_HEX},${OLD_KEY_ID}:${OLD_KEY_HEX}`;
+      expect(() => resolveEncryptionKey(OLD_KEY_ID)).toThrow(CryptoConfigurationError);
+
+      delete process.env.PARTY_IDENTITY_PREVIOUS_KEYS;
+      const shortEnvelope = encryptPartyIdentity({
+        plaintext: '12345',
+        partyId: '11111111-1111-4111-8111-111111111111',
+        identificationType: 'PASSPORT',
+      });
+      expect(getIdentityMaskSuffix(shortEnvelope)).toBe('');
+      expect(
+        getIdentityMaskSuffix({
+          ciphertext: Buffer.from('12345678', 'utf8').toString('base64'),
+          lastFour: '5678',
+        })
+      ).toBe('5678');
     });
   });
 });

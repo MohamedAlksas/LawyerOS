@@ -4,6 +4,8 @@ import {
   savePartySchema,
   addCommunicationNoteSchema,
   savePowerOfAttorneySchema,
+  revealPartyIdentitySchema,
+  partyIdSchema,
   validateInput,
   ValidationError,
   isValidIsoInstant,
@@ -571,6 +573,56 @@ describe('T05-01: Party Validation Schemas (Unit)', () => {
     it('resolves DST fall-back overlap by selecting standard time UTC+2', () => {
       const result = cairoWallTimeToUtcIso('2026-10-29T23:30');
       expect(result).toBe('2026-10-29T21:30:00.000Z');
+    });
+  });
+
+  describe('Audit Hardening Validation Additions', () => {
+    it('deduplicates additionalPhones using normalized Egyptian phone variants', () => {
+      const valid = validateInput(savePartySchema, {
+        kind: 'PERSON',
+        name: 'أحمد محمود',
+        additionalPhones: ['01012345678', '+201012345678', '01122334455', '01012345678'],
+        idempotencyKey: 'idemp-dedup-phones',
+      });
+      expect(valid.additionalPhones).toEqual(['01012345678', '01122334455']);
+    });
+
+    it('accepts explicit identity: null on savePartySchema for identity deletion', () => {
+      const valid = validateInput(savePartySchema, {
+        id: '11111111-1111-4111-8111-111111111111',
+        expectedVersion: 2,
+        kind: 'PERSON',
+        name: 'أحمد محمود',
+        identity: null,
+        idempotencyKey: 'idemp-del-identity',
+      });
+      expect(valid.identity).toBeNull();
+    });
+
+    it('validates partyIdSchema and revealPartyIdentitySchema with trimmed reasons up to 500 chars', () => {
+      const validId = '11111111-1111-4111-8111-111111111111';
+      expect(validateInput(partyIdSchema, validId)).toBe(validId);
+      expect(() => validateInput(partyIdSchema, 'not-a-uuid')).toThrowError(ValidationError);
+
+      const revealed = validateInput(revealPartyIdentitySchema, {
+        partyId: validId,
+        reason: '  مراجعة الهوية في الجلسة  ',
+      });
+      expect(revealed.reason).toBe('مراجعة الهوية في الجلسة');
+
+      expect(() =>
+        validateInput(revealPartyIdentitySchema, {
+          partyId: validId,
+          reason: '   ',
+        })
+      ).toThrowError(ValidationError);
+
+      expect(() =>
+        validateInput(revealPartyIdentitySchema, {
+          partyId: validId,
+          reason: 'أ'.repeat(501),
+        })
+      ).toThrowError(ValidationError);
     });
   });
 });

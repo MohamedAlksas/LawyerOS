@@ -5,6 +5,7 @@ import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { searchParties } from '@/modules/parties/service';
 import { PartyKind } from '@/modules/parties/types';
+import { readParam } from '@/lib/search-params';
 import { PartyListClient } from '@/components/parties/party-list-client';
 
 export const metadata = {
@@ -39,9 +40,10 @@ export default async function PartiesPage({ searchParams }: PartiesPageProps) {
     throw error;
   }
 
+  const rawKind = readParam(params, 'kind')?.trim();
   const validKind: PartyKind | undefined =
-    params.kind === 'PERSON' || params.kind === 'ORGANIZATION'
-      ? params.kind
+    rawKind === 'PERSON' || rawKind === 'ORGANIZATION'
+      ? rawKind
       : undefined;
 
   if (params.query !== undefined || params.q !== undefined) {

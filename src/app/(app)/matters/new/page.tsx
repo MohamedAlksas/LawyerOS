@@ -4,6 +4,7 @@ import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { listReferenceItems } from '@/modules/settings/reference-service';
 import { searchParties } from '@/modules/parties/service';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { MatterForm } from '@/components/matters/matter-form';
 
 export const metadata = {
@@ -52,6 +53,7 @@ export default async function NewMatterPage() {
       <MatterForm
         key={actor.id}
         ownerId={actor.id}
+        initialTodayDate={getCairoTodayDateString()}
         practiceAreas={practiceAreas.map((pa) => ({ id: pa.id, name: pa.name, isActive: pa.isActive }))}
         storageLocations={storageLocations.map((sl) => ({ id: sl.id, name: sl.name, isActive: sl.isActive }))}
         parties={partiesResult.parties.map((p) => ({

@@ -14,6 +14,7 @@ import {
   ExcessAllocationError,
   FinanceValidationError,
   ImmutablePostedRecordError,
+  InsufficientAdvanceError,
   MatterArchivedError,
   NotFoundError,
   ScopeMismatchError,
@@ -90,6 +91,14 @@ export function financeError(error: unknown): FinanceActionResult<never> {
   }
 
   if (error instanceof ExcessAllocationError) {
+    return {
+      success: false,
+      error: error.message,
+      code: error.code,
+    };
+  }
+
+  if (error instanceof InsufficientAdvanceError) {
     return {
       success: false,
       error: error.message,

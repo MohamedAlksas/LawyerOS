@@ -1,12 +1,14 @@
 ﻿'use client';
 
 import React, { useState } from 'react';
-import { useSearchParams } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 
 export function SessionExpiredAlert() {
+  const pathname = usePathname();
   const searchParams = useSearchParams();
   const [dismissed, setDismissed] = useState(false);
-  const isExpired = searchParams.get('error') === 'session_expired';
+  const isPublicAuthRoute = pathname.startsWith('/login') || pathname.startsWith('/verify');
+  const isExpired = isPublicAuthRoute && searchParams.get('error') === 'session_expired';
   const [prevIsExpired, setPrevIsExpired] = useState(isExpired);
 
   if (prevIsExpired !== isExpired) {
@@ -17,6 +19,22 @@ export function SessionExpiredAlert() {
   }
 
   if (!isExpired || dismissed) return null;
+
+  const handleDismiss = () => {
+    setDismissed(true);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('error') === 'session_expired') {
+        url.searchParams.delete('error');
+        const nextUrl = url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : '') + url.hash;
+        window.history.replaceState(window.history.state, '', nextUrl);
+      }
+      const focusTarget =
+        document.querySelector<HTMLElement>('main input, main button, main [tabindex="-1"]') ??
+        document.querySelector<HTMLElement>('main');
+      focusTarget?.focus();
+    }
+  };
 
   return (
     <div
@@ -29,7 +47,7 @@ export function SessionExpiredAlert() {
       <button
         type="button"
         data-testid="session-expired-dismiss-button"
-        onClick={() => setDismissed(true)}
+        onClick={handleDismiss}
         aria-label="إغلاق التنبيه"
         className="text-[#7A4A00] hover:text-[#5A3600] p-1 rounded focus:outline-none focus:ring-2 focus:ring-[#7A4A00] min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
       >

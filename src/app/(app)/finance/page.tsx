@@ -8,6 +8,7 @@ import { AuthenticationError, AuthorizationError } from '@/modules/identity/type
 import { listFinanceOverview } from '@/modules/finance/finance-service';
 import { FinanceValidationError, NotFoundError } from '@/modules/finance/finance-types';
 import { readParam } from '@/lib/search-params';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { FinanceWorkspace } from '@/components/finance/finance-workspace';
 
 export const metadata = {
@@ -70,16 +71,18 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
         <div>
           <h1 className="text-xl sm:text-2xl font-bold text-[#172A35]">
-            الحسابات المالية — الأتعاب والتحصيل
+            الحسابات المالية — الأتعاب ومصاريف القضايا وأموال الموكلين
           </h1>
           <p className="text-xs sm:text-sm text-[#4D606A] mt-1">
-            اتفاقات الأتعاب، القيود المتوازنة بالجنيه المصري، إيصالات القبض الإدارية، وكشوف حساب الموكلين.
+            اتفاقات الأتعاب، مصاريف القضايا المستردة والدفعات المقدمة، القيود المتوازنة بالجنيه المصري، إيصالات القبض الإدارية، وكشوف حساب الموكلين.
           </p>
         </div>
       </div>
 
       <FinanceWorkspace
+        key={`${actor.id}:${matterId ?? ''}`}
         initialOverview={overview}
+        initialTodayDate={getCairoTodayDateString()}
         canWriteFinance={canWriteFinance}
         headingLevel="h2"
       />

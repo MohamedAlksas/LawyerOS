@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import NextLink from 'next/link';
 import type {
   ClientStatementDTO,
@@ -12,12 +12,13 @@ import type {
   ReceiptDTO,
   TransactionDTO,
 } from '@/modules/finance/finance-types';
+import { ExpensesAdvancesSection } from './expenses-advances-section';
 import {
   formatCairoDateArabic,
   formatCairoInstantArabic,
   getCairoTodayDateString,
 } from '@/lib/cairo-date';
-import { normalizeArabicDigits } from '@/lib/normalization';
+import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
 import {
   isUncertainMutationOutcome,
   renderModalPortal,
@@ -59,13 +60,15 @@ const AGREEMENT_STATUS_LABELS: Record<FeeAgreementDTO['status'], string> = {
 const TRANSACTION_KIND_LABELS: Record<string, string> = {
   FEE_CHARGE: 'قيد إثبات استحقاق أتعاب',
   FEE_PAYMENT: 'سند تحصيل أتعاب',
+  REIMBURSABLE_EXPENSE: 'مصروف قضية مسترد',
+  EXPENSE_REIMBURSEMENT: 'سداد مصروف قضية مسترد',
+  ADVANCE_RECEIPT: 'استلام دفعة مقدمة (عُهدة)',
+  ADVANCE_SPEND: 'صرف من الدفعة المقدمة',
+  ADVANCE_TO_FEE: 'تحويل صريح من الدفعة المقدمة للأتعاب',
 };
 
 const ADMINISTRATIVE_NOTICE =
   'إيصال تحصيل إداري — للاستخدام الداخلي بالمكتب وليس مستنداً ضريبياً.';
-
-const MAX_AMOUNT_INPUT_LENGTH = 32;
-const MAX_PIASTRE_AMOUNT = 10_000_000_000_000_000n;
 
 function createClientIdempotencyKey(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -74,47 +77,30 @@ function createClientIdempotencyKey(): string {
   return `fin-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-/** Pure BigInt parser matching server parseEgpToPiastres without floats. */
+/** Pure BigInt parser delegating to canonical parseEgpToPiastres without throwing. */
 function tryParseEgpToPiastres(raw: string): bigint | null {
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > MAX_AMOUNT_INPUT_LENGTH) return null;
-  let normalized = normalizeArabicDigits(trimmed)
-    .replace(/\u066B/g, '.')
-    .replace(/\u066C/g, ',');
-
-  if (/^[1-9]\d{0,2}(,\d{3})+(\.\d{1,2})?$/.test(normalized)) {
-    normalized = normalized.replace(/,/g, '');
-  }
-  if (!/^\d+(\.\d{1,2})?$/.test(normalized)) {
+  try {
+    if (!raw.trim()) return null;
+    return parseEgpToPiastres(raw);
+  } catch {
     return null;
   }
-  const [whole, frac = ''] = normalized.split('.');
-  const piastres = BigInt(whole) * 100n + BigInt(frac.padEnd(2, '0'));
-  return piastres > 0n && piastres <= MAX_PIASTRE_AMOUNT ? piastres : null;
 }
 
 function formatPiastresToInputEgp(piastresStr: string): string {
   const val = BigInt(piastresStr || '0');
-  const whole = val / 100n;
-  const frac = val % 100n;
-  return frac === 0n ? whole.toString() : `${whole.toString()}.${frac.toString().padStart(2, '0')}`;
-}
-
-function formatEgpNumber(piastresInput: bigint | string): string {
-  const val = typeof piastresInput === 'bigint' ? piastresInput : BigInt(piastresInput || '0');
   const neg = val < 0n;
   const abs = neg ? -val : val;
   const whole = abs / 100n;
   const frac = abs % 100n;
-  const grouped = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  const fracStr = frac > 0n ? `.${frac.toString().padStart(2, '0')}` : '';
-  return `${neg ? '-' : ''}${grouped}${fracStr}`;
+  const sign = neg ? '-' : '';
+  return frac === 0n ? `${sign}${whole.toString()}` : `${sign}${whole.toString()}.${frac.toString().padStart(2, '0')}`;
 }
 
 function EgpAmount({ piastres }: { piastres: bigint | string }) {
   return (
     <span className="whitespace-nowrap">
-      <bdi dir="ltr">{formatEgpNumber(piastres)}</bdi> <span>ج.م.</span>
+      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi> <span>ج.م.</span>
     </span>
   );
 }
@@ -144,6 +130,7 @@ interface DraftInstallmentRow {
 
 interface FinanceWorkspaceProps {
   initialOverview: FinanceOverviewDTO;
+  initialTodayDate?: string;
   lockedMatterId?: string;
   isReadOnly?: boolean;
   canWriteFinance: boolean;
@@ -153,6 +140,7 @@ interface FinanceWorkspaceProps {
 
 export function FinanceWorkspace({
   initialOverview,
+  initialTodayDate,
   lockedMatterId,
   isReadOnly = false,
   canWriteFinance,
@@ -161,7 +149,7 @@ export function FinanceWorkspace({
 }: FinanceWorkspaceProps) {
   const SectionHeading = headingLevel;
   const SubHeading = headingLevel === 'h2' ? 'h3' : 'h4';
-  const defaultDate = getCairoTodayDateString();
+  const defaultDate = initialTodayDate ?? getCairoTodayDateString();
 
   const [overview, setOverview] = useState<FinanceOverviewDTO>(initialOverview);
 
@@ -248,6 +236,8 @@ export function FinanceWorkspace({
   const [isLoadingStatement, setIsLoadingStatement] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptDTO | null>(null);
   const [isLoadingReceipt, setIsLoadingReceipt] = useState(false);
+  const [expensesDirty, setExpensesDirty] = useState(false);
+  const [expensesPending, setExpensesPending] = useState(false);
 
   const [prevOverviewProps, setPrevOverviewProps] = useState({ initialOverview, lockedMatterId });
   if (
@@ -255,9 +245,14 @@ export function FinanceWorkspace({
     prevOverviewProps.lockedMatterId !== lockedMatterId
   ) {
     const lockedChanged = prevOverviewProps.lockedMatterId !== lockedMatterId;
+    const selectedMatterChanged =
+      prevOverviewProps.initialOverview.selectedMatterSummary?.matterId !==
+      initialOverview.selectedMatterSummary?.matterId;
     setPrevOverviewProps({ initialOverview, lockedMatterId });
-    setOverview(initialOverview);
-    if (lockedChanged) {
+    if (lockedChanged || selectedMatterChanged || lockedMatterId || !selectedMatterId) {
+      setOverview(initialOverview);
+    }
+    if (lockedChanged || selectedMatterChanged) {
       const nextMatter = lockedMatterId || initialOverview.selectedMatterSummary?.matterId || '';
       setSelectedMatterId(nextMatter);
       setPayMatterId(nextMatter || initialOverview.openCharges[0]?.matterId || '');
@@ -269,6 +264,7 @@ export function FinanceWorkspace({
       setStatementClientKey('');
       setLoadedStatement(null);
       setChargeAllocations({});
+      setSessionExpired(false);
     }
   }
 
@@ -288,8 +284,27 @@ export function FinanceWorkspace({
   const overviewGenRef = useRef(0);
   const statementGenRef = useRef(0);
   const receiptGenRef = useRef(0);
+  const overviewAbortRef = useRef<AbortController | null>(null);
+  const statementAbortRef = useRef<AbortController | null>(null);
+  const receiptAbortRef = useRef<AbortController | null>(null);
+  const payMatterIdRef = useRef(payMatterId);
+  useEffect(() => {
+    payMatterIdRef.current = payMatterId;
+  }, [payMatterId]);
 
-  const summary = overview.selectedMatterSummary;
+  useEffect(() => {
+    return () => {
+      overviewAbortRef.current?.abort();
+      statementAbortRef.current?.abort();
+      receiptAbortRef.current?.abort();
+    };
+  }, []);
+
+  const summary =
+    overview.selectedMatterSummary &&
+    (!selectedMatterId || overview.selectedMatterSummary.matterId === selectedMatterId)
+      ? overview.selectedMatterSummary
+      : null;
   const effectiveReadOnly =
     isReadOnly || Boolean(summary?.matterArchived || summary?.matterStatus === 'ARCHIVED');
 
@@ -303,7 +318,8 @@ export function FinanceWorkspace({
       Object.values(chargeAllocations).some((v) => v.trim() !== '') ||
       frozenPaymentPayload !== null ||
       frozenDraftPayload !== null ||
-      frozenApprovePayload !== null
+      frozenApprovePayload !== null ||
+      expensesDirty
   );
 
   useLeaveGuard(
@@ -313,7 +329,8 @@ export function FinanceWorkspace({
       isSavingDraft ||
       Boolean(frozenPaymentPayload) ||
       Boolean(frozenDraftPayload) ||
-      Boolean(frozenApprovePayload)
+      Boolean(frozenApprovePayload) ||
+      expensesPending
   );
 
   useAccessibleModal({
@@ -370,7 +387,10 @@ export function FinanceWorkspace({
     matterFilter: string,
     activeStatementClientId: string | null = loadedStatement?.scope.clientMatterPartyId ?? null,
     pageNumber: number = overview.page
-  ) => {
+  ): Promise<FinanceOverviewDTO | null> => {
+    overviewAbortRef.current?.abort();
+    const controller = new AbortController();
+    overviewAbortRef.current = controller;
     const gen = ++overviewGenRef.current;
     setIsLoadingOverview(true);
     setActionError(null);
@@ -379,37 +399,51 @@ export function FinanceWorkspace({
       if (matterFilter) searchParams.set('matterId', matterFilter);
       if (pageNumber > 1) searchParams.set('page', String(pageNumber));
       const qs = searchParams.toString() ? `?${searchParams.toString()}` : '';
-      const res = await fetch(`/api/finance${qs}`, { cache: 'no-store' });
+      const res = await fetch(`/api/finance${qs}`, { cache: 'no-store', signal: controller.signal });
       const json = await res.json().catch(() => null);
-      if (gen !== overviewGenRef.current) return;
+      if (controller.signal.aborted || gen !== overviewGenRef.current) return null;
 
       if (isAuthErrorResponse(res.status, json?.code)) {
         setSessionExpired(true);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة.');
-        return;
+        return null;
       }
       if (!res.ok || !json?.success) {
         setActionError(json?.error || 'تعذر تحديث البيانات المالية.');
-        return;
+        return null;
       }
       const next = json.data as FinanceOverviewDTO;
       setOverview(next);
       setSessionExpired(false);
-      if (!lockedMatterId && next.openCharges.length > 0 && !payMatterId) {
-        setPayMatterId(next.openCharges[0].matterId);
-        setPayClientId(next.openCharges[0].clientMatterPartyId);
+      if (!lockedMatterId) {
+        const payInSelectable =
+          payMatterIdRef.current &&
+          (next.selectableMatters.some((m) => m.matterId === payMatterIdRef.current) ||
+            next.selectedMatterSummary?.matterId === payMatterIdRef.current);
+        if (!payInSelectable) {
+          const fallbackMatter = next.openCharges[0]?.matterId || next.selectableMatters[0]?.matterId || '';
+          const fallbackClient =
+            next.openCharges[0]?.clientMatterPartyId ||
+            next.selectableMatters.find((m) => m.matterId === fallbackMatter)?.clients[0]?.clientMatterPartyId ||
+            '';
+          setPayMatterId(fallbackMatter);
+          setPayClientId(fallbackClient);
+        }
       }
       if (activeStatementClientId) {
+        statementAbortRef.current?.abort();
+        const stmtController = new AbortController();
+        statementAbortRef.current = stmtController;
         const stmtGen = ++statementGenRef.current;
         setIsLoadingStatement(true);
         try {
           const stmtRes = await fetch(
             `/api/finance/statement?clientMatterPartyId=${encodeURIComponent(activeStatementClientId)}`,
-            { cache: 'no-store' }
+            { cache: 'no-store', signal: stmtController.signal }
           );
           const stmtJson = await stmtRes.json().catch(() => null);
-          if (gen !== overviewGenRef.current || stmtGen !== statementGenRef.current) return;
+          if (stmtController.signal.aborted || gen !== overviewGenRef.current || stmtGen !== statementGenRef.current) return null;
 
           if (isAuthErrorResponse(stmtRes.status, stmtJson?.code)) {
             setSessionExpired(true);
@@ -417,7 +451,7 @@ export function FinanceWorkspace({
             setStatementClientKey('');
             window.dispatchEvent(new Event('lawoffice:recheck-session'));
             setActionError('انتهت الجلسة أثناء تحديث كشف الحساب. يرجى تسجيل الدخول في نافذة جديدة.');
-            return;
+            return next;
           }
           if (stmtRes.ok && stmtJson?.success) {
             setLoadedStatement(stmtJson.data as ClientStatementDTO);
@@ -432,10 +466,12 @@ export function FinanceWorkspace({
           }
         }
       }
+      return next;
     } catch {
-      if (gen === overviewGenRef.current) {
+      if (!controller.signal.aborted && gen === overviewGenRef.current) {
         setActionError('تعذر الاتصال بالخادم لتحديث البيانات المالية.');
       }
+      return null;
     } finally {
       if (gen === overviewGenRef.current) {
         setIsLoadingOverview(false);
@@ -464,8 +500,17 @@ export function FinanceWorkspace({
         feesChargedPiastres: summary.feesChargedPiastres,
         feesCollectedPiastres: summary.feesCollectedPiastres,
         feesDuePiastres: summary.feesDuePiastres,
+        feesCashCollectedPiastres: summary.feesCashCollectedPiastres,
+        feesSettledFromAdvancePiastres: summary.feesSettledFromAdvancePiastres,
         expensesDuePiastres: summary.expensesDuePiastres,
+        expensesIncurredLawyerPiastres: summary.expensesIncurredLawyerPiastres,
+        expensesReimbursedPiastres: summary.expensesReimbursedPiastres,
+        expensesSpentFromAdvancePiastres: summary.expensesSpentFromAdvancePiastres,
         advanceAvailablePiastres: summary.advanceAvailablePiastres,
+        advancesReceivedPiastres: summary.advancesReceivedPiastres,
+        advancesSpentPiastres: summary.advancesSpentPiastres,
+        advancesTransferredToFeesPiastres: summary.advancesTransferredToFeesPiastres,
+        recordedCashNetPiastres: summary.recordedCashNetPiastres,
       }
     : overview.totals;
 
@@ -540,6 +585,7 @@ export function FinanceWorkspace({
     setDraftNotes('');
     setFrozenDraftPayload(null);
     setDraftIdempotencyKey(createClientIdempotencyKey());
+    setSessionExpired(false);
   };
 
   const openEditDraftForm = (ag: FeeAgreementDTO) => {
@@ -609,7 +655,14 @@ export function FinanceWorkspace({
             if (srvErrors.notes) mappedErrors['draft-notes-input'] = srvErrors.notes;
           }
           if (json?.code === 'CONCURRENCY_CONFLICT') {
-            await refreshOverview(selectedMatterId);
+            const refreshed = await refreshOverview(selectedMatterId);
+            if (refreshed && editingAgreementId) {
+              const pool = refreshed.selectedMatterSummary?.agreements ?? refreshed.agreements;
+              const latestAg = pool.find((a) => a.id === editingAgreementId);
+              if (latestAg && latestAg.status === 'DRAFT') {
+                setEditingAgreementVersion(latestAg.version);
+              }
+            }
           }
           setFieldErrors(mappedErrors);
           focusFirstErrorTarget(mappedErrors);
@@ -666,6 +719,7 @@ export function FinanceWorkspace({
       nextErrors['draft-date-input'] = 'يرجى تحديد تاريخ الاتفاق.';
     }
     if (Object.keys(nextErrors).length > 0 || !parsedTotal) {
+      setSessionExpired(false);
       setFieldErrors(nextErrors);
       setActionError('يرجى مراجعة الحقول المطلوبة في نموذج اتفاق الأتعاب.');
       focusFirstErrorTarget(nextErrors);
@@ -709,6 +763,7 @@ export function FinanceWorkspace({
     setFieldErrors({});
     setActionError(null);
     setActionNotice(null);
+    setSessionExpired(false);
   };
 
   const approveInstallmentsLive = useMemo(() => {
@@ -789,7 +844,14 @@ export function FinanceWorkspace({
             }
           }
           if (json?.code === 'CONCURRENCY_CONFLICT') {
-            await refreshOverview(selectedMatterId);
+            const refreshed = await refreshOverview(selectedMatterId);
+            if (refreshed && editingAgreementId) {
+              const pool = refreshed.selectedMatterSummary?.agreements ?? refreshed.agreements;
+              const latestAg = pool.find((a) => a.id === editingAgreementId);
+              if (latestAg && latestAg.status === 'DRAFT') {
+                setEditingAgreementVersion(latestAg.version);
+              }
+            }
           }
           setFieldErrors(mappedErrors);
           focusFirstErrorTarget(mappedErrors);
@@ -857,6 +919,7 @@ export function FinanceWorkspace({
     }
 
     if (Object.keys(nextErrors).length > 0) {
+      setSessionExpired(false);
       setFieldErrors(nextErrors);
       setActionError('يجب أن يحتوي كل قسط على وصف صحيح ومبلغ موجب.');
       focusFirstErrorTarget(nextErrors);
@@ -864,6 +927,7 @@ export function FinanceWorkspace({
     }
 
     if (sum !== BigInt(ag.totalAmountPiastres)) {
+      setSessionExpired(false);
       setActionError(
         <>
           مجموع الأقساط (<EgpAmount piastres={sum} />) يجب أن يساوي إجمالي الاتفاق (
@@ -975,7 +1039,14 @@ export function FinanceWorkspace({
             if (srvErrors.description) mappedErrors['pay-description-input'] = srvErrors.description;
           }
           if (json?.code === 'CONCURRENCY_CONFLICT') {
-            await refreshOverview(selectedMatterId);
+            const refreshed = await refreshOverview(selectedMatterId);
+            if (refreshed && editingAgreementId) {
+              const pool = refreshed.selectedMatterSummary?.agreements ?? refreshed.agreements;
+              const latestAg = pool.find((a) => a.id === editingAgreementId);
+              if (latestAg && latestAg.status === 'DRAFT') {
+                setEditingAgreementVersion(latestAg.version);
+              }
+            }
           }
           setFieldErrors(mappedErrors);
           focusFirstErrorTarget(mappedErrors);
@@ -1059,6 +1130,7 @@ export function FinanceWorkspace({
     }
 
     if (payEligibleCharges.length === 0 || resolvedAllocations.length === 0) {
+      setSessionExpired(false);
       setActionError('يرجى تحديد البند أو القسط المخصص له هذه الدفعة.');
       const firstAllocId = payEligibleCharges[0] ? `alloc-${payEligibleCharges[0].id}` : null;
       focusFirstErrorTarget(
@@ -1069,6 +1141,7 @@ export function FinanceWorkspace({
       return;
     }
     if (!parsedPaymentAmount || effectiveAllocTotal !== parsedPaymentAmount) {
+      setSessionExpired(false);
       setFieldErrors({ 'pay-amount-egp-input': 'لا يطابق مجموع التوزيعات' });
       setActionError(
         <>
@@ -1101,6 +1174,9 @@ export function FinanceWorkspace({
   };
 
   const handleOpenReceipt = async (receiptId: string, triggerEl: HTMLElement) => {
+    receiptAbortRef.current?.abort();
+    const controller = new AbortController();
+    receiptAbortRef.current = controller;
     const gen = ++receiptGenRef.current;
     lastFocusRef.current = triggerEl;
     setIsLoadingReceipt(true);
@@ -1108,9 +1184,10 @@ export function FinanceWorkspace({
     try {
       const res = await fetch(`/api/finance/receipts/${encodeURIComponent(receiptId)}`, {
         cache: 'no-store',
+        signal: controller.signal,
       });
       const json = await res.json().catch(() => null);
-      if (gen !== receiptGenRef.current) return;
+      if (controller.signal.aborted || gen !== receiptGenRef.current) return;
 
       if (isAuthErrorResponse(res.status, json?.code)) {
         setSessionExpired(true);
@@ -1128,7 +1205,7 @@ export function FinanceWorkspace({
       setSessionExpired(false);
       setActiveReceipt(json.data as ReceiptDTO);
     } catch {
-      if (gen === receiptGenRef.current) {
+      if (!controller.signal.aborted && gen === receiptGenRef.current) {
         setActionError('تعذر الاتصال بالخادم لعرض الإيصال.');
       }
     } finally {
@@ -1139,6 +1216,7 @@ export function FinanceWorkspace({
   };
 
   const handleLoadClientStatement = async (clientMatterPartyId: string) => {
+    statementAbortRef.current?.abort();
     const gen = ++statementGenRef.current;
     setStatementClientKey(clientMatterPartyId);
     if (!clientMatterPartyId) {
@@ -1146,15 +1224,17 @@ export function FinanceWorkspace({
       setIsLoadingStatement(false);
       return;
     }
+    const controller = new AbortController();
+    statementAbortRef.current = controller;
     setIsLoadingStatement(true);
     setActionError(null);
     try {
       const res = await fetch(
         `/api/finance/statement?clientMatterPartyId=${encodeURIComponent(clientMatterPartyId)}`,
-        { cache: 'no-store' }
+        { cache: 'no-store', signal: controller.signal }
       );
       const json = await res.json().catch(() => null);
-      if (gen !== statementGenRef.current) return;
+      if (controller.signal.aborted || gen !== statementGenRef.current) return;
 
       if (isAuthErrorResponse(res.status, json?.code)) {
         setSessionExpired(true);
@@ -1173,7 +1253,7 @@ export function FinanceWorkspace({
       setSessionExpired(false);
       setLoadedStatement(json.data as ClientStatementDTO);
     } catch {
-      if (gen === statementGenRef.current) {
+      if (!controller.signal.aborted && gen === statementGenRef.current) {
         setLoadedStatement(null);
         setStatementClientKey('');
         setActionError('تعذر الاتصال لتحميل كشف حساب الموكل.');
@@ -1186,6 +1266,7 @@ export function FinanceWorkspace({
   };
 
   const applyMatterFilterChange = (nextId: string) => {
+    setSessionExpired(false);
     setSelectedMatterId(nextId);
     setStatementClientKey('');
     setLoadedStatement(null);
@@ -1214,16 +1295,17 @@ export function FinanceWorkspace({
         setDraftClientTouched(false);
       }
     } else {
-      const fallbackPayMatterId = overview.openCharges[0]?.matterId || matterOptions[0]?.matterId || '';
+      const activeMatters = overview.selectableMatters;
+      const fallbackPayMatterId = overview.openCharges[0]?.matterId || activeMatters[0]?.matterId || '';
       const fallbackPayClientId =
         overview.openCharges[0]?.clientMatterPartyId ||
-        matterOptions.find((item) => item.matterId === fallbackPayMatterId)?.clients[0]?.clientMatterPartyId ||
+        activeMatters.find((item) => item.matterId === fallbackPayMatterId)?.clients[0]?.clientMatterPartyId ||
         '';
       setPayMatterId(fallbackPayMatterId);
       setPayClientId(fallbackPayClientId);
       setPayClientTouched(false);
       if (editingAgreementId === null || hasUnsavedInput) {
-        const firstMatter = matterOptions[0];
+        const firstMatter = activeMatters[0];
         setDraftMatterId(firstMatter?.matterId || '');
         setDraftClientId(firstMatter?.clients[0]?.clientMatterPartyId || '');
         setDraftClientTouched(false);
@@ -1249,7 +1331,8 @@ export function FinanceWorkspace({
                 if (
                   frozenPaymentPayload !== null ||
                   frozenDraftPayload !== null ||
-                  frozenApprovePayload !== null
+                  frozenApprovePayload !== null ||
+                  expensesPending
                 ) {
                   promptReturnFocusRef.current = e.currentTarget;
                   setPromptModal({ kind: 'pendingOpAlert' });
@@ -1426,8 +1509,8 @@ export function FinanceWorkspace({
         </div>
       )}
 
-      {/* 1. S11 Three Separate Financial Sections */}
-      <section aria-label="ملخص الأرصدة المالية" className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {/* 1. S11 Four Separate Financial Summary Cards */}
+      <section aria-label="ملخص الأرصدة المالية" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         <div
           data-testid="finance-card-fees"
           className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
@@ -1449,9 +1532,15 @@ export function FinanceWorkspace({
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">المحصل من الأتعاب:</dt>
+              <dt className="text-[#4D606A]">المحصل نقداً:</dt>
               <dd className="font-bold text-emerald-800" data-testid="fees-collected-value">
-                <EgpAmount piastres={activeTotals.feesCollectedPiastres} />
+                <EgpAmount piastres={activeTotals.feesCashCollectedPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">المسوّى من الدفعة المقدمة:</dt>
+              <dd className="font-semibold text-[#172A35]" data-testid="fees-from-advance-value">
+                <EgpAmount piastres={activeTotals.feesSettledFromAdvancePiastres} />
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8EEF1]">
@@ -1465,41 +1554,101 @@ export function FinanceWorkspace({
 
         <div
           data-testid="finance-card-expenses"
-          className="bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] p-4 space-y-2"
+          className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
-            <SectionHeading className="text-base font-bold text-[#172A35]">
+            <SectionHeading className="text-base font-bold text-[#14566B]">
               مصاريف القضايا
             </SectionHeading>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-200 text-[#172A35]">
-              قيد التفعيل لاحقاً
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+              مفعّل
             </span>
           </div>
-          <p className="text-base font-bold text-[#172A35]" data-testid="expenses-due-value">
-            <EgpAmount piastres={activeTotals.expensesDuePiastres} />
-          </p>
-          <p className="text-sm text-[#4D606A] leading-relaxed">
-            مصاريف القضايا القابلة للاسترداد منفصلة تماماً عن الأتعاب وسيتم تفعيل تسجيلها في مرحلة لاحقة (مصروفات تشغيل المكتب غير مشمولة بالنظام).
-          </p>
+          <dl className="space-y-1.5 text-sm pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">مصاريف بتمويل المحامي:</dt>
+              <dd className="font-bold text-[#172A35]">
+                <EgpAmount piastres={activeTotals.expensesIncurredLawyerPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">المسترد من الموكل:</dt>
+              <dd className="font-bold text-emerald-800">
+                <EgpAmount piastres={activeTotals.expensesReimbursedPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">مصروف من العهدة:</dt>
+              <dd className="font-semibold text-[#172A35]">
+                <EgpAmount piastres={activeTotals.expensesSpentFromAdvancePiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8EEF1]">
+              <dt className="font-bold text-[#172A35]">باقي المصاريف المستحقة:</dt>
+              <dd className="text-base font-bold text-[#14566B]" data-testid="expenses-due-value">
+                <EgpAmount piastres={activeTotals.expensesDuePiastres} />
+              </dd>
+            </div>
+          </dl>
         </div>
 
         <div
           data-testid="finance-card-advances"
-          className="bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] p-4 space-y-2"
+          className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <SectionHeading className="text-base font-bold text-[#14566B]">
+              أموال الموكل (العُهد)
+            </SectionHeading>
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+              مفعّل
+            </span>
+          </div>
+          <dl className="space-y-1.5 text-sm pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">العُهد المستلمة:</dt>
+              <dd className="font-bold text-[#172A35]">
+                <EgpAmount piastres={activeTotals.advancesReceivedPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">المنصرف على القضية:</dt>
+              <dd className="font-semibold text-[#172A35]">
+                <EgpAmount piastres={activeTotals.advancesSpentPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
+              <dt className="text-[#4D606A]">المحول صراحةً للأتعاب:</dt>
+              <dd className="font-semibold text-[#172A35]">
+                <EgpAmount piastres={activeTotals.advancesTransferredToFeesPiastres} />
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8EEF1]">
+              <dt className="font-bold text-[#172A35]">الرصيد المتاح بالعُهدة:</dt>
+              <dd className="text-base font-bold text-[#14566B]" data-testid="advances-available-value">
+                <EgpAmount piastres={activeTotals.advanceAvailablePiastres} />
+              </dd>
+            </div>
+          </dl>
+        </div>
+
+        <div
+          data-testid="finance-card-cash"
+          className="bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
             <SectionHeading className="text-base font-bold text-[#172A35]">
-              أموال الموكل (العُهد)
+              حركة الصندوق المسجلة
             </SectionHeading>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-slate-200 text-[#172A35]">
-              قيد التفعيل لاحقاً
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+              مفعّل
             </span>
           </div>
-          <p className="text-base font-bold text-[#172A35]" data-testid="advances-available-value">
-            <EgpAmount piastres={activeTotals.advanceAvailablePiastres} />
+          <p className="text-lg font-bold text-[#172A35] pt-1" data-testid="cash-net-value">
+            <EgpAmount piastres={activeTotals.recordedCashNetPiastres} />
           </p>
-          <p className="text-sm text-[#4D606A] leading-relaxed">
-            أمانات الصرف المخصصة للقضايا تبقى منفصلة ولا تُحتسب إيراداً أو أتعاباً، وسيتم تفعيلها في مرحلة لاحقة.
+          <p className="text-xs text-[#4D606A] leading-relaxed">
+            صافي الحركات النقدية المسجلة بالنظام فقط (تحصيل أتعاب + استرداد مصاريف + عُهد مستلمة − مصاريف منصرفة). مصاريف تشغيل المكتب مستبعدة.
           </p>
         </div>
       </section>
@@ -2319,7 +2468,6 @@ export function FinanceWorkspace({
                         setPayClientId(m?.clients[0]?.clientMatterPartyId || '');
                         setPayClientTouched(false);
                         setChargeAllocations({});
-                        setFrozenPaymentPayload(null);
                       }}
                       className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                     >
@@ -2354,7 +2502,6 @@ export function FinanceWorkspace({
                       setPayClientId(e.target.value);
                       setPayClientTouched(true);
                       setChargeAllocations({});
-                      setFrozenPaymentPayload(null);
                     }}
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                   >
@@ -2391,7 +2538,6 @@ export function FinanceWorkspace({
                     }
                     onChange={(e) => {
                       setPayAmountEgp(e.target.value);
-                      setFrozenPaymentPayload(null);
                     }}
                     placeholder="5000"
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
@@ -2418,7 +2564,6 @@ export function FinanceWorkspace({
                     aria-describedby={fieldErrors['pay-method-select'] ? 'pay-method-select-error' : undefined}
                     onChange={(e) => {
                       setPayMethod(e.target.value as PaymentMethod);
-                      setFrozenPaymentPayload(null);
                     }}
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                   >
@@ -2451,7 +2596,6 @@ export function FinanceWorkspace({
                     aria-describedby={fieldErrors['pay-date-input'] ? 'pay-date-input-error' : undefined}
                     onChange={(e) => {
                       setPayDate(e.target.value);
-                      setFrozenPaymentPayload(null);
                     }}
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                   />
@@ -2477,7 +2621,6 @@ export function FinanceWorkspace({
                     }
                     onChange={(e) => {
                       setPayReference(e.target.value);
-                      setFrozenPaymentPayload(null);
                     }}
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                   />
@@ -2504,7 +2647,6 @@ export function FinanceWorkspace({
                     }
                     onChange={(e) => {
                       setPayDescription(e.target.value);
-                      setFrozenPaymentPayload(null);
                     }}
                     placeholder="تحصيل دفعة أتعاب محاماة"
                     className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
@@ -2570,7 +2712,6 @@ export function FinanceWorkspace({
                           onChange={(e) => {
                             const val = e.target.value;
                             setChargeAllocations((prev) => ({ ...prev, [ch.id]: val }));
-                            setFrozenPaymentPayload(null);
                           }}
                           placeholder="0"
                           className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
@@ -2657,11 +2798,34 @@ export function FinanceWorkspace({
         </section>
       )}
 
+      {/* 3b. Expenses & Advances Section (T14) */}
+      <ExpensesAdvancesSection
+        overview={overview}
+        selectedMatterId={selectedMatterId}
+        initialTodayDate={defaultDate}
+        canWriteFinance={canWriteFinance}
+        effectiveReadOnly={effectiveReadOnly}
+        headingLevel={headingLevel}
+        onDirtyChange={setExpensesDirty}
+        onPendingChange={setExpensesPending}
+        onRefreshNeeded={() => {
+          void refreshOverview(selectedMatterId);
+        }}
+        onTransactionPosted={(result) => {
+          if (result.receipt) {
+            receiptGenRef.current += 1;
+            setActiveReceipt(result.receipt);
+          }
+          void refreshOverview(selectedMatterId);
+          onDataChanged?.();
+        }}
+      />
+
       {/* 4. Single-Client Statement View */}
       <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
           <SectionHeading className="text-base font-bold text-[#172A35]">
-            كشف حساب الموكل (الأتعاب)
+            كشف حساب الموكل
           </SectionHeading>
           {summary && summary.clients.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full print:hidden">
@@ -2716,15 +2880,21 @@ export function FinanceWorkspace({
                 العودة لملخص الموكلين
               </button>
             </div>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
               <div>
                 إجمالي الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesChargedPiastres} /></strong>
               </div>
               <div>
-                المحصل: <strong><EgpAmount piastres={loadedStatement.feesCollectedPiastres} /></strong>
+                المحصل من الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesCollectedPiastres} /></strong>
               </div>
               <div>
-                المتبقي المستحق: <strong><EgpAmount piastres={loadedStatement.feesDuePiastres} /></strong>
+                باقي الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesDuePiastres} /></strong>
+              </div>
+              <div>
+                باقي المصاريف: <strong><EgpAmount piastres={loadedStatement.expensesDuePiastres} /></strong>
+              </div>
+              <div>
+                الدفعة المقدمة المتاحة: <strong><EgpAmount piastres={loadedStatement.advanceAvailablePiastres} /></strong>
               </div>
             </div>
 
@@ -2752,6 +2922,33 @@ export function FinanceWorkspace({
                       <span className="font-bold text-[#14566B]">
                         المتبقي: <EgpAmount piastres={ch.remainingPiastres} />
                       </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {loadedStatement.expenses.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-[#E8EEF1]">
+                <SubHeading className="text-sm font-bold text-[#172A35]">مصاريف القضية المرتبطة</SubHeading>
+                {loadedStatement.expenses.map((exp) => (
+                  <div
+                    key={exp.id}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1]"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[#172A35]">{exp.description}</span>
+                      <span className="text-[#4D606A] ms-2">
+                        ({exp.funding === 'LAWYER' ? 'تمويل المحامي' : 'من العُهدة'})
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+                      <span>المبلغ: <EgpAmount piastres={exp.amountPiastres} /></span>
+                      {exp.funding === 'LAWYER' && (
+                        <span className="font-bold text-[#14566B]">
+                          المتبقي: <EgpAmount piastres={exp.remainingPiastres} />
+                        </span>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -2791,6 +2988,12 @@ export function FinanceWorkspace({
                           <>
                             <span aria-hidden="true"> • </span>
                             <span>مرجع: <bdi dir="ltr">{tx.reference}</bdi></span>
+                          </>
+                        )}
+                        {tx.reason && (
+                          <>
+                            <span aria-hidden="true"> • </span>
+                            <span>السبب: {tx.reason}</span>
                           </>
                         )}
                       </p>
@@ -2896,6 +3099,12 @@ export function FinanceWorkspace({
                           <span>مرجع: <bdi dir="ltr">{tx.reference}</bdi></span>
                         </>
                       )}
+                      {tx.reason && (
+                        <>
+                          <span aria-hidden="true"> • </span>
+                          <span>السبب: {tx.reason}</span>
+                        </>
+                      )}
                     </p>
                   </div>
 
@@ -2977,7 +3186,13 @@ export function FinanceWorkspace({
                     </p>
                   )}
                   <p className="text-sm text-[#4D606A]">
-                    إيصال تحصيل إداري رقم:{' '}
+                    {activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
+                      ? 'إيصال سداد مصاريف مستردة رقم:'
+                      : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
+                        ? 'إيصال استلام عهدة موكل رقم:'
+                        : activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT'
+                          ? 'إيصال تحصيل مختلط رقم:'
+                          : 'إيصال تحصيل أتعاب رقم:'}{' '}
                     <bdi dir="ltr" data-testid="receipt-number" className="font-mono font-bold text-[#14566B]">
                       {activeReceipt.receiptNumber}
                     </bdi>
@@ -3033,31 +3248,97 @@ export function FinanceWorkspace({
                     {formatCairoInstantArabic(activeReceipt.issuedAt)}
                   </dd>
                 </div>
+                {activeReceipt.headerSnapshot.description && (
+                  <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                    <dt className="text-[#4D606A]">البيان:</dt>
+                    <dd className="font-semibold text-[#172A35]">
+                      {activeReceipt.headerSnapshot.description}
+                    </dd>
+                  </div>
+                )}
                 <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere] pt-2 border-t border-[#E8EEF1]">
                   <dt className="font-bold text-[#172A35]">المبلغ المحصل:</dt>
                   <dd className="text-base font-bold text-emerald-800" data-testid="receipt-amount">
                     <EgpAmount piastres={activeReceipt.amountPiastres} />
                   </dd>
                 </div>
-                <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                  <dt className="font-bold text-[#172A35]">باقي الأتعاب بعد العملية:</dt>
-                  <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
-                    <EgpAmount piastres={activeReceipt.headerSnapshot.feesRemainingAfterPiastres} />
-                  </dd>
-                </div>
+                {activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT' ? (
+                  <>
+                    <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                      <dt className="font-bold text-[#172A35]">باقي الأتعاب بعد العملية:</dt>
+                      <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
+                        <EgpAmount piastres={activeReceipt.headerSnapshot.feesRemainingAfterPiastres} />
+                      </dd>
+                    </div>
+                    {activeReceipt.headerSnapshot.expensesRemainingAfterPiastres !== undefined && (
+                      <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                        <dt className="font-bold text-[#172A35]">باقي المصاريف المستردة بعد العملية:</dt>
+                        <dd className="font-bold text-[#14566B]">
+                          <EgpAmount piastres={activeReceipt.headerSnapshot.expensesRemainingAfterPiastres} />
+                        </dd>
+                      </div>
+                    )}
+                    {activeReceipt.headerSnapshot.advanceAvailableAfterPiastres !== undefined && (
+                      <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                        <dt className="font-bold text-[#172A35]">رصيد الدفعة المقدمة بعد العملية:</dt>
+                        <dd className="font-bold text-[#14566B]">
+                          <EgpAmount piastres={activeReceipt.headerSnapshot.advanceAvailableAfterPiastres} />
+                        </dd>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                    <dt className="font-bold text-[#172A35]">
+                      {activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
+                        ? 'باقي المصاريف المستردة بعد العملية:'
+                        : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
+                          ? 'رصيد الدفعة المقدمة بعد العملية:'
+                          : 'باقي الأتعاب بعد العملية:'}
+                    </dt>
+                    <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
+                      <EgpAmount
+                        piastres={
+                          activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
+                            ? (activeReceipt.headerSnapshot.expensesRemainingAfterPiastres ?? '0')
+                            : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
+                              ? (activeReceipt.headerSnapshot.advanceAvailableAfterPiastres ?? '0')
+                              : activeReceipt.headerSnapshot.feesRemainingAfterPiastres
+                        }
+                      />
+                    </dd>
+                  </div>
+                )}
               </dl>
 
-              <div className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1">
-                <span className="font-bold text-[#172A35] block">تفصيل التوزيع:</span>
-                {activeReceipt.headerSnapshot.allocations.map((al) => (
-                  <div key={al.feeChargeId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
-                    <span>قسط <bdi dir="ltr">#{al.installmentNumber}</bdi>: {al.description}</span>
-                    <strong className="text-[#172A35]">
-                      <EgpAmount piastres={al.amountPiastres} />
-                    </strong>
+              {activeReceipt.headerSnapshot.allocations.length > 0 && (
+                <div className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1">
+                  <span className="font-bold text-[#172A35] block">تفصيل التوزيع:</span>
+                  {activeReceipt.headerSnapshot.allocations.map((al) => (
+                    <div key={al.feeChargeId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
+                      <span>قسط <bdi dir="ltr">#{al.installmentNumber}</bdi>: {al.description}</span>
+                      <strong className="text-[#172A35]">
+                        <EgpAmount piastres={al.amountPiastres} />
+                      </strong>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {activeReceipt.headerSnapshot.expenseAllocations &&
+                activeReceipt.headerSnapshot.expenseAllocations.length > 0 && (
+                  <div className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1">
+                    <span className="font-bold text-[#172A35] block">تفصيل سداد المصاريف:</span>
+                    {activeReceipt.headerSnapshot.expenseAllocations.map((al) => (
+                      <div key={al.expenseId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
+                        <span>{al.description}</span>
+                        <strong className="text-[#172A35]">
+                          <EgpAmount piastres={al.amountPiastres} />
+                        </strong>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                )}
 
               <div
                 data-testid="receipt-administrative-notice"
@@ -3155,6 +3436,7 @@ export function FinanceWorkspace({
                           setFrozenPaymentPayload(null);
                           setPaymentIdempotencyKey(createClientIdempotencyKey());
                           setActionError(null);
+                          setSessionExpired(false);
                         }
                       }}
                       className="px-4 py-2 bg-[#A4262C] hover:bg-[#8A1F24] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"

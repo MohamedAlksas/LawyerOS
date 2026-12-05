@@ -39,7 +39,6 @@ export function AppHeader({
           onClick={onToggleDrawer}
           className="lg:hidden flex shrink-0 items-center justify-center w-[44px] h-[44px] rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 transition-colors"
         >
-          <span className="sr-only">فتح القائمة</span>
           <svg className="w-[22px] h-[22px]" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
           </svg>

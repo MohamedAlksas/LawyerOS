@@ -16,6 +16,7 @@ import { listDeadlines } from '@/modules/scheduling';
 import type { DeadlineDTO, LinkableDocumentSummary } from '@/modules/scheduling/deadline-types';
 import { getMatterFinanceSummary } from '@/modules/finance/finance-service';
 import type { MatterFinanceSummaryDTO } from '@/modules/finance/finance-types';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
 
 interface MatterDetailPageProps {
   params: Promise<{
@@ -136,6 +137,7 @@ export default async function MatterDetailPage({ params }: MatterDetailPageProps
         key={`${actor.id}:${matter.id}`}
         ownerId={actor.id}
         initialMatter={matter}
+        initialTodayDate={getCairoTodayDateString()}
         initialTasks={initialTasks}
         initialDeadlines={initialDeadlines}
         initialDocuments={initialDocuments}

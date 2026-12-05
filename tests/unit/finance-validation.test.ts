@@ -16,10 +16,22 @@ vi.mock('next/navigation', () => ({
 import { authorize } from '@/modules/identity/authorize';
 import { PartyProfileClient } from '@/components/parties/party-profile-client';
 import {
+  EGP_CURRENCY as EGP_CURRENCY_DIRECT,
+  MAX_PIASTRE_AMOUNT as MAX_PIASTRE_DIRECT,
+  formatEgpPiastres as formatEgpDirect,
+  parseEgpToPiastres as parseEgpDirect,
+  parsePositivePiastres as parsePositiveDirect,
+  piastresToEgpDecimalString as piastresToEgpDirect,
+} from '@/lib/egp-money';
+import {
+  applyLineToBucket,
   approveFeeAgreement,
+  assertNotOfficeOperatingExpense,
+  emptyBucket,
   getClientStatement,
   listFinanceOverview,
   postTransaction,
+  recordMatterExpense,
   saveFeeAgreementDraft,
 } from '@/modules/finance';
 import { financeError } from '@/modules/finance/finance-errors';
@@ -37,8 +49,17 @@ import {
   parseEgpToPiastres,
   parsePositivePiastres,
   piastresToEgpDecimalString,
+  positivePiastresSchema,
   postTransactionSchema,
   saveFeeAgreementDraftSchema,
+  postReimbursableExpenseSchema,
+  postAdvanceSpendSchema,
+  postAdvanceReceiptSchema,
+  postExpenseReimbursementSchema,
+  postAdvanceToFeeSchema,
+  listExpensesSchema,
+  InsufficientAdvanceError,
+  UnsupportedTransactionKindError,
 } from '@/modules/finance/finance-types';
 import { createSyntheticActor } from '../helpers/party-test-helper';
 
@@ -159,8 +180,8 @@ describe('T13 Unit Tests: Finance Validation, Arabic/Latin Digits & BigInt Piast
     });
     expect(valid.success).toBe(true);
 
-    // Unsupported OFFICE_EXPENSE and future kinds rejected
-    for (const kind of ['OFFICE_EXPENSE', 'REIMBURSABLE_EXPENSE', 'ADVANCE_RECEIPT', 'REFUND', 'REVERSAL']) {
+    // Unsupported OFFICE_EXPENSE and future T15 kinds rejected
+    for (const kind of ['OFFICE_EXPENSE', 'MIXED_RECEIPT', 'REFUND', 'REVERSAL', 'OPENING_BALANCE', 'FEE_ADJUSTMENT']) {
       expect(
         postTransactionSchema.safeParse({
           kind,
@@ -705,5 +726,322 @@ describe('T13 Unit Tests: Finance Validation, Arabic/Latin Digits & BigInt Piast
       })
     );
     expect(htmlVisible).toContain('data-testid="party-finance-link"');
+  });
+});
+
+describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding & ADR 0004 Rejection', () => {
+  it('validates T14 expense, advance, reimbursement, and advance-to-fee schemas with Arabic digits', () => {
+    const matterId = crypto.randomUUID();
+    const clientMatterPartyId = crypto.randomUUID();
+    const expenseId = crypto.randomUUID();
+    const feeChargeId = crypto.randomUUID();
+
+    // 1. Lawyer-funded reimbursable expense
+    const lawyerExp = postReimbursableExpenseSchema.safeParse({
+      kind: 'REIMBURSABLE_EXPENSE',
+      matterId,
+      clientMatterPartyId,
+      expenseDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      category: 'COURT_FEES',
+      description: 'رسوم إقامة دعوى',
+      totalAmountPiastres: '١٢٠٠٠٠',
+      fundingMode: 'LAWYER',
+      idempotencyKey: 't14-u-1',
+    });
+    expect(lawyerExp.success).toBe(true);
+    if (lawyerExp.success) {
+      expect(lawyerExp.data.totalAmountPiastres).toBe('120000');
+    }
+
+    // 2. Mixed funding expense (400 advance + 500 lawyer = 900)
+    const mixedExp = postReimbursableExpenseSchema.safeParse({
+      kind: 'REIMBURSABLE_EXPENSE',
+      matterId,
+      clientMatterPartyId,
+      expenseDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      category: 'BAILIFF_FEES',
+      description: 'إعلان محضرين',
+      totalAmountPiastres: '90000',
+      fundingMode: 'MIXED',
+      advancePartPiastres: '40000',
+      lawyerPartPiastres: '50000',
+      idempotencyKey: 't14-u-2',
+    });
+    expect(mixedExp.success).toBe(true);
+
+    // Mismatched mixed split total rejected
+    const badMixed = postReimbursableExpenseSchema.safeParse({
+      kind: 'REIMBURSABLE_EXPENSE',
+      matterId,
+      clientMatterPartyId,
+      expenseDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      category: 'BAILIFF_FEES',
+      description: 'إعلان محضرين',
+      totalAmountPiastres: '90000',
+      fundingMode: 'MIXED',
+      advancePartPiastres: '40000',
+      lawyerPartPiastres: '40000',
+      idempotencyKey: 't14-u-3',
+    });
+    expect(badMixed.success).toBe(false);
+
+    // 3. Advance spend
+    expect(
+      postAdvanceSpendSchema.safeParse({
+        kind: 'ADVANCE_SPEND',
+        matterId,
+        clientMatterPartyId,
+        expenseDate: '2026-12-04',
+        paymentMethod: 'CASH',
+        category: 'EXPERT_FEES',
+        description: 'أمانة خبير',
+        totalAmountPiastres: '70000',
+        idempotencyKey: 't14-u-4',
+      }).success
+    ).toBe(true);
+
+    // 4. Advance receipt
+    expect(
+      postAdvanceReceiptSchema.safeParse({
+        kind: 'ADVANCE_RECEIPT',
+        matterId,
+        clientMatterPartyId,
+        transactionDate: '2026-12-04',
+        paymentMethod: 'BANK_TRANSFER',
+        totalAmountPiastres: '200000',
+        idempotencyKey: 't14-u-5',
+      }).success
+    ).toBe(true);
+
+    // 5. Expense reimbursement
+    expect(
+      postExpenseReimbursementSchema.safeParse({
+        kind: 'EXPENSE_REIMBURSEMENT',
+        matterId,
+        clientMatterPartyId,
+        transactionDate: '2026-12-04',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '120000',
+        allocations: [{ expenseId, amountPiastres: '120000' }],
+        idempotencyKey: 't14-u-6',
+      }).success
+    ).toBe(true);
+
+    // 6. Advance to fee requires explicitClientApprovalConfirmed === true and non-empty reason
+    expect(
+      postAdvanceToFeeSchema.safeParse({
+        kind: 'ADVANCE_TO_FEE',
+        matterId,
+        clientMatterPartyId,
+        transactionDate: '2026-12-04',
+        totalAmountPiastres: '50000',
+        reason: 'موافقة الموكل كتابياً على التحويل',
+        explicitClientApprovalConfirmed: true,
+        allocations: [{ feeChargeId, amountPiastres: '50000' }],
+        idempotencyKey: 't14-u-7',
+      }).success
+    ).toBe(true);
+
+    expect(
+      postAdvanceToFeeSchema.safeParse({
+        kind: 'ADVANCE_TO_FEE',
+        matterId,
+        clientMatterPartyId,
+        transactionDate: '2026-12-04',
+        totalAmountPiastres: '50000',
+        reason: 'موافقة الموكل',
+        explicitClientApprovalConfirmed: false,
+        allocations: [{ feeChargeId, amountPiastres: '50000' }],
+        idempotencyKey: 't14-u-8',
+      }).success
+    ).toBe(false);
+
+    // 7. listExpensesSchema
+    expect(listExpensesSchema.safeParse({ matterId, page: 1, limit: 20 }).success).toBe(true);
+  });
+
+  it('maps InsufficientAdvanceError to INSUFFICIENT_ADVANCE (HTTP 409)', () => {
+    const err = new InsufficientAdvanceError();
+    const mapped = financeError(err);
+    expect(mapped.success).toBe(false);
+    if (!mapped.success) {
+      expect(mapped.code).toBe('INSUFFICIENT_ADVANCE');
+      expect(statusFromFinanceErrorCode(mapped.code)).toBe(409);
+    }
+  });
+
+  it('handles REFUND, REVERSAL, and OPENING_BALANCE symmetrically in applyLineToBucket', () => {
+    const b = emptyBucket();
+    // 1. Fee payment of 1000 EGP then 400 EGP refund
+    applyLineToBucket(b, 'FEE_RECEIVABLE', 'DEBIT', 100000n, 'FEE_CHARGE');
+    applyLineToBucket(b, 'FEE_RECEIVABLE', 'CREDIT', 100000n, 'FEE_PAYMENT');
+    applyLineToBucket(b, 'FEE_RECEIVABLE', 'DEBIT', 40000n, 'REFUND', 'FEE_PAYMENT');
+    expect(b.feeReceivableCredit).toBe(60000n);
+    expect(b.feesCashCollected).toBe(60000n);
+
+    // 2. Reversal of ADVANCE_TO_FEE decrements feesSettledFromAdvance and advancesTransferredToFees
+    applyLineToBucket(b, 'FEE_RECEIVABLE', 'CREDIT', 30000n, 'ADVANCE_TO_FEE');
+    applyLineToBucket(b, 'CLIENT_ADVANCE', 'DEBIT', 30000n, 'ADVANCE_TO_FEE');
+    applyLineToBucket(b, 'FEE_RECEIVABLE', 'DEBIT', 30000n, 'REVERSAL', 'ADVANCE_TO_FEE');
+    applyLineToBucket(b, 'CLIENT_ADVANCE', 'CREDIT', 30000n, 'REVERSAL', 'ADVANCE_TO_FEE');
+    expect(b.feesSettledFromAdvance).toBe(0n);
+    expect(b.advancesTransferredToFees).toBe(0n);
+
+    // 3. Reversal of REIMBURSABLE_EXPENSE reduces expenseReceivableDebit (not reimbursed)
+    applyLineToBucket(b, 'EXPENSE_RECEIVABLE', 'DEBIT', 50000n, 'REIMBURSABLE_EXPENSE');
+    applyLineToBucket(b, 'EXPENSE_RECEIVABLE', 'CREDIT', 50000n, 'REVERSAL', 'REIMBURSABLE_EXPENSE');
+    expect(b.expenseReceivableDebit).toBe(0n);
+    expect(b.expenseReceivableCredit).toBe(0n);
+
+    // 4. OPENING_BALANCE on EXPENSE_RECEIVABLE tracks openingExpenseDebit
+    applyLineToBucket(b, 'EXPENSE_RECEIVABLE', 'DEBIT', 25000n, 'OPENING_BALANCE');
+    expect(b.openingExpenseDebit).toBe(25000n);
+  });
+
+  it('rejects defaulted LAWYER reimbursable:false and unnormalized Arabic office expense categories, accepts null description, and preserves MAX_PIASTRE_AMOUNT error', () => {
+    expect(() =>
+      assertNotOfficeOperatingExpense({
+        kind: 'REIMBURSABLE_EXPENSE',
+        reimbursable: false,
+      })
+    ).toThrow(FinanceValidationError);
+
+    expect(() =>
+      assertNotOfficeOperatingExpense({
+        kind: 'REIMBURSABLE_EXPENSE',
+        category: 'مصاريف اداريه',
+      })
+    ).toThrow(FinanceValidationError);
+
+    const parsedNullDesc = postAdvanceReceiptSchema.safeParse({
+      kind: 'ADVANCE_RECEIPT',
+      matterId: crypto.randomUUID(),
+      clientMatterPartyId: crypto.randomUUID(),
+      transactionDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '10000',
+      description: null,
+      idempotencyKey: 'null-desc-1',
+    });
+    expect(parsedNullDesc.success).toBe(true);
+
+    const overMax = positivePiastresSchema.safeParse((MAX_PIASTRE_AMOUNT + 1n).toString());
+    expect(overMax.success).toBe(false);
+    if (!overMax.success) {
+      expect(overMax.error.issues[0]?.message).toContain('الحد الأقصى');
+    }
+  });
+
+  it('handles all 4 H8 REVERSAL cases in applyLineToBucket', () => {
+    // 1. FEE_RECEIVABLE: FEE_ADJUSTMENT credit reversal (DEBIT) restores feeReceivableDebit
+    const feeBucket = emptyBucket();
+    applyLineToBucket(feeBucket, 'FEE_RECEIVABLE', 'DEBIT', 100000n, 'FEE_CHARGE');
+    applyLineToBucket(feeBucket, 'FEE_RECEIVABLE', 'CREDIT', 20000n, 'FEE_ADJUSTMENT');
+    expect(feeBucket.feeReceivableDebit).toBe(80000n);
+    applyLineToBucket(feeBucket, 'FEE_RECEIVABLE', 'DEBIT', 20000n, 'REVERSAL', 'FEE_ADJUSTMENT');
+    expect(feeBucket.feeReceivableDebit).toBe(100000n);
+    expect(feeBucket.feeReceivableCredit).toBe(0n);
+    expect(feeBucket.feesCashCollected).toBe(0n);
+
+    // 2. EXPENSE_RECEIVABLE: OPENING_BALANCE reversal decrements openingExpenseDebit
+    const expBucket = emptyBucket();
+    applyLineToBucket(expBucket, 'EXPENSE_RECEIVABLE', 'DEBIT', 45000n, 'OPENING_BALANCE');
+    expect(expBucket.openingExpenseDebit).toBe(45000n);
+    applyLineToBucket(expBucket, 'EXPENSE_RECEIVABLE', 'CREDIT', 45000n, 'REVERSAL', 'OPENING_BALANCE');
+    expect(expBucket.expenseReceivableDebit).toBe(0n);
+    expect(expBucket.openingExpenseDebit).toBe(0n);
+
+    // 3. CLIENT_ADVANCE CREDIT: REFUND reversal restores advancesReceived instead of decrementing advancesSpent
+    const advRefundBucket = emptyBucket();
+    applyLineToBucket(advRefundBucket, 'CLIENT_ADVANCE', 'CREDIT', 60000n, 'ADVANCE_RECEIPT');
+    applyLineToBucket(advRefundBucket, 'CLIENT_ADVANCE', 'DEBIT', 25000n, 'REFUND', 'ADVANCE_RECEIPT');
+    expect(advRefundBucket.advancesReceived).toBe(35000n);
+    applyLineToBucket(advRefundBucket, 'CLIENT_ADVANCE', 'CREDIT', 25000n, 'REVERSAL', 'REFUND');
+    expect(advRefundBucket.advancesReceived).toBe(60000n);
+    expect(advRefundBucket.advancesSpent).toBe(0n);
+    expect(advRefundBucket.clientAdvanceCredit - advRefundBucket.clientAdvanceDebit).toBe(60000n);
+
+    // 4. CLIENT_ADVANCE DEBIT: REVERSAL only decrements advancesReceived for ADVANCE_RECEIPT/MIXED_RECEIPT
+    const advRevBucket = emptyBucket();
+    applyLineToBucket(advRevBucket, 'CLIENT_ADVANCE', 'CREDIT', 50000n, 'ADVANCE_RECEIPT');
+    applyLineToBucket(advRevBucket, 'CLIENT_ADVANCE', 'CREDIT', 30000n, 'OPENING_BALANCE');
+    applyLineToBucket(advRevBucket, 'CLIENT_ADVANCE', 'DEBIT', 30000n, 'REVERSAL', 'OPENING_BALANCE');
+    expect(advRevBucket.advancesReceived).toBe(50000n);
+    applyLineToBucket(advRevBucket, 'CLIENT_ADVANCE', 'DEBIT', 50000n, 'REVERSAL', 'ADVANCE_RECEIPT');
+    expect(advRevBucket.advancesReceived).toBe(0n);
+
+    // 5. FEE_RECEIVABLE & EXPENSE_RECEIVABLE: REVERSAL of REFUND restores credits and feesCashCollected
+    const feeRefundRevBucket = emptyBucket();
+    applyLineToBucket(feeRefundRevBucket, 'FEE_RECEIVABLE', 'DEBIT', 100000n, 'FEE_CHARGE');
+    applyLineToBucket(feeRefundRevBucket, 'FEE_RECEIVABLE', 'CREDIT', 100000n, 'FEE_PAYMENT');
+    applyLineToBucket(feeRefundRevBucket, 'FEE_RECEIVABLE', 'DEBIT', 40000n, 'REFUND', 'FEE_PAYMENT');
+    expect(feeRefundRevBucket.feeReceivableCredit).toBe(60000n);
+    expect(feeRefundRevBucket.feesCashCollected).toBe(60000n);
+    applyLineToBucket(feeRefundRevBucket, 'FEE_RECEIVABLE', 'CREDIT', 40000n, 'REVERSAL', 'REFUND');
+    expect(feeRefundRevBucket.feeReceivableDebit).toBe(100000n);
+    expect(feeRefundRevBucket.feeReceivableCredit).toBe(100000n);
+    expect(feeRefundRevBucket.feesCashCollected).toBe(100000n);
+
+    const expRefundRevBucket = emptyBucket();
+    applyLineToBucket(expRefundRevBucket, 'EXPENSE_RECEIVABLE', 'DEBIT', 35000n, 'REIMBURSABLE_EXPENSE');
+    applyLineToBucket(expRefundRevBucket, 'EXPENSE_RECEIVABLE', 'CREDIT', 35000n, 'EXPENSE_REIMBURSEMENT');
+    applyLineToBucket(expRefundRevBucket, 'EXPENSE_RECEIVABLE', 'DEBIT', 15000n, 'REFUND', 'EXPENSE_REIMBURSEMENT');
+    expect(expRefundRevBucket.expenseReceivableCredit).toBe(20000n);
+    applyLineToBucket(expRefundRevBucket, 'EXPENSE_RECEIVABLE', 'CREDIT', 15000n, 'REVERSAL', 'REFUND');
+    expect(expRefundRevBucket.expenseReceivableDebit).toBe(35000n);
+    expect(expRefundRevBucket.expenseReceivableCredit).toBe(35000n);
+  });
+
+  it('rejects FEE_CHARGE in postTransaction with explicit message and rejects null/array in recordMatterExpense', async () => {
+    const owner = createSyntheticActor({ role: 'OWNER' });
+
+    await expect(
+      postTransaction(owner, {
+        kind: 'FEE_CHARGE',
+        matterId: crypto.randomUUID(),
+      } as unknown as Parameters<typeof postTransaction>[1])
+    ).rejects.toSatisfy((err: unknown) => {
+      return (
+        err instanceof UnsupportedTransactionKindError &&
+        err.message.includes('FEE_CHARGE') &&
+        err.message.includes('اتفاق الأتعاب')
+      );
+    });
+
+    await expect(
+      recordMatterExpense(owner, null as unknown as Parameters<typeof recordMatterExpense>[1])
+    ).rejects.toThrow(FinanceValidationError);
+
+    await expect(
+      recordMatterExpense(owner, [] as unknown as Parameters<typeof recordMatterExpense>[1])
+    ).rejects.toThrow(FinanceValidationError);
+
+    const lawyerWithNullParts = postReimbursableExpenseSchema.safeParse({
+      kind: 'REIMBURSABLE_EXPENSE',
+      matterId: crypto.randomUUID(),
+      clientMatterPartyId: crypto.randomUUID(),
+      expenseDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      category: 'COURT_FEES',
+      description: 'رسوم',
+      totalAmountPiastres: '10000',
+      fundingMode: 'LAWYER',
+      advancePartPiastres: null,
+      lawyerPartPiastres: null,
+      idempotencyKey: 'null-parts-1',
+    });
+    expect(lawyerWithNullParts.success).toBe(true);
+  });
+
+  it('exports client-safe BigInt money helpers from src/lib/egp-money.ts', () => {
+    expect(EGP_CURRENCY_DIRECT).toBe('EGP');
+    expect(MAX_PIASTRE_DIRECT).toBe(MAX_PIASTRE_AMOUNT);
+    expect(parsePositiveDirect(15000)).toBe(15000n);
+    expect(parseEgpDirect('١٥٬٠٠٠٫٥٠')).toBe(1500050n);
+    expect(piastresToEgpDirect(1500050n)).toBe('15000.50');
+    expect(formatEgpDirect(1500050n)).toBe('15,000.50 ج.م.');
   });
 });

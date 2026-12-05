@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
+import { useIsomorphicLayoutEffect } from '@/lib/use-isomorphic-layout-effect';
 import { useRouter } from 'next/navigation';
 import { useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { ConfirmModal } from '@/components/confirm-modal';
@@ -69,7 +70,7 @@ export function CommunicationNotesSection({
   const [communicationAtEdited, setCommunicationAtEdited] = useState(Boolean(editable.restored));
   const dirty = !readOnly && isFormOpen && Boolean(communicationAtEdited || summary || followUpRequired || followUpDate || channel !== 'PHONE');
   useLeaveGuard(dirty || Boolean(pending), isSubmitting);
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (readOnly || !draft.isCurrent()) return;
     if (!dirty) editable.clear();
     else if (!pending) editable.keep({ wallTime: communicationAt, payload: {
@@ -154,6 +155,9 @@ export function CommunicationNotesSection({
     draft.keep(operation);
     try {
       const result = await addCommunicationNoteAction(operation.payload);
+      if (result.success || (!isAuthRecoveryCode(result.code) && !isUncertainMutationOutcome(result.code))) {
+        draft.clear();
+      }
       if (!draft.isCurrent()) return;
 
       if (!result.success) {

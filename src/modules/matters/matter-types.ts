@@ -579,7 +579,25 @@ export const linkMatterPartySchema = z
     notes: z.string().max(1000).nullable().optional(),
     idempotencyKey: z.string().trim().min(1).max(128),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.role !== 'CLIENT') {
+      if (data.isPrimaryContact === true) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['isPrimaryContact'],
+          message: 'تعيين جهة اتصال رئيسية متاح لصفة موكل (CLIENT) فقط.',
+        });
+      }
+      if (data.billingEnabled === true) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['billingEnabled'],
+          message: 'تفعيل الفوترة متاح لصفة موكل (CLIENT) فقط.',
+        });
+      }
+    }
+  });
 
 export const updateMatterPartySchema = z
   .object({
@@ -592,7 +610,25 @@ export const updateMatterPartySchema = z
     notes: z.string().max(1000).nullable().optional(),
     idempotencyKey: z.string().trim().min(1).max(128),
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    if (data.role !== 'CLIENT') {
+      if (data.isPrimaryContact === true) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['isPrimaryContact'],
+          message: 'تعيين جهة اتصال رئيسية متاح لصفة موكل (CLIENT) فقط.',
+        });
+      }
+      if (data.billingEnabled === true) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['billingEnabled'],
+          message: 'تفعيل الفوترة متاح لصفة موكل (CLIENT) فقط.',
+        });
+      }
+    }
+  });
 
 export const unlinkMatterPartySchema = z
   .object({

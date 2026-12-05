@@ -103,7 +103,8 @@ export function selectNextScheduledReminderRule<
 >(
   eventDateYmd: string,
   rules: T[],
-  referenceDate: Date = new Date()
+  referenceDate: Date = new Date(),
+  options: { allowElapsedFallback?: boolean } = {}
 ): { rule: T; instant: Date } | null {
   if (rules.length === 0) return null;
   const withInstants = rules
@@ -115,7 +116,8 @@ export function selectNextScheduledReminderRule<
       (a, b) => a.instant.getTime() - b.instant.getTime() || b.rule.dayOffset - a.rule.dayOffset
     );
   const future = withInstants.find((entry) => entry.instant.getTime() > referenceDate.getTime());
-  return future ?? withInstants[withInstants.length - 1]!;
+  if (future) return future;
+  return options.allowElapsedFallback !== false ? withInstants[withInstants.length - 1]! : null;
 }
 
 /**
@@ -127,13 +129,14 @@ export function selectNextScheduledReminderRule<
 export async function enqueueSourceReminderJob(
   tx: Prisma.TransactionClient,
   params: EnqueueSourceReminderParams,
-  preloadedRules?: ReminderRule[]
+  preloadedRules?: ReminderRule[],
+  referenceDate: Date = new Date()
 ): Promise<{ id: string; scheduledAt: Date } | null> {
   const eventType = reminderEventTypeFromSourceType(params.sourceType);
   if (!eventType) return null;
 
   const rules = preloadedRules ?? (await listEnabledRulesForEventType(tx, eventType));
-  const selected = selectNextScheduledReminderRule(params.eventDateYmd, rules, new Date());
+  const selected = selectNextScheduledReminderRule(params.eventDateYmd, rules, referenceDate);
   if (!selected) {
     return null;
   }
@@ -358,7 +361,12 @@ export async function enqueueMissingSourceReminderJobsBatch(
     const pendingRules = deliveredKeys
       ? rules.filter((rule) => !deliveredKeys.has(`offset_${rule.dayOffset}`))
       : rules;
-    const selected = selectNextScheduledReminderRule(item.eventDateYmd, pendingRules, referenceDate);
+    const selected = selectNextScheduledReminderRule(
+      item.eventDateYmd,
+      pendingRules,
+      referenceDate,
+      { allowElapsedFallback: false }
+    );
     if (!selected) continue;
 
     const earliestInstant = selected.instant;

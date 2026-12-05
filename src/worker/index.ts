@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { isWorkerDispatchDisabled, redactErrorMessage, validateStartupEnv } from '@/lib/env';
 import { runReminderWorkerTick } from './reminder-worker';
@@ -77,16 +78,41 @@ async function main() {
 
   const executeTick = async () => {
     try {
-      const result = await runReminderWorkerTick({ workerId });
+      const result = await runReminderWorkerTick({
+        workerId,
+        shouldStop: () => stopping,
+      });
       if (result.claimedCount > 0 || result.failedCount > 0 || result.restoreMode) {
         process.stdout.write(
           `[ReminderWorker] tick workerId=${workerId} restoreMode=${result.restoreMode} claimed=${result.claimedCount} delivered=${result.deliveredCount} cancelled=${result.cancelledCount} failed=${result.failedCount}\n`
         );
       }
     } catch (error) {
-      process.stderr.write(
-        `[ReminderWorker] tick error: ${redactErrorMessage(error)}\n`
-      );
+      const redacted = redactErrorMessage(error);
+      process.stderr.write(`[ReminderWorker] tick error: ${redacted}\n`);
+      try {
+        const now = new Date();
+        await getPrismaClient().workerHeartbeat.upsert({
+          where: { id: 'reminder-worker' },
+          create: {
+            id: 'reminder-worker',
+            workerId,
+            lastPollAt: now,
+            lastErrorAt: now,
+            lastError: redacted,
+            restoreMode,
+          },
+          update: {
+            workerId,
+            lastPollAt: now,
+            lastErrorAt: now,
+            lastError: redacted,
+            restoreMode,
+          },
+        });
+      } catch {
+        // Best-effort heartbeat error recording
+      }
     }
   };
 
@@ -104,7 +130,12 @@ async function main() {
     if (exitCode !== 0) {
       forcedExitCode = exitCode;
     }
-    if (stopping) return;
+    if (stopping) {
+      if (signal === 'uncaughtException') {
+        process.exit(1);
+      }
+      return;
+    }
     stopping = true;
     if (timer) clearTimeout(timer);
     process.stdout.write(`[ReminderWorker] shutting down (${signal})...\n`);

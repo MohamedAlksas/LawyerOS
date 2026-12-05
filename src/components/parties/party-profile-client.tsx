@@ -4,7 +4,10 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { GuardedLink as Link } from '@/components/navigation-guard';
 import { revealPartyIdentityAction } from '@/modules/parties/actions';
 import { getPartyMatterAssociationsAction } from '@/modules/matters/matter-actions';
-import { PartyMatterAssociationDTO } from '@/modules/matters/matter-types';
+import {
+  PartyMatterAssociationDTO,
+  PartyMatterAssociationsResult,
+} from '@/modules/matters/matter-types';
 import { ClientProfileDTO, LinkableDocumentSummary } from '@/modules/parties/types';
 import {
   isAuthRecoveryCode,
@@ -26,6 +29,8 @@ interface PartyProfileClientProps {
   canReadFinance?: boolean;
   availablePoaDocuments?: LinkableDocumentSummary[];
   poaDocumentsError?: string;
+  initialMattersResult?: PartyMatterAssociationsResult;
+  initialMattersError?: string;
 }
 
 export function PartyProfileClient({
@@ -35,22 +40,54 @@ export function PartyProfileClient({
   canReadFinance = false,
   availablePoaDocuments = [],
   poaDocumentsError,
+  initialMattersResult,
+  initialMattersError,
 }: PartyProfileClientProps) {
   const isArchived = Boolean(party.archivedAt);
   const [revealedNumber, setRevealedNumber] = useState<string | null>(null);
   const [isRevealing, setIsRevealing] = useState(false);
   const [revealError, setRevealError] = useState<string | null>(null);
 
-  const [linkedMatters, setLinkedMatters] = useState<PartyMatterAssociationDTO[]>([]);
-  const [isLoadingMatters, setIsLoadingMatters] = useState(true);
-  const [mattersError, setMattersError] = useState<string | null>(null);
+  const hasInitialMatters = initialMattersResult !== undefined || initialMattersError !== undefined;
+  const [linkedMatters, setLinkedMatters] = useState<PartyMatterAssociationDTO[]>(
+    initialMattersResult?.associations ?? []
+  );
+  const [isLoadingMatters, setIsLoadingMatters] = useState(!hasInitialMatters);
+  const [mattersError, setMattersError] = useState<string | null>(initialMattersError ?? null);
   const [mattersPage, setMattersPage] = useState(0);
   const requestedMattersPage = useRef(0);
   const revealMutexRef = useRef(false);
-  const [mattersTotal, setMattersTotal] = useState(0);
+  const [mattersTotal, setMattersTotal] = useState(initialMattersResult?.total ?? 0);
   const mattersGenRef = useRef(0);
   const MATTERS_PAGE_SIZE = 50;
   const mattersTotalPages = Math.max(1, Math.ceil(mattersTotal / MATTERS_PAGE_SIZE));
+
+  const partyIdentityStamp = `${party.id}:${party.version}:${party.identityMask?.lastFour ?? ''}`;
+  const [prevPartyIdentityStamp, setPrevPartyIdentityStamp] = useState(partyIdentityStamp);
+  if (prevPartyIdentityStamp !== partyIdentityStamp) {
+    setPrevPartyIdentityStamp(partyIdentityStamp);
+    setRevealedNumber(null);
+    setRevealError(null);
+  }
+
+  const [prevInitialMatters, setPrevInitialMatters] = useState({
+    initialMattersResult,
+    initialMattersError,
+    partyId: party.id,
+  });
+  if (
+    prevInitialMatters.initialMattersResult !== initialMattersResult ||
+    prevInitialMatters.initialMattersError !== initialMattersError ||
+    prevInitialMatters.partyId !== party.id
+  ) {
+    setPrevInitialMatters({ initialMattersResult, initialMattersError, partyId: party.id });
+    if (initialMattersResult !== undefined || initialMattersError !== undefined) {
+      setLinkedMatters(initialMattersResult?.associations ?? []);
+      setMattersTotal(initialMattersResult?.total ?? 0);
+      setMattersError(initialMattersError ?? null);
+      setIsLoadingMatters(false);
+    }
+  }
 
   const loadMatters = useCallback(
     async (pageIndex: number) => {
@@ -93,6 +130,7 @@ export function PartyProfileClient({
   );
 
   useEffect(() => {
+    if (hasInitialMatters) return;
     let ignore = false;
     const gen = ++mattersGenRef.current;
     getPartyMatterAssociationsAction({
@@ -122,7 +160,7 @@ export function PartyProfileClient({
     return () => {
       ignore = true;
     };
-  }, [party.id]);
+  }, [party.id, hasInitialMatters]);
 
   const handleRevealIdentity = async () => {
     if (revealMutexRef.current) return;

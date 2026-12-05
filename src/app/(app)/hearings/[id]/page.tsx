@@ -86,17 +86,17 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
     <div className="max-w-4xl mx-auto space-y-6 pb-12" dir="rtl" lang="ar-EG">
       {/* Navigation Breadcrumb */}
       <nav aria-label="مسار التنقل" className="text-xs text-[#4D606A] flex items-center gap-1.5 flex-wrap">
-        <Link href="/matters" className="hover:text-[#14566B] hover:underline">
+        <Link href="/matters" className="hover:text-[#14566B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
           القضايا
         </Link>
         <span aria-hidden="true">/</span>
-        <Link href={`/matters/${matter.id}`} className="hover:text-[#14566B] hover:underline font-mono">
+        <Link href={`/matters/${matter.id}`} className="hover:text-[#14566B] hover:underline font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
           <bdi dir="ltr">{matter.fileCode}</bdi>
         </Link>
         <span aria-hidden="true">/</span>
         <Link
           href={`/matters/${matter.id}/proceedings/${proceeding.id}`}
-          className="hover:text-[#14566B] hover:underline"
+          className="hover:text-[#14566B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded"
         >
           {isProceedingComplete ? (
             <>
@@ -132,7 +132,7 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
               <Link
                 href={`/hearings/${hearing.id}/result`}
                 data-testid="hearing-result-link"
-                className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 shadow-xs"
+                className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 shadow-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
               >
                 <span>{hearing.status === 'COMPLETED' ? 'عرض النتيجة / تصحيح' : 'تسجيل قرار ونتيجة الجلسة'}</span>
               </Link>
@@ -156,7 +156,7 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
           >
             <div className="space-y-0.5">
               <span className="font-bold">الرقم غير مستكمل</span>:
-              <span className="text-[#4D606A] mr-1">
+              <span className="text-[#4D606A] me-1">
                 هذه الجلسة مقيدة ضمن قيد قضائي مسودة لم يستكمل رقم القضية بالمحكمة بعد. الموعد ساري ومنظم.
               </span>
             </div>

@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useEffect, useState, useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
+import { useIsomorphicLayoutEffect } from '@/lib/use-isomorphic-layout-effect';
 import { useRouter } from 'next/navigation';
 import { savePowerOfAttorneyAction } from '@/modules/parties/actions';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
@@ -90,7 +91,7 @@ export function PoaSection({
   const idempotencyKeyRef = useRef<string | null>(null);
   const [pending, setPending] = useState<SavePowerOfAttorneyInput | null>(restored?.pending ?? null);
   const fields = { editing, poaNumberText, poaYearLabel, notarizationOffice, poaType, issueDate, documentId, humanReviewStatus, notes };
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (readOnly || !draft.isCurrent()) return;
     if (isFormOpen && (isDirty || pending)) draft.keep({ ...fields, pending });
     else draft.clear();
@@ -227,6 +228,10 @@ export function PoaSection({
 
     try {
       const result = await savePowerOfAttorneyAction(payload);
+
+      if (result.success || (!isAuthRecoveryCode(result.code) && !isUncertainMutationOutcome(result.code))) {
+        draft.clear();
+      }
 
       if (!draft.isCurrent()) {
         return;

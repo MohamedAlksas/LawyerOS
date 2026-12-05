@@ -5,15 +5,21 @@ import { ErrorContainer } from '@/components/presentation-state';
 
 export default function ErrorBoundary({
   error,
+  retry,
   reset,
 }: {
-  error: Error & { digest?: string };
-  reset: () => void;
+  error: unknown;
+  retry?: () => void;
+  reset?: () => void;
 }) {
   useEffect(() => {
     // Log error digest only without exposing sensitive error payloads
     if (process.env.NODE_ENV !== 'production') {
-      console.error('Unhandled route error caught by boundary', error.digest ?? 'no-digest');
+      const digest =
+        error instanceof Error && 'digest' in error && typeof error.digest === 'string'
+          ? error.digest
+          : 'no-digest';
+      console.error('Unhandled route error caught by boundary', digest);
     }
   }, [error]);
 
@@ -22,7 +28,7 @@ export default function ErrorBoundary({
       <ErrorContainer
         title="حدث خطأ غير متوقع"
         message="تعذر إتمام العملية المطلوبة. يرجى المحاولة مجدداً."
-        onRetry={reset}
+        onRetry={() => (retry ?? reset ?? (() => window.location.reload()))()}
         headingLevel="h1"
       />
     </div>

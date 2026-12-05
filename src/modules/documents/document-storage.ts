@@ -10,6 +10,7 @@ import {
 } from './document-types';
 
 const SAFE_KEY_SEGMENT_RE = /^[a-zA-Z0-9._-]+$/;
+const WINDOWS_RESERVED_NAME_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i;
 const READ_OPEN_FLAGS =
   process.platform !== 'win32' && typeof fs.constants.O_NOFOLLOW === 'number'
     ? fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW
@@ -121,6 +122,7 @@ export function resolveSafeStorageRoot(overrideRoot?: string): string {
 
 function assertSafeZoneBase(realBase: string, expectedRootDir?: string): void {
   const runtimeCwd = getRuntimeCwd();
+  const realAppRoot = resolveRealPathWithSuffix(runtimeCwd);
   const forbiddenDirs = [
     resolveRealPathWithSuffix(path.resolve(runtimeCwd, 'public')),
     resolveRealPathWithSuffix(path.resolve(runtimeCwd, '.next')),
@@ -133,6 +135,11 @@ function assertSafeZoneBase(realBase: string, expectedRootDir?: string): void {
       );
     }
   }
+  if (isSameOrInside(realAppRoot, realBase)) {
+    throw new DocumentStoragePathError(
+      'يجب أن يكون مجلد تخزين المستندات في مجلد مخصص ومنفصل عن جذر التطبيق.'
+    );
+  }
   if (expectedRootDir) {
     const rootRel = path.relative(
       normalizeForComparison(expectedRootDir),
@@ -144,13 +151,27 @@ function assertSafeZoneBase(realBase: string, expectedRootDir?: string): void {
   }
 }
 
-function resolveSafeZoneBase(baseDir: string, expectedRootDir?: string): string {
+export function resolveSafeZoneBase(baseDir: string, expectedRootDir?: string): string {
+  if (typeof baseDir !== 'string' || baseDir.trim().length === 0 || baseDir.includes('\0')) {
+    throw new DocumentStoragePathError('مسار منطقة التخزين غير صالح.');
+  }
   const resolvedBase = path.resolve(baseDir);
-  const realBase = resolveRealPathWithSuffix(baseDir);
+  const realBase = resolveRealPathWithSuffix(resolvedBase);
   if (normalizeForComparison(realBase) !== normalizeForComparison(resolvedBase)) {
     throw new DocumentStoragePathError('مسار منطقة التخزين يحتوي على رابط رمزي غير مسموح به.');
   }
-  assertSafeZoneBase(realBase, expectedRootDir);
+  let resolvedExpectedRoot: string | undefined;
+  if (expectedRootDir !== undefined) {
+    if (
+      typeof expectedRootDir !== 'string' ||
+      expectedRootDir.trim().length === 0 ||
+      expectedRootDir.includes('\0')
+    ) {
+      throw new DocumentStoragePathError('مسار جذر التخزين المتوقع غير صالح.');
+    }
+    resolvedExpectedRoot = resolveSafeStorageRoot(expectedRootDir);
+  }
+  assertSafeZoneBase(realBase, resolvedExpectedRoot);
   return realBase;
 }
 
@@ -182,7 +203,14 @@ export function resolveSafeKeyPath(
   }
 
   for (const seg of segments) {
-    if (!seg || seg === '.' || seg === '..' || !SAFE_KEY_SEGMENT_RE.test(seg)) {
+    if (
+      !seg ||
+      seg === '.' ||
+      seg === '..' ||
+      seg.endsWith('.') ||
+      WINDOWS_RESERVED_NAME_RE.test(seg) ||
+      !SAFE_KEY_SEGMENT_RE.test(seg)
+    ) {
       throw new DocumentStoragePathError('مفتاح التخزين يحتوي على مقطع غير آمن.');
     }
   }
@@ -309,6 +337,18 @@ async function ensurePrivateDir(dirPath: string, stopAtDir?: string): Promise<vo
     if (parent === current) break;
     current = parent;
   }
+}
+
+async function linkReadyTempFile(tempPartPath: string, destPath: string): Promise<void> {
+  try {
+    await fs.promises.link(tempPartPath, destPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+      throw new DocumentStoragePathError('ملف المستند النهائي موجود بالفعل ولا يمكن الكتابة فوقه.');
+    }
+    throw err;
+  }
+  await unlinkIfExists(tempPartPath).catch(() => {});
 }
 
 async function ensurePrivateFileMode(handle: fs.promises.FileHandle): Promise<void> {
@@ -456,6 +496,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
           hash.update(buf);
           bytesWritten = buf.byteLength;
         } else {
+          let exceededMaxBytes = false;
           for await (const chunk of source) {
             const buf = Buffer.isBuffer(chunk)
               ? chunk
@@ -471,10 +512,10 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
               );
             }
             if (bytesWritten > maxBytes) {
-              throw new DocumentValidationError(
-                'حجم البيانات المستلمة لا يطابق الحجم المتوقع للملف.',
-                { file: 'حجم البيانات المستلمة لا يطابق الحجم المتوقع للملف.' }
-              );
+              // Stop writing to disk once maxBytes is exceeded, while still counting
+              // remaining chunks so payloads > MAX_DOCUMENT_BYTES return 413 PAYLOAD_TOO_LARGE.
+              exceededMaxBytes = true;
+              continue;
             }
             await writeAll(handle, buf);
             hash.update(buf);
@@ -482,6 +523,12 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
 
           if (bytesWritten === 0) {
             throw new DocumentValidationError('الملف فارغ (0 بايت) ولا يمكن رفعه.');
+          }
+          if (exceededMaxBytes) {
+            throw new DocumentValidationError(
+              'حجم البيانات المستلمة لا يطابق الحجم المتوقع للملف.',
+              { file: 'حجم البيانات المستلمة لا يطابق الحجم المتوقع للملف.' }
+            );
           }
         }
 
@@ -539,6 +586,9 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
 
     async writeReadyBytes(readyKey: string, bytes: Buffer): Promise<void> {
       const destPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
+      if (pathEntryExists(destPath)) {
+        throw new DocumentStoragePathError('ملف المستند النهائي موجود بالفعل ولا يمكن الكتابة فوقه.');
+      }
       const destDir = path.dirname(destPath);
       await ensurePrivateDir(destDir, rootDir);
 
@@ -551,7 +601,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
         await handle.sync();
         await handle.close();
         handle = null;
-        await fs.promises.rename(tempPartPath, destPath);
+        await linkReadyTempFile(tempPartPath, destPath);
       } catch (err) {
         if (handle) {
           await handle.close().catch(() => {});
@@ -565,6 +615,9 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
     async promoteToReady(quarantineKey: string, readyKey: string): Promise<void> {
       const srcPath = resolveSafeKeyPath(quarantineDir, quarantineKey, rootDir);
       const destPath = resolveSafeKeyPath(readyDir, readyKey, rootDir);
+      if (pathEntryExists(destPath)) {
+        throw new DocumentStoragePathError('ملف المستند النهائي موجود بالفعل ولا يمكن الكتابة فوقه.');
+      }
       const destDir = path.dirname(destPath);
       await ensurePrivateDir(destDir, rootDir);
 
@@ -587,17 +640,27 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
             'PAYLOAD_TOO_LARGE'
           );
         }
-        const bytes = await readHandleFromZero(srcHandle, st.size);
-        if (bytes.byteLength <= 0) {
-          throw new DocumentValidationError('ملف الحجر غير صالح أو فارغ.');
-        }
         handle = await fs.promises.open(tempPartPath, 'wx', 0o600);
         await ensurePrivateFileMode(handle);
-        await writeAll(handle, bytes);
+
+        const chunkBuf = Buffer.allocUnsafe(Math.min(65_536, st.size));
+        let offset = 0;
+        let totalCopied = 0;
+        while (offset < st.size) {
+          const { bytesRead } = await srcHandle.read(chunkBuf, 0, chunkBuf.byteLength, offset);
+          if (bytesRead <= 0) break;
+          await writeAll(handle, chunkBuf.subarray(0, bytesRead));
+          offset += bytesRead;
+          totalCopied += bytesRead;
+        }
+        if (totalCopied <= 0) {
+          throw new DocumentValidationError('ملف الحجر غير صالح أو فارغ.');
+        }
+
         await handle.sync();
         await handle.close();
         handle = null;
-        await fs.promises.rename(tempPartPath, destPath);
+        await linkReadyTempFile(tempPartPath, destPath);
       } catch (err) {
         if (handle) {
           await handle.close().catch(() => {});
@@ -844,8 +907,4 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
       }
     },
   };
-}
-
-export function getDocumentStorage(overrideRoot?: string): DocumentStorageAdapter {
-  return createLocalDocumentStorage(overrideRoot);
 }

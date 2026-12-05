@@ -55,14 +55,32 @@ export async function requireActor(options: RequireActorOptions = {}): Promise<A
   const { session } = sessionData;
   const prisma = getPrismaClient();
 
-  const user = await prisma.user.findUnique({
-    where: { id: sessionData.user.id },
-    include: {
-      twoFactors: { orderBy: { id: 'asc' } },
+  const dbSession = await prisma.session.findUnique({
+    where: { id: session.id },
+    select: {
+      userId: true,
+      credentialVersion: true,
+      user: {
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          twoFactorEnabled: true,
+          credentialVersion: true,
+          twoFactors: { orderBy: { id: 'asc' }, select: { verified: true } },
+          accounts: {
+            where: { providerId: 'credential' },
+            orderBy: { id: 'asc' },
+            select: { updatedAt: true },
+          },
+        },
+      },
     },
   });
 
-  if (!user) {
+  const user = dbSession?.user;
+  if (!user || dbSession.userId !== sessionData.user.id) {
     throw new AuthenticationError('UNAUTHENTICATED', 'المستخدم المرتبط بهذه الجلسة غير موجود.');
   }
 
@@ -114,13 +132,7 @@ export async function requireActor(options: RequireActorOptions = {}): Promise<A
   }
 
   // Enforce session.credentialVersion === user.credentialVersion fail-closed (R12-01)
-  const dbSession = await prisma.session.findUnique({
-    where: { id: session.id },
-    select: { credentialVersion: true },
-  });
-
   if (
-    !dbSession ||
     dbSession.credentialVersion === null ||
     dbSession.credentialVersion === undefined ||
     user.credentialVersion === null ||
@@ -135,9 +147,7 @@ export async function requireActor(options: RequireActorOptions = {}): Promise<A
   }
 
   // Check if credentials were changed after session creation (B3 defense-in-depth)
-  const account = await prisma.account.findFirst({
-    where: { userId: user.id, providerId: 'credential' },
-  });
+  const account = user.accounts?.[0];
 
   if (account && sessionCreatedAt < new Date(account.updatedAt).getTime()) {
     await prisma.session.delete({ where: { id: session.id } }).catch(() => {});
@@ -163,8 +173,12 @@ export async function requireActor(options: RequireActorOptions = {}): Promise<A
   // Update session updatedAt to slide the inactivity window ONLY after all auth + permission checks pass
   // Debounce DB writes (60s threshold << 30m INACTIVITY_TIMEOUT_MS) to avoid row-lock contention on parallel RSC requests.
   if (options.touchSession !== false && now - sessionUpdatedAt >= 60_000) {
-    await prisma.session.update({
-      where: { id: session.id },
+    await prisma.session.updateMany({
+      where: {
+        id: session.id,
+        userId: user.id,
+        credentialVersion: user.credentialVersion,
+      },
       data: { updatedAt: new Date() },
     }).catch(() => {});
   }

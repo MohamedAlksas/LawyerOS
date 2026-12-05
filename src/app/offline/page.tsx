@@ -38,14 +38,23 @@ export default function OfflinePage() {
           </p>
         </div>
 
-        <button
-          type="button"
-          data-testid="error-retry-button"
-          onClick={() => window.location.reload()}
-          className="w-full py-2.5 px-4 bg-[#14566B] hover:bg-[#0F4354] text-white font-medium rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px]"
-        >
-          إعادة المحاولة
-        </button>
+        <div className="space-y-2.5">
+          <button
+            type="button"
+            data-testid="error-retry-button"
+            onClick={() => window.location.reload()}
+            className="w-full py-2.5 px-4 bg-[#14566B] hover:bg-[#0F4354] text-white font-medium rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px]"
+          >
+            إعادة المحاولة
+          </button>
+          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
+          <a
+            href="/"
+            className="w-full py-2.5 px-4 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] border border-[#D5DFE3] font-medium rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] inline-flex items-center justify-center"
+          >
+            العودة إلى الصفحة الرئيسية
+          </a>
+        </div>
       </div>
     </main>
   );

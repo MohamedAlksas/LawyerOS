@@ -57,7 +57,7 @@ export default async function ReferenceSettingsPage() {
   if (slRes.status === 'fulfilled') storageLocations = slRes.value;
   else initialLookupError = true;
 
-  const canWriteSettings = authorize(actor, 'WRITE_CLIENT_DATA') || actor.role === 'OWNER';
+  const canWriteSettings = authorize(actor, 'WRITE_CLIENT_DATA');
 
   return (
     <div className="py-2">

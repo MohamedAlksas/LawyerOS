@@ -32,11 +32,15 @@ export type AuthErrorCode =
 
 export class AuthenticationError extends Error {
   public readonly code: AuthErrorCode;
+  public readonly remainingAttempts?: number;
 
-  constructor(code: AuthErrorCode, message: string) {
+  constructor(code: AuthErrorCode, message: string, remainingAttempts?: number) {
     super(message);
     this.name = 'AuthenticationError';
     this.code = code;
+    if (remainingAttempts !== undefined) {
+      this.remainingAttempts = remainingAttempts;
+    }
   }
 }
 

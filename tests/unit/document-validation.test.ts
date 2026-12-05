@@ -13,6 +13,7 @@ import {
 } from '@/components/documents/document-ui-helpers';
 import {
   parseJsonMutationBody,
+  readBoundedRequestBody,
   verifyDocumentReadOrigin,
   verifyDocumentMutationOrigin,
 } from '@/modules/documents/document-http';
@@ -37,6 +38,7 @@ import {
   releaseBackupFilePins,
   resolveSafeKeyPath,
   resolveSafeStorageRoot,
+  resolveSafeZoneBase,
   sanitizeDisplayFilename,
   updateDocumentMetadataSchema,
 } from '@/modules/documents';
@@ -431,6 +433,9 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
         '/Filespec',
         '/FileAttachment',
         '/URL',
+        '/Named',
+        '/RichMediaExecute',
+        '/GoToDp',
       ]) {
         expect(hasActivePdfFeatures(Buffer.from(`%PDF-1.4\n1 0 obj\n<<${token} 2 0 R>>\nendobj\n`, 'latin1'))).toBe(true);
       }
@@ -764,6 +769,14 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
         expect(internal.code).toBe('INTERNAL_ERROR');
         expect(internal.error).not.toContain('secret db string');
         expect(documentStatusFromErrorCode(internal.code)).toBe(500);
+      }
+
+      const pathErr = documentError(new DocumentStoragePathError('internal /secret/path details'));
+      expect(pathErr.success).toBe(false);
+      if (!pathErr.success) {
+        expect(pathErr.code).toBe('INTERNAL_ERROR');
+        expect(pathErr.error).not.toContain('/secret/path');
+        expect(documentStatusFromErrorCode(pathErr.code)).toBe(500);
       }
     });
 
@@ -1170,6 +1183,62 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
       } finally {
         if (prevRestore === undefined) delete process.env.RESTORE_MODE;
         else process.env.RESTORE_MODE = prevRestore;
+      }
+    });
+
+    it('rejects Windows reserved device names and trailing dots in storage keys', () => {
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-doc-res-'));
+      try {
+        const readyDir = path.join(tmpRoot, 'ready');
+        fs.mkdirSync(readyDir, { recursive: true });
+        for (const badKey of ['v1/2026/12/CON.pdf', 'v1/2026/12/NUL', 'v1/2026/12/file.']) {
+          expect(() => resolveSafeKeyPath(readyDir, badKey, tmpRoot)).toThrow(
+            DocumentStoragePathError
+          );
+        }
+      } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('cancels readBoundedRequestBody reader when consumer aborts early or exceeds maxBytes', async () => {
+      let cancelCount = 0;
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+        },
+        cancel() {
+          cancelCount++;
+        },
+      });
+
+      const gen = readBoundedRequestBody(stream, 1024);
+      const first = await gen.next();
+      expect(first.done).toBe(false);
+      await gen.return(undefined);
+      expect(cancelCount).toBe(1);
+    });
+
+    it('enforces resolveSafeZoneBase for direct callers and atomic link EEXIST in writeReadyBytes', async () => {
+      expect(() => resolveSafeZoneBase('')).toThrow(DocumentStoragePathError);
+      expect(() => resolveSafeZoneBase('bad\0path')).toThrow(DocumentStoragePathError);
+      expect(() => resolveSafeZoneBase(process.cwd())).toThrow(DocumentStoragePathError);
+
+      const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-doc-atomic-'));
+      try {
+        const storage = createLocalDocumentStorage(tmpRoot);
+        const key = 'v1/2026/12/existing.pdf';
+        const firstBytes = Buffer.from('%PDF-1.4\nfirst\n%%EOF\n', 'latin1');
+        const secondBytes = Buffer.from('%PDF-1.4\nsecond\n%%EOF\n', 'latin1');
+
+        await storage.writeReadyBytes(key, firstBytes);
+        await expect(storage.writeReadyBytes(key, secondBytes)).rejects.toThrow(
+          DocumentStoragePathError
+        );
+        const persisted = await storage.readReadyBytes(key);
+        expect(persisted.equals(firstBytes)).toBe(true);
+      } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
       }
     });
   });

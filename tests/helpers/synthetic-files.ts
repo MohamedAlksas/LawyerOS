@@ -92,6 +92,7 @@ export function buildSyntheticPng(
     signature,
     makePngChunk('IHDR', ihdr),
     makePngChunk('IDAT', zlib.deflateSync(rawPixels)),
+    ...(textChunk ? [textChunk] : []),
     makePngChunk('IEND', Buffer.alloc(0)),
   ]);
 }

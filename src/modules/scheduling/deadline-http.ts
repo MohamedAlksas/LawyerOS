@@ -1,5 +1,5 @@
 ﻿import { NextResponse } from 'next/server';
-import { getTrustedOrigins } from '@/lib/auth';
+import { getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
 import { requireActor } from '@/modules/identity/require-actor';
 import type { Actor } from '@/modules/identity/types';
 import { hearingError } from './hearing-errors';
@@ -192,8 +192,16 @@ export async function readSchedulingFromRequest<R>(
         { status: 403, headers: PRIVATE_NO_STORE_HEADERS }
       );
     }
+    const trustedOrigins = getTrustedOrigins();
+    const host = request.headers.get('host');
+    if (host !== null && !isTrustedHostHeader(host, trustedOrigins)) {
+      return NextResponse.json(
+        { success: false, code: 'FORBIDDEN', error: 'غير مصرح بالوصول من هذا المضيف.' },
+        { status: 403, headers: PRIVATE_NO_STORE_HEADERS }
+      );
+    }
     const origin = request.headers.get('origin');
-    if (origin !== null && !getTrustedOrigins().has(origin)) {
+    if (origin !== null && !trustedOrigins.has(origin)) {
       return NextResponse.json(
         { success: false, code: 'FORBIDDEN', error: 'مصدر الطلب غير موثوق.' },
         { status: 403, headers: PRIVATE_NO_STORE_HEADERS }
@@ -222,10 +230,18 @@ export async function writeSchedulingFromRequest<T, R>(
 ) {
   const mapper = options.mapper ?? hearingError;
   try {
+    const trustedOrigins = getTrustedOrigins();
+    const host = request.headers.get('host');
+    if (host !== null && !isTrustedHostHeader(host, trustedOrigins)) {
+      return NextResponse.json(
+        { success: false, code: 'FORBIDDEN', error: 'غير مصرح بالوصول من هذا المضيف.' },
+        { status: 403, headers: PRIVATE_NO_STORE_HEADERS }
+      );
+    }
     const origin = request.headers.get('origin');
     if (
       !origin ||
-      !getTrustedOrigins().has(origin) ||
+      !trustedOrigins.has(origin) ||
       isCrossSiteRequest(request)
     ) {
       return NextResponse.json(

@@ -1,5 +1,6 @@
 'use server';
 
+import { revalidatePath } from 'next/cache';
 import { verifyActionSecurity } from '@/modules/identity/action-security';
 import { AuthenticationError, AuthorizationError, Actor } from '@/modules/identity/types';
 import {
@@ -248,12 +249,23 @@ function handleActionError(error: unknown): ActionResult<never> {
   };
 }
 
+function safeRevalidatePath(path: string, type?: 'page' | 'layout'): void {
+  try {
+    revalidatePath(path, type);
+  } catch {
+    // Ignore outside Next.js request context (e.g. unit/integration tests)
+  }
+}
+
 export async function openMatterAction(
   input: OpenMatterInput
 ): Promise<ActionResult<OpenMatterResult>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await openMatter(actor, input);
+    safeRevalidatePath('/matters');
+    safeRevalidatePath(`/matters/${data.matter.id}`);
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -266,6 +278,9 @@ export async function updateMatterAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await updateMatter(actor, input);
+    safeRevalidatePath('/matters');
+    safeRevalidatePath(`/matters/${data.matter.id}`);
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -278,6 +293,8 @@ export async function linkMatterPartyAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await linkMatterParty(actor, input);
+    safeRevalidatePath(`/matters/${input.matterId}`);
+    safeRevalidatePath('/matters');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -290,6 +307,8 @@ export async function updateMatterPartyAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await updateMatterParty(actor, input);
+    safeRevalidatePath(`/matters/${input.matterId}`);
+    safeRevalidatePath('/matters');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -302,6 +321,8 @@ export async function unlinkMatterPartyAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     await unlinkMatterParty(actor, input);
+    safeRevalidatePath(`/matters/${input.matterId}`);
+    safeRevalidatePath('/matters');
     return { success: true, data: { success: true } };
   } catch (error) {
     return handleActionError(error);
@@ -314,6 +335,9 @@ export async function addProceedingAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await addProceeding(actor, input);
+    safeRevalidatePath(`/matters/${data.matterId}`);
+    safeRevalidatePath('/matters');
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -326,6 +350,9 @@ export async function updateProceedingAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await updateProceeding(actor, input);
+    safeRevalidatePath(`/matters/${data.matterId}`);
+    safeRevalidatePath(`/matters/${data.matterId}/proceedings/${data.id}`);
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -338,6 +365,9 @@ export async function linkProceedingPartyAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await linkProceedingParty(actor, input);
+    safeRevalidatePath('/matters', 'layout');
+    safeRevalidatePath('/matters');
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -350,6 +380,9 @@ export async function unlinkProceedingPartyAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     await unlinkProceedingParty(actor, input);
+    safeRevalidatePath('/matters', 'layout');
+    safeRevalidatePath('/matters');
+    safeRevalidatePath('/search');
     return { success: true, data: { success: true } };
   } catch (error) {
     return handleActionError(error);
@@ -362,6 +395,7 @@ export async function linkMatterAuthorizationAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await linkMatterAuthorization(actor, input);
+    safeRevalidatePath(`/matters/${input.matterId}`);
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -374,6 +408,7 @@ export async function unlinkMatterAuthorizationAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     await unlinkMatterAuthorization(actor, input);
+    safeRevalidatePath(`/matters/${input.matterId}`);
     return { success: true, data: { success: true } };
   } catch (error) {
     return handleActionError(error);
@@ -452,6 +487,9 @@ export async function archiveMatterAction(
   try {
     const actor = await verifyLifecycleActor(originatingActorId);
     const data = await archiveMatter(actor, input);
+    safeRevalidatePath('/matters');
+    safeRevalidatePath(`/matters/${input.matterId}`);
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -465,6 +503,9 @@ export async function reopenMatterAction(
   try {
     const actor = await verifyLifecycleActor(originatingActorId);
     const data = await reopenMatter(actor, input);
+    safeRevalidatePath('/matters');
+    safeRevalidatePath(`/matters/${input.matterId}`);
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -478,6 +519,10 @@ export async function archiveProceedingAction(
   try {
     const actor = await verifyLifecycleActor(originatingActorId);
     const data = await archiveProceeding(actor, input);
+    safeRevalidatePath('/matters');
+    safeRevalidatePath(`/matters/${input.matterId}`);
+    safeRevalidatePath(`/matters/${input.matterId}/proceedings/${input.proceedingId}`);
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -491,6 +536,10 @@ export async function reopenProceedingAction(
   try {
     const actor = await verifyLifecycleActor(originatingActorId);
     const data = await reopenProceeding(actor, input);
+    safeRevalidatePath('/matters');
+    safeRevalidatePath(`/matters/${input.matterId}`);
+    safeRevalidatePath(`/matters/${input.matterId}/proceedings/${input.proceedingId}`);
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);

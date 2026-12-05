@@ -6,14 +6,13 @@ import {
   useCanLeavePage,
 } from '@/components/navigation-guard';
 import type {
-  DocumentActionResult,
   DocumentDTO,
   DocumentType,
-  ListDocumentsResult,
 } from '@/modules/documents/document-types';
+import { searchDocumentsAction } from '@/modules/documents/actions';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
-import { isAuthFailureResponse } from '@/components/matters/matter-ui-types';
+import { isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import {
   EmptyStateContainer,
   ErrorContainer,
@@ -162,6 +161,18 @@ export function DocumentsView({
     prevInitialProps.matterId !== (initialFilters.matterId ?? '') ||
     prevInitialProps.partyId !== (initialFilters.partyId ?? '')
   ) {
+    const serverFiltersChanged =
+      prevInitialProps.q !== (initialFilters.q ?? '') ||
+      prevInitialProps.documentType !== (initialFilters.documentType ?? '') ||
+      prevInitialProps.matterId !== (initialFilters.matterId ?? '') ||
+      prevInitialProps.partyId !== (initialFilters.partyId ?? '');
+    const hasActiveClientFilters =
+      appliedFilters.q !== (initialFilters.q ?? '').trim() ||
+      appliedFilters.documentType !== (initialFilters.documentType ?? '') ||
+      appliedFilters.matterId !== (initialFilters.matterId ?? '') ||
+      appliedFilters.partyId !== (initialFilters.partyId ?? '') ||
+      page !== initialPage;
+
     setPrevInitialProps({
       initialDocuments,
       initialTotal,
@@ -173,21 +184,26 @@ export function DocumentsView({
       matterId: initialFilters.matterId ?? '',
       partyId: initialFilters.partyId ?? '',
     });
-    setDocuments(initialDocuments);
-    setTotal(initialTotal);
-    setPage(initialPage);
-    setTotalPages(initialTotalPages);
-    setLoadError(initialError ?? null);
-    setQuery(initialFilters.q ?? '');
-    setSelectedType(initialFilters.documentType ?? '');
-    setSelectedMatterId(initialFilters.matterId ?? '');
-    setSelectedPartyId(initialFilters.partyId ?? '');
-    setAppliedFilters({
-      q: (initialFilters.q ?? '').trim(),
-      documentType: initialFilters.documentType ?? '',
-      matterId: initialFilters.matterId ?? '',
-      partyId: initialFilters.partyId ?? '',
-    });
+
+    if (serverFiltersChanged || !hasActiveClientFilters) {
+      setDocuments(initialDocuments);
+      setTotal(initialTotal);
+      setPage(initialPage);
+      setTotalPages(initialTotalPages);
+      setLoadError(initialError ?? null);
+      if (serverFiltersChanged) {
+        setQuery(initialFilters.q ?? '');
+        setSelectedType(initialFilters.documentType ?? '');
+        setSelectedMatterId(initialFilters.matterId ?? '');
+        setSelectedPartyId(initialFilters.partyId ?? '');
+        setAppliedFilters({
+          q: (initialFilters.q ?? '').trim(),
+          documentType: initialFilters.documentType ?? '',
+          matterId: initialFilters.matterId ?? '',
+          partyId: initialFilters.partyId ?? '',
+        });
+      }
+    }
   }
 
   const documentsRef = useRef<DocumentDTO[]>(initialDocuments);
@@ -214,34 +230,24 @@ export function DocumentsView({
     setLoadError(null);
 
     try {
-      const sp = new URLSearchParams();
       const trimmedQ = filters.q.trim();
-      if (trimmedQ) sp.set('q', trimmedQ);
-      if (filters.documentType) sp.set('documentType', filters.documentType);
-      if (filters.matterId) sp.set('matterId', filters.matterId);
-      if (filters.partyId) sp.set('partyId', filters.partyId);
-      sp.set('page', String(targetPage));
-      sp.set('limit', String(PAGE_SIZE));
-
-      const res = await fetch(`/api/documents?${sp.toString()}`, {
-        cache: 'no-store',
-        signal: controller.signal,
+      const body = await searchDocumentsAction({
+        ...(trimmedQ ? { q: trimmedQ } : {}),
+        ...(filters.documentType ? { documentType: filters.documentType as DocumentType } : {}),
+        ...(filters.matterId ? { matterId: filters.matterId } : {}),
+        ...(filters.partyId ? { partyId: filters.partyId } : {}),
+        page: targetPage,
+        limit: PAGE_SIZE,
       });
 
-      const body = (await res.json().catch(() => null)) as
-        | DocumentActionResult<ListDocumentsResult>
-        | null;
+      if (controller.signal.aborted || seq !== reqSeqRef.current) return;
 
-      if (isAuthFailureResponse(res, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
+      if (!body.success && isAuthRecoveryCode(body.code) && typeof window !== 'undefined') {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
       }
 
-      if (seq !== reqSeqRef.current) return;
-
-      if (!res.ok || !body || !body.success) {
-        throw new Error(
-          body && !body.success ? body.error : 'تعذر تحميل قائمة المستندات من الخادم.'
-        );
+      if (!body.success) {
+        throw new Error(body.error || 'تعذر تحميل قائمة المستندات من الخادم.');
       }
 
       const applied = { ...filters, q: trimmedQ };

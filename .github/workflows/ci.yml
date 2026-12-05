@@ -155,7 +155,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep in sync with test:e2e:tXX scripts in package.json (t03..t13)
+        # Keep in sync with test:e2e:tXX scripts in package.json (t03..t14)
         include:
           - shard: t03-t05
             suites: t03 t04 t05
@@ -163,8 +163,8 @@ jobs:
             suites: t06 t07 t08
           - shard: t09-t11
             suites: t09 t10 t11
-          - shard: t12-t13
-            suites: t12 t13
+          - shard: t12-t14
+            suites: t12 t13 t14
     services:
       postgres:
         image: postgres:16.8-alpine
@@ -226,12 +226,16 @@ jobs:
       - name: Run Playwright E2E shard (${{ matrix.shard }})
         shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          status=0
           for suite in ${{ matrix.suites }}; do
             echo "::group::E2E suite ${suite}"
-            npm run "test:e2e:${suite}"
+            if ! npm run "test:e2e:${suite}"; then
+              status=1
+            fi
             echo "::endgroup::"
           done
+          exit "$status"
 
       - name: Upload Playwright failure artifacts
         if: ${{ !cancelled() && failure() }}

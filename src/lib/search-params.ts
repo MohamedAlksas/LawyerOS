@@ -11,15 +11,17 @@ export function readParam(
 ): string | undefined {
   const value = params instanceof URLSearchParams
     ? params.getAll(name)
-    : params[name];
+    : Object.hasOwn(params, name)
+      ? params[name]
+      : undefined;
   if (typeof value === 'string') return value;
   return value?.length === 1 ? value[0] : undefined;
 }
 
 function boundedNumber(value: string | undefined, fallback: number, max: number): number {
-  return value && /^\d+$/.test(value)
-    ? Math.min(max, Math.max(1, Number(value)))
-    : fallback;
+  if (!value || !/^\d+$/.test(value)) return fallback;
+  const parsed = Number(value);
+  return parsed >= 1 ? Math.min(max, parsed) : fallback;
 }
 
 export function unifiedSearchFilters(read: ReadParam) {

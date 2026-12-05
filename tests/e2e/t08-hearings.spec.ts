@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
+import { deleteAuditEventsForTest } from '../helpers/test-db';
 import { seedT04Owner, deleteT04Owner, T04Owner, signInWithTotp } from '../helpers/t04-auth';
 import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
@@ -92,7 +93,7 @@ test.describe('T08 Hearings & Adjournments E2E Tests @t08', () => {
     await cleanupReferenceFixtures(prisma, { courtIds: createdCourtIds });
 
     if (owner?.id) {
-      await prisma.auditEvent.deleteMany({ where: { userId: owner.id } });
+      await deleteAuditEventsForTest(prisma, { userId: owner.id });
       await prisma.idempotencyRecord.deleteMany({ where: { actorId: owner.id } });
       await deleteT04Owner(owner.id);
     }

@@ -24,8 +24,9 @@ Git delivery contract (required):
 "@
     $marker = '```text' + "`n"
     $normalized = $body.Replace("`r`n", "`n")
-    if (-not $normalized.Contains($marker)) { throw ('Missing prompt fence: ' + $taskId) }
-    $normalized = $normalized.Replace($marker, $marker + $contract.Replace("`r`n", "`n") + "`n")
+    $idx = $normalized.IndexOf($marker)
+    if ($idx -lt 0) { throw ('Missing prompt fence: ' + $taskId) }
+    $normalized = $normalized.Insert($idx + $marker.Length, $contract.Replace("`r`n", "`n") + "`n")
     $normalized = $normalized.Replace('real base commit', 'actual base commit or recorded snapshot')
     [System.IO.File]::WriteAllText($taskPath, $normalized, [System.Text.UTF8Encoding]::new($false))
 }

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getTrustedOrigins } from '@/lib/auth';
+import { getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
 import { requireActor } from '@/modules/identity/require-actor';
 import type { Actor } from '@/modules/identity/types';
 import { financeError } from './finance-errors';
@@ -28,6 +28,7 @@ export function statusFromFinanceErrorCode(code: string | undefined): number {
       'IDEMPOTENCY_CONCURRENT_CONFLICT',
       'IMMUTABLE_POSTED_RECORD',
       'EXCESS_OVERPAYMENT',
+      'INSUFFICIENT_ADVANCE',
       'ALREADY_POSTED',
       'MATTER_ARCHIVED',
       'UNSUPPORTED_TRANSITION',
@@ -65,8 +66,16 @@ export function verifyFinanceReadOrigin(request: Request): NextResponse | null {
       { status: 403, headers: FINANCE_NO_STORE_HEADERS }
     );
   }
+  const trustedOrigins = getTrustedOrigins();
+  const host = request.headers.get('host');
+  if (host !== null && !isTrustedHostHeader(host, trustedOrigins)) {
+    return NextResponse.json(
+      { success: false, code: 'FORBIDDEN', error: 'غير مصرح بالوصول من هذا المضيف.' },
+      { status: 403, headers: FINANCE_NO_STORE_HEADERS }
+    );
+  }
   const origin = request.headers.get('origin');
-  if (origin !== null && !getTrustedOrigins().has(origin)) {
+  if (origin !== null && !trustedOrigins.has(origin)) {
     return NextResponse.json(
       { success: false, code: 'FORBIDDEN', error: 'مصدر الطلب غير موثوق.' },
       { status: 403, headers: FINANCE_NO_STORE_HEADERS }
@@ -76,8 +85,16 @@ export function verifyFinanceReadOrigin(request: Request): NextResponse | null {
 }
 
 export function verifyFinanceMutationOrigin(request: Request): NextResponse | null {
+  const trustedOrigins = getTrustedOrigins();
+  const host = request.headers.get('host');
+  if (host !== null && !isTrustedHostHeader(host, trustedOrigins)) {
+    return NextResponse.json(
+      { success: false, code: 'FORBIDDEN', error: 'غير مصرح بالوصول من هذا المضيف.' },
+      { status: 403, headers: FINANCE_NO_STORE_HEADERS }
+    );
+  }
   const origin = request.headers.get('origin');
-  if (!origin || !getTrustedOrigins().has(origin) || isCrossSiteRequest(request)) {
+  if (!origin || !trustedOrigins.has(origin) || isCrossSiteRequest(request)) {
     return NextResponse.json(
       { success: false, code: 'FORBIDDEN', error: 'مصدر الطلب غير موثوق.' },
       { status: 403, headers: FINANCE_NO_STORE_HEADERS }

@@ -790,6 +790,31 @@ describe('Environment validation (src/lib/env.ts)', () => {
       expect(() =>
         validateEnv({ ...validSyntheticEnv, WORKER_POLL_INTERVAL_MS: '999999999' })
       ).toThrowError(EnvironmentValidationError);
+
+      // Duplicate trimmed JSON key IDs in PARTY_IDENTITY_PREVIOUS_KEYS rejected
+      expect(() =>
+        validateEnv({
+          ...validSyntheticEnv,
+          PARTY_IDENTITY_PREVIOUS_KEYS: JSON.stringify({
+            v1: validBase64Key,
+            ' v1 ': validHexKey,
+          }),
+        })
+      ).toThrowError(EnvironmentValidationError);
+
+      // Empty string WORKER_POLL_INTERVAL_MS behaves as unset (undefined)
+      expect(
+        validateEnv({
+          ...validSyntheticEnv,
+          WORKER_POLL_INTERVAL_MS: '',
+        }).WORKER_POLL_INTERVAL_MS
+      ).toBeUndefined();
+      expect(
+        validateEnv({
+          ...validSyntheticEnv,
+          WORKER_POLL_INTERVAL_MS: '   ',
+        }).WORKER_POLL_INTERVAL_MS
+      ).toBeUndefined();
     });
   });
 });
