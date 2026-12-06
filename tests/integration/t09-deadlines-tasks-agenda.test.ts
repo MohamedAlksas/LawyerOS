@@ -68,7 +68,7 @@ import {
   setupTestEncryptionKeys,
 } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
-import { createDedicatedTestDatabase } from '../helpers/test-db';
+import { createDedicatedTestDatabase, deleteAuditEventsForTest } from '../helpers/test-db';
 
 function runPrismaMigrateDeploy(dbUrl: string, schema?: string) {
   const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
@@ -195,8 +195,9 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
   afterAll(async () => {
     if (createdStandaloneTaskIds.length > 0) {
       await prisma.task.deleteMany({ where: { id: { in: createdStandaloneTaskIds } } });
-      await prisma.auditEvent.deleteMany({
-        where: { entityType: 'Task', entityId: { in: createdStandaloneTaskIds } },
+      await deleteAuditEventsForTest(prisma, {
+        entityType: 'Task',
+        entityId: { in: createdStandaloneTaskIds },
       });
     }
     if (createdMatterIds.length > 0) {
@@ -210,8 +211,9 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
         await prisma.jobRun.deleteMany({
           where: { sourceType: 'Deadline', sourceId: { in: deadlineIds } },
         });
-        await prisma.auditEvent.deleteMany({
-          where: { entityType: 'Deadline', entityId: { in: deadlineIds } },
+        await deleteAuditEventsForTest(prisma, {
+          entityType: 'Deadline',
+          entityId: { in: deadlineIds },
         });
       }
       const taskIds = (
@@ -221,8 +223,9 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
         })
       ).map((t) => t.id);
       if (taskIds.length > 0) {
-        await prisma.auditEvent.deleteMany({
-          where: { entityType: 'Task', entityId: { in: taskIds } },
+        await deleteAuditEventsForTest(prisma, {
+          entityType: 'Task',
+          entityId: { in: taskIds },
         });
       }
     }
@@ -1540,8 +1543,9 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
         await prisma.jobRun.deleteMany({
           where: { sourceType: 'Deadline', sourceId: { in: localDeadlineIds } },
         });
-        await prisma.auditEvent.deleteMany({
-          where: { entityType: 'Deadline', entityId: { in: localDeadlineIds } },
+        await deleteAuditEventsForTest(prisma, {
+          entityType: 'Deadline',
+          entityId: { in: localDeadlineIds },
         });
         await prisma.deadline.deleteMany({ where: { id: { in: localDeadlineIds } } });
       }
@@ -1549,15 +1553,16 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
         await prisma.jobRun.deleteMany({
           where: { sourceType: 'Task', sourceId: { in: localTaskIds } },
         });
-        await prisma.auditEvent.deleteMany({
-          where: { entityType: 'Task', entityId: { in: localTaskIds } },
+        await deleteAuditEventsForTest(prisma, {
+          entityType: 'Task',
+          entityId: { in: localTaskIds },
         });
         await prisma.task.deleteMany({ where: { id: { in: localTaskIds } } });
       }
       if (localMatterId) {
         await cleanupMatterFixtures(prisma, [localMatterId]);
       }
-      await prisma.auditEvent.deleteMany({ where: { userId: { in: [httpOwnerId, httpMaintId] } } });
+      await deleteAuditEventsForTest(prisma, { userId: { in: [httpOwnerId, httpMaintId] } });
       await prisma.idempotencyRecord.deleteMany({ where: { actorId: { in: [httpOwnerId, httpMaintId] } } });
       await prisma.session.deleteMany({ where: { userId: { in: [httpOwnerId, httpMaintId] } } });
       await prisma.twoFactor.deleteMany({ where: { userId: { in: [httpOwnerId, httpMaintId] } } });

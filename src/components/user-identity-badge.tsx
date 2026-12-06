@@ -14,6 +14,7 @@ export function UserIdentityBadge({ user }: { user?: UserInfo | null }) {
   const name = user?.name || 'الأستاذ المحامي';
   const email = user?.email || '';
   const initial = name.trim().charAt(0) || 'م';
+  const isOwner = user?.role === 'OWNER';
   const isMaintainer = user?.role === 'MAINTAINER';
 
   const content = (
@@ -34,14 +35,14 @@ export function UserIdentityBadge({ user }: { user?: UserInfo | null }) {
           </bdi>
         ) : (
           <span className="text-[11px] text-[#4D606A] leading-tight truncate block">
-            {isMaintainer ? 'صيانة النظام' : 'إدارة الحساب'}
+            {isOwner ? 'إدارة الحساب' : isMaintainer ? 'صيانة النظام' : 'جارٍ التحقق...'}
           </span>
         )}
       </div>
     </>
   );
 
-  if (isMaintainer) {
+  if (!isOwner) {
     return (
       <div
         data-testid="user-identity-badge"

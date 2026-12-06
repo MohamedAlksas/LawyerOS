@@ -36,16 +36,19 @@ export function RescheduleHearingModal({
   const draft = useFormDraft<RescheduleHearingInput>(hearingDraftOwner(actorId, 'reschedule', hearing.id), `/matters/${hearing.matterId}/proceedings/${proceedingId}`);
   const pending = useRef(draft.restored);
   const submittingRef = useRef(false);
+  const restored = draft.restored;
   const [initialDate] = useState(() => getCairoTodayDate());
-  const [newHearingDate, setNewHearingDate] = useState(() => draft.restored?.newHearingDate ?? initialDate);
+  const [newHearingDate, setNewHearingDate] = useState(() => restored?.newHearingDate ?? initialDate);
   const [hasSpecificTime, setHasSpecificTime] = useState(() =>
-    Boolean(draft.restored?.newHearingTime ?? hearing.hearingTime)
+    restored ? Boolean(restored.newHearingTime) : Boolean(hearing.hearingTime)
   );
   const [newHearingTime, setNewHearingTime] = useState(
-    () => draft.restored?.newHearingTime ?? hearing.hearingTime ?? ''
+    () => (restored ? (restored.newHearingTime ?? '') : (hearing.hearingTime ?? ''))
   );
-  const [reason, setReason] = useState(() => draft.restored?.reason ?? '');
-  const [locationRoom, setLocationRoom] = useState(() => draft.restored?.locationRoom ?? hearing.locationRoom ?? '');
+  const [reason, setReason] = useState(() => restored?.reason ?? '');
+  const [locationRoom, setLocationRoom] = useState(() =>
+    restored ? (restored.locationRoom ?? '') : (hearing.locationRoom ?? '')
+  );
 
   const [taskChanges, setTaskChanges] = useState(() => draft.restored?.taskChanges ?? []);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -78,6 +81,7 @@ export function RescheduleHearingModal({
     if (isSubmitting) return;
     pending.current = undefined;
     draft.clear();
+    setTaskChanges([]);
     setIsFrozenRetry(false);
     setSessionExpired(false);
     setError(null);

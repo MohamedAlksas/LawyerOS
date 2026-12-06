@@ -288,26 +288,37 @@ function isValidPartyPreviousKeysFormat(raw: string): boolean {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return false;
     }
+    const seenIds = new Set<string>();
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!k.trim() || typeof v !== 'string' || !v.trim() || !isValidPartyIdentityKeyFormat(v)) {
+      const cleanId = k.trim();
+      if (
+        !cleanId ||
+        seenIds.has(cleanId) ||
+        typeof v !== 'string' ||
+        !v.trim() ||
+        !isValidPartyIdentityKeyFormat(v)
+      ) {
         return false;
       }
+      seenIds.add(cleanId);
     }
     return true;
   }
 
+  const seenIds = new Set<string>();
   for (const part of trimmed.split(',')) {
     const entry = part.trim();
-    if (!entry) continue;
+    if (!entry) return false;
     const colonIdx = entry.indexOf(':');
     if (colonIdx <= 0) {
       return false;
     }
     const cleanId = entry.slice(0, colonIdx).trim();
     const keyVal = entry.slice(colonIdx + 1).trim();
-    if (!cleanId || !keyVal || !isValidPartyIdentityKeyFormat(keyVal)) {
+    if (!cleanId || !keyVal || seenIds.has(cleanId) || !isValidPartyIdentityKeyFormat(keyVal)) {
       return false;
     }
+    seenIds.add(cleanId);
   }
   return true;
 }
@@ -353,7 +364,8 @@ const baseEnvSchema = z.object({
     .optional(),
   BETTER_AUTH_SECRET: z
     .string()
-    .refine((val) => val.trim().length >= 32, {
+    .transform((val) => val.trim())
+    .refine((val) => val.length >= 32, {
       message: 'BETTER_AUTH_SECRET must be at least 32 characters',
     }),
   BETTER_AUTH_URL: z
@@ -390,7 +402,10 @@ const baseEnvSchema = z.object({
   TRUSTED_PROXY_IPS: z.string().optional(),
   RESTORE_MODE: z.string().optional(),
   REMINDER_DISPATCH_DISABLED: z.string().optional(),
-  WORKER_POLL_INTERVAL_MS: z.coerce.number().int().min(1000).max(86_400_000).optional(),
+  WORKER_POLL_INTERVAL_MS: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().int().min(1000).max(86_400_000).optional()
+  ),
   DOCUMENTS_STORAGE_ROOT: z.string().trim().min(1).optional(),
   DOCUMENT_SCAN_POLICY_MODE: z
     .enum(['INITIAL_DEFERRED', 'REQUIRED'])
@@ -423,7 +438,7 @@ const baseEnvSchema = z.object({
 
   if (
     env.PARTY_IDENTITY_ENCRYPTION_KEY !== undefined &&
-    env.PARTY_IDENTITY_ENCRYPTION_KEY.trim().length > 0 &&
+    env.PARTY_IDENTITY_ENCRYPTION_KEY.length > 0 &&
     !isValidPartyIdentityKeyFormat(env.PARTY_IDENTITY_ENCRYPTION_KEY)
   ) {
     ctx.addIssue({
@@ -432,6 +447,18 @@ const baseEnvSchema = z.object({
       message:
         'PARTY_IDENTITY_ENCRYPTION_KEY must be a valid 32-byte key encoded as 64 hex characters or canonical 44-character base64.',
     });
+  }
+
+  if (env.PARTY_IDENTITY_KEY_ID !== undefined && env.PARTY_IDENTITY_KEY_ID.length > 0) {
+    const trimmedKeyId = env.PARTY_IDENTITY_KEY_ID.trim();
+    if (!trimmedKeyId || !/^[A-Za-z0-9_-]{1,64}$/.test(trimmedKeyId)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['PARTY_IDENTITY_KEY_ID'],
+        message:
+          'PARTY_IDENTITY_KEY_ID must be 1 to 64 characters using only ASCII letters, digits, underscores, or hyphens.',
+      });
+    }
   }
 
   if (
@@ -546,8 +573,8 @@ export function validateEnv(
       );
     }
 
-    // Check 2: Ensure test database name is a dedicated test database (ending in _test or lawoffice_test)
-    if (!testDbName || (!testDbName.endsWith('_test') && testDbName !== 'lawoffice_test')) {
+    // Check 2: Ensure test database name is a dedicated test database (ending in _test)
+    if (!testDbName || !testDbName.endsWith('_test')) {
       throw new EnvironmentValidationError(
         `Environment validation failed.\nInvalid environment variable(s): TEST_DATABASE_URL\nTEST_DATABASE_URL must point to a dedicated test database (e.g. ending in _test, such as lawoffice_test), but received database '${testDbName || 'unknown'}'.\nConsult .env.example for required configuration. Secret values are redacted.`,
         [],
@@ -562,17 +589,20 @@ export function validateEnv(
   const result = baseEnvSchema.safeParse(effectiveSource);
 
   if (!result.success) {
-    const missingKeys: string[] = [];
-    const invalidKeys: string[] = [];
+    const missingKeySet = new Set<string>();
+    const invalidKeySet = new Set<string>();
 
     for (const issue of result.error.issues) {
       const key = issue.path.join('.');
       if (effectiveSource[key] === undefined) {
-        missingKeys.push(key);
+        missingKeySet.add(key);
       } else {
-        invalidKeys.push(key);
+        invalidKeySet.add(key);
       }
     }
+
+    const missingKeys = Array.from(missingKeySet);
+    const invalidKeys = Array.from(invalidKeySet);
 
     const errorDetails: string[] = [];
     if (missingKeys.length > 0) {
@@ -688,12 +718,12 @@ export function redactErrorMessage(error: unknown, maxLength = 300): string {
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g, '[REDACTED_JWT]')
     // Key-value / JSON secret assignments
     .replace(
-      /("?\b(?:password|passwd|secret|token|api[_-]?key|encryption[_-]?key|auth[_-]?tag|ciphertext|cookie|session[_-]?id)\b"?\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;}\]]+)/gi,
+      /("?\b(?:password|passwd|secret|token|api[_-]?key|encryption[_-]?key|auth[_-]?tag|ciphertext|cookie|session[_-]?id)\b"?\s*[=:]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}\]]+)/gi,
       '$1[REDACTED]'
     )
     // Long hex, 256-bit base64 keys, or raw base64 blobs (keys, encrypted bytes, raw file payloads)
     .replace(/\b[0-9a-fA-F]{32,}\b/g, '[REDACTED_HEX]')
-    .replace(/(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=(?=\s|$|["',;}\]])/g, '[REDACTED_KEY]')
+    .replace(/(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=?(?=\s|$|["',;}\]])/g, '[REDACTED_KEY]')
     .replace(/[A-Za-z0-9+/=_-]{48,}/g, '[REDACTED_BLOB]');
 
   if (!sanitized) {

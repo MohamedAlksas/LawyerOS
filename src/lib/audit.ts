@@ -27,8 +27,54 @@ function sanitizeAuditValue(value: unknown, seen: WeakSet<object>): unknown {
   if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
     return '[REDACTED_BINARY]';
   }
+  if (typeof value === 'function' || typeof value === 'symbol') {
+    return '[REDACTED_NON_JSON]';
+  }
   if (value === undefined) {
     return null;
+  }
+  if (value instanceof Set) {
+    if (seen.has(value)) {
+      return '[CIRCULAR]';
+    }
+    seen.add(value);
+    try {
+      return Array.from(value.values()).map((item) => sanitizeAuditValue(item, seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (value instanceof Map) {
+    if (seen.has(value)) {
+      return '[CIRCULAR]';
+    }
+    seen.add(value);
+    try {
+      return Array.from(value.entries()).map(([k, v]) => {
+        if (typeof k === 'string') {
+          const normalizedKey = k.toLowerCase().replace(/[_-]/g, '');
+          if (isSensitiveAuditKey(normalizedKey)) {
+            return [sanitizeAuditValue(k, seen), '[REDACTED_SECRET]'];
+          }
+          if (normalizedKey === 'identity' && typeof v === 'object' && v !== null && !Array.isArray(v)) {
+            const idObj = v instanceof Map ? Object.fromEntries(v.entries()) : (v as Record<string, unknown>);
+            return [
+              sanitizeAuditValue(k, seen),
+              {
+                identificationType: sanitizeAuditValue(idObj.identificationType, seen),
+                ...(typeof idObj.deleted === 'boolean' ? { deleted: idObj.deleted } : {}),
+              },
+            ];
+          }
+          if (normalizedKey === 'number' && typeof v === 'string') {
+            return [sanitizeAuditValue(k, seen), maskShortOrLongNumber(v)];
+          }
+        }
+        return [sanitizeAuditValue(k, seen), sanitizeAuditValue(v, seen)];
+      });
+    } finally {
+      seen.delete(value);
+    }
   }
   if (Array.isArray(value)) {
     if (seen.has(value)) {
@@ -45,6 +91,42 @@ function sanitizeAuditValue(value: unknown, seen: WeakSet<object>): unknown {
     return sanitizeAuditRecord(value as Record<string, unknown>, seen);
   }
   return value;
+}
+
+function isSensitiveAuditKey(normalizedKey: string): boolean {
+  return (
+    normalizedKey.includes('secret') ||
+    normalizedKey.includes('password') ||
+    normalizedKey.includes('token') ||
+    normalizedKey.includes('encryptionkey') ||
+    normalizedKey.includes('apikey') ||
+    normalizedKey.includes('privatekey') ||
+    normalizedKey.includes('objectkey') ||
+    normalizedKey.includes('quarantinekey') ||
+    normalizedKey.includes('readykey') ||
+    normalizedKey.includes('storagekey') ||
+    normalizedKey.includes('ciphertext') ||
+    normalizedKey.includes('authtag') ||
+    normalizedKey.includes('backupcode') ||
+    normalizedKey.includes('recoverycode') ||
+    normalizedKey.includes('totp') ||
+    normalizedKey.includes('cookie') ||
+    normalizedKey.includes('authorization') ||
+    normalizedKey.includes('nationalid') ||
+    normalizedKey.includes('passport') ||
+    normalizedKey.includes('identificationnumber') ||
+    normalizedKey.includes('identitynumber') ||
+    normalizedKey === 'idnumber' ||
+    normalizedKey === 'otp' ||
+    normalizedKey === 'otpcode' ||
+    normalizedKey === 'iv' ||
+    normalizedKey === 'initializationvector'
+  );
+}
+
+function maskShortOrLongNumber(value: string): string {
+  const chars = Array.from(value);
+  return chars.length < 8 ? '****' : `****${chars.slice(-4).join('')}`;
 }
 
 function sanitizeAuditRecord(
@@ -67,47 +149,23 @@ function sanitizeAuditRecord(
       const normalizedKey = lowerKey.replace(/[_-]/g, '');
 
       // Redact secret keys, passwords, tokens, MFA secrets, auth headers, storage keys, and sensitive identity keys
-      if (
-        normalizedKey.includes('secret') ||
-        normalizedKey.includes('password') ||
-        normalizedKey.includes('token') ||
-        normalizedKey.includes('encryptionkey') ||
-        normalizedKey.includes('apikey') ||
-        normalizedKey.includes('privatekey') ||
-        normalizedKey.includes('objectkey') ||
-        normalizedKey.includes('quarantinekey') ||
-        normalizedKey.includes('readykey') ||
-        normalizedKey.includes('storagekey') ||
-        normalizedKey.includes('ciphertext') ||
-        normalizedKey.includes('authtag') ||
-        normalizedKey.includes('backupcode') ||
-        normalizedKey.includes('recoverycode') ||
-        normalizedKey.includes('totp') ||
-        normalizedKey.includes('cookie') ||
-        normalizedKey.includes('authorization') ||
-        normalizedKey.includes('nationalid') ||
-        normalizedKey.includes('passport') ||
-        normalizedKey.includes('identificationnumber') ||
-        normalizedKey === 'idnumber' ||
-        normalizedKey === 'iv' ||
-        normalizedKey === 'initializationvector'
-      ) {
+      if (isSensitiveAuditKey(normalizedKey)) {
         sanitized[key] = '[REDACTED_SECRET]';
         continue;
       }
 
-      // Keep only the identity document type in audit history.
+      // Keep only the identity document type (and deletion flag when deleting) in audit history.
       if (normalizedKey === 'identity' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
         const idObj = value as Record<string, unknown>;
         sanitized[key] = {
-          identificationType: idObj.identificationType,
+          identificationType: sanitizeAuditValue(idObj.identificationType, seen),
+          ...(typeof idObj.deleted === 'boolean' ? { deleted: idObj.deleted } : {}),
         };
         continue;
       }
 
       if (normalizedKey === 'number' && typeof value === 'string') {
-        const chars = Array.from(value);
-        sanitized[key] = chars.length > 4 ? `****${chars.slice(-4).join('')}` : '****';
+        sanitized[key] = maskShortOrLongNumber(value);
         continue;
       }
 

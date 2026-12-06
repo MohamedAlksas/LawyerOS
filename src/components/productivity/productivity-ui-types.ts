@@ -188,8 +188,9 @@ export function useAccessibleModal(options: {
 
   useEffect(() => {
     if (!isOpen) return;
+    const dialogEl = dialogRef.current;
     const previouslyFocused = document.activeElement as HTMLElement | null;
-    registerModalLayer(layerId, dialogRef.current);
+    registerModalLayer(layerId, dialogEl);
 
     return () => {
       unregisterModalLayer(layerId);
@@ -212,7 +213,7 @@ export function useAccessibleModal(options: {
           } else if (activeModalStack.length > 0) {
             const topElement = activeModalStack[activeModalStack.length - 1].element;
             const firstFocusable = topElement?.querySelector<HTMLElement>(
-              'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
+              'a[href], button:not(:disabled), input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
             );
             if (isFocusableTarget(firstFocusable ?? null)) {
               firstFocusable?.focus();
@@ -269,8 +270,15 @@ export function useAccessibleModal(options: {
       }
 
       if (e.key === 'Tab') {
-        const focusables = dialog.querySelectorAll<HTMLElement>(
-          'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
+        const focusables = Array.from(
+          dialog.querySelectorAll<HTMLElement>(
+            'a[href], button:not(:disabled), input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
+          )
+        ).filter(
+          (el) =>
+            el.closest('[hidden]') === null &&
+            el.getClientRects().length > 0 &&
+            window.getComputedStyle(el).visibility !== 'hidden'
         );
         if (focusables.length === 0) return;
         const first = focusables[0];

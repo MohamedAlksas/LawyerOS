@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿#requires -Version 7.0
+$ErrorActionPreference = 'Stop'
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $taskIds = @('T01','T02','T03','T04','T05','T06','T07','T08','T09','T10','T11','T12','T13','T14','T15a','T15b','T15c','T16','T17','T18','T19','T20','T21')
 $agencyRouting = [System.IO.File]::ReadAllText((Join-Path $projectRoot 'docs/AGENCY_AGENT_ROUTING.json')) | ConvertFrom-Json -AsHashtable

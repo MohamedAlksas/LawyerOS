@@ -182,7 +182,9 @@ export function HearingResultClient({
   const [correctionReason, setCorrectionReason] = useState(correctionDraft.restored?.reason ?? '');
   const [correctedDecision, setCorrectedDecision] = useState(correctionDraft.restored?.decision ?? '');
   const [correctedDecisionDocumentId, setCorrectedDecisionDocumentId] = useState(
-    correctionDraft.restored?.decisionDocumentId ?? initialLatestResult?.decisionDocumentId ?? ''
+    correctionDraft.restored?.decisionDocumentId !== undefined
+      ? correctionDraft.restored.decisionDocumentId ?? ''
+      : initialLatestResult?.decisionDocumentId ?? ''
   );
   const [correctionSubmitting, setCorrectionSubmitting] = useState(false);
   const [correctionFrozen, setCorrectionFrozen] = useState(Boolean(correctionDraft.restored));
@@ -222,14 +224,26 @@ export function HearingResultClient({
 
   const handleRemoveTask = (taskId: string) => {
     setTasks((prev) => prev.filter((t) => t.id !== taskId));
+    if (validationField === 'tasks') {
+      setValidationField(null);
+      setValidationError(null);
+    }
   };
 
   const handleUpdateTaskTitle = (taskId: string, title: string) => {
     setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, title } : t)));
+    if (validationField === 'tasks') {
+      setValidationField(null);
+      setValidationError(null);
+    }
   };
 
   const handleUpdateTaskDue = (taskId: string, dueDate: string) => {
     setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, dueDate } : t)));
+    if (validationField === 'tasks') {
+      setValidationField(null);
+      setValidationError(null);
+    }
   };
 
   const handleStartNewResult = () => {
@@ -284,7 +298,7 @@ export function HearingResultClient({
         ...(canReadDocuments ? { decisionDocumentId: decisionDocumentId || null } : {}),
         nextDateDisposition,
         nextHearing: nextDateDisposition === 'KNOWN'
-          ? { hearingDate: nextHearingDate, hearingTime: nextHearingTime || null, courtName, circuit }
+          ? { hearingDate: nextHearingDate, hearingTime: nextHearingTime || null }
           : null,
         tasks: tasks.map(({ title, dueDate, priority }) => ({ title: title.trim(), dueDate: dueDate || null, priority })),
         idempotencyKey: generateClientRequestId('res'),
@@ -300,6 +314,7 @@ export function HearingResultClient({
     setIsSubmitting(true);
     try {
       const response = await saveHearing<RecordHearingResultResult>(`${endpoint}/result`, pendingResult.current);
+      if (!isMountedRef.current) return;
       if (!response.success) {
         if (isAuthRecoveryCode(response.code)) {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
@@ -335,11 +350,15 @@ export function HearingResultClient({
       if (savedNext) setLinkedNext({ id: savedNext.id, date: savedNext.hearingDate, status: savedNext.status });
       router.refresh();
     } catch {
-      setIsFrozenRetry(true);
-      setUncertaintyError(unknownOutcome);
+      if (isMountedRef.current) {
+        setIsFrozenRetry(true);
+        setUncertaintyError(unknownOutcome);
+      }
     } finally {
       submitResultRef.current = false;
-      setIsSubmitting(false);
+      if (isMountedRef.current) {
+        setIsSubmitting(false);
+      }
     }
   };
 
@@ -372,6 +391,7 @@ export function HearingResultClient({
     setCorrectionSubmitting(true);
     try {
       const response = await saveHearing<HearingResultDTO>(`${endpoint}/correct`, pendingCorrection.current);
+      if (!isMountedRef.current) return;
       if (!response.success) {
         if (isAuthRecoveryCode(response.code)) {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
@@ -402,11 +422,15 @@ export function HearingResultClient({
       });
       router.refresh();
     } catch {
-      setCorrectionFrozen(true);
-      setCorrectionError(unknownOutcome);
+      if (isMountedRef.current) {
+        setCorrectionFrozen(true);
+        setCorrectionError(unknownOutcome);
+      }
     } finally {
       submitCorrectionRef.current = false;
-      setCorrectionSubmitting(false);
+      if (isMountedRef.current) {
+        setCorrectionSubmitting(false);
+      }
     }
   };
 
@@ -442,6 +466,7 @@ export function HearingResultClient({
         }
         return;
       }
+      if (!isMountedRef.current) return;
       if (!res.ok || !body || !body.success) {
         setDocsError(
           (body && !body.success && body.error) || 'تعذر تحميل مستندات الملف الجاهزة من الخادم.'
@@ -508,18 +533,18 @@ export function HearingResultClient({
     <div className="max-w-3xl mx-auto space-y-6 pb-12" dir="rtl" lang="ar-EG">
       {/* Navigation Breadcrumb */}
       <nav aria-label="مسار التنقل" className="text-xs text-[#4D606A] flex items-center gap-1.5 flex-wrap">
-        <Link href={`/matters/${matterId}`} className="hover:text-[#14566B] hover:underline font-mono">
+        <Link href={`/matters/${matterId}`} className="hover:text-[#14566B] hover:underline font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
           <bdi dir="ltr">{matterFileCode}</bdi>
         </Link>
         <span aria-hidden="true">/</span>
         <Link
           href={`/matters/${matterId}/proceedings/${proceedingId}`}
-          className="hover:text-[#14566B] hover:underline"
+          className="hover:text-[#14566B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded"
         >
           القيد القضائي
         </Link>
         <span aria-hidden="true">/</span>
-        <Link href={`/hearings/${hearingId}`} className="hover:text-[#14566B] hover:underline">
+        <Link href={`/hearings/${hearingId}`} className="hover:text-[#14566B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
           جلسة {formatHearingDateDisplay(hearingDate)}
         </Link>
         <span aria-hidden="true">/</span>
@@ -704,7 +729,7 @@ export function HearingResultClient({
           <div className="pt-1 flex flex-wrap gap-2">
             <Link
               href={`/hearings/${hearingId}`}
-              className="px-3 py-1.5 bg-emerald-700 text-white rounded-[4px] text-xs font-bold min-h-[44px] inline-flex items-center"
+              className="px-3 py-1.5 bg-emerald-700 text-white rounded-[4px] text-xs font-bold min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-1"
             >
               عرض تفاصيل الجلسة
             </Link>
@@ -721,7 +746,7 @@ export function HearingResultClient({
                   setCorrectedDecision(latestResult.decisionText || savedDecision);
                   setCorrectedDecisionDocumentId(latestResult.decisionDocumentId ?? '');
                 }}
-                className="px-3 py-1.5 bg-white border border-emerald-700 text-emerald-900 rounded-[4px] text-xs font-bold min-h-[44px] inline-flex items-center"
+                className="px-3 py-1.5 bg-white border border-emerald-700 text-emerald-900 rounded-[4px] text-xs font-bold min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
               >
                 تصحيح النتيجة المسجلة
               </button>
@@ -731,11 +756,11 @@ export function HearingResultClient({
       )}
       {linkedNext && (
         <div className="rounded-[8px] border border-[#D5DFE3] bg-white p-4 text-sm flex flex-wrap items-center gap-2">
-          <Link href={`/hearings/${linkedNext.id}`} data-testid="linked-next-hearing" className="font-bold text-[#14566B] underline inline-flex items-center min-h-[44px]">
+          <Link href={`/hearings/${linkedNext.id}`} data-testid="linked-next-hearing" className="font-bold text-[#14566B] underline inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
             الجلسة المرتبطة {formatHearingDateDisplay(linkedNext.date)} ({HEARING_STATUS_LABELS[linkedNext.status]})
           </Link>
           <span aria-hidden="true">·</span>
-          <Link href={`/matters/${matterId}/proceedings/${proceedingId}`} className="text-[#14566B] underline inline-flex items-center min-h-[44px]">
+          <Link href={`/matters/${matterId}/proceedings/${proceedingId}`} className="text-[#14566B] underline inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
             عرض الموعد أو تغييره من القيد
           </Link>
         </div>

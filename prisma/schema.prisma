@@ -150,6 +150,7 @@ model Party {
   primaryPhone            String?
   primaryPhoneNormalized  String?
   additionalPhones        String[]            @default([])
+  additionalPhonesNormalized String[]         @default([])
   email                   String?
   address                 String?
   notes                   String?
@@ -170,6 +171,7 @@ model Party {
 
   @@index([nameNormalized])
   @@index([primaryPhoneNormalized])
+  @@index([additionalPhonesNormalized], type: Gin)
   @@index([archivedAt])
   @@map("party")
 }
@@ -367,6 +369,7 @@ model Matter {
   moneyLines      MoneyLine[]
   feeAgreements   FeeAgreement[]
   feeCharges      FeeCharge[]
+  expenses        Expense[]
 
   @@index([status, updatedAt])
   @@index([archivedAt])
@@ -411,6 +414,7 @@ model MatterParty {
   moneyLines        MoneyLine[]
   feeAgreements     FeeAgreement[]
   feeCharges        FeeCharge[]
+  expenses          Expense[]
 
   @@unique([matterId, partyId, role])
   @@index([partyId])
@@ -424,7 +428,9 @@ model Proceeding {
   instance           ProceedingInstance
   parentProceedingId String?
   registerType       String?
+  registerTypeNormalized String?
   circuit            String?
+  circuitNormalized  String?
   numberText         String?
   numberNormalized   String?
   yearLabel          String?
@@ -449,13 +455,15 @@ model Proceeding {
   tasks              Task[]
   deadlines          Deadline[]
   documents          Document[]
+  expenses           Expense[]
 
   @@index([matterId])
   @@index([parentProceedingId])
   @@index([numberText, yearLabel])
-  @@index([numberNormalized, yearLabel])
   @@index([numberNormalized, yearNormalized])
   @@index([courtId, numberNormalized])
+  @@index([circuitNormalized])
+  @@index([registerTypeNormalized])
   @@index([archivedAt])
   @@map("proceeding")
 }
@@ -511,9 +519,10 @@ model OfficeSettings {
 }
 
 model Court {
-  id           String       @id @default(uuid())
-  name         String
-  code         String?
+  id             String       @id @default(uuid())
+  name           String
+  nameNormalized String?
+  code           String?
   circuitTypes String[]     @default([])
   notes        String?
   isActive     Boolean      @default(true)
@@ -526,13 +535,15 @@ model Court {
   proceedings  Proceeding[]
 
   @@index([isActive, name])
+  @@index([nameNormalized])
   @@map("court")
 }
 
 model PracticeArea {
-  id          String   @id @default(uuid())
-  name        String
-  code        String?
+  id             String   @id @default(uuid())
+  name           String
+  nameNormalized String?
+  code           String?
   notes       String?
   isActive    Boolean  @default(true)
   version     Int      @default(1)
@@ -544,13 +555,15 @@ model PracticeArea {
   matters     Matter[]
 
   @@index([isActive, name])
+  @@index([nameNormalized])
   @@map("practice_area")
 }
 
 model StorageLocation {
-  id          String   @id @default(uuid())
-  name        String
-  code        String?
+  id             String   @id @default(uuid())
+  name           String
+  nameNormalized String?
+  code           String?
   notes       String?
   isActive    Boolean  @default(true)
   version     Int      @default(1)
@@ -562,6 +575,7 @@ model StorageLocation {
   matters     Matter[]
 
   @@index([isActive, name])
+  @@index([nameNormalized])
   @@map("storage_location")
 }
 
@@ -975,6 +989,7 @@ model Document {
   hearingResultDecisions HearingResult[]          @relation("HearingResultDecisionDocument")
   deadlineSources        Deadline[]               @relation("DeadlineSourceDocument")
   feeAgreements          FeeAgreement[]           @relation("FeeAgreementDocument")
+  expenses               Expense[]                @relation("ExpenseEvidenceDocument")
 
   @@index([matterId, createdAt])
   @@index([partyId, createdAt])
@@ -1002,6 +1017,7 @@ model DocumentVersion {
   scanPolicyVersion  String?                     @map("scan_policy_version")
   scanCheckedAt      DateTime?                   @db.Timestamptz(3) @map("scan_checked_at")
   scanError          String?                     @map("scan_error")
+  inlinePreviewSafe  Boolean?                    @map("inline_preview_safe")
   createdAt          DateTime                    @default(now()) @db.Timestamptz(3) @map("created_at")
   createdById        String                      @map("created_by_id")
 
@@ -1186,6 +1202,8 @@ model MoneyTransaction {
   adjustmentAllocations MoneyAllocation[]      @relation("AdjustmentTransactionAllocations")
   receipt               Receipt?
   approvedFeeAgreement  FeeAgreement?          @relation("FeeAgreementTransaction")
+  expenses              Expense[]
+  advanceApplicationReversals AdvanceApplication[] @relation("AdvanceApplicationReversalTransaction")
 
   @@index([matterId, transactionDate])
   @@index([kind, status, transactionDate])
@@ -1216,8 +1234,12 @@ model MoneyLine {
   originalLine          MoneyLine?        @relation("MoneyLineOriginal", fields: [originalLineId], references: [id], onDelete: Restrict)
   derivedLines          MoneyLine[]       @relation("MoneyLineOriginal")
   feeCharge             FeeCharge?
+  expense               Expense?
   settlementAllocations MoneyAllocation[] @relation("SettlementAllocations")
   receivableAllocations MoneyAllocation[] @relation("ReceivableAllocations")
+  advanceSourceApplications AdvanceApplication[] @relation("AdvanceSourceCreditLine")
+  advanceDebitApplications  AdvanceApplication[] @relation("AdvanceDebitLine")
+  advanceTargetApplications AdvanceApplication[] @relation("AdvanceTargetLine")
 
   @@index([accountId, transactionId])
   @@index([transactionId])
@@ -1341,4 +1363,83 @@ model Receipt {
   @@index([year, receiptNumber])
   @@index([issuedAt])
   @@map("receipt")
+}
+
+enum ExpenseFunding {
+  LAWYER
+  CLIENT_ADVANCE
+}
+
+enum ExpenseCategory {
+  COURT_FEES
+  BAILIFF_FEES
+  EXPERT_FEES
+  PHOTOCOPY_PRINTING
+  CERTIFICATES_EXTRACTS
+  TRANSPORTATION
+  PUBLICATION_FEES
+  TRANSLATION_FEES
+  OTHER_MATTER_EXPENSE
+}
+
+model Expense {
+  id                  String          @id @default(uuid()) @map("id")
+  expenseGroupId      String          @map("expense_group_id")
+  matterId            String          @map("matter_id")
+  proceedingId        String?         @map("proceeding_id")
+  clientMatterPartyId String          @map("client_matter_party_id")
+  description         String          @map("description")
+  category            ExpenseCategory @map("category")
+  expenseDate         DateTime        @db.Date @map("expense_date")
+  amountPiastres      BigInt          @map("amount_piastres")
+  currency            String          @default("EGP") @map("currency")
+  funding             ExpenseFunding  @map("funding")
+  reimbursable        Boolean         @map("reimbursable")
+  evidenceDocumentId  String?         @map("evidence_document_id")
+  transactionId       String          @map("transaction_id")
+  ledgerLineId        String          @unique @map("ledger_line_id")
+  createdAt           DateTime        @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById         String          @map("created_by_id")
+
+  matter              Matter           @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  proceeding          Proceeding?      @relation(fields: [proceedingId], references: [id], onDelete: Restrict)
+  clientMatterParty   MatterParty      @relation(fields: [clientMatterPartyId], references: [id], onDelete: Restrict)
+  evidenceDocument    Document?        @relation("ExpenseEvidenceDocument", fields: [evidenceDocumentId], references: [id], onDelete: Restrict)
+  transaction         MoneyTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  ledgerLine          MoneyLine        @relation(fields: [ledgerLineId], references: [id], onDelete: Restrict)
+
+  @@unique([expenseGroupId, funding])
+  @@index([matterId, expenseDate])
+  @@index([matterId, clientMatterPartyId])
+  @@index([clientMatterPartyId])
+  @@index([proceedingId])
+  @@index([evidenceDocumentId])
+  @@index([transactionId])
+  @@map("expense")
+}
+
+model AdvanceApplication {
+  id                        String    @id @default(uuid()) @map("id")
+  advanceSourceCreditLineId String    @map("advance_source_credit_line_id")
+  advanceDebitLineId        String    @map("advance_debit_line_id")
+  targetLineId              String    @map("target_line_id")
+  amountPiastres            BigInt    @map("amount_piastres")
+  currency                  String    @default("EGP") @map("currency")
+  reversalOfId              String?   @unique @map("reversal_of_id")
+  reversalTransactionId     String?   @map("reversal_transaction_id")
+  createdAt                 DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById               String    @map("created_by_id")
+
+  advanceSourceCreditLine   MoneyLine @relation("AdvanceSourceCreditLine", fields: [advanceSourceCreditLineId], references: [id], onDelete: Restrict)
+  advanceDebitLine          MoneyLine @relation("AdvanceDebitLine", fields: [advanceDebitLineId], references: [id], onDelete: Restrict)
+  targetLine                MoneyLine @relation("AdvanceTargetLine", fields: [targetLineId], references: [id], onDelete: Restrict)
+  reversalOf                AdvanceApplication?  @relation("AdvanceApplicationReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy                AdvanceApplication?  @relation("AdvanceApplicationReversal")
+  reversalTransaction       MoneyTransaction?    @relation("AdvanceApplicationReversalTransaction", fields: [reversalTransactionId], references: [id], onDelete: Restrict)
+
+  @@index([advanceSourceCreditLineId])
+  @@index([advanceDebitLineId])
+  @@index([targetLineId])
+  @@index([reversalTransactionId])
+  @@map("advance_application")
 }

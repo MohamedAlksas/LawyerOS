@@ -65,6 +65,7 @@ export function MatterListClient({
   sessionId,
 }: MatterListClientProps) {
   const [query, setQuery] = useState('');
+  const [appliedQuery, setAppliedQuery] = useState('');
   const appliedQueryRef = useRef('');
   const [selectedClient, setSelectedClient] = useState<ClientOption>();
   const selectedClientId = selectedClient?.id;
@@ -109,6 +110,27 @@ export function MatterListClient({
     prevInitialProps.initialIncludeArchived !== initialIncludeArchived ||
     prevInitialProps.initialError !== initialError
   ) {
+    const serverFilterChanged =
+      prevInitialProps.initialKind !== initialKind ||
+      prevInitialProps.initialStatus !== initialStatus ||
+      prevInitialProps.initialCourtId !== initialCourtId ||
+      prevInitialProps.initialIncompleteData !== initialIncompleteData ||
+      prevInitialProps.initialIncludeArchived !== initialIncludeArchived ||
+      prevInitialProps.initialPage !== initialPage ||
+      prevInitialProps.initialLimit !== initialLimit;
+    const hasActiveClientFilters = Boolean(
+      appliedQuery.trim() ||
+        query.trim() ||
+        selectedClientId ||
+        view.kind !== initialKind ||
+        view.status !== initialStatus ||
+        view.courtId !== initialCourtId ||
+        view.incompleteData !== initialIncompleteData ||
+        view.includeArchived !== initialIncludeArchived ||
+        view.page !== initialPage ||
+        view.limit !== initialLimit
+    );
+
     setPrevInitialProps({
       initialMatters,
       initialTotal,
@@ -122,19 +144,23 @@ export function MatterListClient({
       initialIncludeArchived,
       initialError,
     });
-    setView({
-      kind: initialKind,
-      status: initialStatus,
-      courtId: initialCourtId,
-      incompleteData: initialIncompleteData,
-      includeArchived: initialIncludeArchived,
-      page: initialPage,
-      limit: initialLimit,
-    });
-    setMatters(initialMatters);
-    setTotalCount(initialTotal);
-    setTotalPages(initialTotalPages);
-    setError(initialError ?? null);
+    if (serverFilterChanged || !hasActiveClientFilters) {
+      if (serverFilterChanged) {
+        setView({
+          kind: initialKind,
+          status: initialStatus,
+          courtId: initialCourtId,
+          incompleteData: initialIncompleteData,
+          includeArchived: initialIncludeArchived,
+          page: initialPage,
+          limit: initialLimit,
+        });
+      }
+      setMatters(initialMatters);
+      setTotalCount(initialTotal);
+      setTotalPages(initialTotalPages);
+      setError(initialError ?? null);
+    }
   }
   const requestGenRef = useRef(0);
   const cancelMatterSearch = useCallback(() => {
@@ -178,12 +204,15 @@ export function MatterListClient({
   const hidePrivateResults = useCallback(() => {
     clearSearchSessionStore();
     cancelMatterSearch();
+    appliedQueryRef.current = '';
+    setAppliedQuery('');
     setQuery('');
     setSelectedClient(undefined);
     setClientsList([]);
     setClientPickerQuery('');
     setMatters([]);
     setTotalCount(0);
+    setTotalPages(1);
     setIsLoading(false);
     closeClientPicker();
     window.dispatchEvent(new Event('lawoffice:recheck-session'));
@@ -290,6 +319,7 @@ export function MatterListClient({
       const saved = readSearchHistory(sessionId);
       const nextQuery = saved?.query ?? '';
       appliedQueryRef.current = nextQuery;
+      setAppliedQuery(nextQuery);
       setQuery(nextQuery);
       setSelectedClient(saved?.client);
       void fetchMatters(nextQuery, filters, saved?.client);
@@ -340,11 +370,12 @@ export function MatterListClient({
       window.removeEventListener('popstate', onHistory);
     };
   }, [cancelClientSearch, cancelMatterSearch, closeClientPicker, fetchClientOptions, fetchMatters, initialCourtId, initialIncludeArchived,
-    initialIncompleteData, initialKind, initialLimit, initialMatters.length, initialPage, initialStatus, sessionId, syncHistory]);
+    initialIncompleteData, initialKind, initialLimit, initialPage, initialStatus, sessionId, syncHistory]);
 
   const handleSearchSubmit = (event: React.FormEvent) => {
     event.preventDefault();
     appliedQueryRef.current = query;
+    setAppliedQuery(query);
     void fetchMatters(query, { ...view, page: 1 }, selectedClient);
   };
 
@@ -377,6 +408,7 @@ export function MatterListClient({
 
   const handleClearFilters = () => {
     appliedQueryRef.current = '';
+    setAppliedQuery('');
     setQuery('');
     setSelectedClient(undefined);
     closeClientPicker();
@@ -738,7 +770,11 @@ export function MatterListClient({
         <ErrorContainer
           title="تعذر تحميل ملفات القضايا"
           message={error}
-          onRetry={() => fetchMatters(query, view, selectedClient)}
+          onRetry={() => {
+            appliedQueryRef.current = query;
+            setAppliedQuery(query);
+            return fetchMatters(query, view, selectedClient);
+          }}
           headingLevel="h2"
         />
       ) : matters.length === 0 ? (

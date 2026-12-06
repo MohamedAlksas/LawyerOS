@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { Actor } from '@/modules/identity/types';
+import { deleteAuditEventsForTest } from './test-db';
 
 export const SYNTHETIC_ENCRYPTION_KEY =
   '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
@@ -109,25 +110,23 @@ export async function cleanupPartyFixtures(
   );
 
   // Clean up associated audit and idempotency records for test cleanliness
-  await prisma.auditEvent.deleteMany({
-    where: {
-      entityType: {
-        in: [
-          'Party',
-          'PARTY',
-          'PartyIdentity',
-          'CommunicationNote',
-          'PowerOfAttorney',
-          'MatterAuthorization',
-          'Document',
-          'DOCUMENT',
-          'DocumentVersion',
-          'UploadAttempt',
-          'BackupFilePin',
-        ],
-      },
-      entityId: { in: allEntityIds },
+  await deleteAuditEventsForTest(prisma, {
+    entityType: {
+      in: [
+        'Party',
+        'PARTY',
+        'PartyIdentity',
+        'CommunicationNote',
+        'PowerOfAttorney',
+        'MatterAuthorization',
+        'Document',
+        'DOCUMENT',
+        'DocumentVersion',
+        'UploadAttempt',
+        'BackupFilePin',
+      ],
     },
+    entityId: { in: allEntityIds },
   });
 
   await prisma.idempotencyRecord.deleteMany({

@@ -65,6 +65,9 @@ import {
   searchProceedingsParamsSchema,
   getPartyMatterAssociationsSchema,
 } from '@/modules/matters/matter-types';
+import { inspectFileContent } from '@/modules/documents/content-validator';
+import { classifyUploadFailure, validateClientFile } from '@/components/documents/document-ui-helpers';
+import { isValidPhoneNumber } from '@/modules/parties/validation';
 import {
   isCrossSiteRequest,
   parseBoundedJsonBody,
@@ -97,7 +100,13 @@ import { bindSearchSession, clearSearchSessionStore, writeSearchHistory } from '
 import { SchedulingValidationError } from '@/modules/scheduling/hearing-types';
 import { financeError } from '@/modules/finance/finance-errors';
 import { applyLineToBucket, emptyBucket } from '@/modules/finance/finance-service';
-import { statusFromFinanceErrorCode } from '@/modules/finance/finance-http';
+import { statusFromFinanceErrorCode, verifyFinanceReadOrigin, verifyFinanceMutationOrigin } from '@/modules/finance/finance-http';
+import { verifyDocumentReadOrigin, verifyDocumentMutationOrigin } from '@/modules/documents/document-http';
+import { readSchedulingFromRequest, writeSchedulingFromRequest } from '@/modules/scheduling/deadline-http';
+import { writeHearingFromRequest } from '@/modules/scheduling/hearing-http';
+import { stripCookiesByName, hasNonEmptyCookie } from '@/modules/identity/cookie-header';
+import { decryptPartyIdentity, getIdentityMaskSuffix, CryptoDecryptionError } from '@/lib/crypto/party-identity';
+import { parseEgpToPiastres, parsePositivePiastres } from '@/lib/egp-money';
 import { confirmDeadlineSchema } from '@/modules/scheduling/deadline-types';
 
 describe('Audit fixes unit regressions', () => {
@@ -423,10 +432,10 @@ describe('Audit fixes unit regressions', () => {
       );
     });
 
-    it('masks short <= 4-char number strings completely in sanitizeAuditPayload', () => {
+    it('masks short < 8-char number strings completely in sanitizeAuditPayload', () => {
       const sanitized = sanitizeAuditPayload({
         number: '123',
-        nested: { number: '1234', longer: { number: '123456' } },
+        nested: { number: '123456', longer: { number: '12345678' } },
       }) as {
         number: string;
         nested: { number: string; longer: { number: string } };
@@ -434,7 +443,7 @@ describe('Audit fixes unit regressions', () => {
 
       expect(sanitized.number).toBe('****');
       expect(sanitized.nested.number).toBe('****');
-      expect(sanitized.nested.longer.number).toBe('****3456');
+      expect(sanitized.nested.longer.number).toBe('****5678');
     });
 
     it('configures page CSP (excluding /api/documents/:id/content) and CORP same-origin in next.config.ts headers()', async () => {
@@ -749,10 +758,15 @@ describe('Audit fixes unit regressions', () => {
 
     it('masks surrogate-pair strings safely in sanitizeAuditPayload without splitting code points', () => {
       const sanitized = sanitizeAuditPayload({
-        number: 'AB😀CD',
+        number: 'ABCD😀EFGH',
       }) as Record<string, unknown>;
-      expect(sanitized.number).toBe('****B😀CD');
-      expect(Number.isNaN((sanitized.number as string).codePointAt(5))).toBe(false);
+      expect(sanitized.number).toBe('****EFGH');
+      expect(Number.isNaN((sanitized.number as string).codePointAt(4))).toBe(false);
+
+      const surrogateTail = sanitizeAuditPayload({
+        number: '12345AB😀',
+      }) as Record<string, unknown>;
+      expect(surrogateTail.number).toBe('****5AB😀');
     });
 
     it('uses hearingDate error key in validateOptionalCalendarTime when fieldName is hearingTime', () => {
@@ -804,6 +818,203 @@ describe('Audit fixes unit regressions', () => {
       expect(b.feeReceivableDebit).toBe(8000n);
       expect(b.feeReceivableCredit).toBe(3000n);
       expect(b.feeReceivableDebit - b.feeReceivableCredit).toBe(5000n);
+    });
+
+    it('preserves identity.deleted boolean, sanitizes Map entries, and sets no-cache on /sw.js', async () => {
+      const auditMap = new Map<string, unknown>([
+        ['password', 'plain-secret'],
+        ['number', '29001011234567'],
+        ['note', 'safe'],
+      ]);
+      const sanitized = sanitizeAuditPayload({
+        identity: {
+          identificationType: 'NATIONAL_ID',
+          deleted: true,
+          number: '29001011234567',
+        },
+        auditMap,
+      }) as Record<string, unknown>;
+
+      expect(sanitized.identity).toEqual({
+        identificationType: 'NATIONAL_ID',
+        deleted: true,
+      });
+      expect(sanitized.auditMap).toEqual([
+        ['password', '[REDACTED_SECRET]'],
+        ['number', '****4567'],
+        ['note', 'safe'],
+      ]);
+
+      const rules = await nextConfig.headers!();
+      const swRule = rules.find((r) => r.source === '/sw.js');
+      expect(swRule?.headers).toContainEqual({ key: 'Cache-Control', value: 'no-cache' });
+    });
+
+    it('strips cookies with whitespace before = and detects trimmed session cookies', () => {
+      const stripSet = new Set(['better-auth.session_token', '__Secure-better-auth.session_token']);
+      const cleaned = stripCookiesByName(
+        'better-auth.two_factor=tf123; better-auth.session_token =sess456; __Secure-better-auth.session_token =sess789',
+        stripSet
+      );
+      expect(cleaned).toBe('better-auth.two_factor=tf123');
+      expect(hasNonEmptyCookie('better-auth.session_token =abc', stripSet)).toBe(true);
+      expect(hasNonEmptyCookie('better-auth.session_token =""', stripSet)).toBe(false);
+    });
+
+    it('rejects untrusted Host headers across finance, document, and scheduling HTTP helpers', async () => {
+      const trustedOrigin = 'http://127.0.0.1:3100';
+      const untrustedHostHeaders = { host: 'evil.example', origin: trustedOrigin };
+
+      expect(
+        verifyFinanceReadOrigin(new Request(`${trustedOrigin}/api/finance`, { headers: untrustedHostHeaders }))?.status
+      ).toBe(403);
+      expect(
+        verifyFinanceMutationOrigin(
+          new Request(`${trustedOrigin}/api/finance/transactions`, { method: 'POST', headers: untrustedHostHeaders })
+        )?.status
+      ).toBe(403);
+      expect(
+        verifyDocumentReadOrigin(new Request(`${trustedOrigin}/api/documents`, { headers: untrustedHostHeaders }))?.status
+      ).toBe(403);
+      expect(
+        verifyDocumentMutationOrigin(
+          new Request(`${trustedOrigin}/api/documents/uploads`, { method: 'POST', headers: untrustedHostHeaders })
+        )?.status
+      ).toBe(403);
+      expect(
+        (
+          await readSchedulingFromRequest(
+            new Request(`${trustedOrigin}/api/deadlines`, { headers: untrustedHostHeaders }),
+            async () => ({})
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await writeSchedulingFromRequest(
+            new Request(`${trustedOrigin}/api/deadlines`, { method: 'POST', headers: untrustedHostHeaders }),
+            async () => ({})
+          )
+        ).status
+      ).toBe(403);
+      expect(
+        (
+          await writeHearingFromRequest(
+            new Request(`${trustedOrigin}/api/scheduling/hearings/h1/result`, {
+              method: 'POST',
+              headers: untrustedHostHeaders,
+            }),
+            'h1',
+            async () => ({})
+          )
+        ).status
+      ).toBe(403);
+    });
+
+    it('redacts Map identity, otp, identitynumber, and fails closed on empty keyId or short multibyte mask', () => {
+      const mapPayload = sanitizeAuditPayload({
+        auditMap: new Map<string, unknown>([
+          ['identity', { identificationType: 'NATIONAL_ID', number: '29901011234567' }],
+          ['otp', '123456'],
+          ['otpCode', '654321'],
+          ['identityNumber', '29901011234567'],
+        ]),
+      }) as { auditMap: Array<[string, unknown]> };
+      expect(mapPayload.auditMap).toEqual([
+        ['identity', { identificationType: 'NATIONAL_ID' }],
+        ['otp', '[REDACTED_SECRET]'],
+        ['otpCode', '[REDACTED_SECRET]'],
+        ['identityNumber', '[REDACTED_SECRET]'],
+      ]);
+
+      expect(() =>
+        decryptPartyIdentity({
+          ciphertext: Buffer.from('12345678', 'utf8').toString('base64'),
+          iv: Buffer.alloc(12).toString('base64'),
+          authTag: Buffer.alloc(16).toString('base64'),
+          partyId: '11111111-1111-4111-8111-111111111111',
+          identificationType: 'NATIONAL_ID',
+          keyId: '   ',
+        })
+      ).toThrowError(CryptoDecryptionError);
+
+      expect(
+        getIdentityMaskSuffix({
+          ciphertext: Buffer.from('أبجدهو', 'utf8').toString('base64'),
+          lastFour: 'جدهو',
+        })
+      ).toBe('');
+      expect(
+        getIdentityMaskSuffix({
+          ciphertext: Buffer.from('أبجدهوزح', 'utf8').toString('base64'),
+          lastFour: 'هوزح',
+        })
+      ).toBe('هوزح');
+    });
+
+    it('keeps advancesReceived and openingAdvanceRefunded order-independent on REVERSAL of REFUND', () => {
+      const b1 = emptyBucket();
+      applyLineToBucket(b1, 'CLIENT_ADVANCE', 'CREDIT', 5000n, 'ADVANCE_RECEIPT');
+      applyLineToBucket(b1, 'CLIENT_ADVANCE', 'DEBIT', 2000n, 'REFUND', 'OPENING_BALANCE');
+      applyLineToBucket(b1, 'CLIENT_ADVANCE', 'CREDIT', 2000n, 'REVERSAL', 'REFUND', 'OPENING_BALANCE');
+      expect(b1.advancesReceived).toBe(5000n);
+      expect(b1.openingAdvanceRefunded).toBe(0n);
+
+      // Reversed iteration order: REVERSAL before REFUND
+      const b2 = emptyBucket();
+      applyLineToBucket(b2, 'CLIENT_ADVANCE', 'CREDIT', 2000n, 'REVERSAL', 'REFUND', 'OPENING_BALANCE');
+      applyLineToBucket(b2, 'CLIENT_ADVANCE', 'DEBIT', 2000n, 'REFUND', 'OPENING_BALANCE');
+      applyLineToBucket(b2, 'CLIENT_ADVANCE', 'CREDIT', 5000n, 'ADVANCE_RECEIPT');
+      expect(b2.advancesReceived).toBe(5000n);
+      expect(b2.openingAdvanceRefunded).toBe(0n);
+    });
+
+    it('strips invisible BiDi marks in parseEgpToPiastres and parsePositivePiastres', () => {
+      expect(parseEgpToPiastres('\u200F1,500.25\u200E')).toBe(150025n);
+      expect(parsePositivePiastres('\u202A5000\u202C')).toBe(5000n);
+    });
+
+    it('rejects oversized JPEG SOF dimensions (> 16384 px) in inspectFileContent', () => {
+      // SOI (FF D8) + SOF0 (FF C0, len=11, P=8, H=20000, W=100, Nf=1, 3 bytes) + SOS (FF DA, len=8) + EOI (FF D9)
+      const buf = Buffer.from([
+        0xff, 0xd8,
+        0xff, 0xc0, 0x00, 0x0b, 0x08, 0x4e, 0x20, 0x00, 0x64, 0x01, 0x01, 0x11, 0x00,
+        0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00,
+        0xff, 0xd9,
+      ]);
+      expect(() =>
+        inspectFileContent(buf, {
+          originalFilename: 'huge.jpg',
+          declaredMime: 'image/jpeg',
+        })
+      ).toThrow();
+    });
+
+    it('strips BiDi marks in isValidPhoneNumber and distinguishes CONCURRENCY_CONFLICT from IDEMPOTENCY_CONCURRENT_CONFLICT', () => {
+      expect(isValidPhoneNumber('\u200F01012345678\u200E')).toBe(true);
+      expect(isValidPhoneNumber('abc')).toBe(false);
+
+      const conc = classifyUploadFailure(
+        409,
+        { success: false, code: 'CONCURRENCY_CONFLICT', error: 'conflict' },
+        'fallback'
+      );
+      expect(conc.status).toBe('INCOMPLETE');
+      expect(conc.isConcurrencyConflict).toBe(true);
+
+      const idemConc = classifyUploadFailure(
+        409,
+        { success: false, code: 'IDEMPOTENCY_CONCURRENT_CONFLICT', error: 'busy' },
+        'fallback'
+      );
+      expect(idemConc.status).toBe('INCOMPLETE');
+      expect(idemConc.isConcurrencyConflict).toBe(false);
+
+      // Bare dot-extension or mismatched extension/MIME fails client validation
+      const barePdf = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], '.pdf', {
+        type: 'application/pdf',
+      });
+      expect(validateClientFile(barePdf)).not.toBeNull();
     });
   });
 });

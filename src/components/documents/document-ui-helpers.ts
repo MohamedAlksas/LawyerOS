@@ -255,19 +255,29 @@ export function resolveDeclaredMime(file: File): string {
   return 'application/octet-stream';
 }
 
+const EXTENSION_EXPECTED_MIME: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+};
+
 /** Returns an Arabic rejection reason, or null when the file may be sent to the server. */
 export function validateClientFile(file: File): string | null {
   if (file.size === 0) return 'الملف فارغ (0 بايت) ولا يمكن رفعه.';
   if (file.size > MAX_DOCUMENT_BYTES) {
     return 'حجم الملف يتجاوز الحد الأقصى المسموح به (25 ميجابايت).';
   }
-  const lower = file.name.toLowerCase();
-  const extensionAllowed = ALLOWED_DOCUMENT_EXTENSIONS.some((ext) => lower.endsWith(ext));
-  const mimeAllowed = (ALLOWED_DOCUMENT_MIMES as readonly string[]).includes(
-    resolveDeclaredMime(file)
-  );
-  if (!extensionAllowed || !mimeAllowed) {
+  const lower = file.name.trim().toLowerCase();
+  const matchedExt = ALLOWED_DOCUMENT_EXTENSIONS.find((ext) => lower.endsWith(ext));
+  const dotIdx = lower.lastIndexOf('.');
+  if (!matchedExt || dotIdx <= 0) {
     return 'صيغة الملف غير مسموحة. الصيغ المسموحة: PDF أو JPEG أو PNG.';
+  }
+  const declared = resolveDeclaredMime(file);
+  const mimeAllowed = (ALLOWED_DOCUMENT_MIMES as readonly string[]).includes(declared);
+  if (!mimeAllowed || EXTENSION_EXPECTED_MIME[matchedExt] !== declared) {
+    return 'صيغة الملف لا تطابق امتداده أو غير مسموحة (المسموح: PDF أو JPEG أو PNG).';
   }
   return null;
 }

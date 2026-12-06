@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import type { DocumentType } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { getAuth, getPrismaClient } from '@/lib/auth';
+import { resolveSafeKeyPath } from '@/modules/documents/document-storage';
 import { getEnv } from '@/lib/env';
 import { IdempotencyPayloadMismatchError } from '@/lib/idempotency';
 import * as identityAuthorize from '@/modules/identity/authorize';
@@ -71,7 +72,7 @@ import {
   setupTestEncryptionKeys,
 } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
-import { createDedicatedTestDatabase } from '../helpers/test-db';
+import { createDedicatedTestDatabase, deleteAuditEventsForTest, deleteHearingResultsForTest } from '../helpers/test-db';
 import { buildSyntheticPdf, buildSyntheticPng } from '../helpers/synthetic-files';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
 
@@ -387,9 +388,7 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
       const actorIds = [owner.id, maintainer.id];
 
       if (createdHearingResultIds.length > 0) {
-        await prisma.hearingResult.deleteMany({
-          where: { id: { in: createdHearingResultIds } },
-        });
+        await deleteHearingResultsForTest(prisma, { id: { in: createdHearingResultIds } });
       }
       if (createdDeadlineIds.length > 0) {
         await prisma.jobRun.deleteMany({
@@ -455,19 +454,17 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
         await prisma.document.deleteMany({ where: { id: { in: allDocIds } } });
       }
 
-      await prisma.auditEvent.deleteMany({
-        where: {
-          OR: [
-            { userId: { in: actorIds } },
-            ...(allDocIds.length > 0 ? [{ entityType: 'Document', entityId: { in: allDocIds } }] : []),
-            ...(createdAttemptIds.length > 0
-              ? [{ entityType: 'UploadAttempt', entityId: { in: createdAttemptIds } }]
-              : []),
-            ...(createdBackupIds.length > 0
-              ? [{ entityType: 'BackupFilePin', entityId: { in: createdBackupIds } }]
-              : []),
-          ],
-        },
+      await deleteAuditEventsForTest(prisma, {
+        OR: [
+          { userId: { in: actorIds } },
+          ...(allDocIds.length > 0 ? [{ entityType: 'Document', entityId: { in: allDocIds } }] : []),
+          ...(createdAttemptIds.length > 0
+            ? [{ entityType: 'UploadAttempt', entityId: { in: createdAttemptIds } }]
+            : []),
+          ...(createdBackupIds.length > 0
+            ? [{ entityType: 'BackupFilePin', entityId: { in: createdBackupIds } }]
+            : []),
+        ],
       });
 
       await prisma.idempotencyRecord.deleteMany({
@@ -3097,7 +3094,10 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
       where: { id: zeroByteReadyDoc.currentVersionId! },
       select: { objectKey: true },
     });
-    await zeroByteStorage.writeReadyBytes(zeroByteVerRow.objectKey, Buffer.alloc(0));
+    await fs.promises.writeFile(
+      resolveSafeKeyPath(zeroByteStorage.readyDir, zeroByteVerRow.objectKey, storageRoot),
+      Buffer.alloc(0)
+    );
     await expect(authorizeDownload(owner, zeroByteReadyDoc.id)).rejects.toThrow(
       DocumentNotFoundError
     );

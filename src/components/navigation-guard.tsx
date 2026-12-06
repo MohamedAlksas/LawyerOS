@@ -3,6 +3,8 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import Link from 'next/link';
 
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 type GuardEntry = { dirty: boolean; pending: boolean };
 const NavigationGuards = createContext<Set<GuardEntry> | null>(null);
 const FormDrafts = createContext<Map<string, unknown> | null>(null);
@@ -25,7 +27,7 @@ export function useFormDraft<T>(ownerId: string, pathname: string) {
   const [restored] = useState(() => drafts?.get(key) as T | undefined);
   const mounted = useRef(false);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
   }, []);
@@ -86,6 +88,22 @@ export function GuardedLink({ onNavigate, ...props }: ComponentProps<typeof Link
     <Link
       {...props}
       onNavigate={(event) => {
+        const href = typeof props.href === 'string' ? props.href : props.href.pathname ?? '';
+        if (typeof window !== 'undefined' && href) {
+          try {
+            const targetUrl = new URL(href, window.location.href);
+            if (
+              targetUrl.origin === window.location.origin &&
+              targetUrl.pathname === window.location.pathname &&
+              targetUrl.search === window.location.search
+            ) {
+              onNavigate?.(event);
+              return;
+            }
+          } catch {
+            // Fall through to standard leave guard check
+          }
+        }
         if (!canLeavePage()) {
           event.preventDefault();
           return;

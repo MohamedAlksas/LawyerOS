@@ -17,17 +17,13 @@ const ALLOWED_EXACT_ROUTES = new Set([
   '/parties/new',
   '/settings/reference',
   '/settings/security',
-  '/settings/security/sessions',
   '/offline',
 ]);
-
-const ALLOWED_PREFIX_ROUTES: string[] = [];
 
 const ALLOWED_PATTERN_ROUTES = [
   new RegExp(`^/documents/${UUID_SEGMENT}$`),
   new RegExp(`^/matters/${UUID_SEGMENT}$`),
   new RegExp(`^/matters/${UUID_SEGMENT}/edit$`),
-  new RegExp(`^/matters/${UUID_SEGMENT}/proceedings$`),
   new RegExp(`^/matters/${UUID_SEGMENT}/proceedings/new$`),
   new RegExp(`^/matters/${UUID_SEGMENT}/proceedings/${UUID_SEGMENT}$`),
   new RegExp(`^/matters/${UUID_SEGMENT}/proceedings/${UUID_SEGMENT}/edit$`),
@@ -101,7 +97,6 @@ export function sanitizeReturnTo(raw: string | null | undefined): string {
 
     const isAllowedRoute =
       ALLOWED_EXACT_ROUTES.has(normalizedPath) ||
-      ALLOWED_PREFIX_ROUTES.some((prefix) => normalizedPath.startsWith(prefix)) ||
       ALLOWED_PATTERN_ROUTES.some((pattern) => pattern.test(normalizedPath));
 
     if (!isAllowedRoute) {

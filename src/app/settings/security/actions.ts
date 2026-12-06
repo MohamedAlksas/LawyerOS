@@ -111,6 +111,14 @@ export async function regenerateBackupCodesAction(
       };
     }
 
+    if (currentPassword.length > 128) {
+      return {
+        success: false,
+        code: 'INVALID_PASSWORD',
+        message: 'كلمة المرور الحالية غير صالحة.',
+      };
+    }
+
     const actor = await verifyActionSecurity('MANAGE_SECURITY');
     const freshBackupCodes = await regenerateRecoveryCodes(actor, currentPassword);
 
@@ -130,21 +138,19 @@ export async function regenerateBackupCodesAction(
         };
       }
       if (err.code === 'INVALID_CREDENTIALS') {
-        const match = err.message.match(/المحاولات المتبقية:\s*(\d+)/);
-        const remainingAttempts = match ? parseInt(match[1], 10) : undefined;
+        const remainingAttempts = err.remainingAttempts;
         return {
           success: false,
           code: 'INVALID_PASSWORD',
           message: err.message || 'كلمة المرور الحالية غير صحيحة.',
-          remainingAttempts,
+          ...(remainingAttempts !== undefined ? { remainingAttempts } : {}),
         };
       }
       if (
         err.code === 'UNAUTHENTICATED' ||
         err.code === 'SESSION_EXPIRED' ||
         err.code === 'SESSION_INACTIVE' ||
-        err.code === 'MFA_REQUIRED' ||
-        (err.code as string) === 'ACCOUNT_DISABLED'
+        err.code === 'MFA_REQUIRED'
       ) {
         return {
           success: false,

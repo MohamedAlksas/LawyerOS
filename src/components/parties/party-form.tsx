@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useLayoutEffect, useState, useRef } from 'react';
+import React, { useState, useRef } from 'react';
+import { useIsomorphicLayoutEffect } from '@/lib/use-isomorphic-layout-effect';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
@@ -72,12 +73,12 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
     primaryPhone !== (party?.primaryPhone ?? '') || additionalPhones !== (party?.additionalPhones?.join(', ') ?? '') ||
     email !== (party?.email ?? '') || address !== (party?.address ?? '') || notes !== (party?.notes ?? '') || hasIdentity;
   useLeaveGuard((dirty && duplicateWarnings.length === 0) || Boolean(pending), isSubmitting);
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!draft.isCurrent()) return;
     if (savedRef.current || !dirty) editable.clear();
     else if (!pending) editable.keep({
       id: party?.id, expectedVersion: editable.restored?.expectedVersion ?? party?.version,
-      kind, name, primaryPhone, additionalPhones: additionalPhones.split(',').map((phone) => phone.trim()), email, address, notes,
+      kind, name, primaryPhone, additionalPhones: additionalPhones.split(/[,،]/).map((phone) => phone.trim()), email, address, notes,
       ...(hasIdentity ? { identity: { identificationType, number: '' } } : {}), idempotencyKey: '',
     });
   });
@@ -96,11 +97,11 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
     }
 
     const parsedAdditionalPhones = additionalPhones
-      .split(',')
+      .split(/[,،]/)
       .map((phone) => phone.trim())
       .filter(Boolean);
-    if (parsedAdditionalPhones.length > 10) {
-      errors.additionalPhones = 'لا يمكن إضافة أكثر من 10 أرقام هواتف إضافية.';
+    if (parsedAdditionalPhones.length > 20) {
+      errors.additionalPhones = 'لا يمكن إضافة أكثر من 20 أرقام هواتف إضافية.';
     } else {
       const invalidAdditional = parsedAdditionalPhones.find(
         (phone) => phone.length < 7 || phone.length > 25
@@ -171,7 +172,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
       kind,
       name: name.trim(),
       primaryPhone: primaryPhone.trim() || null,
-      additionalPhones: additionalPhones.split(',').map((phone) => phone.trim()).filter(Boolean),
+      additionalPhones: additionalPhones.split(/[,،]/).map((phone) => phone.trim()).filter(Boolean),
       email: email.trim() || null,
       address: address.trim() || null,
       notes: notes.trim() || null,
@@ -192,10 +193,23 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
     try {
       const result = await savePartyAction(payload);
+      if (result.success) {
+        draft.clear();
+      } else if (
+        !isAuthRecoveryCode(result.code) &&
+        !isUncertainMutationOutcome(result.code) &&
+        result.code !== 'IDEMPOTENCY_PAYLOAD_MISMATCH'
+      ) {
+        draft.clear();
+      }
       if (!draft.isCurrent()) return;
 
       if (!result.success) {
-        if (!isAuthRecoveryCode(result.code) && !isUncertainMutationOutcome(result.code)) {
+        if (
+          !isAuthRecoveryCode(result.code) &&
+          !isUncertainMutationOutcome(result.code) &&
+          result.code !== 'IDEMPOTENCY_PAYLOAD_MISMATCH'
+        ) {
           setPending(null);
           draft.clear();
         }

@@ -15,6 +15,23 @@
 - `outputs/` contains derived reading and handoff copies. Root documents and `docs/` are the canonical sources. Regenerate deliverables whenever the plan changes to avoid conflicting versions.
 - Use `https://github.com/MohamedAlksas/LawyerOS.git` as the canonical GitHub origin. Follow `docs/GIT_WORKFLOW.md`: one branch per feature/assignment, push coherent updates to its existing branch, and review through that branch's PR. Verify branch/remote/head and preserve other agents' changes. No direct-main feature pushes, force pushes, or automatic merges. Report branch/base/pushed SHA/PR URL with submissions; dependent tasks normally require predecessors merged into `origin/main`.
 
+## Skillpedia MCP
+
+- Always use the `skillpedia` MCP before starting a task:
+  1. Call `find_skills` with a short description of the task.
+  2. Load the best match with `get_skill` and follow its `SKILL.md` step by step.
+  3. Save every skill you use to `.claude/skills/<name>/SKILL.md` (or your skills folder, e.g., `.agents/skills/<name>/SKILL.md`), without asking, so it is available in future conversations.
+  4. In later conversations, first check the skills you already saved: if one fits, use it directly, without searching again. Only call `find_skills` when no saved skill fits.
+  5. Skip all this for trivial requests.
+
+## Context7 MCP
+
+- Always use the `context7` MCP (`context7_context7`) when working with external libraries, frameworks, SDKs, or APIs so you use up-to-date documentation instead of training data:
+  1. Call `resolve-library-id` with `libraryName` and a focused `query` to find the official library ID (preferring version-specific IDs matching the installed version when applicable).
+  2. Call `query-docs` with that `libraryId` and a single-concept `query` (split unrelated concepts into separate `query-docs` calls).
+  3. Base setup, API calls, and code examples on the fetched documentation (or local `node_modules` docs when present, e.g., Next.js).
+  4. Skip this for pure local business logic or trivial requests that do not depend on library APIs.
+
 <!-- BEGIN:nextjs-agent-rules -->
 
 ## This is NOT the Next.js you know

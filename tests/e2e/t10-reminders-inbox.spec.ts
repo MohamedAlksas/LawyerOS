@@ -4,7 +4,7 @@ import { hashPassword } from 'better-auth/crypto';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
-import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
+import { cleanupTrackedFixtures, createValidatedTestPool, deleteAuditEventsForTest } from '../helpers/test-db';
 import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
@@ -71,12 +71,12 @@ async function cleanupScopedT10Data(opts: {
     ...(opts.matterIds ?? []),
   ];
   if (entityIds.length > 0) {
-    await prisma.auditEvent.deleteMany({ where: { entityId: { in: entityIds } } });
+    await deleteAuditEventsForTest(prisma, { entityId: { in: entityIds } });
     await prisma.idempotencyRecord.deleteMany({ where: { resultId: { in: entityIds } } });
   }
   if (opts.ownerIds && opts.ownerIds.length > 0) {
     await prisma.idempotencyRecord.deleteMany({ where: { actorId: { in: opts.ownerIds } } });
-    await prisma.auditEvent.deleteMany({ where: { userId: { in: opts.ownerIds } } });
+    await deleteAuditEventsForTest(prisma, { userId: { in: opts.ownerIds } });
   }
   if (opts.taskIds && opts.taskIds.length > 0) {
     await prisma.task.deleteMany({ where: { id: { in: opts.taskIds } } });

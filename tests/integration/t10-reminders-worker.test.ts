@@ -53,7 +53,7 @@ import {
   setupTestEncryptionKeys,
 } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
-import { createDedicatedTestDatabase } from '../helpers/test-db';
+import { createDedicatedTestDatabase, deleteAuditEventsForTest } from '../helpers/test-db';
 
 function runPrismaMigrateDeploy(dbUrl: string, schema?: string) {
   const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
@@ -228,7 +228,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       }
     }
 
-    await prisma.auditEvent.deleteMany({ where: { userId: owner.id } });
+    await deleteAuditEventsForTest(prisma, { userId: owner.id });
     await prisma.idempotencyRecord.deleteMany({ where: { actorId: owner.id } });
     await prisma.workerHeartbeat.deleteMany({ where: { id: 'reminder-worker' } });
 
@@ -2264,4 +2264,50 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       }
     }
   }, 60_000);
+
+  it('retryFailedReminderJob preserves scheduledAt and delivers the failed reminder even when a future rule exists', async () => {
+    const t = await createTask(owner, {
+      title: 'مهمة لاختبار عدم ضياع التذكير المتعثر',
+      matterId,
+      dueDate: '2028-06-10',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdTaskIds.push(t.id);
+
+    const job = await prisma.jobRun.findUniqueOrThrow({
+      where: { deduplicationKey: `task_reminder_${t.id}_v1` },
+    });
+    const originalScheduledAt = job.scheduledAt;
+
+    // Mark job FAILED after its scheduledAt has passed (while 2028-06-10 is still in the future)
+    await prisma.jobRun.update({
+      where: { id: job.id },
+      data: {
+        status: 'FAILED',
+        attemptCount: 5,
+        completedAt: new Date(originalScheduledAt.getTime() + 60_000),
+        lastError: 'Simulated failure',
+      },
+    });
+
+    const retryNow = new Date(originalScheduledAt.getTime() + 120_000);
+    await retryFailedReminderJob(
+      owner,
+      { jobRunId: job.id, idempotencyKey: crypto.randomUUID() },
+      { now: retryNow }
+    );
+
+    const resetJob = await prisma.jobRun.findUniqueOrThrow({ where: { id: job.id } });
+    expect(resetJob.scheduledAt.getTime()).toBe(originalScheduledAt.getTime());
+
+    const tick = await runReminderWorkerTick({
+      now: new Date(retryNow.getTime() + 1_000),
+      workerId: 'worker-retry-preserves-scheduled-at',
+    });
+    expect(tick.deliveredCount).toBeGreaterThanOrEqual(1);
+    const deliveries = await prisma.reminderDelivery.findMany({
+      where: { sourceType: 'Task', sourceId: t.id, status: 'SENT' },
+    });
+    expect(deliveries.length).toBeGreaterThanOrEqual(1);
+  });
 });

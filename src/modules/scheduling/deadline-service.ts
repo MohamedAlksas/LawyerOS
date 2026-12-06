@@ -1,8 +1,9 @@
 ﻿import type { Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
-import { recordAuditEvent } from '@/lib/audit';
+import { recordAuditEvent, sanitizeAuditPayload } from '@/lib/audit';
 import {
   cancelSourceReminderJobs,
   enqueueSourceReminderJob,
@@ -278,7 +279,7 @@ async function replayDeadline(
     include: getDeadlineRelationsInclude(canReadDocuments),
   })) as unknown as DeadlineWithRelations;
   const pendingReminderCount = await tx.jobRun.count({
-    where: { sourceType: 'Deadline', sourceId: row.id, status: 'PENDING' },
+    where: { jobType: 'REMINDER_DELIVERY', sourceType: 'Deadline', sourceId: row.id, status: 'PENDING' },
   });
   const baseDto = mapDeadlineToDTO(row, pendingReminderCount, cairoToday, canReadDocuments);
   const isOverdue = ack.status === 'CONFIRMED' && isCairoDateOverdue(ack.dueDate, cairoToday);
@@ -502,7 +503,7 @@ async function loadDeadlineDTO(
     include: getDeadlineRelationsInclude(canReadDocuments),
   })) as unknown as DeadlineWithRelations;
   const pendingReminderCount = await tx.jobRun.count({
-    where: { sourceType: 'Deadline', sourceId: id, status: 'PENDING' },
+    where: { jobType: 'REMINDER_DELIVERY', sourceType: 'Deadline', sourceId: id, status: 'PENDING' },
   });
   return mapDeadlineToDTO(row, pendingReminderCount, cairoToday, canReadDocuments);
 }
@@ -700,6 +701,41 @@ export async function updateDeadlineDraft(
       if (input.basisNotes !== undefined) updateData.basisNotes = input.basisNotes?.trim() || null;
       if (input.sourceDocumentId !== undefined) updateData.sourceDocumentId = input.sourceDocumentId;
 
+      if (
+        input.proceedingId !== undefined &&
+        input.proceedingId !== null &&
+        input.proceedingId !== locked.proceeding_id
+      ) {
+        const nextProceedingId = input.proceedingId;
+        const conflictingTask = await tx.task.findFirst({
+          where: {
+            deadlineId: locked.id,
+            status: { in: ['OPEN', 'IN_PROGRESS'] },
+            OR: [
+              {
+                hearingId: { not: null },
+                OR: [{ proceedingId: null }, { proceedingId: { not: nextProceedingId } }],
+              },
+              {
+                proceedingId: {
+                  not: null,
+                  notIn: [
+                    ...(locked.proceeding_id ? [locked.proceeding_id] : []),
+                    nextProceedingId,
+                  ],
+                },
+              },
+            ],
+          },
+          select: { id: true },
+        });
+        if (conflictingTask) {
+          throw new CrossMatterLinkForbiddenError(
+            'لا يمكن ربط الموعد القانوني بقيد قضائي يتعارض مع القيد المرتبط بمهام نشطة تابعة له.'
+          );
+        }
+      }
+
       const updated = await tx.deadline.updateMany({
         where: { id: locked.id, version: input.expectedVersion, status: 'DRAFT' },
         data: updateData,
@@ -730,20 +766,20 @@ export async function updateDeadlineDraft(
               updatedById: actor.id,
             },
           });
-          for (const task of linkedTasks) {
-            await recordAuditEvent(tx, {
+          await tx.auditEvent.createMany({
+            data: linkedTasks.map((task) => ({
               userId: actor.id,
               action: 'UPDATE_TASK',
               entityType: 'Task',
               entityId: task.id,
-              changedFields: {
+              changedFields: sanitizeAuditPayload({
                 version: task.version + 1,
                 proceedingId: input.proceedingId,
                 previousProceedingId: task.proceedingId,
                 syncedFromDeadlineId: locked.id,
-              },
-            });
-          }
+              }),
+            })),
+          });
         }
       }
 
@@ -896,7 +932,8 @@ export async function confirmDeadline(
             recipientUserId: actor.id,
           },
         },
-        enabledDeadlineRules
+        enabledDeadlineRules,
+        now
       );
 
       await recordAuditEvent(
@@ -1212,10 +1249,15 @@ export async function getDeadline(
   opts?: { now?: Date }
 ): Promise<DeadlineDTO> {
   assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  const validDeadlineId = parseOrThrow(
+    z.string().uuid('معرف الموعد القانوني غير صالح.'),
+    deadlineId,
+    'معرف الموعد القانوني غير صالح.'
+  );
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
   const row = (await prisma.deadline.findUnique({
-    where: { id: deadlineId },
+    where: { id: validDeadlineId },
     include: getDeadlineRelationsInclude(canReadDocuments),
   })) as unknown as DeadlineWithRelations | null;
   if (!row) {
@@ -1223,7 +1265,7 @@ export async function getDeadline(
   }
 
   const pendingReminderCount = await prisma.jobRun.count({
-    where: { sourceType: 'Deadline', sourceId: row.id, status: 'PENDING' },
+    where: { jobType: 'REMINDER_DELIVERY', sourceType: 'Deadline', sourceId: row.id, status: 'PENDING' },
   });
   return mapDeadlineToDTO(
     row,
@@ -1294,6 +1336,7 @@ export async function listDeadlines(
   const pendingCounts = await prisma.jobRun.groupBy({
     by: ['sourceId'],
     where: {
+      jobType: 'REMINDER_DELIVERY',
       sourceType: 'Deadline',
       sourceId: { in: rows.map((r) => r.id) },
       status: 'PENDING',

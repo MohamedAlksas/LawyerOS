@@ -20,18 +20,26 @@ interface AppShellProps {
 
 type ViewSession = { actorId: string; sessionId: string; role: UserRole; name?: string; email?: string };
 
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname();
   const router = useRouter();
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const handleCloseDrawer = useCallback(() => setIsDrawerOpen(false), []);
   const [sessionStatus, setSessionStatus] = useState<'checking' | 'ready' | 'expired' | 'unavailable'>('checking');
+  const sessionStatusRef = useRef(sessionStatus);
+  useEffect(() => {
+    sessionStatusRef.current = sessionStatus;
+  }, [sessionStatus]);
+  const [draftResetKey, setDraftResetKey] = useState(0);
   const [viewUser, setViewUser] = useState<{ name?: string; email?: string; role?: UserRole } | null>(null);
   const [refreshingSession, startSessionRefresh] = useTransition();
   const privateViewRef = useRef<HTMLDivElement>(null);
   const topBarRef = useRef<HTMLDivElement>(null);
   const mobileNavRef = useRef<HTMLElement>(null);
   const sessionRef = useRef<ViewSession | null>(null);
+  const lastSessionRef = useRef<ViewSession | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const drawerOpenerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -76,6 +84,7 @@ export function AppShell({ children }: AppShellProps) {
     setPrevPublicAuthPage(isPublicAuthPage);
     // A return from the public auth screens needs a new check before the private shell paints.
     if (isPublicAuthPage) {
+      setIsDrawerOpen(false);
       setSessionStatus('checking');
       setViewUser(null);
     }
@@ -86,7 +95,7 @@ export function AppShell({ children }: AppShellProps) {
     return () => setDrawerShellInert(false);
   }, [isPublicAuthPage, isDrawerOpen]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const nav = mobileNavRef.current;
     if (!nav) return;
 
@@ -99,9 +108,9 @@ export function AppShell({ children }: AppShellProps) {
       observer.disconnect();
       rootStyle.removeProperty('--mobile-nav-height');
     };
-  }, [isPublicAuthPage]);
+  }, [isPublicAuthPage, draftResetKey]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     const topBar = topBarRef.current;
     if (!topBar) return;
 
@@ -114,16 +123,20 @@ export function AppShell({ children }: AppShellProps) {
       observer.disconnect();
       rootStyle.removeProperty('--shell-top-height');
     };
-  }, [isPublicAuthPage, sessionStatus]);
+  }, [isPublicAuthPage, sessionStatus, draftResetKey]);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isPublicAuthPage && privateViewRef.current) {
       privateViewRef.current.hidden = true;
     }
   }, [isPublicAuthPage]);
 
   useEffect(() => {
-    if (isPublicAuthPage) return;
+    if (isPublicAuthPage) {
+      sessionRef.current = null;
+      lastSessionRef.current = null;
+      return;
+    }
 
     let pending: AbortController | undefined;
     const conceal = () => {
@@ -131,25 +144,35 @@ export function AppShell({ children }: AppShellProps) {
       pending = undefined;
       // Conceal synchronously so a browser's history snapshot cannot paint private content on resume.
       if (privateViewRef.current) privateViewRef.current.hidden = true;
+      sessionStatusRef.current = 'checking';
       setSessionStatus('checking');
     };
-    const checkSession = async () => {
+    const checkSession = async (options?: { lockOnTransientFailure?: boolean }) => {
+      const lockOnTransientFailure = options?.lockOnTransientFailure ?? true;
       if (pending || document.visibilityState === 'hidden') return;
       const request = new AbortController();
       pending = request;
+      let timedOut = false;
       const timeout = window.setTimeout(() => {
         if (pending !== request) return;
-        conceal();
-        setSessionStatus('unavailable');
+        timedOut = true;
+        request.abort();
+        if (lockOnTransientFailure || sessionRef.current === null) {
+          conceal();
+          sessionStatusRef.current = 'unavailable';
+          setSessionStatus('unavailable');
+        }
       }, 5_000);
 
       try {
         const response = await fetch('/api/auth/view-session', { cache: 'no-store', signal: request.signal });
         if (request.signal.aborted) return;
         if (response.status === 401) {
+          sessionRef.current = null;
           clearSearchSessionStore();
           setViewUser(null);
           conceal();
+          sessionStatusRef.current = 'expired';
           setSessionStatus('expired');
           return;
         }
@@ -164,12 +187,14 @@ export function AppShell({ children }: AppShellProps) {
             ? prev
             : { name: session.name, email: session.email, role: session.role }
         );
-        const previous = sessionRef.current;
+        const previous = lastSessionRef.current;
         sessionRef.current = session;
+        lastSessionRef.current = session;
         if (previous && (previous.actorId !== session.actorId || previous.role !== session.role || previous.sessionId !== session.sessionId)) {
           clearSearchSessionStore();
           conceal();
           if (previous.actorId !== session.actorId || previous.role !== session.role) {
+            setDraftResetKey((k) => k + 1);
             window.location.reload();
             return;
           }
@@ -181,11 +206,15 @@ export function AppShell({ children }: AppShellProps) {
           return;
         }
         if (privateViewRef.current) privateViewRef.current.hidden = false;
+        sessionStatusRef.current = 'ready';
         setSessionStatus('ready');
       } catch {
-        if (request.signal.aborted) return;
-        conceal();
-        setSessionStatus('unavailable');
+        if (timedOut || request.signal.aborted) return;
+        if (lockOnTransientFailure || sessionRef.current === null) {
+          conceal();
+          sessionStatusRef.current = 'unavailable';
+          setSessionStatus('unavailable');
+        }
       } finally {
         window.clearTimeout(timeout);
         if (pending === request) pending = undefined;
@@ -194,28 +223,42 @@ export function AppShell({ children }: AppShellProps) {
 
     const resume = () => {
       conceal();
-      void checkSession();
+      void checkSession({ lockOnTransientFailure: true });
+    };
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) {
+        resume();
+      }
     };
 
-    void checkSession();
-    const interval = window.setInterval(checkSession, 30_000);
+    void checkSession({ lockOnTransientFailure: true });
+    const interval = window.setInterval(() => {
+      if (sessionStatusRef.current === 'expired') return;
+      void checkSession({ lockOnTransientFailure: false });
+    }, 30_000);
     document.addEventListener('visibilitychange', resume);
     window.addEventListener('online', resume);
     window.addEventListener('pagehide', conceal);
-    window.addEventListener('pageshow', resume);
+    window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('popstate', resume, true);
+    const endSession = () => {
+      sessionRef.current = null;
+      lastSessionRef.current = null;
+      setDraftResetKey((k) => k + 1);
+      conceal();
+    };
     window.addEventListener('lawoffice:recheck-session', resume);
-    window.addEventListener('lawoffice:session-ended', conceal);
+    window.addEventListener('lawoffice:session-ended', endSession);
     return () => {
       pending?.abort();
       window.clearInterval(interval);
       document.removeEventListener('visibilitychange', resume);
       window.removeEventListener('online', resume);
       window.removeEventListener('pagehide', conceal);
-      window.removeEventListener('pageshow', resume);
+      window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('popstate', resume, true);
       window.removeEventListener('lawoffice:recheck-session', resume);
-      window.removeEventListener('lawoffice:session-ended', conceal);
+      window.removeEventListener('lawoffice:session-ended', endSession);
     };
   }, [isPublicAuthPage, router]);
 
@@ -234,6 +277,7 @@ export function AppShell({ children }: AppShellProps) {
   const viewLocked = sessionStatus !== 'ready' || refreshingSession;
   return (
     <>
+      <ConnectivityBanner />
       {viewLocked && (
         <main className="mx-auto max-w-xl space-y-3 p-6 text-[#172A35]" aria-live="polite" data-testid="protected-view-lock">
           {sessionStatus === 'expired' ? (
@@ -257,7 +301,7 @@ export function AppShell({ children }: AppShellProps) {
         </main>
       )}
       <div ref={privateViewRef} hidden={viewLocked}>
-    <NavigationGuardProvider>
+    <NavigationGuardProvider key={draftResetKey}>
       <div
         id="app-shell-content"
         className="min-h-screen flex flex-col bg-[#F4F6F7] text-[#172A35] overflow-x-clip max-w-full"
@@ -265,15 +309,8 @@ export function AppShell({ children }: AppShellProps) {
         {/* 1. Skip to Content Link */}
         <SkipLink />
 
-        {/* 2-4. Sticky Top Bar (Connectivity Banner + Accessible Header) */}
+        {/* 2-4. Sticky Top Bar (Accessible Header) */}
         <div ref={topBarRef} className="sticky top-0 z-40">
-          <ConnectivityBanner sticky={false} />
-
-          {/* 3. Session Expiry Feedback if triggered */}
-          <Suspense fallback={null}>
-            <SessionExpiredAlert />
-          </Suspense>
-
           <AppHeader
             onToggleDrawer={() => {
               drawerOpenerRef.current = triggerRef.current;
@@ -282,12 +319,15 @@ export function AppShell({ children }: AppShellProps) {
             isDrawerOpen={isDrawerOpen}
             drawerTriggerRef={triggerRef}
             user={viewUser}
-            showNotifications={sessionStatus === 'ready' && viewUser?.role !== 'MAINTAINER'}
+            showNotifications={sessionStatus === 'ready' && viewUser?.role === 'OWNER'}
           />
         </div>
 
-        {/* 5. Desktop Body: Main Content + Sidebar */}
+        {/* 5. Desktop Body: Sidebar + Main Content */}
         <div className="flex-1 flex flex-row">
+          {/* Right Desktop Sidebar (232px) */}
+          <DesktopSidebar userRole={viewUser?.role} />
+
           {/* Primary Main Landmark */}
           <main
             id="main-content"
@@ -295,13 +335,10 @@ export function AppShell({ children }: AppShellProps) {
             dir="rtl"
             tabIndex={-1}
             data-testid="main-content"
-            className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-[max(5rem,calc(var(--mobile-nav-height,0px)+1rem))] sm:pb-8 overflow-x-clip lg:mr-[232px] focus:outline-hidden"
+            className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-[max(5rem,calc(var(--mobile-nav-height,0px)+1rem))] sm:pb-8 overflow-x-clip lg:ms-[232px] focus:outline-hidden"
           >
             {children}
           </main>
-
-          {/* Right Desktop Sidebar (232px) */}
-          <DesktopSidebar userRole={viewUser?.role} />
         </div>
 
         {/* 6. Mobile Bottom Nav Bar */}

@@ -7,11 +7,10 @@ import { normalizeOtpDigits, parseAndValidateOtp } from '@/modules/identity/otp-
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 
 function formatVerifyError(error: { status?: number; code?: string }, fallback: string): string {
-  if (
-    error.status === 429 ||
-    error.code === 'TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE' ||
-    error.code === 'ACCOUNT_TEMPORARILY_LOCKED'
-  ) {
+  if (error.code === 'TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE') {
+    return 'تم استنفاد عدد المحاولات المسموح به لهذا الرمز. برجاء العودة إلى شاشة تسجيل الدخول وطلب جلسة تحقق جديدة.';
+  }
+  if (error.status === 429 || error.code === 'ACCOUNT_TEMPORARILY_LOCKED') {
     return 'تم تجاوز الحد المسموح به من المحاولات. برجاء الانتظار قليلاً والمحاولة لاحقاً.';
   }
   if (error.status === 403) {
@@ -230,11 +229,19 @@ function VerifyForm() {
               />
               <div className="flex justify-between items-center text-xs text-[#4D606A] mt-1.5">
                 <span>أدخل الرمز من تطبيق المصادقة (يدعم الأرقام العربية والإنجليزية).</span>
-                {totpCode.length > 0 && (
-                  <span className="font-mono text-[#14566B] font-medium" dir="ltr">
-                    <bdi dir="ltr">{normalizeOtpDigits(totpCode).replace(/\D/g, '').length}/6</bdi>
-                  </span>
-                )}
+                {totpCode.length > 0 && (() => {
+                  const normalizedTotp = normalizeOtpDigits(totpCode).trim();
+                  const digitCount = normalizedTotp.replace(/\D/g, '').length;
+                  const hasInvalidChars = /[^\d\s-]/.test(normalizedTotp);
+                  return (
+                    <span
+                      className={`font-mono font-medium ${hasInvalidChars ? 'text-[#A4262C]' : 'text-[#14566B]'}`}
+                      dir="ltr"
+                    >
+                      <bdi dir="ltr">{hasInvalidChars ? `${digitCount}/6 (!)` : `${digitCount}/6`}</bdi>
+                    </span>
+                  );
+                })()}
               </div>
             </div>
           ) : (
@@ -246,6 +253,10 @@ function VerifyForm() {
                 ref={backupInputRef}
                 id="backupCode"
                 type="text"
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
                 required
                 dir="ltr"
                 value={backupCode}

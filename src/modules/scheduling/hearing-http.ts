@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getTrustedOrigins } from '@/lib/auth';
+import { getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
 import { requireActor } from '@/modules/identity/require-actor';
 import type { Actor } from '@/modules/identity/types';
 import { hearingError } from './hearing-errors';
@@ -17,8 +17,13 @@ export async function writeHearingFromRequest<T extends { hearingId: string }, R
   request: Request, id: string, command: (actor: Actor, input: T) => Promise<R>,
 ) {
   try {
+    const trustedOrigins = getTrustedOrigins();
+    const host = request.headers.get('host');
+    if (host !== null && !isTrustedHostHeader(host, trustedOrigins)) {
+      return NextResponse.json({ success: false, code: 'FORBIDDEN', error: 'غير مصرح بالوصول من هذا المضيف.' }, { status: 403, headers });
+    }
     const origin = request.headers.get('origin');
-    if (!origin || !getTrustedOrigins().has(origin) || isCrossSiteRequest(request)) {
+    if (!origin || !trustedOrigins.has(origin) || isCrossSiteRequest(request)) {
       return NextResponse.json({ success: false, code: 'FORBIDDEN', error: 'مصدر الطلب غير موثوق.' }, { status: 403, headers });
     }
     const actor = await requireActor({ headers: request.headers, requiredPermission: 'WRITE_CLIENT_DATA' });

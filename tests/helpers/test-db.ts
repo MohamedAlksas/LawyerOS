@@ -1,5 +1,6 @@
 import { Pool, PoolConfig, Client } from 'pg';
 import crypto from 'crypto';
+import type { PrismaClient, Prisma } from '@prisma/client';
 import { validateEnv, EnvironmentValidationError, AppEnv, validatePostgresUrlStructure } from '@/lib/env';
 
 /**
@@ -369,5 +370,49 @@ export async function createDedicatedTestDatabase(
     }
     throw err;
   }
+}
+
+/**
+ * Deletes AuditEvent rows in a test database by temporarily disabling the
+ * trg_audit_event_immutable trigger inside a transaction after validating
+ * that the active environment targets an isolated test database.
+ */
+export async function deleteAuditEventsForTest(
+  prisma: PrismaClient,
+  where: Prisma.AuditEventWhereInput
+): Promise<{ count: number }> {
+  validateTestEnvironment();
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(
+      'ALTER TABLE public."audit_event" DISABLE TRIGGER trg_audit_event_immutable'
+    );
+    const result = await tx.auditEvent.deleteMany({ where });
+    await tx.$executeRawUnsafe(
+      'ALTER TABLE public."audit_event" ENABLE TRIGGER trg_audit_event_immutable'
+    );
+    return result;
+  });
+}
+
+/**
+ * Deletes HearingResult rows in a test database by temporarily disabling the
+ * trg_hearing_result_reject_delete trigger inside a transaction after validating
+ * that the active environment targets an isolated test database.
+ */
+export async function deleteHearingResultsForTest(
+  prisma: PrismaClient,
+  where: Prisma.HearingResultWhereInput
+): Promise<{ count: number }> {
+  validateTestEnvironment();
+  return prisma.$transaction(async (tx) => {
+    await tx.$executeRawUnsafe(
+      'ALTER TABLE public."hearing_result" DISABLE TRIGGER trg_hearing_result_reject_delete'
+    );
+    const result = await tx.hearingResult.deleteMany({ where });
+    await tx.$executeRawUnsafe(
+      'ALTER TABLE public."hearing_result" ENABLE TRIGGER trg_hearing_result_reject_delete'
+    );
+    return result;
+  });
 }
 

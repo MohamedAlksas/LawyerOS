@@ -503,7 +503,7 @@ export function AgendaView({
       `}</style>
 
       {/* Formal Word-Style Black & White Print Document */}
-      {agenda && (
+      {agenda && !loadError && (
         <div className="hidden print:block text-black bg-white space-y-6">
           {/* Formal Letterhead Header */}
           <div className="border-b-2 border-black pb-3 flex items-start justify-between gap-4">
@@ -537,6 +537,12 @@ export function AgendaView({
               </div>
             </div>
           </div>
+
+          {agenda.truncated && (
+            <div className="p-2.5 border border-black text-xs font-bold text-black">
+              تنبيه: يحتوي أحد الأقسام على أكثر من 200 بند؛ تم عرض أول 200 بند فقط. يُنصح بتضييق نطاق التاريخ أو الفلاتر لطباعة القائمة كاملة.
+            </div>
+          )}
 
           {/* Table 1: Judicial Hearings Roll */}
           <section className="space-y-2">
@@ -739,7 +745,7 @@ export function AgendaView({
           <button
             type="button"
             data-testid="agenda-print-button"
-            disabled={isLoading || !agenda}
+            disabled={isLoading || !agenda || Boolean(loadError)}
             onClick={() => window.print()}
             className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
           >
@@ -1004,6 +1010,19 @@ function AgendaResultsSection({
               <span>{c.message}</span>
             </div>
           ))}
+        </div>
+      )}
+
+      {agenda.truncated && (
+        <div
+          role="alert"
+          data-testid="agenda-truncated-warning"
+          className="p-3.5 bg-[#FFF7E6] border border-[#E0B46A] text-[#7A4A00] rounded-[6px] text-sm font-semibold flex items-center gap-2"
+        >
+          <IconWarning className="w-4 h-4 shrink-0" />
+          <span>
+            تنبيه: يحتوي أحد الأقسام على أكثر من 200 بند؛ تم عرض أول 200 بند فقط. يُنصح بتضييق نطاق التاريخ أو الفلاتر لعرض جميع البنود.
+          </span>
         </div>
       )}
 

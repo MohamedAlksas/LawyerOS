@@ -44,7 +44,7 @@ export function writeSearchHistory(
     tabStore.delete(oldestKey);
   }
   const search = params.toString();
-  const url = window.location.pathname + (search ? `?${search}` : '');
+  const url = window.location.pathname + (search ? `?${search}` : '') + window.location.hash;
   if (state?.navKey !== key || window.location.search !== (search ? `?${search}` : '')) {
     window.history.replaceState({ ...state, navKey: key }, '', url);
   }

@@ -3,6 +3,7 @@ import crypto from 'crypto';
 import { NextRequest } from 'next/server';
 import { getPrismaClient } from '@/lib/auth';
 import { getEnv } from '@/lib/env';
+import { deleteAuditEventsForTest } from '../helpers/test-db';
 import { POST as authRoutePOST } from '@/app/api/auth/[...all]/route';
 import {
   openMatter,
@@ -642,8 +643,9 @@ describe('Full-App Audit Integration Regressions', () => {
         'Authoritative identity view',
       ]);
     } finally {
-      await prisma.auditEvent.deleteMany({
-        where: { entityType: 'PartyIdentity', entityId: idRecord.id },
+      await deleteAuditEventsForTest(prisma, {
+        entityType: 'PartyIdentity',
+        entityId: idRecord.id,
       });
     }
   });

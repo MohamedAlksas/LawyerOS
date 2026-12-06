@@ -39,22 +39,6 @@ export async function getUserCredentialVersionByEmail(email: string): Promise<nu
 }
 
 /**
- * Atomically increments user.credentialVersion in an active transaction and returns the new version.
- * Throws on error so the active transaction fails closed.
- */
-export async function incrementUserCredentialVersion(
-  tx: Prisma.TransactionClient,
-  userId: string
-): Promise<number> {
-  const updated = await tx.user.update({
-    where: { id: userId },
-    data: { credentialVersion: { increment: 1 } },
-    select: { credentialVersion: true },
-  });
-  return updated.credentialVersion;
-}
-
-/**
  * Updates session.credentialVersion to match the authorized user's version.
  * Throws on error so caller fails closed.
  */
@@ -84,7 +68,7 @@ export async function evictOlderSessions(
     where: {
       userId,
       ...(keepSessionId ? { id: { not: keepSessionId } } : {}),
-      credentialVersion: { not: newVersion },
+      credentialVersion: { lt: newVersion },
     },
   });
 }
@@ -145,23 +129,26 @@ export async function isSessionCredentialVersionMismatched(
   sessionId: string
 ): Promise<boolean> {
   const prisma = getPrismaClient();
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { credentialVersion: true },
-  });
-  if (!user || user.credentialVersion === undefined || user.credentialVersion === null) {
-    return true;
-  }
-
   const session = await prisma.session.findUnique({
     where: { id: sessionId },
-    select: { credentialVersion: true },
+    select: {
+      userId: true,
+      credentialVersion: true,
+      user: { select: { credentialVersion: true } },
+    },
   });
-  if (!session || session.credentialVersion === undefined || session.credentialVersion === null) {
+  if (
+    !session ||
+    session.userId !== userId ||
+    session.credentialVersion === undefined ||
+    session.credentialVersion === null ||
+    session.user?.credentialVersion === undefined ||
+    session.user?.credentialVersion === null
+  ) {
     return true;
   }
 
-  return Number(user.credentialVersion) !== Number(session.credentialVersion);
+  return Number(session.user.credentialVersion) !== Number(session.credentialVersion);
 }
 
 

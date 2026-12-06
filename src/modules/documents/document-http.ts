@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getTrustedOrigins } from '@/lib/auth';
+import { getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
 import { requireActor } from '@/modules/identity/require-actor';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { documentError, documentStatusFromErrorCode } from './document-errors';
@@ -35,8 +35,16 @@ export function verifyDocumentReadOrigin(request: Request): NextResponse | null 
       { status: 403, headers: DOCUMENT_NO_STORE_HEADERS }
     );
   }
+  const trustedOrigins = getTrustedOrigins();
+  const host = request.headers.get('host');
+  if (host !== null && !isTrustedHostHeader(host, trustedOrigins)) {
+    return NextResponse.json(
+      { success: false, code: 'FORBIDDEN', error: 'غير مصرح بالوصول من هذا المضيف.' },
+      { status: 403, headers: DOCUMENT_NO_STORE_HEADERS }
+    );
+  }
   const origin = request.headers.get('origin');
-  if (origin !== null && !getTrustedOrigins().has(origin)) {
+  if (origin !== null && !trustedOrigins.has(origin)) {
     return NextResponse.json(
       { success: false, code: 'FORBIDDEN', error: 'مصدر الطلب غير موثوق.' },
       { status: 403, headers: DOCUMENT_NO_STORE_HEADERS }
@@ -46,10 +54,18 @@ export function verifyDocumentReadOrigin(request: Request): NextResponse | null 
 }
 
 export function verifyDocumentMutationOrigin(request: Request): NextResponse | null {
+  const trustedOrigins = getTrustedOrigins();
+  const host = request.headers.get('host');
+  if (host !== null && !isTrustedHostHeader(host, trustedOrigins)) {
+    return NextResponse.json(
+      { success: false, code: 'FORBIDDEN', error: 'غير مصرح بالوصول من هذا المضيف.' },
+      { status: 403, headers: DOCUMENT_NO_STORE_HEADERS }
+    );
+  }
   const origin = request.headers.get('origin');
   if (
     !origin ||
-    !getTrustedOrigins().has(origin) ||
+    !trustedOrigins.has(origin) ||
     isDisallowedFetchSite(request)
   ) {
     return NextResponse.json(
@@ -70,7 +86,11 @@ export async function requireDocumentActor(
   });
 }
 
-export async function parseJsonMutationBody(request: Request): Promise<Record<string, unknown>> {
+export async function parseJsonMutationBody(
+  request: Request,
+  options?: { allowEmpty?: boolean }
+): Promise<Record<string, unknown>> {
+  const allowEmpty = options?.allowEmpty ?? false;
   const contentType = request.headers.get('content-type')?.split(';', 1)[0].trim().toLowerCase();
   if (contentType !== 'application/json') {
     throw new DocumentValidationError('صيغة البيانات غير صحيحة (يجب إرسال JSON).');
@@ -93,6 +113,9 @@ export async function parseJsonMutationBody(request: Request): Promise<Record<st
   }
 
   if (!request.body) {
+    if (allowEmpty) {
+      return {};
+    }
     throw new DocumentValidationError('بيانات الطلب غير صالحة.');
   }
 
@@ -126,6 +149,9 @@ export async function parseJsonMutationBody(request: Request): Promise<Record<st
   let body: unknown = null;
   try {
     const rawText = Buffer.concat(chunks).toString('utf8');
+    if (allowEmpty && rawText.trim().length === 0) {
+      return {};
+    }
     body = JSON.parse(rawText);
   } catch {
     body = null;
@@ -148,17 +174,20 @@ export async function* readBoundedRequestBody(
   const reader = body.getReader();
   let totalBytes = 0;
   let receivedAnyBytes = false;
+  let completed = false;
 
   try {
     while (true) {
       const { done, value } = await reader.read();
-      if (done) break;
+      if (done) {
+        completed = true;
+        break;
+      }
       if (!value || value.byteLength === 0) continue;
 
       receivedAnyBytes = true;
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
-        await reader.cancel().catch(() => {});
         throw new DocumentValidationError(
           'حجم الملف يتجاوز الحد الأقصى المسموح به (25 ميجابايت).',
           { file: 'حجم الملف يتجاوز 25 ميجابايت' },
@@ -173,6 +202,9 @@ export async function* readBoundedRequestBody(
       throw new DocumentValidationError('محتوى الملف فارغ (0 بايت).');
     }
   } finally {
+    if (!completed) {
+      await reader.cancel().catch(() => {});
+    }
     try {
       reader.releaseLock();
     } catch {

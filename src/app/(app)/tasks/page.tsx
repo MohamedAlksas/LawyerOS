@@ -34,19 +34,10 @@ export default async function TasksPage() {
   let initialError: string | undefined;
 
   try {
-    const [activeTasks, allTasks, matters] = await Promise.all([
-      listTasks(actor, { includeCompleted: false, limit: 100 }),
-      listTasks(actor, { includeCompleted: true, limit: 100 }),
+    const [tasks, matters] = await Promise.all([
+      listTasks(actor, { includeCompleted: true, limit: 200 }),
       listSelectableMatters(actor),
     ]);
-    const seenTaskIds = new Set<string>();
-    const tasks: TaskItemDTO[] = [];
-    for (const t of [...activeTasks, ...allTasks]) {
-      if (!seenTaskIds.has(t.id)) {
-        seenTaskIds.add(t.id);
-        tasks.push(t);
-      }
-    }
     initialTasks = tasks;
     selectableMatters = matters;
   } catch (error) {

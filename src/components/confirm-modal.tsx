@@ -54,6 +54,7 @@ export function ConfirmModal({
         ref={dialogRef}
         role="alertdialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-labelledby={titleId}
         aria-describedby={descId}
         data-testid="confirm-modal"

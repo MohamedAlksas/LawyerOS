@@ -64,13 +64,10 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
   const canWriteClientData = authorize(actor, 'WRITE_CLIENT_DATA');
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
-  const [matterResult, hearingsResult] = await Promise.allSettled([
-    getMatter(id, actor),
-    listHearingsForProceeding(actor, proceedingId),
-  ]);
-
-  if (matterResult.status === 'rejected') {
-    const error = matterResult.reason;
+  let matter;
+  try {
+    matter = await getMatter(id, actor);
+  } catch (error) {
     if (error instanceof NotFoundError) {
       return (
         <div className="max-w-3xl mx-auto py-12">
@@ -93,7 +90,6 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
     }
     throw error;
   }
-  const matter = matterResult.value;
 
   const proceeding = (matter.proceedings || []).find((p) => p.id === proceedingId);
   if (!proceeding || proceeding.matterId !== id) {
@@ -122,9 +118,13 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
   const isParentMatterArchived = matter.status === 'ARCHIVED' || Boolean(matter.archivedAt);
   const isReadOnly = isProcArchived || isParentMatterArchived;
 
-  const hearings: HearingDTO[] = hearingsResult.status === 'fulfilled' ? hearingsResult.value : [];
-  const hearingsLoadError =
-    hearingsResult.status === 'rejected' ? 'تعذر تحميل قائمة الجلسات لهذا القيد من الخادم.' : null;
+  let hearings: HearingDTO[] = [];
+  let hearingsLoadError: string | null = null;
+  try {
+    hearings = await listHearingsForProceeding(actor, proceedingId);
+  } catch {
+    hearingsLoadError = 'تعذر تحميل قائمة الجلسات لهذا القيد من الخادم.';
+  }
   const formattedClaimAmount = (() => {
     if (!proceeding.claimAmount) return null;
     const normalized = normalizeArabicDigits(proceeding.claimAmount).trim();

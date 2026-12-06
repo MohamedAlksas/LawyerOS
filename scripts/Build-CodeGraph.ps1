@@ -22,7 +22,11 @@ foreach ($config in @('package.json', 'tsconfig.json')) {
 if (-not $GraphifyExecutable) {
     $command = Get-Command graphify -ErrorAction SilentlyContinue
     if ($command) { $GraphifyExecutable = $command.Source }
-    else { $GraphifyExecutable = Join-Path $env:USERPROFILE '.local/bin/graphify.exe' }
+    else {
+        $homeDir = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { [Environment]::GetFolderPath('UserProfile') }
+        $exeName = if ($IsWindows -or $env:OS -eq 'Windows_NT') { 'graphify.exe' } else { 'graphify' }
+        $GraphifyExecutable = Join-Path $homeDir ('.local/bin/' + $exeName)
+    }
 }
 if (-not (Test-Path -LiteralPath $GraphifyExecutable -PathType Leaf)) {
     throw 'Graphify CLI not found. Follow docs/GRAPHIFY.md to install the pinned release.'
@@ -33,9 +37,19 @@ $runRoot = Join-Path $projectRoot ('work/graphify/' + $sourceSha.Substring(0,12)
 $corpus = Join-Path $runRoot 'corpus'
 [IO.Directory]::CreateDirectory($corpus) | Out-Null
 $archive = Join-Path $runRoot 'source.zip'
-& git -C $sourceRoot archive --format=zip "--output=$archive" $sourceSha -- @files
+$archiveSpecs = @('src', 'tests')
+foreach ($config in @('package.json', 'tsconfig.json')) {
+    if ($files -contains $config) { $archiveSpecs += $config }
+}
+& git -C $sourceRoot archive --format=zip "--output=$archive" $sourceSha -- @archiveSpecs
 if ($LASTEXITCODE -ne 0) { throw 'Cannot archive the selected committed files.' }
 Expand-Archive -LiteralPath $archive -DestinationPath $corpus
+$allowedFiles = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+foreach ($f in $files) { [void]$allowedFiles.Add(($f -replace '\\', '/')) }
+Get-ChildItem -LiteralPath $corpus -Recurse -File | ForEach-Object {
+    $rel = $_.FullName.Substring($corpus.Length).TrimStart('\', '/') -replace '\\', '/'
+    if (-not $allowedFiles.Contains($rel)) { Remove-Item -LiteralPath $_.FullName -Force }
+}
 $manifest = [ordered]@{
     sourceCommit = $sourceSha
     requestedRef = $SourceRef
@@ -44,7 +58,7 @@ $manifest = [ordered]@{
     includesUncommittedChanges = $false
     files = $files
 }
-$manifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $runRoot 'SOURCE.json') -Encoding utf8
+[IO.File]::WriteAllText((Join-Path $runRoot 'SOURCE.json'), ($manifest | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
 & $GraphifyExecutable extract $corpus --code-only --max-workers 1 --out $runRoot
 if ($LASTEXITCODE -ne 0) { throw 'Graphify extraction failed; do not treat this run as complete.' }
 # An archive nested in this worktree otherwise inherits the enclosing repo's

@@ -1,4 +1,5 @@
 ﻿import type { Prisma } from '@prisma/client';
+import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
@@ -255,9 +256,9 @@ const agendaTaskIncludeConfig = {
       title: true,
       paperLocation: { select: { name: true } },
       parties: {
-        where: { role: 'CLIENT' as const },
+        where: { role: 'CLIENT' as const, party: { archivedAt: null } },
         select: { party: { select: { name: true } } },
-        orderBy: { isPrimaryContact: 'desc' as const },
+        orderBy: [{ isPrimaryContact: 'desc' as const }, { createdAt: 'asc' as const }, { id: 'asc' as const }],
       },
     },
   },
@@ -477,7 +478,8 @@ export async function createTask(
   const normTime = validateOptionalCalendarTime(dueDateStr, input.dueTime, 'dueTime');
   const details = input.details?.trim() || null;
   const priority = input.priority ?? 'NORMAL';
-  const cairoToday = getCairoTodayDateString(opts?.now);
+  const now = opts?.now ?? new Date();
+  const cairoToday = getCairoTodayDateString(now);
 
   const intent = {
     title: input.title,
@@ -595,22 +597,27 @@ export async function createTask(
       });
 
       if (dueDateStr) {
-        await enqueueSourceReminderJob(tx, {
-          sourceType: 'Task',
-          sourceId: created.id,
-          sourceVersion: created.version,
-          eventDateYmd: dueDateStr,
-          deduplicationKey: `task_reminder_${created.id}_v${created.version}`,
-          payload: {
-            taskId: created.id,
-            matterId: effectiveMatterId,
-            proceedingId: effectiveProceedingId,
-            dueDate: dueDateStr,
-            dueTime: normTime,
+        await enqueueSourceReminderJob(
+          tx,
+          {
+            sourceType: 'Task',
+            sourceId: created.id,
             sourceVersion: created.version,
-            recipientUserId: actor.id,
+            eventDateYmd: dueDateStr,
+            deduplicationKey: `task_reminder_${created.id}_v${created.version}`,
+            payload: {
+              taskId: created.id,
+              matterId: effectiveMatterId,
+              proceedingId: effectiveProceedingId,
+              dueDate: dueDateStr,
+              dueTime: normTime,
+              sourceVersion: created.version,
+              recipientUserId: actor.id,
+            },
           },
-        });
+          undefined,
+          now
+        );
       }
 
       await recordAuditEvent(
@@ -735,7 +742,8 @@ export async function updateTask(
                 recipientUserId: actor.id,
               },
             },
-            enabledTaskRules
+            enabledTaskRules,
+            now
           );
         }
       }
@@ -927,9 +935,14 @@ export async function getTask(
   opts?: { now?: Date }
 ): Promise<TaskItemDTO> {
   assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  const validTaskId = parseOrThrow(
+    z.string().uuid('معرف المهمة غير صالح.'),
+    taskId,
+    'معرف المهمة غير صالح.'
+  );
 
   const row = await prisma.task.findUnique({
-    where: { id: taskId },
+    where: { id: validTaskId },
     include: taskItemIncludeConfig,
   });
   if (!row) {
@@ -1118,9 +1131,9 @@ export async function listAgenda(
             title: true,
             paperLocation: { select: { name: true } },
             parties: {
-              where: { role: 'CLIENT' as const },
+              where: { role: 'CLIENT' as const, party: { archivedAt: null } },
               select: { party: { select: { name: true } } },
-              orderBy: { isPrimaryContact: 'desc' as const },
+              orderBy: [{ isPrimaryContact: 'desc' as const }, { createdAt: 'asc' as const }, { id: 'asc' as const }],
             },
           },
         },
@@ -1141,9 +1154,9 @@ export async function listAgenda(
         title: true,
         paperLocation: { select: { name: true } },
         parties: {
-          where: { role: 'CLIENT' as const },
+          where: { role: 'CLIENT' as const, party: { archivedAt: null } },
           select: { party: { select: { name: true } } },
-          orderBy: { isPrimaryContact: 'desc' as const },
+          orderBy: [{ isPrimaryContact: 'desc' as const }, { createdAt: 'asc' as const }, { id: 'asc' as const }],
         },
       },
     },
@@ -1194,16 +1207,19 @@ export async function listAgenda(
       : []),
   ];
 
+  const AGENDA_BUCKET_LIMIT = 200;
+  const bucketTake = AGENDA_BUCKET_LIMIT + 1;
+
   const [
     availableCourts,
-    inWindowHearings,
-    pastUnrecordedHearings,
-    inWindowDeadlines,
-    overdueBucketDeadlines,
-    draftBucketDeadlines,
-    inWindowTasks,
-    overdueBucketTasks,
-    undatedBucketTasks,
+    inWindowHearingsRaw,
+    pastUnrecordedHearingsRaw,
+    inWindowDeadlinesRaw,
+    overdueBucketDeadlinesRaw,
+    draftBucketDeadlinesRaw,
+    inWindowTasksRaw,
+    overdueBucketTasksRaw,
+    undatedBucketTasksRaw,
   ] = await Promise.all([
     prisma.court.findMany({
       where: { isActive: true },
@@ -1223,7 +1239,7 @@ export async function listAgenda(
           },
           include: hearingInclude,
           orderBy: [{ hearingDate: 'asc' }, { hearingTime: 'asc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeHearings && view === 'list'
@@ -1235,7 +1251,7 @@ export async function listAgenda(
           },
           include: hearingInclude,
           orderBy: [{ hearingDate: 'asc' }, { hearingTime: 'asc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeDeadlines
@@ -1250,7 +1266,7 @@ export async function listAgenda(
           },
           include: deadlineInclude,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeDeadlines
@@ -1262,7 +1278,7 @@ export async function listAgenda(
           },
           include: deadlineInclude,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeDeadlines
@@ -1281,7 +1297,7 @@ export async function listAgenda(
           },
           include: deadlineInclude,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeTasks
@@ -1296,7 +1312,7 @@ export async function listAgenda(
           },
           include: agendaTaskIncludeConfig,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeTasks
@@ -1308,7 +1324,7 @@ export async function listAgenda(
           },
           include: agendaTaskIncludeConfig,
           orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
     includeTasks
@@ -1320,10 +1336,29 @@ export async function listAgenda(
           },
           include: agendaTaskIncludeConfig,
           orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-          take: 200,
+          take: bucketTake,
         })
       : Promise.resolve([]),
   ]);
+
+  const truncated =
+    inWindowHearingsRaw.length > AGENDA_BUCKET_LIMIT ||
+    pastUnrecordedHearingsRaw.length > AGENDA_BUCKET_LIMIT ||
+    inWindowDeadlinesRaw.length > AGENDA_BUCKET_LIMIT ||
+    overdueBucketDeadlinesRaw.length > AGENDA_BUCKET_LIMIT ||
+    draftBucketDeadlinesRaw.length > AGENDA_BUCKET_LIMIT ||
+    inWindowTasksRaw.length > AGENDA_BUCKET_LIMIT ||
+    overdueBucketTasksRaw.length > AGENDA_BUCKET_LIMIT ||
+    undatedBucketTasksRaw.length > AGENDA_BUCKET_LIMIT;
+
+  const inWindowHearings = inWindowHearingsRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const pastUnrecordedHearings = pastUnrecordedHearingsRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const inWindowDeadlines = inWindowDeadlinesRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const overdueBucketDeadlines = overdueBucketDeadlinesRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const draftBucketDeadlines = draftBucketDeadlinesRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const inWindowTasks = inWindowTasksRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const overdueBucketTasks = overdueBucketTasksRaw.slice(0, AGENDA_BUCKET_LIMIT);
+  const undatedBucketTasks = undatedBucketTasksRaw.slice(0, AGENDA_BUCKET_LIMIT);
 
   const rawHearings = Array.from(
     new Map([...pastUnrecordedHearings, ...inWindowHearings].map((h) => [h.id, h])).values()
@@ -1382,6 +1417,7 @@ export async function listAgenda(
     const counts = await prisma.jobRun.groupBy({
       by: ['sourceId'],
       where: {
+        jobType: 'REMINDER_DELIVERY',
         sourceType: 'Deadline',
         sourceId: { in: rawDeadlines.map((d) => d.id) },
         status: 'PENDING',
@@ -1535,6 +1571,7 @@ export async function listAgenda(
     undatedTasks,
     sameDayCourtConflicts,
     availableCourts,
+    truncated,
   };
 }
 
@@ -1551,20 +1588,16 @@ export async function getTodayOverview(
   const weekStartUtc = parseCalendarDateToUtcDate(weekRange.startDate)!;
   const weekEndUtc = parseCalendarDateToUtcDate(weekRange.endDate)!;
 
+  // Batch in 2 waves so concurrent queries stay within the 10-connection pool.
+  const agenda = await listAgenda(actor, { view: 'today', anchorDate: cairoToday }, { now });
+
   const [
-    agenda,
     hearingsCount,
     confirmedDeadlinesCount,
     tasksCount,
     draftDeadlinesCount,
     overdueDeadlinesCount,
-    overdueTasksCount,
-    unrecordedPastHearingsCount,
-    unreadRemindersCount,
-    failedRemindersCount,
-    workerHeartbeat,
   ] = await Promise.all([
-    listAgenda(actor, { view: 'today', anchorDate: cairoToday }, { now }),
     prisma.hearing.count({
       where: {
         status: 'SCHEDULED',
@@ -1620,6 +1653,15 @@ export async function getTodayOverview(
         OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
       },
     }),
+  ]);
+
+  const [
+    overdueTasksCount,
+    unrecordedPastHearingsCount,
+    unreadRemindersCount,
+    failedRemindersCount,
+    workerHeartbeat,
+  ] = await Promise.all([
     prisma.task.count({
       where: {
         status: { in: ['OPEN', 'IN_PROGRESS'] },

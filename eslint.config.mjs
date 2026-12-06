@@ -16,6 +16,7 @@ const eslintConfig = [
       'playwright-report/**',
       'coverage/**',
       'graphify-out/**',
+      '.agents/**',
     ],
   },
 ];

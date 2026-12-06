@@ -172,7 +172,20 @@ export const updateDeadlineDraftSchema = z
     sourceDocumentId: z.string().uuid('معرف المستند المصدري غير صالح.').nullable().optional(),
     idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.').max(128),
   })
-  .strict();
+  .strict()
+  .refine(
+    (data) =>
+      data.proceedingId !== undefined ||
+      data.title !== undefined ||
+      data.dueDate !== undefined ||
+      data.dueTime !== undefined ||
+      data.source !== undefined ||
+      data.basisNotes !== undefined ||
+      data.sourceDocumentId !== undefined,
+    {
+      message: 'يلزم تحديد حقل واحد على الأقل لتحديث مسودة الموعد القانوني.',
+    }
+  );
 
 export const confirmDeadlineSchema = z
   .object({

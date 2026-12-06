@@ -146,7 +146,6 @@ export interface PoASummaryDTO {
   currentVersion?: number;
 }
 
-export type PowerOfAttorneyDTO = PoASummaryDTO;
 
 export interface SavePowerOfAttorneyInput {
   id?: string;

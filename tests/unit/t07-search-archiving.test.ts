@@ -8,6 +8,8 @@ import {
   searchProceedingsParamsSchema,
   unifiedSearchParamsSchema,
   searchMatterClientsParamsSchema,
+  linkMatterPartySchema,
+  updateMatterPartySchema,
   MatterArchivedError,
   ProceedingArchivedError,
   ActiveObligationError,
@@ -244,6 +246,46 @@ describe('T07 Search & Normalization Unit Tests', () => {
       const err = new ActiveObligationError();
       expect(err.name).toBe('ActiveObligationError');
       expect(err.message).toContain('التزامات');
+    });
+  });
+
+  describe('MatterParty Role SuperRefine Validation', () => {
+    const validMatterId = '11111111-1111-4111-8111-111111111111';
+    const validPartyId = '22222222-2222-4222-8222-222222222222';
+    const validMpId = '33333333-3333-4333-8333-333333333333';
+
+    it('rejects isPrimaryContact: true or billingEnabled: true on non-CLIENT roles', () => {
+      expect(
+        linkMatterPartySchema.safeParse({
+          matterId: validMatterId,
+          partyId: validPartyId,
+          role: 'OPPONENT',
+          isPrimaryContact: true,
+          idempotencyKey: 'k1',
+        }).success
+      ).toBe(false);
+
+      expect(
+        updateMatterPartySchema.safeParse({
+          id: validMpId,
+          matterId: validMatterId,
+          expectedVersion: 1,
+          role: 'WITNESS',
+          billingEnabled: true,
+          idempotencyKey: 'k2',
+        }).success
+      ).toBe(false);
+
+      expect(
+        linkMatterPartySchema.safeParse({
+          matterId: validMatterId,
+          partyId: validPartyId,
+          role: 'CLIENT',
+          isPrimaryContact: true,
+          billingEnabled: true,
+          idempotencyKey: 'k3',
+        }).success
+      ).toBe(true);
     });
   });
 });

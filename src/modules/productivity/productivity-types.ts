@@ -148,6 +148,7 @@ export interface AgendaDTO {
   undatedTasks: AgendaTaskItemDTO[];
   sameDayCourtConflicts: CourtConflictWarningDTO[];
   availableCourts: Array<{ id: string; name: string }>;
+  truncated?: boolean;
 }
 
 export interface TodayOverviewDTO {
@@ -259,7 +260,19 @@ export const updateTaskSchema = z
     status: z.enum(['OPEN', 'IN_PROGRESS'], { message: 'حالة المهمة غير صالحة للتحديث.' }).optional(),
     idempotencyKey: z.string().trim().min(1, 'مفتاح منع التكرار مطلوب.').max(128),
   })
-  .strict();
+  .strict()
+  .refine(
+    (data) =>
+      data.title !== undefined ||
+      data.details !== undefined ||
+      data.dueDate !== undefined ||
+      data.dueTime !== undefined ||
+      data.priority !== undefined ||
+      data.status !== undefined,
+    {
+      message: 'يلزم تحديد حقل واحد على الأقل لتحديث المهمة.',
+    }
+  );
 
 export const completeTaskSchema = z
   .object({

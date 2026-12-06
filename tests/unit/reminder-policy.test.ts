@@ -5,7 +5,12 @@ import {
   CAIRO_TIMEZONE,
 } from '@/lib/cairo-date';
 import { isWorkerDispatchDisabled, redactErrorMessage } from '@/lib/env';
-import { computeWorkerHealth } from '@/modules/reminders/reminder-service';
+import {
+  computeWorkerHealth,
+  selectRescheduledRuleForPendingJob,
+  selectRetryScheduleForFailedJob,
+} from '@/modules/reminders/reminder-service';
+import { selectNextScheduledReminderRule } from '@/modules/reminders/reminder-outbox';
 import { reminderError } from '@/modules/reminders/reminder-errors';
 import {
   parseQueryBooleanParam,
@@ -191,5 +196,75 @@ describe('T10 Unit Tests: Cairo Reminder Policy, Redaction, Restore Mode & Backo
     expect(() =>
       parseQueryBooleanParam(new URLSearchParams({ unreadOnly: 'yes' }), 'unreadOnly')
     ).toThrow(SchedulingValidationError);
+  });
+
+  it('respects allowElapsedFallback in selectNextScheduledReminderRule when all rules have elapsed', () => {
+    const rules = [
+      { id: 'r7', dayOffset: 7, reminderTime: '09:00' },
+      { id: 'r1', dayOffset: 1, reminderTime: '09:00' },
+    ];
+    const pastRef = new Date('2027-06-15T12:00:00.000Z');
+    const eventDate = '2027-06-15';
+
+    expect(
+      selectNextScheduledReminderRule(eventDate, rules, pastRef, { allowElapsedFallback: false })
+    ).toBeNull();
+    const withFallback = selectNextScheduledReminderRule(eventDate, rules, pastRef);
+    expect(withFallback?.rule.id).toBe('r1');
+  });
+
+  it('preserves short-notice pending reminder jobs when another rule is edited', () => {
+    const rules = [
+      { id: 'r7', dayOffset: 7, reminderTime: '09:00' },
+      { id: 'r1', dayOffset: 1, reminderTime: '09:00' },
+    ];
+    const eventDate = '2027-06-15';
+    const jobCreatedAt = new Date('2027-06-15T12:00:00.000Z');
+    const jobScheduledAt = computeCairoReminderInstant(eventDate, 1, '09:00');
+
+    const kept = selectRescheduledRuleForPendingJob(eventDate, rules, {
+      jobCreatedAt,
+      jobScheduledAt,
+      hasSentDeliveries: false,
+    });
+    expect(kept?.rule.id).toBe('r1');
+    expect(
+      selectRescheduledRuleForPendingJob(eventDate, rules, {
+        jobCreatedAt,
+        jobScheduledAt,
+        hasSentDeliveries: true,
+      })
+    ).toBeNull();
+  });
+
+  it('schedules retried failed jobs immediately when an elapsed rule is due, and defers availableAt when only future rules remain', () => {
+    const eventDate = '2027-06-15';
+    const rules = [
+      { id: 'r7', dayOffset: 7, reminderTime: '09:00' },
+      { id: 'r1', dayOffset: 1, reminderTime: '09:00' },
+    ];
+    const r7Instant = computeCairoReminderInstant(eventDate, 7, '09:00');
+    const r1Instant = computeCairoReminderInstant(eventDate, 1, '09:00');
+
+    // Elapsed r7 due at retry time -> availableAt = now
+    const nowBetween = new Date('2027-06-08T10:00:00.000Z');
+    const elapsedRetry = selectRetryScheduleForFailedJob(eventDate, rules, {
+      now: nowBetween,
+      jobScheduledAt: r7Instant,
+      jobCreatedAt: new Date('2027-06-01T08:00:00.000Z'),
+      hasSentDeliveries: false,
+    });
+    expect(elapsedRetry.scheduledAt.getTime()).toBe(r7Instant.getTime());
+    expect(elapsedRetry.availableAt.getTime()).toBe(nowBetween.getTime());
+
+    // Only future r1 remains -> availableAt = r1Instant (not now)
+    const futureOnlyRetry = selectRetryScheduleForFailedJob(eventDate, [rules[1]!], {
+      now: nowBetween,
+      jobScheduledAt: r7Instant,
+      jobCreatedAt: new Date('2027-06-01T08:00:00.000Z'),
+      hasSentDeliveries: true,
+    });
+    expect(futureOnlyRetry.scheduledAt.getTime()).toBe(r1Instant.getTime());
+    expect(futureOnlyRetry.availableAt.getTime()).toBe(r1Instant.getTime());
   });
 });

@@ -56,9 +56,12 @@ export function isIdempotencyUniqueConflict(error: unknown): boolean {
  * Skips `undefined` object properties (matching JSON.stringify), rejects invalid Dates,
  * and escapes `$`-prefixed object keys so plain objects cannot collide with `{ $bigint }`.
  */
-export function canonicalizeJson(value: unknown): string {
+export function canonicalizeJson(value: unknown, seen = new WeakSet<object>()): string {
   if (value === null || value === undefined) {
     return 'null';
+  }
+  if (typeof value === 'function' || typeof value === 'symbol') {
+    throw new TypeError('Function or symbol cannot be canonicalized as JSON.');
   }
   if (typeof value === 'number') {
     if (!Number.isFinite(value)) {
@@ -73,7 +76,15 @@ export function canonicalizeJson(value: unknown): string {
     throw new TypeError('Binary buffer cannot be canonicalized as JSON.');
   }
   if (Array.isArray(value)) {
-    return '[' + value.map((item) => canonicalizeJson(item)).join(',') + ']';
+    if (seen.has(value)) {
+      throw new TypeError('Circular reference cannot be canonicalized as JSON.');
+    }
+    seen.add(value);
+    try {
+      return '[' + value.map((item) => canonicalizeJson(item, seen)).join(',') + ']';
+    } finally {
+      seen.delete(value);
+    }
   }
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) {
@@ -85,15 +96,27 @@ export function canonicalizeJson(value: unknown): string {
     return JSON.stringify({ $bigint: value.toString() });
   }
   if (typeof value === 'object') {
-    const obj = value as Record<string, unknown>;
-    const sortedKeys = Object.keys(obj)
-      .filter((k) => obj[k] !== undefined)
-      .sort();
-    const pairs = sortedKeys.map((k) => {
-      const encodedKey = k.startsWith('$') ? `$${k}` : k;
-      return `${JSON.stringify(encodedKey)}:${canonicalizeJson(obj[k])}`;
-    });
-    return '{' + pairs.join(',') + '}';
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== null && proto !== Object.prototype) {
+      throw new TypeError('Non-plain object cannot be canonicalized as JSON.');
+    }
+    if (seen.has(value)) {
+      throw new TypeError('Circular reference cannot be canonicalized as JSON.');
+    }
+    seen.add(value);
+    try {
+      const obj = value as Record<string, unknown>;
+      const sortedKeys = Object.keys(obj)
+        .filter((k) => obj[k] !== undefined)
+        .sort();
+      const pairs = sortedKeys.map((k) => {
+        const encodedKey = k.startsWith('$') ? `$${k}` : k;
+        return `${JSON.stringify(encodedKey)}:${canonicalizeJson(obj[k], seen)}`;
+      });
+      return '{' + pairs.join(',') + '}';
+    } finally {
+      seen.delete(value);
+    }
   }
   return JSON.stringify(value);
 }
@@ -135,9 +158,20 @@ function commandPayloadHashes(params: ClaimIdempotencyParams) {
 
   const digest = crypto.createHmac('sha256', privateHashSecret)
     .update('lawoffice/idempotency/v1\0')
-    .update(canonicalizeJson([actorId, commandType, key, currentHash]))
+    .update(
+      canonicalizeJson([
+        actorId,
+        commandType,
+        key,
+        currentHash,
+        ...(digestVersion ? [digestVersion] : []),
+      ])
+    )
     .digest('hex');
-  return { legacyHash, payloadHash: `hmac-v1:${digest}` };
+  return {
+    legacyHash,
+    payloadHash: digestVersion ? `hmac-v1:${digestVersion}:${digest}` : `hmac-v1:${digest}`,
+  };
 }
 
 export type ClaimIdempotencyResult =

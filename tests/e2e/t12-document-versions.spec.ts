@@ -15,7 +15,7 @@ import {
   createLocalDocumentStorage,
 } from '@/modules/documents';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
-import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
+import { cleanupTrackedFixtures, createValidatedTestPool, deleteAuditEventsForTest, deleteHearingResultsForTest } from '../helpers/test-db';
 import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import {
@@ -149,7 +149,7 @@ async function cleanupScopedT12Data(opts: {
     const hearingIds = hearings.map((h) => h.id);
     const deadlineIds = deadlines.map((d) => d.id);
     if (hearingIds.length > 0) {
-      await prisma.hearingResult.deleteMany({ where: { hearingId: { in: hearingIds } } });
+      await deleteHearingResultsForTest(prisma, { hearingId: { in: hearingIds } });
       await prisma.jobRun.deleteMany({
         where: { sourceType: 'Hearing', sourceId: { in: hearingIds } },
       });
@@ -240,12 +240,12 @@ async function cleanupScopedT12Data(opts: {
 
   const entityIds = [...allDocIds, ...attemptIdList, ...(opts.matterIds ?? [])];
   if (entityIds.length > 0) {
-    await prisma.auditEvent.deleteMany({ where: { entityId: { in: entityIds } } });
+    await deleteAuditEventsForTest(prisma, { entityId: { in: entityIds } });
     await prisma.idempotencyRecord.deleteMany({ where: { resultId: { in: entityIds } } });
   }
   if (opts.ownerIds && opts.ownerIds.length > 0) {
     await prisma.idempotencyRecord.deleteMany({ where: { actorId: { in: opts.ownerIds } } });
-    await prisma.auditEvent.deleteMany({ where: { userId: { in: opts.ownerIds } } });
+    await deleteAuditEventsForTest(prisma, { userId: { in: opts.ownerIds } });
   }
   if (opts.matterIds && opts.matterIds.length > 0) {
     await cleanupMatterFixtures(prisma, opts.matterIds);

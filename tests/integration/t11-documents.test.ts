@@ -51,7 +51,7 @@ import {
   setupTestEncryptionKeys,
 } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
-import { createDedicatedTestDatabase } from '../helpers/test-db';
+import { createDedicatedTestDatabase, deleteAuditEventsForTest } from '../helpers/test-db';
 import { buildSyntheticJpeg, buildSyntheticPdf, buildSyntheticPng } from '../helpers/synthetic-files';
 
 function signSessionTokenCookie(token: string, secret: string): string {
@@ -351,16 +351,14 @@ describe('T11 Integration Tests: Private Upload, ADR 0003 Validation, Atomic Fin
       await prisma.document.deleteMany({ where: { id: { in: allDocIds } } });
     }
 
-    await prisma.auditEvent.deleteMany({
-      where: {
-        OR: [
-          { userId: { in: actorIds } },
-          ...(allDocIds.length > 0 ? [{ entityType: 'Document', entityId: { in: allDocIds } }] : []),
-          ...(createdAttemptIds.length > 0
-            ? [{ entityType: 'UploadAttempt', entityId: { in: createdAttemptIds } }]
-            : []),
-        ],
-      },
+    await deleteAuditEventsForTest(prisma, {
+      OR: [
+        { userId: { in: actorIds } },
+        ...(allDocIds.length > 0 ? [{ entityType: 'Document', entityId: { in: allDocIds } }] : []),
+        ...(createdAttemptIds.length > 0
+          ? [{ entityType: 'UploadAttempt', entityId: { in: createdAttemptIds } }]
+          : []),
+      ],
     });
 
     await prisma.idempotencyRecord.deleteMany({

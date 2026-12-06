@@ -96,7 +96,7 @@ export function HearingList({
               setShowScheduleModal(true);
             }}
             data-testid="schedule-hearing-button"
-            className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] flex items-center justify-center gap-1.5 shrink-0"
+            className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] flex items-center justify-center gap-1.5 shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
           >
             <span>{pendingSchedule ? 'إعادة محاولة جدولة الجلسة' : 'إضافة وتحديد موعد جلسة'}</span>
           </button>
@@ -125,7 +125,7 @@ export function HearingList({
                 setShowScheduleModal(true);
               }}
               data-testid="empty-schedule-hearing-button"
-              className="inline-flex items-center gap-2 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors min-h-[44px]"
+              className="inline-flex items-center gap-2 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
             >
               <span>تحديد موعد الجلسة الأولى</span>
             </button>
@@ -265,7 +265,7 @@ export function HearingList({
                   <Link
                     href={`/hearings/${hearing.id}`}
                     data-testid={`view-hearing-detail-${hearing.id}`}
-                    className="px-3.5 py-1.5 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-xs font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] flex items-center gap-1"
+                    className="px-3.5 py-1.5 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-xs font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >
                     <span>عرض التفاصيل</span>
                   </Link>
@@ -275,7 +275,7 @@ export function HearingList({
                         <Link
                           href={`/hearings/${hearing.id}/result`}
                           data-testid={`record-result-button-${hearing.id}`}
-                          className="px-3.5 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5"
+                          className="px-3.5 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
                         >
                           <span>تسجيل النتيجة</span>
                         </Link>
@@ -288,7 +288,7 @@ export function HearingList({
                             setSelectedHearingForReschedule(hearing);
                           }}
                           data-testid={`reschedule-hearing-button-${hearing.id}`}
-                          className="px-3 py-1.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#14566B] text-xs font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] flex items-center gap-1"
+                          className="px-3 py-1.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#14566B] text-xs font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                         >
                           <span>{pendingReschedule ? 'إعادة محاولة تعديل الموعد' : 'تعديل الموعد'}</span>
                         </button>
@@ -301,7 +301,7 @@ export function HearingList({
                             setSelectedHearingForCancel(hearing);
                           }}
                           data-testid={`cancel-hearing-button-${hearing.id}`}
-                          className="px-3 py-1.5 bg-white hover:bg-red-50 text-red-700 text-xs font-semibold rounded-[6px] border border-red-200 transition-colors min-h-[44px] flex items-center gap-1"
+                          className="px-3 py-1.5 bg-white hover:bg-red-50 text-red-700 text-xs font-semibold rounded-[6px] border border-red-200 transition-colors min-h-[44px] flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
                         >
                           <span>{pendingCancel ? 'إعادة محاولة إلغاء الجلسة' : 'إلغاء'}</span>
                         </button>
@@ -311,7 +311,7 @@ export function HearingList({
                         <Link
                           href={`/hearings/${hearing.id}/result`}
                           data-testid={`correct-result-button-${hearing.id}`}
-                          className="px-3 py-1.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#14566B] text-xs font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] flex items-center gap-1"
+                          className="px-3 py-1.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#14566B] text-xs font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                         >
                           <span>تصحيح منطوق القرار</span>
                         </Link>

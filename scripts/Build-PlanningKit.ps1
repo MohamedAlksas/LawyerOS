@@ -1,4 +1,5 @@
-﻿$ErrorActionPreference = 'Stop'
+﻿#requires -Version 7.0
+$ErrorActionPreference = 'Stop'
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $outputRoot = Join-Path $projectRoot 'outputs'
 [System.IO.Directory]::CreateDirectory($outputRoot) | Out-Null

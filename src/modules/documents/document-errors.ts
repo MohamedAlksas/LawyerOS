@@ -32,8 +32,8 @@ export function documentError(error: unknown): DocumentActionResult<never> {
   if (error instanceof DocumentStoragePathError) {
     return {
       success: false,
-      error: error.message,
-      code: 'VALIDATION_ERROR',
+      error: 'حدث خطأ غير متوقع أثناء معالجة مسار تخزين المستند. حاول مرة أخرى.',
+      code: 'INTERNAL_ERROR',
     };
   }
 
