@@ -46,8 +46,8 @@ export function FeeAdjustmentSection({
   const [adjustmentType, setAdjustmentType] = useState<'FEE_REDUCTION' | 'RECLASSIFY_FEE_TO_ADVANCE'>(
     'FEE_REDUCTION'
   );
-  const [selectedChargeId, setSelectedChargeId] = useState('');
-  const [selectedSourceTxId, setSelectedSourceTxId] = useState('');
+  const [selectedReductionKey, setSelectedReductionKey] = useState('');
+  const [selectedFeeLineKey, setSelectedFeeLineKey] = useState('');
   const [amountEgp, setAmountEgp] = useState('');
   const [transactionDate, setTransactionDate] = useState(() => getCairoTodayDateString());
   const [reason, setReason] = useState('');
@@ -64,24 +64,73 @@ export function FeeAdjustmentSection({
     [matterSummary.charges]
   );
 
-  const eligibleFeePayments: TransactionDTO[] = useMemo(
-    () =>
-      matterSummary.transactions.filter(
-        (tx) =>
-          tx.status === 'POSTED' &&
-          !tx.isReversed &&
-          (tx.kind === 'FEE_PAYMENT' || tx.kind === 'MIXED_RECEIPT') &&
-          tx.lines.some(
-            (l) =>
-              l.accountType === 'FEE_RECEIVABLE' &&
-              l.side === 'CREDIT' &&
-              l.matterId === matterSummary.matterId &&
-              Boolean(l.clientMatterPartyId)
-          ) &&
-          BigInt(tx.refundableRemainingPiastres) > 0n
-      ),
-    [matterSummary.transactions, matterSummary.matterId]
-  );
+  const reducibleTargets = useMemo(() => {
+    const chargeItems = openCharges.map((c) => ({
+      key: `charge:${c.id}`,
+      kind: 'CHARGE' as const,
+      id: c.id,
+      clientMatterPartyId: c.clientMatterPartyId,
+      description: c.description,
+      remainingPiastres: c.remainingPiastres,
+    }));
+    const openingItems = matterSummary.openingReceivableLines
+      .filter((l) => l.accountType === 'FEE_RECEIVABLE' && BigInt(l.remainingPiastres) > 0n)
+      .map((l) => ({
+        key: `opening:${l.lineId}`,
+        kind: 'OPENING' as const,
+        id: l.lineId,
+        clientMatterPartyId: l.clientMatterPartyId,
+        description: `رصيد افتتاحي — ${l.description}`,
+        remainingPiastres: l.remainingPiastres,
+      }));
+    return [...chargeItems, ...openingItems];
+  }, [openCharges, matterSummary.openingReceivableLines]);
+
+  const eligibleFeeLines = useMemo(() => {
+    const items: Array<{
+      key: string;
+      tx: TransactionDTO;
+      lineId: string;
+      clientMatterPartyId: string;
+      clientName: string | null;
+      availablePiastres: string;
+    }> = [];
+    for (const tx of matterSummary.transactions) {
+      if (
+        tx.status !== 'POSTED' ||
+        tx.isReversed ||
+        (tx.kind !== 'FEE_PAYMENT' && tx.kind !== 'MIXED_RECEIPT') ||
+        BigInt(tx.refundableRemainingPiastres) <= 0n
+      ) {
+        continue;
+      }
+      const txRem = BigInt(tx.refundableRemainingPiastres);
+      for (const l of tx.lines) {
+        if (
+          l.accountType === 'FEE_RECEIVABLE' &&
+          l.side === 'CREDIT' &&
+          l.matterId === matterSummary.matterId &&
+          l.clientMatterPartyId
+        ) {
+          const lineAmt = BigInt(l.amountPiastres);
+          const cap = lineAmt < txRem ? lineAmt : txRem;
+          if (cap <= 0n) continue;
+          const clientMatch = matterSummary.clients.find(
+            (c) => c.clientMatterPartyId === l.clientMatterPartyId
+          );
+          items.push({
+            key: `${tx.id}:${l.id}`,
+            tx,
+            lineId: l.id,
+            clientMatterPartyId: l.clientMatterPartyId,
+            clientName: clientMatch?.partyName ?? null,
+            availablePiastres: cap.toString(),
+          });
+        }
+      }
+    }
+    return items;
+  }, [matterSummary.transactions, matterSummary.matterId, matterSummary.clients]);
 
   useEffect(() => {
     const dirty = Boolean(amountEgp.trim() || reason.trim() || frozenPayload !== null);
@@ -92,12 +141,12 @@ export function FeeAdjustmentSection({
     onPendingChange?.(isSubmitting || frozenPayload !== null);
   }, [isSubmitting, frozenPayload, onPendingChange]);
 
-  const selectedCharge =
-    openCharges.find((c) => c.id === selectedChargeId) ?? openCharges[0] ?? null;
-  const selectedSourceTx =
-    eligibleFeePayments.find((t) => t.id === selectedSourceTxId) ?? eligibleFeePayments[0] ?? null;
-  const effectiveChargeId = selectedCharge?.id ?? '';
-  const effectiveSourceTxId = selectedSourceTx?.id ?? '';
+  const selectedReductionTarget =
+    reducibleTargets.find((t) => t.key === selectedReductionKey) ?? reducibleTargets[0] ?? null;
+  const selectedFeeLine =
+    eligibleFeeLines.find((e) => e.key === selectedFeeLineKey) ?? eligibleFeeLines[0] ?? null;
+  const effectiveReductionKey = selectedReductionTarget?.key ?? '';
+  const effectiveFeeLineKey = selectedFeeLine?.key ?? '';
 
   const parsedAmountPiastres = useMemo(() => {
     if (!amountEgp.trim()) return null;
@@ -200,13 +249,13 @@ export function FeeAdjustmentSection({
     }
 
     if (adjustmentType === 'FEE_REDUCTION') {
-      if (!selectedCharge) {
+      if (!selectedReductionTarget) {
         setErrorMessage('لا يوجد بند أتعاب مستحق متاح للتخفيض.');
         return;
       }
-      if (parsedAmountPiastres > BigInt(selectedCharge.remainingPiastres)) {
+      if (parsedAmountPiastres > BigInt(selectedReductionTarget.remainingPiastres)) {
         setErrorMessage(
-          `مبلغ التخفيض يتجاوز الرصيد المتبقي على البند (${formatEgpPiastres(selectedCharge.remainingPiastres)}).`
+          `مبلغ التخفيض يتجاوز الرصيد المتبقي على البند (${formatEgpPiastres(selectedReductionTarget.remainingPiastres)}).`
         );
         return;
       }
@@ -214,8 +263,10 @@ export function FeeAdjustmentSection({
         kind: 'FEE_ADJUSTMENT',
         adjustmentType: 'FEE_REDUCTION',
         matterId: matterSummary.matterId,
-        clientMatterPartyId: selectedCharge.clientMatterPartyId,
-        feeChargeId: selectedCharge.id,
+        clientMatterPartyId: selectedReductionTarget.clientMatterPartyId,
+        ...(selectedReductionTarget.kind === 'CHARGE'
+          ? { feeChargeId: selectedReductionTarget.id }
+          : { openingReceivableLineId: selectedReductionTarget.id }),
         transactionDate: transactionDate.trim() || getCairoTodayDateString(),
         totalAmountPiastres: parsedAmountPiastres.toString(),
         reason: trimmedReason,
@@ -226,24 +277,13 @@ export function FeeAdjustmentSection({
       return;
     }
 
-    if (!selectedSourceTx) {
+    if (!selectedFeeLine) {
       setErrorMessage('لا توجد دفعة تحصيل أتعاب متاحة لإعادة التصنيف.');
       return;
     }
-    const feeLine = selectedSourceTx.lines.find(
-      (l) =>
-        l.accountType === 'FEE_RECEIVABLE' &&
-        l.side === 'CREDIT' &&
-        l.matterId === matterSummary.matterId &&
-        l.clientMatterPartyId
-    );
-    if (!feeLine?.clientMatterPartyId) {
-      setErrorMessage('تعذر تحديد الموكل المرتبط بدفعة التحصيل المختارة.');
-      return;
-    }
-    if (parsedAmountPiastres > BigInt(selectedSourceTx.refundableRemainingPiastres)) {
+    if (parsedAmountPiastres > BigInt(selectedFeeLine.availablePiastres)) {
       setErrorMessage(
-        `مبلغ إعادة التصنيف يتجاوز المتاح في الدفعة (${formatEgpPiastres(selectedSourceTx.refundableRemainingPiastres)}).`
+        `مبلغ إعادة التصنيف يتجاوز المتاح في البند المحدد (${formatEgpPiastres(selectedFeeLine.availablePiastres)}).`
       );
       return;
     }
@@ -256,8 +296,8 @@ export function FeeAdjustmentSection({
       kind: 'FEE_ADJUSTMENT',
       adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
       matterId: matterSummary.matterId,
-      clientMatterPartyId: feeLine.clientMatterPartyId,
-      sourceTransactionId: selectedSourceTx.id,
+      clientMatterPartyId: selectedFeeLine.clientMatterPartyId,
+      sourceTransactionId: selectedFeeLine.tx.id,
       transactionDate: transactionDate.trim() || getCairoTodayDateString(),
       totalAmountPiastres: parsedAmountPiastres.toString(),
       reason: trimmedReason,
@@ -329,7 +369,7 @@ export function FeeAdjustmentSection({
 
       <form onSubmit={handleSubmit} className="space-y-4">
         {adjustmentType === 'FEE_REDUCTION' ? (
-          openCharges.length === 0 ? (
+          reducibleTargets.length === 0 ? (
             <p className="text-sm text-[#4D606A] p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1]">
               لا توجد بنود أتعاب مفتوحة قابلة للتخفيض في هذا الملف حالياً.
             </p>
@@ -346,13 +386,13 @@ export function FeeAdjustmentSection({
                   id="adj-fee-charge"
                   data-testid="adj-fee-charge-select"
                   disabled={isSubmitting || frozenPayload !== null}
-                  value={effectiveChargeId}
-                  onChange={(e) => setSelectedChargeId(e.target.value)}
+                  value={effectiveReductionKey}
+                  onChange={(e) => setSelectedReductionKey(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
                 >
-                  {openCharges.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.description} — المتبقي: {formatEgpPiastres(c.remainingPiastres)}
+                  {reducibleTargets.map((t) => (
+                    <option key={t.key} value={t.key}>
+                      {t.description} — المتبقي: {formatEgpPiastres(t.remainingPiastres)}
                     </option>
                   ))}
                 </select>
@@ -377,12 +417,14 @@ export function FeeAdjustmentSection({
                     placeholder="500"
                     className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
                   />
-                  {selectedCharge && (
+                  {selectedReductionTarget && (
                     <button
                       type="button"
                       disabled={isSubmitting || frozenPayload !== null}
                       onClick={() =>
-                        setAmountEgp(piastresToEgpDecimalString(selectedCharge.remainingPiastres))
+                        setAmountEgp(
+                          piastresToEgpDecimalString(selectedReductionTarget.remainingPiastres)
+                        )
                       }
                       className="px-2.5 py-2 text-xs font-semibold text-[#14566B] border border-[#D5DFE3] rounded-[6px] whitespace-nowrap min-h-[44px]"
                     >
@@ -393,7 +435,7 @@ export function FeeAdjustmentSection({
               </div>
             </div>
           )
-        ) : eligibleFeePayments.length === 0 ? (
+        ) : eligibleFeeLines.length === 0 ? (
           <p className="text-sm text-[#4D606A] p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1]">
             لا توجد دفعات تحصيل أتعاب مؤهلة لإعادة التصنيف في هذا الملف.
           </p>
@@ -411,14 +453,15 @@ export function FeeAdjustmentSection({
                   id="adj-source-tx"
                   data-testid="adj-source-tx-select"
                   disabled={isSubmitting || frozenPayload !== null}
-                  value={effectiveSourceTxId}
-                  onChange={(e) => setSelectedSourceTxId(e.target.value)}
+                  value={effectiveFeeLineKey}
+                  onChange={(e) => setSelectedFeeLineKey(e.target.value)}
                   className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
                 >
-                  {eligibleFeePayments.map((tx) => (
-                    <option key={tx.id} value={tx.id}>
-                      {tx.receiptNumber ? `${tx.receiptNumber} — ` : ''}
-                      {tx.description} (المتاح: {formatEgpPiastres(tx.refundableRemainingPiastres)})
+                  {eligibleFeeLines.map((item) => (
+                    <option key={item.key} value={item.key}>
+                      {item.tx.receiptNumber ? `${item.tx.receiptNumber} — ` : ''}
+                      {item.clientName ? `${item.clientName} — ` : ''}
+                      {item.tx.description} (المتاح: {formatEgpPiastres(item.availablePiastres)})
                     </option>
                   ))}
                 </select>
@@ -461,7 +504,7 @@ export function FeeAdjustmentSection({
           </div>
         )}
 
-        {(adjustmentType === 'FEE_REDUCTION' ? openCharges.length > 0 : eligibleFeePayments.length > 0) && (
+        {(adjustmentType === 'FEE_REDUCTION' ? reducibleTargets.length > 0 : eligibleFeeLines.length > 0) && (
           <>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>

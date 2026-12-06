@@ -92,3 +92,19 @@
 
 - Full 42-file local `npm.cmd run test:integration` and full 14-config local `npm.cmd run test:e2e` were not run as single combined local commands; all 5 finance integration suites (`37/37`), `migration-upgrade.test.ts` (`33/33`), and all 5 finance E2E suites (`27/27`) ran and passed locally on `fdcdf08fa280e54ba04abf684cc16a510e6dba13`, and the complete multi-shard CI workflow runs on PR #32.
 - PDF, CSV, and ZIP exports belong to `T16` (`NOT RUN`).
+
+
+## Post-Submission Audit & Remediation (2026-12-06)
+
+- **Hardening Commit Recorded**: `30d698b` (`20261206040000_t15_audit_hardening`).
+- **Review Fixes (`20261206050000_t15_review_fixes`)**:
+  - **Backend Domain & Scoping**: rejected archived debtor clients in `postMixedReceiptInternal`; added `partyClientMatterPartyIds === undefined` & `params.matterId` guards in `listFinanceOverview`; scoped `computeMatterFinanceSummaryInternal` via `scopeTransactionsForDTO`; added non-locking scope pre-checks before `FOR NO KEY UPDATE` on opening lines and mixed-receipt targets.
+  - **UI & Accessibility Polish**: wired `initialPartyId` through `finance/page.tsx` and `finance-workspace.tsx` (removing duplicate `refreshLoadedStatement`); added opening fee/expense allocation inputs to `finance-workspace.tsx` and `expenses-advances-section.tsx`; rendered `loadedStatement.openingReceivableLines`, `tx.refundOfReceiptNumber`, `tx.scopedAmountPiastres`, and multi-scope receipt header; removed `<bdi>` from `<option>`, added `min-h-[44px]`, `frozenPayload` lock/cancel controls, dirty/pending reset on success, and `defaultMatterId` clean sync in `mixed-receipt-section.tsx` and `opening-balance-section.tsx`.
+- **Fresh Verification Results**:
+  - `npm.cmd run typecheck` -> exit `0`
+  - `npm.cmd run lint` -> exit `0`
+  - `npm.cmd test` -> `25/25` files, `447/447` passed
+  - `tests/integration/t15c-distribution-statements.test.ts` -> `7/7` passed
+  - `tests/integration/t13-finance-ledger.test.ts` (`12/12`), `t14-expenses-advances.test.ts` (`8/8`), `t11-documents.test.ts` (`12/12`), `t12-document-versions.test.ts` (`8/8`), and T01–T12 regression suites (`7` files, `86/86`) passed
+  - `NODE_ENV=production npm.cmd run build` -> exit `0`
+  - `npm.cmd run test:e2e:t15c` (`4/4`), `t14` (`4/4`), `t13` (`10/10`) -> all passed

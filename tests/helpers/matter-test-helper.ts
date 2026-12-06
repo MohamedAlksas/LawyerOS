@@ -98,12 +98,31 @@ export async function cleanupMatterFixtures(
   if (hasFinanceTx + hasFinanceAg + hasFinanceAcct + hasFinanceLine + hasFinanceCharge + hasFinanceExpense > 0) {
     financeEntityIds = await prisma.$transaction(
       async (tx) => {
-        const [agreements, charges, txs] = await Promise.all([
+        const [agreements, charges, directTxs, matterLines] = await Promise.all([
           tx.feeAgreement.findMany({ where: { matterId: { in: validIds } }, select: { id: true } }),
           tx.feeCharge.findMany({ where: { matterId: { in: validIds } }, select: { id: true } }),
           tx.moneyTransaction.findMany({ where: { matterId: { in: validIds } }, select: { id: true } }),
+          tx.moneyLine.findMany({ where: { matterId: { in: validIds } }, select: { transactionId: true } }),
         ]);
-        const txIds = txs.map((r) => r.id);
+        const seedTxIds = Array.from(
+          new Set([
+            ...directTxs.map((r) => r.id),
+            ...matterLines.map((r) => r.transactionId),
+          ])
+        );
+        const linkedTxs =
+          seedTxIds.length > 0
+            ? await tx.moneyTransaction.findMany({
+                where: {
+                  OR: [
+                    { reversalOfId: { in: seedTxIds } },
+                    { refundOfId: { in: seedTxIds } },
+                  ],
+                },
+                select: { id: true },
+              })
+            : [];
+        const txIds = Array.from(new Set([...seedTxIds, ...linkedTxs.map((r) => r.id)]));
         const lines = await tx.moneyLine.findMany({
           where: {
             OR: [

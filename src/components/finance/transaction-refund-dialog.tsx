@@ -81,9 +81,13 @@ export function TransactionRefundDialog({
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
   const reasonInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const initialAmountEgpRef = useRef('');
 
   useEffect(() => {
-    const dirty = Boolean(amountEgp.trim() || reason.trim() || frozenPayload !== null);
+    const trimmedAmount = amountEgp.trim();
+    const amountChanged =
+      trimmedAmount !== '' && trimmedAmount !== initialAmountEgpRef.current;
+    const dirty = Boolean(amountChanged || reason.trim() || frozenPayload !== null);
     onDirtyChange?.(dirty);
   }, [amountEgp, reason, frozenPayload, onDirtyChange]);
 
@@ -113,10 +117,14 @@ export function TransactionRefundDialog({
         if (firstLine) {
           setSelectedSourceLineId(firstLine.lineId);
           if (BigInt(firstLine.refundableRemainingPiastres) > 0n) {
-            setAmountEgp(piastresToEgpDecimalString(firstLine.refundableRemainingPiastres));
+            const initialStr = piastresToEgpDecimalString(firstLine.refundableRemainingPiastres);
+            initialAmountEgpRef.current = initialStr;
+            setAmountEgp(initialStr);
           }
         } else if (BigInt(body.data.refundableRemainingPiastres) > 0n) {
-          setAmountEgp(piastresToEgpDecimalString(body.data.refundableRemainingPiastres));
+          const initialStr = piastresToEgpDecimalString(body.data.refundableRemainingPiastres);
+          initialAmountEgpRef.current = initialStr;
+          setAmountEgp(initialStr);
         }
       })
       .catch((err) => {
@@ -251,7 +259,7 @@ export function TransactionRefundDialog({
       refundOfId: transaction.id,
       transactionDate: transactionDate.trim() || getCairoTodayDateString(),
       paymentMethod,
-      payeePartyId: preview?.defaultPayeePartyId ?? null,
+      payeePartyId: preview?.defaultPayeePartyId ?? selectedLine?.clientPartyId ?? null,
       ...(selectedLine ? { sourceLineId: selectedLine.lineId } : {}),
       totalAmountPiastres: parsedAmountPiastres!.toString(),
       reason: trimmedReason,
@@ -340,12 +348,21 @@ export function TransactionRefundDialog({
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-[#4D606A]">المتاح للاسترداد</dt>
+              <dt className="text-xs text-[#4D606A]">
+                {preview.refundableLines && preview.refundableLines.length > 1
+                  ? 'المتاح للبند المحدد'
+                  : 'المتاح للاسترداد'}
+              </dt>
               <dd
                 data-testid="refund-remaining-limit"
                 className="font-bold text-[#14566B]"
               >
-                <EgpReadOnly piastres={preview.refundableRemainingPiastres} />
+                <EgpReadOnly
+                  piastres={
+                    preview.refundableLines?.find((l) => l.lineId === selectedSourceLineId)
+                      ?.refundableRemainingPiastres ?? preview.refundableRemainingPiastres
+                  }
+                />
               </dd>
             </div>
           </dl>
@@ -377,17 +394,27 @@ export function TransactionRefundDialog({
                       const line = preview.refundableLines?.find((l) => l.lineId === e.target.value);
                       setSelectedSourceLineId(e.target.value);
                       if (line) {
-                        setAmountEgp(piastresToEgpDecimalString(line.refundableRemainingPiastres));
+                        const nextStr = piastresToEgpDecimalString(line.refundableRemainingPiastres);
+                        initialAmountEgpRef.current = nextStr;
+                        setAmountEgp(nextStr);
                       }
                     }}
                     className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                   >
-                    {preview.refundableLines.map((line) => (
-                      <option key={line.lineId} value={line.lineId}>
-                        {line.matterFileCode ? `${line.matterFileCode} — ` : ''}
-                        {line.clientName ?? 'موكل'} (المتاح: {formatEgpPiastres(line.refundableRemainingPiastres)})
-                      </option>
-                    ))}
+                    {preview.refundableLines.map((line) => {
+                      const typeLabel =
+                        line.accountType === 'FEE_RECEIVABLE'
+                          ? 'أتعاب'
+                          : line.accountType === 'EXPENSE_RECEIVABLE'
+                            ? 'مصروف'
+                            : 'دفعة مقدمة';
+                      return (
+                        <option key={line.lineId} value={line.lineId}>
+                          {typeLabel} — {line.matterFileCode ? `${line.matterFileCode} — ` : ''}
+                          {line.clientName ?? 'موكل'} (المتاح: {formatEgpPiastres(line.refundableRemainingPiastres)})
+                        </option>
+                      );
+                    })}
                   </select>
                 </div>
               )}
@@ -539,11 +566,25 @@ export function TransactionRefundDialog({
                     </div>
                     <div>
                       <span className="text-[#4D606A]">
-                        {preview.originalKind === 'FEE_PAYMENT'
-                          ? 'إعادة فتح مديونية الأتعاب: '
-                          : preview.originalKind === 'EXPENSE_REIMBURSEMENT'
-                            ? 'إعادة فتح مديونية المصروف: '
-                            : 'تخفيض رصيد الدفعة المقدمة: '}
+                        {(() => {
+                          const selectedLine = preview.refundableLines?.find(
+                            (l) => l.lineId === selectedSourceLineId
+                          );
+                          if (selectedLine?.accountType === 'FEE_RECEIVABLE') {
+                            return 'إعادة فتح مديونية الأتعاب: ';
+                          }
+                          if (selectedLine?.accountType === 'EXPENSE_RECEIVABLE') {
+                            return 'إعادة فتح مديونية المصروف: ';
+                          }
+                          if (selectedLine?.accountType === 'CLIENT_ADVANCE') {
+                            return 'تخفيض رصيد الدفعة المقدمة: ';
+                          }
+                          return preview.originalKind === 'FEE_PAYMENT'
+                            ? 'إعادة فتح مديونية الأتعاب: '
+                            : preview.originalKind === 'EXPENSE_REIMBURSEMENT'
+                              ? 'إعادة فتح مديونية المصروف: '
+                              : 'تخفيض رصيد الدفعة المقدمة: ';
+                        })()}
                       </span>
                       <span className="font-bold text-[#172A35]">
                         <EgpReadOnly piastres={parsedAmountPiastres.toString()} />

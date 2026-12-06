@@ -146,6 +146,7 @@ interface DraftInstallmentRow {
 interface FinanceWorkspaceProps {
   initialOverview: FinanceOverviewDTO;
   initialStatement?: ClientStatementDTO | null;
+  initialPartyId?: string;
   initialTodayDate?: string;
   lockedMatterId?: string;
   isReadOnly?: boolean;
@@ -157,6 +158,7 @@ interface FinanceWorkspaceProps {
 export function FinanceWorkspace({
   initialOverview,
   initialStatement = null,
+  initialPartyId,
   initialTodayDate,
   lockedMatterId,
   isReadOnly = false,
@@ -436,6 +438,7 @@ export function FinanceWorkspace({
     try {
       const searchParams = new URLSearchParams();
       if (matterFilter) searchParams.set('matterId', matterFilter);
+      if (initialPartyId) searchParams.set('partyId', initialPartyId);
       if (pageNumber > 1) searchParams.set('page', String(pageNumber));
       const qs = searchParams.toString() ? `?${searchParams.toString()}` : '';
       const res = await fetch(`/api/finance${qs}`, { cache: 'no-store', signal: controller.signal });
@@ -470,15 +473,24 @@ export function FinanceWorkspace({
           setPayClientId(fallbackClient);
         }
       }
-      if (activeStatementClientId) {
+      if (activeStatementClientId || loadedStatement?.scope.partyId) {
         statementAbortRef.current?.abort();
         const stmtController = new AbortController();
         statementAbortRef.current = stmtController;
         const stmtGen = ++statementGenRef.current;
         setIsLoadingStatement(true);
         try {
+          const stmtQs = new URLSearchParams();
+          if (activeStatementClientId) {
+            stmtQs.set('clientMatterPartyId', activeStatementClientId);
+          } else if (loadedStatement?.scope.partyId) {
+            stmtQs.set('partyId', loadedStatement.scope.partyId);
+            if (loadedStatement.scope.matterId) {
+              stmtQs.set('matterId', loadedStatement.scope.matterId);
+            }
+          }
           const stmtRes = await fetch(
-            `/api/finance/statement?clientMatterPartyId=${encodeURIComponent(activeStatementClientId)}`,
+            `/api/finance/statement?${stmtQs.toString()}`,
             { cache: 'no-store', signal: stmtController.signal }
           );
           const stmtJson = await stmtRes.json().catch(() => null);
@@ -580,6 +592,16 @@ export function FinanceWorkspace({
           (c) =>
             c.matterId === effectivePayMatterId &&
             c.clientMatterPartyId === effectivePayClientId
+        )
+      : [];
+  const payEligibleOpeningFeeLines =
+    effectivePayMatterId && effectivePayClientId
+      ? (summary?.openingReceivableLines ?? overview.openingReceivableLines ?? []).filter(
+          (l) =>
+            l.accountType === 'FEE_RECEIVABLE' &&
+            BigInt(l.remainingPiastres) > 0n &&
+            l.matterId === effectivePayMatterId &&
+            l.clientMatterPartyId === effectivePayClientId
         )
       : [];
 
@@ -993,7 +1015,11 @@ export function FinanceWorkspace({
   const parsedPaymentAmount = tryParseEgpToPiastres(payAmountEgp);
   const invalidAllocationChargeIds: string[] = [];
   const overAllocatedChargeIds: string[] = [];
-  const resolvedAllocations: Array<{ feeChargeId: string; amountPiastres: bigint }> = [];
+  const resolvedAllocations: Array<{
+    feeChargeId?: string;
+    openingReceivableLineId?: string;
+    amountPiastres: bigint;
+  }> = [];
   let hasExplicitAllocationInput = false;
 
   for (const ch of payEligibleCharges) {
@@ -1012,8 +1038,26 @@ export function FinanceWorkspace({
     }
   }
 
+  for (const ol of payEligibleOpeningFeeLines) {
+    const allocKey = `opening:${ol.lineId}`;
+    const rawAlloc = chargeAllocations[allocKey];
+    if (rawAlloc !== undefined && rawAlloc.trim() !== '') {
+      hasExplicitAllocationInput = true;
+      const parsedAlloc = tryParseEgpToPiastres(rawAlloc);
+      if (!parsedAlloc) {
+        invalidAllocationChargeIds.push(allocKey);
+      } else {
+        resolvedAllocations.push({ openingReceivableLineId: ol.lineId, amountPiastres: parsedAlloc });
+        if (parsedAlloc > BigInt(ol.remainingPiastres)) {
+          overAllocatedChargeIds.push(allocKey);
+        }
+      }
+    }
+  }
+
   if (
     payEligibleCharges.length === 1 &&
+    payEligibleOpeningFeeLines.length === 0 &&
     !(payEligibleCharges[0].id in chargeAllocations) &&
     payAmountEgp.trim() !== '' &&
     parsedPaymentAmount !== null
@@ -1026,13 +1070,27 @@ export function FinanceWorkspace({
     if (parsedPaymentAmount > BigInt(singleCh.remainingPiastres)) {
       overAllocatedChargeIds.push(singleCh.id);
     }
+  } else if (
+    payEligibleCharges.length === 0 &&
+    payEligibleOpeningFeeLines.length === 1 &&
+    !(`opening:${payEligibleOpeningFeeLines[0].lineId}` in chargeAllocations) &&
+    payAmountEgp.trim() !== '' &&
+    parsedPaymentAmount !== null
+  ) {
+    const singleOl = payEligibleOpeningFeeLines[0];
+    resolvedAllocations.push({
+      openingReceivableLineId: singleOl.lineId,
+      amountPiastres: parsedPaymentAmount,
+    });
+    if (parsedPaymentAmount > BigInt(singleOl.remainingPiastres)) {
+      overAllocatedChargeIds.push(`opening:${singleOl.lineId}`);
+    }
   }
 
   const effectiveAllocTotal = resolvedAllocations.reduce((acc, a) => acc + a.amountPiastres, 0n);
-  const totalEligibleDue = payEligibleCharges.reduce(
-    (acc, ch) => acc + BigInt(ch.remainingPiastres),
-    0n
-  );
+  const totalEligibleDue =
+    payEligibleCharges.reduce((acc, ch) => acc + BigInt(ch.remainingPiastres), 0n) +
+    payEligibleOpeningFeeLines.reduce((acc, ol) => acc + BigInt(ol.remainingPiastres), 0n);
   const previewRemainingAfter =
     parsedPaymentAmount !== null ? totalEligibleDue - parsedPaymentAmount : null;
 
@@ -1168,10 +1226,14 @@ export function FinanceWorkspace({
       return;
     }
 
-    if (payEligibleCharges.length === 0 || resolvedAllocations.length === 0) {
+    if ((payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 0) || resolvedAllocations.length === 0) {
       setSessionExpired(false);
       setActionError('يرجى تحديد البند أو القسط المخصص له هذه الدفعة.');
-      const firstAllocId = payEligibleCharges[0] ? `alloc-${payEligibleCharges[0].id}` : null;
+      const firstAllocId = payEligibleCharges[0]
+        ? `alloc-${payEligibleCharges[0].id}`
+        : payEligibleOpeningFeeLines[0]
+          ? `alloc-opening-${payEligibleOpeningFeeLines[0].lineId}`
+          : null;
       focusFirstErrorTarget(
         firstAllocId
           ? { [firstAllocId]: 'alloc', 'pay-amount-egp-input': 'amount' }
@@ -1202,7 +1264,9 @@ export function FinanceWorkspace({
       reference: payReference.trim() || null,
       description: payDescription.trim() || 'تحصيل دفعة أتعاب محاماة',
       allocations: resolvedAllocations.map((a) => ({
-        feeChargeId: a.feeChargeId,
+        ...(a.feeChargeId
+          ? { feeChargeId: a.feeChargeId }
+          : { openingReceivableLineId: a.openingReceivableLineId }),
         amountPiastres: a.amountPiastres.toString(),
       })),
       idempotencyKey: paymentIdempotencyKey,
@@ -2704,65 +2768,120 @@ export function FinanceWorkspace({
                   توزيع الدفعة على بنود الأتعاب المستحقة (إجمالي المفتوح للموكل:{' '}
                   <EgpAmount piastres={totalEligibleDue} />):
                 </span>
-                {payEligibleCharges.length === 0 ? (
+                {payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 0 ? (
                   <p className="text-sm text-[#4D606A] py-1" data-testid="pay-eligible-charges-empty">
                     لا توجد بنود أتعاب مستحقة مفتوحة للملف والموكل المحددين.
                   </p>
                 ) : (
-                  payEligibleCharges.map((ch, idx) => (
-                    <div
-                      key={ch.id}
-                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-sm"
-                    >
-                      <div className="min-w-0 max-w-full">
-                        <span className="font-semibold text-[#172A35] block [overflow-wrap:anywhere]">
-                          قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
-                        </span>
-                        <span className="text-[#4D606A]">
-                          المتبقي: <EgpAmount piastres={ch.remainingPiastres} />
-                          {ch.dueDate && (
-                            <>
-                              <span aria-hidden="true"> • </span>
-                              <span>استحقاق: {formatCairoDateArabic(ch.dueDate)}</span>
-                            </>
+                  <>
+                    {payEligibleCharges.map((ch, idx) => (
+                      <div
+                        key={ch.id}
+                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-sm"
+                      >
+                        <div className="min-w-0 max-w-full">
+                          <span className="font-semibold text-[#172A35] block [overflow-wrap:anywhere]">
+                            قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
+                          </span>
+                          <span className="text-[#4D606A]">
+                            المتبقي: <EgpAmount piastres={ch.remainingPiastres} />
+                            {ch.dueDate && (
+                              <>
+                                <span aria-hidden="true"> • </span>
+                                <span>استحقاق: {formatCairoDateArabic(ch.dueDate)}</span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <div className="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto min-w-0 max-w-full">
+                          <label htmlFor={`alloc-${ch.id}`} className="sr-only">
+                            مبلغ التوزيع للبند {ch.description}
+                          </label>
+                          <input
+                            id={`alloc-${ch.id}`}
+                            data-testid={`allocation-amount-${idx}`}
+                            type="text"
+                            dir="ltr"
+                            inputMode="decimal"
+                            disabled={isPostingPayment || Boolean(frozenPaymentPayload)}
+                            value={
+                              ch.id in chargeAllocations
+                                ? chargeAllocations[ch.id]
+                                : payEligibleCharges.length === 1 && payEligibleOpeningFeeLines.length === 0
+                                ? payAmountEgp
+                                : ''
+                            }
+                            aria-invalid={Boolean(fieldErrors[`alloc-${ch.id}`])}
+                            aria-describedby={fieldErrors[`alloc-${ch.id}`] ? `alloc-${ch.id}-error` : undefined}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setChargeAllocations((prev) => ({ ...prev, [ch.id]: val }));
+                            }}
+                            placeholder="0"
+                            className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                          />
+                          {fieldErrors[`alloc-${ch.id}`] && (
+                            <p id={`alloc-${ch.id}-error`} className="text-xs text-[#A4262C]">
+                              {fieldErrors[`alloc-${ch.id}`]}
+                            </p>
                           )}
-                        </span>
+                        </div>
                       </div>
-                      <div className="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto min-w-0 max-w-full">
-                        <label htmlFor={`alloc-${ch.id}`} className="sr-only">
-                          مبلغ التوزيع للبند {ch.description}
-                        </label>
-                        <input
-                          id={`alloc-${ch.id}`}
-                          data-testid={`allocation-amount-${idx}`}
-                          type="text"
-                          dir="ltr"
-                          inputMode="decimal"
-                          disabled={isPostingPayment || Boolean(frozenPaymentPayload)}
-                          value={
-                            ch.id in chargeAllocations
-                              ? chargeAllocations[ch.id]
-                              : payEligibleCharges.length === 1
-                              ? payAmountEgp
-                              : ''
-                          }
-                          aria-invalid={Boolean(fieldErrors[`alloc-${ch.id}`])}
-                          aria-describedby={fieldErrors[`alloc-${ch.id}`] ? `alloc-${ch.id}-error` : undefined}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setChargeAllocations((prev) => ({ ...prev, [ch.id]: val }));
-                          }}
-                          placeholder="0"
-                          className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
-                        />
-                        {fieldErrors[`alloc-${ch.id}`] && (
-                          <p id={`alloc-${ch.id}-error`} className="text-xs text-[#A4262C]">
-                            {fieldErrors[`alloc-${ch.id}`]}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  ))
+                    ))}
+                    {payEligibleOpeningFeeLines.map((ol, idx) => {
+                      const allocKey = `opening:${ol.lineId}`;
+                      return (
+                        <div
+                          key={ol.lineId}
+                          className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-sm"
+                        >
+                          <div className="min-w-0 max-w-full">
+                            <span className="font-semibold text-[#172A35] block [overflow-wrap:anywhere]">
+                              رصيد افتتاحي: {ol.description}
+                            </span>
+                            <span className="text-[#4D606A]">
+                              المتبقي: <EgpAmount piastres={ol.remainingPiastres} />
+                            </span>
+                          </div>
+                          <div className="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto min-w-0 max-w-full">
+                            <label htmlFor={`alloc-opening-${ol.lineId}`} className="sr-only">
+                              مبلغ التوزيع للرصيد الافتتاحي {ol.description}
+                            </label>
+                            <input
+                              id={`alloc-opening-${ol.lineId}`}
+                              data-testid={`allocation-opening-amount-${idx}`}
+                              type="text"
+                              dir="ltr"
+                              inputMode="decimal"
+                              disabled={isPostingPayment || Boolean(frozenPaymentPayload)}
+                              value={
+                                allocKey in chargeAllocations
+                                  ? chargeAllocations[allocKey]
+                                  : payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 1
+                                  ? payAmountEgp
+                                  : ''
+                              }
+                              aria-invalid={Boolean(fieldErrors[`alloc-${allocKey}`])}
+                              aria-describedby={
+                                fieldErrors[`alloc-${allocKey}`] ? `alloc-${allocKey}-error` : undefined
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setChargeAllocations((prev) => ({ ...prev, [allocKey]: val }));
+                              }}
+                              placeholder="0"
+                              className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                            />
+                            {fieldErrors[`alloc-${allocKey}`] && (
+                              <p id={`alloc-${allocKey}-error`} className="text-xs text-[#A4262C]">
+                                {fieldErrors[`alloc-${allocKey}`]}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </>
                 )}
               </div>
 
@@ -2875,7 +2994,6 @@ export function FinanceWorkspace({
                 : 'تم ترحيل تخفيض الأتعاب غير النقدي بنجاح دون تغيير النقدية.'
             );
             void refreshOverview(result.matterSummary.matterId);
-            void refreshLoadedStatement();
             onDataChanged?.();
           }}
         />
@@ -3225,11 +3343,51 @@ export function FinanceWorkspace({
                             </span>
                           </>
                         )}
+                        {tx.refundOfReceiptNumber && (
+                          <>
+                            <span aria-hidden="true"> • </span>
+                            <span>
+                              رد من الإيصال <bdi dir="ltr">{tx.refundOfReceiptNumber}</bdi>
+                            </span>
+                          </>
+                        )}
                       </p>
                     </div>
                     <strong className="text-[#14566B]">
                       <EgpAmount piastres={tx.scopedAmountPiastres ?? tx.totalAmountPiastres} />
                     </strong>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {loadedStatement.openingReceivableLines.length > 0 && (
+              <div
+                data-testid="statement-opening-lines"
+                className="space-y-1.5 pt-2 border-t border-[#E8EEF1]"
+              >
+                <SubHeading className="text-sm font-bold text-[#172A35]">الأرصدة الافتتاحية المرحلة</SubHeading>
+                {loadedStatement.openingReceivableLines.map((ol) => (
+                  <div
+                    key={ol.lineId}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[#172A35]">
+                        {ol.accountType === 'FEE_RECEIVABLE' ? 'أتعاب افتتاحية' : 'مصروف افتتاحي'} —{' '}
+                        {ol.description}
+                      </span>
+                      <span className="text-[#4D606A] mr-2">
+                        (<bdi dir="ltr">{ol.matterFileCode}</bdi>
+                        {ol.sourceReference ? ` • ${ol.sourceReference}` : ''})
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+                      <span>الأصلي: <EgpAmount piastres={ol.amountPiastres} /></span>
+                      <span className="font-bold text-[#14566B]">
+                        المتبقي: <EgpAmount piastres={ol.remainingPiastres} />
+                      </span>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -3385,13 +3543,28 @@ export function FinanceWorkspace({
                           </span>
                         </>
                       )}
+                      {tx.refundOfReceiptNumber && (
+                        <>
+                          <span aria-hidden="true"> • </span>
+                          <span>
+                            رد من الإيصال: <bdi dir="ltr">{tx.refundOfReceiptNumber}</bdi>
+                          </span>
+                        </>
+                      )}
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-base font-bold text-[#14566B]">
-                      <EgpAmount piastres={tx.totalAmountPiastres} />
-                    </span>
+                    <div className="text-left">
+                      <span className="text-base font-bold text-[#14566B] block">
+                        <EgpAmount piastres={tx.scopedAmountPiastres ?? tx.totalAmountPiastres} />
+                      </span>
+                      {tx.scopedAmountPiastres && tx.scopedAmountPiastres !== tx.totalAmountPiastres && (
+                        <span className="text-[11px] text-[#4D606A] block">
+                          من إجمالي إيصال <EgpAmount piastres={tx.totalAmountPiastres} />
+                        </span>
+                      )}
+                    </div>
                     {tx.receiptId && (
                       <button
                         type="button"
@@ -3414,7 +3587,9 @@ export function FinanceWorkspace({
                         tx.kind === 'EXPENSE_REIMBURSEMENT' ||
                         tx.kind === 'ADVANCE_RECEIPT' ||
                         tx.kind === 'MIXED_RECEIPT' ||
-                        tx.kind === 'OPENING_BALANCE') &&
+                        tx.kind === 'OPENING_BALANCE' ||
+                        (tx.kind === 'FEE_ADJUSTMENT' &&
+                          tx.adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE')) &&
                       BigInt(tx.refundableRemainingPiastres) > 0n && (
                         <button
                           type="button"
@@ -3562,17 +3737,29 @@ export function FinanceWorkspace({
               )}
 
               <dl className="space-y-2 text-sm">
-                <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                  <dt className="text-[#4D606A]">ملف القضية:</dt>
-                  <dd className="font-bold text-[#172A35]">
-                    <bdi dir="ltr">{activeReceipt.headerSnapshot.matterFileCode}</bdi> —{' '}
-                    {activeReceipt.headerSnapshot.matterTitle}
-                  </dd>
-                </div>
-                <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                  <dt className="text-[#4D606A]">الموكل المسؤول:</dt>
-                  <dd className="font-semibold text-[#172A35]">{activeReceipt.headerSnapshot.clientName}</dd>
-                </div>
+                {activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT' &&
+                activeReceipt.headerSnapshot.isMultiScope ? (
+                  <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                    <dt className="text-[#4D606A]">نطاق الإيصال:</dt>
+                    <dd className="font-bold text-[#172A35]">
+                      توزيع مجمع متعدد الملفات / الموكلين (التفصيل أدناه)
+                    </dd>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                      <dt className="text-[#4D606A]">ملف القضية:</dt>
+                      <dd className="font-bold text-[#172A35]">
+                        <bdi dir="ltr">{activeReceipt.headerSnapshot.matterFileCode}</bdi> —{' '}
+                        {activeReceipt.headerSnapshot.matterTitle}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                      <dt className="text-[#4D606A]">الموكل المسؤول:</dt>
+                      <dd className="font-semibold text-[#172A35]">{activeReceipt.headerSnapshot.clientName}</dd>
+                    </div>
+                  </>
+                )}
                 <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
                   <dt className="text-[#4D606A]">الدافع الفعلي:</dt>
                   <dd className="font-semibold text-[#172A35]">{activeReceipt.payerName}</dd>
@@ -3851,7 +4038,6 @@ export function FinanceWorkspace({
               'تم ترحيل رد المبلغ الفعلي (صرف نقدي حقيقي) بنجاح مع بقاء الإيصال الأصلي ثابتاً.'
             );
             void refreshOverview(result.matterSummary.matterId);
-            void refreshLoadedStatement();
             onDataChanged?.();
           }}
         />
@@ -3878,7 +4064,6 @@ export function FinanceWorkspace({
               'تم عكس التسجيل الخاطئ وترحيل قيد العكس الدفتري بنجاح دون أي صرف نقدي فعلي.'
             );
             void refreshOverview(result.originalTransaction.matterId ?? selectedMatterId);
-            void refreshLoadedStatement();
             onDataChanged?.();
           }}
         />

@@ -809,13 +809,15 @@ async function loadTransactionsDTO(
   const expAllocatedMap = await computeNetAllocatedMap(tx, lawyerExpenseLineIds);
 
   const multiLineRefundTargetIds = rows
-    .filter((r) => r.kind === 'MIXED_RECEIPT' || r.kind === 'OPENING_BALANCE')
+    .filter(
+      (r) => r.kind === 'MIXED_RECEIPT' || r.kind === 'OPENING_BALANCE' || r.kind === 'FEE_ADJUSTMENT'
+    )
     .flatMap((r) =>
       r.lines
         .filter(
           (l) =>
             l.side === 'CREDIT' &&
-            (r.kind === 'OPENING_BALANCE'
+            (r.kind === 'OPENING_BALANCE' || r.kind === 'FEE_ADJUSTMENT'
               ? l.account.type === 'CLIENT_ADVANCE'
               : l.account.type === 'FEE_RECEIVABLE' ||
                 l.account.type === 'EXPENSE_RECEIVABLE' ||
@@ -945,7 +947,8 @@ async function loadTransactionsDTO(
         row.kind === 'EXPENSE_REIMBURSEMENT' ||
         row.kind === 'ADVANCE_RECEIPT' ||
         row.kind === 'MIXED_RECEIPT' ||
-        row.kind === 'OPENING_BALANCE');
+        row.kind === 'OPENING_BALANCE' ||
+        row.kind === 'FEE_ADJUSTMENT');
 
     let refundableRemaining = 0n;
     if (isRefundableKind) {
@@ -959,7 +962,7 @@ async function loadTransactionsDTO(
           );
         const rem = row.totalAmountPiastres - activeRefundedTotal - spent;
         refundableRemaining = rem > 0n ? rem : 0n;
-      } else if (row.kind === 'OPENING_BALANCE') {
+      } else if (row.kind === 'OPENING_BALANCE' || row.kind === 'FEE_ADJUSTMENT') {
         for (const l of row.lines) {
           if (l.account.type !== 'CLIENT_ADVANCE' || l.side !== 'CREDIT') continue;
           const lineRefunded = lineRefundedMap.get(l.id) ?? 0n;
@@ -1545,7 +1548,7 @@ async function computeMatterFinanceSummaryInternal(
     (e) => e.funding === 'LAWYER' && BigInt(e.remainingPiastres) > 0n
   );
   const openingReceivableLines = await loadOpeningReceivableLinesDTO(tx, { matterId });
-  const transactions = await loadTransactionsDTO(
+  const rawTransactions = await loadTransactionsDTO(
     tx,
     {
       status: 'POSTED',
@@ -1554,6 +1557,7 @@ async function computeMatterFinanceSummaryInternal(
     undefined,
     { canReadDocuments }
   );
+  const transactions = scopeTransactionsForDTO(rawTransactions, matterId, null);
 
   const proceedings = matter.proceedings.map((p) => ({
     id: p.id,
@@ -2850,6 +2854,21 @@ async function postFeePaymentInternal(
       }> = [];
 
       if (requestedOpeningLineIds.length > 0) {
+        const precheckOpeningLines = await tx.moneyLine.findMany({
+          where: { id: { in: requestedOpeningLineIds } },
+          select: { id: true, matterId: true, clientMatterPartyId: true },
+        });
+        if (precheckOpeningLines.length !== requestedOpeningLineIds.length) {
+          throw new NotFoundError('أحد سطور الأرصدة الافتتاحية للأتعاب غير موجود.');
+        }
+        for (const ol of precheckOpeningLines) {
+          if (
+            ol.matterId !== input.matterId ||
+            ol.clientMatterPartyId !== input.clientMatterPartyId
+          ) {
+            throw new ScopeMismatchError('سطر الرصيد الافتتاحي المحدد لا يخص هذا الموكل أو ملف هذه القضية.');
+          }
+        }
         lockedOpeningLines = await tx.$queryRaw`
           SELECT ml."id", ml."matter_id", ml."client_matter_party_id", ml."side"::text AS side,
                  ml."amount_piastres", ml."description" AS line_description,
@@ -4057,6 +4076,21 @@ async function postExpenseReimbursementInternal(
       }> = [];
 
       if (requestedOpeningLineIds.length > 0) {
+        const precheckOpeningLines = await tx.moneyLine.findMany({
+          where: { id: { in: requestedOpeningLineIds } },
+          select: { id: true, matterId: true, clientMatterPartyId: true },
+        });
+        if (precheckOpeningLines.length !== requestedOpeningLineIds.length) {
+          throw new NotFoundError('أحد سطور الأرصدة الافتتاحية للمصاريف غير موجود.');
+        }
+        for (const ol of precheckOpeningLines) {
+          if (
+            ol.matterId !== input.matterId ||
+            ol.clientMatterPartyId !== input.clientMatterPartyId
+          ) {
+            throw new ScopeMismatchError('سطر الرصيد الافتتاحي المحدد لا يخص هذا الموكل أو ملف هذه القضية.');
+          }
+        }
         lockedOpeningLines = await tx.$queryRaw`
           SELECT ml."id", ml."matter_id", ml."client_matter_party_id", ml."side"::text AS side,
                  ml."amount_piastres", ml."description" AS line_description,
@@ -4489,6 +4523,21 @@ async function postAdvanceToFeeInternal(
       }> = [];
 
       if (requestedOpeningLineIds.length > 0) {
+        const precheckOpeningLines = await tx.moneyLine.findMany({
+          where: { id: { in: requestedOpeningLineIds } },
+          select: { id: true, matterId: true, clientMatterPartyId: true },
+        });
+        if (precheckOpeningLines.length !== requestedOpeningLineIds.length) {
+          throw new NotFoundError('أحد سطور الأرصدة الافتتاحية للأتعاب غير موجود.');
+        }
+        for (const ol of precheckOpeningLines) {
+          if (
+            ol.matterId !== input.matterId ||
+            ol.clientMatterPartyId !== input.clientMatterPartyId
+          ) {
+            throw new ScopeMismatchError('سطر الرصيد الافتتاحي المحدد لا يخص هذا الموكل أو ملف هذه القضية.');
+          }
+        }
         lockedOpeningLines = await tx.$queryRaw`
           SELECT ml."id", ml."matter_id", ml."client_matter_party_id", ml."side"::text AS side,
                  ml."amount_piastres", ma."type"::text AS account_type, mt."kind"::text AS tx_kind,
@@ -4832,6 +4881,12 @@ async function postMixedReceiptInternal(
       if (payerParty.archivedAt !== null) {
         throw new MatterArchivedError('الطرف المحدد كدافع فعلي مؤرشف ولا يمكن التسجيل باسمه.');
       }
+      for (const cmp of lockedCmps) {
+        const cmpParty = partyById.get(cmp.partyId);
+        if (cmpParty && cmpParty.archivedAt !== null) {
+          throw new MatterArchivedError('أحد الموكلين المحددين في التوزيع مؤرشف ولا يمكن التسجيل باسمه.');
+        }
+      }
 
       const requestedChargeIds = Array.from(
         new Set(
@@ -4857,6 +4912,58 @@ async function postMixedReceiptInternal(
             .map((d) => d.receivableLineId!)
         )
       ).sort();
+
+      if (requestedChargeIds.length > 0) {
+        const preCharges = await tx.feeCharge.findMany({
+          where: { id: { in: requestedChargeIds } },
+          select: { id: true, matterId: true, clientMatterPartyId: true },
+        });
+        if (preCharges.length !== requestedChargeIds.length) {
+          throw new NotFoundError('أحد بنود الأتعاب المحددة في التوزيع غير موجود.');
+        }
+        const preChargeMap = new Map(preCharges.map((c) => [c.id, c]));
+        for (const d of input.distributions) {
+          if (d.targetKind !== 'FEE_CHARGE') continue;
+          const ch = preChargeMap.get(d.feeChargeId!);
+          if (!ch || ch.matterId !== d.matterId || ch.clientMatterPartyId !== d.clientMatterPartyId) {
+            throw new ScopeMismatchError('بند الأتعاب المحدد في التوزيع لا يطابق الملف أو الموكل.');
+          }
+        }
+      }
+      if (requestedExpenseIds.length > 0) {
+        const preExpenses = await tx.expense.findMany({
+          where: { id: { in: requestedExpenseIds } },
+          select: { id: true, matterId: true, clientMatterPartyId: true },
+        });
+        if (preExpenses.length !== requestedExpenseIds.length) {
+          throw new NotFoundError('أحد بنود المصاريف المحددة في التوزيع غير موجود.');
+        }
+        const preExpenseMap = new Map(preExpenses.map((e) => [e.id, e]));
+        for (const d of input.distributions) {
+          if (d.targetKind !== 'EXPENSE') continue;
+          const ex = preExpenseMap.get(d.expenseId!);
+          if (!ex || ex.matterId !== d.matterId || ex.clientMatterPartyId !== d.clientMatterPartyId) {
+            throw new ScopeMismatchError('المصروف المحدد في التوزيع لا يطابق الملف أو الموكل.');
+          }
+        }
+      }
+      if (requestedOpeningLineIds.length > 0) {
+        const preOpening = await tx.moneyLine.findMany({
+          where: { id: { in: requestedOpeningLineIds } },
+          select: { id: true, matterId: true, clientMatterPartyId: true },
+        });
+        if (preOpening.length !== requestedOpeningLineIds.length) {
+          throw new NotFoundError('أحد سطور الأرصدة الافتتاحية المحددة غير موجود.');
+        }
+        const preOpeningMap = new Map(preOpening.map((l) => [l.id, l]));
+        for (const d of input.distributions) {
+          if (d.targetKind !== 'OPENING_FEE_LINE' && d.targetKind !== 'OPENING_EXPENSE_LINE') continue;
+          const ol = preOpeningMap.get(d.receivableLineId!);
+          if (!ol || ol.matterId !== d.matterId || ol.clientMatterPartyId !== d.clientMatterPartyId) {
+            throw new ScopeMismatchError('سطر الرصيد الافتتاحي في التوزيع لا يطابق الملف أو الموكل.');
+          }
+        }
+      }
 
       const lockedCharges =
         requestedChargeIds.length > 0
@@ -6067,43 +6174,7 @@ export async function getClientStatement(
           : [];
 
       const cmpScopeSet = matchingMatterPartyIds !== null ? new Set(matchingMatterPartyIds) : null;
-      const transactions = rawTransactions.map((t) => {
-        const hasExternalLines = t.lines.some((l) => {
-          if (l.accountType === 'CASH_CLEARING' || l.accountType === 'OPENING_BRIDGE') return false;
-          if (matterId && l.matterId !== matterId) return true;
-          if (cmpScopeSet && (!l.clientMatterPartyId || !cmpScopeSet.has(l.clientMatterPartyId))) {
-            return true;
-          }
-          return false;
-        });
-        if (!hasExternalLines) {
-          return t;
-        }
-        const scopedLines = t.lines.filter((l) => {
-          if (l.accountType === 'CASH_CLEARING' || l.accountType === 'OPENING_BRIDGE') return false;
-          if (matterId && l.matterId !== matterId) return false;
-          if (cmpScopeSet && (!l.clientMatterPartyId || !cmpScopeSet.has(l.clientMatterPartyId))) {
-            return false;
-          }
-          return true;
-        });
-        const scopedLineIds = new Set(scopedLines.map((l) => l.id));
-        const scopedAllocations = t.allocations.filter((a) => scopedLineIds.has(a.settlementLineId));
-        let debitSum = 0n;
-        let creditSum = 0n;
-        for (const sl of scopedLines) {
-          const amt = BigInt(sl.amountPiastres);
-          if (sl.side === 'DEBIT') debitSum += amt;
-          else creditSum += amt;
-        }
-        const scopedAmount = creditSum > debitSum ? creditSum : debitSum;
-        return {
-          ...t,
-          lines: scopedLines,
-          allocations: scopedAllocations,
-          scopedAmountPiastres: scopedAmount.toString(),
-        };
-      });
+      const transactions = scopeTransactionsForDTO(rawTransactions, matterId, cmpScopeSet);
 
       const feesDue = bucket.feeReceivableDebit - bucket.feeReceivableCredit;
       const chargesRemainingSum = charges.reduce((s, c) => s + BigInt(c.remainingPiastres), 0n);
@@ -6284,7 +6355,7 @@ export async function listFinanceOverview(
       }
 
       let totals: FinanceOverviewDTO['totals'];
-      if (selectedMatterSummary) {
+      if (selectedMatterSummary && partyClientMatterPartyIds === undefined) {
         totals = {
           feesChargedPiastres: selectedMatterSummary.feesChargedPiastres,
           feesCollectedPiastres: selectedMatterSummary.feesCollectedPiastres,
@@ -6305,6 +6376,11 @@ export async function listFinanceOverview(
         const totalConditions: Prisma.Sql[] = [
           Prisma.sql`mt."status" = 'POSTED'::"MoneyTransactionStatus"`,
         ];
+        if (params.matterId) {
+          totalConditions.push(
+            Prisma.sql`COALESCE(ml."matter_id", mt."matter_id") = ${params.matterId}`
+          );
+        }
         if (partyClientMatterPartyIds !== undefined) {
           if (partyClientMatterPartyIds.length === 0) {
             totalConditions.push(Prisma.sql`FALSE`);
@@ -6375,7 +6451,7 @@ export async function listFinanceOverview(
         }
         totals = bucketToBreakdown(
           bucket,
-          partyClientMatterPartyIds === undefined && params.includeArchived !== false
+          !params.matterId && partyClientMatterPartyIds === undefined && params.includeArchived !== false
         );
       }
 
@@ -6497,7 +6573,7 @@ export async function listFinanceOverview(
       let agreements: FeeAgreementDTO[];
       let openCharges: FeeChargeDTO[];
 
-      if (selectedMatterSummary && !qRaw) {
+      if (selectedMatterSummary && partyClientMatterPartyIds === undefined && !qRaw) {
         totalAgreements = selectedMatterSummary.agreements.length;
         const totalPages = Math.max(1, Math.ceil(totalAgreements / params.limit));
         effectivePage = Math.min(params.page, totalPages);
@@ -6965,7 +7041,7 @@ export async function listFinanceOverview(
       }
 
       const openingReceivableLines =
-        selectedMatterSummary && !qRaw
+        selectedMatterSummary && partyClientMatterPartyIds === undefined && !qRaw
           ? selectedMatterSummary.openingReceivableLines.filter((l) => BigInt(l.remainingPiastres) > 0n)
           : (
               await loadOpeningReceivableLinesDTO(tx, {
@@ -7234,6 +7310,147 @@ async function loadReversalCandidate(
   });
 }
 
+function scopeTransactionsForDTO(
+  rawTransactions: TransactionDTO[],
+  matterId: string | null,
+  cmpScopeSet: Set<string> | null
+): TransactionDTO[] {
+  return rawTransactions.map((t) => {
+    const hasExternalLines = t.lines.some((l) => {
+      if (l.accountType === 'CASH_CLEARING' || l.accountType === 'OPENING_BRIDGE') return false;
+      if (matterId && l.matterId !== matterId) return true;
+      if (cmpScopeSet && (!l.clientMatterPartyId || !cmpScopeSet.has(l.clientMatterPartyId))) {
+        return true;
+      }
+      return false;
+    });
+    if (!hasExternalLines) {
+      return t;
+    }
+    const scopedLines = t.lines.filter((l) => {
+      if (l.accountType === 'CASH_CLEARING' || l.accountType === 'OPENING_BRIDGE') return false;
+      if (matterId && l.matterId !== matterId) return false;
+      if (cmpScopeSet && (!l.clientMatterPartyId || !cmpScopeSet.has(l.clientMatterPartyId))) {
+        return false;
+      }
+      return true;
+    });
+    const scopedLineIds = new Set(scopedLines.map((l) => l.id));
+    const scopedAllocations = t.allocations.filter((a) => scopedLineIds.has(a.settlementLineId));
+    let debitSum = 0n;
+    let creditSum = 0n;
+    for (const sl of scopedLines) {
+      const amt = BigInt(sl.amountPiastres);
+      if (sl.side === 'DEBIT') debitSum += amt;
+      else creditSum += amt;
+    }
+    const scopedAmount = creditSum > debitSum ? creditSum : debitSum;
+    return {
+      ...t,
+      lines: scopedLines,
+      allocations: scopedAllocations,
+      scopedAmountPiastres: scopedAmount.toString(),
+    };
+  });
+}
+
+async function evaluateReversalRestoreOverflowBlocker(
+  tx: Prisma.TransactionClient,
+  orig: ReversalCandidateLoaded
+): Promise<ReversalBlockerDTO | null> {
+  const isReclassAdj =
+    orig.kind === 'FEE_ADJUSTMENT' &&
+    orig.lines.some((l) => l.account.type === 'CLIENT_ADVANCE');
+  if (orig.kind !== 'REFUND' && !isReclassAdj) {
+    return null;
+  }
+
+  const releaseRows = await tx.moneyAllocation.findMany({
+    where: {
+      adjustmentTransactionId: orig.id,
+      action: 'RELEASE',
+    },
+    select: {
+      receivableLineId: true,
+      settlementLineId: true,
+      amountPiastres: true,
+    },
+  });
+  if (releaseRows.length === 0) {
+    return null;
+  }
+
+  const restoredByReceivable = new Map<string, bigint>();
+  const restoredBySettlement = new Map<string, bigint>();
+  for (const r of releaseRows) {
+    restoredByReceivable.set(
+      r.receivableLineId,
+      (restoredByReceivable.get(r.receivableLineId) ?? 0n) + r.amountPiastres
+    );
+    restoredBySettlement.set(
+      r.settlementLineId,
+      (restoredBySettlement.get(r.settlementLineId) ?? 0n) + r.amountPiastres
+    );
+  }
+
+  const recvIds = Array.from(restoredByReceivable.keys());
+  const recvLines = await tx.moneyLine.findMany({
+    where: { id: { in: recvIds } },
+    select: { id: true, amountPiastres: true },
+  });
+  const recvAllocatedMap = await computeNetAllocatedMap(tx, recvIds);
+  for (const rl of recvLines) {
+    const currentNet = recvAllocatedMap.get(rl.id) ?? 0n;
+    const restored = restoredByReceivable.get(rl.id) ?? 0n;
+    if (currentNet + restored > rl.amountPiastres) {
+      return {
+        code: 'RESTORED_ALLOCATION_EXCEEDS_BOUNDS',
+        message:
+          'لا يمكن عكس هذه المعاملة لأن استعادة التخصيص المفرج عنه ستتجاوز الرصيد المتاح في البند المستحق بعد تسويات أو تعديلات لاحقة.',
+      };
+    }
+  }
+
+  const settleIds = Array.from(restoredBySettlement.keys());
+  const settleLines = await tx.moneyLine.findMany({
+    where: { id: { in: settleIds } },
+    select: { id: true, amountPiastres: true },
+  });
+  const settleAllocs = await tx.moneyAllocation.findMany({
+    where: { settlementLineId: { in: settleIds } },
+    include: {
+      adjustmentTransaction: {
+        select: {
+          kind: true,
+          reversedBy: { select: { status: true, kind: true } },
+        },
+      },
+    },
+  });
+  const settleNetMap = new Map<string, bigint>();
+  for (const sa of settleAllocs) {
+    if (isReversedAdjustmentRelease(sa)) continue;
+    const prev = settleNetMap.get(sa.settlementLineId) ?? 0n;
+    settleNetMap.set(
+      sa.settlementLineId,
+      prev + (sa.action === 'APPLY' ? sa.amountPiastres : -sa.amountPiastres)
+    );
+  }
+  for (const sl of settleLines) {
+    const currentNet = settleNetMap.get(sl.id) ?? 0n;
+    const restored = restoredBySettlement.get(sl.id) ?? 0n;
+    if (currentNet + restored > sl.amountPiastres) {
+      return {
+        code: 'RESTORED_ALLOCATION_EXCEEDS_BOUNDS',
+        message:
+          'لا يمكن عكس هذه المعاملة لأن استعادة التخصيص المفرج عنه ستتجاوز قيمة سطر التحصيل الأصلي.',
+      };
+    }
+  }
+
+  return null;
+}
+
 function isReversedAdjustmentRelease(alloc: {
   action: 'APPLY' | 'RELEASE';
   adjustmentTransaction: {
@@ -7425,6 +7642,10 @@ export async function getTransactionReversalPreview(
       }
 
       const blockers = evaluateReversalBlockers(orig);
+      const restoreOverflowBlocker = await evaluateReversalRestoreOverflowBlocker(tx, orig);
+      if (restoreOverflowBlocker) {
+        blockers.push(restoreOverflowBlocker);
+      }
       const allocsToRelease = computeActiveSettlementAllocationsToRelease(orig);
       const releasedAllocationTotal = allocsToRelease.reduce(
         (sum, a) => sum + a.remainingPiastres,
@@ -7440,11 +7661,21 @@ export async function getTransactionReversalPreview(
       let beforeBalances: FinanceBalanceBreakdown | null = null;
       let afterBalances: FinanceBalanceBreakdown | null = null;
 
-      if (orig.matterId) {
+      const distinctMatterIds = Array.from(
+        new Set([
+          ...(orig.matterId ? [orig.matterId] : []),
+          ...orig.lines.map((l) => l.matterId).filter((id): id is string => Boolean(id)),
+        ])
+      );
+
+      if (distinctMatterIds.length > 0) {
         const postedLines = await tx.moneyLine.findMany({
           where: {
             transaction: { status: 'POSTED' },
-            OR: [{ matterId: orig.matterId }, { transaction: { matterId: orig.matterId } }],
+            OR: [
+              { matterId: { in: distinctMatterIds } },
+              { transaction: { matterId: { in: distinctMatterIds } } },
+            ],
           },
           include: {
             account: { select: { type: true } },
@@ -7613,8 +7844,7 @@ export async function reverseTransaction(
           id: true,
           matterId: true,
           lines: {
-            where: { matterId: { not: null } },
-            select: { matterId: true },
+            select: { id: true, matterId: true, accountId: true },
           },
         },
       });
@@ -7647,16 +7877,7 @@ export async function reverseTransaction(
         FOR UPDATE
       `;
 
-      const orig = await loadReversalCandidate(tx, input.transactionId);
-      if (!orig) {
-        throw new NotFoundError('السجل المالي المطلوب غير موجود.');
-      }
-
-      if (orig.reversedBy && orig.reversedBy.status === 'POSTED') {
-        throw new AlreadyReversedError();
-      }
-
-      const lineIds = orig.lines.map((l) => l.id).sort();
+      const lineIds = scopeRow.lines.map((l) => l.id).sort();
       if (lineIds.length > 0) {
         await tx.$queryRaw`
           SELECT "id"
@@ -7667,7 +7888,7 @@ export async function reverseTransaction(
         `;
       }
 
-      const accountIds = Array.from(new Set(orig.lines.map((l) => l.accountId))).sort();
+      const accountIds = Array.from(new Set(scopeRow.lines.map((l) => l.accountId))).sort();
       if (accountIds.length > 0) {
         await tx.$queryRaw`
           SELECT "id"
@@ -7678,7 +7899,20 @@ export async function reverseTransaction(
         `;
       }
 
+      const orig = await loadReversalCandidate(tx, input.transactionId);
+      if (!orig) {
+        throw new NotFoundError('السجل المالي المطلوب غير موجود.');
+      }
+
+      if (orig.reversedBy && orig.reversedBy.status === 'POSTED') {
+        throw new AlreadyReversedError();
+      }
+
       const blockers = evaluateReversalBlockers(orig);
+      const restoreOverflowBlocker = await evaluateReversalRestoreOverflowBlocker(tx, orig);
+      if (restoreOverflowBlocker) {
+        blockers.push(restoreOverflowBlocker);
+      }
       if (blockers.length > 0) {
         throw new ReversalBlockedError(blockers[0].message, blockers);
       }
@@ -7909,7 +8143,7 @@ export async function getTransactionRefundPreview(
           lines: {
             include: {
               account: { select: { id: true, type: true } },
-              matter: { select: { id: true, fileCode: true, archivedAt: true, status: true } },
+              matter: { select: { id: true, fileCode: true, title: true, archivedAt: true, status: true } },
               clientMatterParty: {
                 select: { id: true, party: { select: { id: true, name: true } } },
               },
@@ -8046,6 +8280,8 @@ export async function getTransactionRefundPreview(
             accountType: cl.account.type as 'FEE_RECEIVABLE' | 'EXPENSE_RECEIVABLE' | 'CLIENT_ADVANCE',
             matterId: cl.matter?.id ?? null,
             matterFileCode: cl.matter?.fileCode ?? null,
+            matterTitle: cl.matter?.title ?? null,
+            clientPartyId: cl.clientMatterParty?.party?.id ?? null,
             clientName: cl.clientMatterParty?.party?.name ?? null,
             amountPiastres: cl.amountPiastres.toString(),
             refundableRemainingPiastres: lineRem.toString(),
@@ -8069,7 +8305,8 @@ export async function getTransactionRefundPreview(
         orig.kind !== 'EXPENSE_REIMBURSEMENT' &&
         orig.kind !== 'ADVANCE_RECEIPT' &&
         orig.kind !== 'MIXED_RECEIPT' &&
-        orig.kind !== 'OPENING_BALANCE'
+        orig.kind !== 'OPENING_BALANCE' &&
+        orig.kind !== 'FEE_ADJUSTMENT'
       ) {
         blockerMessage = 'هذا النوع من الحركات المالية غير قابل للاسترداد النقدي المباشر.';
       } else if (!targetLine) {
@@ -8082,9 +8319,16 @@ export async function getTransactionRefundPreview(
           : BigInt(refundableLines[0]?.refundableRemainingPiastres ?? '0');
       const allocations: RefundPreviewDTO['allocations'] = [];
 
-      if (targetLine && targetLine.account.type !== 'CLIENT_ADVANCE') {
+      const refundableLineIds = new Set(refundableLines.map((l) => l.lineId));
+      const allocSourceLines = candidateLines.filter(
+        (cl) =>
+          cl.account.type !== 'CLIENT_ADVANCE' &&
+          (refundableLines.length === 0 ? cl.id === targetLine?.id : refundableLineIds.has(cl.id))
+      );
+
+      for (const cl of allocSourceLines) {
         const releasedByAllocId = new Map<string, bigint>();
-        for (const alloc of targetLine.settlementAllocations) {
+        for (const alloc of cl.settlementAllocations) {
           if (alloc.action !== 'RELEASE' || !alloc.releasesAllocationId) continue;
           if (isReversedAdjustmentRelease(alloc)) continue;
           releasedByAllocId.set(
@@ -8093,7 +8337,7 @@ export async function getTransactionRefundPreview(
           );
         }
 
-        for (const alloc of targetLine.settlementAllocations) {
+        for (const alloc of cl.settlementAllocations) {
           if (alloc.action !== 'APPLY') continue;
           const released = releasedByAllocId.get(alloc.id) ?? 0n;
           const rem = alloc.amountPiastres - released;
@@ -8101,10 +8345,14 @@ export async function getTransactionRefundPreview(
           const expense = alloc.receivableLine.expense;
           allocations.push({
             allocationId: alloc.id,
-            targetType: feeCharge ? 'FEE_CHARGE' : 'EXPENSE',
+            sourceLineId: cl.id,
+            targetType: cl.account.type === 'EXPENSE_RECEIVABLE' ? 'EXPENSE' : 'FEE_CHARGE',
             targetId: feeCharge?.id ?? expense?.id ?? alloc.receivableLineId,
             targetDescription:
-              feeCharge?.description ?? expense?.description ?? 'بند مستحق',
+              feeCharge?.description ??
+              expense?.description ??
+              alloc.receivableLine.description ??
+              'بند مستحق',
             appliedAmountPiastres: alloc.amountPiastres.toString(),
             alreadyReleasedPiastres: released.toString(),
             remainingReleasablePiastres: (rem > 0n ? rem : 0n).toString(),
@@ -8129,7 +8377,11 @@ export async function getTransactionRefundPreview(
       } else if (orig.kind === 'EXPENSE_REIMBURSEMENT') {
         effectSummaryAr =
           'سيتم تسجيل حركة صرف نقدي فعلية (رد سداد مصروف) تُنقص صافي النقدية وتُعيد فتح مديونية المصروف المسترد دون المساس بالأتعاب.';
-      } else if (orig.kind === 'ADVANCE_RECEIPT' || orig.kind === 'OPENING_BALANCE') {
+      } else if (
+        orig.kind === 'ADVANCE_RECEIPT' ||
+        orig.kind === 'OPENING_BALANCE' ||
+        orig.kind === 'FEE_ADJUSTMENT'
+      ) {
         effectSummaryAr =
           'سيتم تسجيل حركة صرف نقدي فعلية (رد دفعة مقدمة) تُنقص رصيد الدفعة المقدمة المتاح وصافي النقدية دون التأثير على الأتعاب.';
       } else if (orig.kind === 'MIXED_RECEIPT') {
@@ -8154,7 +8406,7 @@ export async function getTransactionRefundPreview(
         receiptNumber: orig.receipt?.receiptNumber ?? null,
         matterId: orig.matter?.id ?? targetLine?.matter?.id ?? null,
         matterFileCode: orig.matter?.fileCode ?? targetLine?.matter?.fileCode ?? null,
-        matterTitle: orig.matter?.title ?? null,
+        matterTitle: orig.matter?.title ?? targetLine?.matter?.title ?? null,
         clientMatterPartyId: targetLine?.clientMatterPartyId ?? null,
         clientName: targetLine?.clientMatterParty?.party?.name ?? null,
         defaultPayeePartyId: orig.payerParty?.id ?? targetLine?.clientMatterParty?.party?.id ?? null,
@@ -8318,6 +8570,7 @@ async function postRefundInternal(
           lines: {
             include: {
               account: { select: { id: true, type: true } },
+              clientMatterParty: { select: { partyId: true } },
               settlementAllocations: {
                 include: {
                   adjustmentTransaction: {
@@ -8352,7 +8605,8 @@ async function postRefundInternal(
         orig.kind !== 'EXPENSE_REIMBURSEMENT' &&
         orig.kind !== 'ADVANCE_RECEIPT' &&
         orig.kind !== 'MIXED_RECEIPT' &&
-        orig.kind !== 'OPENING_BALANCE'
+        orig.kind !== 'OPENING_BALANCE' &&
+        orig.kind !== 'FEE_ADJUSTMENT'
       ) {
         throw new FinanceValidationError(
           `نوع الحركة المالية (${orig.kind}) غير قابل للاسترداد النقدي المباشر.`
@@ -8361,7 +8615,7 @@ async function postRefundInternal(
 
       const candidateLines = orig.lines.filter((l) => {
         if (l.side !== 'CREDIT') return false;
-        if (orig.kind === 'OPENING_BALANCE') {
+        if (orig.kind === 'OPENING_BALANCE' || orig.kind === 'FEE_ADJUSTMENT') {
           return l.account.type === 'CLIENT_ADVANCE';
         }
         return (
@@ -8514,9 +8768,9 @@ async function postRefundInternal(
 
       const cashClearingAccountId = await ensureCashClearingAccount(tx, input.paymentMethod);
       const defaultDescription =
-        orig.kind === 'FEE_PAYMENT'
+        origCreditLine.account.type === 'FEE_RECEIVABLE'
           ? `رد مبلغ فعلي من تحصيل أتعاب (${orig.description})`
-          : orig.kind === 'EXPENSE_REIMBURSEMENT'
+          : origCreditLine.account.type === 'EXPENSE_RECEIVABLE'
             ? `رد مبلغ فعلي من استرداد مصروف (${orig.description})`
             : `رد مبلغ فعلي من دفعة مقدمة (${orig.description})`;
 
@@ -8534,7 +8788,8 @@ async function postRefundInternal(
           reason: input.reason,
           matterId: refundTxMatterId,
           payerPartyId: null,
-          payeePartyId: input.payeePartyId ?? orig.payerPartyId ?? null,
+          payeePartyId:
+            input.payeePartyId ?? orig.payerPartyId ?? origCreditLine.clientMatterParty?.partyId ?? null,
           refundOfId: orig.id,
           idempotencyRecordId,
           postedById: actor.id,
@@ -8707,7 +8962,8 @@ async function postFeeAdjustmentInternal(
           adjustmentType: input.adjustmentType,
           matterId: input.matterId,
           clientMatterPartyId: input.clientMatterPartyId,
-          feeChargeId: input.feeChargeId,
+          feeChargeId: input.feeChargeId ?? null,
+          openingReceivableLineId: input.openingReceivableLineId ?? null,
           transactionDate: input.transactionDate,
           totalAmountPiastres: input.totalAmountPiastres,
           reason: input.reason,
@@ -8749,55 +9005,127 @@ async function postFeeAdjustmentInternal(
       let adjTxId = '';
 
       if (input.adjustmentType === 'FEE_REDUCTION') {
-        const feeChargeRows = await tx.$queryRaw<
-          Array<{
-            id: string;
-            matter_id: string;
-            client_matter_party_id: string;
-            fee_agreement_id: string;
-            receivable_line_id: string;
-            amount_piastres: bigint;
-            description: string;
-          }>
-        >`
-          SELECT "id", "matter_id", "client_matter_party_id", "fee_agreement_id", "receivable_line_id", "amount_piastres", "description"
-          FROM public."fee_charge"
-          WHERE "id" = ${input.feeChargeId}
-          FOR UPDATE
-        `;
-        const charge = feeChargeRows[0];
-        if (!charge) {
-          throw new NotFoundError('بند الأتعاب المطلوب تخفيضه غير موجود.');
-        }
-        if (
-          charge.matter_id !== input.matterId ||
-          charge.client_matter_party_id !== input.clientMatterPartyId
-        ) {
-          throw new ScopeMismatchError('بند الأتعاب المحدد لا يتبع نفس الملف أو الموكل.');
-        }
+        let targetReceivableLineId = '';
+        let targetDescription = '';
+        let targetOriginalAmount = 0n;
 
-        const agreement = await tx.feeAgreement.findUnique({
-          where: { id: charge.fee_agreement_id },
-          select: {
-            status: true,
-            approvedTransaction: {
-              select: { reversedBy: { select: { status: true, kind: true } } },
+        if (input.feeChargeId) {
+          const feeChargeRows = await tx.$queryRaw<
+            Array<{
+              id: string;
+              matter_id: string;
+              client_matter_party_id: string;
+              fee_agreement_id: string;
+              receivable_line_id: string;
+              amount_piastres: bigint;
+              description: string;
+            }>
+          >`
+            SELECT "id", "matter_id", "client_matter_party_id", "fee_agreement_id", "receivable_line_id", "amount_piastres", "description"
+            FROM public."fee_charge"
+            WHERE "id" = ${input.feeChargeId}
+            FOR UPDATE
+          `;
+          const charge = feeChargeRows[0];
+          if (!charge) {
+            throw new NotFoundError('بند الأتعاب المطلوب تخفيضه غير موجود.');
+          }
+          if (
+            charge.matter_id !== input.matterId ||
+            charge.client_matter_party_id !== input.clientMatterPartyId
+          ) {
+            throw new ScopeMismatchError('بند الأتعاب المحدد لا يتبع نفس الملف أو الموكل.');
+          }
+
+          const agreement = await tx.feeAgreement.findUnique({
+            where: { id: charge.fee_agreement_id },
+            select: {
+              status: true,
+              approvedTransaction: {
+                select: { reversedBy: { select: { status: true, kind: true } } },
+              },
             },
-          },
-        });
-        if (!agreement || agreement.status !== 'APPROVED') {
-          throw new FinanceValidationError('لا يمكن تخفيض بند أتعاب من اتفاق غير معتمد.');
-        }
-        if (
-          agreement.approvedTransaction?.reversedBy?.status === 'POSTED' &&
-          agreement.approvedTransaction?.reversedBy?.kind === 'REVERSAL'
-        ) {
-          throw new AlreadyReversedError('تم عكس اتفاق الأتعاب بالكامل ولا يمكن تعديل بنوده.');
+          });
+          if (!agreement || agreement.status !== 'APPROVED') {
+            throw new FinanceValidationError('لا يمكن تخفيض بند أتعاب من اتفاق غير معتمد.');
+          }
+          if (
+            agreement.approvedTransaction?.reversedBy?.status === 'POSTED' &&
+            agreement.approvedTransaction?.reversedBy?.kind === 'REVERSAL'
+          ) {
+            throw new AlreadyReversedError('تم عكس اتفاق الأتعاب بالكامل ولا يمكن تعديل بنوده.');
+          }
+
+          targetReceivableLineId = charge.receivable_line_id;
+          targetDescription = charge.description;
+          targetOriginalAmount = charge.amount_piastres;
+        } else if (input.openingReceivableLineId) {
+          const precheckOpening = await tx.moneyLine.findUnique({
+            where: { id: input.openingReceivableLineId },
+            select: { id: true, matterId: true, clientMatterPartyId: true },
+          });
+          if (!precheckOpening) {
+            throw new NotFoundError('سطر الرصيد الافتتاحي المطلوب تخفيضه غير موجود.');
+          }
+          if (
+            precheckOpening.matterId !== input.matterId ||
+            precheckOpening.clientMatterPartyId !== input.clientMatterPartyId
+          ) {
+            throw new ScopeMismatchError('سطر الرصيد الافتتاحي المحدد لا يتبع نفس الملف أو الموكل.');
+          }
+
+          const openingRows = await tx.$queryRaw<
+            Array<{
+              id: string;
+              matter_id: string | null;
+              client_matter_party_id: string | null;
+              side: string;
+              amount_piastres: bigint;
+              line_description: string | null;
+              account_type: string;
+              tx_kind: string;
+              tx_status: string;
+              tx_description: string;
+              is_reversed: boolean;
+            }>
+          >`
+            SELECT ml."id", ml."matter_id", ml."client_matter_party_id", ml."side"::text AS side,
+                   ml."amount_piastres", ml."description" AS line_description,
+                   ma."type"::text AS account_type, mt."kind"::text AS tx_kind,
+                   mt."status"::text AS tx_status, mt."description" AS tx_description,
+                   EXISTS (
+                     SELECT 1 FROM public."money_transaction" rev
+                     WHERE rev."reversal_of_id" = mt."id"
+                       AND rev."kind" = 'REVERSAL'::"MoneyTransactionKind"
+                       AND rev."status" = 'POSTED'::"MoneyTransactionStatus"
+                   ) AS is_reversed
+            FROM public."money_line" ml
+            JOIN public."money_account" ma ON ma."id" = ml."account_id"
+            JOIN public."money_transaction" mt ON mt."id" = ml."transaction_id"
+            WHERE ml."id" = ${input.openingReceivableLineId}
+            FOR NO KEY UPDATE OF ml
+          `;
+          const ol = openingRows[0];
+          if (!ol) {
+            throw new NotFoundError('سطر الرصيد الافتتاحي المطلوب تخفيضه غير موجود.');
+          }
+          if (
+            ol.tx_kind !== 'OPENING_BALANCE' ||
+            ol.tx_status !== 'POSTED' ||
+            ol.account_type !== 'FEE_RECEIVABLE' ||
+            ol.side !== 'DEBIT' ||
+            ol.is_reversed
+          ) {
+            throw new UnsupportedTransitionError('سطر الرصيد الافتتاحي المحدد غير صالح للتخفيض.');
+          }
+          targetReceivableLineId = ol.id;
+          targetDescription = ol.line_description ?? ol.tx_description ?? 'رصيد أتعاب افتتاحي';
+          targetOriginalAmount = ol.amount_piastres;
         }
 
-        const allocMap = await computeNetAllocatedMap(tx, [charge.receivable_line_id]);
-        const allocated = allocMap.get(charge.receivable_line_id) ?? 0n;
-        const remaining = charge.amount_piastres - allocated;
+        const allocMap = await computeNetAllocatedMap(tx, [targetReceivableLineId]);
+        const allocated = allocMap.get(targetReceivableLineId) ?? 0n;
+        const remaining = targetOriginalAmount - allocated;
         if (amount > remaining) {
           throw new ExcessAllocationError(
             `مبلغ تخفيض الأتعاب (${formatEgpPiastres(amount)}) يتجاوز الرصيد المتبقي المستحق على البند (${formatEgpPiastres(remaining > 0n ? remaining : 0n)}).`
@@ -8826,7 +9154,7 @@ async function postFeeAdjustmentInternal(
             totalAmountPiastres: amount,
             paymentMethod: null,
             reference: input.reference ?? null,
-            description: input.description ?? `تخفيض أتعاب غير نقدي (${charge.description})`,
+            description: input.description ?? `تخفيض أتعاب غير نقدي (${targetDescription})`,
             reason: input.reason,
             matterId: input.matterId,
             idempotencyRecordId,
@@ -8866,7 +9194,7 @@ async function postFeeAdjustmentInternal(
         await tx.moneyAllocation.create({
           data: {
             settlementLineId: crRecvLine.id,
-            receivableLineId: charge.receivable_line_id,
+            receivableLineId: targetReceivableLineId,
             amountPiastres: amount,
             currency: EGP_CURRENCY,
             action: 'APPLY',

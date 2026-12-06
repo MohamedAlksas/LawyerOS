@@ -101,6 +101,7 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
         key={`${actor.id}:${matterId ?? ''}:${partyId ?? ''}`}
         initialOverview={overview}
         initialStatement={initialStatement}
+        initialPartyId={partyId}
         initialTodayDate={getCairoTodayDateString()}
         canWriteFinance={canWriteFinance}
         headingLevel="h2"

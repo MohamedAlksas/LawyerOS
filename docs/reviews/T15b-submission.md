@@ -88,3 +88,20 @@
 
 - Multi-client distribution (`MIXED_RECEIPT`) and `OPENING_BALANCE` belong to `T15c` (executed next on this same branch per owner directive); PDF binary exports belong to `T16` (`NOT RUN`).
 - Remote push for `T15b` + `T15c` is performed together after `T15c` completion on `feature/t15a-reversals`.
+
+
+## Post-Submission Audit & Remediation (2026-12-06)
+
+- **Hardening Commit Recorded**: `30d698b` (`20261206040000_t15_audit_hardening`).
+- **Review Fixes (`20261206050000_t15_review_fixes`)**:
+  - **Refunding `RECLASSIFY_FEE_TO_ADVANCE` (`FEE_ADJUSTMENT`)**: updated `trg_money_transaction_reversal_guard()` in `prisma/migrations/20261206050000_t15_review_fixes/migration.sql`, `loadTransactionsDTO`, `getTransactionRefundPreview`, `postRefundInternal`, and `finance-workspace.tsx` to permit refunding `CLIENT_ADVANCE` credit lines created by `RECLASSIFY_FEE_TO_ADVANCE` while blocking `FEE_REDUCTION`.
+  - **Opening Fee Reduction (`FEE_REDUCTION`)**: updated `postFeeReductionSchema` (`finance-types.ts`), `postFeeAdjustmentInternal` (`finance-service.ts`), and `FeeAdjustmentSection` (`fee-adjustment-section.tsx`) to support reducing open `FEE_RECEIVABLE` opening balance lines (`openingReceivableLineId`), plus per-line client/cap selection (`eligibleFeeLines`) in `RECLASSIFY_FEE_TO_ADVANCE`.
+  - **Refund Preview & Dialog Polish**: populated `allocations` across all eligible non-advance lines with `sourceLineId`, `FEE_CHARGE`/`EXPENSE` mapping, opening line descriptions, and `matterTitle`; fixed `dirty` tracking via `initialAmountEgpRef`, per-line remaining limit, account-type labels, and `payeePartyId` fallback in `transaction-refund-dialog.tsx`.
+  - **Tests Added**: unit validation for `openingReceivableLineId`, migration upgrade test for `20261206050000_t15_review_fixes`, and PG integration tests for `RECLASSIFY_FEE_TO_ADVANCE` refunds, opening `FEE_REDUCTION`, and `RESTORED_ALLOCATION_EXCEEDS_BOUNDS`.
+- **Fresh Verification Results**:
+  - `npm.cmd run typecheck` -> exit `0`
+  - `npm.cmd run lint` -> exit `0`
+  - `npm.cmd test` -> `25/25` files, `447/447` passed
+  - `tests/integration/t15b-refunds-adjustments.test.ts` -> `8/8` passed
+  - `tests/integration/migration-upgrade.test.ts -t "202612060"` -> `5/5` passed (`30` skipped)
+  - `npm.cmd run test:e2e:t15b` -> `5/5` passed

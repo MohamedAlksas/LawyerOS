@@ -170,7 +170,8 @@ export type ReversalBlockerCode =
   | 'HAS_LATER_REFUND'
   | 'HAS_LATER_ADJUSTMENT'
   | 'HAS_UNRESOLVED_SETTLEMENTS'
-  | 'ADVANCE_CONSUMED';
+  | 'ADVANCE_CONSUMED'
+  | 'RESTORED_ALLOCATION_EXCEEDS_BOUNDS';
 
 export interface ReversalBlockerDTO {
   code: ReversalBlockerCode;
@@ -945,8 +946,13 @@ export const postFeeReductionSchema = z
       .string({ error: 'معرف الموكل المسؤول مطلوب.' })
       .uuid('معرف الموكل المسؤول غير صالح.'),
     feeChargeId: z
-      .string({ error: 'معرف بند الأتعاب المستحق مطلوب.' })
-      .uuid('معرف بند الأتعاب المستحق غير صالح.'),
+      .string({ error: 'معرف بند الأتعاب المستحق غير صالح.' })
+      .uuid('معرف بند الأتعاب المستحق غير صالح.')
+      .optional(),
+    openingReceivableLineId: z
+      .string({ error: 'معرف سطر الرصيد الافتتاحي غير صالح.' })
+      .uuid('معرف سطر الرصيد الافتتاحي غير صالح.')
+      .optional(),
     transactionDate: strictDateSchema,
     totalAmountPiastres: positivePiastresSchema,
     reason: z
@@ -958,7 +964,18 @@ export const postFeeReductionSchema = z
     description: optionalDescriptionSchema,
     idempotencyKey: nonEmptyIdempotencyKeySchema,
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    const hasFeeCharge = Boolean(data.feeChargeId);
+    const hasOpeningLine = Boolean(data.openingReceivableLineId);
+    if (hasFeeCharge === hasOpeningLine) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [hasFeeCharge ? 'openingReceivableLineId' : 'feeChargeId'],
+        message: 'يجب تحديد إما قسط أتعاب أو سطر رصيد افتتاحي للأتعاب فقط.',
+      });
+    }
+  });
 
 export const postReclassifyFeeToAdvanceSchema = z
   .object({
@@ -993,8 +1010,7 @@ export const postReclassifyFeeToAdvanceSchema = z
   })
   .strict();
 
-export const postFeeAdjustmentSchema = z.discriminatedUnion(
-  'adjustmentType',
+export const postFeeAdjustmentSchema = z.union(
   [postFeeReductionSchema, postReclassifyFeeToAdvanceSchema],
   { error: 'نوع تعديل الأتعاب غير صالح.' }
 );
@@ -1723,6 +1739,7 @@ export interface RefundPreviewDTO {
   defaultPayeeName: string | null;
   allocations: Array<{
     allocationId: string;
+    sourceLineId?: string;
     targetType: 'FEE_CHARGE' | 'EXPENSE';
     targetId: string;
     targetDescription: string;
@@ -1737,6 +1754,8 @@ export interface RefundPreviewDTO {
     accountType: 'FEE_RECEIVABLE' | 'EXPENSE_RECEIVABLE' | 'CLIENT_ADVANCE';
     matterId: string | null;
     matterFileCode: string | null;
+    matterTitle?: string | null;
+    clientPartyId?: string | null;
     clientName: string | null;
     amountPiastres: string;
     refundableRemainingPiastres: string;

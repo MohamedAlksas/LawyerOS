@@ -16,6 +16,7 @@ import {
   getClientStatement,
   getMatterFinanceSummary,
   getReceipt,
+  getTransactionRefundPreview,
   getTransactionReversalPreview,
   listFinanceOverview,
   postMixedReceipt,
@@ -1058,6 +1059,99 @@ describe('T15c Integration Tests: Multi-Client Distribution, Statements & Openin
       })
     );
     expect(badIncludeRes.status).toBe(400);
+
+    // 8. Archived debtor in postMixedReceipt is rejected; multi-matter MIXED_RECEIPT reversal preview & scoped summary
+    const mA = await seedMatterWithClient('ملف-مجمع-أ');
+    const mB = await seedMatterWithClient('ملف-مجمع-ب');
+    const archDebtorSeed = await seedMatterWithClient('ملف-مدين-مؤرشف');
+    await prisma.party.update({
+      where: { id: archDebtorSeed.party.id },
+      data: { archivedAt: new Date() },
+    });
+    await expect(
+      postMixedReceipt(owner, {
+        kind: 'MIXED_RECEIPT',
+        payerPartyId: mA.party.id,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '50000',
+        distributions: [
+          {
+            targetKind: 'CLIENT_ADVANCE',
+            matterId: archDebtorSeed.matter.id,
+            clientMatterPartyId: archDebtorSeed.mp.id,
+            amountPiastres: '50000',
+          },
+        ],
+        idempotencyKey: `t15c-arch-debtor-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow();
+
+    // Multi-matter MIXED_RECEIPT across mA (opening fee) and mB (client advance)
+    const openA = await postOpeningBalance(owner, {
+      kind: 'OPENING_BALANCE',
+      matterId: mA.matter.id,
+      clientMatterPartyId: mA.mp.id,
+      cutoverDate: '2026-12-01',
+      sourceReference: `OPEN-MA-${crypto.randomUUID().slice(0, 6)}`,
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '100000',
+      idempotencyKey: `t15c-open-ma-${crypto.randomUUID()}`,
+    });
+    const openALineId = openA.matterSummary.openingReceivableLines.find(
+      (l) => l.accountType === 'FEE_RECEIVABLE'
+    )!.lineId;
+
+    const multiMix = await postMixedReceipt(owner, {
+      kind: 'MIXED_RECEIPT',
+      payerPartyId: mA.party.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '120000',
+      distributions: [
+        {
+          targetKind: 'OPENING_FEE_LINE',
+          matterId: mA.matter.id,
+          clientMatterPartyId: mA.mp.id,
+          receivableLineId: openALineId,
+          amountPiastres: '70000',
+        },
+        {
+          targetKind: 'CLIENT_ADVANCE',
+          matterId: mB.matter.id,
+          clientMatterPartyId: mB.mp.id,
+          amountPiastres: '50000',
+        },
+      ],
+      idempotencyKey: `t15c-multi-mix-${crypto.randomUUID()}`,
+    });
+
+    // Scoped summary on mA shows scopedAmountPiastres = 70000 instead of 120000
+    const ovMa = await listFinanceOverview(owner, { matterId: mA.matter.id });
+    const mixTxOnMa = ovMa.selectedMatterSummary!.transactions.find(
+      (t) => t.id === multiMix.transaction.id
+    )!;
+    expect(mixTxOnMa.scopedAmountPiastres).toBe('70000');
+
+    // listFinanceOverview with matterId + partyId scopes totals to mB's party instead of returning mA's summary totals
+    const ovMaWithPartyB = await listFinanceOverview(owner, {
+      matterId: mA.matter.id,
+      partyId: mB.party.id,
+    });
+    expect(ovMaWithPartyB.totals.feesDuePiastres).toBe('0');
+
+    // Reversal preview for multi-matter MIXED_RECEIPT populates beforeBalances/afterBalances
+    const revMixPreview = await getTransactionReversalPreview(owner, multiMix.transaction.id);
+    expect(revMixPreview.canReverse).toBe(true);
+    expect(revMixPreview.beforeBalances).not.toBeNull();
+    expect(revMixPreview.afterBalances).not.toBeNull();
+
+    // Refund preview for multi-line MIXED_RECEIPT includes allocations across lines + opening description
+    const refMixPreview = await getTransactionRefundPreview(owner, multiMix.transaction.id);
+    expect(refMixPreview.canRefund).toBe(true);
+    expect(refMixPreview.refundableLines?.length).toBe(2);
+    expect(refMixPreview.allocations.length).toBe(1);
+    expect(refMixPreview.allocations[0]?.sourceLineId).toBeTruthy();
   });
 });
 

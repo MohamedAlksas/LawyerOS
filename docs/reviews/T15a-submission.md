@@ -142,3 +142,19 @@ All required project skills were read directly from disk before implementation a
 ## Unresolved Decisions
 
 - None.
+
+
+## Post-Submission Audit & Remediation (2026-12-06)
+
+- **Hardening Commit Recorded**: `30d698b` (`20261206040000_t15_audit_hardening`) — added SQL triggers/guards for active `FEE_ADJUSTMENT` `RELEASE` rows and cross-matter reversal hardening.
+- **Review Fixes (`20261206050000_t15_review_fixes`)**:
+  - `reverseTransaction`: tightened lock order to lock `matter`, `money_transaction`, `money_line`, and `money_account` before `loadReversalCandidate`; added `evaluateReversalRestoreOverflowBlocker` (`RESTORED_ALLOCATION_EXCEEDS_BOUNDS`) to block reversing `REFUND`/`FEE_ADJUSTMENT` when restoring released allocations would overflow subsequent settlements.
+  - `getTransactionReversalPreview`: included `RESTORED_ALLOCATION_EXCEEDS_BOUNDS` check and computed `beforeBalances`/`afterBalances` across all `distinctMatterIds` for multi-matter `MIXED_RECEIPT` transactions.
+  - `tests/helpers/matter-test-helper.ts`: updated cleanup discovery to include `moneyLine.matterId` and linked `reversalOfId`/`refundOfId` transactions.
+- **Fresh Verification Results**:
+  - `npm.cmd run typecheck` -> exit `0`
+  - `npm.cmd run lint` -> exit `0`
+  - `npm.cmd test` -> `25/25` files, `447/447` passed
+  - `tests/integration/t15a-reversals.test.ts` -> `5/5` passed
+  - `tests/integration/migration-upgrade.test.ts -t "202612060"` -> `5/5` passed (`30` skipped)
+  - `npm.cmd run test:e2e:t15a` -> `4/4` passed

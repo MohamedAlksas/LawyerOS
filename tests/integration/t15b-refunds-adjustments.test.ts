@@ -931,4 +931,160 @@ describe('T15b Integration Tests: Actual Refunds and Fee Adjustments (PG + HTTP)
 
     await prisma.party.delete({ where: { id: archivedPayee.id } }).catch(() => {});
   });
+
+  it('supports refunding RECLASSIFY_FEE_TO_ADVANCE, opening FEE_REDUCTION, and blocks refund reversal when re-settled', async () => {
+    const { matterId, clientMatterPartyId } = await seedMatterWithClient('ملف-مراجعة-15b');
+
+    // 1. Opening balance FEE_RECEIVABLE + FEE_REDUCTION against openingReceivableLineId
+    const openRes = await postTransaction(owner, {
+      kind: 'OPENING_BALANCE',
+      matterId,
+      clientMatterPartyId,
+      cutoverDate: '2026-12-01',
+      sourceReference: `OPEN-RED-${crypto.randomUUID().slice(0, 6)}`,
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '200000',
+      idempotencyKey: `t15b-open-${crypto.randomUUID()}`,
+    });
+    const openFeeLineId = openRes.matterSummary.openingReceivableLines.find(
+      (l) => l.accountType === 'FEE_RECEIVABLE'
+    )!.lineId;
+
+    const openRedRes = await postTransaction(owner, {
+      kind: 'FEE_ADJUSTMENT',
+      adjustmentType: 'FEE_REDUCTION',
+      matterId,
+      clientMatterPartyId,
+      openingReceivableLineId: openFeeLineId,
+      transactionDate: '2026-12-06',
+      totalAmountPiastres: '50000',
+      reason: 'تخفيض أتعاب افتتاحية',
+      idempotencyKey: `t15b-open-red-${crypto.randomUUID()}`,
+    });
+    expect(openRedRes.matterSummary.feesDuePiastres).toBe('150000');
+
+    // 2. Approve fee agreement -> pay 100,000 -> reclassify 60,000 to advance -> refund 40,000 from FEE_ADJUSTMENT
+    const ag = await saveFeeAgreementDraft(owner, {
+      matterId,
+      clientMatterPartyId,
+      description: 'اتفاق مراجعة 15b',
+      totalAmountPiastres: '100000',
+      agreementDate: '2026-12-02',
+      chargingMethod: 'FIXED',
+      idempotencyKey: `t15b-ag-${crypto.randomUUID()}`,
+    });
+    const approved = await approveFeeAgreement(owner, {
+      feeAgreementId: ag.id,
+      expectedVersion: ag.version,
+      transactionDate: '2026-12-02',
+      idempotencyKey: `t15b-ag-app-${crypto.randomUUID()}`,
+    });
+    const chargeId = approved.charges[0]!.id;
+
+    const pay = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId,
+      clientMatterPartyId,
+      transactionDate: '2026-12-03',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '100000',
+      allocations: [{ feeChargeId: chargeId, amountPiastres: '100000' }],
+      idempotencyKey: `t15b-pay-${crypto.randomUUID()}`,
+    });
+
+    const reclass = await postTransaction(owner, {
+      kind: 'FEE_ADJUSTMENT',
+      adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+      matterId,
+      clientMatterPartyId,
+      sourceTransactionId: pay.transaction.id,
+      transactionDate: '2026-12-04',
+      totalAmountPiastres: '60000',
+      reason: 'إعادة تصنيف إلى دفعة مقدمة',
+      explicitReviewConfirmed: true,
+      idempotencyKey: `t15b-reclass-${crypto.randomUUID()}`,
+    });
+    expect(reclass.matterSummary.advanceAvailablePiastres).toBe('60000');
+    expect(reclass.transaction.refundableRemainingPiastres).toBe('60000');
+
+    const reclassPreview = await getTransactionRefundPreview(owner, reclass.transaction.id);
+    expect(reclassPreview.canRefund).toBe(true);
+    expect(reclassPreview.refundableRemainingPiastres).toBe('60000');
+
+    const reclassRefund = await postTransaction(owner, {
+      kind: 'REFUND',
+      refundOfId: reclass.transaction.id,
+      transactionDate: '2026-12-05',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '40000',
+      reason: 'رد من رصيد إعادة التصنيف',
+      idempotencyKey: `t15b-reclass-ref-${crypto.randomUUID()}`,
+    });
+    expect(reclassRefund.matterSummary.advanceAvailablePiastres).toBe('20000');
+    expect(reclassRefund.matterSummary.recordedCashNetPiastres).toBe('60000');
+
+    // 3. Re-settle reopened charge (60,000 due) with 50,000 -> reversing earlier refund or reclass would overflow
+    // First create a fresh charge + payment + refund, then re-settle, then verify RESTORED_ALLOCATION_EXCEEDS_BOUNDS
+    const ag2 = await saveFeeAgreementDraft(owner, {
+      matterId,
+      clientMatterPartyId,
+      description: 'اتفاق استرداد وعكس',
+      totalAmountPiastres: '80000',
+      agreementDate: '2026-12-02',
+      chargingMethod: 'FIXED',
+      idempotencyKey: `t15b-ag2-${crypto.randomUUID()}`,
+    });
+    const app2 = await approveFeeAgreement(owner, {
+      feeAgreementId: ag2.id,
+      expectedVersion: ag2.version,
+      transactionDate: '2026-12-02',
+      idempotencyKey: `t15b-ag2-app-${crypto.randomUUID()}`,
+    });
+    const ch2Id = app2.charges[0]!.id;
+
+    const pay2 = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId,
+      clientMatterPartyId,
+      transactionDate: '2026-12-03',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '80000',
+      allocations: [{ feeChargeId: ch2Id, amountPiastres: '80000' }],
+      idempotencyKey: `t15b-pay2-${crypto.randomUUID()}`,
+    });
+    const ref2 = await postTransaction(owner, {
+      kind: 'REFUND',
+      refundOfId: pay2.transaction.id,
+      transactionDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      reason: 'رد جزئي لإعادة فتح القسط',
+      idempotencyKey: `t15b-ref2-${crypto.randomUUID()}`,
+    });
+    // Now re-settle the reopened 50,000
+    await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId,
+      clientMatterPartyId,
+      transactionDate: '2026-12-05',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      allocations: [{ feeChargeId: ch2Id, amountPiastres: '50000' }],
+      idempotencyKey: `t15b-pay2b-${crypto.randomUUID()}`,
+    });
+
+    const revPreview = await getTransactionReversalPreview(owner, ref2.transaction.id);
+    expect(revPreview.canReverse).toBe(false);
+    expect(revPreview.blockers.some((b) => b.code === 'RESTORED_ALLOCATION_EXCEEDS_BOUNDS')).toBe(
+      true
+    );
+    await expect(
+      reverseTransaction(owner, {
+        transactionId: ref2.transaction.id,
+        transactionDate: '2026-12-06',
+        reason: 'محاولة عكس بعد إعادة التسوية',
+        idempotencyKey: `t15b-rev-overflow-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow();
+  });
 });

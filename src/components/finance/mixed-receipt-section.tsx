@@ -144,6 +144,35 @@ export function MixedReceiptSection({
     onDirtyChange?.(dirty);
   }, [totalAmountEgp, reference, description, distributions, frozenPayload, onDirtyChange]);
 
+  const [prevDefaultMatterId, setPrevDefaultMatterId] = useState(defaultMatterId);
+  if (defaultMatterId !== prevDefaultMatterId) {
+    setPrevDefaultMatterId(defaultMatterId);
+    const isClean =
+      !totalAmountEgp.trim() &&
+      !reference.trim() &&
+      !description.trim() &&
+      distributions.length === 1 &&
+      !distributions[0]?.amountEgp.trim() &&
+      frozenPayload === null;
+    if (isClean && initialMatter) {
+      setPayerPartyId(initialMatter.clients[0]?.partyId ?? '');
+      setDistributions((prev) =>
+        prev.length === 1
+          ? [
+              {
+                ...prev[0],
+                matterId: initialMatter.matterId,
+                clientMatterPartyId: initialMatter.clients[0]?.clientMatterPartyId ?? '',
+                feeChargeId: '',
+                expenseId: '',
+                receivableLineId: '',
+              },
+            ]
+          : prev
+      );
+    }
+  }
+
   useEffect(() => {
     onPendingChange?.(isSubmitting || frozenPayload !== null);
   }, [isSubmitting, frozenPayload, onPendingChange]);
@@ -242,6 +271,8 @@ export function MixedReceiptSection({
       setSuccessMessage(
         `تم ترحيل الإيصال المجمع رقم ${result.receipt.receiptNumber} بنجاح بقيمة ${formatEgpPiastres(result.transaction.totalAmountPiastres)}.`
       );
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
       onSuccess(result);
     } catch {
       setErrorMessage(
@@ -395,8 +426,9 @@ export function MixedReceiptSection({
         <button
           type="button"
           data-testid="mixed-add-distribution-btn"
+          disabled={isSubmitting || frozenPayload !== null}
           onClick={handleAddDistribution}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] rounded-[6px] text-xs font-semibold border border-[#1E566E] text-[#1E566E] hover:bg-[#F2F7F9] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] rounded-[6px] text-xs font-semibold border border-[#1E566E] text-[#1E566E] hover:bg-[#F2F7F9] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:opacity-50"
         >
           <IconPlus className="w-4 h-4" />
           <span>إضافة توزيع لموكل/ملف آخر</span>
@@ -437,12 +469,13 @@ export function MixedReceiptSection({
             <select
               id="mixed-payer"
               data-testid="mixed-payer-select"
+              disabled={isSubmitting || frozenPayload !== null}
               value={effectivePayerPartyId}
               onChange={(e) => {
                 setPayerPartyId(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               <option value="">اختر الدافع الفعلي...</option>
               {payerOptions.map((p) => (
@@ -464,12 +497,13 @@ export function MixedReceiptSection({
               id="mixed-date"
               data-testid="mixed-date-input"
               type="date"
+              disabled={isSubmitting || frozenPayload !== null}
               value={transactionDate}
               onChange={(e) => {
                 setTransactionDate(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
@@ -483,12 +517,13 @@ export function MixedReceiptSection({
             <select
               id="mixed-method"
               data-testid="mixed-method-select"
+              disabled={isSubmitting || frozenPayload !== null}
               value={paymentMethod}
               onChange={(e) => {
                 setPaymentMethod(e.target.value as PaymentMethod);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               {Object.entries(PAYMENT_METHOD_LABELS).map(([k, label]) => (
                 <option key={k} value={k}>
@@ -511,13 +546,14 @@ export function MixedReceiptSection({
               type="text"
               inputMode="decimal"
               dir="ltr"
+              disabled={isSubmitting || frozenPayload !== null}
               placeholder="3000"
               value={totalAmountEgp}
               onChange={(e) => {
                 setTotalAmountEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
@@ -535,12 +571,13 @@ export function MixedReceiptSection({
               data-testid="mixed-reference-input"
               type="text"
               dir="auto"
+              disabled={isSubmitting || frozenPayload !== null}
               value={reference}
               onChange={(e) => {
                 setReference(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
           <div>
@@ -554,13 +591,14 @@ export function MixedReceiptSection({
               id="mixed-description"
               data-testid="mixed-description-input"
               type="text"
+              disabled={isSubmitting || frozenPayload !== null}
               value={description}
               onChange={(e) => {
                 setDescription(e.target.value);
                 setFrozenPayload(null);
               }}
               placeholder="تحصيل مجمع موزع"
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
@@ -583,6 +621,7 @@ export function MixedReceiptSection({
             );
             const matterOpeningFees = openingReceivableLines.filter(
               (l) =>
+                !l.matterArchived &&
                 l.matterId === row.matterId &&
                 l.clientMatterPartyId === row.clientMatterPartyId &&
                 l.accountType === 'FEE_RECEIVABLE' &&
@@ -590,6 +629,7 @@ export function MixedReceiptSection({
             );
             const matterOpeningExpenses = openingReceivableLines.filter(
               (l) =>
+                !l.matterArchived &&
                 l.matterId === row.matterId &&
                 l.clientMatterPartyId === row.clientMatterPartyId &&
                 l.accountType === 'EXPENSE_RECEIVABLE' &&
@@ -835,7 +875,7 @@ export function MixedReceiptSection({
                         : matterOpeningExpenses
                       ).map((l) => (
                         <option key={l.lineId} value={l.lineId}>
-                          {l.description} (<bdi dir="ltr">{l.sourceReference}</bdi>) — المتبقي{' '}
+                          {l.description} ({l.sourceReference}) — المتبقي{' '}
                           {formatEgpPiastres(l.remainingPiastres)}
                         </option>
                       ))}
@@ -884,21 +924,36 @@ export function MixedReceiptSection({
             </span>
           </div>
 
-          <button
-            type="submit"
-            data-testid="mixed-submit-btn"
-            disabled={isSubmitting}
-            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-[6px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
-          >
-            {frozenPayload ? (
-              <>
-                <IconRefresh className="w-4 h-4" />
-                <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس الطلب'}</span>
-              </>
-            ) : (
-              <span>{isSubmitting ? 'جارٍ الترحيل وإصدار الإيصال...' : 'ترحيل التوزيع وإصدار إيصال موحد'}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            {frozenPayload && (
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => {
+                  setFrozenPayload(null);
+                  setErrorMessage(null);
+                }}
+                className="px-3 py-2 min-h-[44px] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] hover:text-[#172A35] text-xs font-semibold disabled:opacity-50"
+              >
+                إلغاء المحاولة وتعديل البيانات
+              </button>
             )}
-          </button>
+            <button
+              type="submit"
+              data-testid="mixed-submit-btn"
+              disabled={isSubmitting}
+              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-[6px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            >
+              {frozenPayload ? (
+                <>
+                  <IconRefresh className="w-4 h-4" />
+                  <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس الطلب'}</span>
+                </>
+              ) : (
+                <span>{isSubmitting ? 'جارٍ الترحيل وإصدار الإيصال...' : 'ترحيل التوزيع وإصدار إيصال موحد'}</span>
+              )}
+            </button>
+          </div>
         </div>
       </form>
     </section>

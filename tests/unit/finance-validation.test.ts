@@ -1374,4 +1374,53 @@ describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding 
       }).success
     ).toBe(false);
   });
+
+  it('validates FEE_REDUCTION with openingReceivableLineId and rejects providing both or neither', () => {
+    const m1 = '00000000-0000-4000-8000-000000000001';
+    const c1 = '00000000-0000-4000-8000-000000000002';
+    const chargeId = '00000000-0000-4000-8000-000000000003';
+    const openLineId = '00000000-0000-4000-8000-000000000004';
+
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'FEE_REDUCTION',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        openingReceivableLineId: openLineId,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'تخفيض رصيد افتتاحي',
+        idempotencyKey: 't15b-unit-red-open-ok',
+      }).success
+    ).toBe(true);
+
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'FEE_REDUCTION',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        feeChargeId: chargeId,
+        openingReceivableLineId: openLineId,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'تخفيض مكرر',
+        idempotencyKey: 't15b-unit-red-both',
+      }).success
+    ).toBe(false);
+
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'FEE_REDUCTION',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'بدون هدف',
+        idempotencyKey: 't15b-unit-red-none',
+      }).success
+    ).toBe(false);
+  });
 });

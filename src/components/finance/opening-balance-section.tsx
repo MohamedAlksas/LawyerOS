@@ -94,6 +94,23 @@ export function OpeningBalanceSection({
     onPendingChange?.(isSubmitting || frozenPayload !== null);
   }, [isSubmitting, frozenPayload, onPendingChange]);
 
+  const [prevDefaultMatterId, setPrevDefaultMatterId] = useState(defaultMatterId);
+  if (defaultMatterId !== prevDefaultMatterId) {
+    setPrevDefaultMatterId(defaultMatterId);
+    const isClean =
+      !sourceReference.trim() &&
+      !openingFeesEgp.trim() &&
+      !openingExpensesEgp.trim() &&
+      !openingAdvanceEgp.trim() &&
+      !description.trim() &&
+      !ownerReviewConfirmed &&
+      frozenPayload === null;
+    if (isClean && initialMatter) {
+      setMatterId(initialMatter.matterId);
+      setClientMatterPartyId(initialMatter.clients[0]?.clientMatterPartyId ?? '');
+    }
+  }
+
   const submitPayload = async (payload: PostOpeningBalanceInput) => {
     if (submittingRef.current) return;
     submittingRef.current = true;
@@ -128,6 +145,8 @@ export function OpeningBalanceSection({
       setSuccessMessage(
         `تم تسجيل الرصيد الافتتاحي المراجع (${formatEgpPiastres(result.transaction.totalAmountPiastres)}) بدون أي تحصيل نقدي جديد.`
       );
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
       onSuccess(result);
     } catch {
       setErrorMessage(
@@ -258,6 +277,7 @@ export function OpeningBalanceSection({
             <select
               id="open-matter"
               data-testid="opening-matter-select"
+              disabled={isSubmitting || frozenPayload !== null}
               value={matterId}
               onChange={(e) => {
                 const next = selectableMatters.find((m) => m.matterId === e.target.value);
@@ -265,7 +285,7 @@ export function OpeningBalanceSection({
                 setClientMatterPartyId(next?.clients[0]?.clientMatterPartyId ?? '');
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               <option value="">اختر الملف...</option>
               {selectableMatters.map((m) => (
@@ -283,12 +303,13 @@ export function OpeningBalanceSection({
             <select
               id="open-client"
               data-testid="opening-client-select"
+              disabled={isSubmitting || frozenPayload !== null}
               value={clientMatterPartyId}
               onChange={(e) => {
                 setClientMatterPartyId(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               <option value="">اختر الموكل...</option>
               {(selectedMatter?.clients ?? []).map((c) => (
@@ -307,12 +328,13 @@ export function OpeningBalanceSection({
               id="open-cutover"
               data-testid="opening-cutover-input"
               type="date"
+              disabled={isSubmitting || frozenPayload !== null}
               value={cutoverDate}
               onChange={(e) => {
                 setCutoverDate(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
@@ -325,13 +347,14 @@ export function OpeningBalanceSection({
               data-testid="opening-source-input"
               type="text"
               dir="auto"
+              disabled={isSubmitting || frozenPayload !== null}
               placeholder="PAPER-REG-2026-01"
               value={sourceReference}
               onChange={(e) => {
                 setSourceReference(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
@@ -347,13 +370,14 @@ export function OpeningBalanceSection({
               type="text"
               inputMode="decimal"
               dir="ltr"
+              disabled={isSubmitting || frozenPayload !== null}
               placeholder="0"
               value={openingFeesEgp}
               onChange={(e) => {
                 setOpeningFeesEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
@@ -370,13 +394,14 @@ export function OpeningBalanceSection({
               type="text"
               inputMode="decimal"
               dir="ltr"
+              disabled={isSubmitting || frozenPayload !== null}
               placeholder="0"
               value={openingExpensesEgp}
               onChange={(e) => {
                 setOpeningExpensesEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
@@ -393,13 +418,14 @@ export function OpeningBalanceSection({
               type="text"
               inputMode="decimal"
               dir="ltr"
+              disabled={isSubmitting || frozenPayload !== null}
               placeholder="0"
               value={openingAdvanceEgp}
               onChange={(e) => {
                 setOpeningAdvanceEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
@@ -412,13 +438,14 @@ export function OpeningBalanceSection({
             id="open-desc"
             data-testid="opening-desc-input"
             type="text"
+            disabled={isSubmitting || frozenPayload !== null}
             value={description}
             onChange={(e) => {
               setDescription(e.target.value);
               setFrozenPayload(null);
             }}
             placeholder="رصيد افتتاحي منقول من السجل الورقي بعد مراجعة المكتب"
-            className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
           />
         </div>
 
@@ -426,6 +453,7 @@ export function OpeningBalanceSection({
           <input
             type="checkbox"
             data-testid="opening-confirm-checkbox"
+            disabled={isSubmitting || frozenPayload !== null}
             checked={ownerReviewConfirmed}
             onChange={(e) => {
               setOwnerReviewConfirmed(e.target.checked);
@@ -438,7 +466,20 @@ export function OpeningBalanceSection({
           </span>
         </label>
 
-        <div className="flex justify-end">
+        <div className="flex flex-wrap justify-end gap-2">
+          {frozenPayload && (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => {
+                setFrozenPayload(null);
+                setErrorMessage(null);
+              }}
+              className="px-3 py-2 min-h-[44px] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] hover:text-[#172A35] text-xs font-semibold disabled:opacity-50"
+            >
+              إلغاء المحاولة وتعديل البيانات
+            </button>
+          )}
           <button
             type="submit"
             data-testid="opening-submit-btn"
