@@ -1,7 +1,6 @@
 'use client';
 
-import { Fragment, createElement, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
+import { Fragment, createElement, type ReactNode } from 'react';
 import type { TaskPriority, TaskStatus } from '@/modules/productivity/productivity-types';
 import type { DeadlineStatus } from '@/modules/scheduling/deadline-types';
 import { addCairoDays, formatCairoInstantArabic, getCairoMonthRange } from '@/lib/cairo-date';
@@ -91,11 +90,6 @@ export function renderArabicTimeLabel(label: string): ReactNode {
   return createElement(Fragment, null, createElement('bdi', { dir: 'ltr' }, match[1]), ' ', match[2]);
 }
 
-export function renderModalPortal(node: ReactNode) {
-  if (typeof document === 'undefined') return null;
-  return createPortal(node, document.getElementById('app-shell-modal-root') ?? document.body);
-}
-
 type ModalLayerEntry = { id: symbol; element: HTMLElement | null };
 const activeModalStack: ModalLayerEntry[] = [];
 let drawerControlledInert = false;
@@ -140,6 +134,15 @@ export function registerModalLayer(layerId: symbol, element: HTMLElement | null 
   syncAppShellInert();
 }
 
+export function isFocusableElement(el: HTMLElement | null): el is HTMLElement {
+  if (!el || !el.isConnected) return false;
+  if (el === document.body || el === document.documentElement) return false;
+  if (el.closest('[inert]') !== null) return false;
+  if ('disabled' in el && (el as HTMLButtonElement).disabled) return false;
+  if (el.getAttribute('aria-disabled') === 'true') return false;
+  return typeof el.focus === 'function';
+}
+
 export function unregisterModalLayer(layerId: symbol) {
   const index = activeModalStack.findIndex((entry) => entry.id === layerId);
   if (index !== -1) {
@@ -149,156 +152,4 @@ export function unregisterModalLayer(layerId: symbol) {
     }
   }
   syncAppShellInert();
-}
-
-export function isTopmostModalLayer(layerId: symbol): boolean {
-  return activeModalStack.length > 0 && activeModalStack[activeModalStack.length - 1].id === layerId;
-}
-
-/**
- * Accessible modal lifecycle: captures previous active element, marks #app-shell-content inert
- * via shared stack, handles Escape & Tab focus trapping for the topmost layer, and restores focus on close.
- */
-export function useAccessibleModal(options: {
-  isOpen: boolean;
-  isSubmitting?: boolean;
-  hasPending: boolean;
-  onClose: () => void;
-  dialogRef: RefObject<HTMLDivElement | null>;
-  initialFocusRef: RefObject<HTMLElement | null>;
-  returnFocusRef?: RefObject<HTMLElement | null>;
-}) {
-  const { isOpen, isSubmitting = false, hasPending, onClose, dialogRef, initialFocusRef, returnFocusRef } = options;
-  const [layerId] = useState(() => Symbol('accessible-modal'));
-  const onCloseRef = useRef(onClose);
-  const hasPendingRef = useRef(hasPending);
-  const returnFocusRefHolder = useRef(returnFocusRef);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    hasPendingRef.current = hasPending;
-  }, [hasPending]);
-
-  useEffect(() => {
-    returnFocusRefHolder.current = returnFocusRef;
-  }, [returnFocusRef]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const dialogEl = dialogRef.current;
-    const previouslyFocused = document.activeElement as HTMLElement | null;
-    registerModalLayer(layerId, dialogEl);
-
-    return () => {
-      unregisterModalLayer(layerId);
-      const preferredTarget = returnFocusRefHolder.current?.current ?? null;
-      const isFocusableTarget = (el: HTMLElement | null): el is HTMLElement => {
-        if (!el || !el.isConnected) return false;
-        if (el === document.body || el === document.documentElement) return false;
-        if (el.closest('[inert]') !== null) return false;
-        if ('disabled' in el && (el as HTMLButtonElement).disabled) return false;
-        if (el.getAttribute('aria-disabled') === 'true') return false;
-        return typeof el.focus === 'function';
-      };
-
-      if (preferredTarget || previouslyFocused || activeModalStack.length > 0) {
-        requestAnimationFrame(() => {
-          if (isFocusableTarget(preferredTarget)) {
-            preferredTarget.focus();
-          } else if (isFocusableTarget(previouslyFocused)) {
-            previouslyFocused.focus();
-          } else if (activeModalStack.length > 0) {
-            const topElement = activeModalStack[activeModalStack.length - 1].element;
-            const firstFocusable = topElement?.querySelector<HTMLElement>(
-              'a[href], button:not(:disabled), input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
-            );
-            if (isFocusableTarget(firstFocusable ?? null)) {
-              firstFocusable?.focus();
-            } else {
-              topElement?.focus();
-            }
-          } else if (
-            !document.activeElement ||
-            document.activeElement === document.body ||
-            document.activeElement === document.documentElement
-          ) {
-            const mainContent = document.getElementById('main-content');
-            if (isFocusableTarget(mainContent)) {
-              mainContent.focus();
-            }
-          }
-        });
-      }
-    };
-  }, [isOpen, layerId, dialogRef]);
-
-  useEffect(() => {
-    if (!isOpen || hasPendingRef.current) return;
-    const frameId = requestAnimationFrame(() => {
-      initialFocusRef.current?.focus();
-    });
-    return () => cancelAnimationFrame(frameId);
-  }, [isOpen, initialFocusRef]);
-
-  useEffect(() => {
-    if (!isOpen || !hasPending || isSubmitting) return;
-    const frameId = requestAnimationFrame(() => {
-      const submitBtn = dialogRef.current?.querySelector<HTMLButtonElement>(
-        'button[type="submit"]:not(:disabled), button[data-modal-retry="true"]:not(:disabled)'
-      );
-      submitBtn?.focus();
-    });
-    return () => cancelAnimationFrame(frameId);
-  }, [isOpen, hasPending, isSubmitting, dialogRef]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isTopmostModalLayer(layerId)) return;
-      const dialog = dialogRef.current;
-      if (!dialog || dialog.closest('[hidden]') !== null || dialog.getClientRects().length === 0) return;
-
-      if (e.key === 'Escape') {
-        if (!isSubmitting) {
-          e.preventDefault();
-          onCloseRef.current();
-        }
-        return;
-      }
-
-      if (e.key === 'Tab') {
-        const focusables = Array.from(
-          dialog.querySelectorAll<HTMLElement>(
-            'a[href], button:not(:disabled), input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
-          )
-        ).filter(
-          (el) =>
-            el.closest('[hidden]') === null &&
-            el.getClientRects().length > 0 &&
-            window.getComputedStyle(el).visibility !== 'hidden'
-        );
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-
-        if (e.shiftKey) {
-          if (document.activeElement === first || !dialog.contains(document.activeElement)) {
-            e.preventDefault();
-            last.focus();
-          }
-        } else {
-          if (document.activeElement === last || !dialog.contains(document.activeElement)) {
-            e.preventDefault();
-            first.focus();
-          }
-        }
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, isSubmitting, dialogRef, layerId]);
 }

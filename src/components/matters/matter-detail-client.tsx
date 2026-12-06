@@ -5,7 +5,11 @@ import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { ConfirmModal } from '@/components/confirm-modal';
-import { renderModalPortal, useAccessibleModal } from '@/components/productivity/productivity-ui-types';
+import {
+  AccessibleDialog,
+  AccessibleDialogDescription,
+  AccessibleDialogTitle,
+} from '@/components/accessible-dialog';
 import {
   MatterDTO,
   MatterPartyRole,
@@ -268,11 +272,8 @@ export function MatterDetailClient({
   }
 
   // Standards 5: Modal Focus Management
-  const archiveMatterModalRef = useRef<HTMLDivElement>(null);
   const archiveMatterReasonInputRef = useRef<HTMLTextAreaElement>(null);
-  const reopenMatterModalRef = useRef<HTMLDivElement>(null);
   const reopenMatterReasonInputRef = useRef<HTMLTextAreaElement>(null);
-  const procLifecycleModalRef = useRef<HTMLDivElement>(null);
   const procLifecycleReasonInputRef = useRef<HTMLTextAreaElement>(null);
 
   // Association Operations Recovery & Frozen Key (U1/U3)
@@ -531,37 +532,6 @@ export function MatterDetailClient({
     setSelectedProceedingForLifecycle(null);
     setProceedingLifecycleAction(null);
   }, [isProceedingLifecycleSubmitting]);
-
-  useAccessibleModal({
-    isOpen: showArchiveMatterModal,
-    isSubmitting: isLifecycleSubmitting,
-    hasPending: pendingLifecycleOp?.kind === 'archiveMatter',
-    onClose: closeArchiveMatterModal,
-    dialogRef: archiveMatterModalRef,
-    initialFocusRef: archiveMatterReasonInputRef,
-  });
-
-  useAccessibleModal({
-    isOpen: showReopenMatterModal,
-    isSubmitting: isLifecycleSubmitting,
-    hasPending: pendingLifecycleOp?.kind === 'reopenMatter',
-    onClose: closeReopenMatterModal,
-    dialogRef: reopenMatterModalRef,
-    initialFocusRef: reopenMatterReasonInputRef,
-  });
-
-  useAccessibleModal({
-    isOpen: Boolean(selectedProceedingForLifecycle && proceedingLifecycleAction),
-    isSubmitting: isProceedingLifecycleSubmitting,
-    hasPending: Boolean(
-      selectedProceedingForLifecycle &&
-        (pendingLifecycleOp?.kind === 'archiveProceeding' || pendingLifecycleOp?.kind === 'reopenProceeding') &&
-        pendingLifecycleOp.proceedingId === selectedProceedingForLifecycle.id
-    ),
-    onClose: closeProceedingLifecycleModal,
-    dialogRef: procLifecycleModalRef,
-    initialFocusRef: procLifecycleReasonInputRef,
-  });
 
   // Search Parties for Linking (C11/U4: separate query from selection, clear
   // stale rows on query change, and invalidate generations on selection/close)
@@ -3047,31 +3017,21 @@ export function MatterDetailClient({
       )}
 
       {/* Archive Matter Modal */}
-      {showArchiveMatterModal &&
-        renderModalPortal(
-          <div
-            role="presentation"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isLifecycleSubmitting) {
-                closeArchiveMatterModal();
-              }
-            }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-          >
-            <div
-              ref={archiveMatterModalRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="archive-matter-title"
-              data-testid="archive-matter-modal"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto my-auto"
-            >
+      {showArchiveMatterModal && (
+        <AccessibleDialog
+          isOpen
+          onClose={closeArchiveMatterModal}
+          isSubmitting={isLifecycleSubmitting}
+          hasPending={pendingLifecycleOp?.kind === 'archiveMatter'}
+          dataTestId="archive-matter-modal"
+          ariaLabelledBy="archive-matter-title"
+          initialFocusRef={archiveMatterReasonInputRef}
+          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md p-6 shadow-xl space-y-4 text-right"
+        >
             <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-              <h2 id="archive-matter-title" className="text-base font-bold text-[#172A35]">
+              <AccessibleDialogTitle id="archive-matter-title" className="text-base font-bold text-[#172A35]">
                 أرشفة ملف القضية
-              </h2>
+              </AccessibleDialogTitle>
               <button
                 type="button"
                 data-testid="cancel-archive-matter-button"
@@ -3083,9 +3043,9 @@ export function MatterDetailClient({
               </button>
             </div>
 
-            <p className="text-xs text-[#4D606A] leading-relaxed">
+            <AccessibleDialogDescription className="text-xs text-[#4D606A] leading-relaxed">
               عند أرشفة الملف، سيتحول إلى وضع القراءة فقط ولن تتمكن من تعديل بياناته أو إضافة قيود جديدة أو ربط أطراف إلا بعد إلغاء الأرشفة. لا يمكن الأرشفة مع وجود جلسات مجدولة أو مواعيد قانونية مؤكدة مفتوحة.
-            </p>
+            </AccessibleDialogDescription>
 
             {lifecycleError && (
               <div id="archive-matter-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
@@ -3187,36 +3147,25 @@ export function MatterDetailClient({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-        )}
+        </AccessibleDialog>
+      )}
 
       {/* Reopen Matter Modal */}
-      {showReopenMatterModal &&
-        renderModalPortal(
-          <div
-            role="presentation"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isLifecycleSubmitting) {
-                closeReopenMatterModal();
-              }
-            }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-          >
-            <div
-              ref={reopenMatterModalRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="reopen-matter-title"
-              data-testid="reopen-matter-modal"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto my-auto"
-            >
+      {showReopenMatterModal && (
+        <AccessibleDialog
+          isOpen
+          onClose={closeReopenMatterModal}
+          isSubmitting={isLifecycleSubmitting}
+          hasPending={pendingLifecycleOp?.kind === 'reopenMatter'}
+          dataTestId="reopen-matter-modal"
+          ariaLabelledBy="reopen-matter-title"
+          initialFocusRef={reopenMatterReasonInputRef}
+          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md p-6 shadow-xl space-y-4 text-right"
+        >
             <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-              <h2 id="reopen-matter-title" className="text-base font-bold text-[#172A35]">
+              <AccessibleDialogTitle id="reopen-matter-title" className="text-base font-bold text-[#172A35]">
                 إعادة فتح ملف القضية
-              </h2>
+              </AccessibleDialogTitle>
               <button
                 type="button"
                 data-testid="cancel-reopen-matter-button"
@@ -3228,9 +3177,9 @@ export function MatterDetailClient({
               </button>
             </div>
 
-            <p className="text-xs text-[#4D606A] leading-relaxed">
+            <AccessibleDialogDescription className="text-xs text-[#4D606A] leading-relaxed">
               بعد إلغاء الأرشفة، يعود الملف إلى الحالة النشطة إذا كان مرتبطًا بموكل، وإلا يعود إلى حالة مسودة. يمكنك بعدها استئناف التعديل.
-            </p>
+            </AccessibleDialogDescription>
 
             {lifecycleError && (
               <div id="reopen-matter-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
@@ -3332,37 +3281,28 @@ export function MatterDetailClient({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-        )}
+        </AccessibleDialog>
+      )}
 
       {/* Proceeding Lifecycle Modal (Archive or Reopen) */}
-      {selectedProceedingForLifecycle &&
-        proceedingLifecycleAction &&
-        renderModalPortal(
-          <div
-            role="presentation"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isProceedingLifecycleSubmitting) {
-                closeProceedingLifecycleModal();
-              }
-            }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-          >
-            <div
-              ref={procLifecycleModalRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="proceeding-lifecycle-title"
-              data-testid="proceeding-lifecycle-modal"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md w-full p-6 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto my-auto"
-            >
+      {selectedProceedingForLifecycle && proceedingLifecycleAction && (
+        <AccessibleDialog
+          isOpen
+          onClose={closeProceedingLifecycleModal}
+          isSubmitting={isProceedingLifecycleSubmitting}
+          hasPending={Boolean(
+            (pendingLifecycleOp?.kind === 'archiveProceeding' || pendingLifecycleOp?.kind === 'reopenProceeding') &&
+              pendingLifecycleOp.proceedingId === selectedProceedingForLifecycle.id
+          )}
+          dataTestId="proceeding-lifecycle-modal"
+          ariaLabelledBy="proceeding-lifecycle-title"
+          initialFocusRef={procLifecycleReasonInputRef}
+          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md p-6 shadow-xl space-y-4 text-right"
+        >
             <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-              <h2 id="proceeding-lifecycle-title" className="text-base font-bold text-[#172A35]">
+              <AccessibleDialogTitle id="proceeding-lifecycle-title" className="text-base font-bold text-[#172A35]">
                 {proceedingLifecycleAction === 'archive' ? 'أرشفة القيد القضائي' : 'إعادة فتح القيد القضائي'}
-              </h2>
+              </AccessibleDialogTitle>
               <button
                 type="button"
                 data-testid="close-proceeding-lifecycle-modal-button"
@@ -3374,11 +3314,11 @@ export function MatterDetailClient({
               </button>
             </div>
 
-            <p className="text-xs text-[#4D606A] leading-relaxed">
+            <AccessibleDialogDescription className="text-xs text-[#4D606A] leading-relaxed">
               {proceedingLifecycleAction === 'archive'
                 ? `هل ترغب في أرشفة القيد القضائي (${selectedProceedingForLifecycle.courtName})؟ سيتحول إلى قراءة فقط.`
                 : `إلغاء أرشفة القيد القضائي (${selectedProceedingForLifecycle.courtName}) يبقي حالته «${PROCEEDING_STATUS_LABELS[selectedProceedingForLifecycle.status]}» ويتيح التعديل وفق هذه الحالة.`}
-            </p>
+            </AccessibleDialogDescription>
 
             {proceedingLifecycleError && (
               <div id="proceeding-lifecycle-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
@@ -3532,9 +3472,8 @@ export function MatterDetailClient({
                 </button>
               </div>
             </form>
-          </div>
-        </div>
-        )}
+        </AccessibleDialog>
+      )}
 
       <ConfirmModal
         isOpen={Boolean(confirmUnlinkTarget)}

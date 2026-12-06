@@ -28,13 +28,16 @@ import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/n
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import {
+  AccessibleDialog,
+  AccessibleDialogDescription,
+  AccessibleDialogTitle,
+} from '@/components/accessible-dialog';
+import {
   DEADLINE_STATUS_CLASSES,
   DEADLINE_STATUS_LABELS,
   formatCairoInstantArabic,
   isUncertainMutationOutcome,
   renderArabicTimeLabel,
-  renderModalPortal,
-  useAccessibleModal,
 } from '@/components/productivity/productivity-ui-types';
 
 interface DeadlinesViewProps {
@@ -363,22 +366,18 @@ export function DeadlinesView({
   const cancelSubmittingRef = useRef(false);
 
   // Refs for accessibility
-  const draftDialogRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const dateInputRef = useRef<HTMLInputElement>(null);
   const sourceInputRef = useRef<HTMLInputElement>(null);
   const basisInputRef = useRef<HTMLTextAreaElement>(null);
   const reviewCheckboxRef = useRef<HTMLInputElement>(null);
 
-  const changeDateDialogRef = useRef<HTMLDivElement>(null);
   const changeDateInputRef = useRef<HTMLInputElement>(null);
   const changeReasonInputRef = useRef<HTMLTextAreaElement>(null);
 
-  const completeDialogRef = useRef<HTMLDivElement>(null);
   const completionDateInputRef = useRef<HTMLInputElement>(null);
   const completionNotesInputRef = useRef<HTMLTextAreaElement>(null);
 
-  const cancelDialogRef = useRef<HTMLDivElement>(null);
   const cancelReasonInputRef = useRef<HTMLTextAreaElement>(null);
 
   const anyBusy =
@@ -445,42 +444,6 @@ export function DeadlinesView({
     setCancelError(null);
     setCancelConflict(null);
   }, [isSubmittingCancel, frozenCancelRequest]);
-
-  useAccessibleModal({
-    isOpen: isDraftModalOpen,
-    isSubmitting: isSubmittingDraftModal,
-    hasPending: isFrozenDraftRetry,
-    onClose: closeDraftModal,
-    dialogRef: draftDialogRef,
-    initialFocusRef: titleInputRef,
-  });
-
-  useAccessibleModal({
-    isOpen: Boolean(changeDateTarget),
-    isSubmitting: isSubmittingDateChange,
-    hasPending: isFrozenDateRetry,
-    onClose: closeChangeDateModal,
-    dialogRef: changeDateDialogRef,
-    initialFocusRef: changeDateInputRef,
-  });
-
-  useAccessibleModal({
-    isOpen: Boolean(completeTarget),
-    isSubmitting: isSubmittingComplete,
-    hasPending: isFrozenCompleteRetry,
-    onClose: closeCompleteModal,
-    dialogRef: completeDialogRef,
-    initialFocusRef: completionNotesInputRef,
-  });
-
-  useAccessibleModal({
-    isOpen: Boolean(cancelTarget),
-    isSubmitting: isSubmittingCancel,
-    hasPending: Boolean(frozenCancelRequest),
-    onClose: closeCancelModal,
-    dialogRef: cancelDialogRef,
-    initialFocusRef: cancelReasonInputRef,
-  });
 
   const upsertDeadline = (updated: DeadlineDTO) => {
     setDeadlines((prev) => {
@@ -2019,30 +1982,22 @@ export function DeadlinesView({
       )}
 
       {/* Draft / Review & Confirm Modal */}
-      {isDraftModalOpen &&
-        renderModalPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-            role="presentation"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isSubmittingDraftModal) {
-                closeDraftModal();
-              }
-            }}
-          >
-            <div
-              ref={draftDialogRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="deadline-modal-title"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-4 text-right my-auto"
-            >
+      <AccessibleDialog
+        isOpen={isDraftModalOpen}
+        onClose={closeDraftModal}
+        isSubmitting={isSubmittingDraftModal}
+        hasPending={isFrozenDraftRetry}
+        ariaLabelledBy="deadline-modal-title"
+        initialFocusRef={titleInputRef}
+        contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-xl p-6 space-y-4 text-right"
+      >
               <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
-                <h2 id="deadline-modal-title" className="text-lg font-bold text-[#172A35]">
+                <AccessibleDialogTitle id="deadline-modal-title" className="text-lg font-bold text-[#172A35]">
                   {editingDeadline ? 'مراجعة واعتماد الموعد القانوني' : 'تسجيل موعد قانوني جديد'}
-                </h2>
+                </AccessibleDialogTitle>
+                <AccessibleDialogDescription className="sr-only">
+                  نموذج تسجيل ومراجعة واعتماد الموعد القانوني
+                </AccessibleDialogDescription>
                 <button
                   type="button"
                   onClick={closeDraftModal}
@@ -2461,35 +2416,26 @@ export function DeadlinesView({
                   );
                 })()}
               </form>
-            </div>
-          </div>
-        )}
+      </AccessibleDialog>
 
       {/* Change Date Modal */}
-      {changeDateTarget &&
-        renderModalPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-            role="presentation"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isSubmittingDateChange) {
-                closeChangeDateModal();
-              }
-            }}
-          >
-            <div
-              ref={changeDateDialogRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="change-deadline-date-title"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-6 space-y-4 text-right my-auto"
-            >
+      {changeDateTarget && (
+        <AccessibleDialog
+          isOpen
+          onClose={closeChangeDateModal}
+          isSubmitting={isSubmittingDateChange}
+          hasPending={isFrozenDateRetry}
+          ariaLabelledBy="change-deadline-date-title"
+          initialFocusRef={changeDateInputRef}
+          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+        >
               <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <h2 id="change-deadline-date-title" className="text-lg font-bold text-[#172A35]">
+                <AccessibleDialogTitle id="change-deadline-date-title" className="text-lg font-bold text-[#172A35]">
                   تعديل تاريخ الموعد القانوني
-                </h2>
+                </AccessibleDialogTitle>
+                <AccessibleDialogDescription className="sr-only">
+                  تعديل تاريخ الموعد القانوني مع توثيق السبب
+                </AccessibleDialogDescription>
                 <button
                   type="button"
                   onClick={closeChangeDateModal}
@@ -2650,35 +2596,27 @@ export function DeadlinesView({
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
-        )}
+        </AccessibleDialog>
+      )}
 
       {/* Complete Deadline Modal */}
-      {completeTarget &&
-        renderModalPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-            role="presentation"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isSubmittingComplete) {
-                closeCompleteModal();
-              }
-            }}
-          >
-            <div
-              ref={completeDialogRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="complete-deadline-title"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-6 space-y-4 text-right my-auto"
-            >
+      {completeTarget && (
+        <AccessibleDialog
+          isOpen
+          onClose={closeCompleteModal}
+          isSubmitting={isSubmittingComplete}
+          hasPending={isFrozenCompleteRetry}
+          ariaLabelledBy="complete-deadline-title"
+          initialFocusRef={completionNotesInputRef}
+          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+        >
               <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <h2 id="complete-deadline-title" className="text-lg font-bold text-[#172A35]">
+                <AccessibleDialogTitle id="complete-deadline-title" className="text-lg font-bold text-[#172A35]">
                   <span aria-hidden="true">✓</span> تسجيل تمام تنفيذ الموعد القانوني
-                </h2>
+                </AccessibleDialogTitle>
+                <AccessibleDialogDescription className="sr-only">
+                  توثيق إتمام تنفيذ الموعد القانوني
+                </AccessibleDialogDescription>
                 <button
                   type="button"
                   onClick={closeCompleteModal}
@@ -2818,35 +2756,27 @@ export function DeadlinesView({
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
-        )}
+        </AccessibleDialog>
+      )}
 
       {/* Cancel Deadline Modal */}
-      {cancelTarget &&
-        renderModalPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-            role="presentation"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isSubmittingCancel) {
-                closeCancelModal();
-              }
-            }}
-          >
-            <div
-              ref={cancelDialogRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="cancel-deadline-title"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-6 space-y-4 text-right my-auto"
-            >
+      {cancelTarget && (
+        <AccessibleDialog
+          isOpen
+          onClose={closeCancelModal}
+          isSubmitting={isSubmittingCancel}
+          hasPending={Boolean(frozenCancelRequest)}
+          ariaLabelledBy="cancel-deadline-title"
+          initialFocusRef={cancelReasonInputRef}
+          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+        >
               <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <h2 id="cancel-deadline-title" className="text-lg font-bold text-[#172A35]">
+                <AccessibleDialogTitle id="cancel-deadline-title" className="text-lg font-bold text-[#172A35]">
                   إلغاء الموعد القانوني
-                </h2>
+                </AccessibleDialogTitle>
+                <AccessibleDialogDescription className="sr-only">
+                  إلغاء الموعد القانوني وتوثيق سبب الإلغاء
+                </AccessibleDialogDescription>
                 <button
                   type="button"
                   onClick={closeCancelModal}
@@ -2960,9 +2890,8 @@ export function DeadlinesView({
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
-        )}
+        </AccessibleDialog>
+      )}
     </div>
   );
 }

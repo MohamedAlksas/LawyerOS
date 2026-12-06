@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import * as Popover from '@radix-ui/react-popover';
 import { GuardedLink } from '@/components/navigation-guard';
 import { IconBell, IconCheck, IconClock, IconRefresh, IconWarning } from '@/components/stitch-icons';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
@@ -64,8 +65,8 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [markingId, setMarkingId] = useState<string | null>(null);
 
-  const containerRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const closingForNavRef = useRef(false);
   const abortRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
   const markReadMutexRef = useRef(false);
@@ -174,38 +175,11 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
 
   const isOpen = enabled && open;
 
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const handleMouseDown = (event: MouseEvent) => {
-      const target = event.target as Node | null;
-      if (target && containerRef.current && !containerRef.current.contains(target)) {
-        setOpen(false);
-      }
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        setOpen(false);
-        buttonRef.current?.focus();
-      }
-    };
-
-    document.addEventListener('mousedown', handleMouseDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handleMouseDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [isOpen]);
-
   if (!enabled) {
     return null;
   }
 
-  const handleToggle = () => {
-    const nextOpen = !isOpen;
+  const handleOpenChange = (nextOpen: boolean) => {
     setOpen(nextOpen);
     setMarkError(null);
     if (nextOpen) {
@@ -267,58 +241,65 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
     filter === 'unread' ? !item.isRead : true
   );
 
-  return (
-    <div
-      ref={containerRef}
-      className="sm:relative shrink-0"
-      onBlur={(e) => {
-        if (
-          isOpen &&
-          e.relatedTarget instanceof Node &&
-          !e.currentTarget.contains(e.relatedTarget)
-        ) {
-          setOpen(false);
-        }
-      }}
-    >
-      <button
-        ref={buttonRef}
-        type="button"
-        data-testid="header-notifications-button"
-        aria-label={
-          unreadCount > 0 ? `التنبيهات (${unreadCount} غير مقروءة)` : 'التنبيهات'
-        }
-        aria-expanded={isOpen}
-        aria-controls={isOpen ? 'header-notifications-popover' : undefined}
-        onClick={handleToggle}
-        className="relative flex items-center justify-center min-h-[44px] min-w-[44px] rounded-[6px] border border-[#D5DFE3] bg-[#F8FAFB] hover:bg-[#E9F2F5] text-[#172A35] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
-      >
-        <IconBell className="w-5 h-5" />
-        {unreadCount > 0 && (
-          <span
-            data-testid="header-notifications-badge"
-            className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#A4262C] text-white text-[10px] font-bold leading-[18px] text-center shadow-xs"
-          >
-            {unreadCount > 99 ? '99+' : unreadCount}
-          </span>
-        )}
-        {hasWorkerAlertDot && (
-          <span
-            data-testid="header-notifications-worker-dot"
-            aria-hidden="true"
-            className="absolute bottom-1.5 start-1.5 w-2 h-2 rounded-full bg-[#D97706] ring-1 ring-white"
-          />
-        )}
-      </button>
+  const portalContainer =
+    typeof document !== 'undefined'
+      ? (document.getElementById('app-shell-modal-root') ?? document.body)
+      : undefined;
 
-      {isOpen && (
-        <div
-          id="header-notifications-popover"
-          role="region"
-          aria-label="قائمة التنبيهات"
-          data-testid="header-notifications-popover"
-          className="absolute end-3 sm:end-0 top-full mt-2 z-50 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#D5DFE3] rounded-[8px] shadow-xl overflow-hidden text-right"
-        >
+  return (
+    <Popover.Root open={isOpen} onOpenChange={handleOpenChange}>
+      <div className="sm:relative shrink-0">
+        <Popover.Trigger asChild>
+          <button
+            ref={buttonRef}
+            type="button"
+            data-testid="header-notifications-button"
+            aria-label={
+              unreadCount > 0 ? `التنبيهات (${unreadCount} غير مقروءة)` : 'التنبيهات'
+            }
+            aria-expanded={isOpen}
+            aria-controls={isOpen ? 'header-notifications-popover' : undefined}
+            className="relative flex items-center justify-center min-h-[44px] min-w-[44px] rounded-[6px] border border-[#D5DFE3] bg-[#F8FAFB] hover:bg-[#E9F2F5] text-[#172A35] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+          >
+            <IconBell className="w-5 h-5" />
+            {unreadCount > 0 && (
+              <span
+                data-testid="header-notifications-badge"
+                className="absolute -top-1 -end-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#A4262C] text-white text-[10px] font-bold leading-[18px] text-center shadow-xs"
+              >
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
+            )}
+            {hasWorkerAlertDot && (
+              <span
+                data-testid="header-notifications-worker-dot"
+                aria-hidden="true"
+                className="absolute bottom-1.5 start-1.5 w-2 h-2 rounded-full bg-[#D97706] ring-1 ring-white"
+              />
+            )}
+          </button>
+        </Popover.Trigger>
+
+        <Popover.Portal container={portalContainer}>
+          <Popover.Content
+            id="header-notifications-popover"
+            role="region"
+            aria-label="قائمة التنبيهات"
+            data-testid="header-notifications-popover"
+            dir="rtl"
+            lang="ar-EG"
+            side="bottom"
+            align="start"
+            sideOffset={8}
+            collisionPadding={12}
+            onCloseAutoFocus={(e) => {
+              if (closingForNavRef.current) {
+                closingForNavRef.current = false;
+                e.preventDefault();
+              }
+            }}
+            className="z-50 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#D5DFE3] rounded-[8px] shadow-xl overflow-hidden text-right focus:outline-none lo-animate-fade-in print:hidden"
+          >
           {/* Header */}
           <div className="px-3.5 py-2.5 border-b border-[#D5DFE3] bg-[#F8FAFB] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
@@ -466,7 +447,10 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                     {item.targetHref ? (
                       <GuardedLink
                         href={item.targetHref}
-                        onNavigate={() => setOpen(false)}
+                        onNavigate={() => {
+                          closingForNavRef.current = true;
+                          setOpen(false);
+                        }}
                         className="flex items-center min-h-[44px] py-1 text-xs font-bold text-[#172A35] hover:text-[#14566B] underline-offset-2 hover:underline [overflow-wrap:anywhere]"
                       >
                         {item.title}
@@ -512,24 +496,26 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
             <GuardedLink
               href="/inbox"
               data-testid="header-notifications-settings-link"
-              onNavigate={() => setOpen(false)}
+              onNavigate={() => {
+                closingForNavRef.current = true;
+                setOpen(false);
+              }}
               className="text-xs font-bold text-[#14566B] hover:text-[#0F4354] hover:underline focus:outline-none focus:ring-2 focus:ring-[#14566B] rounded px-2 py-1 min-h-[44px] inline-flex items-center"
             >
               إعدادات وصندوق التنبيهات
             </GuardedLink>
-            <button
-              type="button"
-              onClick={() => {
-                setOpen(false);
-                buttonRef.current?.focus();
-              }}
-              className="text-xs font-medium text-[#4D606A] hover:text-[#172A35] px-2.5 py-1 min-h-[44px] inline-flex items-center rounded"
-            >
-              إغلاق
-            </button>
+            <Popover.Close asChild>
+              <button
+                type="button"
+                className="text-xs font-medium text-[#4D606A] hover:text-[#172A35] px-2.5 py-1 min-h-[44px] inline-flex items-center rounded focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+              >
+                إغلاق
+              </button>
+            </Popover.Close>
           </div>
-        </div>
-      )}
-    </div>
+          </Popover.Content>
+        </Popover.Portal>
+      </div>
+    </Popover.Root>
   );
 }

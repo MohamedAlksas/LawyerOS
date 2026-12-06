@@ -18,7 +18,7 @@ if (!process.env.TEST_DATABASE_URL) {
 
 import { validateTestEnvironment } from './tests/helpers/test-db';
 
-const PORT = 3208;
+const PORT = Number(process.env.PLAYWRIGHT_PORT || 3208);
 const HOST = '127.0.0.1';
 const BASE_URL = `http://${HOST}:${PORT}`;
 

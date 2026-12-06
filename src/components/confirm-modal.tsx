@@ -1,7 +1,12 @@
 'use client';
 
-import React, { useId, useRef } from 'react';
-import { renderModalPortal, useAccessibleModal } from '@/components/productivity/productivity-ui-types';
+import React, { useLayoutEffect, useRef } from 'react';
+import * as AlertDialog from '@radix-ui/react-alert-dialog';
+import {
+  isFocusableElement,
+  registerModalLayer,
+  unregisterModalLayer,
+} from '@/components/productivity/productivity-ui-types';
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -26,74 +31,94 @@ export function ConfirmModal({
   onConfirm,
   onCancel,
 }: ConfirmModalProps) {
-  const titleId = useId();
-  const descId = useId();
-  const dialogRef = useRef<HTMLDivElement>(null);
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
 
-  useAccessibleModal({
-    isOpen,
-    isSubmitting,
-    hasPending: false,
-    onClose: onCancel,
-    dialogRef,
-    initialFocusRef: cancelButtonRef,
-  });
+  useLayoutEffect(() => {
+    if (!isOpen) return;
+    previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
+    const layerId = Symbol('confirm-modal');
+    registerModalLayer(layerId, null);
+    return () => unregisterModalLayer(layerId);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
-  return renderModalPortal(
-    <div
-      role="presentation"
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isSubmitting) onCancel();
+  const portalContainer =
+    typeof document !== 'undefined'
+      ? (document.getElementById('app-shell-modal-root') ?? document.body)
+      : undefined;
+
+  return (
+    <AlertDialog.Root
+      open={isOpen}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && !isSubmitting) {
+          onCancel();
+        }
       }}
-      className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
     >
-      <div
-        ref={dialogRef}
-        role="alertdialog"
-        aria-modal="true"
-        tabIndex={-1}
-        aria-labelledby={titleId}
-        aria-describedby={descId}
-        data-testid="confirm-modal"
-        dir="rtl"
-        lang="ar-EG"
-        className="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-full max-w-md p-6 space-y-4 text-right my-auto max-h-[90vh] overflow-y-auto"
-      >
-        <h2 id={titleId} className="text-base font-bold text-[#172A35]">
-          {title}
-        </h2>
-        <p id={descId} className="text-sm text-[#4D606A] leading-relaxed">
-          {message}
-        </p>
-        <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
-          <button
-            ref={cancelButtonRef}
-            type="button"
-            data-testid="confirm-modal-cancel"
-            disabled={isSubmitting}
-            onClick={onCancel}
-            className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
-          >
-            {cancelLabel}
-          </button>
-          <button
-            type="button"
-            data-testid="confirm-modal-confirm"
-            disabled={isSubmitting}
-            onClick={onConfirm}
-            className={`px-4 py-2 text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
-              tone === 'danger'
-                ? 'bg-[#A4262C] hover:bg-[#881D22] focus-visible:ring-[#A4262C]'
-                : 'bg-[#14566B] hover:bg-[#0F4354] focus-visible:ring-[#14566B]'
-            }`}
-          >
-            {confirmLabel}
-          </button>
-        </div>
-      </div>
-    </div>
+      <AlertDialog.Portal container={portalContainer}>
+        <AlertDialog.Overlay
+          onClick={() => {
+            if (!isSubmitting) onCancel();
+          }}
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden transition-opacity duration-150 motion-reduce:transition-none"
+        />
+        <AlertDialog.Content
+          data-testid="confirm-modal"
+          aria-modal="true"
+          dir="rtl"
+          lang="ar-EG"
+          onOpenAutoFocus={(e) => {
+            e.preventDefault();
+            cancelButtonRef.current?.focus();
+          }}
+          onCloseAutoFocus={(e) => {
+            const fallback = previouslyFocusedRef.current;
+            if (isFocusableElement(fallback)) {
+              e.preventDefault();
+              fallback.focus();
+            }
+          }}
+          onEscapeKeyDown={(e) => {
+            if (isSubmitting) e.preventDefault();
+          }}
+          className="fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none"
+        >
+          <AlertDialog.Title className="text-base font-bold text-[#172A35]">
+            {title}
+          </AlertDialog.Title>
+          <AlertDialog.Description className="text-sm text-[#4D606A] leading-relaxed">
+            {message}
+          </AlertDialog.Description>
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
+            <button
+              ref={cancelButtonRef}
+              type="button"
+              data-testid="confirm-modal-cancel"
+              disabled={isSubmitting}
+              onClick={onCancel}
+              className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            >
+              {cancelLabel}
+            </button>
+            <button
+              type="button"
+              data-testid="confirm-modal-confirm"
+              disabled={isSubmitting}
+              onClick={onConfirm}
+              className={`px-4 py-2 text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
+                tone === 'danger'
+                  ? 'bg-[#A4262C] hover:bg-[#881D22] focus-visible:ring-[#A4262C]'
+                  : 'bg-[#14566B] hover:bg-[#0F4354] focus-visible:ring-[#14566B]'
+              }`}
+            >
+              {confirmLabel}
+            </button>
+          </div>
+        </AlertDialog.Content>
+      </AlertDialog.Portal>
+    </AlertDialog.Root>
   );
 }
