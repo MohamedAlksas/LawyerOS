@@ -2,6 +2,7 @@ import { test, expect } from '../helpers/t04-fixtures';
 import { T04_COPY, T04_ROUTES, T04_TEST_IDS } from '../helpers/t04-constants';
 import {
   expectShellReady,
+  expectTouchTarget,
   expectVisibleFocus,
   expectWcagContrast,
   tabThrough,
@@ -218,4 +219,37 @@ test('mobile bottom navigation exposes accessible link names @mobile', async ({
   // satisfies it, and the test id remains the stable selector.
   await expect(homeLink).toHaveAccessibleName(/الرئيسية|اليوم/);
   await expect(securityLink).toHaveAccessibleName(/إعدادات الأمان/);
+});
+
+test('command palette opens via button and Ctrl+K, traps focus, and navigates @desktop', async ({
+  t04Page: page,
+}) => {
+  await page.goto(T04_ROUTES.home);
+  await expectShellReady(page);
+
+  const trigger = page.getByTestId('command-palette-trigger');
+  await expect(trigger).toBeVisible();
+  await expectTouchTarget(trigger);
+  await trigger.click();
+
+  const dialog = page.getByTestId('command-palette-dialog');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toHaveAttribute('aria-modal', 'true');
+
+  const input = page.getByTestId('command-palette-input');
+  await expect(input).toBeFocused();
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  await page.keyboard.press('Control+k');
+  await expect(dialog).toBeVisible();
+  await expect(input).toBeFocused();
+
+  await input.fill('امان');
+  await expect(page.getByTestId('command-palette-option-screen-security')).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/settings\/security$/);
 });

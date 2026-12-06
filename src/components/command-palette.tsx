@@ -1,0 +1,425 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import { AccessibleDialog, AccessibleDialogDescription, AccessibleDialogTitle } from './accessible-dialog';
+import { useCanLeavePage } from './navigation-guard';
+import { unifiedSearchAction } from '@/modules/matters/matter-actions';
+import type { UnifiedSearchResultItem } from '@/modules/matters/matter-types';
+import { isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import {
+  buildCommandPaletteOptions,
+  type CommandPaletteOption,
+} from '@/lib/command-palette';
+import { IconSearch } from './stitch-icons';
+
+interface CommandPaletteProps {
+  isOpen: boolean;
+  onClose: () => void;
+  enabled: boolean;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
+}
+
+const ENTITY_BADGE_CLASSES: Record<UnifiedSearchResultItem['entityType'], string> = {
+  MATTER: 'bg-blue-50 text-blue-800 border-blue-200',
+  PROCEEDING: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+  PARTY: 'bg-purple-50 text-purple-800 border-purple-200',
+  DOCUMENT: 'bg-[#FFF7E6] text-[#7A4A00] border-[#E0B46A]',
+};
+
+function renderMixedSegment(text: string): React.ReactNode {
+  if (/^[A-Za-z0-9/_.\-+\s()]+$/.test(text)) {
+    return (
+      <bdi dir="ltr" className="font-mono">
+        {text}
+      </bdi>
+    );
+  }
+  return text;
+}
+
+export function CommandPalette({
+  isOpen,
+  onClose,
+  enabled,
+  triggerRef,
+}: CommandPaletteProps) {
+  if (!enabled || !isOpen) return null;
+
+  return <CommandPaletteDialog onClose={onClose} triggerRef={triggerRef} />;
+}
+
+function CommandPaletteDialog({
+  onClose,
+  triggerRef,
+}: {
+  onClose: () => void;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
+}) {
+  const router = useRouter();
+  const canLeavePage = useCanLeavePage();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const requestSeqRef = useRef(0);
+  const [restoreTriggerFocus, setRestoreTriggerFocus] = useState(true);
+
+  const [query, setQuery] = useState('');
+  const [entityResults, setEntityResults] = useState<UnifiedSearchResultItem[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  const handleClose = useCallback(() => {
+    clearTimeout(debounceRef.current);
+    requestSeqRef.current += 1;
+    onClose();
+  }, [onClose]);
+
+  useEffect(() => {
+    const seqRef = requestSeqRef;
+    return () => {
+      clearTimeout(debounceRef.current);
+      seqRef.current += 1;
+    };
+  }, []);
+
+  const handleQueryChange = (nextQuery: string) => {
+    setQuery(nextQuery);
+    setActiveIndex(0);
+    clearTimeout(debounceRef.current);
+    const seq = ++requestSeqRef.current;
+    const trimmed = nextQuery.trim();
+
+    if (trimmed.length < 2) {
+      setEntityResults([]);
+      setIsSearching(false);
+      setSearchError(null);
+      return;
+    }
+
+    setIsSearching(true);
+    setSearchError(null);
+
+    debounceRef.current = setTimeout(async () => {
+      try {
+        const res = await unifiedSearchAction({
+          query: trimmed,
+          type: 'ALL',
+          includeArchived: false,
+          page: 1,
+          limit: 8,
+        });
+        if (seq !== requestSeqRef.current) return;
+
+        if (!res.success) {
+          if (isAuthRecoveryCode(res.code) || res.code === 'FORBIDDEN') {
+            handleClose();
+            window.dispatchEvent(new Event('lawoffice:recheck-session'));
+            return;
+          }
+          setEntityResults([]);
+          setSearchError(res.error || 'تعذر البحث في الملفات الآن.');
+          return;
+        }
+
+        setEntityResults(res.data.items);
+        setActiveIndex(0);
+      } catch {
+        if (seq === requestSeqRef.current) {
+          setEntityResults([]);
+          setSearchError('تعذر الاتصال بالخادم أثناء البحث السريع.');
+        }
+      } finally {
+        if (seq === requestSeqRef.current) {
+          setIsSearching(false);
+        }
+      }
+    }, 220);
+  };
+
+  const options = useMemo(
+    () => buildCommandPaletteOptions(query, entityResults),
+    [query, entityResults],
+  );
+
+  const boundedActiveIndex =
+    options.length === 0 ? -1 : Math.min(Math.max(activeIndex, 0), options.length - 1);
+  const activeOption = boundedActiveIndex >= 0 ? options[boundedActiveIndex] : undefined;
+
+  useEffect(() => {
+    if (!activeOption) return;
+    const el = document.getElementById(`cmd-option-${activeOption.id}`);
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [activeOption]);
+
+  const selectOption = useCallback(
+    (option: CommandPaletteOption) => {
+      if (!canLeavePage()) return;
+      setRestoreTriggerFocus(false);
+      handleClose();
+      router.push(option.href);
+    },
+    [canLeavePage, handleClose, router],
+  );
+
+  const handleInputKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (options.length === 0) {
+      if (event.key === 'Enter' && query.trim().length > 0 && canLeavePage()) {
+        event.preventDefault();
+        setRestoreTriggerFocus(false);
+        handleClose();
+        router.push('/search');
+      }
+      return;
+    }
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev + 1) % options.length);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      setActiveIndex((prev) => (prev - 1 + options.length) % options.length);
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setActiveIndex(0);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setActiveIndex(options.length - 1);
+    } else if (event.key === 'Enter') {
+      event.preventDefault();
+      const target = activeOption ?? options[0];
+      if (target) {
+        selectOption(target);
+      }
+    }
+  };
+
+  const entityOptions = options.filter(
+    (opt): opt is Extract<CommandPaletteOption, { kind: 'entity' }> => opt.kind === 'entity',
+  );
+  const screenOptions = options.filter(
+    (opt): opt is Extract<CommandPaletteOption, { kind: 'screen' }> => opt.kind === 'screen',
+  );
+
+  const optionIndexMap = new Map<string, number>();
+  options.forEach((opt, idx) => optionIndexMap.set(opt.id, idx));
+
+  return (
+    <AccessibleDialog
+      isOpen={true}
+      onClose={handleClose}
+      dataTestId="command-palette-dialog"
+      ariaLabel="البحث السريع والانتقال بين الشاشات"
+      initialFocusRef={inputRef}
+      returnFocusRef={restoreTriggerFocus ? triggerRef : undefined}
+      contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-2xl max-w-2xl overflow-hidden text-right p-0"
+    >
+      <AccessibleDialogTitle className="sr-only">
+        البحث السريع والانتقال بين الشاشات
+      </AccessibleDialogTitle>
+      <AccessibleDialogDescription className="sr-only">
+        ابحث في ملفات القضايا والقيود والموكلين والمستندات أو انتقل إلى أي شاشة في النظام باستخدام الأسهم ومفتاح الإدخال
+      </AccessibleDialogDescription>
+
+      {/* Search Header */}
+      <div className="flex items-center gap-2.5 px-4 py-3 border-b border-[#D5DFE3] bg-[#F8FAFB]">
+        <IconSearch className="w-5 h-5 shrink-0 text-[#14566B]" />
+        <input
+          ref={inputRef}
+          type="search"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded={true}
+          aria-controls="command-palette-listbox"
+          aria-activedescendant={activeOption ? `cmd-option-${activeOption.id}` : undefined}
+          aria-label="ابحث في القضايا والأطراف والمستندات أو اختر شاشة"
+          data-testid="command-palette-input"
+          value={query}
+          onChange={(e) => handleQueryChange(e.target.value)}
+          onKeyDown={handleInputKeyDown}
+          placeholder="ابحث باسم موكل، رقم قضية، مستند، أو اكتب اسم شاشة..."
+          className="w-full min-h-[44px] bg-transparent text-base text-[#172A35] placeholder:text-[#4D606A] focus:outline-none"
+        />
+        <button
+          type="button"
+          onClick={handleClose}
+          data-testid="command-palette-close"
+          aria-label="إغلاق البحث السريع"
+          className="shrink-0 min-h-[44px] px-2.5 rounded-[6px] border border-[#D5DFE3] bg-white text-xs font-medium text-[#4D606A] hover:bg-[#E9F2F5] hover:text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] lo-pressable"
+        >
+          إغلاق
+        </button>
+      </div>
+
+      {/* Results List */}
+      <div
+        id="command-palette-listbox"
+        role="listbox"
+        aria-label="نتائج البحث السريع"
+        data-testid="command-palette-results"
+        className="max-h-[58vh] overflow-y-auto p-2 space-y-3"
+      >
+        {isSearching && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="command-palette-loading"
+            className="px-3 py-2 text-xs font-medium text-[#4D606A] bg-[#F4F6F7] rounded-[6px]"
+          >
+            جارٍ البحث في الملفات والأطراف والمستندات...
+          </div>
+        )}
+
+        {searchError && (
+          <div
+            role="alert"
+            data-testid="command-palette-error"
+            className="px-3 py-2 text-xs font-medium text-[#A4262C] bg-red-50 border border-red-200 rounded-[6px]"
+          >
+            {searchError}
+          </div>
+        )}
+
+        {entityOptions.length > 0 && (
+          <div className="space-y-1">
+            <div className="px-2.5 py-1 text-xs font-bold text-[#4D606A]">
+              نتائج البحث المباشر
+            </div>
+            {entityOptions.map((opt) => {
+              const idx = optionIndexMap.get(opt.id) ?? -1;
+              const isSelected = idx === boundedActiveIndex;
+              return (
+                <button
+                  key={opt.id}
+                  id={`cmd-option-${opt.id}`}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  data-testid={`command-palette-option-${opt.entityType.toLowerCase()}`}
+                  onMouseEnter={() => {
+                    if (idx >= 0) setActiveIndex(idx);
+                  }}
+                  onClick={() => selectOption(opt)}
+                  className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2.5 rounded-[6px] text-right lo-pressable focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+                    isSelected
+                      ? 'bg-[#E9F2F5] text-[#14566B] border border-[#14566B]/30'
+                      : 'text-[#172A35] hover:bg-[#F4F6F7] border border-transparent'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-semibold text-sm truncate">
+                        {opt.label}
+                      </span>
+                      {opt.code && (
+                        <bdi
+                          dir="ltr"
+                          className="text-xs font-mono px-1.5 py-0.5 rounded bg-white border border-[#D5DFE3] text-[#172A35]"
+                        >
+                          {opt.code}
+                        </bdi>
+                      )}
+                      {opt.isArchived && (
+                        <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-stone-100 text-stone-700 border border-stone-300">
+                          مؤرشف
+                        </span>
+                      )}
+                    </div>
+                    {opt.subtitle && (
+                      <div className="text-xs text-[#4D606A] truncate">
+                        {renderMixedSegment(opt.subtitle)}
+                      </div>
+                    )}
+                  </div>
+                  <span
+                    className={`shrink-0 text-[11px] font-semibold px-2 py-0.5 rounded border ${ENTITY_BADGE_CLASSES[opt.entityType]}`}
+                  >
+                    {opt.badge}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {screenOptions.length > 0 && (
+          <div className="space-y-1">
+            <div className="px-2.5 py-1 text-xs font-bold text-[#4D606A]">
+              الانتقال بين الشاشات
+            </div>
+            {screenOptions.map((opt) => {
+              const idx = optionIndexMap.get(opt.id) ?? -1;
+              const isSelected = idx === boundedActiveIndex;
+              return (
+                <button
+                  key={opt.id}
+                  id={`cmd-option-${opt.id}`}
+                  type="button"
+                  role="option"
+                  aria-selected={isSelected}
+                  data-testid={`command-palette-option-${opt.id}`}
+                  onMouseEnter={() => {
+                    if (idx >= 0) setActiveIndex(idx);
+                  }}
+                  onClick={() => selectOption(opt)}
+                  className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2 rounded-[6px] text-right lo-pressable focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+                    isSelected
+                      ? 'bg-[#E9F2F5] text-[#14566B] border border-[#14566B]/30'
+                      : 'text-[#172A35] hover:bg-[#F4F6F7] border border-transparent'
+                  }`}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-sm">{opt.label}</div>
+                    <div className="text-xs text-[#4D606A] truncate">{opt.subtitle}</div>
+                  </div>
+                  <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded border border-[#D5DFE3] bg-[#F8FAFB] text-[#4D606A]">
+                    {opt.badge}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {!isSearching && options.length === 0 && (
+          <div className="px-4 py-6 text-center space-y-3" data-testid="command-palette-empty">
+            <p className="text-sm text-[#4D606A]">
+              لا توجد نتائج مطابقة لعبارة البحث الحالية.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                if (!canLeavePage()) return;
+                setRestoreTriggerFocus(false);
+                handleClose();
+                router.push('/search');
+              }}
+              className="inline-flex items-center justify-center min-h-[44px] px-4 py-2 rounded-[6px] bg-[#14566B] text-white text-sm font-semibold hover:bg-[#0F4354] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 lo-pressable"
+            >
+              فتح صفحة البحث الموحد
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Keyboard Hints Footer */}
+      <div className="hidden sm:flex items-center justify-between px-4 py-2 border-t border-[#D5DFE3] bg-[#F8FAFB] text-[11px] text-[#4D606A]">
+        <div className="flex items-center gap-3">
+          <span>
+            <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white border border-[#D5DFE3] font-mono text-[#172A35]">↑↓</kbd>{' '}
+            للتنقل
+          </span>
+          <span>
+            <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white border border-[#D5DFE3] font-mono text-[#172A35]">Enter</kbd>{' '}
+            للفتح
+          </span>
+          <span>
+            <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white border border-[#D5DFE3] font-mono text-[#172A35]">Esc</kbd>{' '}
+            للإغلاق
+          </span>
+        </div>
+        <span>البحث السريع (Ctrl+K)</span>
+      </div>
+    </AccessibleDialog>
+  );
+}
