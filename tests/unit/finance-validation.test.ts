@@ -1245,8 +1245,18 @@ describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding 
     expect(financeError(blockedErr)).toMatchObject({
       success: false,
       code: 'REVERSAL_BLOCKED',
+      blockers: [{ code: 'HAS_UNRESOLVED_SETTLEMENTS', message: 'توجد تسويات' }],
     });
     expect(statusFromFinanceErrorCode('REVERSAL_BLOCKED')).toBe(409);
+
+    const adjBlockedErr = new ReversalBlockedError('محظور تعديل', [
+      { code: 'HAS_LATER_ADJUSTMENT', message: 'توجد إعادة تصنيف' },
+    ]);
+    expect(financeError(adjBlockedErr)).toMatchObject({
+      success: false,
+      code: 'REVERSAL_BLOCKED',
+      blockers: [{ code: 'HAS_LATER_ADJUSTMENT', message: 'توجد إعادة تصنيف' }],
+    });
 
     // Synthetic ledger effect: 15,000 EGP fee + 5,000 EGP payment entered twice + 1 reversal => 10,000 EGP due, 5,000 EGP net cash
     const bucket = emptyBucket();

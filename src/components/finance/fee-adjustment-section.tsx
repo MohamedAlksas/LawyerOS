@@ -70,10 +70,17 @@ export function FeeAdjustmentSection({
         (tx) =>
           tx.status === 'POSTED' &&
           !tx.isReversed &&
-          tx.kind === 'FEE_PAYMENT' &&
+          (tx.kind === 'FEE_PAYMENT' || tx.kind === 'MIXED_RECEIPT') &&
+          tx.lines.some(
+            (l) =>
+              l.accountType === 'FEE_RECEIVABLE' &&
+              l.side === 'CREDIT' &&
+              l.matterId === matterSummary.matterId &&
+              Boolean(l.clientMatterPartyId)
+          ) &&
           BigInt(tx.refundableRemainingPiastres) > 0n
       ),
-    [matterSummary.transactions]
+    [matterSummary.transactions, matterSummary.matterId]
   );
 
   useEffect(() => {
@@ -224,7 +231,11 @@ export function FeeAdjustmentSection({
       return;
     }
     const feeLine = selectedSourceTx.lines.find(
-      (l) => l.accountType === 'FEE_RECEIVABLE' && l.side === 'CREDIT' && l.clientMatterPartyId
+      (l) =>
+        l.accountType === 'FEE_RECEIVABLE' &&
+        l.side === 'CREDIT' &&
+        l.matterId === matterSummary.matterId &&
+        l.clientMatterPartyId
     );
     if (!feeLine?.clientMatterPartyId) {
       setErrorMessage('تعذر تحديد الموكل المرتبط بدفعة التحصيل المختارة.');
@@ -272,17 +283,22 @@ export function FeeAdjustmentSection({
             تخفيض أتعاب مستحقة أو إعادة تصنيف مبالغ محصلة إلى دفعة مقدمة — لا يترتب عليه أي صرف أو تحصيل نقدي.
           </p>
         </div>
-        <div className="flex items-center gap-1.5 bg-[#F4F7F9] p-1 rounded-[6px] border border-[#E8EEF1]">
+        <div
+          role="group"
+          aria-label="نوع تسوية الأتعاب"
+          className="flex items-center gap-1.5 bg-[#F4F7F9] p-1 rounded-[6px] border border-[#E8EEF1]"
+        >
           <button
             type="button"
             data-testid="adjustment-tab-reduction"
+            aria-pressed={adjustmentType === 'FEE_REDUCTION'}
             disabled={isSubmitting || frozenPayload !== null}
             onClick={() => {
               setAdjustmentType('FEE_REDUCTION');
               setErrorMessage(null);
               setSuccessMessage(null);
             }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[36px] ${
+            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[44px] ${
               adjustmentType === 'FEE_REDUCTION'
                 ? 'bg-[#14566B] text-white'
                 : 'text-[#4D606A] hover:text-[#172A35]'
@@ -293,13 +309,14 @@ export function FeeAdjustmentSection({
           <button
             type="button"
             data-testid="adjustment-tab-reclassify"
+            aria-pressed={adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'}
             disabled={isSubmitting || frozenPayload !== null}
             onClick={() => {
               setAdjustmentType('RECLASSIFY_FEE_TO_ADVANCE');
               setErrorMessage(null);
               setSuccessMessage(null);
             }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[36px] ${
+            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[44px] ${
               adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'
                 ? 'bg-[#14566B] text-white'
                 : 'text-[#4D606A] hover:text-[#172A35]'

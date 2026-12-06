@@ -6,7 +6,7 @@ import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { authorize } from '@/modules/identity/authorize';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { getClientStatement, listFinanceOverview } from '@/modules/finance/finance-service';
-import { FinanceValidationError, NotFoundError } from '@/modules/finance/finance-types';
+import { FinanceValidationError, NotFoundError, ScopeMismatchError } from '@/modules/finance/finance-types';
 import { readParam } from '@/lib/search-params';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { FinanceWorkspace } from '@/components/finance/finance-workspace';
@@ -34,7 +34,10 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
     actor = await requireActor({ requiredPermission: 'READ_FINANCE' });
   } catch (error) {
     if (error instanceof AuthenticationError) {
-      await redirectOnAuthError(error, matterId ? `/finance?matterId=${matterId}` : '/finance');
+      const loginQs = new URLSearchParams();
+      if (matterId) loginQs.set('matterId', matterId);
+      if (partyId) loginQs.set('partyId', partyId);
+      await redirectOnAuthError(error, loginQs.toString() ? `/finance?${loginQs.toString()}` : '/finance');
     }
     if (error instanceof AuthorizationError) {
       return (
@@ -70,7 +73,11 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
       initialStatement = await getClientStatement(actor, { partyId, matterId });
     }
   } catch (error) {
-    if (error instanceof NotFoundError || error instanceof FinanceValidationError) {
+    if (
+      error instanceof NotFoundError ||
+      error instanceof FinanceValidationError ||
+      error instanceof ScopeMismatchError
+    ) {
       notFound();
     }
     throw error;

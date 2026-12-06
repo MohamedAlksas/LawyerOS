@@ -16,6 +16,7 @@ import {
   getClientStatement,
   getMatterFinanceSummary,
   getReceipt,
+  getTransactionReversalPreview,
   listFinanceOverview,
   postMixedReceipt,
   postOpeningBalance,
@@ -29,6 +30,7 @@ import {
 } from '@/modules/finance';
 import { AuthorizationError } from '@/modules/identity/types';
 import { POST as transactionsPOST } from '@/app/api/finance/transactions/route';
+import { GET as financeGET } from '@/app/api/finance/route';
 import { GET as statementGET } from '@/app/api/finance/statement/route';
 import {
   createSyntheticActor,
@@ -857,6 +859,205 @@ describe('T15c Integration Tests: Multi-Client Distribution, Statements & Openin
     const matterSummary = await getMatterFinanceSummary(owner, arch.matter.id);
     expect(matterSummary.matterArchived).toBe(true);
     expect(matterSummary.feesDuePiastres).toBe('450000');
+  });
+
+  it('T15-Hardening: scopes MIXED_RECEIPT in statements, filters overview by partyId/includeArchived, supports MIXED_RECEIPT refund & adjustment, and blocks reversing MIXED_RECEIPT with an archived line matter', async () => {
+    const prisma = getPrismaClient();
+    const s = await seedMatterWithClient('ملف-س-تحصين');
+    const t = await seedMatterWithClient('ملف-ت-تحصين');
+    const approvedS = await createApprovedFeeAgreement(s.matter.id, s.mp.id, '500000', 'س');
+    const chargeS = approvedS.charges[0]!;
+    await createApprovedFeeAgreement(t.matter.id, t.mp.id, '400000', 'ت');
+
+    const payer = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: 'دافع تحصين',
+        nameNormalized: 'دافع تحصين',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    const mixed = await postMixedReceipt(owner, {
+      kind: 'MIXED_RECEIPT',
+      payerPartyId: payer.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '300000',
+      distributions: [
+        {
+          targetKind: 'FEE_CHARGE',
+          matterId: s.matter.id,
+          clientMatterPartyId: s.mp.id,
+          feeChargeId: chargeS.id,
+          amountPiastres: '200000',
+        },
+        {
+          targetKind: 'CLIENT_ADVANCE',
+          matterId: t.matter.id,
+          clientMatterPartyId: t.mp.id,
+          amountPiastres: '100000',
+        },
+      ],
+      idempotencyKey: `t15c-hard-mix-${crypto.randomUUID()}`,
+    });
+
+    // 1. Statement for Client S scopes out Client T's lines and sets scopedAmountPiastres = 200000
+    const stmtS = await getClientStatement(owner, { partyId: s.party.id });
+    const mixedInStmt = stmtS.transactions.find((tx) => tx.id === mixed.transaction.id);
+    expect(mixedInStmt?.scopedAmountPiastres).toBe('200000');
+    expect(mixedInStmt?.lines.every((l) => l.matterId === s.matter.id)).toBe(true);
+
+    // 2. listFinanceOverview(partyId) filters agreements, openCharges, and recentTransactions to that party
+    const ovS = await listFinanceOverview(owner, { partyId: s.party.id });
+    expect(ovS.agreements.every((ag) => ag.clientPartyId === s.party.id)).toBe(true);
+    expect(ovS.openCharges.every((ch) => ch.clientPartyId === s.party.id)).toBe(true);
+    expect(ovS.recentTransactions.some((tx) => tx.id === mixed.transaction.id)).toBe(true);
+
+    // 3. Reversal preview on Matter S matches Matter S recordedCashNetPiastres (200000)
+    const revPrevS = await getTransactionReversalPreview(owner, mixed.transaction.id);
+    expect(revPrevS.canReverse).toBe(true);
+    const singleMatterPay = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId: s.matter.id,
+      clientMatterPartyId: s.mp.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      allocations: [{ feeChargeId: chargeS.id, amountPiastres: '50000' }],
+      idempotencyKey: `t15c-hard-single-${crypto.randomUUID()}`,
+    });
+    const revPrevSingle = await getTransactionReversalPreview(owner, singleMatterPay.transaction.id);
+    const summaryS = await getMatterFinanceSummary(owner, s.matter.id);
+    expect(revPrevSingle.beforeBalances?.recordedCashNetPiastres).toBe(summaryS.recordedCashNetPiastres);
+    await reverseTransaction(owner, {
+      transactionId: singleMatterPay.transaction.id,
+      transactionDate: '2026-12-06',
+      reason: 'تراجع للاختبار',
+      idempotencyKey: `t15c-hard-rev-single-${crypto.randomUUID()}`,
+    });
+
+    // 4. Reclassify 50,000 from multi-matter MIXED_RECEIPT on Matter S -> succeeds
+    const reclassMix = await postTransaction(owner, {
+      kind: 'FEE_ADJUSTMENT',
+      adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+      matterId: s.matter.id,
+      clientMatterPartyId: s.mp.id,
+      sourceTransactionId: mixed.transaction.id,
+      transactionDate: '2026-12-06',
+      totalAmountPiastres: '50000',
+      reason: 'إعادة تصنيف من إيصال مجمع',
+      explicitReviewConfirmed: true,
+      idempotencyKey: `t15c-hard-reclass-${crypto.randomUUID()}`,
+    });
+    expect(reclassMix.transaction.kind).toBe('FEE_ADJUSTMENT');
+
+    // Reverse the reclassification so we can test archiving Matter T and blocking MIXED_RECEIPT reversal
+    await reverseTransaction(owner, {
+      transactionId: reclassMix.transaction.id,
+      transactionDate: '2026-12-06',
+      reason: 'تراجع للاختبار',
+      idempotencyKey: `t15c-hard-rev-reclass-${crypto.randomUUID()}`,
+    });
+
+    // 5. Refunding Matter T's advance line from MIXED_RECEIPT via sourceLineId succeeds
+    const tAdvanceLine = mixed.transaction.lines.find(
+      (l) => l.matterId === t.matter.id && l.accountType === 'CLIENT_ADVANCE'
+    )!;
+    const refundMix = await postTransaction(owner, {
+      kind: 'REFUND',
+      refundOfId: mixed.transaction.id,
+      sourceLineId: tAdvanceLine.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '40000',
+      reason: 'رد جزء من المقدم في إيصال مجمع',
+      idempotencyKey: `t15c-hard-refund-mix-${crypto.randomUUID()}`,
+    });
+    expect(refundMix.matterSummary.advanceAvailablePiastres).toBe('60000');
+
+    // Reverse the refund and archive Matter T -> reversing MIXED_RECEIPT must now be blocked by MATTER_ARCHIVED
+    await reverseTransaction(owner, {
+      transactionId: refundMix.transaction.id,
+      transactionDate: '2026-12-06',
+      reason: 'إلغاء الرد للاختبار',
+      idempotencyKey: `t15c-hard-rev-ref-${crypto.randomUUID()}`,
+    });
+
+    await prisma.matter.update({
+      where: { id: t.matter.id },
+      data: {
+        status: 'ARCHIVED',
+        archivedAt: new Date('2026-12-06T12:00:00Z'),
+        archiveReason: 'أرشفة لاختبار حجب عكس الإيصال المجمع',
+      },
+    });
+
+    const revPrevArch = await getTransactionReversalPreview(owner, mixed.transaction.id);
+    expect(revPrevArch.canReverse).toBe(false);
+    expect(revPrevArch.blockers.some((b) => b.code === 'MATTER_ARCHIVED')).toBe(true);
+
+    // listFinanceOverview with includeArchived=false excludes Matter T's 100,000 from recordedCashNetPiastres
+    const ovAll = await listFinanceOverview(owner, { includeArchived: true });
+    const ovActiveOnly = await listFinanceOverview(owner, { includeArchived: false });
+    expect(
+      BigInt(ovAll.totals.recordedCashNetPiastres) - BigInt(ovActiveOnly.totals.recordedCashNetPiastres)
+    ).toBe(100000n);
+
+    // 6. postAdvanceToFee with openingReceivableLineId + postRefund on OPENING_BALANCE CLIENT_ADVANCE
+    const openSeed = await seedMatterWithClient('ملف-افتتاحي-تحصين');
+    const openTx = await postOpeningBalance(owner, {
+      kind: 'OPENING_BALANCE',
+      matterId: openSeed.matter.id,
+      clientMatterPartyId: openSeed.mp.id,
+      cutoverDate: '2026-12-01',
+      sourceReference: `OPEN-HARD-${crypto.randomUUID().slice(0, 8)}`,
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '150000',
+      openingAdvancePiastres: '100000',
+      idempotencyKey: `t15c-hard-open-${crypto.randomUUID()}`,
+    });
+    const openFeeLineId = openTx.matterSummary.openingReceivableLines.find(
+      (l) => l.accountType === 'FEE_RECEIVABLE'
+    )!.lineId;
+    const advToOpenFee = await postTransaction(owner, {
+      kind: 'ADVANCE_TO_FEE',
+      matterId: openSeed.matter.id,
+      clientMatterPartyId: openSeed.mp.id,
+      transactionDate: '2026-12-06',
+      totalAmountPiastres: '40000',
+      reason: 'تحويل من المقدم إلى أتعاب افتتاحية',
+      explicitClientApprovalConfirmed: true,
+      allocations: [{ openingReceivableLineId: openFeeLineId, amountPiastres: '40000' }],
+      idempotencyKey: `t15c-hard-adv-open-${crypto.randomUUID()}`,
+    });
+    expect(advToOpenFee.matterSummary.feesDuePiastres).toBe('110000');
+    expect(advToOpenFee.matterSummary.advanceAvailablePiastres).toBe('60000');
+
+    const openAdvanceLine = openTx.transaction.lines.find(
+      (l) => l.accountType === 'CLIENT_ADVANCE' && l.side === 'CREDIT'
+    )!;
+    const refundOpenAdv = await postRefund(owner, {
+      kind: 'REFUND',
+      refundOfId: openTx.transaction.id,
+      sourceLineId: openAdvanceLine.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '20000',
+      reason: 'رد من دفعة مقدمة افتتاحية',
+      idempotencyKey: `t15c-hard-ref-open-${crypto.randomUUID()}`,
+    });
+    expect(refundOpenAdv.matterSummary.advanceAvailablePiastres).toBe('40000');
+
+    // 7. GET /api/finance?includeArchived=invalid returns 400
+    const badIncludeRes = await financeGET(
+      new NextRequest(`${trustedOrigin}/api/finance?includeArchived=invalid`, {
+        method: 'GET',
+        headers: { cookie: ownerCookie, host: new URL(trustedOrigin).host },
+      })
+    );
+    expect(badIncludeRes.status).toBe(400);
   });
 });
 

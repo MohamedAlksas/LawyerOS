@@ -66,6 +66,7 @@ export function TransactionRefundDialog({
   const [previewError, setPreviewError] = useState<string | null>(null);
 
   const [amountEgp, setAmountEgp] = useState('');
+  const [selectedSourceLineId, setSelectedSourceLineId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
     transaction.paymentMethod ?? PaymentMethod.CASH
   );
@@ -108,7 +109,13 @@ export function TransactionRefundDialog({
           );
         }
         setPreview(body.data);
-        if (BigInt(body.data.refundableRemainingPiastres) > 0n) {
+        const firstLine = body.data.refundableLines?.[0];
+        if (firstLine) {
+          setSelectedSourceLineId(firstLine.lineId);
+          if (BigInt(firstLine.refundableRemainingPiastres) > 0n) {
+            setAmountEgp(piastresToEgpDecimalString(firstLine.refundableRemainingPiastres));
+          }
+        } else if (BigInt(body.data.refundableRemainingPiastres) > 0n) {
           setAmountEgp(piastresToEgpDecimalString(body.data.refundableRemainingPiastres));
         }
       })
@@ -213,14 +220,18 @@ export function TransactionRefundDialog({
       return;
     }
 
+    const selectedLine =
+      preview?.refundableLines?.find((l) => l.lineId === selectedSourceLineId) ??
+      preview?.refundableLines?.[0] ??
+      null;
+    const effectiveLimit =
+      selectedLine?.refundableRemainingPiastres ?? preview?.refundableRemainingPiastres ?? '0';
+
     const nextErrors: { amount?: string; reason?: string } = {};
     if (parsedAmountPiastres === null) {
       nextErrors.amount = 'يرجى إدخال مبلغ صحيح أكبر من صفر.';
-    } else if (
-      preview &&
-      parsedAmountPiastres > BigInt(preview.refundableRemainingPiastres)
-    ) {
-      nextErrors.amount = `المبلغ المطلوب يتجاوز الرصيد المتاح للرد (${formatEgpPiastres(preview.refundableRemainingPiastres)}).`;
+    } else if (preview && parsedAmountPiastres > BigInt(effectiveLimit)) {
+      nextErrors.amount = `المبلغ المطلوب يتجاوز الرصيد المتاح للرد (${formatEgpPiastres(effectiveLimit)}).`;
     }
 
     const trimmedReason = reason.trim();
@@ -241,6 +252,7 @@ export function TransactionRefundDialog({
       transactionDate: transactionDate.trim() || getCairoTodayDateString(),
       paymentMethod,
       payeePartyId: preview?.defaultPayeePartyId ?? null,
+      ...(selectedLine ? { sourceLineId: selectedLine.lineId } : {}),
       totalAmountPiastres: parsedAmountPiastres!.toString(),
       reason: trimmedReason,
       idempotencyKey: createClientIdempotencyKey(),
@@ -348,6 +360,37 @@ export function TransactionRefundDialog({
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
+              {preview.refundableLines && preview.refundableLines.length > 1 && (
+                <div>
+                  <label
+                    htmlFor="refund-source-line"
+                    className="block text-sm font-semibold text-[#172A35] mb-1"
+                  >
+                    البند المستهدف للاسترداد <span className="text-rose-700">*</span>
+                  </label>
+                  <select
+                    id="refund-source-line"
+                    data-testid="refund-source-line-select"
+                    disabled={isSubmitting || frozenPayload !== null}
+                    value={selectedSourceLineId}
+                    onChange={(e) => {
+                      const line = preview.refundableLines?.find((l) => l.lineId === e.target.value);
+                      setSelectedSourceLineId(e.target.value);
+                      if (line) {
+                        setAmountEgp(piastresToEgpDecimalString(line.refundableRemainingPiastres));
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                  >
+                    {preview.refundableLines.map((line) => (
+                      <option key={line.lineId} value={line.lineId}>
+                        {line.matterFileCode ? `${line.matterFileCode} — ` : ''}
+                        {line.clientName ?? 'موكل'} (المتاح: {formatEgpPiastres(line.refundableRemainingPiastres)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label
@@ -376,9 +419,16 @@ export function TransactionRefundDialog({
                     <button
                       type="button"
                       disabled={isSubmitting || frozenPayload !== null}
-                      onClick={() =>
-                        setAmountEgp(piastresToEgpDecimalString(preview.refundableRemainingPiastres))
-                      }
+                      onClick={() => {
+                        const line = preview.refundableLines?.find(
+                          (l) => l.lineId === selectedSourceLineId
+                        );
+                        setAmountEgp(
+                          piastresToEgpDecimalString(
+                            line?.refundableRemainingPiastres ?? preview.refundableRemainingPiastres
+                          )
+                        );
+                      }}
                       className="px-2.5 py-2 text-xs font-semibold text-[#14566B] border border-[#D5DFE3] rounded-[6px] hover:bg-[#F2F7F9] whitespace-nowrap min-h-[44px]"
                     >
                       كامل المتاح

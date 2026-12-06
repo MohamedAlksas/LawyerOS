@@ -168,6 +168,7 @@ export type ReversalBlockerCode =
   | 'ALREADY_REVERSED'
   | 'MATTER_ARCHIVED'
   | 'HAS_LATER_REFUND'
+  | 'HAS_LATER_ADJUSTMENT'
   | 'HAS_UNRESOLVED_SETTLEMENTS'
   | 'ADVANCE_CONSUMED';
 
@@ -219,7 +220,13 @@ export class OpeningBalanceConflictError extends Error {
 
 export type FinanceActionResult<T> =
   | { success: true; data: T }
-  | { success: false; error: string; code: string; fieldErrors?: Record<string, string> };
+  | {
+      success: false;
+      error: string;
+      code: string;
+      fieldErrors?: Record<string, string>;
+      blockers?: ReversalBlockerDTO[];
+    };
 
 export interface FinanceExecutionOptions {
   simulateFailure?: boolean;
@@ -1424,6 +1431,7 @@ export interface TransactionDTO {
   refundOfReceiptNumber: string | null;
   refundedTotalPiastres: string;
   refundableRemainingPiastres: string;
+  scopedAmountPiastres?: string;
   adjustmentType: 'FEE_REDUCTION' | 'RECLASSIFY_FEE_TO_ADVANCE' | null;
   isReversed: boolean;
   reversedById: string | null;
@@ -1470,6 +1478,7 @@ export interface ReceiptHeaderSnapshot {
     targetDescription: string;
     amountPiastres: string;
   }>;
+  isMultiScope?: boolean;
   feesRemainingAfterPiastres: string;
   expensesRemainingAfterPiastres?: string;
   advanceAvailableAfterPiastres?: string;
@@ -1633,14 +1642,6 @@ export interface FinanceOverviewDTO {
   expenses: ExpenseDTO[];
   openReimbursableExpenses: ExpenseDTO[];
   openingReceivableLines: OpeningReceivableLineDTO[];
-  archivedMatterDebts?: Array<{
-    matterId: string;
-    matterFileCode: string;
-    matterTitle: string;
-    feesDuePiastres: string;
-    expensesDuePiastres: string;
-    advanceAvailablePiastres: string;
-  }>;
   recentTransactions: TransactionDTO[];
   selectedMatterSummary: MatterFinanceSummaryDTO | null;
   page: number;
@@ -1730,5 +1731,14 @@ export interface RefundPreviewDTO {
     remainingReleasablePiastres: string;
   }>;
   effectSummaryAr: string;
-  beforeBalances: FinanceBalanceBreakdown | null;
+  beforeBalances: MatterFinanceSummaryDTO | null;
+  refundableLines?: Array<{
+    lineId: string;
+    accountType: 'FEE_RECEIVABLE' | 'EXPENSE_RECEIVABLE' | 'CLIENT_ADVANCE';
+    matterId: string | null;
+    matterFileCode: string | null;
+    clientName: string | null;
+    amountPiastres: string;
+    refundableRemainingPiastres: string;
+  }>;
 }

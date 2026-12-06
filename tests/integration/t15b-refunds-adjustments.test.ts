@@ -11,12 +11,14 @@ import {
   ExcessAllocationError,
   FinanceValidationError,
   RefundCapacityExceededError,
+  ReversalBlockedError,
   ScopeMismatchError,
   approveFeeAgreement,
   getClientStatement,
   getMatterFinanceSummary,
   getReceipt,
   getTransactionRefundPreview,
+  getTransactionReversalPreview,
   postTransaction,
   receiveClientAdvance,
   recordMatterExpense,
@@ -770,5 +772,163 @@ describe('T15b Integration Tests: Actual Refunds and Fee Adjustments (PG + HTTP)
         where: { refundOfId: pay.transaction.id, kind: 'REFUND', status: 'POSTED' },
       })
     ).toBe(1);
+  });
+
+  it('T15-Hardening: blocks reversing FEE_PAYMENT with active RECLASSIFY_FEE_TO_ADVANCE, restores reconciliation on adjustment reversal, and enforces idempotencyRecordId + archived payeePartyId', async () => {
+    const prisma = getPrismaClient();
+    const { matterId, clientMatterPartyId, partyId } = await seedMatterWithClient('HARDEN-B');
+
+    const draft = await saveFeeAgreementDraft(owner, {
+      matterId,
+      clientMatterPartyId,
+      description: 'اتفاق أتعاب تحصين T15b',
+      totalAmountPiastres: '500000',
+      agreementDate: '2026-12-01',
+      chargingMethod: 'FIXED',
+      idempotencyKey: `hb-draft-${crypto.randomUUID()}`,
+    });
+    const approved = await approveFeeAgreement(owner, {
+      feeAgreementId: draft.id,
+      expectedVersion: draft.version,
+      transactionDate: '2026-12-01',
+      idempotencyKey: `hb-approve-${crypto.randomUUID()}`,
+    });
+    const chargeId = approved.charges[0]!.id;
+
+    const sharedKey = `hb-shared-${crypto.randomUUID()}`;
+    const pay = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId,
+      clientMatterPartyId,
+      transactionDate: '2026-12-02',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '500000',
+      allocations: [{ feeChargeId: chargeId, amountPiastres: '500000' }],
+      idempotencyKey: sharedKey,
+    });
+
+    // Cross-kind idempotencyKey reuse between FEE_PAYMENT and REFUND/FEE_ADJUSTMENT must reject with payload mismatch
+    await expect(
+      postTransaction(owner, {
+        kind: 'REFUND',
+        refundOfId: pay.transaction.id,
+        transactionDate: '2026-12-03',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '100000',
+        reason: 'اختبار تعارض مفتاح التكرار',
+        idempotencyKey: sharedKey,
+      })
+    ).rejects.toThrow(/Idempotency|مفتاح|مختلفة/i);
+
+    const adjKey = `hb-reclass-${crypto.randomUUID()}`;
+    const adj = await postTransaction(owner, {
+      kind: 'FEE_ADJUSTMENT',
+      adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+      matterId,
+      clientMatterPartyId,
+      sourceTransactionId: pay.transaction.id,
+      transactionDate: '2026-12-03',
+      totalAmountPiastres: '200000',
+      reason: 'إعادة تصنيف 2000 إلى دفعة مقدمة',
+      explicitReviewConfirmed: true,
+      idempotencyKey: adjKey,
+    });
+
+    const adjTxRow = await prisma.moneyTransaction.findUnique({
+      where: { id: adj.transaction.id },
+      select: { idempotencyRecordId: true },
+    });
+    expect(adjTxRow?.idempotencyRecordId).not.toBeNull();
+
+    // Reversing FEE_PAYMENT while RECLASSIFY_FEE_TO_ADVANCE is active must be blocked
+    const revPreview = await getTransactionReversalPreview(owner, pay.transaction.id);
+    expect(revPreview.canReverse).toBe(false);
+    expect(revPreview.blockers.some((b) => b.code === 'HAS_LATER_ADJUSTMENT')).toBe(true);
+
+    await expect(
+      reverseTransaction(owner, {
+        transactionId: pay.transaction.id,
+        transactionDate: '2026-12-04',
+        reason: 'محاولة عكس قبل عكس إعادة التصنيف',
+        idempotencyKey: `hb-rev-blocked-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(ReversalBlockedError);
+
+    // Reverse the RECLASSIFY_FEE_TO_ADVANCE -> FeeCharge remaining must return to 0 and statement reconciled = true
+    await reverseTransaction(owner, {
+      transactionId: adj.transaction.id,
+      transactionDate: '2026-12-04',
+      reason: 'عكس إعادة التصنيف',
+      idempotencyKey: `hb-rev-adj-${crypto.randomUUID()}`,
+    });
+
+    const stmtAfterAdjRev = await getClientStatement(owner, { partyId });
+    expect(stmtAfterAdjRev.feesDuePiastres).toBe('0');
+    expect(stmtAfterAdjRev.charges[0]!.remainingPiastres).toBe('0');
+    expect(stmtAfterAdjRev.reconciled).toBe(true);
+
+    // Now reversing original FEE_PAYMENT succeeds cleanly
+    await reverseTransaction(owner, {
+      transactionId: pay.transaction.id,
+      transactionDate: '2026-12-04',
+      reason: 'عكس التحصيل بعد عكس إعادة التصنيف',
+      idempotencyKey: `hb-rev-pay-${crypto.randomUUID()}`,
+    });
+
+    const stmtAfterPayRev = await getClientStatement(owner, { partyId });
+    expect(stmtAfterPayRev.feesDuePiastres).toBe('500000');
+    expect(stmtAfterPayRev.advanceAvailablePiastres).toBe('0');
+    expect(stmtAfterPayRev.recordedCashNetPiastres).toBe('0');
+    expect(stmtAfterPayRev.reconciled).toBe(true);
+
+    // Archived payeePartyId rejected on REFUND
+    const archivedPayee = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: 'مستلم مؤرشف',
+        nameNormalized: 'مستلم مؤرشف',
+        archivedAt: new Date(),
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const adv2 = await receiveClientAdvance(owner, {
+      kind: 'ADVANCE_RECEIPT',
+      matterId,
+      clientMatterPartyId,
+      transactionDate: '2026-12-05',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '100000',
+      idempotencyKey: `hb-adv2-${crypto.randomUUID()}`,
+    });
+    await expect(
+      postTransaction(owner, {
+        kind: 'REFUND',
+        refundOfId: adv2.transaction.id,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        payeePartyId: archivedPayee.id,
+        totalAmountPiastres: '50000',
+        reason: 'اختبار مستلم مؤرشف',
+        idempotencyKey: `hb-ref-arch-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(FinanceValidationError);
+
+    const validRefund = await postTransaction(owner, {
+      kind: 'REFUND',
+      refundOfId: adv2.transaction.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      reason: 'رد صحيح',
+      idempotencyKey: `hb-ref-ok-${crypto.randomUUID()}`,
+    });
+    const refTxRow = await prisma.moneyTransaction.findUnique({
+      where: { id: validRefund.transaction.id },
+      select: { idempotencyRecordId: true },
+    });
+    expect(refTxRow?.idempotencyRecordId).not.toBeNull();
+
+    await prisma.party.delete({ where: { id: archivedPayee.id } }).catch(() => {});
   });
 });

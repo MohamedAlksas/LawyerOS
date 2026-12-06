@@ -155,6 +155,7 @@ export function financeError(error: unknown): FinanceActionResult<never> {
       success: false,
       error: error.message,
       code: error.code,
+      ...(error.blockers ? { blockers: error.blockers } : {}),
     };
   }
 

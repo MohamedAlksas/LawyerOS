@@ -269,6 +269,12 @@ export function FinanceWorkspace({
   const [feeAdjDirty, setFeeAdjDirty] = useState(false);
   const [feeAdjPending, setFeeAdjPending] = useState(false);
 
+  const [mixedDirty, setMixedDirty] = useState(false);
+  const [mixedPending, setMixedPending] = useState(false);
+
+  const [openingDirty, setOpeningDirty] = useState(false);
+  const [openingPending, setOpeningPending] = useState(false);
+
   const [prevOverviewProps, setPrevOverviewProps] = useState({ initialOverview, lockedMatterId });
   if (
     prevOverviewProps.initialOverview !== initialOverview ||
@@ -350,7 +356,9 @@ export function FinanceWorkspace({
       expensesDirty ||
       reversalDirty ||
       refundDirty ||
-      feeAdjDirty
+      feeAdjDirty ||
+      mixedDirty ||
+      openingDirty
   );
 
   useLeaveGuard(
@@ -364,8 +372,27 @@ export function FinanceWorkspace({
       expensesPending ||
       reversalPending ||
       refundPending ||
-      feeAdjPending
+      feeAdjPending ||
+      mixedPending ||
+      openingPending
   );
+
+  const refreshLoadedStatement = async () => {
+    if (!loadedStatement) return;
+    if (loadedStatement.scope.clientMatterPartyId) {
+      await handleLoadClientStatement(loadedStatement.scope.clientMatterPartyId);
+      return;
+    }
+    const qs = new URLSearchParams();
+    if (loadedStatement.scope.partyId) qs.set('partyId', loadedStatement.scope.partyId);
+    if (loadedStatement.scope.matterId) qs.set('matterId', loadedStatement.scope.matterId);
+    if (!qs.toString()) return;
+    const res = await fetch(`/api/finance/statement?${qs.toString()}`, { cache: 'no-store' });
+    const json = await res.json().catch(() => null);
+    if (res.ok && json?.success) {
+      setLoadedStatement(json.data as ClientStatementDTO);
+    }
+  };
 
   const focusFirstErrorTarget = (errors: Record<string, string>) => {
     requestAnimationFrame(() => {
@@ -2837,7 +2864,7 @@ export function FinanceWorkspace({
       {summary && (
         <FeeAdjustmentSection
           matterSummary={summary}
-          canWriteFinance={canWriteFinance}
+          canWriteFinance={canWriteFinance && !isReadOnly}
           onDirtyChange={setFeeAdjDirty}
           onPendingChange={setFeeAdjPending}
           onSuccess={(result) => {
@@ -2848,47 +2875,53 @@ export function FinanceWorkspace({
                 : 'تم ترحيل تخفيض الأتعاب غير النقدي بنجاح دون تغيير النقدية.'
             );
             void refreshOverview(result.matterSummary.matterId);
-            if (loadedStatement?.scope.clientMatterPartyId) {
-              void handleLoadClientStatement(loadedStatement.scope.clientMatterPartyId);
-            }
+            void refreshLoadedStatement();
             onDataChanged?.();
           }}
         />
       )}
 
       {/* 3d. Multi-Client Mixed Receipt & Restricted Opening Balances (T15c) */}
-      {!isReadOnly && canWriteFinance && (
+      {!effectiveReadOnly && canWriteFinance && (
         <div className="space-y-6 print:hidden">
-          <MixedReceiptSection
-            selectableMatters={overview.selectableMatters}
-            selectableParties={overview.selectableParties}
-            openCharges={overview.openCharges}
-            openReimbursableExpenses={overview.openReimbursableExpenses}
-            openingReceivableLines={overview.openingReceivableLines}
-            canWriteFinance={canWriteFinance}
-            initialTodayDate={defaultDate}
-            defaultMatterId={selectedMatterId || undefined}
-            onSuccess={(result) => {
-              if (result.receipt) {
-                receiptGenRef.current += 1;
-                setActiveReceipt(result.receipt);
-              }
-              void refreshOverview(selectedMatterId);
-              onDataChanged?.();
-            }}
-          />
+          {!lockedMatterId && (
+            <MixedReceiptSection
+              selectableMatters={overview.selectableMatters}
+              selectableParties={overview.selectableParties}
+              openCharges={overview.openCharges}
+              openReimbursableExpenses={overview.openReimbursableExpenses}
+              openingReceivableLines={overview.openingReceivableLines}
+              canWriteFinance={canWriteFinance}
+              initialTodayDate={defaultDate}
+              defaultMatterId={selectedMatterId || undefined}
+              onDirtyChange={setMixedDirty}
+              onPendingChange={setMixedPending}
+              onSuccess={(result) => {
+                if (result.receipt) {
+                  receiptGenRef.current += 1;
+                  setActiveReceipt(result.receipt);
+                }
+                void refreshOverview(selectedMatterId);
+                void refreshLoadedStatement();
+                onDataChanged?.();
+              }}
+            />
+          )}
 
           <OpeningBalanceSection
             selectableMatters={overview.selectableMatters}
             canWriteFinance={canWriteFinance}
             initialTodayDate={defaultDate}
             defaultMatterId={selectedMatterId || undefined}
+            onDirtyChange={setOpeningDirty}
+            onPendingChange={setOpeningPending}
             onSuccess={(result) => {
               setActionError(null);
               setActionNotice(
                 `تم تسجيل الرصيد الافتتاحي المراجع (${formatEgpPiastres(result.transaction.totalAmountPiastres)}) بدون أي تحصيل نقدي جديد.`
               );
               void refreshOverview(selectedMatterId || result.matterSummary.matterId);
+              void refreshLoadedStatement();
               onDataChanged?.();
             }}
           />
@@ -2960,6 +2993,11 @@ export function FinanceWorkspace({
               </div>
               <div>
                 التحصيل النقدي للأتعاب: <strong><EgpAmount piastres={loadedStatement.feesCashCollectedPiastres} /></strong>
+                {BigInt(loadedStatement.feesSettledFromAdvancePiastres || '0') > 0n && (
+                  <span className="block text-xs text-[#4D606A]">
+                    محوّل من الدفعة المقدمة: <EgpAmount piastres={loadedStatement.feesSettledFromAdvancePiastres} />
+                  </span>
+                )}
               </div>
               <div>
                 باقي الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesDuePiastres} /></strong>
@@ -2991,13 +3029,31 @@ export function FinanceWorkspace({
               </div>
             </div>
 
-            {BigInt(loadedStatement.archivedFeesDuePiastres || '0') > 0n && (
+            {(BigInt(loadedStatement.archivedFeesDuePiastres || '0') > 0n ||
+              BigInt(loadedStatement.archivedExpensesDuePiastres || '0') > 0n ||
+              BigInt(loadedStatement.archivedAdvanceAvailablePiastres || '0') > 0n) && (
               <div
                 data-testid="statement-archived-debt-notice"
-                className="p-2.5 rounded-[6px] bg-amber-50 border border-amber-200 text-xs text-[#7A4A00] font-semibold"
+                className="p-2.5 rounded-[6px] bg-amber-50 border border-amber-200 text-xs text-[#7A4A00] font-semibold space-y-1"
               >
-                تنبيه: توجد أتعاب مستحقة على ملفات مؤرشفة بقيمة{' '}
-                <EgpAmount piastres={loadedStatement.archivedFeesDuePiastres} /> وتظل ظاهرة في كشف الحساب حتى تسويتها.
+                <p>تنبيه: توجد أرصدة على ملفات مؤرشفة وتظل ظاهرة في كشف الحساب حتى تسويتها:</p>
+                <div className="flex flex-wrap gap-3">
+                  {BigInt(loadedStatement.archivedFeesDuePiastres || '0') > 0n && (
+                    <span>
+                      أتعاب مستحقة: <EgpAmount piastres={loadedStatement.archivedFeesDuePiastres} />
+                    </span>
+                  )}
+                  {BigInt(loadedStatement.archivedExpensesDuePiastres || '0') > 0n && (
+                    <span>
+                      مصاريف مستحقة: <EgpAmount piastres={loadedStatement.archivedExpensesDuePiastres} />
+                    </span>
+                  )}
+                  {BigInt(loadedStatement.archivedAdvanceAvailablePiastres || '0') > 0n && (
+                    <span>
+                      دفعة مقدمة متاحة: <EgpAmount piastres={loadedStatement.archivedAdvanceAvailablePiastres} />
+                    </span>
+                  )}
+                </div>
               </div>
             )}
 
@@ -3172,7 +3228,7 @@ export function FinanceWorkspace({
                       </p>
                     </div>
                     <strong className="text-[#14566B]">
-                      <EgpAmount piastres={tx.totalAmountPiastres} />
+                      <EgpAmount piastres={tx.scopedAmountPiastres ?? tx.totalAmountPiastres} />
                     </strong>
                   </div>
                 ))}
@@ -3356,7 +3412,9 @@ export function FinanceWorkspace({
                       !tx.isReversed &&
                       (tx.kind === 'FEE_PAYMENT' ||
                         tx.kind === 'EXPENSE_REIMBURSEMENT' ||
-                        tx.kind === 'ADVANCE_RECEIPT') &&
+                        tx.kind === 'ADVANCE_RECEIPT' ||
+                        tx.kind === 'MIXED_RECEIPT' ||
+                        tx.kind === 'OPENING_BALANCE') &&
                       BigInt(tx.refundableRemainingPiastres) > 0n && (
                         <button
                           type="button"
@@ -3466,6 +3524,43 @@ export function FinanceWorkspace({
                 </button>
               </div>
 
+              {activeReceipt.isReversed && (
+                <div
+                  data-testid="receipt-reversed-notice"
+                  className="p-2.5 rounded-[6px] bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-1"
+                >
+                  <p className="font-bold">تنبيه: تم عكس القيد المرتبط بهذا الإيصال دفترياً</p>
+                  <p>
+                    {activeReceipt.reversalTransactionDate
+                      ? `تاريخ العكس: ${formatCairoDateArabic(activeReceipt.reversalTransactionDate)}`
+                      : 'تم ترحيل قيد عكس كامل'}
+                    {activeReceipt.reversalReason ? ` — السبب: ${activeReceipt.reversalReason}` : ''}
+                  </p>
+                </div>
+              )}
+              {activeReceipt.refundCount > 0 && (
+                <div
+                  data-testid="receipt-refunds-notice"
+                  className="p-2.5 rounded-[6px] bg-sky-50 border border-sky-200 text-sky-950 text-xs space-y-1"
+                >
+                  <p className="font-bold">
+                    مبالغ مستردة فعلياً مرتبطة بهذا الإيصال (إجمالي المسترد:{' '}
+                    <EgpAmount piastres={activeReceipt.refundedTotalPiastres} />):
+                  </p>
+                  <ul className="space-y-0.5 list-disc pr-4">
+                    {activeReceipt.refunds.map((rf) => (
+                      <li key={rf.id}>
+                        <span>{formatCairoDateArabic(rf.transactionDate)}</span>
+                        <span aria-hidden="true"> — </span>
+                        <EgpAmount piastres={rf.amountPiastres} />
+                        {rf.reason ? ` (${rf.reason})` : ''}
+                        {rf.isReversed ? ' [تم عكس الرد]' : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <dl className="space-y-2 text-sm">
                 <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
                   <dt className="text-[#4D606A]">ملف القضية:</dt>
@@ -3517,44 +3612,16 @@ export function FinanceWorkspace({
                     <EgpAmount piastres={activeReceipt.amountPiastres} />
                   </dd>
                 </div>
-                {activeReceipt.isReversed && (
-                  <div
-                    data-testid="receipt-reversed-notice"
-                    className="p-2.5 rounded-[6px] bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-1"
-                  >
-                    <p className="font-bold">تنبيه: تم عكس القيد المرتبط بهذا الإيصال دفترياً</p>
-                    <p>
-                      {activeReceipt.reversalTransactionDate
-                        ? `تاريخ العكس: ${formatCairoDateArabic(activeReceipt.reversalTransactionDate)}`
-                        : 'تم ترحيل قيد عكس كامل'}
-                      {activeReceipt.reversalReason ? ` — السبب: ${activeReceipt.reversalReason}` : ''}
-                    </p>
-                  </div>
-                )}
-                {activeReceipt.refundCount > 0 && (
-                  <div
-                    data-testid="receipt-refunds-notice"
-                    className="p-2.5 rounded-[6px] bg-sky-50 border border-sky-200 text-sky-950 text-xs space-y-1"
-                  >
-                    <p className="font-bold">
-                      مبالغ مستردة فعلياً مرتبطة بهذا الإيصال (إجمالي المسترد:{' '}
-                      <EgpAmount piastres={activeReceipt.refundedTotalPiastres} />):
-                    </p>
-                    <ul className="space-y-0.5 list-disc pr-4">
-                      {activeReceipt.refunds.map((rf) => (
-                        <li key={rf.id}>
-                          <span>{formatCairoDateArabic(rf.transactionDate)}</span>
-                          <span aria-hidden="true"> — </span>
-                          <EgpAmount piastres={rf.amountPiastres} />
-                          {rf.reason ? ` (${rf.reason})` : ''}
-                          {rf.isReversed ? ' [تم عكس الرد]' : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
                 {activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT' ? (
                   <>
+                    {activeReceipt.headerSnapshot.isMultiScope && (
+                      <div className="flex flex-wrap justify-between gap-2 text-xs text-[#4D606A]">
+                        <dt>نطاق الأرصدة بعد العملية:</dt>
+                        <dd>
+                          أول موكل/ملف في التوزيع المجمع ({activeReceipt.headerSnapshot.clientName})
+                        </dd>
+                      </div>
+                    )}
                     <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
                       <dt className="font-bold text-[#172A35]">باقي الأتعاب بعد العملية:</dt>
                       <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
@@ -3634,7 +3701,13 @@ export function FinanceWorkspace({
                   <span className="font-bold text-[#172A35] block">تفصيل التوزيع:</span>
                   {activeReceipt.headerSnapshot.allocations.map((al) => (
                     <div key={al.feeChargeId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
-                      <span>قسط <bdi dir="ltr">#{al.installmentNumber}</bdi>: {al.description}</span>
+                      <span>
+                        {al.installmentNumber === 0 ? (
+                          <>رصيد افتتاحي: {al.description}</>
+                        ) : (
+                          <>قسط <bdi dir="ltr">#{al.installmentNumber}</bdi>: {al.description}</>
+                        )}
+                      </span>
                       <strong className="text-[#172A35]">
                         <EgpAmount piastres={al.amountPiastres} />
                       </strong>
@@ -3778,9 +3851,7 @@ export function FinanceWorkspace({
               'تم ترحيل رد المبلغ الفعلي (صرف نقدي حقيقي) بنجاح مع بقاء الإيصال الأصلي ثابتاً.'
             );
             void refreshOverview(result.matterSummary.matterId);
-            if (loadedStatement?.scope.clientMatterPartyId) {
-              void handleLoadClientStatement(loadedStatement.scope.clientMatterPartyId);
-            }
+            void refreshLoadedStatement();
             onDataChanged?.();
           }}
         />
@@ -3807,9 +3878,8 @@ export function FinanceWorkspace({
               'تم عكس التسجيل الخاطئ وترحيل قيد العكس الدفتري بنجاح دون أي صرف نقدي فعلي.'
             );
             void refreshOverview(result.originalTransaction.matterId ?? selectedMatterId);
-            if (loadedStatement?.scope.clientMatterPartyId) {
-              void handleLoadClientStatement(loadedStatement.scope.clientMatterPartyId);
-            }
+            void refreshLoadedStatement();
+            onDataChanged?.();
           }}
         />
       )}

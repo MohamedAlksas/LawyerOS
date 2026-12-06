@@ -8,6 +8,7 @@ import type {
 } from '@/modules/finance/finance-types';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
+import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
 
 function createClientIdempotencyKey(): string {
@@ -90,8 +91,8 @@ export function OpeningBalanceSection({
   ]);
 
   useEffect(() => {
-    onPendingChange?.(isSubmitting);
-  }, [isSubmitting, onPendingChange]);
+    onPendingChange?.(isSubmitting || frozenPayload !== null);
+  }, [isSubmitting, frozenPayload, onPendingChange]);
 
   const submitPayload = async (payload: PostOpeningBalanceInput) => {
     if (submittingRef.current) return;
@@ -108,6 +109,11 @@ export function OpeningBalanceSection({
       });
       const json = await response.json().catch(() => null);
       if (!response.ok || !json?.success) {
+        if (response.status >= 500 || isUncertainMutationOutcome(json?.code)) {
+          setFrozenPayload(payload);
+        } else {
+          setFrozenPayload(null);
+        }
         setErrorMessage(json?.error || 'تعذر ترحيل الرصيد الافتتاحي.');
         return;
       }
@@ -214,7 +220,7 @@ export function OpeningBalanceSection({
     >
       <div className="pb-3 border-b border-[#E8EEF1]">
         <h3 className="text-base sm:text-lg font-bold text-[#172A35]">
-          تسجيل رصيد افتتاحي مراجَع للانتقال (OPENING_BRIDGE)
+          تسجيل رصيد افتتاحي مراجَع للانتقال
         </h3>
         <p className="text-xs text-[#4D606A] mt-1">
           مخصص لنقل أرصدة الدفتر الورقي بعد المراجعة: تُفصل ذمم الأتعاب والمصاريف المستردة وأموال الموكلين المقدمة، ولا يُسجّل أي تحصيل نقدي جديد.
@@ -437,7 +443,7 @@ export function OpeningBalanceSection({
             type="submit"
             data-testid="opening-submit-btn"
             disabled={isSubmitting}
-            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[6px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-[6px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
           >
             {frozenPayload ? (
               <>
