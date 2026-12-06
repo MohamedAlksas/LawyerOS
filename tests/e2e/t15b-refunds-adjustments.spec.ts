@@ -24,6 +24,11 @@ import {
   expectTouchTarget,
   expectVisibleFocus,
 } from '../helpers/t04-layout';
+import {
+  expectNoSensitiveValues,
+  sensitiveNeedles,
+  snapshotStorage,
+} from '../helpers/t04-storage';
 
 test.describe('T15b E2E: Actual Refunds and Fee Adjustments (S11 RTL)', () => {
   let owner: T04Owner;
@@ -260,17 +265,32 @@ test.describe('T15b E2E: Actual Refunds and Fee Adjustments (S11 RTL)', () => {
       contentType: 'image/png',
     });
 
-    // Open refund dialog and verify 200% text zoom readability
+    // Open refund dialog and verify 200% text zoom readability + no horizontal overflow
     await refundBtn.click();
     const dialog = page.getByTestId('transaction-refund-dialog');
     await expect(dialog).toBeVisible();
+    await dialog.getByTestId('refund-reason-input').fill('سبب استرداد مؤقت غير مرسل');
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '200%';
     });
     await expect(dialog.getByTestId('refund-cash-disbursement-notice')).toBeVisible();
+    const zoomOverflow = await page.evaluate(
+      () => document.documentElement.scrollWidth > document.documentElement.clientWidth
+    );
+    expect(zoomOverflow).toBe(false);
     await testInfo.attach(`t15b-refund-dialog-zoom200-${testInfo.project.name}`, {
       body: await page.screenshot({ fullPage: false }),
       contentType: 'image/png',
     });
+
+    // Verify no confidential or unsent financial input persisted in browser storage
+    const storage = await snapshotStorage(page);
+    expectNoSensitiveValues(storage, [
+      ...sensitiveNeedles(owner, [
+        { name: 'unsent-refund-reason', value: 'سبب استرداد مؤقت غير مرسل' },
+        { name: 'refund-reason', value: 'رد مبلغ فعلي للاختبار' },
+        { name: 'adj-reason', value: 'تخفيض أتعاب غير نقدي للاختبار' },
+      ]),
+    ]);
   });
 });

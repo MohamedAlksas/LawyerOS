@@ -5716,9 +5716,15 @@ export async function getTransactionReversalPreview(
             transaction: {
               select: {
                 kind: true,
+                lines: {
+                  select: { account: { select: { type: true } } },
+                },
                 reversalOf: {
                   select: {
                     kind: true,
+                    lines: {
+                      select: { account: { select: { type: true } } },
+                    },
                     refundOf: { select: { kind: true } },
                   },
                 },
@@ -5730,6 +5736,12 @@ export async function getTransactionReversalPreview(
         const beforeBucket = emptyBucket();
         const afterBucket = emptyBucket();
         for (const pl of postedLines) {
+          const isReclassification =
+            (pl.transaction.kind === 'FEE_ADJUSTMENT' &&
+              pl.transaction.lines.some((l) => l.account.type === 'CLIENT_ADVANCE')) ||
+            (pl.transaction.kind === 'REVERSAL' &&
+              pl.transaction.reversalOf?.kind === 'FEE_ADJUSTMENT' &&
+              pl.transaction.reversalOf.lines.some((l) => l.account.type === 'CLIENT_ADVANCE'));
           applyLineToBucket(
             beforeBucket,
             pl.account.type,
@@ -5737,7 +5749,8 @@ export async function getTransactionReversalPreview(
             pl.amountPiastres,
             pl.transaction.kind,
             pl.transaction.reversalOf?.kind,
-            pl.transaction.reversalOf?.refundOf?.kind
+            pl.transaction.reversalOf?.refundOf?.kind,
+            isReclassification
           );
           applyLineToBucket(
             afterBucket,
@@ -5746,11 +5759,15 @@ export async function getTransactionReversalPreview(
             pl.amountPiastres,
             pl.transaction.kind,
             pl.transaction.reversalOf?.kind,
-            pl.transaction.reversalOf?.refundOf?.kind
+            pl.transaction.reversalOf?.refundOf?.kind,
+            isReclassification
           );
         }
 
         if (orig.status === 'POSTED') {
+          const origIsReclassification =
+            orig.kind === 'FEE_ADJUSTMENT' &&
+            orig.lines.some((l) => l.account.type === 'CLIENT_ADVANCE');
           for (const ol of orig.lines) {
             const oppositeSide = ol.side === 'DEBIT' ? 'CREDIT' : 'DEBIT';
             applyLineToBucket(
@@ -5760,7 +5777,8 @@ export async function getTransactionReversalPreview(
               ol.amountPiastres,
               'REVERSAL',
               orig.kind,
-              orig.refundOf?.kind
+              orig.refundOf?.kind,
+              origIsReclassification
             );
           }
         }
