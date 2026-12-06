@@ -30,6 +30,8 @@ export function statusFromFinanceErrorCode(code: string | undefined): number {
       'EXCESS_OVERPAYMENT',
       'INSUFFICIENT_ADVANCE',
       'ALREADY_POSTED',
+      'ALREADY_REVERSED',
+      'REVERSAL_BLOCKED',
       'MATTER_ARCHIVED',
       'UNSUPPORTED_TRANSITION',
       'DOCUMENT_NOT_READY',

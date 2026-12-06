@@ -154,6 +154,41 @@ export class UnsupportedTransitionError extends Error {
   }
 }
 
+export class AlreadyReversedError extends Error {
+  readonly code = 'ALREADY_REVERSED' as const;
+  constructor(message = 'تم عكس هذا السجل المالي بالكامل مسبقاً ولا يمكن عكسه مرة أخرى.') {
+    super(message);
+    this.name = 'AlreadyReversedError';
+  }
+}
+
+export type ReversalBlockerCode =
+  | 'DRAFT_TRANSACTION'
+  | 'CANNOT_REVERSE_REVERSAL'
+  | 'ALREADY_REVERSED'
+  | 'MATTER_ARCHIVED'
+  | 'HAS_LATER_REFUND'
+  | 'HAS_UNRESOLVED_SETTLEMENTS'
+  | 'ADVANCE_CONSUMED';
+
+export interface ReversalBlockerDTO {
+  code: ReversalBlockerCode;
+  message: string;
+}
+
+export class ReversalBlockedError extends Error {
+  readonly code = 'REVERSAL_BLOCKED' as const;
+  readonly blockers?: ReversalBlockerDTO[];
+  constructor(
+    message = 'لا يمكن عكس هذا السجل المالي لوجود عمليات لاحقة أو تسويات مرتبطة به يجب معالجتها أولاً.',
+    blockers?: ReversalBlockerDTO[]
+  ) {
+    super(message);
+    this.name = 'ReversalBlockedError';
+    this.blockers = blockers;
+  }
+}
+
 export class UnauthorizedError extends Error {
   readonly code = 'UNAUTHENTICATED' as const;
   constructor(message = 'غير مصرح. يرجى تسجيل الدخول أولاً.') {
@@ -168,6 +203,7 @@ export type FinanceActionResult<T> =
 
 export interface FinanceExecutionOptions {
   simulateFailure?: boolean;
+  simulateAllocationFailure?: boolean;
   prismaOverride?: PrismaClient;
 }
 
@@ -531,6 +567,47 @@ export const postReimbursableExpenseSchema = z
     }
     validateBalancedLines(data.lines, total, ctx);
   });
+
+export const FORBIDDEN_PARTIAL_REVERSAL_KEYS = [
+  'amountPiastres',
+  'partialAmountPiastres',
+  'amount',
+  'partial',
+  'partialAmount',
+  'lines',
+] as const;
+
+export function assertNoPartialReversalFields(rawInput: unknown): void {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    return;
+  }
+  const obj = rawInput as Record<string, unknown>;
+  for (const key of FORBIDDEN_PARTIAL_REVERSAL_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) {
+      throw new FinanceValidationError(
+        'العكس المحاسبي يكون لكامل السجل المالي فقط ولا يدعم العكس الجزئي أو تعديل المبلغ.',
+        { [key]: 'العكس الجزئي غير مدعوم؛ يتم عكس كامل مبلغ القيد الأصلي فقط.' }
+      );
+    }
+  }
+}
+
+export const reverseTransactionSchema = z
+  .object({
+    transactionId: z
+      .string({ error: 'معرف السجل المالي مطلوب.' })
+      .uuid('معرف السجل المالي غير صالح.'),
+    transactionDate: optionalDateSchema,
+    reason: z
+      .string({ error: 'سبب العكس مطلوب.' })
+      .trim()
+      .min(1, 'يجب إدخال سبب واضح لعكس السجل المالي.')
+      .max(500, 'سبب العكس لا يجب أن يتجاوز 500 حرف.'),
+    idempotencyKey: nonEmptyIdempotencyKeySchema,
+  })
+  .strict();
+
+export type ReverseTransactionInput = z.input<typeof reverseTransactionSchema>;
 
 export const postAdvanceSpendSchema = z
   .object({
@@ -901,6 +978,8 @@ export interface AdvanceApplicationDTO {
   targetLineId: string;
   amountPiastres: string;
   currency: 'EGP';
+  reversalOfId: string | null;
+  reversalTransactionId: string | null;
   createdAt: string;
 }
 
@@ -914,6 +993,7 @@ export interface MoneyLineDTO {
   currency: 'EGP';
   matterId: string | null;
   clientMatterPartyId: string | null;
+  originalLineId: string | null;
   description: string | null;
 }
 
@@ -928,6 +1008,8 @@ export interface MoneyAllocationDTO {
   amountPiastres: string;
   currency: 'EGP';
   action: MoneyAllocationAction;
+  releasesAllocationId: string | null;
+  adjustmentTransactionId: string | null;
   createdAt: string;
 }
 
@@ -956,6 +1038,14 @@ export interface TransactionDTO {
   advanceApplications: AdvanceApplicationDTO[];
   receiptId: string | null;
   receiptNumber: string | null;
+  reversalOfId: string | null;
+  reversalOfKind: MoneyTransactionKind | null;
+  reversalOfDescription: string | null;
+  reversalOfReceiptNumber: string | null;
+  isReversed: boolean;
+  reversedById: string | null;
+  reversedByDate: string | null;
+  reversedByReason: string | null;
 }
 
 export interface ReceiptHeaderSnapshot {
@@ -1006,6 +1096,10 @@ export interface ReceiptDTO {
   issuedById: string;
   headerSnapshot: ReceiptHeaderSnapshot;
   administrativeNotice: string;
+  isReversed: boolean;
+  reversalTransactionId: string | null;
+  reversalTransactionDate: string | null;
+  reversalReason: string | null;
 }
 
 export interface FinanceBalanceBreakdown {
@@ -1119,4 +1213,32 @@ export interface PostTransactionResult {
   transaction: TransactionDTO;
   receipt: ReceiptDTO | null;
   matterSummary: MatterFinanceSummaryDTO;
+}
+
+export interface ReversalPreviewDTO {
+  transactionId: string;
+  canReverse: boolean;
+  isLedgerCorrectionOnly: true;
+  blockers: ReversalBlockerDTO[];
+  originalKind: MoneyTransactionKind;
+  originalDate: string;
+  originalDescription: string;
+  totalAmountPiastres: string;
+  currency: 'EGP';
+  receiptNumber: string | null;
+  matterId: string | null;
+  matterFileCode: string | null;
+  matterTitle: string | null;
+  releasedAllocationCount: number;
+  releasedAllocationTotalPiastres: string;
+  reversedAdvanceApplicationCount: number;
+  effectSummaryAr: string;
+  beforeBalances: FinanceBalanceBreakdown | null;
+  afterBalances: FinanceBalanceBreakdown | null;
+}
+
+export interface ReverseTransactionResult {
+  reversalTransaction: TransactionDTO;
+  originalTransaction: TransactionDTO;
+  matterSummary: MatterFinanceSummaryDTO | null;
 }

@@ -174,19 +174,23 @@ export async function cleanupMatterFixtures(
           await tx.receipt.deleteMany({ where: { id: { in: receipts.map((r) => r.id) } } });
         }
         if (lineIds.length > 0) {
-          await tx.advanceApplication.deleteMany({
-            where: {
-              OR: [
-                { advanceSourceCreditLineId: { in: lineIds } },
-                { advanceDebitLineId: { in: lineIds } },
-                { targetLineId: { in: lineIds } },
-              ],
-            },
-          });
+          const advanceAppIds = advanceApps.map((r) => r.id);
+          if (advanceAppIds.length > 0) {
+            await tx.advanceApplication.deleteMany({
+              where: { id: { in: advanceAppIds }, reversalOfId: { not: null } },
+            });
+            await tx.advanceApplication.deleteMany({
+              where: { id: { in: advanceAppIds } },
+            });
+          }
         }
         await tx.expense.deleteMany({ where: { matterId: { in: validIds } } });
         if (allocs.length > 0) {
-          await tx.moneyAllocation.deleteMany({ where: { id: { in: allocs.map((r) => r.id) } } });
+          const allocIds = allocs.map((r) => r.id);
+          await tx.moneyAllocation.deleteMany({
+            where: { id: { in: allocIds }, releasesAllocationId: { not: null } },
+          });
+          await tx.moneyAllocation.deleteMany({ where: { id: { in: allocIds } } });
         }
         if (charges.length > 0) {
           await tx.feeCharge.deleteMany({ where: { id: { in: charges.map((r) => r.id) } } });
@@ -196,10 +200,24 @@ export async function cleanupMatterFixtures(
         }
         await tx.$executeRaw`
           DELETE FROM public."money_line"
+          WHERE "original_line_id" IS NOT NULL
+            AND (
+              "matter_id" = ANY(${validIds}::text[])
+              OR "transaction_id" IN (SELECT "id" FROM public."money_transaction" WHERE "matter_id" = ANY(${validIds}::text[]))
+            )
+        `;
+        await tx.$executeRaw`
+          DELETE FROM public."money_line"
           WHERE "matter_id" = ANY(${validIds}::text[])
              OR "transaction_id" IN (SELECT "id" FROM public."money_transaction" WHERE "matter_id" = ANY(${validIds}::text[]))
         `;
         if (txIds.length > 0) {
+          await tx.moneyTransaction.deleteMany({
+            where: {
+              id: { in: txIds },
+              OR: [{ reversalOfId: { not: null } }, { refundOfId: { not: null } }],
+            },
+          });
           await tx.moneyTransaction.deleteMany({ where: { id: { in: txIds } } });
         }
         await tx.moneyAccount.deleteMany({ where: { matterId: { in: validIds } } });

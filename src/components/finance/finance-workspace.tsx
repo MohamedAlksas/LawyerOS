@@ -10,9 +10,11 @@ import type {
   FinanceOverviewDTO,
   PaymentMethod,
   ReceiptDTO,
+  ReverseTransactionResult,
   TransactionDTO,
 } from '@/modules/finance/finance-types';
 import { ExpensesAdvancesSection } from './expenses-advances-section';
+import { TransactionReversalDialog } from './transaction-reversal-dialog';
 import {
   formatCairoDateArabic,
   formatCairoInstantArabic,
@@ -68,6 +70,8 @@ const TRANSACTION_KIND_LABELS: Record<string, string> = {
   ADVANCE_RECEIPT: 'استلام دفعة مقدمة (عُهدة)',
   ADVANCE_SPEND: 'صرف من الدفعة المقدمة',
   ADVANCE_TO_FEE: 'تحويل صريح من الدفعة المقدمة للأتعاب',
+  REVERSAL: 'عكس قيد مالي خاطئ',
+  REFUND: 'رد مبلغ فعلي',
 };
 
 const ADMINISTRATIVE_NOTICE =
@@ -242,6 +246,11 @@ export function FinanceWorkspace({
   const [expensesDirty, setExpensesDirty] = useState(false);
   const [expensesPending, setExpensesPending] = useState(false);
 
+  const [reversingTransaction, setReversingTransaction] = useState<TransactionDTO | null>(null);
+  const [reversalDirty, setReversalDirty] = useState(false);
+  const [reversalPending, setReversalPending] = useState(false);
+  const reversalTriggerRef = useRef<HTMLElement | null>(null);
+
   const [prevOverviewProps, setPrevOverviewProps] = useState({ initialOverview, lockedMatterId });
   if (
     prevOverviewProps.initialOverview !== initialOverview ||
@@ -320,7 +329,8 @@ export function FinanceWorkspace({
       frozenPaymentPayload !== null ||
       frozenDraftPayload !== null ||
       frozenApprovePayload !== null ||
-      expensesDirty
+      expensesDirty ||
+      reversalDirty
   );
 
   useLeaveGuard(
@@ -331,7 +341,8 @@ export function FinanceWorkspace({
       Boolean(frozenPaymentPayload) ||
       Boolean(frozenDraftPayload) ||
       Boolean(frozenApprovePayload) ||
-      expensesPending
+      expensesPending ||
+      reversalPending
   );
 
   const focusFirstErrorTarget = (errors: Record<string, string>) => {
@@ -2952,6 +2963,16 @@ export function FinanceWorkspace({
                             {tx.receiptNumber}
                           </bdi>
                         )}
+                        {tx.isReversed && (
+                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 text-xs font-bold">
+                            تم عكسه
+                          </span>
+                        )}
+                        {tx.kind === 'REVERSAL' && tx.reversalOfId && (
+                          <span className="px-2 py-0.5 rounded bg-slate-200 text-[#172A35] text-xs font-bold">
+                            قيد عكس دفتري
+                          </span>
+                        )}
                       </div>
                       <p className="text-[#4D606A] [overflow-wrap:anywhere]">
                         <span>{tx.description}</span>
@@ -2973,6 +2994,23 @@ export function FinanceWorkspace({
                           <>
                             <span aria-hidden="true"> • </span>
                             <span>السبب: {tx.reason}</span>
+                          </>
+                        )}
+                        {tx.isReversed && tx.reversedByDate && (
+                          <>
+                            <span aria-hidden="true"> • </span>
+                            <span className="text-amber-900 font-semibold">
+                              معكوس بتاريخ {formatCairoDateArabic(tx.reversedByDate)}
+                              {tx.reversedByReason ? ` (${tx.reversedByReason})` : ''}
+                            </span>
+                          </>
+                        )}
+                        {tx.reversalOfReceiptNumber && (
+                          <>
+                            <span aria-hidden="true"> • </span>
+                            <span>
+                              عكس للإيصال <bdi dir="ltr">{tx.reversalOfReceiptNumber}</bdi>
+                            </span>
                           </>
                         )}
                       </p>
@@ -3049,6 +3087,22 @@ export function FinanceWorkspace({
                           {tx.receiptNumber}
                         </bdi>
                       )}
+                      {tx.isReversed && (
+                        <span
+                          data-testid={`tx-reversed-badge-${tx.id}`}
+                          className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 text-xs font-bold"
+                        >
+                          تم عكسه
+                        </span>
+                      )}
+                      {tx.kind === 'REVERSAL' && tx.reversalOfId && (
+                        <span
+                          data-testid={`tx-is-reversal-badge-${tx.id}`}
+                          className="px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B] text-xs font-bold"
+                        >
+                          عكس تسجيل خاطئ
+                        </span>
+                      )}
                     </div>
                     <p className="text-[#4D606A] [overflow-wrap:anywhere]">
                       <span>{tx.description}</span>
@@ -3084,6 +3138,23 @@ export function FinanceWorkspace({
                           <span>السبب: {tx.reason}</span>
                         </>
                       )}
+                      {tx.isReversed && tx.reversedByDate && (
+                        <>
+                          <span aria-hidden="true"> • </span>
+                          <span className="text-amber-900 font-semibold">
+                            معكوس بتاريخ {formatCairoDateArabic(tx.reversedByDate)}
+                            {tx.reversedByReason ? ` (${tx.reversedByReason})` : ''}
+                          </span>
+                        </>
+                      )}
+                      {tx.reversalOfReceiptNumber && (
+                        <>
+                          <span aria-hidden="true"> • </span>
+                          <span>
+                            مرجع الإيصال الأصلي: <bdi dir="ltr">{tx.reversalOfReceiptNumber}</bdi>
+                          </span>
+                        </>
+                      )}
                     </p>
                   </div>
 
@@ -3105,6 +3176,24 @@ export function FinanceWorkspace({
                         <span>إعادة طباعة الإيصال</span>
                       </button>
                     )}
+                    {canWriteFinance &&
+                      !effectiveReadOnly &&
+                      tx.status === 'POSTED' &&
+                      tx.kind !== 'REVERSAL' &&
+                      !tx.isReversed && (
+                        <button
+                          type="button"
+                          data-testid={`open-reverse-tx-button-${tx.id}`}
+                          aria-label={`عكس تسجيل خاطئ للقيد ${tx.description}`}
+                          onClick={(e) => {
+                            reversalTriggerRef.current = e.currentTarget;
+                            setReversingTransaction(tx);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-amber-50 border border-amber-600/50 text-amber-900 text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                        >
+                          <span>عكس تسجيل خاطئ</span>
+                        </button>
+                      )}
                   </div>
                 </div>
               </div>
@@ -3233,6 +3322,20 @@ export function FinanceWorkspace({
                     <EgpAmount piastres={activeReceipt.amountPiastres} />
                   </dd>
                 </div>
+                {activeReceipt.isReversed && (
+                  <div
+                    data-testid="receipt-reversed-notice"
+                    className="p-2.5 rounded-[6px] bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-1"
+                  >
+                    <p className="font-bold">تنبيه: تم عكس القيد المرتبط بهذا الإيصال دفترياً</p>
+                    <p>
+                      {activeReceipt.reversalTransactionDate
+                        ? `تاريخ العكس: ${formatCairoDateArabic(activeReceipt.reversalTransactionDate)}`
+                        : 'تم ترحيل قيد عكس كامل'}
+                      {activeReceipt.reversalReason ? ` — السبب: ${activeReceipt.reversalReason}` : ''}
+                    </p>
+                  </div>
+                )}
                 {activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT' ? (
                   <>
                     <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
@@ -3408,6 +3511,34 @@ export function FinanceWorkspace({
                 )}
               </div>
         </AccessibleDialog>
+      )}
+
+      {reversingTransaction && (
+        <TransactionReversalDialog
+          transaction={reversingTransaction}
+          transactionKindLabel={TRANSACTION_KIND_LABELS[reversingTransaction.kind] || reversingTransaction.kind}
+          returnFocusRef={reversalTriggerRef}
+          onClose={() => {
+            setReversingTransaction(null);
+            setReversalDirty(false);
+            setReversalPending(false);
+          }}
+          onDirtyChange={setReversalDirty}
+          onPendingChange={setReversalPending}
+          onSuccess={(result: ReverseTransactionResult) => {
+            setReversingTransaction(null);
+            setReversalDirty(false);
+            setReversalPending(false);
+            setActionError(null);
+            setActionNotice(
+              'تم عكس التسجيل الخاطئ وترحيل قيد العكس الدفتري بنجاح دون أي صرف نقدي فعلي.'
+            );
+            void refreshOverview(result.originalTransaction.matterId ?? selectedMatterId);
+            if (loadedStatement?.scope.clientMatterPartyId) {
+              void handleLoadClientStatement(loadedStatement.scope.clientMatterPartyId);
+            }
+          }}
+        />
       )}
     </div>
   );

@@ -24,6 +24,8 @@ import {
   piastresToEgpDecimalString as piastresToEgpDirect,
 } from '@/lib/egp-money';
 import {
+  AlreadyReversedError,
+  ReversalBlockedError,
   applyLineToBucket,
   approveFeeAgreement,
   assertNotOfficeOperatingExpense,
@@ -40,9 +42,11 @@ import {
   FinanceValidationError,
   MAX_PIASTRE_AMOUNT,
   approveFeeAgreementSchema,
+  assertNoPartialReversalFields,
   explicitLedgerLineInputSchema,
   feeAllocationInputSchema,
   feeInstallmentInputSchema,
+  reverseTransactionSchema,
   formatEgpPiastres,
   getClientStatementSchema,
   listFinanceOverviewSchema,
@@ -1043,5 +1047,94 @@ describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding 
     expect(parseEgpDirect('١٥٬٠٠٠٫٥٠')).toBe(1500050n);
     expect(piastresToEgpDirect(1500050n)).toBe('15000.50');
     expect(formatEgpDirect(1500050n)).toBe('15,000.50 ج.م.');
+  });
+
+  it('validates reverseTransactionSchema, rejects partial-reversal fields, and maps T15a error codes to HTTP 409', () => {
+    const txId = crypto.randomUUID();
+
+    // Valid full reversal payload
+    const valid = reverseTransactionSchema.safeParse({
+      transactionId: txId,
+      transactionDate: '2026-12-06',
+      reason: 'قيد مكرر بالخطأ - لم يتم تحصيل المبلغ مرتين',
+      idempotencyKey: 't15a-rev-1',
+    });
+    expect(valid.success).toBe(true);
+
+    // Missing/whitespace reason rejected
+    expect(
+      reverseTransactionSchema.safeParse({
+        transactionId: txId,
+        reason: '   ',
+        idempotencyKey: 't15a-rev-empty-reason',
+      }).success
+    ).toBe(false);
+
+    // Unknown strict key rejected
+    expect(
+      reverseTransactionSchema.safeParse({
+        transactionId: txId,
+        reason: 'سبب صحيح',
+        idempotencyKey: 't15a-rev-extra',
+        unknownField: 'x',
+      }).success
+    ).toBe(false);
+
+    // Explicit pre-check helper rejects partial-reversal fields
+    for (const forbiddenKey of ['amountPiastres', 'partialAmountPiastres', 'amount', 'partial', 'partialAmount', 'lines']) {
+      expect(() =>
+        assertNoPartialReversalFields({
+          transactionId: txId,
+          reason: 'سبب صحيح',
+          idempotencyKey: `t15a-${forbiddenKey}`,
+          [forbiddenKey]: '1000',
+        })
+      ).toThrow(FinanceValidationError);
+    }
+
+    // postTransactionSchema continues rejecting REVERSAL
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'REVERSAL',
+        matterId: crypto.randomUUID(),
+        clientMatterPartyId: crypto.randomUUID(),
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '500000',
+        idempotencyKey: 't15a-post-rev',
+      }).success
+    ).toBe(false);
+
+    // Error mapping to 409
+    const alreadyErr = new AlreadyReversedError();
+    expect(financeError(alreadyErr)).toMatchObject({
+      success: false,
+      code: 'ALREADY_REVERSED',
+    });
+    expect(statusFromFinanceErrorCode('ALREADY_REVERSED')).toBe(409);
+
+    const blockedErr = new ReversalBlockedError('محظور', [
+      { code: 'HAS_UNRESOLVED_SETTLEMENTS', message: 'توجد تسويات' },
+    ]);
+    expect(financeError(blockedErr)).toMatchObject({
+      success: false,
+      code: 'REVERSAL_BLOCKED',
+    });
+    expect(statusFromFinanceErrorCode('REVERSAL_BLOCKED')).toBe(409);
+
+    // Synthetic ledger effect: 15,000 EGP fee + 5,000 EGP payment entered twice + 1 reversal => 10,000 EGP due, 5,000 EGP net cash
+    const bucket = emptyBucket();
+    applyLineToBucket(bucket, 'FEE_RECEIVABLE', 'DEBIT', 1_500_000n, 'FEE_CHARGE');
+    applyLineToBucket(bucket, 'CASH_CLEARING', 'DEBIT', 500_000n, 'FEE_PAYMENT');
+    applyLineToBucket(bucket, 'FEE_RECEIVABLE', 'CREDIT', 500_000n, 'FEE_PAYMENT');
+    applyLineToBucket(bucket, 'CASH_CLEARING', 'DEBIT', 500_000n, 'FEE_PAYMENT');
+    applyLineToBucket(bucket, 'FEE_RECEIVABLE', 'CREDIT', 500_000n, 'FEE_PAYMENT');
+    // Reversal of duplicate FEE_PAYMENT
+    applyLineToBucket(bucket, 'CASH_CLEARING', 'CREDIT', 500_000n, 'REVERSAL', 'FEE_PAYMENT');
+    applyLineToBucket(bucket, 'FEE_RECEIVABLE', 'DEBIT', 500_000n, 'REVERSAL', 'FEE_PAYMENT');
+
+    expect(bucket.feeReceivableDebit - bucket.feeReceivableCredit).toBe(1_000_000n);
+    expect(bucket.cashClearingDebit - bucket.cashClearingCredit).toBe(500_000n);
+    expect(bucket.feesCashCollected).toBe(500_000n);
   });
 });

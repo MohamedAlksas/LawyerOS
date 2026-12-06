@@ -2355,4 +2355,143 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       });
     }
   }, 120000);
+
+  it('upgrades from 20261206000000_code_review_hardening to 20261206010000_t15a_reversal_integrity_guards and enforces T15a DB guards', async () => {
+    const db = await createDedicatedTestDatabase();
+    try {
+      const migrationsDir = path.resolve(process.cwd(), 'prisma/migrations');
+      const priorMigrations = fs
+        .readdirSync(migrationsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name < '20261206010000_t15a_reversal_integrity_guards')
+        .map((d) => d.name)
+        .sort();
+
+      for (const mig of priorMigrations) {
+        const sql = fs.readFileSync(path.join(migrationsDir, mig, 'migration.sql'), 'utf-8');
+        await db.pool.query(sql);
+      }
+
+      const t15aSql = fs.readFileSync(
+        path.join(migrationsDir, '20261206010000_t15a_reversal_integrity_guards', 'migration.sql'),
+        'utf-8'
+      );
+      await db.pool.query(t15aSql);
+
+      // Verify unique partial index exists
+      const idxRes = await db.pool.query(
+        `SELECT indexname FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'money_line_tx_original_line_id_key'`
+      );
+      expect(idxRes.rows).toHaveLength(1);
+
+      // Seed user, party, matter, matter_party, accounts, and an ADVANCE_RECEIPT + ADVANCE_SPEND
+      const userId = crypto.randomUUID();
+      const partyId = crypto.randomUUID();
+      const matterId = crypto.randomUUID();
+      const mpId = crypto.randomUUID();
+      const advAcctId = crypto.randomUUID();
+      const cashAcctId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO public."user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "credentialVersion", "createdAt", "updatedAt")
+         VALUES ($1, 'محامي T15a', $2, true, 'OWNER', true, 1, NOW(), NOW())`,
+        [userId, `t15a.mig.${crypto.randomUUID().slice(0, 6)}@lawoffice.test`]
+      );
+      await db.pool.query(
+        `INSERT INTO public."party" (id, kind, name, "nameNormalized", "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, 'PERSON', 'موكل T15a', 'موكل t15a', NOW(), NOW(), $2, $2)`,
+        [partyId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."matter" (id, "fileCode", title, "titleNormalized", kind, status, "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, '2026/1501', 'ملف T15a', 'ملف t15a', 'LITIGATION', 'ACTIVE', NOW(), NOW(), $2, $2)`,
+        [matterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."matter_party" (id, "matterId", "partyId", role, "isPrimaryContact", "billingEnabled", "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, $2, $3, 'CLIENT', true, true, NOW(), NOW(), $4, $4)`,
+        [mpId, matterId, partyId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."money_account" (id, type, matter_id, client_matter_party_id, cash_method, currency)
+         VALUES ($1, 'CLIENT_ADVANCE', $2, $3, NULL, 'EGP'), ($4, 'CASH_CLEARING', NULL, NULL, 'CASH', 'EGP')`,
+        [advAcctId, matterId, mpId, cashAcctId]
+      );
+
+      const advRecTxId = crypto.randomUUID();
+      const advCreditLineId = crypto.randomUUID();
+      const advCashLineId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, posted_by_id, posted_at, created_by_id)
+         VALUES ($1, 'ADVANCE_RECEIPT', 'POSTED', CURRENT_DATE, 'EGP', 20000, 'CASH', 'عهدة', $2, $3, NOW(), $3)`,
+        [advRecTxId, matterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+         VALUES ($1, $2, $3, 'CREDIT', 20000, 'EGP', $4, $5), ($6, $2, $7, 'DEBIT', 20000, 'EGP', NULL, NULL)`,
+        [advCreditLineId, advRecTxId, advAcctId, matterId, mpId, advCashLineId, cashAcctId]
+      );
+
+      // 1. trg_money_line_integrity rejects mismatched amount_piastres on REVERSAL with original_line_id
+      const badRevTxId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, reversal_of_id, reason, posted_by_id, posted_at, created_by_id)
+         VALUES ($1, 'REVERSAL', 'DRAFT', CURRENT_DATE, 'EGP', 10000, 'CASH', 'عكس خاطئ', $2, $3, 'سبب', $4, NOW(), $4)`,
+        [badRevTxId, matterId, advRecTxId, userId]
+      );
+      await expect(
+        db.pool.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id, original_line_id)
+           VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5, $6)`,
+          [crypto.randomUUID(), badRevTxId, advAcctId, matterId, mpId, advCreditLineId]
+        )
+      ).rejects.toThrow(/must have exact original amount_piastres/);
+
+      // 2. trg_assert_posted_transaction_balanced rejects REVERSAL of consumed advance credit line
+      const spendTxId = crypto.randomUUID();
+      const spendAdvLineId = crypto.randomUUID();
+      const spendCashLineId = crypto.randomUUID();
+      await db.pool.query(
+        `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, posted_by_id, posted_at, created_by_id)
+         VALUES ($1, 'ADVANCE_SPEND', 'POSTED', CURRENT_DATE, 'EGP', 5000, 'CASH', 'صرف', $2, $3, NOW(), $3)`,
+        [spendTxId, matterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+         VALUES ($1, $2, $3, 'DEBIT', 5000, 'EGP', $4, $5), ($6, $2, $7, 'CREDIT', 5000, 'EGP', NULL, NULL)`,
+        [spendAdvLineId, spendTxId, advAcctId, matterId, mpId, spendCashLineId, cashAcctId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."advance_application" (id, advance_source_credit_line_id, advance_debit_line_id, target_line_id, amount_piastres, currency, created_by_id)
+         VALUES ($1, $2, $3, $4, 5000, 'EGP', $5)`,
+        [crypto.randomUUID(), advCreditLineId, spendAdvLineId, spendCashLineId, userId]
+      );
+
+      const client = await db.pool.connect();
+      let commitAttempted = false;
+      try {
+        await client.query('BEGIN');
+        const revAdvTxId = crypto.randomUUID();
+        await client.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, reversal_of_id, reason, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'REVERSAL', 'POSTED', CURRENT_DATE, 'EGP', 20000, 'CASH', 'عكس عهدة مستخدمة', $2, $3, 'سبب', $4, NOW(), $4)`,
+          [revAdvTxId, matterId, advRecTxId, userId]
+        );
+        await client.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id, original_line_id)
+           VALUES ($1, $2, $3, 'DEBIT', 20000, 'EGP', $4, $5, $6), ($7, $2, $8, 'CREDIT', 20000, 'EGP', NULL, NULL, $9)`,
+          [crypto.randomUUID(), revAdvTxId, advAcctId, matterId, mpId, advCreditLineId, crypto.randomUUID(), cashAcctId, advCashLineId]
+        );
+        commitAttempted = true;
+        await expect(client.query('COMMIT')).rejects.toThrow(/cannot reverse consumed advance credit line/i);
+      } finally {
+        if (!commitAttempted) {
+          await client.query('ROLLBACK').catch(() => {});
+        }
+        client.release();
+      }
+    } finally {
+      await db.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
+    }
+  }, 120000);
 });

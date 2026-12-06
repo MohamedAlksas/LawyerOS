@@ -23,6 +23,7 @@ import { allocateReceiptNumber } from './receipt-allocator';
 import {
   ADMINISTRATIVE_RECEIPT_NOTICE_AR,
   AlreadyPostedError,
+  AlreadyReversedError,
   ConcurrencyConflictError,
   DOCUMENTED_FUTURE_TRANSACTION_KINDS,
   EGP_CURRENCY,
@@ -32,12 +33,14 @@ import {
   InsufficientAdvanceError,
   MatterArchivedError,
   NotFoundError,
+  ReversalBlockedError,
   SUPPORTED_FINANCE_TRANSACTION_KINDS,
   ScopeMismatchError,
   UnauthorizedError,
   UnsupportedTransactionKindError,
   UnsupportedTransitionError,
   approveFeeAgreementSchema,
+  assertNoPartialReversalFields,
   formatEgpPiastres,
   getClientStatementSchema,
   listExpensesSchema,
@@ -48,6 +51,7 @@ import {
   postExpenseReimbursementSchema,
   postFeePaymentSchema,
   postReimbursableExpenseSchema,
+  reverseTransactionSchema,
   saveFeeAgreementDraftSchema,
   type AdvanceApplicationDTO,
   type ApproveFeeAgreementInput,
@@ -80,6 +84,10 @@ import {
   type PostTransactionResult,
   type ReceiptDTO,
   type ReceiptHeaderSnapshot,
+  type ReversalBlockerDTO,
+  type ReversalPreviewDTO,
+  type ReverseTransactionInput,
+  type ReverseTransactionResult,
   type SaveFeeAgreementDraftInput,
   type SelectableFinanceMatterDTO,
   type TransactionDTO,
@@ -580,7 +588,23 @@ async function loadTransactionsDTO(
       matter: { select: { fileCode: true, title: true, status: true, archivedAt: true } },
       payerParty: { select: { name: true } },
       receipt: { select: { id: true, receiptNumber: true } },
-      reversedBy: { select: { id: true, status: true, kind: true } },
+      reversalOf: {
+        select: {
+          id: true,
+          kind: true,
+          description: true,
+          receipt: { select: { receiptNumber: true } },
+        },
+      },
+      reversedBy: {
+        select: {
+          id: true,
+          status: true,
+          kind: true,
+          transactionDate: true,
+          reason: true,
+        },
+      },
       expenses: {
         include: {
           matter: { select: { fileCode: true, title: true } },
@@ -643,6 +667,7 @@ async function loadTransactionsDTO(
       currency: EGP_CURRENCY,
       matterId: l.matterId,
       clientMatterPartyId: l.clientMatterPartyId,
+      originalLineId: l.originalLineId,
       description: l.description,
     }));
 
@@ -661,6 +686,8 @@ async function loadTransactionsDTO(
           amountPiastres: a.amountPiastres.toString(),
           currency: EGP_CURRENCY,
           action: a.action,
+          releasesAllocationId: a.releasesAllocationId,
+          adjustmentTransactionId: a.adjustmentTransactionId,
           createdAt: a.createdAt.toISOString(),
         };
       })
@@ -706,6 +733,8 @@ async function loadTransactionsDTO(
         targetLineId: app.targetLineId,
         amountPiastres: app.amountPiastres.toString(),
         currency: EGP_CURRENCY,
+        reversalOfId: app.reversalOfId,
+        reversalTransactionId: app.reversalTransactionId,
         createdAt: app.createdAt.toISOString(),
       }))
     );
@@ -735,6 +764,16 @@ async function loadTransactionsDTO(
       advanceApplications,
       receiptId: row.receipt?.id ?? null,
       receiptNumber: row.receipt?.receiptNumber ?? null,
+      reversalOfId: row.reversalOfId,
+      reversalOfKind: row.reversalOf?.kind ?? null,
+      reversalOfDescription: row.reversalOf?.description ?? null,
+      reversalOfReceiptNumber: row.reversalOf?.receipt?.receiptNumber ?? null,
+      isReversed: isTxReversed,
+      reversedById: isTxReversed ? row.reversedBy!.id : null,
+      reversedByDate: isTxReversed
+        ? (formatUtcDateToIsoDate(row.reversedBy!.transactionDate) ?? null)
+        : null,
+      reversedByReason: isTxReversed ? row.reversedBy!.reason : null,
     };
   });
 }
@@ -750,6 +789,15 @@ function mapReceiptToDTO(row: {
   issuedAt: Date;
   issuedById: string;
   headerSnapshot: Prisma.JsonValue;
+  transaction?: {
+    reversedBy?: {
+      id: string;
+      status: string;
+      kind: string;
+      transactionDate: Date;
+      reason: string | null;
+    } | null;
+  } | null;
 }): ReceiptDTO {
   const rawSnapshot =
     row.headerSnapshot && typeof row.headerSnapshot === 'object' && !Array.isArray(row.headerSnapshot)
@@ -761,6 +809,12 @@ function mapReceiptToDTO(row: {
       ? (rawSnapshot.allocations as ReceiptHeaderSnapshot['allocations'])
       : [],
   };
+
+  const rev =
+    row.transaction?.reversedBy?.status === 'POSTED' &&
+    row.transaction?.reversedBy?.kind === 'REVERSAL'
+      ? row.transaction.reversedBy
+      : null;
 
   return {
     id: row.id,
@@ -775,6 +829,10 @@ function mapReceiptToDTO(row: {
     issuedById: row.issuedById,
     headerSnapshot,
     administrativeNotice: ADMINISTRATIVE_RECEIPT_NOTICE_AR,
+    isReversed: rev !== null,
+    reversalTransactionId: rev?.id ?? null,
+    reversalTransactionDate: rev ? (formatUtcDateToIsoDate(rev.transactionDate) ?? null) : null,
+    reversalReason: rev?.reason ?? null,
   };
 }
 
@@ -5046,6 +5104,21 @@ export async function getReceipt(
 
   const receipt = await prisma.receipt.findUnique({
     where: { id: validId },
+    include: {
+      transaction: {
+        select: {
+          reversedBy: {
+            select: {
+              id: true,
+              status: true,
+              kind: true,
+              transactionDate: true,
+              reason: true,
+            },
+          },
+        },
+      },
+    },
   });
   if (!receipt) {
     throw new NotFoundError('إيصال التحصيل المطلوب غير موجود.');
@@ -5060,6 +5133,746 @@ export async function reprintReceipt(
   options?: FinanceExecutionOptions
 ): Promise<ReceiptDTO> {
   return getReceipt(actor, receiptId, options);
+}
+
+interface ReversalCandidateLoaded {
+  id: string;
+  kind: TransactionDTO['kind'];
+  status: TransactionDTO['status'];
+  transactionDate: Date;
+  totalAmountPiastres: bigint;
+  paymentMethod: PaymentMethod | null;
+  reference: string | null;
+  description: string;
+  matterId: string | null;
+  payerPartyId: string | null;
+  payeePartyId: string | null;
+  matter: {
+    id: string;
+    fileCode: string;
+    title: string;
+    archivedAt: Date | null;
+  } | null;
+  receipt: { id: string; receiptNumber: string } | null;
+  refundOf: { kind: TransactionDTO['kind'] } | null;
+  reversedBy: { id: string; status: TransactionDTO['status']; kind: TransactionDTO['kind'] } | null;
+  refunds: Array<{
+    id: string;
+    status: TransactionDTO['status'];
+    reversedBy: { id: string; status: TransactionDTO['status']; kind: TransactionDTO['kind'] } | null;
+  }>;
+  lines: Array<{
+    id: string;
+    accountId: string;
+    side: 'DEBIT' | 'CREDIT';
+    amountPiastres: bigint;
+    matterId: string | null;
+    clientMatterPartyId: string | null;
+    description: string | null;
+    account: { type: MoneyAccountType };
+    receivableAllocations: Array<{
+      id: string;
+      action: 'APPLY' | 'RELEASE';
+      amountPiastres: bigint;
+      adjustmentTransaction: {
+        kind: TransactionDTO['kind'];
+        reversedBy: { status: TransactionDTO['status']; kind: TransactionDTO['kind'] } | null;
+      } | null;
+    }>;
+    settlementAllocations: Array<{
+      id: string;
+      action: 'APPLY' | 'RELEASE';
+      amountPiastres: bigint;
+      receivableLineId: string;
+      settlementLineId: string;
+      releasesAllocationId: string | null;
+      adjustmentTransaction: {
+        kind: TransactionDTO['kind'];
+        reversedBy: { status: TransactionDTO['status']; kind: TransactionDTO['kind'] } | null;
+      } | null;
+    }>;
+    advanceSourceApplications: Array<{
+      id: string;
+      amountPiastres: bigint;
+      reversalOfId: string | null;
+    }>;
+    advanceDebitApplications: Array<{
+      id: string;
+      advanceSourceCreditLineId: string;
+      advanceDebitLineId: string;
+      targetLineId: string;
+      amountPiastres: bigint;
+      reversalOfId: string | null;
+      reversedBy: { id: string } | null;
+    }>;
+  }>;
+}
+
+async function loadReversalCandidate(
+  tx: Prisma.TransactionClient,
+  transactionId: string
+): Promise<ReversalCandidateLoaded | null> {
+  return tx.moneyTransaction.findUnique({
+    where: { id: transactionId },
+    select: {
+      id: true,
+      kind: true,
+      status: true,
+      transactionDate: true,
+      totalAmountPiastres: true,
+      paymentMethod: true,
+      reference: true,
+      description: true,
+      matterId: true,
+      payerPartyId: true,
+      payeePartyId: true,
+      matter: {
+        select: { id: true, fileCode: true, title: true, archivedAt: true },
+      },
+      receipt: { select: { id: true, receiptNumber: true } },
+      refundOf: { select: { kind: true } },
+      reversedBy: { select: { id: true, status: true, kind: true } },
+      refunds: {
+        select: {
+          id: true,
+          status: true,
+          reversedBy: { select: { id: true, status: true, kind: true } },
+        },
+      },
+      lines: {
+        select: {
+          id: true,
+          accountId: true,
+          side: true,
+          amountPiastres: true,
+          matterId: true,
+          clientMatterPartyId: true,
+          description: true,
+          account: { select: { type: true } },
+          receivableAllocations: {
+            select: {
+              id: true,
+              action: true,
+              amountPiastres: true,
+              adjustmentTransaction: {
+                select: {
+                  kind: true,
+                  reversedBy: { select: { status: true, kind: true } },
+                },
+              },
+            },
+          },
+          settlementAllocations: {
+            select: {
+              id: true,
+              action: true,
+              amountPiastres: true,
+              receivableLineId: true,
+              settlementLineId: true,
+              releasesAllocationId: true,
+              adjustmentTransaction: {
+                select: {
+                  kind: true,
+                  reversedBy: { select: { status: true, kind: true } },
+                },
+              },
+            },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          },
+          advanceSourceApplications: {
+            select: {
+              id: true,
+              amountPiastres: true,
+              reversalOfId: true,
+            },
+          },
+          advanceDebitApplications: {
+            select: {
+              id: true,
+              advanceSourceCreditLineId: true,
+              advanceDebitLineId: true,
+              targetLineId: true,
+              amountPiastres: true,
+              reversalOfId: true,
+              reversedBy: { select: { id: true } },
+            },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          },
+        },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      },
+    },
+  });
+}
+
+function isReversedRefundRelease(alloc: {
+  action: 'APPLY' | 'RELEASE';
+  adjustmentTransaction: {
+    kind: TransactionDTO['kind'];
+    reversedBy: { status: TransactionDTO['status']; kind: TransactionDTO['kind'] } | null;
+  } | null;
+}): boolean {
+  return (
+    alloc.action === 'RELEASE' &&
+    alloc.adjustmentTransaction?.kind === 'REFUND' &&
+    alloc.adjustmentTransaction.reversedBy?.status === 'POSTED' &&
+    alloc.adjustmentTransaction.reversedBy?.kind === 'REVERSAL'
+  );
+}
+
+function computeActiveSettlementAllocationsToRelease(orig: ReversalCandidateLoaded): Array<{
+  applyAllocationId: string;
+  receivableLineId: string;
+  settlementLineId: string;
+  remainingPiastres: bigint;
+}> {
+  const result: Array<{
+    applyAllocationId: string;
+    receivableLineId: string;
+    settlementLineId: string;
+    remainingPiastres: bigint;
+  }> = [];
+
+  for (const line of orig.lines) {
+    if (
+      (line.account.type !== 'FEE_RECEIVABLE' && line.account.type !== 'EXPENSE_RECEIVABLE') ||
+      line.side !== 'CREDIT'
+    ) {
+      continue;
+    }
+    const releasedByTarget = new Map<string, bigint>();
+    for (const a of line.settlementAllocations) {
+      if (a.action === 'RELEASE' && a.releasesAllocationId && !isReversedRefundRelease(a)) {
+        releasedByTarget.set(
+          a.releasesAllocationId,
+          (releasedByTarget.get(a.releasesAllocationId) ?? 0n) + a.amountPiastres
+        );
+      }
+    }
+    for (const a of line.settlementAllocations) {
+      if (a.action !== 'APPLY') continue;
+      const released = releasedByTarget.get(a.id) ?? 0n;
+      const remaining = a.amountPiastres - released;
+      if (remaining > 0n) {
+        result.push({
+          applyAllocationId: a.id,
+          receivableLineId: a.receivableLineId,
+          settlementLineId: a.settlementLineId,
+          remainingPiastres: remaining,
+        });
+      }
+    }
+  }
+  return result;
+}
+
+function evaluateReversalBlockers(orig: ReversalCandidateLoaded): ReversalBlockerDTO[] {
+  const blockers: ReversalBlockerDTO[] = [];
+
+  if (orig.status !== 'POSTED') {
+    blockers.push({
+      code: 'DRAFT_TRANSACTION',
+      message: 'لا يمكن عكس قيد مالي في حالة المسودة؛ التعديل أو الإلغاء يتم قبل الترحيل فقط.',
+    });
+  }
+
+  if (orig.kind === 'REVERSAL') {
+    blockers.push({
+      code: 'CANNOT_REVERSE_REVERSAL',
+      message: 'لا يمكن عكس قيد عكس محاسبي.',
+    });
+  }
+
+  if (orig.reversedBy && orig.reversedBy.status === 'POSTED') {
+    blockers.push({
+      code: 'ALREADY_REVERSED',
+      message: 'تم عكس هذا السجل المالي بالكامل مسبقاً ولا يمكن عكسه مرة أخرى.',
+    });
+  }
+
+  if (orig.matter?.archivedAt) {
+    blockers.push({
+      code: 'MATTER_ARCHIVED',
+      message: 'ملف القضية مؤرشف؛ يجب إعادة فتح الملف أولاً قبل تسجيل أي عكس مالي.',
+    });
+  }
+
+  const hasActiveRefund = orig.refunds.some(
+    (r) =>
+      r.status === 'POSTED' &&
+      !(r.reversedBy?.status === 'POSTED' && r.reversedBy?.kind === 'REVERSAL')
+  );
+  if (hasActiveRefund) {
+    blockers.push({
+      code: 'HAS_LATER_REFUND',
+      message: 'توجد عمليات رد مبلغ فعلي لاحقة مرتبطة بهذا السجل، مما يمنع العكس الكامل المباشر.',
+    });
+  }
+
+  let hasUnresolvedSettlements = false;
+  for (const line of orig.lines) {
+    if (
+      (line.account.type === 'FEE_RECEIVABLE' || line.account.type === 'EXPENSE_RECEIVABLE') &&
+      line.side === 'DEBIT'
+    ) {
+      let net = 0n;
+      for (const a of line.receivableAllocations) {
+        if (isReversedRefundRelease(a)) continue;
+        net += a.action === 'APPLY' ? a.amountPiastres : -a.amountPiastres;
+      }
+      if (net > 0n) {
+        hasUnresolvedSettlements = true;
+        break;
+      }
+    }
+  }
+  if (hasUnresolvedSettlements) {
+    blockers.push({
+      code: 'HAS_UNRESOLVED_SETTLEMENTS',
+      message: 'توجد تسويات أو مدفوعات مخصصة على هذا المستحق يجب عكسها أولاً قبل عكس القيد الأصلي.',
+    });
+  }
+
+  let hasConsumedAdvance = false;
+  for (const line of orig.lines) {
+    if (line.account.type === 'CLIENT_ADVANCE' && line.side === 'CREDIT') {
+      let netUsed = 0n;
+      for (const app of line.advanceSourceApplications) {
+        netUsed += app.reversalOfId === null ? app.amountPiastres : -app.amountPiastres;
+      }
+      if (netUsed > 0n) {
+        hasConsumedAdvance = true;
+        break;
+      }
+    }
+  }
+  if (hasConsumedAdvance) {
+    blockers.push({
+      code: 'ADVANCE_CONSUMED',
+      message: 'تم استخدام جزء أو كل هذه الدفعة المقدمة في مصروفات أو تسويات؛ يجب عكس عمليات الصرف/التحويل أولاً.',
+    });
+  }
+
+  return blockers;
+}
+
+export async function getTransactionReversalPreview(
+  actor: Actor,
+  transactionId: string,
+  options?: FinanceExecutionOptions
+): Promise<ReversalPreviewDTO> {
+  assertActorAuthorized(actor, 'READ_FINANCE');
+  const validId = assertValidUuid(transactionId, 'السجل المالي');
+  const prisma = getDb(options);
+
+  return prisma.$transaction(
+    async (tx) => {
+      const orig = await loadReversalCandidate(tx, validId);
+      if (!orig) {
+        throw new NotFoundError('السجل المالي المطلوب غير موجود.');
+      }
+
+      const blockers = evaluateReversalBlockers(orig);
+      const allocsToRelease = computeActiveSettlementAllocationsToRelease(orig);
+      const releasedAllocationTotal = allocsToRelease.reduce(
+        (sum, a) => sum + a.remainingPiastres,
+        0n
+      );
+
+      const activeAdvanceApps = orig.lines.flatMap((l) =>
+        l.account.type === 'CLIENT_ADVANCE' && l.side === 'DEBIT'
+          ? l.advanceDebitApplications.filter((app) => app.reversalOfId === null && !app.reversedBy)
+          : []
+      );
+
+      let beforeBalances: FinanceBalanceBreakdown | null = null;
+      let afterBalances: FinanceBalanceBreakdown | null = null;
+
+      if (orig.matterId) {
+        const postedLines = await tx.moneyLine.findMany({
+          where: {
+            transaction: { status: 'POSTED' },
+            OR: [{ matterId: orig.matterId }, { transaction: { matterId: orig.matterId } }],
+          },
+          include: {
+            account: { select: { type: true } },
+            transaction: {
+              select: {
+                kind: true,
+                reversalOf: {
+                  select: {
+                    kind: true,
+                    refundOf: { select: { kind: true } },
+                  },
+                },
+              },
+            },
+          },
+        });
+
+        const beforeBucket = emptyBucket();
+        const afterBucket = emptyBucket();
+        for (const pl of postedLines) {
+          applyLineToBucket(
+            beforeBucket,
+            pl.account.type,
+            pl.side,
+            pl.amountPiastres,
+            pl.transaction.kind,
+            pl.transaction.reversalOf?.kind,
+            pl.transaction.reversalOf?.refundOf?.kind
+          );
+          applyLineToBucket(
+            afterBucket,
+            pl.account.type,
+            pl.side,
+            pl.amountPiastres,
+            pl.transaction.kind,
+            pl.transaction.reversalOf?.kind,
+            pl.transaction.reversalOf?.refundOf?.kind
+          );
+        }
+
+        if (orig.status === 'POSTED') {
+          for (const ol of orig.lines) {
+            const oppositeSide = ol.side === 'DEBIT' ? 'CREDIT' : 'DEBIT';
+            applyLineToBucket(
+              afterBucket,
+              ol.account.type,
+              oppositeSide,
+              ol.amountPiastres,
+              'REVERSAL',
+              orig.kind,
+              orig.refundOf?.kind
+            );
+          }
+        }
+
+        beforeBalances = bucketToBreakdown(beforeBucket);
+        afterBalances = bucketToBreakdown(afterBucket);
+      }
+
+      const formattedAmount = formatEgpPiastres(orig.totalAmountPiastres);
+      const effectParts = [
+        `سيتم إنشاء قيد عكس محاسبي كامل بقيمة ${formattedAmount} لتصحيح السجل الدفتري فقط دون أي صرف نقدي فعلي.`,
+      ];
+      if (allocsToRelease.length > 0) {
+        effectParts.push(
+          `سيتم تحرير ${allocsToRelease.length} تخصيص/تخصيصات بقيمة إجمالية ${formatEgpPiastres(releasedAllocationTotal)} وإعادة فتح المستحق المقابل.`
+        );
+      }
+      if (activeAdvanceApps.length > 0) {
+        effectParts.push(
+          `سيتم عكس ${activeAdvanceApps.length} استخدام/استخدامات للدفعة المقدمة واستعادة رصيدها المتاح.`
+        );
+      }
+
+      return {
+        transactionId: orig.id,
+        canReverse: blockers.length === 0,
+        isLedgerCorrectionOnly: true,
+        blockers,
+        originalKind: orig.kind,
+        originalDate: formatUtcDateToIsoDate(orig.transactionDate) ?? '',
+        originalDescription: orig.description,
+        totalAmountPiastres: orig.totalAmountPiastres.toString(),
+        currency: EGP_CURRENCY,
+        receiptNumber: orig.receipt?.receiptNumber ?? null,
+        matterId: orig.matterId,
+        matterFileCode: orig.matter?.fileCode ?? null,
+        matterTitle: orig.matter?.title ?? null,
+        releasedAllocationCount: allocsToRelease.length,
+        releasedAllocationTotalPiastres: releasedAllocationTotal.toString(),
+        reversedAdvanceApplicationCount: activeAdvanceApps.length,
+        effectSummaryAr: effectParts.join(' '),
+        beforeBalances,
+        afterBalances,
+      };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }
+  );
+}
+
+export async function reverseTransaction(
+  actor: Actor,
+  rawInput: ReverseTransactionInput,
+  options?: FinanceExecutionOptions
+): Promise<ReverseTransactionResult> {
+  assertActorAuthorized(actor, 'WRITE_FINANCE');
+  assertNoPartialReversalFields(rawInput);
+
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    throw new FinanceValidationError('بيانات طلب العكس المالي غير صالحة.');
+  }
+
+  const parsed = reverseTransactionSchema.safeParse(rawInput);
+  if (!parsed.success) {
+    throw new FinanceValidationError('بيانات عكس السجل المالي غير صالحة.', formatZodIssues(parsed.error));
+  }
+
+  const input = parsed.data;
+  const txDateStr = input.transactionDate ?? getCairoTodayDateString();
+  const txDate = parseCalendarDateToUtcDate(txDateStr);
+  if (!txDate) {
+    throw new FinanceValidationError('تاريخ قيد العكس غير صالح.');
+  }
+  const prisma = getDb(options);
+  const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+
+  const idempotencyPayload = {
+    transactionId: input.transactionId,
+    transactionDate: txDateStr,
+    reason: input.reason,
+  };
+
+  return runFinanceCommand<ReverseTransactionResult>(
+    prisma,
+    {
+      actorId: actor.id,
+      commandType: 'reverseTransaction',
+      key: input.idempotencyKey,
+      payload: idempotencyPayload,
+    },
+    async (tx, idempotencyRecordId) => {
+      // Non-locking scope discovery
+      const scopeRow = await tx.moneyTransaction.findUnique({
+        where: { id: input.transactionId },
+        select: { id: true, matterId: true },
+      });
+      if (!scopeRow) {
+        throw new NotFoundError('السجل المالي المطلوب غير موجود.');
+      }
+
+      // Strict lock order: matter -> original money_transaction -> original money_lines -> money_accounts
+      if (scopeRow.matterId) {
+        await tx.$queryRaw`
+          SELECT "id"
+          FROM "matter"
+          WHERE "id" = ${scopeRow.matterId}
+          FOR UPDATE
+        `;
+      }
+
+      await tx.$queryRaw`
+        SELECT "id"
+        FROM "money_transaction"
+        WHERE "id" = ${input.transactionId}
+        FOR UPDATE
+      `;
+
+      const orig = await loadReversalCandidate(tx, input.transactionId);
+      if (!orig) {
+        throw new NotFoundError('السجل المالي المطلوب غير موجود.');
+      }
+
+      if (orig.reversedBy && orig.reversedBy.status === 'POSTED') {
+        throw new AlreadyReversedError();
+      }
+
+      const lineIds = orig.lines.map((l) => l.id).sort();
+      if (lineIds.length > 0) {
+        await tx.$queryRaw`
+          SELECT "id"
+          FROM "money_line"
+          WHERE "id" = ANY(${lineIds}::text[])
+          ORDER BY "id" ASC
+          FOR NO KEY UPDATE
+        `;
+      }
+
+      const accountIds = Array.from(new Set(orig.lines.map((l) => l.accountId))).sort();
+      if (accountIds.length > 0) {
+        await tx.$queryRaw`
+          SELECT "id"
+          FROM "money_account"
+          WHERE "id" = ANY(${accountIds}::text[])
+          ORDER BY "id" ASC
+          FOR NO KEY UPDATE
+        `;
+      }
+
+      const blockers = evaluateReversalBlockers(orig);
+      if (blockers.length > 0) {
+        throw new ReversalBlockedError(blockers[0].message, blockers);
+      }
+
+      const postedAt = new Date();
+      let reversalTx: { id: string };
+      try {
+        reversalTx = await tx.moneyTransaction.create({
+          data: {
+            kind: 'REVERSAL',
+            status: 'POSTED',
+            transactionDate: txDate,
+            currency: EGP_CURRENCY,
+            totalAmountPiastres: orig.totalAmountPiastres,
+            paymentMethod: orig.paymentMethod,
+            reference: orig.reference,
+            description: `عكس قيد: ${orig.description}`,
+            matterId: orig.matterId,
+            payerPartyId: orig.payerPartyId,
+            payeePartyId: orig.payeePartyId,
+            idempotencyRecordId,
+            postedById: actor.id,
+            postedAt,
+            reversalOfId: orig.id,
+            refundOfId: null,
+            reason: input.reason,
+            createdById: actor.id,
+          },
+          select: { id: true },
+        });
+      } catch (err) {
+        if (
+          err instanceof Prisma.PrismaClientKnownRequestError &&
+          err.code === 'P2002'
+        ) {
+          throw new AlreadyReversedError();
+        }
+        throw err;
+      }
+
+      // Insert exact opposite MoneyLine rows referencing originalLineId
+      for (const origLine of orig.lines) {
+        await tx.moneyLine.create({
+          data: {
+            transactionId: reversalTx.id,
+            accountId: origLine.accountId,
+            side: origLine.side === 'DEBIT' ? 'CREDIT' : 'DEBIT',
+            amountPiastres: origLine.amountPiastres,
+            currency: EGP_CURRENCY,
+            matterId: origLine.matterId,
+            clientMatterPartyId: origLine.clientMatterPartyId,
+            originalLineId: origLine.id,
+            description: origLine.description,
+          },
+        });
+      }
+
+      if (options?.simulateAllocationFailure) {
+        throw new Error('Simulated allocation release failure for T15a atomicity test');
+      }
+
+      // Release active allocations on original settlement lines
+      const allocsToRelease = computeActiveSettlementAllocationsToRelease(orig);
+      for (const alloc of allocsToRelease) {
+        await tx.moneyAllocation.create({
+          data: {
+            settlementLineId: alloc.settlementLineId,
+            receivableLineId: alloc.receivableLineId,
+            amountPiastres: alloc.remainingPiastres,
+            currency: EGP_CURRENCY,
+            action: 'RELEASE',
+            releasesAllocationId: alloc.applyAllocationId,
+            adjustmentTransactionId: reversalTx.id,
+            createdById: actor.id,
+          },
+        });
+      }
+
+      // Compensate active AdvanceApplication rows on original CLIENT_ADVANCE DEBIT lines
+      for (const origLine of orig.lines) {
+        if (origLine.account.type !== 'CLIENT_ADVANCE' || origLine.side !== 'DEBIT') {
+          continue;
+        }
+        for (const app of origLine.advanceDebitApplications) {
+          if (app.reversalOfId !== null || app.reversedBy) continue;
+          await tx.advanceApplication.create({
+            data: {
+              advanceSourceCreditLineId: app.advanceSourceCreditLineId,
+              advanceDebitLineId: app.advanceDebitLineId,
+              targetLineId: app.targetLineId,
+              amountPiastres: app.amountPiastres,
+              currency: EGP_CURRENCY,
+              reversalOfId: app.id,
+              reversalTransactionId: reversalTx.id,
+              createdById: actor.id,
+            },
+          });
+        }
+      }
+
+      await recordAuditEvent(
+        tx,
+        {
+          userId: actor.id,
+          action: 'FINANCE_TRANSACTION_REVERSED',
+          entityType: 'MoneyTransaction',
+          entityId: reversalTx.id,
+          reason: input.reason,
+          changedFields: {
+            reversalOfId: orig.id,
+            originalKind: orig.kind,
+            matterId: orig.matterId,
+            totalAmountPiastres: orig.totalAmountPiastres.toString(),
+            releasedAllocationCount: allocsToRelease.length,
+          },
+        },
+        { simulateFailure: options?.simulateFailure }
+      );
+
+      const loaded = await loadTransactionsDTO(
+        tx,
+        { id: { in: [reversalTx.id, orig.id] } },
+        undefined,
+        { canReadDocuments }
+      );
+      const reversalDTO = loaded.find((t) => t.id === reversalTx.id);
+      const originalDTO = loaded.find((t) => t.id === orig.id);
+      if (!reversalDTO || !originalDTO) {
+        throw new NotFoundError('تعذر تحميل بيانات القيد العكسي بعد ترحيله.');
+      }
+
+      const matterSummary = orig.matterId
+        ? await computeMatterFinanceSummaryInternal(tx, orig.matterId, canReadDocuments)
+        : null;
+
+      return {
+        value: {
+          reversalTransaction: reversalDTO,
+          originalTransaction: originalDTO,
+          matterSummary,
+        },
+        resultType: 'MoneyTransaction',
+        resultId: reversalTx.id,
+        resultPayload: {
+          reversalTransactionId: reversalTx.id,
+          originalTransactionId: orig.id,
+          matterId: orig.matterId,
+        },
+      };
+    },
+    async (tx, resultId, resultPayload) => {
+      const payloadObj =
+        resultPayload && typeof resultPayload === 'object' && !Array.isArray(resultPayload)
+          ? (resultPayload as Record<string, unknown>)
+          : {};
+      const originalId =
+        typeof payloadObj.originalTransactionId === 'string'
+          ? payloadObj.originalTransactionId
+          : input.transactionId;
+      const loaded = await loadTransactionsDTO(
+        tx,
+        { id: { in: [resultId, originalId] } },
+        undefined,
+        { canReadDocuments }
+      );
+      const reversalDTO = loaded.find((t) => t.id === resultId);
+      const originalDTO = loaded.find((t) => t.id === originalId);
+      if (!reversalDTO || !originalDTO) {
+        throw new NotFoundError('تعذر استرجاع نتيجة عكس السجل المالي.');
+      }
+      const matterId = reversalDTO.matterId ?? originalDTO.matterId;
+      const matterSummary = matterId
+        ? await computeMatterFinanceSummaryInternal(tx, matterId, canReadDocuments)
+        : null;
+      return {
+        reversalTransaction: reversalDTO,
+        originalTransaction: originalDTO,
+        matterSummary,
+      };
+    }
+  );
 }
 
 export async function updatePostedTransaction(

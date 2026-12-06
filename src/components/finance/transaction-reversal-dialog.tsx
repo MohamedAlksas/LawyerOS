@@ -1,0 +1,449 @@
+'use client';
+
+import React, { useEffect, useRef, useState } from 'react';
+import type {
+  ReversalPreviewDTO,
+  ReverseTransactionInput,
+  ReverseTransactionResult,
+  TransactionDTO,
+} from '@/modules/finance/finance-types';
+import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
+import { formatEgpPiastres } from '@/lib/egp-money';
+import {
+  AccessibleDialog,
+  AccessibleDialogDescription,
+  AccessibleDialogTitle,
+} from '@/components/accessible-dialog';
+import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
+
+function createClientIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function EgpReadOnly({ piastres }: { piastres: string }) {
+  return <bdi dir="ltr">{formatEgpPiastres(piastres)}</bdi>;
+}
+
+export interface TransactionReversalDialogProps {
+  transaction: TransactionDTO;
+  transactionKindLabel: string;
+  returnFocusRef: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+  onSuccess: (result: ReverseTransactionResult) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onPendingChange?: (pending: boolean) => void;
+}
+
+export function TransactionReversalDialog({
+  transaction,
+  transactionKindLabel,
+  returnFocusRef,
+  onClose,
+  onSuccess,
+  onDirtyChange,
+  onPendingChange,
+}: TransactionReversalDialogProps) {
+  const [preview, setPreview] = useState<ReversalPreviewDTO | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(true);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const [transactionDate, setTransactionDate] = useState(() => getCairoTodayDateString());
+  const [reason, setReason] = useState('');
+  const [fieldError, setFieldError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [frozenPayload, setFrozenPayload] = useState<ReverseTransactionInput | null>(null);
+
+  const submittingRef = useRef(false);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const reasonInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const dirty = Boolean(reason.trim() || frozenPayload !== null);
+    onDirtyChange?.(dirty);
+  }, [reason, frozenPayload, onDirtyChange]);
+
+  useEffect(() => {
+    onPendingChange?.(isSubmitting || frozenPayload !== null);
+  }, [isSubmitting, frozenPayload, onPendingChange]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`/api/finance/transactions/${encodeURIComponent(transaction.id)}/reversal-preview`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => null)) as
+          | { success: true; data: ReversalPreviewDTO }
+          | { success: false; error?: string }
+          | null;
+        if (!res.ok || !body || !body.success) {
+          throw new Error(
+            (body && !body.success && body.error) || 'تعذر تحميل معاينة العكس المحاسبي.'
+          );
+        }
+        setPreview(body.data);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setPreviewError(
+          err instanceof Error ? err.message : 'تعذر تحميل معاينة العكس المحاسبي.'
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setPreviewLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [transaction.id]);
+
+  const executeReversal = async (payload: ReverseTransactionInput) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    setFieldError(null);
+
+    try {
+      const res = await fetch(
+        `/api/finance/transactions/${encodeURIComponent(payload.transactionId)}/reverse`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(payload),
+        }
+      );
+
+      type ReversalApiResponse =
+        | { success: true; data: ReverseTransactionResult }
+        | { success: false; error?: string; code?: string; fieldErrors?: Record<string, string> };
+      let body: ReversalApiResponse | null = null;
+      try {
+        body = (await res.json()) as ReversalApiResponse;
+      } catch {
+        body = null;
+      }
+
+      if (!res.ok || !body) {
+        const errCode = body && !body.success ? body.code : undefined;
+        if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
+          setFrozenPayload(payload);
+          setSubmitError(
+            'انتهت مهلة الاتصال أو لم يصل تأكيد من الخادم. تم حفظ مفتاح منع التكرار للمحاولة الآمنة بنفس البيانات.'
+          );
+          return;
+        }
+        setFrozenPayload(null);
+        setSubmitError(
+          (body && !body.success && body.error) || 'تعذر تنفيذ عكس السجل المالي.'
+        );
+        return;
+      }
+
+      if (!body.success) {
+        if (body.fieldErrors?.reason) {
+          setFieldError(body.fieldErrors.reason);
+        }
+        setFrozenPayload(null);
+        setSubmitError(body.error || 'تعذر تنفيذ عكس السجل المالي.');
+        return;
+      }
+
+      setFrozenPayload(null);
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
+      onSuccess(body.data);
+    } catch {
+      setFrozenPayload(payload);
+      setSubmitError(
+        'انقطع الاتصال بالخادم أثناء تنفيذ العكس. يمكنك إعادة المحاولة بأمان بنفس مفتاح منع التكرار.'
+      );
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (preview && !preview.canReverse) return;
+
+    const trimmedReason = reason.trim();
+    if (!trimmedReason) {
+      setFieldError('يجب إدخال سبب واضح لعكس السجل المالي.');
+      reasonInputRef.current?.focus();
+      return;
+    }
+
+    const payload: ReverseTransactionInput = frozenPayload ?? {
+      transactionId: transaction.id,
+      transactionDate: transactionDate.trim() || getCairoTodayDateString(),
+      reason: trimmedReason,
+      idempotencyKey: createClientIdempotencyKey(),
+    };
+    setFrozenPayload(payload);
+    void executeReversal(payload);
+  };
+
+  const canSubmit = Boolean(preview?.canReverse) && !previewLoading && !isSubmitting;
+
+  return (
+    <AccessibleDialog
+      isOpen
+      onClose={() => {
+        if (isSubmitting) return;
+        onClose();
+      }}
+      dataTestId="transaction-reversal-dialog"
+      ariaLabelledBy="transaction-reversal-dialog-title"
+      initialFocusRef={closeBtnRef}
+      returnFocusRef={returnFocusRef}
+      contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-xl w-full p-5 sm:p-6 shadow-xl space-y-4 text-right max-h-[90vh] overflow-y-auto"
+    >
+      <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
+        <div className="space-y-1 min-w-0">
+          <AccessibleDialogTitle
+            id="transaction-reversal-dialog-title"
+            className="text-base font-bold text-[#172A35]"
+          >
+            عكس تسجيل خاطئ (تصحيح دفتري كامل)
+          </AccessibleDialogTitle>
+          <AccessibleDialogDescription className="text-sm text-[#4D606A]">
+            {transactionKindLabel} — {transaction.description}
+          </AccessibleDialogDescription>
+        </div>
+        <button
+          ref={closeBtnRef}
+          type="button"
+          data-testid="close-reversal-dialog-button"
+          disabled={isSubmitting}
+          onClick={onClose}
+          className="px-3 py-2 text-sm text-[#4D606A] hover:text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+        >
+          <span aria-hidden="true">✕</span> إغلاق
+        </button>
+      </div>
+
+      <div
+        data-testid="reversal-ledger-only-notice"
+        className="p-3 rounded-[6px] bg-amber-50 border border-amber-200 text-amber-950 text-sm space-y-1"
+      >
+        <p className="font-bold flex items-center gap-1.5">
+          <IconWarning className="w-4 h-4 shrink-0" />
+          <span>تنبيه مهم: عكس التسجيل الخاطئ لا يصرف أموالاً فعلية</span>
+        </p>
+        <p className="leading-relaxed">
+          هذا الإجراء مخصص لتصحيح قيد مكرر أو خاطئ دفترياً بكامل قيمته مع إبقاء القيد الأصلي في السجل.
+          لا يمثل أمراً بصرف أو رد مبلغ نقدي فعلي للموكل.
+        </p>
+      </div>
+
+      {/* Read-only full amount summary — no partial amount input */}
+      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1] text-sm">
+        <div>
+          <dt className="text-xs text-[#4D606A]">مبلغ العكس الكامل (للقراءة فقط)</dt>
+          <dd data-testid="reversal-readonly-amount" className="font-bold text-base text-[#14566B]">
+            <EgpReadOnly piastres={transaction.totalAmountPiastres} />
+          </dd>
+        </div>
+        <div>
+          <dt className="text-xs text-[#4D606A]">تاريخ القيد الأصلي</dt>
+          <dd className="font-semibold text-[#172A35]">
+            {formatCairoDateArabic(transaction.transactionDate)}
+          </dd>
+        </div>
+        {transaction.receiptNumber && (
+          <div>
+            <dt className="text-xs text-[#4D606A]">رقم الإيصال المرتبط</dt>
+            <dd className="font-mono font-bold text-[#14566B]">
+              <bdi dir="ltr">{transaction.receiptNumber}</bdi>
+            </dd>
+          </div>
+        )}
+        {transaction.matterFileCode && (
+          <div>
+            <dt className="text-xs text-[#4D606A]">ملف القضية</dt>
+            <dd className="font-semibold text-[#172A35]">
+              <bdi dir="ltr">{transaction.matterFileCode}</bdi>
+            </dd>
+          </div>
+        )}
+      </dl>
+
+      {previewLoading && (
+        <p className="text-sm text-[#4D606A]" role="status">
+          جارٍ فحص التبعيات وحساب الأثر المحاسبي المتوقع...
+        </p>
+      )}
+
+      {previewError && (
+        <div
+          role="alert"
+          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm"
+        >
+          {previewError}
+        </div>
+      )}
+
+      {preview && !preview.canReverse && (
+        <div
+          data-testid="reversal-blockers-alert"
+          role="alert"
+          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-1.5"
+        >
+          <p className="font-bold">يتعذر عكس هذا القيد حالياً للأسباب التالية:</p>
+          <ul className="list-disc list-inside space-y-1">
+            {preview.blockers.map((b) => (
+              <li key={b.code}>{b.message}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {preview && preview.canReverse && (
+        <div
+          data-testid="reversal-effect-preview"
+          className="p-3 rounded-[6px] bg-[#E9F2F5]/60 border border-[#14566B]/25 text-sm space-y-2"
+        >
+          <p className="font-bold text-[#172A35]">الأثر المتوقع قبل الترحيل:</p>
+          <p className="text-[#172A35] leading-relaxed">{preview.effectSummaryAr}</p>
+          {preview.beforeBalances && preview.afterBalances && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#14566B]/15 text-xs">
+              <div>
+                <span className="text-[#4D606A]">الأتعاب المستحقة (قبل ← بعد): </span>
+                <strong className="text-[#172A35]">
+                  <EgpReadOnly piastres={preview.beforeBalances.feesDuePiastres} /> ←{' '}
+                  <EgpReadOnly piastres={preview.afterBalances.feesDuePiastres} />
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#4D606A]">صافي النقد الدفتري (قبل ← بعد): </span>
+                <strong className="text-[#172A35]">
+                  <EgpReadOnly piastres={preview.beforeBalances.recordedCashNetPiastres} /> ←{' '}
+                  <EgpReadOnly piastres={preview.afterBalances.recordedCashNetPiastres} />
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#4D606A]">مصاريف مستحقة (قبل ← بعد): </span>
+                <strong className="text-[#172A35]">
+                  <EgpReadOnly piastres={preview.beforeBalances.expensesDuePiastres} /> ←{' '}
+                  <EgpReadOnly piastres={preview.afterBalances.expensesDuePiastres} />
+                </strong>
+              </div>
+              <div>
+                <span className="text-[#4D606A]">رصيد الدفعة المقدمة (قبل ← بعد): </span>
+                <strong className="text-[#172A35]">
+                  <EgpReadOnly piastres={preview.beforeBalances.advanceAvailablePiastres} /> ←{' '}
+                  <EgpReadOnly piastres={preview.afterBalances.advanceAvailablePiastres} />
+                </strong>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {submitError && (
+        <div
+          role="alert"
+          data-testid="reversal-submit-error"
+          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-2"
+        >
+          <p>{submitError}</p>
+          {frozenPayload && (
+            <button
+              type="button"
+              data-testid="reversal-retry-button"
+              disabled={isSubmitting}
+              onClick={() => void executeReversal(frozenPayload)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 bg-red-700 hover:bg-red-800 text-white text-xs font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-red-700 focus-visible:ring-offset-2 disabled:opacity-50"
+            >
+              <IconRefresh className="w-4 h-4" />
+              <span>إعادة المحاولة بنفس المفتاح</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-3" noValidate>
+        <div className="space-y-1">
+          <label
+            htmlFor="reversal-date-input"
+            className="block text-sm font-semibold text-[#172A35]"
+          >
+            تاريخ قيد العكس
+          </label>
+          <input
+            id="reversal-date-input"
+            data-testid="reversal-date-input"
+            type="date"
+            value={transactionDate}
+            disabled={isSubmitting || Boolean(frozenPayload)}
+            onChange={(e) => setTransactionDate(e.target.value)}
+            className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-sm text-[#172A35] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+          />
+        </div>
+
+        <div className="space-y-1">
+          <label
+            htmlFor="reversal-reason-input"
+            className="block text-sm font-semibold text-[#172A35]"
+          >
+            سبب العكس <span className="text-red-700">*</span>
+          </label>
+          <textarea
+            ref={reasonInputRef}
+            id="reversal-reason-input"
+            data-testid="reversal-reason-input"
+            rows={3}
+            maxLength={500}
+            required
+            disabled={isSubmitting || Boolean(frozenPayload)}
+            value={reason}
+            onChange={(e) => {
+              setReason(e.target.value);
+              if (fieldError) setFieldError(null);
+            }}
+            placeholder="مثال: قيد مكرر بالخطأ — تم تحصيل المبلغ مرة واحدة فقط"
+            aria-invalid={Boolean(fieldError)}
+            aria-describedby={fieldError ? 'reversal-reason-error' : undefined}
+            className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-sm text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+          />
+          {fieldError && (
+            <p id="reversal-reason-error" className="text-xs text-red-700 font-semibold">
+              {fieldError}
+            </p>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
+          <button
+            type="button"
+            disabled={isSubmitting}
+            onClick={onClose}
+            className="px-4 py-2 text-sm font-semibold text-[#4D606A] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+          >
+            إلغاء
+          </button>
+          <button
+            type="submit"
+            data-testid="confirm-reverse-tx-button"
+            disabled={!canSubmit}
+            aria-busy={isSubmitting}
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+          >
+            <IconCheck className="w-4 h-4" />
+            <span>{isSubmitting ? 'جارٍ تنفيذ العكس...' : 'تأكيد عكس التسجيل الخاطئ'}</span>
+          </button>
+        </div>
+      </form>
+    </AccessibleDialog>
+  );
+}
