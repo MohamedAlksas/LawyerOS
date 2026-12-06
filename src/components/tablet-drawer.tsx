@@ -1,16 +1,12 @@
 ﻿'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
 import type { UserRole } from '@/modules/identity/types';
 import { GuardedLink as Link, useCanLeavePage } from './navigation-guard';
 import { usePathname } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
 import { ConfirmModal } from './confirm-modal';
-import {
-  isTopmostModalLayer,
-  registerModalLayer,
-  unregisterModalLayer,
-} from './productivity/productivity-ui-types';
 import {
   IconCalendar,
   IconDashboard,
@@ -37,16 +33,13 @@ interface TabletDrawerProps {
 export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDrawerProps) {
   const pathname = usePathname();
   const canLeavePage = useCanLeavePage();
-  const drawerRef = useRef<HTMLDivElement>(null);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
-  const [layerId] = useState(() => Symbol('tablet-drawer'));
   const isOwner = userRole === 'OWNER';
   const prevPathnameRef = useRef(pathname);
   const shouldRestoreFocusRef = useRef(true);
-  const restoreFrameRef = useRef<number | null>(null);
 
   const handleClose = useCallback(() => {
     if (isLoggingOut) return;
@@ -69,104 +62,17 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
     if (prevPathnameRef.current !== pathname) {
       prevPathnameRef.current = pathname;
       if (isOpen) {
+        shouldRestoreFocusRef.current = false;
         handleCloseRef.current();
       }
     }
   }, [pathname, isOpen]);
 
   useEffect(() => {
-    if (!isOpen) return;
-
-    if (restoreFrameRef.current !== null) {
-      cancelAnimationFrame(restoreFrameRef.current);
-      restoreFrameRef.current = null;
+    if (isOpen) {
+      shouldRestoreFocusRef.current = true;
     }
-    shouldRestoreFocusRef.current = true;
-    const previouslyFocused = triggerRef?.current || (document.activeElement as HTMLElement | null);
-    registerModalLayer(layerId, drawerRef.current);
-
-    const frameId = requestAnimationFrame(() => {
-      closeButtonRef.current?.focus();
-    });
-
-    const restoreFocus = () => {
-      const target = triggerRef?.current || previouslyFocused;
-      if (target && typeof target.focus === 'function') {
-        const isVisible =
-          target.offsetWidth > 0 ||
-          target.offsetHeight > 0 ||
-          target.getClientRects().length > 0;
-        if (isVisible) {
-          target.focus();
-          if (document.activeElement === target) {
-            return;
-          }
-        }
-      }
-
-      const mainContent = document.getElementById('main-content');
-      if (mainContent && typeof mainContent.focus === 'function') {
-        mainContent.focus();
-      }
-    };
-
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (!isTopmostModalLayer(layerId)) return;
-      const drawer = drawerRef.current;
-      if (!drawer || drawer.closest('[hidden]') !== null || drawer.getClientRects().length === 0) return;
-
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        handleCloseRef.current();
-        return;
-      }
-
-      if (e.key === 'Tab') {
-        const focusableElements = Array.from(
-          drawer.querySelectorAll<HTMLElement>(
-            'a[href], button:not(:disabled), input:not([type="hidden"]):not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex]:not([tabindex="-1"])'
-          )
-        ).filter(
-          (el) =>
-            el.closest('[hidden]') === null &&
-            el.getClientRects().length > 0 &&
-            window.getComputedStyle(el).visibility !== 'hidden'
-        );
-        if (focusableElements.length === 0) return;
-
-        const firstElement = focusableElements[0];
-        const lastElement = focusableElements[focusableElements.length - 1];
-
-        if (e.shiftKey) {
-          if (document.activeElement === firstElement || !drawer.contains(document.activeElement)) {
-            e.preventDefault();
-            lastElement?.focus();
-          }
-        } else {
-          if (document.activeElement === lastElement || !drawer.contains(document.activeElement)) {
-            e.preventDefault();
-            firstElement?.focus();
-          }
-        }
-      }
-    };
-
-    document.addEventListener('keydown', handleKeyDown);
-
-    return () => {
-      cancelAnimationFrame(frameId);
-      document.removeEventListener('keydown', handleKeyDown);
-      unregisterModalLayer(layerId);
-      if (shouldRestoreFocusRef.current) {
-        restoreFrameRef.current = requestAnimationFrame(() => {
-          restoreFrameRef.current = null;
-          restoreFocus();
-        });
-      }
-    };
-  }, [isOpen, triggerRef, layerId]);
-
-  if (!isOpen) return null;
+  }, [isOpen]);
 
   const executeLogout = async () => {
     if (isLoggingOut) return;
@@ -211,50 +117,111 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
         : 'text-[#4D606A] hover:bg-[#F4F6F7] hover:text-[#172A35] font-medium rounded-[4px]'
     }`;
 
+  const portalContainer =
+    typeof document !== 'undefined'
+      ? (document.getElementById('app-shell-modal-root') ?? document.body)
+      : undefined;
+
   return (
-    <div className="fixed inset-0 z-50 lg:hidden flex justify-start">
-      <div
-        data-testid="drawer-backdrop"
-        aria-hidden="true"
-        onClick={handleClose}
-        className="fixed inset-0 bg-black/40 backdrop-blur-xs transition-opacity"
-      />
-
-      <div
-        ref={drawerRef}
-        role="dialog"
-        aria-modal="true"
-        aria-label="قائمة التنقل"
-        id="tablet-drawer"
-        data-testid="tablet-drawer"
-        className="relative w-full max-w-xs sm:w-80 bg-white h-full shadow-2xl z-10 flex flex-col justify-between p-4 overflow-y-auto"
+    <>
+      <Dialog.Root
+        open={isOpen}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !isLoggingOut && !showLogoutConfirm) {
+            handleClose();
+          }
+        }}
       >
-        <div>
-          <div className="flex items-center justify-between pb-4 border-b border-[#D5DFE3] mb-4">
-            <div className="flex items-center gap-2.5">
-              <span
-                className="w-8 h-8 rounded-[6px] bg-[#14566B] flex items-center justify-center text-white font-bold text-xs tracking-wider select-none"
-                aria-hidden="true"
-                dir="ltr"
-              >
-                LO
-              </span>
-              <span className="font-bold text-base text-[#172A35]">قائمة التنقل</span>
-            </div>
+        <Dialog.Portal container={portalContainer}>
+          <Dialog.Overlay
+            data-testid="drawer-backdrop"
+            aria-hidden="true"
+            onClick={() => {
+              if (!isLoggingOut && !showLogoutConfirm) {
+                handleClose();
+              }
+            }}
+            className="fixed inset-0 z-50 lg:hidden bg-black/40 backdrop-blur-xs lo-animate-fade-in print:hidden"
+          />
 
-            <button
-              ref={closeButtonRef}
-              type="button"
-              aria-label="إغلاق القائمة"
-              data-testid="drawer-close-button"
-              onClick={handleClose}
-              className="flex items-center justify-center w-11 h-11 rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] min-w-[44px] transition-colors"
-            >
-              <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-              </svg>
-            </button>
-          </div>
+          <Dialog.Content
+            id="tablet-drawer"
+            data-testid="tablet-drawer"
+            aria-modal="true"
+            aria-label="قائمة التنقل"
+            dir="rtl"
+            lang="ar-EG"
+            onOpenAutoFocus={(e) => {
+              e.preventDefault();
+              closeButtonRef.current?.focus();
+            }}
+            onCloseAutoFocus={(e) => {
+              if (!shouldRestoreFocusRef.current) {
+                e.preventDefault();
+                return;
+              }
+              const target = triggerRef?.current;
+              if (
+                target &&
+                (target.offsetWidth > 0 ||
+                  target.offsetHeight > 0 ||
+                  target.getClientRects().length > 0)
+              ) {
+                e.preventDefault();
+                target.focus();
+                if (document.activeElement === target) {
+                  return;
+                }
+              }
+              const mainContent = document.getElementById('main-content');
+              if (mainContent && typeof mainContent.focus === 'function') {
+                e.preventDefault();
+                mainContent.focus();
+              }
+            }}
+            onEscapeKeyDown={(e) => {
+              if (isLoggingOut || showLogoutConfirm) e.preventDefault();
+            }}
+            onPointerDownOutside={(e) => {
+              if (isLoggingOut || showLogoutConfirm) e.preventDefault();
+            }}
+            onInteractOutside={(e) => {
+              if (isLoggingOut || showLogoutConfirm) e.preventDefault();
+            }}
+            className="fixed inset-y-0 start-0 z-[51] lg:hidden w-full max-w-xs sm:w-80 bg-white h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none lo-animate-fade-in print:hidden"
+          >
+            <div>
+              <div className="flex items-center justify-between pb-4 border-b border-[#D5DFE3] mb-4">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className="w-8 h-8 rounded-[6px] bg-[#14566B] flex items-center justify-center text-white font-bold text-xs tracking-wider select-none"
+                    aria-hidden="true"
+                    dir="ltr"
+                  >
+                    LO
+                  </span>
+                  <Dialog.Title className="font-bold text-base text-[#172A35]">
+                    قائمة التنقل
+                  </Dialog.Title>
+                </div>
+
+                <Dialog.Description className="sr-only">
+                  روابط التنقل السريع وتسجيل الخروج
+                </Dialog.Description>
+
+                <button
+                  ref={closeButtonRef}
+                  type="button"
+                  aria-label="إغلاق القائمة"
+                  data-testid="drawer-close-button"
+                  onClick={handleClose}
+                  className="flex items-center justify-center w-11 h-11 rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] min-w-[44px] transition-colors"
+                >
+                  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                  </svg>
+                </button>
+              </div>
 
           <nav aria-label="التنقل الرئيسي" className="flex flex-col gap-1.5">
             <Link
@@ -417,7 +384,9 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
             <span>{isLoggingOut ? 'جارٍ تسجيل الخروج...' : 'تسجيل الخروج'}</span>
           </button>
         </div>
-      </div>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
       <ConfirmModal
         isOpen={showLogoutConfirm}
         title="تأكيد تسجيل الخروج"
@@ -429,6 +398,6 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
           void executeLogout();
         }}
       />
-    </div>
+    </>
   );
 }

@@ -21,14 +21,17 @@ import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/n
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import {
+  AccessibleDialog,
+  AccessibleDialogDescription,
+  AccessibleDialogTitle,
+} from '@/components/accessible-dialog';
+import {
   TASK_PRIORITY_CLASSES,
   TASK_PRIORITY_LABELS,
   TASK_STATUS_CLASSES,
   TASK_STATUS_LABELS,
   isUncertainMutationOutcome,
   renderArabicTimeLabel,
-  renderModalPortal,
-  useAccessibleModal,
 } from './productivity-ui-types';
 
 interface TasksViewProps {
@@ -121,10 +124,8 @@ export function TasksView({
   const [isSubmittingCancel, setIsSubmittingCancel] = useState(false);
   const isCancelFrozen = Boolean(cancelTarget && frozenCancelRequest?.taskId === cancelTarget.id);
 
-  const createDialogRef = useRef<HTMLDivElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const dueDateInputRef = useRef<HTMLInputElement>(null);
-  const cancelDialogRef = useRef<HTMLDivElement>(null);
   const cancelReasonInputRef = useRef<HTMLTextAreaElement>(null);
 
   const isTaskModalDirty = editingTask
@@ -210,24 +211,6 @@ export function TasksView({
     setCancelSessionExpired(false);
     setCancelError(null);
   };
-
-  useAccessibleModal({
-    isOpen: isCreateOpen,
-    isSubmitting: isSubmittingCreate,
-    hasPending: isCurrentModalFrozen,
-    onClose: closeCreateModal,
-    dialogRef: createDialogRef,
-    initialFocusRef: titleInputRef,
-  });
-
-  useAccessibleModal({
-    isOpen: Boolean(cancelTarget),
-    isSubmitting: isSubmittingCancel,
-    hasPending: isCancelFrozen,
-    onClose: closeCancelModal,
-    dialogRef: cancelDialogRef,
-    initialFocusRef: cancelReasonInputRef,
-  });
 
   const refreshAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
@@ -1107,30 +1090,22 @@ export function TasksView({
       )}
 
       {/* Create Task Modal */}
-      {isCreateOpen &&
-        renderModalPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-            role="presentation"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isSubmittingCreate) {
-                closeCreateModal();
-              }
-            }}
-          >
-            <div
-              ref={createDialogRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="create-task-modal-title"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-5 text-right my-auto"
-            >
+      <AccessibleDialog
+        isOpen={isCreateOpen}
+        onClose={closeCreateModal}
+        isSubmitting={isSubmittingCreate}
+        hasPending={isCurrentModalFrozen}
+        ariaLabelledBy="create-task-modal-title"
+        initialFocusRef={titleInputRef}
+        contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-lg p-6 space-y-5 text-right"
+      >
               <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
-                <h2 id="create-task-modal-title" className="text-lg font-bold text-[#172A35]">
+                <AccessibleDialogTitle id="create-task-modal-title" className="text-lg font-bold text-[#172A35]">
                   {editingTask ? 'تعديل بيانات المهمة' : 'إضافة مهمة متابعة جديدة'}
-                </h2>
+                </AccessibleDialogTitle>
+                <AccessibleDialogDescription className="sr-only">
+                  نموذج إضافة أو تعديل مهمة متابعة
+                </AccessibleDialogDescription>
                 <button
                   type="button"
                   onClick={closeCreateModal}
@@ -1380,35 +1355,26 @@ export function TasksView({
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
-        )}
+      </AccessibleDialog>
 
       {/* Cancel Task Modal */}
-      {cancelTarget &&
-        renderModalPortal(
-          <div
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-            role="presentation"
-            onClick={(e) => {
-              if (e.target === e.currentTarget && !isSubmittingCancel) {
-                closeCancelModal();
-              }
-            }}
-          >
-            <div
-              ref={cancelDialogRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="cancel-task-modal-title"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto p-6 space-y-4 text-right my-auto"
-            >
+      {cancelTarget && (
+        <AccessibleDialog
+          isOpen
+          onClose={closeCancelModal}
+          isSubmitting={isSubmittingCancel}
+          hasPending={isCancelFrozen}
+          ariaLabelledBy="cancel-task-modal-title"
+          initialFocusRef={cancelReasonInputRef}
+          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+        >
               <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <h2 id="cancel-task-modal-title" className="text-lg font-bold text-[#172A35]">
+                <AccessibleDialogTitle id="cancel-task-modal-title" className="text-lg font-bold text-[#172A35]">
                   إلغاء المهمة
-                </h2>
+                </AccessibleDialogTitle>
+                <AccessibleDialogDescription className="sr-only">
+                  إلغاء المهمة وتوثيق السبب
+                </AccessibleDialogDescription>
                 <button
                   type="button"
                   onClick={closeCancelModal}
@@ -1491,9 +1457,8 @@ export function TasksView({
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
-        )}
+        </AccessibleDialog>
+      )}
     </div>
   );
 }

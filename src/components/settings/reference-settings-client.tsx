@@ -21,7 +21,11 @@ import {
 } from '@/modules/settings/reference-actions';
 import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
-import { renderModalPortal, useAccessibleModal } from '@/components/productivity/productivity-ui-types';
+import {
+  AccessibleDialog,
+  AccessibleDialogDescription,
+  AccessibleDialogTitle,
+} from '@/components/accessible-dialog';
 import { ConfirmModal } from '@/components/confirm-modal';
 
 interface ReferenceSettingsClientProps {
@@ -124,7 +128,6 @@ export function ReferenceSettingsClient({
   const [editItemSessionExpired, setEditItemSessionExpired] = useState(false);
   const [showCloseEditConfirm, setShowCloseEditConfirm] = useState(false);
   const editPendingRef = useRef<ReferenceDraft['edit']>(restored?.edit ?? null);
-  const editDialogRef = useRef<HTMLDivElement>(null);
   const editNameInputRef = useRef<HTMLInputElement>(null);
   const officeSubmitMutexRef = useRef(false);
   const createItemMutexRef = useRef(false);
@@ -305,15 +308,6 @@ export function ReferenceSettingsClient({
     setEditItemPending(false);
     setEditItemSessionExpired(false);
   };
-
-  useAccessibleModal({
-    isOpen: Boolean(editingItem),
-    isSubmitting: isSavingEditItem,
-    hasPending: editItemPending,
-    onClose: handleCloseEditModal,
-    dialogRef: editDialogRef,
-    initialFocusRef: editNameInputRef,
-  });
 
   // Handle Office Settings Save (C09/U1: frozen key & payload across retries)
   const [officeIdempotencyKey, setOfficeIdempotencyKey] = useState(() => generateClientRequestId('off'));
@@ -1822,26 +1816,25 @@ export function ReferenceSettingsClient({
       )}
 
       {/* Edit Reference Item Modal (C19/U1/U9) */}
-      {editingItem &&
-        renderModalPortal(
-          <div
-            role="presentation"
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 overflow-y-auto print:hidden"
-          >
-            <div
-              ref={editDialogRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="edit-reference-title"
-              data-testid="reference-item-modal"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] max-w-lg w-full p-6 space-y-4 shadow-lg text-xs max-h-[90vh] overflow-y-auto my-auto"
-              dir="rtl"
-              lang="ar-EG"
-            >
+      {editingItem && (
+        <AccessibleDialog
+          isOpen
+          onClose={handleCloseEditModal}
+          isSubmitting={isSavingEditItem || showCloseEditConfirm}
+          hasPending={editItemPending}
+          allowBackdropDismiss={false}
+          dataTestId="reference-item-modal"
+          ariaLabelledBy="edit-reference-title"
+          initialFocusRef={editNameInputRef}
+          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-lg p-6 space-y-4 shadow-lg text-xs text-right"
+        >
             <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
-              <h2 id="edit-reference-title" className="text-base font-bold text-[#172A35]">
+              <AccessibleDialogTitle id="edit-reference-title" className="text-base font-bold text-[#172A35]">
                 تعديل بيانات العنصر المرجعي
-              </h2>
+              </AccessibleDialogTitle>
+              <AccessibleDialogDescription className="sr-only">
+                نموذج تعديل بيانات العنصر المرجعي
+              </AccessibleDialogDescription>
               <button
                 type="button"
                 onClick={handleCloseEditModal}
@@ -2082,9 +2075,8 @@ export function ReferenceSettingsClient({
                 </div>
               </fieldset>
             </form>
-          </div>
-        </div>
-        )}
+        </AccessibleDialog>
+      )}
 
       <ConfirmModal
         isOpen={showCloseEditConfirm}

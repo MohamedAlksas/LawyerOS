@@ -7,9 +7,12 @@ import { useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import {
   hearingDraftOwner,
   isUncertainHearingOutcome,
-  renderHearingModalPortal,
-  useHearingModalEffects,
 } from './hearing-recovery';
+import {
+  AccessibleDialog,
+  AccessibleDialogDescription,
+  AccessibleDialogTitle,
+} from '@/components/accessible-dialog';
 import { HearingDTO, formatHearingDateDisplay } from './hearing-ui-types';
 import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 
@@ -30,7 +33,6 @@ export function CancelHearingModal({
   hearing,
   onSuccess,
 }: CancelHearingModalProps) {
-  const dialogRef = useRef<HTMLDivElement>(null);
   const firstInputRef = useRef<HTMLTextAreaElement>(null);
 
   const draft = useFormDraft<CancelHearingInput>(hearingDraftOwner(actorId, 'cancel', hearing.id), `/matters/${hearing.matterId}/proceedings/${proceedingId}`);
@@ -44,15 +46,6 @@ export function CancelHearingModal({
   const [isFrozenRetry, setIsFrozenRetry] = useState(Boolean(draft.restored));
   const [sessionExpired, setSessionExpired] = useState(false);
   useLeaveGuard((isOpen && Boolean(reason.trim())) || isFrozenRetry, isSubmitting);
-
-  useHearingModalEffects({
-    isOpen,
-    isSubmitting,
-    hasPending: isFrozenRetry,
-    onClose,
-    dialogRef,
-    initialFocusRef: firstInputRef,
-  });
 
   if (!isOpen) return null;
 
@@ -128,30 +121,27 @@ export function CancelHearingModal({
     setError(null);
   };
 
-  return renderHearingModalPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-      role="presentation"
+  return (
+    <AccessibleDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      isSubmitting={isSubmitting}
+      hasPending={isFrozenRetry}
+      allowBackdropDismiss={false}
+      ariaLabelledBy="cancel-hearing-modal-title"
+      initialFocusRef={firstInputRef}
+      contentClassName="bg-white rounded-[8px] border border-red-200 shadow-lg max-w-lg p-6 space-y-5 text-right"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="cancel-hearing-modal-title"
-        className="bg-white rounded-[8px] border border-red-200 shadow-lg w-full max-w-lg p-6 space-y-5 text-right max-h-[90vh] overflow-y-auto my-auto"
-        dir="rtl"
-        lang="ar-EG"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
-          <div className="space-y-0.5">
-            <h2 id="cancel-hearing-modal-title" className="text-base sm:text-lg font-bold text-red-900">
-              إلغاء موعد الجلسة
-            </h2>
-            <p className="text-xs text-[#4D606A]">
-              إلغاء جلسة لم تنعقد مع تعطيل التذكيرات المرتبطة وتوثيق السبب
-            </p>
-          </div>
+      {/* Header */}
+      <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
+        <div className="space-y-0.5">
+          <AccessibleDialogTitle id="cancel-hearing-modal-title" className="text-base sm:text-lg font-bold text-red-900">
+            إلغاء موعد الجلسة
+          </AccessibleDialogTitle>
+          <AccessibleDialogDescription className="text-xs text-[#4D606A]">
+            إلغاء جلسة لم تنعقد مع تعطيل التذكيرات المرتبطة وتوثيق السبب
+          </AccessibleDialogDescription>
+        </div>
           <button
             type="button"
             onClick={onClose}
@@ -304,7 +294,6 @@ export function CancelHearingModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </AccessibleDialog>
   );
 }

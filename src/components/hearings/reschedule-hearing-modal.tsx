@@ -7,9 +7,12 @@ import { useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import {
   hearingDraftOwner,
   isUncertainHearingOutcome,
-  renderHearingModalPortal,
-  useHearingModalEffects,
 } from './hearing-recovery';
+import {
+  AccessibleDialog,
+  AccessibleDialogDescription,
+  AccessibleDialogTitle,
+} from '@/components/accessible-dialog';
 import { HearingDTO, formatHearingDateDisplay } from './hearing-ui-types';
 import { generateClientRequestId, getCairoTodayDate, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 
@@ -30,7 +33,6 @@ export function RescheduleHearingModal({
   hearing,
   onSuccess,
 }: RescheduleHearingModalProps) {
-  const dialogRef = useRef<HTMLDivElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
 
   const draft = useFormDraft<RescheduleHearingInput>(hearingDraftOwner(actorId, 'reschedule', hearing.id), `/matters/${hearing.matterId}/proceedings/${proceedingId}`);
@@ -65,15 +67,6 @@ export function RescheduleHearingModal({
     newHearingDate !== initialDate
   );
   useLeaveGuard(dirty || isFrozenRetry, isSubmitting);
-
-  useHearingModalEffects({
-    isOpen,
-    isSubmitting,
-    hasPending: isFrozenRetry,
-    onClose,
-    dialogRef,
-    initialFocusRef: firstInputRef,
-  });
 
   if (!isOpen) return null;
 
@@ -162,30 +155,27 @@ export function RescheduleHearingModal({
     }
   };
 
-  return renderHearingModalPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-      role="presentation"
+  return (
+    <AccessibleDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      isSubmitting={isSubmitting}
+      hasPending={isFrozenRetry}
+      allowBackdropDismiss={false}
+      ariaLabelledBy="reschedule-modal-title"
+      initialFocusRef={firstInputRef}
+      contentClassName="bg-white rounded-[8px] border border-[#D5DFE3] shadow-lg max-w-lg p-6 space-y-5 text-right"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="reschedule-modal-title"
-        className="bg-white rounded-[8px] border border-[#D5DFE3] shadow-lg w-full max-w-lg p-6 space-y-5 text-right max-h-[90vh] overflow-y-auto my-auto"
-        dir="rtl"
-        lang="ar-EG"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
-          <div className="space-y-0.5">
-            <h2 id="reschedule-modal-title" className="text-base sm:text-lg font-bold text-[#172A35]">
-              تعديل موعد جلسة لم تنعقد
-            </h2>
-            <p className="text-xs text-[#4D606A]">
-              تعديل الموعد المحدد مع الاحتفاظ بسجل الجلسة السابقة كـ &laquo;تم تعديل الموعد&raquo;
-            </p>
-          </div>
+      {/* Header */}
+      <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
+        <div className="space-y-0.5">
+          <AccessibleDialogTitle id="reschedule-modal-title" className="text-base sm:text-lg font-bold text-[#172A35]">
+            تعديل موعد جلسة لم تنعقد
+          </AccessibleDialogTitle>
+          <AccessibleDialogDescription className="text-xs text-[#4D606A]">
+            تعديل الموعد المحدد مع الاحتفاظ بسجل الجلسة السابقة كـ &laquo;تم تعديل الموعد&raquo;
+          </AccessibleDialogDescription>
+        </div>
           <button
             type="button"
             onClick={onClose}
@@ -478,7 +468,6 @@ export function RescheduleHearingModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </AccessibleDialog>
   );
 }

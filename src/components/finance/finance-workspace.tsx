@@ -21,9 +21,12 @@ import {
 import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
 import {
   isUncertainMutationOutcome,
-  renderModalPortal,
-  useAccessibleModal,
 } from '@/components/productivity/productivity-ui-types';
+import {
+  AccessibleDialog,
+  AccessibleDialogDescription,
+  AccessibleDialogTitle,
+} from '@/components/accessible-dialog';
 import { useLeaveGuard } from '@/components/navigation-guard';
 import {
   IconCheck,
@@ -269,9 +272,7 @@ export function FinanceWorkspace({
   }
 
   const errorBannerRef = useRef<HTMLDivElement>(null);
-  const receiptModalRef = useRef<HTMLDivElement>(null);
   const closeReceiptBtnRef = useRef<HTMLButtonElement>(null);
-  const promptModalRef = useRef<HTMLDivElement>(null);
   const promptDismissBtnRef = useRef<HTMLButtonElement>(null);
   const promptReturnFocusRef = useRef<HTMLElement | null>(null);
   const submitBtnRef = useRef<HTMLButtonElement>(null);
@@ -332,28 +333,6 @@ export function FinanceWorkspace({
       Boolean(frozenApprovePayload) ||
       expensesPending
   );
-
-  useAccessibleModal({
-    isOpen: Boolean(activeReceipt),
-    hasPending: false,
-    onClose: () => {
-      setActiveReceipt(null);
-    },
-    dialogRef: receiptModalRef,
-    initialFocusRef: closeReceiptBtnRef,
-    returnFocusRef: lastFocusRef,
-  });
-
-  useAccessibleModal({
-    isOpen: Boolean(promptModal),
-    hasPending: false,
-    onClose: () => {
-      setPromptModal(null);
-    },
-    dialogRef: promptModalRef,
-    initialFocusRef: promptDismissBtnRef,
-    returnFocusRef: promptReturnFocusRef,
-  });
 
   const focusFirstErrorTarget = (errors: Record<string, string>) => {
     requestAnimationFrame(() => {
@@ -3135,33 +3114,25 @@ export function FinanceWorkspace({
       </section>
 
       {/* Administrative Receipt Modal */}
-      {activeReceipt &&
-        renderModalPortal(
-          <div
-            role="presentation"
-            data-printable-modal="true"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setActiveReceipt(null);
-              }
-            }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:static print:inset-auto print:bg-transparent print:p-0 print:block print:backdrop-blur-none print:overflow-visible"
-          >
-            <div
-              ref={receiptModalRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="finance-receipt-dialog-title"
-              data-testid="finance-receipt-dialog"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] max-w-lg w-full p-6 shadow-xl space-y-4 my-auto print:shadow-none print:border-0 print:max-w-none print:p-0"
-            >
-              <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
-                <div className="space-y-0.5 min-w-0">
-                  <h2 id="finance-receipt-dialog-title" className="text-base font-bold text-[#172A35]">
-                    {activeReceipt.headerSnapshot.officeName}
-                  </h2>
+      {activeReceipt && (
+        <AccessibleDialog
+          isOpen
+          onClose={() => setActiveReceipt(null)}
+          printable
+          dataTestId="finance-receipt-dialog"
+          ariaLabelledBy="finance-receipt-dialog-title"
+          initialFocusRef={closeReceiptBtnRef}
+          returnFocusRef={lastFocusRef}
+          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-lg p-6 shadow-xl space-y-4 text-right"
+        >
+          <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
+            <div className="space-y-0.5 min-w-0">
+              <AccessibleDialogTitle id="finance-receipt-dialog-title" className="text-base font-bold text-[#172A35]">
+                {activeReceipt.headerSnapshot.officeName}
+              </AccessibleDialogTitle>
+              <AccessibleDialogDescription className="sr-only">
+                إيصال مالي إداري
+              </AccessibleDialogDescription>
                   {(activeReceipt.headerSnapshot.lawyerName ||
                     activeReceipt.headerSnapshot.phone ||
                     activeReceipt.headerSnapshot.address) && (
@@ -3359,47 +3330,35 @@ export function FinanceWorkspace({
                   <span>طباعة الإيصال</span>
                 </button>
               </div>
-            </div>
-          </div>
-        )}
+        </AccessibleDialog>
+      )}
 
       {/* Accessible Arabic Notice / Confirmation Modal */}
-      {promptModal &&
-        renderModalPortal(
-          <div
-            role="presentation"
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                setPromptModal(null);
-              }
-            }}
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-          >
-            <div
-              ref={promptModalRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="finance-prompt-dialog-title"
-              aria-describedby="finance-prompt-dialog-desc"
-              data-testid="finance-prompt-dialog"
-              dir="rtl"
-              lang="ar-EG"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md w-full p-5 shadow-xl space-y-4 my-auto"
-            >
-              <h2 id="finance-prompt-dialog-title" className="text-base font-bold text-[#172A35]">
-                {promptModal.kind === 'pendingOpAlert'
-                  ? 'عملية معلقة قيد الانتظار'
-                  : promptModal.kind === 'confirmMatterChange'
-                  ? 'تجاهل التعديلات غير المحفوظة'
-                  : 'إلغاء إعادة المحاولة وتعديل الدفعة'}
-              </h2>
-              <p id="finance-prompt-dialog-desc" className="text-sm text-[#4D606A] leading-relaxed">
-                {promptModal.kind === 'pendingOpAlert'
-                  ? 'توجد عملية معلقة لم تتأكد نتيجتها بعد. يرجى إعادة المحاولة أو بدء طلب جديد أولاً.'
-                  : promptModal.kind === 'confirmMatterChange'
-                  ? 'توجد تعديلات أو مسودات غير محفوظة. هل تريد متابعة تغيير الملف وتجاهل التعديلات الحالية؟'
-                  : 'قد تكون الدفعة السابقة قيد المعالجة أو نُفذت على الخادم. هل تريد فعلاً إلغاء إعادة المحاولة وتعديل البيانات بمفتاح طلب جديد؟'}
-              </p>
+      {promptModal && (
+        <AccessibleDialog
+          isOpen
+          onClose={() => setPromptModal(null)}
+          dataTestId="finance-prompt-dialog"
+          ariaLabelledBy="finance-prompt-dialog-title"
+          ariaDescribedBy="finance-prompt-dialog-desc"
+          initialFocusRef={promptDismissBtnRef}
+          returnFocusRef={promptReturnFocusRef}
+          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md p-5 shadow-xl space-y-4 text-right"
+        >
+          <AccessibleDialogTitle id="finance-prompt-dialog-title" className="text-base font-bold text-[#172A35]">
+            {promptModal.kind === 'pendingOpAlert'
+              ? 'عملية معلقة قيد الانتظار'
+              : promptModal.kind === 'confirmMatterChange'
+              ? 'تجاهل التعديلات غير المحفوظة'
+              : 'إلغاء إعادة المحاولة وتعديل الدفعة'}
+          </AccessibleDialogTitle>
+          <AccessibleDialogDescription id="finance-prompt-dialog-desc" className="text-sm text-[#4D606A] leading-relaxed">
+            {promptModal.kind === 'pendingOpAlert'
+              ? 'توجد عملية معلقة لم تتأكد نتيجتها بعد. يرجى إعادة المحاولة أو بدء طلب جديد أولاً.'
+              : promptModal.kind === 'confirmMatterChange'
+              ? 'توجد تعديلات أو مسودات غير محفوظة. هل تريد متابعة تغيير الملف وتجاهل التعديلات الحالية؟'
+              : 'قد تكون الدفعة السابقة قيد المعالجة أو نُفذت على الخادم. هل تريد فعلاً إلغاء إعادة المحاولة وتعديل البيانات بمفتاح طلب جديد؟'}
+          </AccessibleDialogDescription>
               <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
                 {promptModal.kind === 'pendingOpAlert' ? (
                   <button
@@ -3448,9 +3407,8 @@ export function FinanceWorkspace({
                   </>
                 )}
               </div>
-            </div>
-          </div>
-        )}
+        </AccessibleDialog>
+      )}
     </div>
   );
 }

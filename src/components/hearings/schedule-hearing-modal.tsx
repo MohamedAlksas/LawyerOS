@@ -6,9 +6,12 @@ import type { ScheduleHearingInput } from '@/modules/scheduling/hearing-types';
 import { useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import {
   isUncertainHearingOutcome,
-  renderHearingModalPortal,
-  useHearingModalEffects,
 } from './hearing-recovery';
+import {
+  AccessibleDialog,
+  AccessibleDialogDescription,
+  AccessibleDialogTitle,
+} from '@/components/accessible-dialog';
 import { HearingDTO } from './hearing-ui-types';
 import { generateClientRequestId, getCairoTodayDate, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 
@@ -33,7 +36,7 @@ export function ScheduleHearingModal({
   defaultCircuit,
   onSuccess,
 }: ScheduleHearingModalProps) {
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
   const firstInputRef = useRef<HTMLInputElement>(null);
 
   const draft = useFormDraft<ScheduleHearingInput>(`${actorId}:schedule-hearing`, `/matters/${matterId}/proceedings/${proceedingId}`);
@@ -56,15 +59,6 @@ export function ScheduleHearingModal({
     hasSpecificTime || hearingTime || locationRoom || rollNumber || purpose || hearingDate !== initialDate
   );
   useLeaveGuard(dirty || isFrozenRetry, isSubmitting);
-
-  useHearingModalEffects({
-    isOpen,
-    isSubmitting,
-    hasPending: isFrozenRetry,
-    onClose,
-    dialogRef,
-    initialFocusRef: firstInputRef,
-  });
 
   if (!isOpen) return null;
 
@@ -128,7 +122,7 @@ export function ScheduleHearingModal({
           requestAnimationFrame(() => {
             const target =
               (targetId ? document.getElementById(targetId) : null) ??
-              (firstKey ? dialogRef.current?.querySelector<HTMLElement>(`[name="${CSS.escape(firstKey)}"]`) ?? null : null);
+              (firstKey ? formRef.current?.querySelector<HTMLElement>(`[name="${CSS.escape(firstKey)}"]`) ?? null : null);
             target?.focus();
           });
         }
@@ -150,30 +144,27 @@ export function ScheduleHearingModal({
     }
   };
 
-  return renderHearingModalPortal(
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs overflow-y-auto print:hidden"
-      role="presentation"
+  return (
+    <AccessibleDialog
+      isOpen={isOpen}
+      onClose={onClose}
+      isSubmitting={isSubmitting}
+      hasPending={isFrozenRetry}
+      allowBackdropDismiss={false}
+      ariaLabelledBy="schedule-hearing-modal-title"
+      initialFocusRef={firstInputRef}
+      contentClassName="bg-white rounded-[8px] border border-[#D5DFE3] shadow-lg max-w-lg p-6 space-y-5 text-right"
     >
-      <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="schedule-hearing-modal-title"
-        className="bg-white rounded-[8px] border border-[#D5DFE3] shadow-lg w-full max-w-lg p-6 space-y-5 text-right max-h-[90vh] overflow-y-auto my-auto"
-        dir="rtl"
-        lang="ar-EG"
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
-          <div className="space-y-0.5">
-            <h2 id="schedule-hearing-modal-title" className="text-base sm:text-lg font-bold text-[#172A35]">
-              إضافة وتحديد موعد جلسة جديدة
-            </h2>
-            <p className="text-xs text-[#4D606A]">
-              تحديد موعد جلسة مرافعة أو إدارية في هذا القيد القضائي
-            </p>
-          </div>
+      {/* Header */}
+      <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
+        <div className="space-y-0.5">
+          <AccessibleDialogTitle id="schedule-hearing-modal-title" className="text-base sm:text-lg font-bold text-[#172A35]">
+            إضافة وتحديد موعد جلسة جديدة
+          </AccessibleDialogTitle>
+          <AccessibleDialogDescription className="text-xs text-[#4D606A]">
+            تحديد موعد جلسة مرافعة أو إدارية في هذا القيد القضائي
+          </AccessibleDialogDescription>
+        </div>
           <button
             type="button"
             onClick={onClose}
@@ -254,7 +245,7 @@ export function ScheduleHearingModal({
         )}
 
         {/* Form */}
-        <form onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
+        <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
           {/* Proceeding details (read-only reference) */}
           {(defaultCourtName || defaultCircuit) && (
             <div className="p-2.5 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] space-y-0.5">
@@ -437,7 +428,6 @@ export function ScheduleHearingModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>
+    </AccessibleDialog>
   );
 }

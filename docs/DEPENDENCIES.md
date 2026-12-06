@@ -86,6 +86,9 @@ These dependencies are verified for compatibility with the T01/T02/T03 foundatio
 |---|---|---|---|---|
 | **Arabic PDF Printing** | `@playwright/test` | `1.65.0` | T16 | Server-side Arabic PDF document compilation (reusing test runner browser binary). |
 | **Icons** | `lucide-react` | `1.16.0` | T04 | UI icons adaptable for RTL direction. |
+| **Accessible Dialog** | `@radix-ui/react-dialog` | `1.3.2` | Phase 2 (`fix/radix-modals-a11y`) | Accessible modal dialogs and tablet drawer primitives with React 19 peer support. Pinned exact in `package.json`. |
+| **Accessible Alert Dialog** | `@radix-ui/react-alert-dialog` | `1.2.2` | Phase 2 (`fix/radix-modals-a11y`) | Accessible confirmation alert dialogs (`ConfirmModal`). Pinned exact in `package.json`. |
+| **Accessible Popover** | `@radix-ui/react-popover` | `1.3.2` | Phase 2 (`fix/radix-modals-a11y`) | Accessible header notification popover (`HeaderNotificationsMenu`) with viewport collision avoidance. Pinned exact in `package.json`. |
 
 ---
 
