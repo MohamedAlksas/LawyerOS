@@ -1,0 +1,873 @@
+'use client';
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  ExpenseDTO,
+  FeeChargeDTO,
+  OpeningReceivableLineDTO,
+  PaymentMethod,
+  PostMixedReceiptInput,
+  PostReceiptTransactionResult,
+  SelectableFinanceMatterDTO,
+} from '@/modules/finance/finance-types';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
+import {
+  formatEgpPiastres,
+  parseEgpToPiastres,
+  piastresToEgpDecimalString,
+} from '@/lib/egp-money';
+import { IconCheck, IconPlus, IconRefresh, IconWarning } from '@/components/stitch-icons';
+
+function createClientIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `mix-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  CASH: 'نقداً بالخزينة',
+  BANK_TRANSFER: 'تحويل بنكي',
+  INSTAPAY: 'إنستا باي',
+  CHEQUE: 'شيك',
+  WALLET: 'محفظة إلكترونية',
+  OTHER: 'وسيلة أخرى',
+};
+
+type DistributionTargetKind =
+  | 'FEE_CHARGE'
+  | 'OPENING_FEE_LINE'
+  | 'EXPENSE'
+  | 'OPENING_EXPENSE_LINE'
+  | 'CLIENT_ADVANCE';
+
+interface DistributionRowState {
+  rowKey: string;
+  targetKind: DistributionTargetKind;
+  matterId: string;
+  clientMatterPartyId: string;
+  feeChargeId: string;
+  expenseId: string;
+  receivableLineId: string;
+  amountEgp: string;
+}
+
+export interface MixedReceiptSectionProps {
+  selectableMatters: SelectableFinanceMatterDTO[];
+  selectableParties?: Array<{ id: string; name: string }>;
+  openCharges: FeeChargeDTO[];
+  openReimbursableExpenses: ExpenseDTO[];
+  openingReceivableLines: OpeningReceivableLineDTO[];
+  canWriteFinance: boolean;
+  initialTodayDate?: string;
+  defaultMatterId?: string;
+  onSuccess: (result: PostReceiptTransactionResult) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onPendingChange?: (pending: boolean) => void;
+}
+
+export function MixedReceiptSection({
+  selectableMatters,
+  selectableParties,
+  openCharges,
+  openReimbursableExpenses,
+  openingReceivableLines,
+  canWriteFinance,
+  initialTodayDate,
+  defaultMatterId,
+  onSuccess,
+  onDirtyChange,
+  onPendingChange,
+}: MixedReceiptSectionProps) {
+  const initialMatter = useMemo(
+    () =>
+      selectableMatters.find((m) => m.matterId === defaultMatterId) ?? selectableMatters[0] ?? null,
+    [selectableMatters, defaultMatterId]
+  );
+
+  const payerOptions = useMemo(() => {
+    const merged = new Map<string, string>();
+    for (const m of selectableMatters) {
+      for (const c of m.clients) {
+        merged.set(c.partyId, c.partyName);
+      }
+    }
+    for (const p of selectableParties ?? []) {
+      if (p.id && p.name) {
+        merged.set(p.id, p.name);
+      }
+    }
+    return Array.from(merged.entries()).map(([id, name]) => ({ id, name }));
+  }, [selectableMatters, selectableParties]);
+
+  const [payerPartyId, setPayerPartyId] = useState<string>(
+    initialMatter?.clients[0]?.partyId ?? ''
+  );
+  const effectivePayerPartyId = payerPartyId || payerOptions[0]?.id || '';
+  const [transactionDate, setTransactionDate] = useState(
+    () => initialTodayDate || getCairoTodayDateString()
+  );
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('CASH');
+  const [totalAmountEgp, setTotalAmountEgp] = useState('');
+  const [reference, setReference] = useState('');
+  const [description, setDescription] = useState('');
+
+  const [distributions, setDistributions] = useState<DistributionRowState[]>(() => [
+    {
+      rowKey: 'dist-1',
+      targetKind: 'FEE_CHARGE',
+      matterId: initialMatter?.matterId ?? '',
+      clientMatterPartyId: initialMatter?.clients[0]?.clientMatterPartyId ?? '',
+      feeChargeId: '',
+      expenseId: '',
+      receivableLineId: '',
+      amountEgp: '',
+    },
+  ]);
+
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [frozenPayload, setFrozenPayload] = useState<PostMixedReceiptInput | null>(null);
+  const submittingRef = useRef(false);
+
+  useEffect(() => {
+    const dirty = Boolean(
+      totalAmountEgp.trim() ||
+        reference.trim() ||
+        description.trim() ||
+        distributions.length > 1 ||
+        distributions.some((d) => d.amountEgp.trim()) ||
+        frozenPayload !== null
+    );
+    onDirtyChange?.(dirty);
+  }, [totalAmountEgp, reference, description, distributions, frozenPayload, onDirtyChange]);
+
+  useEffect(() => {
+    onPendingChange?.(isSubmitting);
+  }, [isSubmitting, onPendingChange]);
+
+  const tryParseEgp = (raw: string): bigint | null => {
+    if (!raw.trim()) return 0n;
+    try {
+      return parseEgpToPiastres(raw);
+    } catch {
+      return null;
+    }
+  };
+
+  const totalEnteredPiastres = tryParseEgp(totalAmountEgp);
+  let distributionsSumPiastres: bigint | null = 0n;
+  for (const row of distributions) {
+    if (!row.amountEgp.trim()) continue;
+    const parsedRow = tryParseEgp(row.amountEgp);
+    if (parsedRow === null) {
+      distributionsSumPiastres = null;
+      break;
+    }
+    distributionsSumPiastres += parsedRow;
+  }
+
+  const handleAddDistribution = () => {
+    const fallbackMatter = selectableMatters[0] ?? null;
+    setDistributions((prev) => [
+      ...prev,
+      {
+        rowKey: `dist-${Date.now()}-${prev.length + 1}`,
+        targetKind: 'CLIENT_ADVANCE',
+        matterId: fallbackMatter?.matterId ?? '',
+        clientMatterPartyId: fallbackMatter?.clients[0]?.clientMatterPartyId ?? '',
+        feeChargeId: '',
+        expenseId: '',
+        receivableLineId: '',
+        amountEgp: '',
+      },
+    ]);
+    setFrozenPayload(null);
+  };
+
+  const handleRemoveDistribution = (rowKey: string) => {
+    setDistributions((prev) => (prev.length > 1 ? prev.filter((r) => r.rowKey !== rowKey) : prev));
+    setFrozenPayload(null);
+  };
+
+  const updateRow = (rowKey: string, patch: Partial<DistributionRowState>) => {
+    setDistributions((prev) =>
+      prev.map((row) => (row.rowKey === rowKey ? { ...row, ...patch } : row))
+    );
+    setFrozenPayload(null);
+  };
+
+  const submitPayload = async (payload: PostMixedReceiptInput) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const response = await fetch('/api/finance/transactions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await response.json().catch(() => null);
+      if (!response.ok || !json?.success) {
+        setErrorMessage(json?.error || 'تعذر ترحيل الإيصال المجمع. يرجى مراجعة البيانات.');
+        return;
+      }
+      const result = json.data as PostReceiptTransactionResult;
+      setFrozenPayload(null);
+      setTotalAmountEgp('');
+      setReference('');
+      setDescription('');
+      setDistributions([
+        {
+          rowKey: `dist-${Date.now()}`,
+          targetKind: 'FEE_CHARGE',
+          matterId: initialMatter?.matterId ?? '',
+          clientMatterPartyId: initialMatter?.clients[0]?.clientMatterPartyId ?? '',
+          feeChargeId: '',
+          expenseId: '',
+          receivableLineId: '',
+          amountEgp: '',
+        },
+      ]);
+      setSuccessMessage(
+        `تم ترحيل الإيصال المجمع رقم ${result.receipt.receiptNumber} بنجاح بقيمة ${formatEgpPiastres(result.transaction.totalAmountPiastres)}.`
+      );
+      onSuccess(result);
+    } catch {
+      setErrorMessage(
+        'انقطع الاتصال أثناء ترحيل الإيصال المجمع. اضغط "إعادة المحاولة بنفس الطلب" لتجنب تكرار الإيصال.'
+      );
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canWriteFinance) return;
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    if (frozenPayload) {
+      await submitPayload(frozenPayload);
+      return;
+    }
+
+    if (!effectivePayerPartyId) {
+      setErrorMessage('يرجى اختيار الدافع الفعلي.');
+      return;
+    }
+
+    let totalPiastres: bigint;
+    try {
+      totalPiastres = parseEgpToPiastres(totalAmountEgp);
+      if (totalPiastres <= 0n) throw new Error('non-positive');
+    } catch {
+      setErrorMessage('يرجى إدخال إجمالي مبلغ صحيح أكبر من صفر.');
+      return;
+    }
+
+    const builtDistributions: PostMixedReceiptInput['distributions'] = [];
+    let sum = 0n;
+    for (const row of distributions) {
+      if (!row.matterId || !row.clientMatterPartyId) {
+        setErrorMessage('يرجى تحديد الملف والموكل المسؤول في كل سطر توزيع.');
+        return;
+      }
+      let rowPiastres: bigint;
+      try {
+        rowPiastres = parseEgpToPiastres(row.amountEgp);
+        if (rowPiastres <= 0n) throw new Error('non-positive');
+      } catch {
+        setErrorMessage('يرجى إدخال مبلغ صحيح أكبر من صفر في كل سطر توزيع.');
+        return;
+      }
+      sum += rowPiastres;
+
+      if (row.targetKind === 'FEE_CHARGE') {
+        if (!row.feeChargeId) {
+          setErrorMessage('يرجى اختيار قسط الأتعاب المستحق في سطر التوزيع.');
+          return;
+        }
+        builtDistributions.push({
+          targetKind: 'FEE_CHARGE',
+          matterId: row.matterId,
+          clientMatterPartyId: row.clientMatterPartyId,
+          feeChargeId: row.feeChargeId,
+          amountPiastres: rowPiastres.toString(),
+        });
+      } else if (row.targetKind === 'EXPENSE') {
+        if (!row.expenseId) {
+          setErrorMessage('يرجى اختيار بند المصروف المسترد في سطر التوزيع.');
+          return;
+        }
+        builtDistributions.push({
+          targetKind: 'EXPENSE',
+          matterId: row.matterId,
+          clientMatterPartyId: row.clientMatterPartyId,
+          expenseId: row.expenseId,
+          amountPiastres: rowPiastres.toString(),
+        });
+      } else if (
+        row.targetKind === 'OPENING_FEE_LINE' ||
+        row.targetKind === 'OPENING_EXPENSE_LINE'
+      ) {
+        if (!row.receivableLineId) {
+          setErrorMessage('يرجى اختيار بند الرصيد الافتتاحي في سطر التوزيع.');
+          return;
+        }
+        builtDistributions.push({
+          targetKind: row.targetKind,
+          matterId: row.matterId,
+          clientMatterPartyId: row.clientMatterPartyId,
+          receivableLineId: row.receivableLineId,
+          amountPiastres: rowPiastres.toString(),
+        });
+      } else {
+        builtDistributions.push({
+          targetKind: 'CLIENT_ADVANCE',
+          matterId: row.matterId,
+          clientMatterPartyId: row.clientMatterPartyId,
+          amountPiastres: rowPiastres.toString(),
+        });
+      }
+    }
+
+    if (sum !== totalPiastres) {
+      setErrorMessage(
+        `مجموع التوزيعات (${formatEgpPiastres(sum)}) لا يطابق إجمالي المبلغ المدفوع (${formatEgpPiastres(totalPiastres)}).`
+      );
+      return;
+    }
+
+    const payload: PostMixedReceiptInput = {
+      kind: 'MIXED_RECEIPT',
+      payerPartyId: effectivePayerPartyId,
+      transactionDate,
+      paymentMethod,
+      totalAmountPiastres: totalPiastres.toString(),
+      reference: reference.trim() || null,
+      description: description.trim() || undefined,
+      distributions: builtDistributions,
+      idempotencyKey: createClientIdempotencyKey(),
+    };
+
+    setFrozenPayload(payload);
+    await submitPayload(payload);
+  };
+
+  if (!canWriteFinance) {
+    return null;
+  }
+
+  const remainingToAllocate =
+    totalEnteredPiastres !== null && distributionsSumPiastres !== null
+      ? totalEnteredPiastres - distributionsSumPiastres
+      : null;
+
+  return (
+    <section
+      data-testid="mixed-receipt-section"
+      className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-5 space-y-4"
+      dir="rtl"
+      lang="ar-EG"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E8EEF1]">
+        <div>
+          <h3 className="text-base sm:text-lg font-bold text-[#172A35]">
+            توزيع دفعة مجمعة / سداد متعدد البنود أو الموكلين
+          </h3>
+          <p className="text-xs text-[#4D606A] mt-1">
+            افتراضياً يتم التوزيع لموكل واحد، ويمكنك إضافة توزيع لموكل أو ملف آخر صراحةً مع تحديد الدافع الفعلي وإصدار إيصال موحد.
+          </p>
+        </div>
+        <button
+          type="button"
+          data-testid="mixed-add-distribution-btn"
+          onClick={handleAddDistribution}
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] rounded-[6px] text-xs font-semibold border border-[#1E566E] text-[#1E566E] hover:bg-[#F2F7F9] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+        >
+          <IconPlus className="w-4 h-4" />
+          <span>إضافة توزيع لموكل/ملف آخر</span>
+        </button>
+      </div>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          data-testid="mixed-receipt-error"
+          className="flex items-start gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C]"
+        >
+          <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {successMessage && (
+        <div
+          role="status"
+          data-testid="mixed-receipt-success"
+          className="flex items-start gap-2 p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-[#1F5E3B]"
+        >
+          <IconCheck className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>{successMessage}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div>
+            <label
+              htmlFor="mixed-payer"
+              className="block text-xs font-semibold text-[#172A35] mb-1"
+            >
+              الدافع الفعلي
+            </label>
+            <select
+              id="mixed-payer"
+              data-testid="mixed-payer-select"
+              value={effectivePayerPartyId}
+              onChange={(e) => {
+                setPayerPartyId(e.target.value);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            >
+              <option value="">اختر الدافع الفعلي...</option>
+              {payerOptions.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="mixed-date"
+              className="block text-xs font-semibold text-[#172A35] mb-1"
+            >
+              تاريخ التحصيل
+            </label>
+            <input
+              id="mixed-date"
+              data-testid="mixed-date-input"
+              type="date"
+              value={transactionDate}
+              onChange={(e) => {
+                setTransactionDate(e.target.value);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="mixed-method"
+              className="block text-xs font-semibold text-[#172A35] mb-1"
+            >
+              طريقة السداد
+            </label>
+            <select
+              id="mixed-method"
+              data-testid="mixed-method-select"
+              value={paymentMethod}
+              onChange={(e) => {
+                setPaymentMethod(e.target.value as PaymentMethod);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            >
+              {Object.entries(PAYMENT_METHOD_LABELS).map(([k, label]) => (
+                <option key={k} value={k}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="mixed-total"
+              className="block text-xs font-semibold text-[#172A35] mb-1"
+            >
+              إجمالي المبلغ المدفوع (ج.م)
+            </label>
+            <input
+              id="mixed-total"
+              data-testid="mixed-total-input"
+              type="text"
+              inputMode="decimal"
+              dir="ltr"
+              placeholder="3000"
+              value={totalAmountEgp}
+              onChange={(e) => {
+                setTotalAmountEgp(e.target.value);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="mixed-reference"
+              className="block text-xs font-semibold text-[#172A35] mb-1"
+            >
+              مرجع التحويل / الشيك (اختياري)
+            </label>
+            <input
+              id="mixed-reference"
+              data-testid="mixed-reference-input"
+              type="text"
+              dir="auto"
+              value={reference}
+              onChange={(e) => {
+                setReference(e.target.value);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="mixed-description"
+              className="block text-xs font-semibold text-[#172A35] mb-1"
+            >
+              بيان الإيصال (اختياري)
+            </label>
+            <input
+              id="mixed-description"
+              data-testid="mixed-description-input"
+              type="text"
+              value={description}
+              onChange={(e) => {
+                setDescription(e.target.value);
+                setFrozenPayload(null);
+              }}
+              placeholder="تحصيل مجمع موزع"
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-3">
+          {distributions.map((row, idx) => {
+            const matterObj = selectableMatters.find((m) => m.matterId === row.matterId) ?? null;
+            const clients = matterObj?.clients ?? [];
+            const matterCharges = openCharges.filter(
+              (c) =>
+                c.matterId === row.matterId &&
+                c.clientMatterPartyId === row.clientMatterPartyId &&
+                BigInt(c.remainingPiastres) > 0n
+            );
+            const matterExpenses = openReimbursableExpenses.filter(
+              (e) =>
+                e.matterId === row.matterId &&
+                e.clientMatterPartyId === row.clientMatterPartyId &&
+                BigInt(e.remainingPiastres) > 0n
+            );
+            const matterOpeningFees = openingReceivableLines.filter(
+              (l) =>
+                l.matterId === row.matterId &&
+                l.clientMatterPartyId === row.clientMatterPartyId &&
+                l.accountType === 'FEE_RECEIVABLE' &&
+                BigInt(l.remainingPiastres) > 0n
+            );
+            const matterOpeningExpenses = openingReceivableLines.filter(
+              (l) =>
+                l.matterId === row.matterId &&
+                l.clientMatterPartyId === row.clientMatterPartyId &&
+                l.accountType === 'EXPENSE_RECEIVABLE' &&
+                BigInt(l.remainingPiastres) > 0n
+            );
+
+            return (
+              <div
+                key={row.rowKey}
+                data-testid={`mixed-dist-row-${idx}`}
+                className="rounded-[6px] border border-[#D5DFE3] bg-[#F8FAFB] p-3 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[#172A35]">
+                    بند التوزيع رقم {idx + 1}
+                  </span>
+                  {distributions.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveDistribution(row.rowKey)}
+                      className="text-xs font-semibold text-[#A4262C] hover:underline focus:outline-none focus:ring-2 focus:ring-[#A4262C] rounded px-1"
+                    >
+                      حذف البند
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-medium text-[#4D606A] mb-1">
+                      ملف القضية
+                    </label>
+                    <select
+                      data-testid={`mixed-row-matter-${idx}`}
+                      value={row.matterId}
+                      onChange={(e) => {
+                        const nextMatter = selectableMatters.find(
+                          (m) => m.matterId === e.target.value
+                        );
+                        updateRow(row.rowKey, {
+                          matterId: e.target.value,
+                          clientMatterPartyId: nextMatter?.clients[0]?.clientMatterPartyId ?? '',
+                          feeChargeId: '',
+                          expenseId: '',
+                          receivableLineId: '',
+                        });
+                      }}
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                    >
+                      <option value="">اختر الملف...</option>
+                      {selectableMatters.map((m) => (
+                        <option key={m.matterId} value={m.matterId}>
+                          {m.fileCode} — {m.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#4D606A] mb-1">
+                      الموكل المدين / المستفيد
+                    </label>
+                    <select
+                      data-testid={`mixed-row-client-${idx}`}
+                      value={row.clientMatterPartyId}
+                      onChange={(e) =>
+                        updateRow(row.rowKey, {
+                          clientMatterPartyId: e.target.value,
+                          feeChargeId: '',
+                          expenseId: '',
+                          receivableLineId: '',
+                        })
+                      }
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                    >
+                      <option value="">اختر الموكل...</option>
+                      {clients.map((c) => (
+                        <option key={c.clientMatterPartyId} value={c.clientMatterPartyId}>
+                          {c.partyName}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#4D606A] mb-1">
+                      التصنيف المالي
+                    </label>
+                    <select
+                      data-testid={`mixed-row-kind-${idx}`}
+                      value={row.targetKind}
+                      onChange={(e) =>
+                        updateRow(row.rowKey, {
+                          targetKind: e.target.value as DistributionTargetKind,
+                          feeChargeId: '',
+                          expenseId: '',
+                          receivableLineId: '',
+                        })
+                      }
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                    >
+                      <option value="FEE_CHARGE">قسط أتعاب مستحق</option>
+                      <option value="OPENING_FEE_LINE">رصيد افتتاحي — أتعاب</option>
+                      <option value="EXPENSE">مصروف قضية مسترد</option>
+                      <option value="OPENING_EXPENSE_LINE">رصيد افتتاحي — مصاريف</option>
+                      <option value="CLIENT_ADVANCE">دفعة مقدمة لحساب الموكل</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#4D606A] mb-1">
+                      المبلغ المخصص (ج.م)
+                    </label>
+                    <input
+                      data-testid={`mixed-row-amount-${idx}`}
+                      type="text"
+                      inputMode="decimal"
+                      dir="ltr"
+                      placeholder="1000"
+                      value={row.amountEgp}
+                      onChange={(e) => updateRow(row.rowKey, { amountEgp: e.target.value })}
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                    />
+                  </div>
+                </div>
+
+                {row.targetKind === 'FEE_CHARGE' && (
+                  <div>
+                    <label className="block text-xs font-medium text-[#4D606A] mb-1">
+                      بند الأتعاب المستحق
+                    </label>
+                    <select
+                      data-testid={`mixed-row-target-${idx}`}
+                      value={row.feeChargeId}
+                      onChange={(e) => {
+                        const charge = matterCharges.find((c) => c.id === e.target.value);
+                        updateRow(row.rowKey, {
+                          feeChargeId: e.target.value,
+                          amountEgp:
+                            !row.amountEgp && charge
+                              ? piastresToEgpDecimalString(charge.remainingPiastres)
+                              : row.amountEgp,
+                        });
+                      }}
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                    >
+                      <option value="">اختر قسط الأتعاب...</option>
+                      {matterCharges.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.description} — المتبقي {formatEgpPiastres(c.remainingPiastres)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {row.targetKind === 'EXPENSE' && (
+                  <div>
+                    <label className="block text-xs font-medium text-[#4D606A] mb-1">
+                      بند المصروف المسترد
+                    </label>
+                    <select
+                      data-testid={`mixed-row-target-${idx}`}
+                      value={row.expenseId}
+                      onChange={(e) => {
+                        const exp = matterExpenses.find((x) => x.id === e.target.value);
+                        updateRow(row.rowKey, {
+                          expenseId: e.target.value,
+                          amountEgp:
+                            !row.amountEgp && exp
+                              ? piastresToEgpDecimalString(exp.remainingPiastres)
+                              : row.amountEgp,
+                        });
+                      }}
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                    >
+                      <option value="">اختر المصروف...</option>
+                      {matterExpenses.map((exp) => (
+                        <option key={exp.id} value={exp.id}>
+                          {exp.description} — المتبقي {formatEgpPiastres(exp.remainingPiastres)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                {(row.targetKind === 'OPENING_FEE_LINE' ||
+                  row.targetKind === 'OPENING_EXPENSE_LINE') && (
+                  <div>
+                    <label className="block text-xs font-medium text-[#4D606A] mb-1">
+                      بند الرصيد الافتتاحي
+                    </label>
+                    <select
+                      data-testid={`mixed-row-target-${idx}`}
+                      value={row.receivableLineId}
+                      onChange={(e) => {
+                        const list =
+                          row.targetKind === 'OPENING_FEE_LINE'
+                            ? matterOpeningFees
+                            : matterOpeningExpenses;
+                        const found = list.find((l) => l.lineId === e.target.value);
+                        updateRow(row.rowKey, {
+                          receivableLineId: e.target.value,
+                          amountEgp:
+                            !row.amountEgp && found
+                              ? piastresToEgpDecimalString(found.remainingPiastres)
+                              : row.amountEgp,
+                        });
+                      }}
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                    >
+                      <option value="">اختر الرصيد الافتتاحي...</option>
+                      {(row.targetKind === 'OPENING_FEE_LINE'
+                        ? matterOpeningFees
+                        : matterOpeningExpenses
+                      ).map((l) => (
+                        <option key={l.lineId} value={l.lineId}>
+                          {l.description} (<bdi dir="ltr">{l.sourceReference}</bdi>) — المتبقي{' '}
+                          {formatEgpPiastres(l.remainingPiastres)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+
+        <div
+          data-testid="mixed-parity-summary"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[#D5DFE3] bg-[#F2F7F9] px-3 py-2.5 text-xs sm:text-sm"
+        >
+          <div className="flex flex-wrap items-center gap-4">
+            <span>
+              إجمالي المدفوع:{' '}
+              <strong className="text-[#172A35]">
+                <bdi dir="ltr">
+                  {totalEnteredPiastres !== null ? formatEgpPiastres(totalEnteredPiastres) : '—'}
+                </bdi>
+              </strong>
+            </span>
+            <span>
+              مجموع التوزيعات:{' '}
+              <strong className="text-[#172A35]">
+                <bdi dir="ltr">
+                  {distributionsSumPiastres !== null
+                    ? formatEgpPiastres(distributionsSumPiastres)
+                    : '—'}
+                </bdi>
+              </strong>
+            </span>
+            <span>
+              المتبقي للتوزيع:{' '}
+              <strong
+                className={
+                  remainingToAllocate === 0n ? 'text-[#1F5E3B]' : 'text-[#A4262C]'
+                }
+              >
+                <bdi dir="ltr">
+                  {remainingToAllocate !== null ? formatEgpPiastres(remainingToAllocate) : '—'}
+                </bdi>
+              </strong>
+            </span>
+          </div>
+
+          <button
+            type="submit"
+            data-testid="mixed-submit-btn"
+            disabled={isSubmitting}
+            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-[6px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+          >
+            {frozenPayload ? (
+              <>
+                <IconRefresh className="w-4 h-4" />
+                <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس الطلب'}</span>
+              </>
+            ) : (
+              <span>{isSubmitting ? 'جارٍ الترحيل وإصدار الإيصال...' : 'ترحيل التوزيع وإصدار إيصال موحد'}</span>
+            )}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+

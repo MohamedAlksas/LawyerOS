@@ -187,8 +187,8 @@ describe('T13 Unit Tests: Finance Validation, Arabic/Latin Digits & BigInt Piast
     });
     expect(valid.success).toBe(true);
 
-    // Unsupported OFFICE_EXPENSE and remaining future T15c kinds rejected
-    for (const kind of ['OFFICE_EXPENSE', 'MIXED_RECEIPT', 'REVERSAL', 'OPENING_BALANCE']) {
+    // Unsupported OFFICE_EXPENSE and remaining future REVERSAL kind rejected
+    for (const kind of ['OFFICE_EXPENSE', 'REVERSAL']) {
       expect(
         postTransactionSchema.safeParse({
           kind,
@@ -1262,5 +1262,106 @@ describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding 
     expect(bucket.feeReceivableDebit - bucket.feeReceivableCredit).toBe(1_000_000n);
     expect(bucket.cashClearingDebit - bucket.cashClearingCredit).toBe(500_000n);
     expect(bucket.feesCashCollected).toBe(500_000n);
+  });
+
+  it('T15c schemas validate mixed receipt distributions, opening balance requirements, and mutual exclusion on openingReceivableLineId', () => {
+    const m1 = crypto.randomUUID();
+    const c1 = crypto.randomUUID();
+    const payer = crypto.randomUUID();
+    const chargeId = crypto.randomUUID();
+    const openLineId = crypto.randomUUID();
+
+    // Valid mixed receipt
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'MIXED_RECEIPT',
+        payerPartyId: payer,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'BANK_TRANSFER',
+        totalAmountPiastres: '300000',
+        distributions: [
+          {
+            targetKind: 'FEE_CHARGE',
+            matterId: m1,
+            clientMatterPartyId: c1,
+            feeChargeId: chargeId,
+            amountPiastres: '200000',
+          },
+          {
+            targetKind: 'CLIENT_ADVANCE',
+            matterId: m1,
+            clientMatterPartyId: c1,
+            amountPiastres: '100000',
+          },
+        ],
+        idempotencyKey: 't15c-unit-mix-1',
+      }).success
+    ).toBe(true);
+
+    // Mismatched sum rejected
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'MIXED_RECEIPT',
+        payerPartyId: payer,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '300000',
+        distributions: [
+          {
+            targetKind: 'CLIENT_ADVANCE',
+            matterId: m1,
+            clientMatterPartyId: c1,
+            amountPiastres: '200000',
+          },
+        ],
+        idempotencyKey: 't15c-unit-mix-bad',
+      }).success
+    ).toBe(false);
+
+    // Opening balance requires ownerReviewConfirmed: true, sourceReference, and >= 1 positive amount
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'OPENING_BALANCE',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        cutoverDate: '2026-12-01',
+        sourceReference: 'PAPER-01',
+        ownerReviewConfirmed: true,
+        openingFeesPiastres: '100000',
+        idempotencyKey: 't15c-unit-open-ok',
+      }).success
+    ).toBe(true);
+
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'OPENING_BALANCE',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        cutoverDate: '2026-12-01',
+        sourceReference: 'PAPER-01',
+        ownerReviewConfirmed: true,
+        idempotencyKey: 't15c-unit-open-empty',
+      }).success
+    ).toBe(false);
+
+    // Mutual exclusion on feeAllocationInputSchema
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'FEE_PAYMENT',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '100000',
+        allocations: [
+          {
+            feeChargeId: chargeId,
+            openingReceivableLineId: openLineId,
+            amountPiastres: '100000',
+          },
+        ],
+        idempotencyKey: 't15c-unit-alloc-both',
+      }).success
+    ).toBe(false);
   });
 });

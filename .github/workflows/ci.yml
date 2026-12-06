@@ -155,7 +155,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Keep in sync with test:e2e:tXX scripts in package.json (t03..t15b)
+        # Keep in sync with test:e2e:tXX scripts in package.json (t03..t15c)
         include:
           - shard: t03-t05
             suites: t03 t04 t05
@@ -163,8 +163,10 @@ jobs:
             suites: t06 t07 t08
           - shard: t09-t11
             suites: t09 t10 t11
-          - shard: t12-t15b
-            suites: t12 t13 t14 t15a t15b
+          - shard: t12-t14
+            suites: t12 t13 t14
+          - shard: t15a-t15c
+            suites: t15a t15b t15c
     services:
       postgres:
         image: postgres:16.8-alpine

@@ -18,6 +18,7 @@ import {
   InsufficientAdvanceError,
   MatterArchivedError,
   NotFoundError,
+  OpeningBalanceConflictError,
   RefundCapacityExceededError,
   ReversalBlockedError,
   ScopeMismatchError,
@@ -134,6 +135,14 @@ export function financeError(error: unknown): FinanceActionResult<never> {
   }
 
   if (error instanceof RefundCapacityExceededError) {
+    return {
+      success: false,
+      error: error.message,
+      code: error.code,
+    };
+  }
+
+  if (error instanceof OpeningBalanceConflictError) {
     return {
       success: false,
       error: error.message,

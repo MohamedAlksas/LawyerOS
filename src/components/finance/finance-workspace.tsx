@@ -16,6 +16,8 @@ import type {
 } from '@/modules/finance/finance-types';
 import { ExpensesAdvancesSection } from './expenses-advances-section';
 import { FeeAdjustmentSection } from './fee-adjustment-section';
+import { MixedReceiptSection } from './mixed-receipt-section';
+import { OpeningBalanceSection } from './opening-balance-section';
 import { TransactionRefundDialog } from './transaction-refund-dialog';
 import { TransactionReversalDialog } from './transaction-reversal-dialog';
 import {
@@ -73,6 +75,8 @@ const TRANSACTION_KIND_LABELS: Record<string, string> = {
   ADVANCE_RECEIPT: 'استلام دفعة مقدمة (عُهدة)',
   ADVANCE_SPEND: 'صرف من الدفعة المقدمة',
   ADVANCE_TO_FEE: 'تحويل صريح من الدفعة المقدمة للأتعاب',
+  MIXED_RECEIPT: 'إيصال مجمع موزع على بنود وموكلين',
+  OPENING_BALANCE: 'رصيد افتتاحي مراجَع للانتقال',
   REVERSAL: 'عكس قيد مالي خاطئ',
   REFUND: 'رد مبلغ فعلي (صرف نقدي)',
   FEE_ADJUSTMENT: 'تسوية أتعاب غير نقدية',
@@ -141,6 +145,7 @@ interface DraftInstallmentRow {
 
 interface FinanceWorkspaceProps {
   initialOverview: FinanceOverviewDTO;
+  initialStatement?: ClientStatementDTO | null;
   initialTodayDate?: string;
   lockedMatterId?: string;
   isReadOnly?: boolean;
@@ -151,6 +156,7 @@ interface FinanceWorkspaceProps {
 
 export function FinanceWorkspace({
   initialOverview,
+  initialStatement = null,
   initialTodayDate,
   lockedMatterId,
   isReadOnly = false,
@@ -243,7 +249,7 @@ export function FinanceWorkspace({
 
   // Statement & Receipt modal state
   const [statementClientKey, setStatementClientKey] = useState<string>('');
-  const [loadedStatement, setLoadedStatement] = useState<ClientStatementDTO | null>(null);
+  const [loadedStatement, setLoadedStatement] = useState<ClientStatementDTO | null>(initialStatement);
   const [isLoadingStatement, setIsLoadingStatement] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptDTO | null>(null);
   const [isLoadingReceipt, setIsLoadingReceipt] = useState(false);
@@ -2850,6 +2856,45 @@ export function FinanceWorkspace({
         />
       )}
 
+      {/* 3d. Multi-Client Mixed Receipt & Restricted Opening Balances (T15c) */}
+      {!isReadOnly && canWriteFinance && (
+        <div className="space-y-6 print:hidden">
+          <MixedReceiptSection
+            selectableMatters={overview.selectableMatters}
+            selectableParties={overview.selectableParties}
+            openCharges={overview.openCharges}
+            openReimbursableExpenses={overview.openReimbursableExpenses}
+            openingReceivableLines={overview.openingReceivableLines}
+            canWriteFinance={canWriteFinance}
+            initialTodayDate={defaultDate}
+            defaultMatterId={selectedMatterId || undefined}
+            onSuccess={(result) => {
+              if (result.receipt) {
+                receiptGenRef.current += 1;
+                setActiveReceipt(result.receipt);
+              }
+              void refreshOverview(selectedMatterId);
+              onDataChanged?.();
+            }}
+          />
+
+          <OpeningBalanceSection
+            selectableMatters={overview.selectableMatters}
+            canWriteFinance={canWriteFinance}
+            initialTodayDate={defaultDate}
+            defaultMatterId={selectedMatterId || undefined}
+            onSuccess={(result) => {
+              setActionError(null);
+              setActionNotice(
+                `تم تسجيل الرصيد الافتتاحي المراجع (${formatEgpPiastres(result.transaction.totalAmountPiastres)}) بدون أي تحصيل نقدي جديد.`
+              );
+              void refreshOverview(selectedMatterId || result.matterSummary.matterId);
+              onDataChanged?.();
+            }}
+          />
+        </div>
+      )}
+
       {/* 4. Single-Client Statement View */}
       <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
@@ -2914,7 +2959,7 @@ export function FinanceWorkspace({
                 إجمالي الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesChargedPiastres} /></strong>
               </div>
               <div>
-                المحصل من الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesCollectedPiastres} /></strong>
+                التحصيل النقدي للأتعاب: <strong><EgpAmount piastres={loadedStatement.feesCashCollectedPiastres} /></strong>
               </div>
               <div>
                 باقي الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesDuePiastres} /></strong>
@@ -2926,6 +2971,66 @@ export function FinanceWorkspace({
                 الدفعة المقدمة المتاحة: <strong><EgpAmount piastres={loadedStatement.advanceAvailablePiastres} /></strong>
               </div>
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-2 border-t border-[#E8EEF1] text-xs text-[#4D606A]">
+              <div>
+                أتعاب افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingFeesPiastres} /></strong>
+              </div>
+              <div>
+                مصاريف افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingExpensesPiastres} /></strong>
+              </div>
+              <div>
+                دفعات مقدمة افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingAdvancesPiastres} /></strong>
+              </div>
+              <div>
+                مبالغ مستردة / تخفيضات:{' '}
+                <strong className="text-[#172A35]">
+                  <EgpAmount piastres={loadedStatement.refundsTotalPiastres} /> /{' '}
+                  <EgpAmount piastres={loadedStatement.feeReductionsPiastres} />
+                </strong>
+              </div>
+            </div>
+
+            {BigInt(loadedStatement.archivedFeesDuePiastres || '0') > 0n && (
+              <div
+                data-testid="statement-archived-debt-notice"
+                className="p-2.5 rounded-[6px] bg-amber-50 border border-amber-200 text-xs text-[#7A4A00] font-semibold"
+              >
+                تنبيه: توجد أتعاب مستحقة على ملفات مؤرشفة بقيمة{' '}
+                <EgpAmount piastres={loadedStatement.archivedFeesDuePiastres} /> وتظل ظاهرة في كشف الحساب حتى تسويتها.
+              </div>
+            )}
+
+            {loadedStatement.matters.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-[#E8EEF1]" data-testid="statement-matters-breakdown">
+                <SubHeading className="text-sm font-bold text-[#172A35]">توزيع كشف الحساب حسب الملفات</SubHeading>
+                {loadedStatement.matters.map((m) => (
+                  <div
+                    key={m.matterId}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-xs sm:text-sm"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[#172A35]">
+                        <bdi dir="ltr">{m.matterFileCode}</bdi> — {m.matterTitle}
+                      </span>
+                      {m.matterArchived && (
+                        <span
+                          data-testid={`statement-matter-archived-${m.matterId}`}
+                          className="px-2 py-0.5 rounded bg-amber-100 text-[#7A4A00] text-xs font-bold"
+                        >
+                          ملف مؤرشف
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+                      <span>باقي الأتعاب: <strong className="text-[#172A35]"><EgpAmount piastres={m.feesDuePiastres} /></strong></span>
+                      <span>باقي المصاريف: <strong className="text-[#172A35]"><EgpAmount piastres={m.expensesDuePiastres} /></strong></span>
+                      <span>المقدم المتاح: <strong className="text-[#172A35]"><EgpAmount piastres={m.advanceAvailablePiastres} /></strong></span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {loadedStatement.charges.length > 0 && (
               <div className="space-y-1.5 pt-2 border-t border-[#E8EEF1]">
@@ -3496,6 +3601,33 @@ export function FinanceWorkspace({
                   </div>
                 )}
               </dl>
+
+              {activeReceipt.headerSnapshot.distributions &&
+                activeReceipt.headerSnapshot.distributions.length > 0 && (
+                  <div
+                    data-testid="receipt-distributions-list"
+                    className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1.5"
+                  >
+                    <span className="font-bold text-[#172A35] block">تفصيل التوزيع المجمع على الموكلين والملفات:</span>
+                    {activeReceipt.headerSnapshot.distributions.map((dist, idx) => (
+                      <div
+                        key={`${dist.matterId}-${dist.clientMatterPartyId}-${dist.targetKind}-${idx}`}
+                        className="flex flex-wrap justify-between gap-2 text-[#4D606A] border-b border-[#E8EEF1] last:border-b-0 pb-1 last:pb-0"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[#172A35]">{dist.clientName}</span>
+                          <span className="mx-1">—</span>
+                          <span>
+                            <bdi dir="ltr">{dist.matterFileCode}</bdi> ({dist.targetDescription})
+                          </span>
+                        </div>
+                        <strong className="text-[#172A35]">
+                          <EgpAmount piastres={dist.amountPiastres} />
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
 
               {activeReceipt.headerSnapshot.allocations.length > 0 && (
                 <div className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1">

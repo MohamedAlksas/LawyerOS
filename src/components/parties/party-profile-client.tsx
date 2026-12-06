@@ -581,7 +581,7 @@ export function PartyProfileClient({
             </p>
           </div>
           <Link
-            href="/finance"
+            href={`/finance?partyId=${party.id}`}
             data-testid="party-finance-link"
             className="px-3.5 py-2 text-xs font-bold text-white bg-[#14566B] hover:bg-[#0F4354] rounded-[6px] min-h-[44px] inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
           >

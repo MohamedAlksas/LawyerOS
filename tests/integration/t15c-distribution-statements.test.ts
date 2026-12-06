@@ -1,0 +1,862 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { NextRequest } from 'next/server';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { getAuth, getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
+import { getEnv } from '@/lib/env';
+import {
+  ConcurrencyConflictError,
+  ExcessAllocationError,
+  FinanceValidationError,
+  OpeningBalanceConflictError,
+  ScopeMismatchError,
+  approveFeeAgreement,
+  getClientStatement,
+  getMatterFinanceSummary,
+  getReceipt,
+  listFinanceOverview,
+  postMixedReceipt,
+  postOpeningBalance,
+  postRefund,
+  postTransaction,
+  receiveClientAdvance,
+  recordMatterExpense,
+  reimburseMatterExpense,
+  reverseTransaction,
+  saveFeeAgreementDraft,
+} from '@/modules/finance';
+import { AuthorizationError } from '@/modules/identity/types';
+import { POST as transactionsPOST } from '@/app/api/finance/transactions/route';
+import { GET as statementGET } from '@/app/api/finance/statement/route';
+import {
+  createSyntheticActor,
+  setupTestEncryptionKeys,
+} from '../helpers/party-test-helper';
+import { createDedicatedTestDatabase } from '../helpers/test-db';
+
+async function clearGlobalSingletons(): Promise<void> {
+  const g = globalThis as Record<string, unknown> & {
+    __lawoffice_prisma?: { $disconnect?: () => Promise<void> };
+  };
+  await g.__lawoffice_prisma?.$disconnect?.().catch(() => {});
+  await closeDbPool().catch(() => {});
+  delete g.__lawoffice_pg_pool;
+  delete g.__lawoffice_prisma;
+  delete g.__lawoffice_auth;
+}
+
+function runPrismaMigrateDeploy(dbUrl: string) {
+  const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
+  const res = spawnSync(process.execPath, [prismaJs, 'migrate', 'deploy'], {
+    env: { ...process.env, DATABASE_URL: dbUrl, NODE_ENV: 'test' },
+    encoding: 'utf-8',
+  });
+  if (res.status !== 0) {
+    throw new Error(`Prisma migrate deploy failed (${res.status}):\n${res.stdout}\n${res.stderr}`);
+  }
+}
+
+function signSessionTokenCookie(token: string, secret: string): string {
+  const sig = crypto.createHmac('sha256', secret).update(token).digest('base64');
+  return `better-auth.session_token=${encodeURIComponent(`${token}.${sig}`)}`;
+}
+
+describe('T15c Integration Tests: Multi-Client Distribution, Statements & Opening Balances (PG + HTTP)', () => {
+  let dedicated: Awaited<ReturnType<typeof createDedicatedTestDatabase>>;
+  let owner: ReturnType<typeof createSyntheticActor>;
+  let staffUserId = '';
+  let staffActor: ReturnType<typeof createSyntheticActor>;
+  let trustedOrigin = '';
+  let ownerCookie = '';
+  let staffCookie = '';
+
+  let prevTestDbUrl: string | undefined;
+
+  const prevEnv = {
+    DATABASE_URL: process.env.DATABASE_URL,
+    NODE_ENV: process.env.NODE_ENV,
+    BETTER_AUTH_SECRET: process.env.BETTER_AUTH_SECRET,
+    BETTER_AUTH_URL: process.env.BETTER_AUTH_URL,
+  };
+
+  async function seedMatterWithClient(label: string) {
+    const prisma = getPrismaClient();
+    const party = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `موكل ${label}`,
+        nameNormalized: `موكل ${label}`,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `2026-T15C-${crypto.randomUUID().slice(0, 6)}`,
+        title: `قضية ${label}`,
+        titleNormalized: `قضية ${label}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const mp = await prisma.matterParty.create({
+      data: {
+        matterId: matter.id,
+        partyId: party.id,
+        role: 'CLIENT',
+        isPrimaryContact: true,
+        billingEnabled: true,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    return { party, matter, mp };
+  }
+
+  async function seedStandaloneParty(label: string) {
+    const prisma = getPrismaClient();
+    return prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `طرف ${label}`,
+        nameNormalized: `طرف ${label}`,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+  }
+
+  async function createApprovedFeeAgreement(
+    matterId: string,
+    clientMatterPartyId: string,
+    amountPiastres: string,
+    label: string
+  ) {
+    const draft = await saveFeeAgreementDraft(owner, {
+      matterId,
+      clientMatterPartyId,
+      description: `اتفاق أتعاب ${label}`,
+      totalAmountPiastres: amountPiastres,
+      agreementDate: '2026-12-01',
+      chargingMethod: 'FIXED',
+      idempotencyKey: `t15c-draft-${crypto.randomUUID()}`,
+    });
+    return approveFeeAgreement(owner, {
+      feeAgreementId: draft.id,
+      expectedVersion: draft.version,
+      transactionDate: '2026-12-01',
+      idempotencyKey: `t15c-approve-${crypto.randomUUID()}`,
+    });
+  }
+
+  beforeAll(async () => {
+    setupTestEncryptionKeys();
+    dedicated = await createDedicatedTestDatabase(
+      `t15c_dist_${crypto.randomUUID().slice(0, 8)}_test`
+    );
+    await clearGlobalSingletons();
+
+    prevTestDbUrl = process.env.TEST_DATABASE_URL;
+    process.env.TEST_DATABASE_URL = dedicated.url;
+    Reflect.set(process.env, 'NODE_ENV', 'test');
+    process.env.BETTER_AUTH_SECRET = 't15c-test-secret-0123456789abcdef0123456789abcdef';
+    process.env.BETTER_AUTH_URL = 'http://127.0.0.1:3000';
+    trustedOrigin = 'http://127.0.0.1:3000';
+    try {
+      getEnv(true);
+    } catch {}
+
+    runPrismaMigrateDeploy(dedicated.url);
+
+    const env = getEnv();
+    const prisma = getPrismaClient();
+    await getAuth();
+
+    const ownerId = crypto.randomUUID();
+    staffUserId = crypto.randomUUID();
+    const ownerEmail = 't15c-owner@lawoffice.local';
+    const staffEmail = 't15c-maint@lawoffice.local';
+
+    await prisma.user.createMany({
+      data: [
+        {
+          id: ownerId,
+          email: ownerEmail,
+          name: 'محامي المكتب',
+          role: 'OWNER',
+          emailVerified: true,
+          twoFactorEnabled: true,
+          credentialVersion: 1,
+        },
+        {
+          id: staffUserId,
+          email: staffEmail,
+          name: 'مسؤول صيانة T15c',
+          role: 'MAINTAINER',
+          emailVerified: true,
+          twoFactorEnabled: true,
+          credentialVersion: 1,
+        },
+      ],
+    });
+    await prisma.twoFactor.createMany({
+      data: [
+        {
+          id: crypto.randomUUID(),
+          userId: ownerId,
+          secret: 'synthetic-encrypted-secret',
+          backupCodes: 'synthetic-backup-codes',
+          verified: true,
+        },
+        {
+          id: crypto.randomUUID(),
+          userId: staffUserId,
+          secret: 'synthetic-encrypted-secret',
+          backupCodes: 'synthetic-backup-codes',
+          verified: true,
+        },
+      ],
+    });
+
+    owner = createSyntheticActor({
+      id: ownerId,
+      email: ownerEmail,
+      name: 'محامي المكتب',
+      role: 'OWNER',
+    });
+    staffActor = createSyntheticActor({
+      id: staffUserId,
+      email: staffEmail,
+      name: 'مسؤول صيانة T15c',
+      role: 'MAINTAINER',
+    });
+
+    const ownerToken = `t15c-owner-sess-${crypto.randomUUID()}`;
+    const staffToken = `t15c-staff-sess-${crypto.randomUUID()}`;
+    const expiresAt = new Date(Date.now() + 86_400_000);
+    await prisma.session.createMany({
+      data: [
+        {
+          id: crypto.randomUUID(),
+          token: ownerToken,
+          userId: ownerId,
+          expiresAt,
+          credentialVersion: 1,
+        },
+        {
+          id: crypto.randomUUID(),
+          token: staffToken,
+          userId: staffUserId,
+          expiresAt,
+          credentialVersion: 1,
+        },
+      ],
+    });
+    ownerCookie = signSessionTokenCookie(ownerToken, env.BETTER_AUTH_SECRET);
+    staffCookie = signSessionTokenCookie(staffToken, env.BETTER_AUTH_SECRET);
+  }, 60_000);
+
+  afterAll(async () => {
+    await clearGlobalSingletons();
+    if (prevTestDbUrl === undefined) delete process.env.TEST_DATABASE_URL;
+    else process.env.TEST_DATABASE_URL = prevTestDbUrl;
+    if (prevEnv.DATABASE_URL === undefined) delete process.env.DATABASE_URL;
+    else process.env.DATABASE_URL = prevEnv.DATABASE_URL;
+    if (prevEnv.NODE_ENV === undefined) Reflect.deleteProperty(process.env, 'NODE_ENV');
+    else Reflect.set(process.env, 'NODE_ENV', prevEnv.NODE_ENV);
+    if (prevEnv.BETTER_AUTH_SECRET === undefined) delete process.env.BETTER_AUTH_SECRET;
+    else process.env.BETTER_AUTH_SECRET = prevEnv.BETTER_AUTH_SECRET;
+    if (prevEnv.BETTER_AUTH_URL === undefined) delete process.env.BETTER_AUTH_URL;
+    else process.env.BETTER_AUTH_URL = prevEnv.BETTER_AUTH_URL;
+    try {
+      getEnv(true);
+    } catch {}
+    await dedicated?.drop().catch(() => {});
+  });
+
+  it('T15c-TC-01: splits 3,000 EGP mixed receipt across two clients/matters with third-party payer and single cash/receipt', async () => {
+    const prisma = getPrismaClient();
+    const a = await seedMatterWithClient('أ-T15c-01');
+    const b = await seedMatterWithClient('ب-T15c-01');
+    const payer = await seedStandaloneParty('دافع-ثالث-01');
+
+    const approvedA = await createApprovedFeeAgreement(a.matter.id, a.mp.id, '500000', 'أ');
+    const chargeA = approvedA.charges[0]!;
+
+    const cashBeforeRows = await prisma.moneyLine.findMany({
+      where: { account: { type: 'CASH_CLEARING' } },
+      select: { side: true, amountPiastres: true },
+    });
+    const cashBefore = cashBeforeRows.reduce(
+      (sum, row) => sum + (row.side === 'DEBIT' ? row.amountPiastres : -row.amountPiastres),
+      0n
+    );
+
+    const res = await postMixedReceipt(owner, {
+      kind: 'MIXED_RECEIPT',
+      payerPartyId: payer.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'BANK_TRANSFER',
+      totalAmountPiastres: '300000',
+      reference: 'MIX-3000-01',
+      description: 'تحصيل مجمع موزع على موكلين',
+      distributions: [
+        {
+          targetKind: 'FEE_CHARGE',
+          matterId: a.matter.id,
+          clientMatterPartyId: a.mp.id,
+          feeChargeId: chargeA.id,
+          amountPiastres: '200000',
+        },
+        {
+          targetKind: 'CLIENT_ADVANCE',
+          matterId: b.matter.id,
+          clientMatterPartyId: b.mp.id,
+          amountPiastres: '100000',
+        },
+      ],
+      idempotencyKey: `t15c-tc01-${crypto.randomUUID()}`,
+    });
+
+    expect(res.transaction.kind).toBe('MIXED_RECEIPT');
+    expect(res.transaction.payerPartyId).toBe(payer.id);
+    expect(res.receipt).not.toBeNull();
+    expect(res.receipt!.headerSnapshot.distributions).toHaveLength(2);
+
+    const cashAfterRows = await prisma.moneyLine.findMany({
+      where: { account: { type: 'CASH_CLEARING' } },
+      select: { side: true, amountPiastres: true },
+    });
+    const cashAfter = cashAfterRows.reduce(
+      (sum, row) => sum + (row.side === 'DEBIT' ? row.amountPiastres : -row.amountPiastres),
+      0n
+    );
+    expect(cashAfter - cashBefore).toBe(300000n);
+
+    const stmtA = await getClientStatement(owner, { partyId: a.party.id });
+    expect(stmtA.feesDuePiastres).toBe('300000');
+    expect(stmtA.feesCashCollectedPiastres).toBe('200000');
+    expect(stmtA.advanceAvailablePiastres).toBe('0');
+    expect(stmtA.reconciled).toBe(true);
+
+    const stmtB = await getClientStatement(owner, { partyId: b.party.id });
+    expect(stmtB.feesDuePiastres).toBe('0');
+    expect(stmtB.advanceAvailablePiastres).toBe('100000');
+    expect(stmtB.reconciled).toBe(true);
+
+    const stmtPayer = await getClientStatement(owner, { partyId: payer.id });
+    expect(stmtPayer.feesDuePiastres).toBe('0');
+    expect(stmtPayer.expensesDuePiastres).toBe('0');
+    expect(stmtPayer.advanceAvailablePiastres).toBe('0');
+
+    const receiptLoaded = await getReceipt(owner, res.receipt!.id);
+    expect(receiptLoaded.receiptNumber).toBe(res.receipt!.receiptNumber);
+    expect(receiptLoaded.headerSnapshot.distributions).toHaveLength(2);
+
+    // Cross-client settlement rejected
+    await expect(
+      postMixedReceipt(owner, {
+        kind: 'MIXED_RECEIPT',
+        payerPartyId: payer.id,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '50000',
+        distributions: [
+          {
+            targetKind: 'FEE_CHARGE',
+            matterId: a.matter.id,
+            clientMatterPartyId: b.mp.id,
+            feeChargeId: chargeA.id,
+            amountPiastres: '50000',
+          },
+        ],
+        idempotencyKey: `t15c-tc01-cross-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(ScopeMismatchError);
+  });
+
+  it('T15c-TC-02: posts reviewed OPENING_BALANCE (10,000 fees, 1,200 expenses, 1,300 advance), replays idempotently, and collects 2,000 against opening fee line', async () => {
+    const open = await seedMatterWithClient('افتتاحي-02');
+    const idemKey = `t15c-tc02-open-${crypto.randomUUID()}`;
+
+    const opened = await postOpeningBalance(owner, {
+      kind: 'OPENING_BALANCE',
+      matterId: open.matter.id,
+      clientMatterPartyId: open.mp.id,
+      cutoverDate: '2026-12-01',
+      sourceReference: 'PAPER-REG-2026-001',
+      description: 'أرصدة افتتاحية مراجعة من الدفتر الورقي',
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '1000000',
+      openingExpensesPiastres: '120000',
+      openingAdvancePiastres: '130000',
+      idempotencyKey: idemKey,
+    });
+
+    expect(opened.transaction.kind).toBe('OPENING_BALANCE');
+    expect(opened.receipt).toBeNull();
+    expect(opened.transaction.lines.some((l) => l.accountType === 'OPENING_BRIDGE')).toBe(true);
+    expect(opened.transaction.lines.some((l) => l.accountType === 'CASH_CLEARING')).toBe(false);
+
+    // Replay returns same transaction
+    const replayed = await postOpeningBalance(owner, {
+      kind: 'OPENING_BALANCE',
+      matterId: open.matter.id,
+      clientMatterPartyId: open.mp.id,
+      cutoverDate: '2026-12-01',
+      sourceReference: 'PAPER-REG-2026-001',
+      description: 'أرصدة افتتاحية مراجعة من الدفتر الورقي',
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '1000000',
+      openingExpensesPiastres: '120000',
+      openingAdvancePiastres: '130000',
+      idempotencyKey: idemKey,
+    });
+    expect(replayed.transaction.id).toBe(opened.transaction.id);
+
+    const stmtBeforePay = await getClientStatement(owner, { partyId: open.party.id });
+    expect(stmtBeforePay.openingFeesPiastres).toBe('1000000');
+    expect(stmtBeforePay.openingExpensesPiastres).toBe('120000');
+    expect(stmtBeforePay.openingAdvancesPiastres).toBe('130000');
+    expect(stmtBeforePay.feesDuePiastres).toBe('1000000');
+    expect(stmtBeforePay.expensesDuePiastres).toBe('120000');
+    expect(stmtBeforePay.advanceAvailablePiastres).toBe('130000');
+    expect(stmtBeforePay.feesCashCollectedPiastres).toBe('0');
+    expect(stmtBeforePay.reconciled).toBe(true);
+
+    const openingFeeLine = stmtBeforePay.openingReceivableLines.find(
+      (l) => l.accountType === 'FEE_RECEIVABLE'
+    );
+    expect(openingFeeLine).toBeDefined();
+
+    // Collect 2,000 EGP against the opening fee line
+    await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId: open.matter.id,
+      clientMatterPartyId: open.mp.id,
+      payerPartyId: open.party.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '200000',
+      allocations: [
+        {
+          openingReceivableLineId: openingFeeLine!.lineId,
+          amountPiastres: '200000',
+        },
+      ],
+      idempotencyKey: `t15c-tc02-pay-${crypto.randomUUID()}`,
+    });
+
+    const stmtAfterPay = await getClientStatement(owner, { partyId: open.party.id });
+    expect(stmtAfterPay.feesDuePiastres).toBe('800000');
+    expect(stmtAfterPay.feesCashCollectedPiastres).toBe('200000');
+    expect(stmtAfterPay.openingFeesPiastres).toBe('1000000');
+    expect(stmtAfterPay.reconciled).toBe(true);
+  });
+
+  it('T15c-TC-03: rejects duplicate opening positions, historical overlap, missing confirmation/source, and unauthorized requests', async () => {
+    const dup = await seedMatterWithClient('تكرار-03');
+    await postOpeningBalance(owner, {
+      kind: 'OPENING_BALANCE',
+      matterId: dup.matter.id,
+      clientMatterPartyId: dup.mp.id,
+      cutoverDate: '2026-12-01',
+      sourceReference: 'DUP-REF-01',
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '500000',
+      idempotencyKey: `t15c-tc03-1-${crypto.randomUUID()}`,
+    });
+
+    // Duplicate same account type
+    await expect(
+      postOpeningBalance(owner, {
+        kind: 'OPENING_BALANCE',
+        matterId: dup.matter.id,
+        clientMatterPartyId: dup.mp.id,
+        cutoverDate: '2026-12-01',
+        sourceReference: 'DUP-REF-02',
+        ownerReviewConfirmed: true,
+        openingFeesPiastres: '100000',
+        idempotencyKey: `t15c-tc03-dup-acct-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(OpeningBalanceConflictError);
+
+    // Duplicate sourceReference even on different category
+    await expect(
+      postOpeningBalance(owner, {
+        kind: 'OPENING_BALANCE',
+        matterId: dup.matter.id,
+        clientMatterPartyId: dup.mp.id,
+        cutoverDate: '2026-12-01',
+        sourceReference: 'DUP-REF-01',
+        ownerReviewConfirmed: true,
+        openingExpensesPiastres: '50000',
+        idempotencyKey: `t15c-tc03-dup-src-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(OpeningBalanceConflictError);
+
+    // Historical overlap
+    const hist = await seedMatterWithClient('تاريخي-03');
+    await receiveClientAdvance(owner, {
+      kind: 'ADVANCE_RECEIPT',
+      matterId: hist.matter.id,
+      clientMatterPartyId: hist.mp.id,
+      transactionDate: '2026-12-01',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '100000',
+      idempotencyKey: `t15c-tc03-hist-adv-${crypto.randomUUID()}`,
+    });
+    await expect(
+      postOpeningBalance(owner, {
+        kind: 'OPENING_BALANCE',
+        matterId: hist.matter.id,
+        clientMatterPartyId: hist.mp.id,
+        cutoverDate: '2026-12-01',
+        sourceReference: 'HIST-REF-01',
+        ownerReviewConfirmed: true,
+        openingAdvancePiastres: '100000',
+        idempotencyKey: `t15c-tc03-hist-open-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(OpeningBalanceConflictError);
+
+    // Missing owner confirmation / empty sourceReference
+    await expect(
+      postTransaction(owner, {
+        kind: 'OPENING_BALANCE',
+        matterId: hist.matter.id,
+        clientMatterPartyId: hist.mp.id,
+        cutoverDate: '2026-12-01',
+        sourceReference: '   ',
+        ownerReviewConfirmed: false,
+        openingFeesPiastres: '100000',
+        idempotencyKey: `t15c-tc03-invalid-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(FinanceValidationError);
+
+    // Unauthorized service & HTTP
+    await expect(
+      postOpeningBalance(staffActor, {
+        kind: 'OPENING_BALANCE',
+        matterId: hist.matter.id,
+        clientMatterPartyId: hist.mp.id,
+        cutoverDate: '2026-12-01',
+        sourceReference: 'UNAUTH-REF',
+        ownerReviewConfirmed: true,
+        openingFeesPiastres: '100000',
+        idempotencyKey: `t15c-tc03-unauth-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(AuthorizationError);
+
+    const unauthPostReq = new NextRequest(`${trustedOrigin}/api/finance/transactions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        origin: trustedOrigin,
+        cookie: staffCookie,
+      },
+      body: JSON.stringify({
+        kind: 'OPENING_BALANCE',
+        matterId: hist.matter.id,
+        clientMatterPartyId: hist.mp.id,
+        cutoverDate: '2026-12-01',
+        sourceReference: 'UNAUTH-HTTP',
+        ownerReviewConfirmed: true,
+        openingFeesPiastres: '100000',
+        idempotencyKey: `t15c-tc03-unauth-http-${crypto.randomUUID()}`,
+      }),
+    });
+    const unauthPostRes = await transactionsPOST(unauthPostReq);
+    expect(unauthPostRes.status).toBe(403);
+
+    const unauthStmtReq = new NextRequest(
+      `${trustedOrigin}/api/finance/statement?partyId=${hist.party.id}`,
+      {
+        method: 'GET',
+        headers: { origin: trustedOrigin, cookie: staffCookie },
+      }
+    );
+    const unauthStmtRes = await statementGET(unauthStmtReq);
+    expect(unauthStmtRes.status).toBe(403);
+
+    const authStmtReq = new NextRequest(
+      `${trustedOrigin}/api/finance/statement?partyId=${hist.party.id}`,
+      {
+        method: 'GET',
+        headers: { origin: trustedOrigin, cookie: ownerCookie },
+      }
+    );
+    const authStmtRes = await statementGET(authStmtReq);
+    expect(authStmtRes.status).toBe(200);
+  });
+
+  it('T15c-TC-04: rejects mismatched totals, prevents concurrent over-allocation, preserves replay receipt, and rolls back on audit failure', async () => {
+    const prisma = getPrismaClient();
+    const c = await seedMatterWithClient('تزامن-04');
+    const approved = await createApprovedFeeAgreement(c.matter.id, c.mp.id, '200000', 'تزامن');
+    const chargeId = approved.charges[0]!.id;
+
+    // Mismatched total
+    await expect(
+      postMixedReceipt(owner, {
+        kind: 'MIXED_RECEIPT',
+        payerPartyId: c.party.id,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '300000',
+        distributions: [
+          {
+            targetKind: 'FEE_CHARGE',
+            matterId: c.matter.id,
+            clientMatterPartyId: c.mp.id,
+            feeChargeId: chargeId,
+            amountPiastres: '200000',
+          },
+        ],
+        idempotencyKey: `t15c-tc04-mismatch-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(FinanceValidationError);
+
+    // Audit failure rollback
+    const txCountBefore = await prisma.moneyTransaction.count();
+    await expect(
+      postMixedReceipt(
+        owner,
+        {
+          kind: 'MIXED_RECEIPT',
+          payerPartyId: c.party.id,
+          transactionDate: '2026-12-06',
+          paymentMethod: 'CASH',
+          totalAmountPiastres: '150000',
+          distributions: [
+            {
+              targetKind: 'FEE_CHARGE',
+              matterId: c.matter.id,
+              clientMatterPartyId: c.mp.id,
+              feeChargeId: chargeId,
+              amountPiastres: '150000',
+            },
+          ],
+          idempotencyKey: `t15c-tc04-audit-fail-${crypto.randomUUID()}`,
+        },
+        { simulateFailure: true }
+      )
+    ).rejects.toThrow();
+    expect(await prisma.moneyTransaction.count()).toBe(txCountBefore);
+
+    // Concurrent race for 150,000 each against 200,000 charge
+    const key1 = `t15c-tc04-race1-${crypto.randomUUID()}`;
+    const key2 = `t15c-tc04-race2-${crypto.randomUUID()}`;
+    const [r1, r2] = await Promise.allSettled([
+      postMixedReceipt(owner, {
+        kind: 'MIXED_RECEIPT',
+        payerPartyId: c.party.id,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '150000',
+        distributions: [
+          {
+            targetKind: 'FEE_CHARGE',
+            matterId: c.matter.id,
+            clientMatterPartyId: c.mp.id,
+            feeChargeId: chargeId,
+            amountPiastres: '150000',
+          },
+        ],
+        idempotencyKey: key1,
+      }),
+      postMixedReceipt(owner, {
+        kind: 'MIXED_RECEIPT',
+        payerPartyId: c.party.id,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '150000',
+        distributions: [
+          {
+            targetKind: 'FEE_CHARGE',
+            matterId: c.matter.id,
+            clientMatterPartyId: c.mp.id,
+            feeChargeId: chargeId,
+            amountPiastres: '150000',
+          },
+        ],
+        idempotencyKey: key2,
+      }),
+    ]);
+
+    const fulfilled = [r1, r2].filter((r) => r.status === 'fulfilled');
+    const rejected = [r1, r2].filter((r) => r.status === 'rejected');
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    const err = (rejected[0] as PromiseRejectedResult).reason;
+    expect(err instanceof ExcessAllocationError || err instanceof ConcurrencyConflictError).toBe(true);
+
+    const winner = (fulfilled[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof postMixedReceipt>>>)
+      .value;
+    const winningKey = r1.status === 'fulfilled' ? key1 : key2;
+    const replayed = await postMixedReceipt(owner, {
+      kind: 'MIXED_RECEIPT',
+      payerPartyId: c.party.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '150000',
+      distributions: [
+        {
+          targetKind: 'FEE_CHARGE',
+          matterId: c.matter.id,
+          clientMatterPartyId: c.mp.id,
+          feeChargeId: chargeId,
+          amountPiastres: '150000',
+        },
+      ],
+      idempotencyKey: winningKey,
+    });
+    expect(replayed.receipt!.id).toBe(winner.receipt!.id);
+  });
+
+  it('T15c-TC-05: reconciles full reference scenario (10,000 fees due, 0 expenses due, 1,300 advance) plus refund and reversal', async () => {
+    const ref = await seedMatterWithClient('مرجعي-05');
+    const approved = await createApprovedFeeAgreement(ref.matter.id, ref.mp.id, '1500000', 'مرجعي');
+    const chargeId = approved.charges[0]!.id;
+
+    // Collect 5,000
+    const pay5k = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId: ref.matter.id,
+      clientMatterPartyId: ref.mp.id,
+      transactionDate: '2026-12-02',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '500000',
+      allocations: [{ feeChargeId: chargeId, amountPiastres: '500000' }],
+      idempotencyKey: `t15c-tc05-pay5k-${crypto.randomUUID()}`,
+    });
+
+    // Lawyer-funded expense 1,200 + reimbursement 1,200
+    const exp = await recordMatterExpense(owner, {
+      kind: 'REIMBURSABLE_EXPENSE',
+      matterId: ref.matter.id,
+      clientMatterPartyId: ref.mp.id,
+      expenseDate: '2026-12-03',
+      paymentMethod: 'CASH',
+      category: 'COURT_FEES',
+      description: 'رسوم قضائية',
+      totalAmountPiastres: '120000',
+      fundingMode: 'LAWYER',
+      reimbursable: true,
+      idempotencyKey: `t15c-tc05-exp-${crypto.randomUUID()}`,
+    });
+
+    await reimburseMatterExpense(owner, {
+      kind: 'EXPENSE_REIMBURSEMENT',
+      matterId: ref.matter.id,
+      clientMatterPartyId: ref.mp.id,
+      transactionDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '120000',
+      allocations: [{ expenseId: exp.transaction.expenses[0]!.id, amountPiastres: '120000' }],
+      idempotencyKey: `t15c-tc05-reimb-${crypto.randomUUID()}`,
+    });
+
+    // Advance 2,000 + spend 700
+    await receiveClientAdvance(owner, {
+      kind: 'ADVANCE_RECEIPT',
+      matterId: ref.matter.id,
+      clientMatterPartyId: ref.mp.id,
+      transactionDate: '2026-12-05',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '200000',
+      idempotencyKey: `t15c-tc05-adv-${crypto.randomUUID()}`,
+    });
+
+    await postTransaction(owner, {
+      kind: 'ADVANCE_SPEND',
+      matterId: ref.matter.id,
+      clientMatterPartyId: ref.mp.id,
+      expenseDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      category: 'EXPERT_FEES',
+      description: 'أمانة خبير من الدفعة',
+      totalAmountPiastres: '70000',
+      idempotencyKey: `t15c-tc05-spend-${crypto.randomUUID()}`,
+    });
+
+    const stmtRef = await getClientStatement(owner, { partyId: ref.party.id });
+    expect(stmtRef.feesDuePiastres).toBe('1000000');
+    expect(stmtRef.expensesDuePiastres).toBe('0');
+    expect(stmtRef.advanceAvailablePiastres).toBe('130000');
+    expect(stmtRef.reconciled).toBe(true);
+
+    // Linked refund of 1,000 EGP + erroneous payment reversed
+    await postRefund(owner, {
+      kind: 'REFUND',
+      refundOfId: pay5k.transaction.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '100000',
+      reason: 'رد جزء من الأتعاب للموكل',
+      idempotencyKey: `t15c-tc05-refund-${crypto.randomUUID()}`,
+    });
+
+    const errPay = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId: ref.matter.id,
+      clientMatterPartyId: ref.mp.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      allocations: [{ feeChargeId: chargeId, amountPiastres: '50000' }],
+      idempotencyKey: `t15c-tc05-errpay-${crypto.randomUUID()}`,
+    });
+
+    await reverseTransaction(owner, {
+      transactionId: errPay.transaction.id,
+      transactionDate: '2026-12-06',
+      reason: 'تسجيل مكرر بالخطأ',
+      idempotencyKey: `t15c-tc05-rev-${crypto.randomUUID()}`,
+    });
+
+    const stmtAfterCorr = await getClientStatement(owner, { partyId: ref.party.id });
+    expect(stmtAfterCorr.feesDuePiastres).toBe('1100000');
+    expect(stmtAfterCorr.refundsTotalPiastres).toBe('100000');
+    expect(stmtAfterCorr.feesCashCollectedPiastres).toBe('400000');
+    expect(stmtAfterCorr.reconciled).toBe(true);
+  });
+
+  it('T15c-TC-06: retains unpaid fees on archived matter in consolidated statement and finance overview', async () => {
+    const prisma = getPrismaClient();
+    const arch = await seedMatterWithClient('مؤرشف-06');
+    await createApprovedFeeAgreement(arch.matter.id, arch.mp.id, '450000', 'مؤرشف');
+
+    await prisma.matter.update({
+      where: { id: arch.matter.id },
+      data: {
+        status: 'ARCHIVED',
+        archivedAt: new Date('2026-12-06T10:00:00Z'),
+        archiveReason: 'انتهاء العمل المهني مع بقاء الأتعاب مستحقة',
+      },
+    });
+
+    const stmt = await getClientStatement(owner, { partyId: arch.party.id });
+    expect(stmt.feesDuePiastres).toBe('450000');
+    expect(stmt.archivedFeesDuePiastres).toBe('450000');
+    expect(stmt.matters).toHaveLength(1);
+    expect(stmt.matters[0]!.matterArchived).toBe(true);
+    expect(stmt.matters[0]!.feesDuePiastres).toBe('450000');
+    expect(stmt.reconciled).toBe(true);
+
+    const overview = await listFinanceOverview(owner, {
+      partyId: arch.party.id,
+      includeArchived: true,
+    });
+    expect(overview.selectableMatters.some((m) => m.matterId === arch.matter.id)).toBe(false);
+    expect(overview.totals.feesDuePiastres).toBe('450000');
+
+    const matterSummary = await getMatterFinanceSummary(owner, arch.matter.id);
+    expect(matterSummary.matterArchived).toBe(true);
+    expect(matterSummary.feesDuePiastres).toBe('450000');
+  });
+});
+

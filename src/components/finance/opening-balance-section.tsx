@@ -1,0 +1,456 @@
+'use client';
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  PostNonReceiptTransactionResult,
+  PostOpeningBalanceInput,
+  SelectableFinanceMatterDTO,
+} from '@/modules/finance/finance-types';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
+import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
+import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
+
+function createClientIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `open-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export interface OpeningBalanceSectionProps {
+  selectableMatters: SelectableFinanceMatterDTO[];
+  canWriteFinance: boolean;
+  initialTodayDate?: string;
+  defaultMatterId?: string;
+  onSuccess: (result: PostNonReceiptTransactionResult) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onPendingChange?: (pending: boolean) => void;
+}
+
+export function OpeningBalanceSection({
+  selectableMatters,
+  canWriteFinance,
+  initialTodayDate,
+  defaultMatterId,
+  onSuccess,
+  onDirtyChange,
+  onPendingChange,
+}: OpeningBalanceSectionProps) {
+  const initialMatter = useMemo(
+    () =>
+      selectableMatters.find((m) => m.matterId === defaultMatterId) ?? selectableMatters[0] ?? null,
+    [selectableMatters, defaultMatterId]
+  );
+
+  const [matterId, setMatterId] = useState(initialMatter?.matterId ?? '');
+  const [clientMatterPartyId, setClientMatterPartyId] = useState(
+    initialMatter?.clients[0]?.clientMatterPartyId ?? ''
+  );
+  const [cutoverDate, setCutoverDate] = useState(
+    () => initialTodayDate || getCairoTodayDateString()
+  );
+  const [sourceReference, setSourceReference] = useState('');
+  const [openingFeesEgp, setOpeningFeesEgp] = useState('');
+  const [openingExpensesEgp, setOpeningExpensesEgp] = useState('');
+  const [openingAdvanceEgp, setOpeningAdvanceEgp] = useState('');
+  const [description, setDescription] = useState('');
+  const [ownerReviewConfirmed, setOwnerReviewConfirmed] = useState(false);
+
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [frozenPayload, setFrozenPayload] = useState<PostOpeningBalanceInput | null>(null);
+  const submittingRef = useRef(false);
+
+  const selectedMatter = useMemo(
+    () => selectableMatters.find((m) => m.matterId === matterId) ?? null,
+    [selectableMatters, matterId]
+  );
+
+  useEffect(() => {
+    const dirty = Boolean(
+      sourceReference.trim() ||
+        openingFeesEgp.trim() ||
+        openingExpensesEgp.trim() ||
+        openingAdvanceEgp.trim() ||
+        description.trim() ||
+        ownerReviewConfirmed ||
+        frozenPayload !== null
+    );
+    onDirtyChange?.(dirty);
+  }, [
+    sourceReference,
+    openingFeesEgp,
+    openingExpensesEgp,
+    openingAdvanceEgp,
+    description,
+    ownerReviewConfirmed,
+    frozenPayload,
+    onDirtyChange,
+  ]);
+
+  useEffect(() => {
+    onPendingChange?.(isSubmitting);
+  }, [isSubmitting, onPendingChange]);
+
+  const submitPayload = async (payload: PostOpeningBalanceInput) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const response = await fetch('/api/finance/transactions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = await response.json().catch(() => null);
+      if (!response.ok || !json?.success) {
+        setErrorMessage(json?.error || 'تعذر ترحيل الرصيد الافتتاحي.');
+        return;
+      }
+      const result = json.data as PostNonReceiptTransactionResult;
+      setFrozenPayload(null);
+      setSourceReference('');
+      setOpeningFeesEgp('');
+      setOpeningExpensesEgp('');
+      setOpeningAdvanceEgp('');
+      setDescription('');
+      setOwnerReviewConfirmed(false);
+      setSuccessMessage(
+        `تم تسجيل الرصيد الافتتاحي المراجع (${formatEgpPiastres(result.transaction.totalAmountPiastres)}) بدون أي تحصيل نقدي جديد.`
+      );
+      onSuccess(result);
+    } catch {
+      setErrorMessage(
+        'انقطع الاتصال أثناء تسجيل الرصيد الافتتاحي. اضغط "إعادة المحاولة بنفس الطلب" لتجنب التكرار.'
+      );
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!canWriteFinance) return;
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    if (frozenPayload) {
+      await submitPayload(frozenPayload);
+      return;
+    }
+
+    if (!matterId || !clientMatterPartyId) {
+      setErrorMessage('يرجى اختيار ملف القضية والموكل المسؤول.');
+      return;
+    }
+    if (!sourceReference.trim()) {
+      setErrorMessage('يرجى إدخال مرجع الدفتر أو المستند المراجَع للرصيد الافتتاحي.');
+      return;
+    }
+    if (!ownerReviewConfirmed) {
+      setErrorMessage('يجب تأكيد مراجعة المالك للرصيد الافتتاحي قبل الترحيل.');
+      return;
+    }
+
+    const parseOptionalPositive = (raw: string, label: string): string | undefined => {
+      if (!raw.trim()) return undefined;
+      const val = parseEgpToPiastres(raw);
+      if (val <= 0n) {
+        throw new Error(`قيمة ${label} يجب أن تكون أكبر من صفر.`);
+      }
+      return val.toString();
+    };
+
+    let fees: string | undefined;
+    let expenses: string | undefined;
+    let advance: string | undefined;
+    try {
+      fees = parseOptionalPositive(openingFeesEgp, 'الأتعاب الافتتاحية');
+      expenses = parseOptionalPositive(openingExpensesEgp, 'المصاريف الافتتاحية');
+      advance = parseOptionalPositive(openingAdvanceEgp, 'الدفعة المقدمة الافتتاحية');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'قيمة المبلغ غير صالحة.');
+      return;
+    }
+
+    if (!fees && !expenses && !advance) {
+      setErrorMessage('يرجى إدخال مبلغ افتتاحي موجب واحد على الأقل.');
+      return;
+    }
+
+    const payload: PostOpeningBalanceInput = {
+      kind: 'OPENING_BALANCE',
+      matterId,
+      clientMatterPartyId,
+      cutoverDate,
+      sourceReference: sourceReference.trim(),
+      description: description.trim() || undefined,
+      ownerReviewConfirmed: true,
+      ...(fees ? { openingFeesPiastres: fees } : {}),
+      ...(expenses ? { openingExpensesPiastres: expenses } : {}),
+      ...(advance ? { openingAdvancePiastres: advance } : {}),
+      idempotencyKey: createClientIdempotencyKey(),
+    };
+
+    setFrozenPayload(payload);
+    await submitPayload(payload);
+  };
+
+  if (!canWriteFinance) {
+    return null;
+  }
+
+  return (
+    <section
+      data-testid="opening-balance-section"
+      className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-5 space-y-4"
+      dir="rtl"
+      lang="ar-EG"
+    >
+      <div className="pb-3 border-b border-[#E8EEF1]">
+        <h3 className="text-base sm:text-lg font-bold text-[#172A35]">
+          تسجيل رصيد افتتاحي مراجَع للانتقال (OPENING_BRIDGE)
+        </h3>
+        <p className="text-xs text-[#4D606A] mt-1">
+          مخصص لنقل أرصدة الدفتر الورقي بعد المراجعة: تُفصل ذمم الأتعاب والمصاريف المستردة وأموال الموكلين المقدمة، ولا يُسجّل أي تحصيل نقدي جديد.
+        </p>
+      </div>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          data-testid="opening-balance-error"
+          className="flex items-start gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C]"
+        >
+          <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {successMessage && (
+        <div
+          role="status"
+          data-testid="opening-balance-success"
+          className="flex items-start gap-2 p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-[#1F5E3B]"
+        >
+          <IconCheck className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>{successMessage}</span>
+        </div>
+      )}
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          <div>
+            <label htmlFor="open-matter" className="block text-xs font-semibold text-[#172A35] mb-1">
+              ملف القضية
+            </label>
+            <select
+              id="open-matter"
+              data-testid="opening-matter-select"
+              value={matterId}
+              onChange={(e) => {
+                const next = selectableMatters.find((m) => m.matterId === e.target.value);
+                setMatterId(e.target.value);
+                setClientMatterPartyId(next?.clients[0]?.clientMatterPartyId ?? '');
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            >
+              <option value="">اختر الملف...</option>
+              {selectableMatters.map((m) => (
+                <option key={m.matterId} value={m.matterId}>
+                  {m.fileCode} — {m.title}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="open-client" className="block text-xs font-semibold text-[#172A35] mb-1">
+              الموكل المسؤول
+            </label>
+            <select
+              id="open-client"
+              data-testid="opening-client-select"
+              value={clientMatterPartyId}
+              onChange={(e) => {
+                setClientMatterPartyId(e.target.value);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            >
+              <option value="">اختر الموكل...</option>
+              {(selectedMatter?.clients ?? []).map((c) => (
+                <option key={c.clientMatterPartyId} value={c.clientMatterPartyId}>
+                  {c.partyName}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label htmlFor="open-cutover" className="block text-xs font-semibold text-[#172A35] mb-1">
+              تاريخ القطع الافتتاحي
+            </label>
+            <input
+              id="open-cutover"
+              data-testid="opening-cutover-input"
+              type="date"
+              value={cutoverDate}
+              onChange={(e) => {
+                setCutoverDate(e.target.value);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="open-source" className="block text-xs font-semibold text-[#172A35] mb-1">
+              مرجع المصدر / الدفتر الورقي
+            </label>
+            <input
+              id="open-source"
+              data-testid="opening-source-input"
+              type="text"
+              dir="auto"
+              placeholder="PAPER-REG-2026-01"
+              value={sourceReference}
+              onChange={(e) => {
+                setSourceReference(e.target.value);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label htmlFor="open-fees" className="block text-xs font-semibold text-[#172A35] mb-1">
+              أتعاب افتتاحية مستحقة (ج.م)
+            </label>
+            <input
+              id="open-fees"
+              data-testid="opening-fees-input"
+              type="text"
+              inputMode="decimal"
+              dir="ltr"
+              placeholder="0"
+              value={openingFeesEgp}
+              onChange={(e) => {
+                setOpeningFeesEgp(e.target.value);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="open-expenses"
+              className="block text-xs font-semibold text-[#172A35] mb-1"
+            >
+              مصاريف افتتاحية مستردة (ج.م)
+            </label>
+            <input
+              id="open-expenses"
+              data-testid="opening-expenses-input"
+              type="text"
+              inputMode="decimal"
+              dir="ltr"
+              placeholder="0"
+              value={openingExpensesEgp}
+              onChange={(e) => {
+                setOpeningExpensesEgp(e.target.value);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="open-advance"
+              className="block text-xs font-semibold text-[#172A35] mb-1"
+            >
+              دفعة مقدمة افتتاحية للموكل (ج.م)
+            </label>
+            <input
+              id="open-advance"
+              data-testid="opening-advance-input"
+              type="text"
+              inputMode="decimal"
+              dir="ltr"
+              placeholder="0"
+              value={openingAdvanceEgp}
+              onChange={(e) => {
+                setOpeningAdvanceEgp(e.target.value);
+                setFrozenPayload(null);
+              }}
+              className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="open-desc" className="block text-xs font-semibold text-[#172A35] mb-1">
+            ملاحظة المراجعة (اختياري)
+          </label>
+          <input
+            id="open-desc"
+            data-testid="opening-desc-input"
+            type="text"
+            value={description}
+            onChange={(e) => {
+              setDescription(e.target.value);
+              setFrozenPayload(null);
+            }}
+            placeholder="رصيد افتتاحي منقول من السجل الورقي بعد مراجعة المكتب"
+            className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+          />
+        </div>
+
+        <label className="flex items-start gap-2 text-xs sm:text-sm text-[#172A35] cursor-pointer">
+          <input
+            type="checkbox"
+            data-testid="opening-confirm-checkbox"
+            checked={ownerReviewConfirmed}
+            onChange={(e) => {
+              setOwnerReviewConfirmed(e.target.checked);
+              setFrozenPayload(null);
+            }}
+            className="mt-1 rounded border-[#C3D1D7] text-[#1E566E] focus:ring-[#1E566E]"
+          />
+          <span>
+            أؤكد أن المالك راجع هذه الأرصدة الافتتاحية مع الدفتر الورقي وأنها لا تمثل تحصيلاً نقدياً جديداً.
+          </span>
+        </label>
+
+        <div className="flex justify-end">
+          <button
+            type="submit"
+            data-testid="opening-submit-btn"
+            disabled={isSubmitting}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-[6px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+          >
+            {frozenPayload ? (
+              <>
+                <IconRefresh className="w-4 h-4" />
+                <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس الطلب'}</span>
+              </>
+            ) : (
+              <span>{isSubmitting ? 'جارٍ ترحيل الرصيد الافتتاحي...' : 'ترحيل الرصيد الافتتاحي المراجع'}</span>
+            )}
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+}
+

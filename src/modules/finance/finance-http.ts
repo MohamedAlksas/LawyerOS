@@ -32,6 +32,7 @@ export function statusFromFinanceErrorCode(code: string | undefined): number {
       'ALREADY_POSTED',
       'ALREADY_REVERSED',
       'REFUND_EXCEEDS_AVAILABLE',
+      'OPENING_BALANCE_CONFLICT',
       'REVERSAL_BLOCKED',
       'MATTER_ARCHIVED',
       'UNSUPPORTED_TRANSITION',

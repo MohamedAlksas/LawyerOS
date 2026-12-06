@@ -770,8 +770,8 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       await prisma.moneyAccount.count({ where: { type: 'CLIENT_ADVANCE' } })
     ).toBe(0);
 
-    // 5. OFFICE_EXPENSE and remaining future T15c kinds explicitly rejected (service & HTTP)
-    for (const badKind of ['OFFICE_EXPENSE', 'MIXED_RECEIPT', 'REVERSAL', 'OPENING_BALANCE']) {
+    // 5. OFFICE_EXPENSE and remaining future REVERSAL kind explicitly rejected (service & HTTP)
+    for (const badKind of ['OFFICE_EXPENSE', 'REVERSAL']) {
       await expect(
         postTransaction(owner, {
           kind: badKind,

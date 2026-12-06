@@ -2652,4 +2652,134 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       });
     }
   }, 120000);
+
+  it('upgrades from 20261206020000_t15b_refunds_adjustments_guards to 20261206030000_t15c_opening_balance_distribution_guards and enforces T15c DB guards', async () => {
+    const db = await createDedicatedTestDatabase();
+    try {
+      const migrationsDir = path.resolve(process.cwd(), 'prisma/migrations');
+      const priorMigrations = fs
+        .readdirSync(migrationsDir, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && d.name < '20261206030000_t15c_opening_balance_distribution_guards')
+        .map((d) => d.name)
+        .sort();
+
+      for (const mig of priorMigrations) {
+        const sql = fs.readFileSync(path.join(migrationsDir, mig, 'migration.sql'), 'utf-8');
+        await db.pool.query(sql);
+      }
+
+      const t15cSql = fs.readFileSync(
+        path.join(migrationsDir, '20261206030000_t15c_opening_balance_distribution_guards', 'migration.sql'),
+        'utf-8'
+      );
+      await db.pool.query(t15cSql);
+
+      // Verify partial index exists
+      const idxRes = await db.pool.query(
+        `SELECT 1 FROM pg_indexes WHERE schemaname = 'public' AND indexname = 'money_transaction_opening_balance_source_idx'`
+      );
+      expect(idxRes.rowCount).toBe(1);
+
+      const userId = crypto.randomUUID();
+      const partyId = crypto.randomUUID();
+      const matterId = crypto.randomUUID();
+      const mpId = crypto.randomUUID();
+      const feeRecvAcctId = crypto.randomUUID();
+      const bridgeAcctId = crypto.randomUUID();
+      const cashAcctId = crypto.randomUUID();
+
+      await db.pool.query(
+        `INSERT INTO public."user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "credentialVersion", "createdAt", "updatedAt")
+         VALUES ($1, 'محامي T15c', $2, true, 'OWNER', true, 1, NOW(), NOW())`,
+        [userId, `t15c.mig.${crypto.randomUUID().slice(0, 6)}@lawoffice.test`]
+      );
+      await db.pool.query(
+        `INSERT INTO public."party" (id, kind, name, "nameNormalized", "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, 'PERSON', 'موكل T15c', 'موكل t15c', NOW(), NOW(), $2, $2)`,
+        [partyId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."matter" (id, "fileCode", title, "titleNormalized", kind, status, "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, '2026/1503', 'ملف T15c', 'ملف t15c', 'LITIGATION', 'ACTIVE', NOW(), NOW(), $2, $2)`,
+        [matterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."matter_party" (id, "matterId", "partyId", role, "isPrimaryContact", "billingEnabled", "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, $2, $3, 'CLIENT', true, true, NOW(), NOW(), $4, $4)`,
+        [mpId, matterId, partyId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."money_account" (id, type, matter_id, client_matter_party_id, cash_method, currency)
+         VALUES ($1, 'FEE_RECEIVABLE', $2, $3, NULL, 'EGP'),
+                ($4, 'OPENING_BRIDGE', NULL, NULL, NULL, 'EGP'),
+                ($5, 'CASH_CLEARING', NULL, NULL, 'CASH', 'EGP')`,
+        [feeRecvAcctId, matterId, mpId, bridgeAcctId, cashAcctId]
+      );
+
+      // 1. OPENING_BALANCE cannot target CASH_CLEARING
+      const badOpenClient = await db.pool.connect();
+      try {
+        await badOpenClient.query('BEGIN');
+        const txId = crypto.randomUUID();
+        await badOpenClient.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'OPENING_BALANCE', 'POSTED', CURRENT_DATE, 'EGP', 10000, 'افتتاحي خاطئ', $2, $3, NOW(), $3)`,
+          [txId, matterId, userId]
+        );
+        await expect(
+          badOpenClient.query(
+            `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency)
+             VALUES ($1, $2, $3, 'CREDIT', 10000, 'EGP')`,
+            [crypto.randomUUID(), txId, cashAcctId]
+          )
+        ).rejects.toThrow(/OPENING_BALANCE money_line cannot target CASH_CLEARING/i);
+        await badOpenClient.query('ROLLBACK');
+      } finally {
+        badOpenClient.release();
+      }
+
+      // 2. Duplicate active OPENING_BALANCE on same (matter_id, client_matter_party_id, FEE_RECEIVABLE) rejected at COMMIT
+      const dupClient = await db.pool.connect();
+      try {
+        await dupClient.query('BEGIN');
+        const tx1 = crypto.randomUUID();
+        await dupClient.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, reference, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'OPENING_BALANCE', 'POSTED', CURRENT_DATE, 'EGP', 10000, 'REF-1', 'افتتاحي 1', $2, $3, NOW(), $3)`,
+          [tx1, matterId, userId]
+        );
+        await dupClient.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5),
+                  ($6, $2, $7, 'CREDIT', 10000, 'EGP', NULL, NULL)`,
+          [crypto.randomUUID(), tx1, feeRecvAcctId, matterId, mpId, crypto.randomUUID(), bridgeAcctId]
+        );
+        await dupClient.query('COMMIT');
+
+        await dupClient.query('BEGIN');
+        const tx2 = crypto.randomUUID();
+        await dupClient.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, reference, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'OPENING_BALANCE', 'POSTED', CURRENT_DATE, 'EGP', 5000, 'REF-2', 'افتتاحي 2', $2, $3, NOW(), $3)`,
+          [tx2, matterId, userId]
+        );
+        await dupClient.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $2, $3, 'DEBIT', 5000, 'EGP', $4, $5),
+                  ($6, $2, $7, 'CREDIT', 5000, 'EGP', NULL, NULL)`,
+          [crypto.randomUUID(), tx2, feeRecvAcctId, matterId, mpId, crypto.randomUUID(), bridgeAcctId]
+        );
+        await expect(dupClient.query('COMMIT')).rejects.toThrow(
+          /Duplicate active OPENING_BALANCE posting/i
+        );
+        await dupClient.query('ROLLBACK').catch(() => {});
+      } finally {
+        dupClient.release();
+      }
+    } finally {
+      await db.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
+    }
+  }, 120000);
 });
