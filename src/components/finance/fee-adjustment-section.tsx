@@ -1,0 +1,564 @@
+﻿'use client';
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  FeeChargeDTO,
+  MatterFinanceSummaryDTO,
+  PostFeeAdjustmentInput,
+  PostNonReceiptTransactionResult,
+  TransactionDTO,
+} from '@/modules/finance/finance-types';
+import { getCairoTodayDateString } from '@/lib/cairo-date';
+import {
+  formatEgpPiastres,
+  parseEgpToPiastres,
+  piastresToEgpDecimalString,
+} from '@/lib/egp-money';
+import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
+
+function createClientIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `adj-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function EgpReadOnly({ piastres }: { piastres: string }) {
+  return <bdi dir="ltr">{formatEgpPiastres(piastres)}</bdi>;
+}
+
+export interface FeeAdjustmentSectionProps {
+  matterSummary: MatterFinanceSummaryDTO;
+  canWriteFinance: boolean;
+  onSuccess: (result: PostNonReceiptTransactionResult) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onPendingChange?: (pending: boolean) => void;
+}
+
+export function FeeAdjustmentSection({
+  matterSummary,
+  canWriteFinance,
+  onSuccess,
+  onDirtyChange,
+  onPendingChange,
+}: FeeAdjustmentSectionProps) {
+  const [adjustmentType, setAdjustmentType] = useState<'FEE_REDUCTION' | 'RECLASSIFY_FEE_TO_ADVANCE'>(
+    'FEE_REDUCTION'
+  );
+  const [selectedChargeId, setSelectedChargeId] = useState('');
+  const [selectedSourceTxId, setSelectedSourceTxId] = useState('');
+  const [amountEgp, setAmountEgp] = useState('');
+  const [transactionDate, setTransactionDate] = useState(() => getCairoTodayDateString());
+  const [reason, setReason] = useState('');
+  const [explicitReviewConfirmed, setExplicitReviewConfirmed] = useState(false);
+
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [frozenPayload, setFrozenPayload] = useState<PostFeeAdjustmentInput | null>(null);
+  const submittingRef = useRef(false);
+
+  const openCharges: FeeChargeDTO[] = useMemo(
+    () => matterSummary.charges.filter((c) => BigInt(c.remainingPiastres) > 0n),
+    [matterSummary.charges]
+  );
+
+  const eligibleFeePayments: TransactionDTO[] = useMemo(
+    () =>
+      matterSummary.transactions.filter(
+        (tx) =>
+          tx.status === 'POSTED' &&
+          !tx.isReversed &&
+          tx.kind === 'FEE_PAYMENT' &&
+          BigInt(tx.refundableRemainingPiastres) > 0n
+      ),
+    [matterSummary.transactions]
+  );
+
+  useEffect(() => {
+    const dirty = Boolean(amountEgp.trim() || reason.trim() || frozenPayload !== null);
+    onDirtyChange?.(dirty);
+  }, [amountEgp, reason, frozenPayload, onDirtyChange]);
+
+  useEffect(() => {
+    onPendingChange?.(isSubmitting || frozenPayload !== null);
+  }, [isSubmitting, frozenPayload, onPendingChange]);
+
+  const selectedCharge =
+    openCharges.find((c) => c.id === selectedChargeId) ?? openCharges[0] ?? null;
+  const selectedSourceTx =
+    eligibleFeePayments.find((t) => t.id === selectedSourceTxId) ?? eligibleFeePayments[0] ?? null;
+  const effectiveChargeId = selectedCharge?.id ?? '';
+  const effectiveSourceTxId = selectedSourceTx?.id ?? '';
+
+  const parsedAmountPiastres = useMemo(() => {
+    if (!amountEgp.trim()) return null;
+    try {
+      const p = parseEgpToPiastres(amountEgp);
+      return p > 0n ? p : null;
+    } catch {
+      return null;
+    }
+  }, [amountEgp]);
+
+  if (!canWriteFinance || matterSummary.matterArchived) {
+    return null;
+  }
+
+  const executeAdjustment = async (payload: PostFeeAdjustmentInput) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
+    try {
+      const res = await fetch('/api/finance/transactions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      type ApiResp =
+        | { success: true; data: PostNonReceiptTransactionResult }
+        | { success: false; error?: string; code?: string };
+      let body: ApiResp | null = null;
+      try {
+        body = (await res.json()) as ApiResp;
+      } catch {
+        body = null;
+      }
+
+      if (!res.ok || !body) {
+        const errCode = body && !body.success ? body.code : undefined;
+        if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
+          setFrozenPayload(payload);
+          setErrorMessage(
+            'انتهت مهلة الاتصال أو لم يصل تأكيد من الخادم. تم حفظ مفتاح منع التكرار للمحاولة الآمنة بنفس البيانات.'
+          );
+          return;
+        }
+        setFrozenPayload(null);
+        setErrorMessage(
+          (body && !body.success && body.error) || 'تعذر ترحيل تسوية الأتعاب غير النقدية.'
+        );
+        return;
+      }
+
+      if (!body.success) {
+        setFrozenPayload(null);
+        setErrorMessage(body.error || 'تعذر ترحيل تسوية الأتعاب غير النقدية.');
+        return;
+      }
+
+      setFrozenPayload(null);
+      setAmountEgp('');
+      setReason('');
+      setExplicitReviewConfirmed(false);
+      setSuccessMessage(
+        payload.adjustmentType === 'FEE_REDUCTION'
+          ? 'تم اعتماد وترحيل تخفيض الأتعاب غير النقدي بنجاح دون تغيير في النقدية.'
+          : 'تمت إعادة التصنيف غير النقدية إلى الدفعة المقدمة بنجاح دون تغيير في النقدية.'
+      );
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
+      onSuccess(body.data);
+    } catch {
+      setFrozenPayload(payload);
+      setErrorMessage(
+        'انقطع الاتصال بالخادم أثناء ترحيل التسوية. يمكنك إعادة المحاولة بأمان بنفس مفتاح منع التكرار.'
+      );
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (frozenPayload) {
+      void executeAdjustment(frozenPayload);
+      return;
+    }
+
+    if (parsedAmountPiastres === null) {
+      setErrorMessage('يرجى إدخال مبلغ صحيح أكبر من صفر.');
+      return;
+    }
+    const trimmedReason = reason.trim();
+    if (!trimmedReason) {
+      setErrorMessage('يجب إدخال سبب واضح للتسوية غير النقدية.');
+      return;
+    }
+
+    if (adjustmentType === 'FEE_REDUCTION') {
+      if (!selectedCharge) {
+        setErrorMessage('لا يوجد بند أتعاب مستحق متاح للتخفيض.');
+        return;
+      }
+      if (parsedAmountPiastres > BigInt(selectedCharge.remainingPiastres)) {
+        setErrorMessage(
+          `مبلغ التخفيض يتجاوز الرصيد المتبقي على البند (${formatEgpPiastres(selectedCharge.remainingPiastres)}).`
+        );
+        return;
+      }
+      const payload: PostFeeAdjustmentInput = {
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'FEE_REDUCTION',
+        matterId: matterSummary.matterId,
+        clientMatterPartyId: selectedCharge.clientMatterPartyId,
+        feeChargeId: selectedCharge.id,
+        transactionDate: transactionDate.trim() || getCairoTodayDateString(),
+        totalAmountPiastres: parsedAmountPiastres.toString(),
+        reason: trimmedReason,
+        idempotencyKey: createClientIdempotencyKey(),
+      };
+      setFrozenPayload(payload);
+      void executeAdjustment(payload);
+      return;
+    }
+
+    if (!selectedSourceTx) {
+      setErrorMessage('لا توجد دفعة تحصيل أتعاب متاحة لإعادة التصنيف.');
+      return;
+    }
+    const feeLine = selectedSourceTx.lines.find(
+      (l) => l.accountType === 'FEE_RECEIVABLE' && l.side === 'CREDIT' && l.clientMatterPartyId
+    );
+    if (!feeLine?.clientMatterPartyId) {
+      setErrorMessage('تعذر تحديد الموكل المرتبط بدفعة التحصيل المختارة.');
+      return;
+    }
+    if (parsedAmountPiastres > BigInt(selectedSourceTx.refundableRemainingPiastres)) {
+      setErrorMessage(
+        `مبلغ إعادة التصنيف يتجاوز المتاح في الدفعة (${formatEgpPiastres(selectedSourceTx.refundableRemainingPiastres)}).`
+      );
+      return;
+    }
+    if (!explicitReviewConfirmed) {
+      setErrorMessage('يجب تأكيد المراجعة الصريحة قبل ترحيل إعادة التصنيف غير النقدية.');
+      return;
+    }
+
+    const payload: PostFeeAdjustmentInput = {
+      kind: 'FEE_ADJUSTMENT',
+      adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+      matterId: matterSummary.matterId,
+      clientMatterPartyId: feeLine.clientMatterPartyId,
+      sourceTransactionId: selectedSourceTx.id,
+      transactionDate: transactionDate.trim() || getCairoTodayDateString(),
+      totalAmountPiastres: parsedAmountPiastres.toString(),
+      reason: trimmedReason,
+      explicitReviewConfirmed: true,
+      idempotencyKey: createClientIdempotencyKey(),
+    };
+    setFrozenPayload(payload);
+    void executeAdjustment(payload);
+  };
+
+  return (
+    <section
+      data-testid="fee-adjustment-section"
+      aria-labelledby="fee-adjustment-section-title"
+      className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-5 space-y-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8EEF1]">
+        <div>
+          <h3 id="fee-adjustment-section-title" className="text-base font-bold text-[#172A35]">
+            تسوية أتعاب أو إعادة تصنيف (قيد غير نقدي)
+          </h3>
+          <p className="text-xs text-[#4D606A]">
+            تخفيض أتعاب مستحقة أو إعادة تصنيف مبالغ محصلة إلى دفعة مقدمة — لا يترتب عليه أي صرف أو تحصيل نقدي.
+          </p>
+        </div>
+        <div className="flex items-center gap-1.5 bg-[#F4F7F9] p-1 rounded-[6px] border border-[#E8EEF1]">
+          <button
+            type="button"
+            data-testid="adjustment-tab-reduction"
+            disabled={isSubmitting || frozenPayload !== null}
+            onClick={() => {
+              setAdjustmentType('FEE_REDUCTION');
+              setErrorMessage(null);
+              setSuccessMessage(null);
+            }}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[36px] ${
+              adjustmentType === 'FEE_REDUCTION'
+                ? 'bg-[#14566B] text-white'
+                : 'text-[#4D606A] hover:text-[#172A35]'
+            }`}
+          >
+            تخفيض أتعاب
+          </button>
+          <button
+            type="button"
+            data-testid="adjustment-tab-reclassify"
+            disabled={isSubmitting || frozenPayload !== null}
+            onClick={() => {
+              setAdjustmentType('RECLASSIFY_FEE_TO_ADVANCE');
+              setErrorMessage(null);
+              setSuccessMessage(null);
+            }}
+            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[36px] ${
+              adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'
+                ? 'bg-[#14566B] text-white'
+                : 'text-[#4D606A] hover:text-[#172A35]'
+            }`}
+          >
+            إعادة تصنيف إلى دفعة مقدمة
+          </button>
+        </div>
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        {adjustmentType === 'FEE_REDUCTION' ? (
+          openCharges.length === 0 ? (
+            <p className="text-sm text-[#4D606A] p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1]">
+              لا توجد بنود أتعاب مفتوحة قابلة للتخفيض في هذا الملف حالياً.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="adj-fee-charge"
+                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                >
+                  بند الأتعاب المستحق <span className="text-rose-700">*</span>
+                </label>
+                <select
+                  id="adj-fee-charge"
+                  data-testid="adj-fee-charge-select"
+                  disabled={isSubmitting || frozenPayload !== null}
+                  value={effectiveChargeId}
+                  onChange={(e) => setSelectedChargeId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                >
+                  {openCharges.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.description} — المتبقي: {formatEgpPiastres(c.remainingPiastres)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="adj-amount-egp"
+                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                >
+                  مبلغ التخفيض (جنيه مصري) <span className="text-rose-700">*</span>
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="adj-amount-egp"
+                    data-testid="adj-amount-input"
+                    type="text"
+                    inputMode="decimal"
+                    dir="ltr"
+                    disabled={isSubmitting || frozenPayload !== null}
+                    value={amountEgp}
+                    onChange={(e) => setAmountEgp(e.target.value)}
+                    placeholder="500"
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                  />
+                  {selectedCharge && (
+                    <button
+                      type="button"
+                      disabled={isSubmitting || frozenPayload !== null}
+                      onClick={() =>
+                        setAmountEgp(piastresToEgpDecimalString(selectedCharge.remainingPiastres))
+                      }
+                      className="px-2.5 py-2 text-xs font-semibold text-[#14566B] border border-[#D5DFE3] rounded-[6px] whitespace-nowrap min-h-[44px]"
+                    >
+                      كامل المتبقي
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )
+        ) : eligibleFeePayments.length === 0 ? (
+          <p className="text-sm text-[#4D606A] p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1]">
+            لا توجد دفعات تحصيل أتعاب مؤهلة لإعادة التصنيف في هذا الملف.
+          </p>
+        ) : (
+          <div className="space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label
+                  htmlFor="adj-source-tx"
+                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                >
+                  معاملة التحصيل الأصلية <span className="text-rose-700">*</span>
+                </label>
+                <select
+                  id="adj-source-tx"
+                  data-testid="adj-source-tx-select"
+                  disabled={isSubmitting || frozenPayload !== null}
+                  value={effectiveSourceTxId}
+                  onChange={(e) => setSelectedSourceTxId(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                >
+                  {eligibleFeePayments.map((tx) => (
+                    <option key={tx.id} value={tx.id}>
+                      {tx.receiptNumber ? `${tx.receiptNumber} — ` : ''}
+                      {tx.description} (المتاح: {formatEgpPiastres(tx.refundableRemainingPiastres)})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label
+                  htmlFor="adj-amount-egp"
+                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                >
+                  المبلغ المعاد تصنيفه (جنيه مصري) <span className="text-rose-700">*</span>
+                </label>
+                <input
+                  id="adj-amount-egp"
+                  data-testid="adj-amount-input"
+                  type="text"
+                  inputMode="decimal"
+                  dir="ltr"
+                  disabled={isSubmitting || frozenPayload !== null}
+                  value={amountEgp}
+                  onChange={(e) => setAmountEgp(e.target.value)}
+                  placeholder="1000"
+                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                />
+              </div>
+            </div>
+
+            <label className="flex items-start gap-2.5 p-3 rounded-[6px] bg-amber-50 border border-amber-200 text-sm text-amber-950 cursor-pointer">
+              <input
+                type="checkbox"
+                data-testid="adj-explicit-review-checkbox"
+                checked={explicitReviewConfirmed}
+                disabled={isSubmitting || frozenPayload !== null}
+                onChange={(e) => setExplicitReviewConfirmed(e.target.checked)}
+                className="mt-1 h-4 w-4 accent-[#14566B]"
+              />
+              <span>
+                أقرّ بمراجعة أثر إعادة التصنيف غير النقدية: سيزداد رصيد الدفعة المقدمة للموكل وتُعاد فتح مديونية الأتعاب المقابلة دون أي حركة نقدية في الخزينة.
+              </span>
+            </label>
+          </div>
+        )}
+
+        {(adjustmentType === 'FEE_REDUCTION' ? openCharges.length > 0 : eligibleFeePayments.length > 0) && (
+          <>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label
+                  htmlFor="adj-date"
+                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                >
+                  تاريخ التسوية <span className="text-rose-700">*</span>
+                </label>
+                <input
+                  id="adj-date"
+                  data-testid="adj-date-input"
+                  type="date"
+                  dir="ltr"
+                  disabled={isSubmitting || frozenPayload !== null}
+                  value={transactionDate}
+                  onChange={(e) => setTransactionDate(e.target.value)}
+                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label
+                  htmlFor="adj-reason"
+                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                >
+                  سبب التسوية غير النقدية <span className="text-rose-700">*</span>
+                </label>
+                <input
+                  id="adj-reason"
+                  data-testid="adj-reason-input"
+                  type="text"
+                  disabled={isSubmitting || frozenPayload !== null}
+                  value={reason}
+                  onChange={(e) => setReason(e.target.value)}
+                  placeholder="مثال: خصم ودي معتمد من المحامي..."
+                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                />
+              </div>
+            </div>
+
+            <div
+              data-testid="adj-effect-preview"
+              className="p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1] text-xs space-y-1"
+            >
+              <p className="font-bold text-[#172A35] flex items-center gap-1.5">
+                <IconWarning className="w-4 h-4 shrink-0 text-[#14566B]" />
+                <span>معاينة الأثر الدفتري (قيد غير نقدي — أثر النقدية = ٠٫٠٠ ج.م)</span>
+              </p>
+              {parsedAmountPiastres !== null ? (
+                adjustmentType === 'FEE_REDUCTION' ? (
+                  <p className="text-[#4D606A]">
+                    سيتم تخفيض الأتعاب المستحقة بمقدار{' '}
+                    <strong className="text-[#172A35]">
+                      <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
+                    </strong>{' '}
+                    مع بقاء إجمالي النقدية المحصلة دون أي تغيير.
+                  </p>
+                ) : (
+                  <p className="text-[#4D606A]">
+                    سيتم نقل{' '}
+                    <strong className="text-[#172A35]">
+                      <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
+                    </strong>{' '}
+                    من تحصيلات الأتعاب إلى رصيد الدفعة المقدمة وإعادة فتح مديونية الأتعاب بنفس المبلغ مع بقاء إجمالي النقدية دون تغيير.
+                  </p>
+                )
+              ) : (
+                <p className="text-[#4D606A]">أدخل المبلغ لمعاينة الأثر الدفتري قبل الترحيل.</p>
+              )}
+            </div>
+
+            {errorMessage && (
+              <div
+                role="alert"
+                data-testid="adj-error-alert"
+                className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm"
+              >
+                {errorMessage}
+              </div>
+            )}
+
+            {successMessage && (
+              <div
+                role="status"
+                data-testid="adj-success-alert"
+                className="p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm"
+              >
+                {successMessage}
+              </div>
+            )}
+
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                data-testid="submit-fee-adjustment-button"
+                disabled={isSubmitting}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-bold text-white bg-[#14566B] hover:bg-[#0F4354] rounded-[6px] min-h-[44px] disabled:opacity-50"
+              >
+                {frozenPayload ? (
+                  <>
+                    <IconRefresh className="w-4 h-4" />
+                    <span>إعادة المحاولة بنفس المفتاح</span>
+                  </>
+                ) : (
+                  <>
+                    <IconCheck className="w-4 h-4" />
+                    <span>{isSubmitting ? 'جارٍ الترحيل...' : 'ترحيل التسوية غير النقدية'}</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </>
+        )}
+      </form>
+    </section>
+  );
+}

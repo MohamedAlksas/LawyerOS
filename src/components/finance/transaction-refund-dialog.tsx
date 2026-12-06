@@ -1,0 +1,550 @@
+﻿'use client';
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  PostNonReceiptTransactionResult,
+  PostRefundInput,
+  RefundPreviewDTO,
+  TransactionDTO,
+} from '@/modules/finance/finance-types';
+import { PaymentMethod } from '@/modules/finance/finance-types';
+import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
+import {
+  formatEgpPiastres,
+  parseEgpToPiastres,
+  piastresToEgpDecimalString,
+} from '@/lib/egp-money';
+import {
+  AccessibleDialog,
+  AccessibleDialogDescription,
+  AccessibleDialogTitle,
+} from '@/components/accessible-dialog';
+import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
+
+function createClientIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `refund-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
+  CASH: 'نقدي (خزينة المكتب)',
+  BANK_TRANSFER: 'تحويل بنكي',
+  INSTAPAY: 'إنستاباي (InstaPay)',
+  CHEQUE: 'شيك',
+  WALLET: 'محفظة إلكترونية',
+  OTHER: 'أخرى',
+};
+
+function EgpReadOnly({ piastres }: { piastres: string }) {
+  return <bdi dir="ltr">{formatEgpPiastres(piastres)}</bdi>;
+}
+
+export interface TransactionRefundDialogProps {
+  transaction: TransactionDTO;
+  transactionKindLabel: string;
+  returnFocusRef: React.RefObject<HTMLElement | null>;
+  onClose: () => void;
+  onSuccess: (result: PostNonReceiptTransactionResult) => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  onPendingChange?: (pending: boolean) => void;
+}
+
+export function TransactionRefundDialog({
+  transaction,
+  transactionKindLabel,
+  returnFocusRef,
+  onClose,
+  onSuccess,
+  onDirtyChange,
+  onPendingChange,
+}: TransactionRefundDialogProps) {
+  const [preview, setPreview] = useState<RefundPreviewDTO | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(true);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const [amountEgp, setAmountEgp] = useState('');
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    transaction.paymentMethod ?? PaymentMethod.CASH
+  );
+  const [transactionDate, setTransactionDate] = useState(() => getCairoTodayDateString());
+  const [reason, setReason] = useState('');
+  const [fieldErrors, setFieldErrors] = useState<{ amount?: string; reason?: string }>({});
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [frozenPayload, setFrozenPayload] = useState<PostRefundInput | null>(null);
+
+  const submittingRef = useRef(false);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const reasonInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    const dirty = Boolean(amountEgp.trim() || reason.trim() || frozenPayload !== null);
+    onDirtyChange?.(dirty);
+  }, [amountEgp, reason, frozenPayload, onDirtyChange]);
+
+  useEffect(() => {
+    onPendingChange?.(isSubmitting || frozenPayload !== null);
+  }, [isSubmitting, frozenPayload, onPendingChange]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    fetch(`/api/finance/transactions/${encodeURIComponent(transaction.id)}/refund-preview`, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller.signal,
+    })
+      .then(async (res) => {
+        const body = (await res.json().catch(() => null)) as
+          | { success: true; data: RefundPreviewDTO }
+          | { success: false; error?: string }
+          | null;
+        if (!res.ok || !body || !body.success) {
+          throw new Error(
+            (body && !body.success && body.error) || 'تعذر تحميل معاينة رد المبلغ.'
+          );
+        }
+        setPreview(body.data);
+        if (BigInt(body.data.refundableRemainingPiastres) > 0n) {
+          setAmountEgp(piastresToEgpDecimalString(body.data.refundableRemainingPiastres));
+        }
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setPreviewError(
+          err instanceof Error ? err.message : 'تعذر تحميل معاينة رد المبلغ.'
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) {
+          setPreviewLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [transaction.id]);
+
+  const parsedAmountPiastres = useMemo(() => {
+    if (!amountEgp.trim()) return null;
+    try {
+      const p = parseEgpToPiastres(amountEgp);
+      return p > 0n ? p : null;
+    } catch {
+      return null;
+    }
+  }, [amountEgp]);
+
+  const executeRefund = async (payload: PostRefundInput) => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setIsSubmitting(true);
+    setSubmitError(null);
+    setFieldErrors({});
+
+    try {
+      const res = await fetch('/api/finance/transactions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+
+      type RefundApiResponse =
+        | { success: true; data: PostNonReceiptTransactionResult }
+        | { success: false; error?: string; code?: string; fieldErrors?: Record<string, string> };
+      let body: RefundApiResponse | null = null;
+      try {
+        body = (await res.json()) as RefundApiResponse;
+      } catch {
+        body = null;
+      }
+
+      if (!res.ok || !body) {
+        const errCode = body && !body.success ? body.code : undefined;
+        if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
+          setFrozenPayload(payload);
+          setSubmitError(
+            'انتهت مهلة الاتصال أو لم يصل تأكيد من الخادم. تم حفظ مفتاح منع التكرار للمحاولة الآمنة بنفس البيانات.'
+          );
+          return;
+        }
+        setFrozenPayload(null);
+        setSubmitError(
+          (body && !body.success && body.error) || 'تعذر تسجيل رد المبلغ الفعلي.'
+        );
+        return;
+      }
+
+      if (!body.success) {
+        if (body.fieldErrors) {
+          setFieldErrors({
+            amount: body.fieldErrors.totalAmountPiastres,
+            reason: body.fieldErrors.reason,
+          });
+        }
+        setFrozenPayload(null);
+        setSubmitError(body.error || 'تعذر تسجيل رد المبلغ الفعلي.');
+        return;
+      }
+
+      setFrozenPayload(null);
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
+      onSuccess(body.data);
+    } catch {
+      setFrozenPayload(payload);
+      setSubmitError(
+        'انقطع الاتصال بالخادم أثناء تسجيل رد المبلغ. يمكنك إعادة المحاولة بأمان بنفس مفتاح منع التكرار.'
+      );
+    } finally {
+      submittingRef.current = false;
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (preview && !preview.canRefund) return;
+
+    if (frozenPayload) {
+      void executeRefund(frozenPayload);
+      return;
+    }
+
+    const nextErrors: { amount?: string; reason?: string } = {};
+    if (parsedAmountPiastres === null) {
+      nextErrors.amount = 'يرجى إدخال مبلغ صحيح أكبر من صفر.';
+    } else if (
+      preview &&
+      parsedAmountPiastres > BigInt(preview.refundableRemainingPiastres)
+    ) {
+      nextErrors.amount = `المبلغ المطلوب يتجاوز الرصيد المتاح للرد (${formatEgpPiastres(preview.refundableRemainingPiastres)}).`;
+    }
+
+    const trimmedReason = reason.trim();
+    if (!trimmedReason) {
+      nextErrors.reason = 'يجب إدخال سبب واضح لرد المبلغ الفعلي.';
+    }
+
+    if (nextErrors.amount || nextErrors.reason) {
+      setFieldErrors(nextErrors);
+      if (nextErrors.amount) amountInputRef.current?.focus();
+      else reasonInputRef.current?.focus();
+      return;
+    }
+
+    const payload: PostRefundInput = {
+      kind: 'REFUND',
+      refundOfId: transaction.id,
+      transactionDate: transactionDate.trim() || getCairoTodayDateString(),
+      paymentMethod,
+      payeePartyId: preview?.defaultPayeePartyId ?? null,
+      totalAmountPiastres: parsedAmountPiastres!.toString(),
+      reason: trimmedReason,
+      idempotencyKey: createClientIdempotencyKey(),
+    };
+    setFrozenPayload(payload);
+    void executeRefund(payload);
+  };
+
+  const canSubmit = Boolean(preview?.canRefund) && !previewLoading && !isSubmitting;
+
+  return (
+    <AccessibleDialog
+      isOpen
+      onClose={() => {
+        if (isSubmitting) return;
+        onClose();
+      }}
+      dataTestId="transaction-refund-dialog"
+      ariaLabelledBy="transaction-refund-dialog-title"
+      initialFocusRef={closeBtnRef}
+      returnFocusRef={returnFocusRef}
+      contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-xl w-full p-5 sm:p-6 shadow-xl space-y-4 text-right max-h-[90vh] overflow-y-auto"
+    >
+      <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
+        <div className="space-y-1 min-w-0">
+          <AccessibleDialogTitle
+            id="transaction-refund-dialog-title"
+            className="text-base font-bold text-[#172A35]"
+          >
+            رد مبلغ فعلي (صرف نقدي حقيقي للموكل)
+          </AccessibleDialogTitle>
+          <AccessibleDialogDescription className="text-sm text-[#4D606A]">
+            {transactionKindLabel} — {transaction.description}
+          </AccessibleDialogDescription>
+        </div>
+        <button
+          ref={closeBtnRef}
+          type="button"
+          data-testid="close-refund-dialog-button"
+          disabled={isSubmitting}
+          onClick={onClose}
+          className="px-3 py-2 text-sm text-[#4D606A] hover:text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+        >
+          <span aria-hidden="true">✕</span> إغلاق
+        </button>
+      </div>
+
+      <div
+        data-testid="refund-cash-disbursement-notice"
+        className="p-3 rounded-[6px] bg-sky-50 border border-sky-200 text-sky-950 text-sm space-y-1"
+      >
+        <p className="font-bold flex items-center gap-1.5">
+          <IconWarning className="w-4 h-4 shrink-0" />
+          <span>حركة صرف نقدي فعلية — تختلف عن العكس المحاسبي</span>
+        </p>
+        <p className="leading-relaxed">
+          يسجل هذا الإجراء أموالاً تخرج فعلياً من المكتب (رد جزئي أو كلي) مع إبقاء المعاملة الأصلية والإيصال الأصلي كما هما دون تعديل أو حذف.
+        </p>
+      </div>
+
+      {previewLoading ? (
+        <div className="p-4 rounded-[6px] border border-[#E8EEF1] bg-[#F9FBFC] text-sm text-[#4D606A]">
+          جارٍ تحميل الرصيد القابل للاسترداد ومعاينة الأثر المالي...
+        </div>
+      ) : previewError ? (
+        <div
+          role="alert"
+          className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm"
+        >
+          {previewError}
+        </div>
+      ) : preview ? (
+        <>
+          <dl className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1] text-sm">
+            <div>
+              <dt className="text-xs text-[#4D606A]">المبلغ الأصلي</dt>
+              <dd className="font-bold text-[#172A35]">
+                <EgpReadOnly piastres={preview.originalAmountPiastres} />
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-[#4D606A]">المسترد سابقاً</dt>
+              <dd className="font-semibold text-[#172A35]">
+                <EgpReadOnly piastres={preview.alreadyRefundedPiastres} />
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs text-[#4D606A]">المتاح للاسترداد</dt>
+              <dd
+                data-testid="refund-remaining-limit"
+                className="font-bold text-[#14566B]"
+              >
+                <EgpReadOnly piastres={preview.refundableRemainingPiastres} />
+              </dd>
+            </div>
+          </dl>
+
+          {!preview.canRefund && preview.blockerMessage ? (
+            <div
+              role="alert"
+              data-testid="refund-blocker-alert"
+              className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm font-medium"
+            >
+              {preview.blockerMessage}
+            </div>
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="refund-amount-egp"
+                    className="block text-sm font-semibold text-[#172A35] mb-1"
+                  >
+                    مبلغ الرد الفعلي (جنيه مصري) <span className="text-rose-700">*</span>
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      ref={amountInputRef}
+                      id="refund-amount-egp"
+                      data-testid="refund-amount-input"
+                      type="text"
+                      inputMode="decimal"
+                      dir="ltr"
+                      disabled={isSubmitting || frozenPayload !== null}
+                      value={amountEgp}
+                      onChange={(e) => {
+                        setAmountEgp(e.target.value);
+                        if (fieldErrors.amount) setFieldErrors((p) => ({ ...p, amount: undefined }));
+                      }}
+                      placeholder="1000"
+                      className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                    />
+                    <button
+                      type="button"
+                      disabled={isSubmitting || frozenPayload !== null}
+                      onClick={() =>
+                        setAmountEgp(piastresToEgpDecimalString(preview.refundableRemainingPiastres))
+                      }
+                      className="px-2.5 py-2 text-xs font-semibold text-[#14566B] border border-[#D5DFE3] rounded-[6px] hover:bg-[#F2F7F9] whitespace-nowrap min-h-[44px]"
+                    >
+                      كامل المتاح
+                    </button>
+                  </div>
+                  {fieldErrors.amount && (
+                    <p role="alert" className="text-xs text-rose-700 mt-1">
+                      {fieldErrors.amount}
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="refund-payment-method"
+                    className="block text-sm font-semibold text-[#172A35] mb-1"
+                  >
+                    طريقة الصرف <span className="text-rose-700">*</span>
+                  </label>
+                  <select
+                    id="refund-payment-method"
+                    data-testid="refund-payment-method-select"
+                    disabled={isSubmitting || frozenPayload !== null}
+                    value={paymentMethod}
+                    onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                  >
+                    {Object.entries(PAYMENT_METHOD_LABELS).map(([val, label]) => (
+                      <option key={val} value={val}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label
+                    htmlFor="refund-date"
+                    className="block text-sm font-semibold text-[#172A35] mb-1"
+                  >
+                    تاريخ الصرف <span className="text-rose-700">*</span>
+                  </label>
+                  <input
+                    id="refund-date"
+                    data-testid="refund-date-input"
+                    type="date"
+                    dir="ltr"
+                    disabled={isSubmitting || frozenPayload !== null}
+                    value={transactionDate}
+                    onChange={(e) => setTransactionDate(e.target.value)}
+                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                  />
+                </div>
+                <div className="flex flex-col justify-end text-xs text-[#4D606A] pb-2">
+                  <span>تاريخ المعاملة الأصلية: {formatCairoDateArabic(preview.originalDate)}</span>
+                  {preview.receiptNumber && (
+                    <span>
+                      الإيصال الأصلي: <bdi dir="ltr">{preview.receiptNumber}</bdi> (يبقى ثابتاً)
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="refund-reason"
+                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                >
+                  سبب الرد الفعلي <span className="text-rose-700">*</span>
+                </label>
+                <textarea
+                  ref={reasonInputRef}
+                  id="refund-reason"
+                  data-testid="refund-reason-input"
+                  rows={2}
+                  disabled={isSubmitting || frozenPayload !== null}
+                  value={reason}
+                  onChange={(e) => {
+                    setReason(e.target.value);
+                    if (fieldErrors.reason) setFieldErrors((p) => ({ ...p, reason: undefined }));
+                  }}
+                  placeholder="مثال: رد جزء من الأتعاب بالاتفاق مع الموكل..."
+                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                />
+                {fieldErrors.reason && (
+                  <p role="alert" className="text-xs text-rose-700 mt-1">
+                    {fieldErrors.reason}
+                  </p>
+                )}
+              </div>
+
+              {/* Pre-posting effect preview */}
+              <div
+                data-testid="refund-effect-preview"
+                className="p-3 rounded-[6px] bg-[#F9FBFC] border border-[#D5DFE3] text-sm space-y-1.5"
+              >
+                <p className="font-bold text-[#172A35]">معاينة الأثر قبل الترحيل</p>
+                <p className="text-[#4D606A] leading-relaxed">{preview.effectSummaryAr}</p>
+                {parsedAmountPiastres !== null && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-[#E8EEF1] text-xs">
+                    <div>
+                      <span className="text-[#4D606A]">صرف نقدي فعلي (خروج نقدية): </span>
+                      <span className="font-bold text-rose-800">
+                        -<EgpReadOnly piastres={parsedAmountPiastres.toString()} />
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[#4D606A]">
+                        {preview.originalKind === 'FEE_PAYMENT'
+                          ? 'إعادة فتح مديونية الأتعاب: '
+                          : preview.originalKind === 'EXPENSE_REIMBURSEMENT'
+                            ? 'إعادة فتح مديونية المصروف: '
+                            : 'تخفيض رصيد الدفعة المقدمة: '}
+                      </span>
+                      <span className="font-bold text-[#172A35]">
+                        <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
+                      </span>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {submitError && (
+                <div
+                  role="alert"
+                  data-testid="refund-submit-error"
+                  className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm"
+                >
+                  {submitError}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={onClose}
+                  className="px-4 py-2 text-sm font-medium text-[#4D606A] border border-[#D5DFE3] rounded-[6px] min-h-[44px] hover:bg-[#F9FBFC]"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  data-testid="submit-refund-button"
+                  disabled={!canSubmit}
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-bold text-white bg-[#14566B] hover:bg-[#0F4354] rounded-[6px] min-h-[44px] disabled:opacity-50"
+                >
+                  {frozenPayload ? (
+                    <>
+                      <IconRefresh className="w-4 h-4" />
+                      <span>إعادة المحاولة بنفس المفتاح</span>
+                    </>
+                  ) : (
+                    <>
+                      <IconCheck className="w-4 h-4" />
+                      <span>{isSubmitting ? 'جارٍ الترحيل...' : 'اعتماد وترحيل الرد الفعلي'}</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          )}
+        </>
+      ) : null}
+    </AccessibleDialog>
+  );
+}

@@ -9,11 +9,14 @@ import type {
   FeeChargeDTO,
   FinanceOverviewDTO,
   PaymentMethod,
+  PostNonReceiptTransactionResult,
   ReceiptDTO,
   ReverseTransactionResult,
   TransactionDTO,
 } from '@/modules/finance/finance-types';
 import { ExpensesAdvancesSection } from './expenses-advances-section';
+import { FeeAdjustmentSection } from './fee-adjustment-section';
+import { TransactionRefundDialog } from './transaction-refund-dialog';
 import { TransactionReversalDialog } from './transaction-reversal-dialog';
 import {
   formatCairoDateArabic,
@@ -71,7 +74,8 @@ const TRANSACTION_KIND_LABELS: Record<string, string> = {
   ADVANCE_SPEND: 'صرف من الدفعة المقدمة',
   ADVANCE_TO_FEE: 'تحويل صريح من الدفعة المقدمة للأتعاب',
   REVERSAL: 'عكس قيد مالي خاطئ',
-  REFUND: 'رد مبلغ فعلي',
+  REFUND: 'رد مبلغ فعلي (صرف نقدي)',
+  FEE_ADJUSTMENT: 'تسوية أتعاب غير نقدية',
 };
 
 const ADMINISTRATIVE_NOTICE =
@@ -251,6 +255,14 @@ export function FinanceWorkspace({
   const [reversalPending, setReversalPending] = useState(false);
   const reversalTriggerRef = useRef<HTMLElement | null>(null);
 
+  const [refundingTransaction, setRefundingTransaction] = useState<TransactionDTO | null>(null);
+  const [refundDirty, setRefundDirty] = useState(false);
+  const [refundPending, setRefundPending] = useState(false);
+  const refundTriggerRef = useRef<HTMLElement | null>(null);
+
+  const [feeAdjDirty, setFeeAdjDirty] = useState(false);
+  const [feeAdjPending, setFeeAdjPending] = useState(false);
+
   const [prevOverviewProps, setPrevOverviewProps] = useState({ initialOverview, lockedMatterId });
   if (
     prevOverviewProps.initialOverview !== initialOverview ||
@@ -330,7 +342,9 @@ export function FinanceWorkspace({
       frozenDraftPayload !== null ||
       frozenApprovePayload !== null ||
       expensesDirty ||
-      reversalDirty
+      reversalDirty ||
+      refundDirty ||
+      feeAdjDirty
   );
 
   useLeaveGuard(
@@ -342,7 +356,9 @@ export function FinanceWorkspace({
       Boolean(frozenDraftPayload) ||
       Boolean(frozenApprovePayload) ||
       expensesPending ||
-      reversalPending
+      reversalPending ||
+      refundPending ||
+      feeAdjPending
   );
 
   const focusFirstErrorTarget = (errors: Record<string, string>) => {
@@ -2811,6 +2827,29 @@ export function FinanceWorkspace({
         }}
       />
 
+      {/* 3c. Fee Adjustments & Noncash Reclassifications (T15b) */}
+      {summary && (
+        <FeeAdjustmentSection
+          matterSummary={summary}
+          canWriteFinance={canWriteFinance}
+          onDirtyChange={setFeeAdjDirty}
+          onPendingChange={setFeeAdjPending}
+          onSuccess={(result) => {
+            setActionError(null);
+            setActionNotice(
+              result.transaction.adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'
+                ? 'تم ترحيل إعادة التصنيف غير النقدية إلى الدفعة المقدمة بنجاح دون تغيير النقدية.'
+                : 'تم ترحيل تخفيض الأتعاب غير النقدي بنجاح دون تغيير النقدية.'
+            );
+            void refreshOverview(result.matterSummary.matterId);
+            if (loadedStatement?.scope.clientMatterPartyId) {
+              void handleLoadClientStatement(loadedStatement.scope.clientMatterPartyId);
+            }
+            onDataChanged?.();
+          }}
+        />
+      )}
+
       {/* 4. Single-Client Statement View */}
       <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
@@ -2973,6 +3012,18 @@ export function FinanceWorkspace({
                             قيد عكس دفتري
                           </span>
                         )}
+                        {tx.kind === 'REFUND' && (
+                          <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-950 text-xs font-bold">
+                            صرف نقدي فعلي
+                          </span>
+                        )}
+                        {tx.kind === 'FEE_ADJUSTMENT' && (
+                          <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-950 text-xs font-bold">
+                            {tx.adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'
+                              ? 'إعادة تصنيف غير نقدية'
+                              : 'تخفيض أتعاب غير نقدي'}
+                          </span>
+                        )}
                       </div>
                       <p className="text-[#4D606A] [overflow-wrap:anywhere]">
                         <span>{tx.description}</span>
@@ -3103,6 +3154,24 @@ export function FinanceWorkspace({
                           عكس تسجيل خاطئ
                         </span>
                       )}
+                      {tx.kind === 'REFUND' && (
+                        <span
+                          data-testid={`tx-is-refund-badge-${tx.id}`}
+                          className="px-2 py-0.5 rounded bg-sky-100 text-sky-950 text-xs font-bold"
+                        >
+                          صرف نقدي فعلي (رد)
+                        </span>
+                      )}
+                      {tx.kind === 'FEE_ADJUSTMENT' && (
+                        <span
+                          data-testid={`tx-is-adjustment-badge-${tx.id}`}
+                          className="px-2 py-0.5 rounded bg-violet-100 text-violet-950 text-xs font-bold"
+                        >
+                          {tx.adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'
+                            ? 'إعادة تصنيف غير نقدية'
+                            : 'تخفيض أتعاب غير نقدي'}
+                        </span>
+                      )}
                     </div>
                     <p className="text-[#4D606A] [overflow-wrap:anywhere]">
                       <span>{tx.description}</span>
@@ -3176,6 +3245,27 @@ export function FinanceWorkspace({
                         <span>إعادة طباعة الإيصال</span>
                       </button>
                     )}
+                    {canWriteFinance &&
+                      !effectiveReadOnly &&
+                      tx.status === 'POSTED' &&
+                      !tx.isReversed &&
+                      (tx.kind === 'FEE_PAYMENT' ||
+                        tx.kind === 'EXPENSE_REIMBURSEMENT' ||
+                        tx.kind === 'ADVANCE_RECEIPT') &&
+                      BigInt(tx.refundableRemainingPiastres) > 0n && (
+                        <button
+                          type="button"
+                          data-testid={`open-refund-tx-button-${tx.id}`}
+                          aria-label={`رد مبلغ فعلي للقيد ${tx.description}`}
+                          onClick={(e) => {
+                            refundTriggerRef.current = e.currentTarget;
+                            setRefundingTransaction(tx);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-sky-50 border border-sky-700/50 text-sky-900 text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                        >
+                          <span>رد مبلغ فعلي</span>
+                        </button>
+                      )}
                     {canWriteFinance &&
                       !effectiveReadOnly &&
                       tx.status === 'POSTED' &&
@@ -3334,6 +3424,28 @@ export function FinanceWorkspace({
                         : 'تم ترحيل قيد عكس كامل'}
                       {activeReceipt.reversalReason ? ` — السبب: ${activeReceipt.reversalReason}` : ''}
                     </p>
+                  </div>
+                )}
+                {activeReceipt.refundCount > 0 && (
+                  <div
+                    data-testid="receipt-refunds-notice"
+                    className="p-2.5 rounded-[6px] bg-sky-50 border border-sky-200 text-sky-950 text-xs space-y-1"
+                  >
+                    <p className="font-bold">
+                      مبالغ مستردة فعلياً مرتبطة بهذا الإيصال (إجمالي المسترد:{' '}
+                      <EgpAmount piastres={activeReceipt.refundedTotalPiastres} />):
+                    </p>
+                    <ul className="space-y-0.5 list-disc pr-4">
+                      {activeReceipt.refunds.map((rf) => (
+                        <li key={rf.id}>
+                          <span>{formatCairoDateArabic(rf.transactionDate)}</span>
+                          <span aria-hidden="true"> — </span>
+                          <EgpAmount piastres={rf.amountPiastres} />
+                          {rf.reason ? ` (${rf.reason})` : ''}
+                          {rf.isReversed ? ' [تم عكس الرد]' : ''}
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 )}
                 {activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT' ? (
@@ -3511,6 +3623,35 @@ export function FinanceWorkspace({
                 )}
               </div>
         </AccessibleDialog>
+      )}
+
+      {refundingTransaction && (
+        <TransactionRefundDialog
+          transaction={refundingTransaction}
+          transactionKindLabel={TRANSACTION_KIND_LABELS[refundingTransaction.kind] || refundingTransaction.kind}
+          returnFocusRef={refundTriggerRef}
+          onClose={() => {
+            setRefundingTransaction(null);
+            setRefundDirty(false);
+            setRefundPending(false);
+          }}
+          onDirtyChange={setRefundDirty}
+          onPendingChange={setRefundPending}
+          onSuccess={(result: PostNonReceiptTransactionResult) => {
+            setRefundingTransaction(null);
+            setRefundDirty(false);
+            setRefundPending(false);
+            setActionError(null);
+            setActionNotice(
+              'تم ترحيل رد المبلغ الفعلي (صرف نقدي حقيقي) بنجاح مع بقاء الإيصال الأصلي ثابتاً.'
+            );
+            void refreshOverview(result.matterSummary.matterId);
+            if (loadedStatement?.scope.clientMatterPartyId) {
+              void handleLoadClientStatement(loadedStatement.scope.clientMatterPartyId);
+            }
+            onDataChanged?.();
+          }}
+        />
       )}
 
       {reversingTransaction && (

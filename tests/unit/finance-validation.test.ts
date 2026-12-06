@@ -61,8 +61,11 @@ import {
   postAdvanceReceiptSchema,
   postExpenseReimbursementSchema,
   postAdvanceToFeeSchema,
+  postRefundSchema,
+  postFeeAdjustmentSchema,
   listExpensesSchema,
   InsufficientAdvanceError,
+  RefundCapacityExceededError,
   UnsupportedTransactionKindError,
 } from '@/modules/finance/finance-types';
 import { createSyntheticActor } from '../helpers/party-test-helper';
@@ -184,8 +187,8 @@ describe('T13 Unit Tests: Finance Validation, Arabic/Latin Digits & BigInt Piast
     });
     expect(valid.success).toBe(true);
 
-    // Unsupported OFFICE_EXPENSE and future T15 kinds rejected
-    for (const kind of ['OFFICE_EXPENSE', 'MIXED_RECEIPT', 'REFUND', 'REVERSAL', 'OPENING_BALANCE', 'FEE_ADJUSTMENT']) {
+    // Unsupported OFFICE_EXPENSE and remaining future T15c kinds rejected
+    for (const kind of ['OFFICE_EXPENSE', 'MIXED_RECEIPT', 'REVERSAL', 'OPENING_BALANCE']) {
       expect(
         postTransactionSchema.safeParse({
           kind,
@@ -997,6 +1000,129 @@ describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding 
     applyLineToBucket(expRefundRevBucket, 'EXPENSE_RECEIVABLE', 'CREDIT', 15000n, 'REVERSAL', 'REFUND');
     expect(expRefundRevBucket.expenseReceivableDebit).toBe(35000n);
     expect(expRefundRevBucket.expenseReceivableCredit).toBe(35000n);
+
+    // 6. T15b: Noncash FEE_ADJUSTMENT reclassification (FEE -> ADVANCE) and its REVERSAL
+    const reclassBucket = emptyBucket();
+    applyLineToBucket(reclassBucket, 'FEE_RECEIVABLE', 'DEBIT', 150000n, 'FEE_CHARGE');
+    applyLineToBucket(reclassBucket, 'FEE_RECEIVABLE', 'CREDIT', 50000n, 'FEE_PAYMENT');
+    applyLineToBucket(reclassBucket, 'CASH_CLEARING', 'DEBIT', 50000n, 'FEE_PAYMENT');
+    applyLineToBucket(reclassBucket, 'FEE_RECEIVABLE', 'DEBIT', 20000n, 'FEE_ADJUSTMENT', undefined, undefined, true);
+    applyLineToBucket(reclassBucket, 'CLIENT_ADVANCE', 'CREDIT', 20000n, 'FEE_ADJUSTMENT', undefined, undefined, true);
+    expect(reclassBucket.feeReceivableDebit).toBe(150000n);
+    expect(reclassBucket.feeReceivableCredit).toBe(30000n);
+    expect(reclassBucket.feesCashCollected).toBe(30000n);
+    expect(reclassBucket.clientAdvanceCredit).toBe(20000n);
+    expect(reclassBucket.advancesReceived).toBe(20000n);
+    expect(reclassBucket.cashClearingDebit - reclassBucket.cashClearingCredit).toBe(50000n);
+
+    // Reverse the reclassification
+    applyLineToBucket(reclassBucket, 'FEE_RECEIVABLE', 'CREDIT', 20000n, 'REVERSAL', 'FEE_ADJUSTMENT', undefined, true);
+    applyLineToBucket(reclassBucket, 'CLIENT_ADVANCE', 'DEBIT', 20000n, 'REVERSAL', 'FEE_ADJUSTMENT', undefined, true);
+    expect(reclassBucket.feeReceivableCredit).toBe(50000n);
+    expect(reclassBucket.feesCashCollected).toBe(50000n);
+    expect(reclassBucket.clientAdvanceCredit - reclassBucket.clientAdvanceDebit).toBe(0n);
+    expect(reclassBucket.advancesReceived).toBe(0n);
+  });
+
+  it('validates T15b postRefundSchema, postFeeAdjustmentSchema, and RefundCapacityExceededError mapping', () => {
+    const matterId = crypto.randomUUID();
+    const clientMatterPartyId = crypto.randomUUID();
+    const feeChargeId = crypto.randomUUID();
+    const refundOfId = crypto.randomUUID();
+    const sourceTransactionId = crypto.randomUUID();
+
+    // Valid refund
+    expect(
+      postRefundSchema.safeParse({
+        kind: 'REFUND',
+        refundOfId,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '100000',
+        reason: 'رد جزء من الأتعاب بالاتفاق',
+        idempotencyKey: 't15b-ref-1',
+      }).success
+    ).toBe(true);
+
+    // Missing reason / zero amount rejected
+    expect(
+      postRefundSchema.safeParse({
+        kind: 'REFUND',
+        refundOfId,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '100000',
+        reason: '   ',
+        idempotencyKey: 't15b-ref-2',
+      }).success
+    ).toBe(false);
+
+    expect(
+      postRefundSchema.safeParse({
+        kind: 'REFUND',
+        refundOfId,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '0',
+        reason: 'سبب',
+        idempotencyKey: 't15b-ref-3',
+      }).success
+    ).toBe(false);
+
+    // Valid FEE_REDUCTION
+    expect(
+      postFeeAdjustmentSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'FEE_REDUCTION',
+        matterId,
+        clientMatterPartyId,
+        feeChargeId,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'خصم ودي معتمد',
+        idempotencyKey: 't15b-adj-1',
+      }).success
+    ).toBe(true);
+
+    // Valid RECLASSIFY_FEE_TO_ADVANCE
+    expect(
+      postFeeAdjustmentSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+        matterId,
+        clientMatterPartyId,
+        sourceTransactionId,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'إعادة تصنيف إلى دفعة مقدمة',
+        explicitReviewConfirmed: true,
+        idempotencyKey: 't15b-adj-2',
+      }).success
+    ).toBe(true);
+
+    // Missing explicitReviewConfirmed rejected
+    expect(
+      postFeeAdjustmentSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+        matterId,
+        clientMatterPartyId,
+        sourceTransactionId,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'إعادة تصنيف',
+        explicitReviewConfirmed: false,
+        idempotencyKey: 't15b-adj-3',
+      }).success
+    ).toBe(false);
+
+    // Error mapping
+    const errRes = financeError(new RefundCapacityExceededError());
+    expect(errRes.success).toBe(false);
+    if (!errRes.success) {
+      expect(errRes.code).toBe('REFUND_EXCEEDS_AVAILABLE');
+      expect(statusFromFinanceErrorCode(errRes.code)).toBe(409);
+    }
   });
 
   it('rejects FEE_CHARGE in postTransaction with explicit message and rejects null/array in recordMatterExpense', async () => {

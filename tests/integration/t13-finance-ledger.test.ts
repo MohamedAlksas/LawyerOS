@@ -770,8 +770,8 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       await prisma.moneyAccount.count({ where: { type: 'CLIENT_ADVANCE' } })
     ).toBe(0);
 
-    // 5. OFFICE_EXPENSE and future T15 kinds explicitly rejected (service & HTTP)
-    for (const badKind of ['OFFICE_EXPENSE', 'MIXED_RECEIPT', 'REFUND', 'REVERSAL', 'OPENING_BALANCE', 'FEE_ADJUSTMENT']) {
+    // 5. OFFICE_EXPENSE and remaining future T15c kinds explicitly rejected (service & HTTP)
+    for (const badKind of ['OFFICE_EXPENSE', 'MIXED_RECEIPT', 'REVERSAL', 'OPENING_BALANCE']) {
       await expect(
         postTransaction(owner, {
           kind: badKind,
@@ -2090,8 +2090,8 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       await adjClient.query('BEGIN');
       await adjClient.query(
         `INSERT INTO public."money_transaction"
-           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","posted_by_id","posted_at","created_by_id")
-         VALUES ($1, 'FEE_ADJUSTMENT', 'POSTED', CURRENT_DATE, 'EGP', 250000, 'تسوية اختبار تجاوز الإلغاء', $2, $3, NOW(), $3)`,
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","matter_id","posted_by_id","posted_at","created_by_id")
+         VALUES ($1, 'FEE_ADJUSTMENT', 'POSTED', CURRENT_DATE, 'EGP', 250000, 'تسوية اختبار تجاوز الإلغاء', 'سبب اختباري', $2, $3, NOW(), $3)`,
         [adjTxId, guardM1Id, owner.id]
       );
       await adjClient.query(
@@ -2929,8 +2929,8 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       await m2AdjClient.query('BEGIN');
       await m2AdjClient.query(
         `INSERT INTO public."money_transaction"
-           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","posted_by_id","posted_at","created_by_id")
-         VALUES ($1, 'FEE_ADJUSTMENT', 'POSTED', CURRENT_DATE, 'EGP', 50000, 'تسوية على ملف آخر', $2, $3, NOW(), $3)`,
+           ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","matter_id","posted_by_id","posted_at","created_by_id")
+         VALUES ($1, 'FEE_ADJUSTMENT', 'POSTED', CURRENT_DATE, 'EGP', 50000, 'تسوية على ملف آخر', 'سبب اختباري', $2, $3, NOW(), $3)`,
         [m2AdjTxId, m2Id, owner.id]
       );
       await m2AdjClient.query(
