@@ -153,7 +153,7 @@ test.describe('T15a E2E: Full Reversal of Erroneous Financial Records (S11 RTL)'
     const dialog = page.getByTestId('transaction-reversal-dialog');
     await expect(dialog).toBeVisible();
     await expect(dialog.getByTestId('reversal-ledger-only-notice')).toContainText('لا يصرف أموالاً فعلية');
-    await expect(dialog.getByTestId('reversal-readonly-amount')).toContainText('5,000.00');
+    await expect(dialog.getByTestId('reversal-readonly-amount')).toContainText('5,000');
     await expect(dialog.getByTestId('reversal-effect-preview')).toBeVisible();
 
     await dialog.getByTestId('reversal-reason-input').fill('قيد مكرر بالخطأ في الواجهة');

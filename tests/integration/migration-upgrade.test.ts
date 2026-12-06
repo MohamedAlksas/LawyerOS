@@ -2419,51 +2419,72 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const advRecTxId = crypto.randomUUID();
       const advCreditLineId = crypto.randomUUID();
       const advCashLineId = crypto.randomUUID();
-      await db.pool.query(
-        `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, posted_by_id, posted_at, created_by_id)
-         VALUES ($1, 'ADVANCE_RECEIPT', 'POSTED', CURRENT_DATE, 'EGP', 20000, 'CASH', 'عهدة', $2, $3, NOW(), $3)`,
-        [advRecTxId, matterId, userId]
-      );
-      await db.pool.query(
-        `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
-         VALUES ($1, $2, $3, 'CREDIT', 20000, 'EGP', $4, $5), ($6, $2, $7, 'DEBIT', 20000, 'EGP', NULL, NULL)`,
-        [advCreditLineId, advRecTxId, advAcctId, matterId, mpId, advCashLineId, cashAcctId]
-      );
+      const setupClient1 = await db.pool.connect();
+      try {
+        await setupClient1.query('BEGIN');
+        await setupClient1.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'ADVANCE_RECEIPT', 'POSTED', CURRENT_DATE, 'EGP', 20000, 'CASH', 'عهدة', $2, $3, NOW(), $3)`,
+          [advRecTxId, matterId, userId]
+        );
+        await setupClient1.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $2, $3, 'CREDIT', 20000, 'EGP', $4, $5), ($6, $2, $7, 'DEBIT', 20000, 'EGP', NULL, NULL)`,
+          [advCreditLineId, advRecTxId, advAcctId, matterId, mpId, advCashLineId, cashAcctId]
+        );
+        await setupClient1.query('COMMIT');
+      } finally {
+        setupClient1.release();
+      }
 
       // 1. trg_money_line_integrity rejects mismatched amount_piastres on REVERSAL with original_line_id
-      const badRevTxId = crypto.randomUUID();
-      await db.pool.query(
-        `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, reversal_of_id, reason, posted_by_id, posted_at, created_by_id)
-         VALUES ($1, 'REVERSAL', 'DRAFT', CURRENT_DATE, 'EGP', 10000, 'CASH', 'عكس خاطئ', $2, $3, 'سبب', $4, NOW(), $4)`,
-        [badRevTxId, matterId, advRecTxId, userId]
-      );
-      await expect(
-        db.pool.query(
-          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id, original_line_id)
-           VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5, $6)`,
-          [crypto.randomUUID(), badRevTxId, advAcctId, matterId, mpId, advCreditLineId]
-        )
-      ).rejects.toThrow(/must have exact original amount_piastres/);
+      const client1 = await db.pool.connect();
+      try {
+        await client1.query('BEGIN');
+        const badRevTxId = crypto.randomUUID();
+        await client1.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, reversal_of_id, reason, created_by_id)
+           VALUES ($1, 'REVERSAL', 'DRAFT', CURRENT_DATE, 'EGP', 20000, 'CASH', 'عكس خاطئ', $2, $3, 'سبب', $4)`,
+          [badRevTxId, matterId, advRecTxId, userId]
+        );
+        await expect(
+          client1.query(
+            `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id, original_line_id)
+             VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5, $6)`,
+            [crypto.randomUUID(), badRevTxId, advAcctId, matterId, mpId, advCreditLineId]
+          )
+        ).rejects.toThrow(/must have exact original amount_piastres/);
+      } finally {
+        await client1.query('ROLLBACK').catch(() => {});
+        client1.release();
+      }
 
       // 2. trg_assert_posted_transaction_balanced rejects REVERSAL of consumed advance credit line
       const spendTxId = crypto.randomUUID();
       const spendAdvLineId = crypto.randomUUID();
       const spendCashLineId = crypto.randomUUID();
-      await db.pool.query(
-        `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, posted_by_id, posted_at, created_by_id)
-         VALUES ($1, 'ADVANCE_SPEND', 'POSTED', CURRENT_DATE, 'EGP', 5000, 'CASH', 'صرف', $2, $3, NOW(), $3)`,
-        [spendTxId, matterId, userId]
-      );
-      await db.pool.query(
-        `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
-         VALUES ($1, $2, $3, 'DEBIT', 5000, 'EGP', $4, $5), ($6, $2, $7, 'CREDIT', 5000, 'EGP', NULL, NULL)`,
-        [spendAdvLineId, spendTxId, advAcctId, matterId, mpId, spendCashLineId, cashAcctId]
-      );
-      await db.pool.query(
-        `INSERT INTO public."advance_application" (id, advance_source_credit_line_id, advance_debit_line_id, target_line_id, amount_piastres, currency, created_by_id)
-         VALUES ($1, $2, $3, $4, 5000, 'EGP', $5)`,
-        [crypto.randomUUID(), advCreditLineId, spendAdvLineId, spendCashLineId, userId]
-      );
+      const setupClient2 = await db.pool.connect();
+      try {
+        await setupClient2.query('BEGIN');
+        await setupClient2.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'ADVANCE_SPEND', 'POSTED', CURRENT_DATE, 'EGP', 5000, 'CASH', 'صرف', $2, $3, NOW(), $3)`,
+          [spendTxId, matterId, userId]
+        );
+        await setupClient2.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $2, $3, 'DEBIT', 5000, 'EGP', $4, $5), ($6, $2, $7, 'CREDIT', 5000, 'EGP', NULL, NULL)`,
+          [spendAdvLineId, spendTxId, advAcctId, matterId, mpId, spendCashLineId, cashAcctId]
+        );
+        await setupClient2.query(
+          `INSERT INTO public."advance_application" (id, advance_source_credit_line_id, advance_debit_line_id, target_line_id, amount_piastres, currency, created_by_id)
+           VALUES ($1, $2, $3, $4, 5000, 'EGP', $5)`,
+          [crypto.randomUUID(), advCreditLineId, spendAdvLineId, spendCashLineId, userId]
+        );
+        await setupClient2.query('COMMIT');
+      } finally {
+        setupClient2.release();
+      }
 
       const client = await db.pool.connect();
       let commitAttempted = false;
