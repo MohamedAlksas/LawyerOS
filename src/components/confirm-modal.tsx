@@ -63,7 +63,7 @@ export function ConfirmModal({
           onClick={() => {
             if (!isSubmitting) onCancel();
           }}
-          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden transition-opacity duration-150 motion-reduce:transition-none"
+          className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden lo-animate-fade-in"
         />
         <AlertDialog.Content
           data-testid="confirm-modal"
@@ -84,7 +84,7 @@ export function ConfirmModal({
           onEscapeKeyDown={(e) => {
             if (isSubmitting) e.preventDefault();
           }}
-          className="fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none"
+          className="fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none lo-animate-dialog-in"
         >
           <AlertDialog.Title className="text-base font-bold text-[#172A35]">
             {title}

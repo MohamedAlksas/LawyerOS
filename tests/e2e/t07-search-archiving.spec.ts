@@ -1129,4 +1129,29 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
       where: { commandType: 'archiveMatter', resultId: retryMatterId },
     })).toBe(1);
   });
+
+  test('command palette searches seeded matters live via Ctrl+K and navigates directly @t07 @search', async ({
+    page,
+  }) => {
+    test.setTimeout(90_000);
+    await signInWithTotp(page, owner);
+    await page.goto('/');
+    await expect(page.getByTestId('command-palette-trigger')).toBeVisible();
+
+    await page.keyboard.press('Control+k');
+    const dialog = page.getByTestId('command-palette-dialog');
+    await expect(dialog).toBeVisible();
+
+    const input = page.getByTestId('command-palette-input');
+    await input.fill(`الأهرام ${runId}`);
+
+    const matterOption = page.getByTestId('command-palette-option-matter').filter({
+      hasText: `الأهرام ${runId}`,
+    });
+    await expect(matterOption.first()).toBeVisible({ timeout: 15_000 });
+    await matterOption.first().click();
+
+    await expect(dialog).toBeHidden();
+    await expect(page).toHaveURL(/\/matters\/[0-9a-f-]+$/);
+  });
 });

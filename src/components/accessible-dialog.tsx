@@ -148,7 +148,7 @@ export function AccessibleDialog({
               e.preventDefault();
             }
           }}
-          className={`fixed left-1/2 top-1/2 z-[51] -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-h-[90vh] overflow-y-auto focus:outline-none lo-animate-fade-in ${
+          className={`fixed left-1/2 top-1/2 z-[51] -translate-x-1/2 -translate-y-1/2 w-[calc(100%-2rem)] max-h-[90vh] overflow-y-auto focus:outline-none lo-animate-dialog-in ${
             printable
               ? 'print:static print:inset-auto print:translate-x-0 print:translate-y-0 print:w-full print:max-w-none print:max-h-none print:overflow-visible print:shadow-none print:border-0 '
               : 'print:hidden '

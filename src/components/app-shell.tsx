@@ -13,6 +13,8 @@ import { MobileBottomNav } from './mobile-bottom-nav';
 import { SessionExpiredAlert } from './session-expired-alert';
 import { NavigationGuardProvider } from './navigation-guard';
 import { setDrawerShellInert } from './productivity/productivity-ui-types';
+import { CommandPalette } from './command-palette';
+import { isCommandPaletteShortcut } from '@/lib/command-palette';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -27,6 +29,9 @@ export function AppShell({ children }: AppShellProps) {
   const router = useRouter();
   const [isDrawerOpen, setIsDrawerOpen] = useState(false);
   const handleCloseDrawer = useCallback(() => setIsDrawerOpen(false), []);
+  const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
+  const handleOpenCommandPalette = useCallback(() => setIsCommandPaletteOpen(true), []);
+  const handleCloseCommandPalette = useCallback(() => setIsCommandPaletteOpen(false), []);
   const [sessionStatus, setSessionStatus] = useState<'checking' | 'ready' | 'expired' | 'unavailable'>('checking');
   const sessionStatusRef = useRef(sessionStatus);
   useEffect(() => {
@@ -42,6 +47,7 @@ export function AppShell({ children }: AppShellProps) {
   const lastSessionRef = useRef<ViewSession | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const drawerOpenerRef = useRef<HTMLButtonElement | null>(null);
+  const commandPaletteTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   // Safely register public-only service worker
   useEffect(() => {
@@ -85,6 +91,7 @@ export function AppShell({ children }: AppShellProps) {
     // A return from the public auth screens needs a new check before the private shell paints.
     if (isPublicAuthPage) {
       setIsDrawerOpen(false);
+      setIsCommandPaletteOpen(false);
       setSessionStatus('checking');
       setViewUser(null);
     }
@@ -144,6 +151,7 @@ export function AppShell({ children }: AppShellProps) {
       pending = undefined;
       // Conceal synchronously so a browser's history snapshot cannot paint private content on resume.
       if (privateViewRef.current) privateViewRef.current.hidden = true;
+      setIsCommandPaletteOpen(false);
       sessionStatusRef.current = 'checking';
       setSessionStatus('checking');
     };
@@ -262,6 +270,27 @@ export function AppShell({ children }: AppShellProps) {
     };
   }, [isPublicAuthPage, router]);
 
+  const commandPaletteEnabled =
+    !isPublicAuthPage &&
+    sessionStatus === 'ready' &&
+    !refreshingSession &&
+    viewUser?.role === 'OWNER';
+
+  useEffect(() => {
+    if (!commandPaletteEnabled) return;
+    const handleGlobalKeyDown = (event: KeyboardEvent) => {
+      if (!isCommandPaletteShortcut(event)) return;
+      const openModal = document.querySelector('[role="dialog"], [role="alertdialog"]');
+      const isPaletteModal = openModal?.getAttribute('data-testid') === 'command-palette-dialog';
+      if (openModal && !isPaletteModal) return;
+      event.preventDefault();
+      setIsDrawerOpen(false);
+      setIsCommandPaletteOpen((prev) => !prev);
+    };
+    window.addEventListener('keydown', handleGlobalKeyDown);
+    return () => window.removeEventListener('keydown', handleGlobalKeyDown);
+  }, [commandPaletteEnabled]);
+
   if (isPublicAuthPage) {
     return (
       <>
@@ -320,6 +349,10 @@ export function AppShell({ children }: AppShellProps) {
             drawerTriggerRef={triggerRef}
             user={viewUser}
             showNotifications={sessionStatus === 'ready' && viewUser?.role === 'OWNER'}
+            showQuickSearch={commandPaletteEnabled}
+            isCommandPaletteOpen={isCommandPaletteOpen}
+            onOpenCommandPalette={handleOpenCommandPalette}
+            commandPaletteTriggerRef={commandPaletteTriggerRef}
           />
         </div>
 
@@ -359,6 +392,12 @@ export function AppShell({ children }: AppShellProps) {
         onClose={handleCloseDrawer}
         triggerRef={drawerOpenerRef}
         userRole={viewUser?.role}
+      />
+      <CommandPalette
+        isOpen={isCommandPaletteOpen}
+        onClose={handleCloseCommandPalette}
+        enabled={commandPaletteEnabled}
+        triggerRef={commandPaletteTriggerRef}
       />
       <div id="app-shell-modal-root" />
     </NavigationGuardProvider>

@@ -5,6 +5,7 @@ import type { UserRole } from '@/modules/identity/types';
 import { GuardedLink as Link } from './navigation-guard';
 import { UserIdentityBadge } from './user-identity-badge';
 import { HeaderNotificationsMenu } from './reminders/header-notifications-menu';
+import { IconSearch } from './stitch-icons';
 
 interface AppHeaderProps {
   onToggleDrawer: () => void;
@@ -12,6 +13,10 @@ interface AppHeaderProps {
   drawerTriggerRef?: React.RefObject<HTMLButtonElement | null>;
   user?: { name?: string; email?: string; role?: UserRole } | null;
   showNotifications?: boolean;
+  showQuickSearch?: boolean;
+  isCommandPaletteOpen?: boolean;
+  onOpenCommandPalette?: () => void;
+  commandPaletteTriggerRef?: React.RefObject<HTMLButtonElement | null>;
 }
 
 export function AppHeader({
@@ -20,6 +25,10 @@ export function AppHeader({
   drawerTriggerRef,
   user,
   showNotifications = false,
+  showQuickSearch = false,
+  isCommandPaletteOpen = false,
+  onOpenCommandPalette,
+  commandPaletteTriggerRef,
 }: AppHeaderProps) {
   return (
     <header
@@ -68,6 +77,27 @@ export function AppHeader({
       </div>
 
       <div className="flex min-w-0 max-w-full items-center gap-1.5 sm:gap-2 shrink-0 ms-auto">
+        {showQuickSearch && onOpenCommandPalette && (
+          <button
+            ref={commandPaletteTriggerRef}
+            type="button"
+            data-testid="command-palette-trigger"
+            aria-label="بحث سريع وأوامر (Ctrl+K)"
+            aria-haspopup="dialog"
+            aria-expanded={isCommandPaletteOpen}
+            onClick={onOpenCommandPalette}
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] min-w-[44px] px-2.5 sm:px-3 py-1.5 rounded-[6px] border border-[#D5DFE3] bg-[#F8FAFB] hover:bg-[#E9F2F5] text-[#172A35] text-xs font-medium lo-pressable focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 shrink-0"
+          >
+            <IconSearch className="w-4 h-4 shrink-0 text-[#14566B]" />
+            <span className="hidden sm:inline">بحث سريع</span>
+            <kbd
+              dir="ltr"
+              className="hidden md:inline-block px-1.5 py-0.5 text-[11px] font-mono rounded bg-white border border-[#D5DFE3] text-[#4D606A]"
+            >
+              Ctrl+K
+            </kbd>
+          </button>
+        )}
         <HeaderNotificationsMenu enabled={Boolean(showNotifications)} />
         <UserIdentityBadge user={user} />
       </div>
