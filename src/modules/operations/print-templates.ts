@@ -33,7 +33,7 @@ function bdiLtr(value: unknown): string {
   return safe ? `<bdi dir="ltr">${safe}</bdi>` : '—';
 }
 
-function getEmbeddedFontCss(): string {
+export function getEmbeddedArabicFontFaceCss(): string {
   if (cachedFontCss !== null) {
     return cachedFontCss;
   }
@@ -456,7 +456,7 @@ function renderClientStatementBody(data: ClientStatementReportData): string {
 }
 
 export function renderPrintHtmlDocument(data: AuthorizedReportData): string {
-  const fontCss = getEmbeddedFontCss();
+  const fontCss = getEmbeddedArabicFontFaceCss();
   let bodyContent = '';
 
   if (data.kind === 'HEARING_LIST') {

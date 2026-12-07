@@ -116,13 +116,13 @@ test.describe('T16 E2E: Arabic Printing & Authorized Private Exports (S13 RTL)',
       },
     });
 
-    for (let i = 0; i < 6; i++) {
+    for (let i = 0; i < 32; i++) {
       await prisma.hearing.create({
         data: {
           proceedingId: proc.id,
-          hearingDate: new Date(Date.UTC(2026, 11, 2 + (i % 3))),
-          hearingTime: i % 2 === 0 ? null : '10:30',
-          purpose: `جلسة رقم ${i + 1}`,
+          hearingDate: new Date(Date.UTC(2026, 11, 1 + (i % 7))),
+          hearingTime: i % 3 === 0 ? null : '10:30',
+          purpose: `جلسة مرافعة وتقديم حافظة مستندات ومذكرة دفاع رقم ${i + 1} (${suffix})`,
           status: 'SCHEDULED',
           createdById: ownerId,
           updatedById: ownerId,
@@ -227,12 +227,19 @@ test.describe('T16 E2E: Arabic Printing & Authorized Private Exports (S13 RTL)',
 
     // 4. Request PDF & CSV exports (desktop run saves sample artifacts)
     if (testInfo.project.name === 'desktop-1440') {
-      await page.getByTestId('export-request-PDF').click();
+      const [pdfCreateResp] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().endsWith('/api/exports') && r.request().method() === 'POST'
+        ),
+        page.getByTestId('export-request-PDF').click(),
+      ]);
+      expect(pdfCreateResp.status()).toBe(202);
+      const pdfJobId = ((await pdfCreateResp.json()) as { job: { id: string } }).job.id;
       await expect(page.getByTestId('reports-status-banner')).toBeVisible();
 
-      const pdfCard = page.locator('[data-testid^="export-job-card-"]').first();
+      const pdfCard = page.getByTestId(`export-job-card-${pdfJobId}`);
       await expect(pdfCard).toContainText('جاهز للتحميل', { timeout: 30_000 });
-      const pdfLink = pdfCard.locator('[data-testid^="export-download-link-"]');
+      const pdfLink = pdfCard.locator(`[data-testid="export-download-link-${pdfJobId}"]`);
       const pdfHref = await pdfLink.getAttribute('href');
       expect(pdfHref).toBeTruthy();
 
@@ -241,16 +248,33 @@ test.describe('T16 E2E: Arabic Printing & Authorized Private Exports (S13 RTL)',
       expect(pdfResp.headers()['cache-control']).toBe('private, no-store, max-age=0');
       const pdfBuf = await pdfResp.body();
       expect(pdfBuf.subarray(0, 4).toString('ascii')).toBe('%PDF');
+      const pdfPages = (pdfBuf.toString('latin1').match(/\/Type\s*\/Page\b/g) ?? []).length;
+      expect(pdfPages).toBeGreaterThanOrEqual(2);
       fs.writeFileSync(path.join(EVIDENCE_DIR, 'sample-hearings.pdf'), pdfBuf);
 
       // CSV export
-      await page.getByTestId('export-request-CSV').click();
-      const csvCard = page.locator('[data-testid^="export-job-card-"]').first();
+      const [csvCreateResp] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().endsWith('/api/exports') && r.request().method() === 'POST'
+        ),
+        page.getByTestId('export-request-CSV').click(),
+      ]);
+      expect(csvCreateResp.status()).toBe(202);
+      const csvJobId = ((await csvCreateResp.json()) as { job: { id: string } }).job.id;
+      const csvCard = page.getByTestId(`export-job-card-${csvJobId}`);
       await expect(csvCard).toContainText('جاهز للتحميل', { timeout: 20_000 });
-      const csvHref = await csvCard.locator('[data-testid^="export-download-link-"]').getAttribute('href');
+      const csvHref = await csvCard
+        .locator(`[data-testid="export-download-link-${csvJobId}"]`)
+        .getAttribute('href');
       const csvResp = await page.request.get(csvHref!);
       expect(csvResp.status()).toBe(200);
-      fs.writeFileSync(path.join(EVIDENCE_DIR, 'sample-hearings.csv'), await csvResp.body());
+      expect(csvResp.headers()['content-type']).toContain('text/csv');
+      const csvBuf = await csvResp.body();
+      expect(csvBuf.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf]))).toBe(true);
+      const csvText = csvBuf.toString('utf8');
+      expect(csvText).toContain('جلسة مرافعة');
+      expect(csvText).toContain('الساعة غير محددة');
+      fs.writeFileSync(path.join(EVIDENCE_DIR, 'sample-hearings.csv'), csvBuf);
 
       // Administrative Receipt preview check (T16-TC-02)
       await page.getByTestId('report-type-ADMINISTRATIVE_RECEIPT').click();
@@ -261,10 +285,19 @@ test.describe('T16 E2E: Arabic Printing & Authorized Private Exports (S13 RTL)',
       // Matter ZIP export
       await page.getByTestId('report-type-MATTER_ARCHIVE_ZIP').click();
       await page.getByTestId('filter-matter-id').selectOption(matterId);
-      await page.getByTestId('export-request-ZIP').click();
-      const zipCard = page.locator('[data-testid^="export-job-card-"]').first();
+      const [zipCreateResp] = await Promise.all([
+        page.waitForResponse(
+          (r) => r.url().endsWith('/api/exports') && r.request().method() === 'POST'
+        ),
+        page.getByTestId('export-request-ZIP').click(),
+      ]);
+      expect(zipCreateResp.status()).toBe(202);
+      const zipJobId = ((await zipCreateResp.json()) as { job: { id: string } }).job.id;
+      const zipCard = page.getByTestId(`export-job-card-${zipJobId}`);
       await expect(zipCard).toContainText('جاهز للتحميل', { timeout: 30_000 });
-      const zipHref = await zipCard.locator('[data-testid^="export-download-link-"]').getAttribute('href');
+      const zipHref = await zipCard
+        .locator(`[data-testid="export-download-link-${zipJobId}"]`)
+        .getAttribute('href');
       const zipResp = await page.request.get(zipHref!);
       expect(zipResp.status()).toBe(200);
       fs.writeFileSync(path.join(EVIDENCE_DIR, 'sample-matter.zip'), await zipResp.body());

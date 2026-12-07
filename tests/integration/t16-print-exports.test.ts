@@ -371,6 +371,8 @@ describe('T16 Integration: Arabic Printing & Authorized Private Exports', () => 
     const downloaded = await authorizeExportDownload(ownerActor, job.id, { prisma, storageRoot });
     expect(downloaded.bytes.subarray(0, 4).toString('ascii')).toBe('%PDF');
     expect(downloaded.bytes.byteLength).toBeGreaterThan(5000);
+    const pageCount = (downloaded.bytes.toString('latin1').match(/\/Type\s*\/Page\b/g) ?? []).length;
+    expect(pageCount).toBeGreaterThanOrEqual(2);
     expect(downloaded.headers['Cache-Control']).toBe('private, no-store, max-age=0');
     expect(downloaded.headers['Content-Disposition']).toContain('attachment;');
   }, 60_000);

@@ -1,4 +1,5 @@
 import { ExportRenderError } from './export-types';
+import { getEmbeddedArabicFontFaceCss } from './print-templates';
 
 type PlaywrightChromium = {
   launch: (options?: Record<string, unknown>) => Promise<{
@@ -78,6 +79,7 @@ export async function renderHtmlToPdfBuffer(
 
     const footerLabel = (options?.footerTitle ?? 'مستند مكتب المحاماة')
       .replace(/[<>&"']/g, '');
+    const footerFontCss = getEmbeddedArabicFontFaceCss();
 
     const pdfBytes = await page.pdf({
       format: 'A4',
@@ -86,7 +88,8 @@ export async function renderHtmlToPdfBuffer(
       displayHeaderFooter: true,
       headerTemplate: '<span></span>',
       footerTemplate:
-        `<div style="width:100%;font-size:8px;color:#64748b;padding:0 12mm;display:flex;justify-content:space-between;direction:rtl;font-family:sans-serif;">` +
+        `<style>${footerFontCss} * { font-family: 'LawOfficeArabic', Tahoma, Arial, sans-serif; }</style>` +
+        `<div style="width:100%;font-size:8px;color:#64748b;padding:0 12mm;display:flex;justify-content:space-between;direction:rtl;">` +
         `<span>${footerLabel}</span>` +
         `<span>صفحة <span class="pageNumber"></span> من <span class="totalPages"></span></span>` +
         `</div>`,
