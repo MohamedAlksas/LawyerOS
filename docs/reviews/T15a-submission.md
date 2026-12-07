@@ -158,3 +158,28 @@ All required project skills were read directly from disk before implementation a
   - `tests/integration/t15a-reversals.test.ts` -> `5/5` passed
   - `tests/integration/migration-upgrade.test.ts -t "202612060"` -> `5/5` passed (`30` skipped)
   - `npm.cmd run test:e2e:t15a` -> `4/4` passed
+
+## Full Review Remediation (2026-12-07)
+
+- **Remediation Commit**: `64a5f6f77de42f83a3e0857d176abfa980c2890d` (`64a5f6f`) on `feature/t15a-reversals`.
+- **Key Fixes**:
+  - `prisma/migrations/20261207000000_t15_full_review_remediation/migration.sql`: hardened `trg_advance_application_bounds()` to exclude reversed `REFUND`s from used-advance capacity, and `trg_assert_posted_transaction_balanced()` to lock touched `money_account` rows for `OPENING_BALANCE` and enforce per-source `CLIENT_ADVANCE` refund capacity on `REFUND`.
+  - `src/modules/finance/finance-types.ts`, `finance-http.ts`, `finance-service.ts`: trimmed `reverseTransactionSchema.transactionId`, added `isReversed` on `FeeAgreementDTO`/`ExpenseDTO`, `matterArchived` on `TransactionDTO`, live reversal/refund state on idempotent replay receipts, and explicit `REVERSAL` rejection message in `postTransaction`.
+  - `src/components/finance/transaction-reversal-dialog.tsx`, `expenses-advances-section.tsx`, `finance-workspace.tsx`: reset preview state cleanly on `transaction.id` change, enforced `canReverse` guard, added `401` session-expiry handling, `"إلغاء المحاولة وتعديل البيانات"`, `"معكوس دفترياً"` agreement/expense badges, and hid reversal/refund actions on `tx.matterArchived`.
+  - `tests/helpers/matter-test-helper.ts`: fixed-point `txIds` discovery and 3-step FK-safe `moneyTransaction` cleanup.
+  - Repo inventory note: workspace contains `44` integration test files under `tests/integration/` and `15` Playwright configs (`playwright*.config.ts`).
+- **Observed Verification Results (on `64a5f6f`)**:
+  - `git diff --check a51195e..HEAD` -> exit `0`
+  - `npx.cmd prisma validate` -> exit `0`
+  - `npx.cmd tsc --noEmit` -> exit `0`
+  - `npm.cmd run lint` -> exit `0` (`0` errors, `0` warnings)
+  - `npm.cmd run test` -> exit `0` (`25/25` files, `447/447` unit tests)
+  - `npx.cmd vitest run tests/integration/t13-finance-ledger.test.ts tests/integration/t14-expenses-advances.test.ts tests/integration/t15a-reversals.test.ts tests/integration/t15b-refunds-adjustments.test.ts tests/integration/t15c-distribution-statements.test.ts` -> exit `0` (`5/5` files, `42/42` tests; `t15a-reversals.test.ts` `5/5`)
+  - `node ./node_modules/vitest/vitest.mjs run tests/integration/migration-upgrade.test.ts -t "20261207000000"` -> exit `0` (`1` passed, `35` skipped)
+  - `npx.cmd vitest run tests/integration/party-basic.test.ts tests/integration/matter-lifecycle.test.ts tests/integration/hearing-transactions.test.ts tests/integration/t09-deadlines-tasks-agenda.test.ts tests/integration/t11-documents.test.ts tests/integration/t12-document-versions.test.ts` -> exit `0` (`6/6` files, `48/48` tests)
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
+  - `npx.cmd playwright test --config=playwright.t15a.config.ts` -> exit `0` (`4/4`)
+  - `npx.cmd playwright test --config=playwright.t15b.config.ts` -> exit `0` (`5/5`)
+  - `npx.cmd playwright test --config=playwright.t15c.config.ts` -> exit `0` (`5/5`)
+  - `npx.cmd playwright test --config=playwright.t13.config.ts` -> exit `0` (`10/10`)
+  - `npx.cmd playwright test --config=playwright.t14.config.ts` -> exit `0` (`4/4`)

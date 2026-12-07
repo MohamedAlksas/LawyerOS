@@ -108,3 +108,21 @@
   - `tests/integration/t13-finance-ledger.test.ts` (`12/12`), `t14-expenses-advances.test.ts` (`8/8`), `t11-documents.test.ts` (`12/12`), `t12-document-versions.test.ts` (`8/8`), and T01–T12 regression suites (`7` files, `86/86`) passed
   - `NODE_ENV=production npm.cmd run build` -> exit `0`
   - `npm.cmd run test:e2e:t15c` (`4/4`), `t14` (`4/4`), `t13` (`10/10`) -> all passed
+
+## Full Review Remediation (2026-12-07)
+
+- **Remediation Commit**: `64a5f6f77de42f83a3e0857d176abfa980c2890d` (`64a5f6f`) on `feature/t15a-reversals`.
+- **Key Fixes**:
+  - `prisma/migrations/20261207000000_t15_full_review_remediation/migration.sql`: locked touched `money_account` rows on `OPENING_BALANCE`.
+  - `src/modules/finance/finance-service.ts` & `finance-http.ts`: added `404 NotFoundError` / `403 ScopeMismatchError` / `recentTransactions` scoping for `partyId` in `listFinanceOverview`, `onlyActiveMatters: !params.matterId` for `openingReceivableLines`, cleared `extra.clientMatterPartyId` on multi-matter consolidated statements, and fixed `pathIdValue !== undefined` check.
+  - `src/components/finance/finance-workspace.tsx`, `mixed-receipt-section.tsx`, `opening-balance-section.tsx`, `matter-detail-client.tsx`: enabled paying opening-only fee balances via the standard fee payment form (`hasAnyOpenFeeTarget`, `allocKey = opening-${lineId}`), added `statement-party-select` consolidated statement loader, removed duplicate `refreshLoadedStatement`, added `isFiltered` cross-matter target fetch, duplicate/over-allocation validation, `lockedMatterId`, `headingLevel`, split statement refunds/reductions + `recordedCashNetPiastres`, and updated cash card description.
+  - Added regression tests in `tests/integration/t15c-distribution-statements.test.ts` (`T15c-Reg-01`) and `tests/e2e/t15c-distribution-statements.spec.ts` (`T15c-Reg-01`).
+  - Repo inventory note: `44` integration test files and `15` Playwright configs.
+- **Observed Verification Results (on `64a5f6f`)**:
+  - `git diff --check a51195e..HEAD`, `npx.cmd prisma validate`, `npx.cmd tsc --noEmit`, `npm.cmd run lint` -> exit `0`
+  - `npm.cmd run test` -> exit `0` (`25/25` files, `447/447` unit tests)
+  - `t13..t15c` integration suite -> exit `0` (`5/5` files, `42/42` tests; `t15c-distribution-statements.test.ts` `8/8`)
+  - `migration-upgrade.test.ts -t "20261207000000"` -> exit `0` (`1` passed, `35` skipped)
+  - T05–T12 regression integration suite -> exit `0` (`6/6` files, `48/48` tests)
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
+  - Playwright E2E: `t15a` (`4/4`), `t15b` (`5/5`), `t15c` (`5/5`), `t13` (`10/10`), `t14` (`4/4`) -> all exit `0`

@@ -105,3 +105,21 @@
   - `tests/integration/t15b-refunds-adjustments.test.ts` -> `8/8` passed
   - `tests/integration/migration-upgrade.test.ts -t "202612060"` -> `5/5` passed (`30` skipped)
   - `npm.cmd run test:e2e:t15b` -> `5/5` passed
+
+## Full Review Remediation (2026-12-07)
+
+- **Remediation Commit**: `64a5f6f77de42f83a3e0857d176abfa980c2890d` (`64a5f6f`) on `feature/t15a-reversals`.
+- **Key Fixes**:
+  - `prisma/migrations/20261207000000_t15_full_review_remediation/migration.sql`: enforced per-source `CLIENT_ADVANCE` refund capacity cap on `REFUND` and excluded reversed `REFUND`s in `trg_advance_application_bounds()`.
+  - `src/modules/finance/finance-service.ts`: blocked `FEE_REDUCTION` in `getTransactionRefundPreview` (`canRefund: false`), added `reclassifiableRemainingPiastres` on `FEE_RECEIVABLE` credit lines, sorted `allocationReleases`, and validated/fell back `resolvedPayeePartyId` when default payer is archived.
+  - `src/components/finance/transaction-refund-dialog.tsx` & `fee-adjustment-section.tsx`: added `selectableParties` payee selector (`refund-payee-select`), line-specific amounts, RTL minus `<bdi>`, `401` session-expiry handling, inline `fieldErrors`, `"إلغاء المحاولة وتعديل البيانات"`, tab-switch reset, `formatEgpPiastres('0')`, and `noValidate`.
+  - Added regression tests in `tests/integration/t15b-refunds-adjustments.test.ts` (`T15b-Reg-01`), `tests/integration/migration-upgrade.test.ts` (`20261207000000`), and `tests/e2e/t15b-refunds-adjustments.spec.ts`.
+  - Repo inventory note: `44` integration test files and `15` Playwright configs.
+- **Observed Verification Results (on `64a5f6f`)**:
+  - `git diff --check a51195e..HEAD`, `npx.cmd prisma validate`, `npx.cmd tsc --noEmit`, `npm.cmd run lint` -> exit `0`
+  - `npm.cmd run test` -> exit `0` (`25/25` files, `447/447` unit tests)
+  - `t13..t15c` integration suite -> exit `0` (`5/5` files, `42/42` tests; `t15b-refunds-adjustments.test.ts` `9/9`)
+  - `migration-upgrade.test.ts -t "20261207000000"` -> exit `0` (`1` passed, `35` skipped)
+  - T05–T12 regression integration suite -> exit `0` (`6/6` files, `48/48` tests)
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
+  - Playwright E2E: `t15a` (`4/4`), `t15b` (`5/5`), `t15c` (`5/5`), `t13` (`10/10`), `t14` (`4/4`) -> all exit `0`
