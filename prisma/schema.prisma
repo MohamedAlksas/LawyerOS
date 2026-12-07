@@ -25,6 +25,7 @@ model User {
   sessions          Session[]
   accounts          Account[]
   twoFactors        TwoFactor[]
+  exportJobs        ExportJob[]
 
   @@map("user")
 }
@@ -275,6 +276,7 @@ model IdempotencyRecord {
 
   moneyTransaction   MoneyTransaction?
   uploadAttempt      UploadAttempt?
+  exportJob          ExportJob?
 
   @@unique([actorId, commandType, key])
   @@index([createdAt])
@@ -628,6 +630,7 @@ enum DeadlineStatus {
 
 enum JobType {
   REMINDER_DELIVERY
+  EXPORT_GENERATE
 }
 
 enum JobRunStatus {
@@ -830,6 +833,7 @@ model JobRun {
   updatedAt        DateTime           @updatedAt @db.Timestamptz(3) @map("updated_at")
 
   deliveries       ReminderDelivery[]
+  exportJob        ExportJob?
 
   @@index([sourceType, sourceId, status])
   @@index([status, scheduledAt])
@@ -1442,4 +1446,62 @@ model AdvanceApplication {
   @@index([targetLineId])
   @@index([reversalTransactionId])
   @@map("advance_application")
+}
+
+enum ExportReportType {
+  HEARING_LIST
+  MATTER_SUMMARY
+  ADMINISTRATIVE_RECEIPT
+  CLIENT_STATEMENT
+  MATTER_ARCHIVE_ZIP
+}
+
+enum ExportFormat {
+  PDF
+  CSV
+  ZIP
+}
+
+enum ExportJobStatus {
+  QUEUED
+  GENERATING
+  READY
+  FAILED
+  EXPIRED
+  CANCELLED
+}
+
+model ExportJob {
+  id                  String           @id @default(uuid()) @map("id")
+  reportType          ExportReportType @map("report_type")
+  format              ExportFormat     @map("format")
+  status              ExportJobStatus  @default(QUEUED) @map("status")
+  requestedById       String           @map("requested_by_id")
+  requestedByName     String           @map("requested_by_name")
+  requestedSessionId  String?          @map("requested_session_id")
+  scope               Json             @map("scope")
+  filterSummary       String           @map("filter_summary")
+  storageKey          String?          @unique @map("storage_key")
+  fileName            String?          @map("file_name")
+  mimeType            String?          @map("mime_type")
+  sizeBytes           Int?             @map("size_bytes")
+  sha256              String?          @map("sha256")
+  idempotencyRecordId String?          @unique @map("idempotency_record_id")
+  jobRunId            String?          @unique @map("job_run_id")
+  attemptCount        Int              @default(0) @map("attempt_count")
+  lastError           String?          @map("last_error")
+  readyAt             DateTime?        @db.Timestamptz(3) @map("ready_at")
+  expiresAt           DateTime?        @db.Timestamptz(3) @map("expires_at")
+  cleanedUpAt         DateTime?        @db.Timestamptz(3) @map("cleaned_up_at")
+  createdAt           DateTime         @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt           DateTime         @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  requestedBy         User             @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+  idempotencyRecord   IdempotencyRecord? @relation(fields: [idempotencyRecordId], references: [id], onDelete: SetNull)
+  jobRun              JobRun?          @relation(fields: [jobRunId], references: [id], onDelete: SetNull)
+
+  @@index([requestedById, createdAt(sort: Desc)])
+  @@index([status, expiresAt])
+  @@index([status, createdAt])
+  @@map("export_job")
 }

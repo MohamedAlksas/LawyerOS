@@ -1652,6 +1652,13 @@ export function MatterDetailClient({
                 <span>أرشفة الملف</span>
               </button>
               <Link
+                href={`/reports?reportType=MATTER_SUMMARY&matterId=${encodeURIComponent(matter.id)}`}
+                data-testid="matter-export-report-link"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white hover:bg-[#E9F2F5] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#14566B]/40 transition-colors min-h-[44px]"
+              >
+                <span>تصدير / طباعة</span>
+              </Link>
+              <Link
                 href={`/matters/${matter.id}/edit`}
                 data-testid="edit-matter-button"
                 className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-xs font-bold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px]"

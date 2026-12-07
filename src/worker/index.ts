@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { isWorkerDispatchDisabled, redactErrorMessage, validateStartupEnv } from '@/lib/env';
+import { cleanupExpiredExports, runExportWorkerTick } from '@/modules/operations/export-service';
 import { runReminderWorkerTick } from './reminder-worker';
 
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
@@ -86,6 +87,20 @@ async function main() {
         process.stdout.write(
           `[ReminderWorker] tick workerId=${workerId} restoreMode=${result.restoreMode} claimed=${result.claimedCount} delivered=${result.deliveredCount} cancelled=${result.cancelledCount} failed=${result.failedCount}\n`
         );
+      }
+      if (!stopping) {
+        const exportResult = await runExportWorkerTick();
+        if (exportResult.claimedCount > 0 || exportResult.failedCount > 0) {
+          process.stdout.write(
+            `[ExportWorker] tick claimed=${exportResult.claimedCount} succeeded=${exportResult.succeededCount} failed=${exportResult.failedCount}\n`
+          );
+        }
+        const cleanupResult = await cleanupExpiredExports();
+        if (cleanupResult.expiredCount > 0 || cleanupResult.deletedFilesCount > 0) {
+          process.stdout.write(
+            `[ExportCleanup] expired=${cleanupResult.expiredCount} deletedFiles=${cleanupResult.deletedFilesCount} sweptTemp=${cleanupResult.sweptTempCount}\n`
+          );
+        }
       }
     } catch (error) {
       const redacted = redactErrorMessage(error);

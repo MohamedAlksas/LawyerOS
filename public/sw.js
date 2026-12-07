@@ -87,7 +87,9 @@ self.addEventListener("fetch", (event) => {
     url.pathname.startsWith("/login") ||
     url.pathname.startsWith("/verify") ||
     url.pathname === "/settings" ||
-    url.pathname.startsWith("/settings/")
+    url.pathname.startsWith("/settings/") ||
+    url.pathname === "/reports" ||
+    url.pathname.startsWith("/reports/")
   ) {
     // For navigational requests to these pages, allow network fetch with offline fallback
     if (event.request.mode === "navigate") {

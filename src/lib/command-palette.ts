@@ -95,6 +95,13 @@ export const COMMAND_PALETTE_SCREENS: readonly CommandPaletteScreen[] = [
     href: '/finance',
   },
   {
+    id: 'screen-reports',
+    label: 'التقارير والطباعة',
+    subtitle: 'كشوف الجلسات وملخصات القضايا والإيصالات والتصدير الخاص',
+    keywords: 'التقارير الطباعة تصدير pdf csv zip كشف حساب ايصال reports print export',
+    href: '/reports',
+  },
+  {
     id: 'screen-search',
     label: 'البحث الموحد',
     subtitle: 'البحث المتقدم والتصفية والأرشيف',

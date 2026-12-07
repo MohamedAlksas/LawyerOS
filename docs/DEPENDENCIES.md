@@ -61,6 +61,7 @@ These packages provide the minimum foundation for building, linting, typecheckin
 | `@prisma/adapter-pg` | `7.10.1` | `dependency` | PostgreSQL driver adapter for Prisma 7 connection pooling. |
 | `better-auth` | `1.7.20` | `dependency` | Authentication framework with email/password, TOTP MFA, backup recovery codes, and server session management. Pinned exact in T03. |
 | `@better-auth/prisma-adapter` | `1.7.20` | `dependency` | Prisma adapter for Better Auth. Compatible with Prisma 7.10.1. Pinned exact in T03. |
+| `fflate` | `0.8.2` | `dependency` | Fast pure-TypeScript/JS ZIP archive compilation and verification for T16 private Matter ZIP exports. Pinned exact in T16. |
 | `typescript` | `5.8.3` | `devDependency` | Static typing in strict mode. Selected for compatibility with `typescript-eslint@8.72.2` (`>=4.8.4 <6.0.0`). Source: [TypeScript Docs](https://www.typescriptlang.org). |
 | `@types/node` | `26.6.6` | `devDependency` | Type definitions matching Node.js 26 LTS. Source: [DefinitelyTyped](https://github.com/DefinitelyTyped/DefinitelyTyped). |
 | `@types/react` | `19.3.0` | `devDependency` | Type definitions matching React 19.3. Source: [DefinitelyTyped](https://github.com/DefinitelyTyped/DefinitelyTyped). |
@@ -84,7 +85,8 @@ These dependencies are verified for compatibility with the T01/T02/T03 foundatio
 
 | Domain / Milestone | Package | Target version | Assigned task | Notes & compatibility status |
 |---|---|---|---|---|
-| **Arabic PDF Printing** | `@playwright/test` | `1.65.0` | T16 | Server-side Arabic PDF document compilation (reusing test runner browser binary). |
+| **Arabic PDF Printing** | `@playwright/test` | `1.65.0` | T16 | Active in T16 for server-side Arabic PDF document compilation via Chromium (`playwright-core` / `@playwright/test`), isolated offline context, and local `Noto Sans Arabic` font embedding. |
+| **Private Matter ZIP Export** | `fflate` | `0.8.2` | T16 | Active in T16 (`dependencies`) for deterministic private Matter ZIP archive compilation and manifest verification. |
 | **Icons** | `lucide-react` | `1.16.0` | T04 | UI icons adaptable for RTL direction. |
 | **Accessible Dialog** | `@radix-ui/react-dialog` | `1.3.2` | Phase 2 (`fix/radix-modals-a11y`) | Accessible modal dialogs and tablet drawer primitives with React 19 peer support. Pinned exact in `package.json`. |
 | **Accessible Alert Dialog** | `@radix-ui/react-alert-dialog` | `1.2.2` | Phase 2 (`fix/radix-modals-a11y`) | Accessible confirmation alert dialogs (`ConfirmModal`). Pinned exact in `package.json`. |

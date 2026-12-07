@@ -752,6 +752,18 @@ export function AgendaView({
             <IconPrint className="w-4 h-4" />
             <span>طباعة كشف الأجندة</span>
           </button>
+          <Link
+            href={
+              agenda
+                ? `/reports?reportType=HEARING_LIST&dateFrom=${encodeURIComponent(agenda.rangeStart)}&dateTo=${encodeURIComponent(agenda.rangeEnd)}`
+                : '/reports?reportType=HEARING_LIST'
+            }
+            data-testid="agenda-export-pdf-link"
+            className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-sm font-bold rounded-[6px] border border-[#14566B]/40 min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+          >
+            <IconPrint className="w-4 h-4" />
+            <span>تصدير PDF / CSV</span>
+          </Link>
         </div>
       </div>
 

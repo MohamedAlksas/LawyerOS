@@ -410,6 +410,14 @@ const baseEnvSchema = z.object({
   DOCUMENT_SCAN_POLICY_MODE: z
     .enum(['INITIAL_DEFERRED', 'REQUIRED'])
     .default('INITIAL_DEFERRED'),
+  EXPORT_MAX_CONCURRENCY: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().int().min(1).max(4).default(2)
+  ),
+  EXPORT_RETENTION_HOURS: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().int().min(1).max(168).default(24)
+  ),
 }).superRefine((env, ctx) => {
   if (env.TRUSTED_PROXY_IPS !== undefined && env.TRUSTED_PROXY_IPS.trim().length > 0) {
     const { hasInvalid } = parseTrustedProxyEntries(env.TRUSTED_PROXY_IPS);

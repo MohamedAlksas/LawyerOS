@@ -3498,3 +3498,77 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
     }
   }, 240000);
 });
+
+describe('T16 export_job migration upgrade and CHECK constraints (T16)', () => {
+  it('upgrades from 20261207010000_t15_deep_audit_remediation to 20261207020000_t16_export_jobs and enforces DB CHECK constraints', async () => {
+    const db = await createDedicatedTestDatabase();
+    try {
+      const migrationsDir = path.resolve(process.cwd(), 'prisma/migrations');
+      const allMigrations = fs
+        .readdirSync(migrationsDir)
+        .filter((n) => fs.existsSync(path.join(migrationsDir, n, 'migration.sql')))
+        .sort();
+
+      const t15Idx = allMigrations.indexOf('20261207010000_t15_deep_audit_remediation');
+      const t16Idx = allMigrations.indexOf('20261207020000_t16_export_jobs');
+      expect(t15Idx).toBeGreaterThan(-1);
+      expect(t16Idx).toBe(t15Idx + 1);
+
+      const c = await db.pool.connect();
+      try {
+        for (let i = 0; i <= t15Idx; i++) {
+          const sql = fs.readFileSync(path.join(migrationsDir, allMigrations[i]!, 'migration.sql'), 'utf8');
+          await c.query(sql);
+        }
+
+        const userId = crypto.randomUUID();
+        await c.query(
+          `INSERT INTO public."user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "updatedAt")
+           VALUES ($1, 'أحمد المحامي', 't16.upgrade@office.eg', true, 'OWNER', true, NOW())`,
+          [userId]
+        );
+
+        const t16Sql = fs.readFileSync(path.join(migrationsDir, allMigrations[t16Idx]!, 'migration.sql'), 'utf8');
+        await c.query(t16Sql);
+
+        // 1. READY without storage_key / expires_at fails export_job_ready_fields_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."export_job" (id, report_type, format, status, requested_by_id, requested_by_name, scope, filter_summary)
+             VALUES ($1, 'HEARING_LIST', 'PDF', 'READY', $2, 'أحمد المحامي', '{}'::jsonb, 'اختبار')`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/export_job_ready_fields_chk/);
+
+        // 2. FAILED with non-null storage_key fails export_job_non_ready_no_storage_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."export_job" (id, report_type, format, status, requested_by_id, requested_by_name, scope, filter_summary, storage_key)
+             VALUES ($1, 'HEARING_LIST', 'PDF', 'FAILED', $2, 'أحمد المحامي', '{}'::jsonb, 'اختبار', 'e/2026/12/bad.pdf')`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/export_job_non_ready_no_storage_chk/);
+
+        // 3. size_bytes <= 0 fails export_job_size_positive_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."export_job" (id, report_type, format, status, requested_by_id, requested_by_name, scope, filter_summary, size_bytes)
+             VALUES ($1, 'HEARING_LIST', 'PDF', 'EXPIRED', $2, 'أحمد المحامي', '{}'::jsonb, 'اختبار', 0)`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/export_job_size_positive_chk/);
+
+        // 4. Valid QUEUED row succeeds
+        await c.query(
+          `INSERT INTO public."export_job" (id, report_type, format, status, requested_by_id, requested_by_name, scope, filter_summary)
+           VALUES ($1, 'HEARING_LIST', 'PDF', 'QUEUED', $2, 'أحمد المحامي', '{}'::jsonb, 'اختبار')`,
+          [crypto.randomUUID(), userId]
+        );
+      } finally {
+        c.release();
+      }
+    } finally {
+      await db.drop().catch(() => {});
+    }
+  }, 180000);
+});
