@@ -657,6 +657,7 @@ export const reverseTransactionSchema = z
   .object({
     transactionId: z
       .string({ error: 'معرف السجل المالي مطلوب.' })
+      .trim()
       .uuid('معرف السجل المالي غير صالح.'),
     transactionDate: optionalDateSchema,
     reason: z
@@ -1340,6 +1341,7 @@ export interface FeeAgreementDTO {
   version: number;
   createdAt: string;
   updatedAt: string;
+  isReversed?: boolean;
   charges: FeeChargeDTO[];
 }
 
@@ -1367,6 +1369,7 @@ export interface ExpenseDTO {
   evidenceDocumentTitle: string | null;
   transactionId: string;
   ledgerLineId: string;
+  isReversed?: boolean;
   createdAt: string;
   createdById: string;
 }
@@ -1394,6 +1397,7 @@ export interface MoneyLineDTO {
   matterId: string | null;
   clientMatterPartyId: string | null;
   originalLineId: string | null;
+  reclassifiableRemainingPiastres?: string;
   description: string | null;
 }
 
@@ -1427,6 +1431,7 @@ export interface TransactionDTO {
   matterId: string | null;
   matterFileCode: string | null;
   matterTitle: string | null;
+  matterArchived?: boolean;
   payerPartyId: string | null;
   payerName: string | null;
   postedById: string | null;
@@ -1756,6 +1761,7 @@ export interface RefundPreviewDTO {
     matterFileCode: string | null;
     matterTitle?: string | null;
     clientPartyId?: string | null;
+    clientMatterPartyId?: string | null;
     clientName: string | null;
     amountPiastres: string;
     refundableRemainingPiastres: string;

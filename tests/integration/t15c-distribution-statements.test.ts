@@ -37,6 +37,7 @@ import {
   createSyntheticActor,
   setupTestEncryptionKeys,
 } from '../helpers/party-test-helper';
+import { cleanupMatterFixtures } from '../helpers/matter-test-helper';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
 
 async function clearGlobalSingletons(): Promise<void> {
@@ -1133,12 +1134,17 @@ describe('T15c Integration Tests: Multi-Client Distribution, Statements & Openin
     )!;
     expect(mixTxOnMa.scopedAmountPiastres).toBe('70000');
 
-    // listFinanceOverview with matterId + partyId scopes totals to mB's party instead of returning mA's summary totals
-    const ovMaWithPartyB = await listFinanceOverview(owner, {
-      matterId: mA.matter.id,
-      partyId: mB.party.id,
-    });
-    expect(ovMaWithPartyB.totals.feesDuePiastres).toBe('0');
+    // listFinanceOverview with mismatched matterId + partyId rejects with ScopeMismatchError (403)
+    await expect(
+      listFinanceOverview(owner, {
+        matterId: mA.matter.id,
+        partyId: mB.party.id,
+      })
+    ).rejects.toThrow(ScopeMismatchError);
+    // listFinanceOverview with partyId only scopes totals to mB's party
+    const ovPartyBOnly = await listFinanceOverview(owner, { partyId: mB.party.id });
+    expect(ovPartyBOnly.totals.feesDuePiastres).toBe('0');
+    expect(ovPartyBOnly.totals.advanceAvailablePiastres).toBe('50000');
 
     // Reversal preview for multi-matter MIXED_RECEIPT populates beforeBalances/afterBalances
     const revMixPreview = await getTransactionReversalPreview(owner, multiMix.transaction.id);
@@ -1152,6 +1158,82 @@ describe('T15c Integration Tests: Multi-Client Distribution, Statements & Openin
     expect(refMixPreview.refundableLines?.length).toBe(2);
     expect(refMixPreview.allocations.length).toBe(1);
     expect(refMixPreview.allocations[0]?.sourceLineId).toBeTruthy();
-  });
-});
+  }, 30000);
 
+  it('T15c-Reg-01: enforces partyId 404/403/recentTransactions scoping and multi-matter cleanupMatterFixtures', async () => {
+    const prisma = getPrismaClient();
+    const mA = await seedMatterWithClient('ملف-انحدار-أ');
+    const mB = await seedMatterWithClient('ملف-انحدار-ب');
+    const openA = await postOpeningBalance(owner, {
+      kind: 'OPENING_BALANCE',
+      matterId: mA.matter.id,
+      clientMatterPartyId: mA.mp.id,
+      cutoverDate: '2026-12-01',
+      sourceReference: `OPEN-REG-${crypto.randomUUID().slice(0, 6)}`,
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '100000',
+      idempotencyKey: `t15c-reg-open-${crypto.randomUUID()}`,
+    });
+    const openALineId = openA.matterSummary.openingReceivableLines.find(
+      (l) => l.accountType === 'FEE_RECEIVABLE'
+    )!.lineId;
+    const multiMix = await postMixedReceipt(owner, {
+      kind: 'MIXED_RECEIPT',
+      payerPartyId: mA.party.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '120000',
+      distributions: [
+        {
+          targetKind: 'OPENING_FEE_LINE',
+          matterId: mA.matter.id,
+          clientMatterPartyId: mA.mp.id,
+          receivableLineId: openALineId,
+          amountPiastres: '70000',
+        },
+        {
+          targetKind: 'CLIENT_ADVANCE',
+          matterId: mB.matter.id,
+          clientMatterPartyId: mB.mp.id,
+          amountPiastres: '50000',
+        },
+      ],
+      idempotencyKey: `t15c-reg-mix-${crypto.randomUUID()}`,
+    });
+
+    const unknownPartyRes = await financeGET(
+      new NextRequest(`${trustedOrigin}/api/finance?partyId=${crypto.randomUUID()}`, {
+        method: 'GET',
+        headers: { cookie: ownerCookie, host: new URL(trustedOrigin).host },
+      })
+    );
+    expect(unknownPartyRes.status).toBe(404);
+
+    const mismatchRes = await financeGET(
+      new NextRequest(
+        `${trustedOrigin}/api/finance?matterId=${mA.matter.id}&partyId=${mB.party.id}`,
+        {
+          method: 'GET',
+          headers: { cookie: ownerCookie, host: new URL(trustedOrigin).host },
+        }
+      )
+    );
+    expect(mismatchRes.status).toBe(403);
+
+    const ovPartyA = await listFinanceOverview(owner, { partyId: mA.party.id });
+    expect(ovPartyA.recentTransactions.some((t) => t.id === multiMix.transaction.id)).toBe(true);
+    expect(
+      ovPartyA.recentTransactions.every(
+        (t) =>
+          t.matterId === mA.matter.id ||
+          t.lines.some((l) => l.matterId === mA.matter.id)
+      )
+    ).toBe(true);
+
+    await cleanupMatterFixtures(prisma, [mA.matter.id, mB.matter.id]);
+    const remainingMix = await prisma.moneyTransaction.findUnique({
+      where: { id: multiMix.transaction.id },
+    });
+    expect(remainingMix).toBeNull();
+  }, 30000);
+});

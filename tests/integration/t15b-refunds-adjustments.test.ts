@@ -1087,4 +1087,131 @@ describe('T15b Integration Tests: Actual Refunds and Fee Adjustments (PG + HTTP)
       })
     ).rejects.toThrow();
   });
+
+  it('T15b-Reg-01: FEE_REDUCTION refund-preview is false, reversed advance refund restores spendable advance, and refund handles archived default payer', async () => {
+    const prisma = getPrismaClient();
+    const { matterId, partyId, clientMatterPartyId } = await seedMatterWithClient('ملف انحدار T15b');
+
+    const ag = await saveFeeAgreementDraft(owner, {
+      matterId,
+      clientMatterPartyId,
+      description: 'اتفاق انحدار',
+      totalAmountPiastres: '100000',
+      agreementDate: '2026-12-01',
+      chargingMethod: 'FIXED',
+      idempotencyKey: `t15b-reg-ag-${crypto.randomUUID()}`,
+    });
+    const app = await approveFeeAgreement(owner, {
+      feeAgreementId: ag.id,
+      expectedVersion: ag.version,
+      transactionDate: '2026-12-01',
+      idempotencyKey: `t15b-reg-app-${crypto.randomUUID()}`,
+    });
+    const chId = app.charges[0]!.id;
+
+    // 1. FEE_REDUCTION -> refund-preview returns canRefund: false
+    const red = await postTransaction(owner, {
+      kind: 'FEE_ADJUSTMENT',
+      adjustmentType: 'FEE_REDUCTION',
+      matterId,
+      clientMatterPartyId,
+      feeChargeId: chId,
+      transactionDate: '2026-12-02',
+      totalAmountPiastres: '20000',
+      reason: 'تخفيض أتعاب لاختبار المعاينة',
+      idempotencyKey: `t15b-reg-red-${crypto.randomUUID()}`,
+    });
+    const redPreview = await getTransactionRefundPreview(owner, red.transaction.id);
+    expect(redPreview.canRefund).toBe(false);
+
+    // 2. ADVANCE_RECEIPT -> REFUND -> REVERSAL -> ADVANCE_SPEND
+    const adv = await receiveClientAdvance(owner, {
+      kind: 'ADVANCE_RECEIPT',
+      matterId,
+      clientMatterPartyId,
+      transactionDate: '2026-12-03',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      idempotencyKey: `t15b-reg-adv-${crypto.randomUUID()}`,
+    });
+    const advRef = await postTransaction(owner, {
+      kind: 'REFUND',
+      refundOfId: adv.transaction.id,
+      transactionDate: '2026-12-04',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      reason: 'رد دفعة مقدمة بالخطأ',
+      idempotencyKey: `t15b-reg-adv-ref-${crypto.randomUUID()}`,
+    });
+    await reverseTransaction(owner, {
+      transactionId: advRef.transaction.id,
+      transactionDate: '2026-12-04',
+      reason: 'عكس الرد لاستعادة الرصيد',
+      idempotencyKey: `t15b-reg-adv-rev-${crypto.randomUUID()}`,
+    });
+    const spend = await postTransaction(owner, {
+      kind: 'ADVANCE_SPEND',
+      matterId,
+      clientMatterPartyId,
+      expenseDate: '2026-12-05',
+      paymentMethod: 'CASH',
+      category: 'COURT_FEES',
+      description: 'صرف من الدفعة بعد عكس الرد',
+      totalAmountPiastres: '50000',
+      idempotencyKey: `t15b-reg-adv-spend-${crypto.randomUUID()}`,
+    });
+    expect(spend.matterSummary.advanceAvailablePiastres).toBe('0');
+
+    // 3. Archived default payer fallback on REFUND: third-party payer archived -> falls back to active line client; if line client also archived -> requires explicit active payeePartyId
+    const thirdPayer = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: 'دافع ثالث مؤرشف',
+        nameNormalized: 'دافع ثالث مؤرشف',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const adv2 = await receiveClientAdvance(owner, {
+      kind: 'ADVANCE_RECEIPT',
+      matterId,
+      clientMatterPartyId,
+      payerPartyId: thirdPayer.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '30000',
+      idempotencyKey: `t15b-reg-adv2-${crypto.randomUUID()}`,
+    });
+    await prisma.party.update({
+      where: { id: thirdPayer.id },
+      data: { archivedAt: new Date('2026-12-06T12:00:00Z') },
+    });
+    const refFallback = await postTransaction(owner, {
+      kind: 'REFUND',
+      refundOfId: adv2.transaction.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '10000',
+      reason: 'رد مع أرشفة الدافع الثالث والرجوع للموكل النشط',
+      idempotencyKey: `t15b-reg-fallback-ref-${crypto.randomUUID()}`,
+    });
+    expect(refFallback.transaction.status).toBe('POSTED');
+
+    // Now archive the line client too -> omitting payeePartyId throws FinanceValidationError
+    await prisma.party.update({
+      where: { id: partyId },
+      data: { archivedAt: new Date('2026-12-06T12:05:00Z') },
+    });
+    await expect(
+      postTransaction(owner, {
+        kind: 'REFUND',
+        refundOfId: adv2.transaction.id,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '10000',
+        reason: 'رد بدون مستلم نشط',
+        idempotencyKey: `t15b-reg-arch-err-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(FinanceValidationError);
+  });
 });

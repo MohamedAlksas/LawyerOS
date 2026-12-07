@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import NextLink from 'next/link';
 import type {
   ExpenseDTO,
   FeeChargeDTO,
@@ -16,7 +17,10 @@ import {
   parseEgpToPiastres,
   piastresToEgpDecimalString,
 } from '@/lib/egp-money';
-import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import {
+  isAuthErrorResponse,
+  isUncertainMutationOutcome,
+} from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconPlus, IconRefresh, IconWarning } from '@/components/stitch-icons';
 
 function createClientIdempotencyKey(): string {
@@ -60,6 +64,8 @@ export interface MixedReceiptSectionProps {
   openReimbursableExpenses: ExpenseDTO[];
   openingReceivableLines: OpeningReceivableLineDTO[];
   canWriteFinance: boolean;
+  isFiltered?: boolean;
+  headingLevel?: 'h2' | 'h3';
   initialTodayDate?: string;
   defaultMatterId?: string;
   onSuccess: (result: PostReceiptTransactionResult) => void;
@@ -74,12 +80,15 @@ export function MixedReceiptSection({
   openReimbursableExpenses,
   openingReceivableLines,
   canWriteFinance,
+  isFiltered = false,
+  headingLevel = 'h3',
   initialTodayDate,
   defaultMatterId,
   onSuccess,
   onDirtyChange,
   onPendingChange,
 }: MixedReceiptSectionProps) {
+  const SectionHeading = headingLevel;
   const initialMatter = useMemo(
     () =>
       selectableMatters.find((m) => m.matterId === defaultMatterId) ?? selectableMatters[0] ?? null,
@@ -101,10 +110,27 @@ export function MixedReceiptSection({
     return Array.from(merged.entries()).map(([id, name]) => ({ id, name }));
   }, [selectableMatters, selectableParties]);
 
+  const hasUserChangedPayerRef = useRef(false);
   const [payerPartyId, setPayerPartyId] = useState<string>(
-    initialMatter?.clients[0]?.partyId ?? ''
+    () => initialMatter?.clients[0]?.partyId ?? payerOptions[0]?.id ?? ''
   );
-  const effectivePayerPartyId = payerPartyId || payerOptions[0]?.id || '';
+  useEffect(() => {
+    if (!hasUserChangedPayerRef.current && !payerPartyId && payerOptions[0]?.id) {
+      setPayerPartyId(payerOptions[0].id);
+    }
+  }, [payerPartyId, payerOptions]);
+  const effectivePayerPartyId = payerPartyId;
+  const [sessionExpired, setSessionExpired] = useState(false);
+  const [extraTargetsByMatter, setExtraTargetsByMatter] = useState<
+    Record<
+      string,
+      {
+        charges: FeeChargeDTO[];
+        expenses: ExpenseDTO[];
+        openingLines: OpeningReceivableLineDTO[];
+      }
+    >
+  >({});
   const [transactionDate, setTransactionDate] = useState(
     () => initialTodayDate || getCairoTodayDateString()
   );
@@ -242,6 +268,15 @@ export function MixedReceiptSection({
         body: JSON.stringify(payload),
       });
       const json = await response.json().catch(() => null);
+      if (isAuthErrorResponse(response.status, json?.code)) {
+        setSessionExpired(true);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
+        }
+        setFrozenPayload(null);
+        setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى للمتابعة.');
+        return;
+      }
       if (!response.ok || !json?.success) {
         if (response.status >= 500 || isUncertainMutationOutcome(json?.code)) {
           setFrozenPayload(payload);
@@ -253,6 +288,8 @@ export function MixedReceiptSection({
       }
       const result = json.data as PostReceiptTransactionResult;
       setFrozenPayload(null);
+      setExtraTargetsByMatter({});
+      setSessionExpired(false);
       setTotalAmountEgp('');
       setReference('');
       setDescription('');
@@ -275,6 +312,7 @@ export function MixedReceiptSection({
       onPendingChange?.(false);
       onSuccess(result);
     } catch {
+      setFrozenPayload(payload);
       setErrorMessage(
         'انقطع الاتصال أثناء ترحيل الإيصال المجمع. اضغط "إعادة المحاولة بنفس الطلب" لتجنب تكرار الإيصال.'
       );
@@ -284,10 +322,80 @@ export function MixedReceiptSection({
     }
   };
 
+  const mergedOpenCharges = useMemo(() => {
+    const map = new Map<string, FeeChargeDTO>();
+    for (const c of openCharges) map.set(c.id, c);
+    for (const entry of Object.values(extraTargetsByMatter)) {
+      for (const c of entry.charges) if (!map.has(c.id)) map.set(c.id, c);
+    }
+    return Array.from(map.values());
+  }, [openCharges, extraTargetsByMatter]);
+
+  const mergedOpenExpenses = useMemo(() => {
+    const map = new Map<string, ExpenseDTO>();
+    for (const e of openReimbursableExpenses) map.set(e.id, e);
+    for (const entry of Object.values(extraTargetsByMatter)) {
+      for (const e of entry.expenses) if (!map.has(e.id)) map.set(e.id, e);
+    }
+    return Array.from(map.values());
+  }, [openReimbursableExpenses, extraTargetsByMatter]);
+
+  const mergedOpeningLines = useMemo(() => {
+    const map = new Map<string, OpeningReceivableLineDTO>();
+    for (const l of openingReceivableLines) map.set(l.lineId, l);
+    for (const entry of Object.values(extraTargetsByMatter)) {
+      for (const l of entry.openingLines) if (!map.has(l.lineId)) map.set(l.lineId, l);
+    }
+    return Array.from(map.values());
+  }, [openingReceivableLines, extraTargetsByMatter]);
+
+  useEffect(() => {
+    if (!isFiltered) return;
+    const neededMatterIds = Array.from(
+      new Set(
+        distributions
+          .map((r) => r.matterId)
+          .filter(
+            (id) =>
+              Boolean(id) &&
+              id !== defaultMatterId &&
+              !Object.prototype.hasOwnProperty.call(extraTargetsByMatter, id)
+          )
+      )
+    );
+    if (neededMatterIds.length === 0) return;
+
+    const controller = new AbortController();
+    for (const mId of neededMatterIds) {
+      fetch(`/api/finance?matterId=${encodeURIComponent(mId)}`, {
+        method: 'GET',
+        cache: 'no-store',
+        signal: controller.signal,
+      })
+        .then(async (res) => {
+          const body = await res.json().catch(() => null);
+          if (!res.ok || !body?.success || !body.data) return;
+          setExtraTargetsByMatter((prev) => ({
+            ...prev,
+            [mId]: {
+              charges: body.data.openCharges ?? [],
+              expenses: body.data.openReimbursableExpenses ?? [],
+              openingLines: body.data.openingReceivableLines ?? [],
+            },
+          }));
+        })
+        .catch(() => {
+          // Ignore abort/transient fetch errors; user can still retry or select loaded matters
+        });
+    }
+    return () => controller.abort();
+  }, [isFiltered, distributions, defaultMatterId, extraTargetsByMatter]);
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canWriteFinance) return;
     setErrorMessage(null);
+    setSessionExpired(false);
     setSuccessMessage(null);
 
     if (frozenPayload) {
@@ -297,6 +405,10 @@ export function MixedReceiptSection({
 
     if (!effectivePayerPartyId) {
       setErrorMessage('يرجى اختيار الدافع الفعلي.');
+      return;
+    }
+    if (!transactionDate.trim()) {
+      setErrorMessage('يرجى تحديد تاريخ التحصيل.');
       return;
     }
 
@@ -310,6 +422,7 @@ export function MixedReceiptSection({
     }
 
     const builtDistributions: PostMixedReceiptInput['distributions'] = [];
+    const seenTargetKeys = new Set<string>();
     let sum = 0n;
     for (const row of distributions) {
       if (!row.matterId || !row.clientMatterPartyId) {
@@ -331,6 +444,19 @@ export function MixedReceiptSection({
           setErrorMessage('يرجى اختيار قسط الأتعاب المستحق في سطر التوزيع.');
           return;
         }
+        const key = `FEE_CHARGE:${row.feeChargeId}`;
+        if (seenTargetKeys.has(key)) {
+          setErrorMessage('لا يمكن تكرار نفس قسط الأتعاب في أكثر من سطر توزيع.');
+          return;
+        }
+        seenTargetKeys.add(key);
+        const charge = mergedOpenCharges.find((c) => c.id === row.feeChargeId);
+        if (charge && rowPiastres > BigInt(charge.remainingPiastres)) {
+          setErrorMessage(
+            `المبلغ المخصص لقسط الأتعاب يتجاوز المتبقي (${formatEgpPiastres(charge.remainingPiastres)}).`
+          );
+          return;
+        }
         builtDistributions.push({
           targetKind: 'FEE_CHARGE',
           matterId: row.matterId,
@@ -341,6 +467,19 @@ export function MixedReceiptSection({
       } else if (row.targetKind === 'EXPENSE') {
         if (!row.expenseId) {
           setErrorMessage('يرجى اختيار بند المصروف المسترد في سطر التوزيع.');
+          return;
+        }
+        const key = `EXPENSE:${row.expenseId}`;
+        if (seenTargetKeys.has(key)) {
+          setErrorMessage('لا يمكن تكرار نفس بند المصروف في أكثر من سطر توزيع.');
+          return;
+        }
+        seenTargetKeys.add(key);
+        const exp = mergedOpenExpenses.find((x) => x.id === row.expenseId);
+        if (exp && rowPiastres > BigInt(exp.remainingPiastres)) {
+          setErrorMessage(
+            `المبلغ المخصص للمصروف يتجاوز المتبقي (${formatEgpPiastres(exp.remainingPiastres)}).`
+          );
           return;
         }
         builtDistributions.push({
@@ -356,6 +495,19 @@ export function MixedReceiptSection({
       ) {
         if (!row.receivableLineId) {
           setErrorMessage('يرجى اختيار بند الرصيد الافتتاحي في سطر التوزيع.');
+          return;
+        }
+        const key = `${row.targetKind}:${row.receivableLineId}`;
+        if (seenTargetKeys.has(key)) {
+          setErrorMessage('لا يمكن تكرار نفس بند الرصيد الافتتاحي في أكثر من سطر توزيع.');
+          return;
+        }
+        seenTargetKeys.add(key);
+        const opening = mergedOpeningLines.find((l) => l.lineId === row.receivableLineId);
+        if (opening && rowPiastres > BigInt(opening.remainingPiastres)) {
+          setErrorMessage(
+            `المبلغ المخصص للرصيد الافتتاحي يتجاوز المتبقي (${formatEgpPiastres(opening.remainingPiastres)}).`
+          );
           return;
         }
         builtDistributions.push({
@@ -416,9 +568,9 @@ export function MixedReceiptSection({
     >
       <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E8EEF1]">
         <div>
-          <h3 className="text-base sm:text-lg font-bold text-[#172A35]">
+          <SectionHeading className="text-base sm:text-lg font-bold text-[#172A35]">
             توزيع دفعة مجمعة / سداد متعدد البنود أو الموكلين
-          </h3>
+          </SectionHeading>
           <p className="text-xs text-[#4D606A] mt-1">
             افتراضياً يتم التوزيع لموكل واحد، ويمكنك إضافة توزيع لموكل أو ملف آخر صراحةً مع تحديد الدافع الفعلي وإصدار إيصال موحد.
           </p>
@@ -439,10 +591,20 @@ export function MixedReceiptSection({
         <div
           role="alert"
           data-testid="mixed-receipt-error"
-          className="flex items-start gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C]"
+          className="flex flex-col gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C]"
         >
-          <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
-          <span>{errorMessage}</span>
+          <div className="flex items-start gap-2">
+            <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          {sessionExpired && (
+            <NextLink
+              href="/login"
+              className="self-start inline-flex items-center px-3 py-1.5 rounded-[6px] bg-[#14566B] text-white text-xs font-semibold hover:bg-[#0F4354]"
+            >
+              تسجيل الدخول
+            </NextLink>
+          )}
         </div>
       )}
 
@@ -457,7 +619,7 @@ export function MixedReceiptSection({
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
             <label
@@ -472,10 +634,11 @@ export function MixedReceiptSection({
               disabled={isSubmitting || frozenPayload !== null}
               value={effectivePayerPartyId}
               onChange={(e) => {
+                hasUserChangedPayerRef.current = true;
                 setPayerPartyId(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               <option value="">اختر الدافع الفعلي...</option>
               {payerOptions.map((p) => (
@@ -497,13 +660,14 @@ export function MixedReceiptSection({
               id="mixed-date"
               data-testid="mixed-date-input"
               type="date"
+              dir="ltr"
               disabled={isSubmitting || frozenPayload !== null}
               value={transactionDate}
               onChange={(e) => {
                 setTransactionDate(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
@@ -523,7 +687,7 @@ export function MixedReceiptSection({
                 setPaymentMethod(e.target.value as PaymentMethod);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               {Object.entries(PAYMENT_METHOD_LABELS).map(([k, label]) => (
                 <option key={k} value={k}>
@@ -553,7 +717,7 @@ export function MixedReceiptSection({
                 setTotalAmountEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
@@ -571,13 +735,14 @@ export function MixedReceiptSection({
               data-testid="mixed-reference-input"
               type="text"
               dir="auto"
+              maxLength={120}
               disabled={isSubmitting || frozenPayload !== null}
               value={reference}
               onChange={(e) => {
                 setReference(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
           <div>
@@ -591,6 +756,7 @@ export function MixedReceiptSection({
               id="mixed-description"
               data-testid="mixed-description-input"
               type="text"
+              maxLength={250}
               disabled={isSubmitting || frozenPayload !== null}
               value={description}
               onChange={(e) => {
@@ -598,7 +764,7 @@ export function MixedReceiptSection({
                 setFrozenPayload(null);
               }}
               placeholder="تحصيل مجمع موزع"
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
@@ -607,19 +773,19 @@ export function MixedReceiptSection({
           {distributions.map((row, idx) => {
             const matterObj = selectableMatters.find((m) => m.matterId === row.matterId) ?? null;
             const clients = matterObj?.clients ?? [];
-            const matterCharges = openCharges.filter(
+            const matterCharges = mergedOpenCharges.filter(
               (c) =>
                 c.matterId === row.matterId &&
                 c.clientMatterPartyId === row.clientMatterPartyId &&
                 BigInt(c.remainingPiastres) > 0n
             );
-            const matterExpenses = openReimbursableExpenses.filter(
+            const matterExpenses = mergedOpenExpenses.filter(
               (e) =>
                 e.matterId === row.matterId &&
                 e.clientMatterPartyId === row.clientMatterPartyId &&
                 BigInt(e.remainingPiastres) > 0n
             );
-            const matterOpeningFees = openingReceivableLines.filter(
+            const matterOpeningFees = mergedOpeningLines.filter(
               (l) =>
                 !l.matterArchived &&
                 l.matterId === row.matterId &&
@@ -627,7 +793,7 @@ export function MixedReceiptSection({
                 l.accountType === 'FEE_RECEIVABLE' &&
                 BigInt(l.remainingPiastres) > 0n
             );
-            const matterOpeningExpenses = openingReceivableLines.filter(
+            const matterOpeningExpenses = mergedOpeningLines.filter(
               (l) =>
                 !l.matterArchived &&
                 l.matterId === row.matterId &&
@@ -649,8 +815,9 @@ export function MixedReceiptSection({
                   {distributions.length > 1 && (
                     <button
                       type="button"
+                      disabled={isSubmitting || frozenPayload !== null}
                       onClick={() => handleRemoveDistribution(row.rowKey)}
-                      className="inline-flex items-center px-2.5 min-h-[44px] text-xs font-semibold text-[#A4262C] hover:underline focus:outline-none focus:ring-2 focus:ring-[#A4262C] rounded"
+                      className="inline-flex items-center px-2.5 min-h-[44px] text-xs font-semibold text-[#A4262C] hover:underline focus:outline-none focus:ring-2 focus:ring-[#A4262C] rounded disabled:opacity-50"
                     >
                       حذف البند
                     </button>
@@ -668,6 +835,7 @@ export function MixedReceiptSection({
                     <select
                       id={`mixed-row-matter-${row.rowKey}`}
                       data-testid={`mixed-row-matter-${idx}`}
+                      disabled={isSubmitting || frozenPayload !== null}
                       value={row.matterId}
                       onChange={(e) => {
                         const nextMatter = selectableMatters.find(
@@ -681,7 +849,7 @@ export function MixedReceiptSection({
                           receivableLineId: '',
                         });
                       }}
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">اختر الملف...</option>
                       {selectableMatters.map((m) => (
@@ -702,6 +870,7 @@ export function MixedReceiptSection({
                     <select
                       id={`mixed-row-client-${row.rowKey}`}
                       data-testid={`mixed-row-client-${idx}`}
+                      disabled={isSubmitting || frozenPayload !== null}
                       value={row.clientMatterPartyId}
                       onChange={(e) =>
                         updateRow(row.rowKey, {
@@ -711,7 +880,7 @@ export function MixedReceiptSection({
                           receivableLineId: '',
                         })
                       }
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">اختر الموكل...</option>
                       {clients.map((c) => (
@@ -732,6 +901,7 @@ export function MixedReceiptSection({
                     <select
                       id={`mixed-row-kind-${row.rowKey}`}
                       data-testid={`mixed-row-kind-${idx}`}
+                      disabled={isSubmitting || frozenPayload !== null}
                       value={row.targetKind}
                       onChange={(e) =>
                         updateRow(row.rowKey, {
@@ -741,7 +911,7 @@ export function MixedReceiptSection({
                           receivableLineId: '',
                         })
                       }
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="FEE_CHARGE">قسط أتعاب مستحق</option>
                       <option value="OPENING_FEE_LINE">رصيد افتتاحي — أتعاب</option>
@@ -764,10 +934,11 @@ export function MixedReceiptSection({
                       type="text"
                       inputMode="decimal"
                       dir="ltr"
+                      disabled={isSubmitting || frozenPayload !== null}
                       placeholder="1000"
                       value={row.amountEgp}
                       onChange={(e) => updateRow(row.rowKey, { amountEgp: e.target.value })}
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     />
                   </div>
                 </div>
@@ -783,6 +954,7 @@ export function MixedReceiptSection({
                     <select
                       id={`mixed-row-target-${row.rowKey}`}
                       data-testid={`mixed-row-target-${idx}`}
+                      disabled={isSubmitting || frozenPayload !== null}
                       value={row.feeChargeId}
                       onChange={(e) => {
                         const charge = matterCharges.find((c) => c.id === e.target.value);
@@ -794,7 +966,7 @@ export function MixedReceiptSection({
                               : row.amountEgp,
                         });
                       }}
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">اختر قسط الأتعاب...</option>
                       {matterCharges.map((c) => (
@@ -817,6 +989,7 @@ export function MixedReceiptSection({
                     <select
                       id={`mixed-row-target-${row.rowKey}`}
                       data-testid={`mixed-row-target-${idx}`}
+                      disabled={isSubmitting || frozenPayload !== null}
                       value={row.expenseId}
                       onChange={(e) => {
                         const exp = matterExpenses.find((x) => x.id === e.target.value);
@@ -828,7 +1001,7 @@ export function MixedReceiptSection({
                               : row.amountEgp,
                         });
                       }}
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">اختر المصروف...</option>
                       {matterExpenses.map((exp) => (
@@ -852,6 +1025,7 @@ export function MixedReceiptSection({
                     <select
                       id={`mixed-row-target-${row.rowKey}`}
                       data-testid={`mixed-row-target-${idx}`}
+                      disabled={isSubmitting || frozenPayload !== null}
                       value={row.receivableLineId}
                       onChange={(e) => {
                         const list =
@@ -867,7 +1041,7 @@ export function MixedReceiptSection({
                               : row.amountEgp,
                         });
                       }}
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-xs sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">اختر الرصيد الافتتاحي...</option>
                       {(row.targetKind === 'OPENING_FEE_LINE'
@@ -959,4 +1133,3 @@ export function MixedReceiptSection({
     </section>
   );
 }
-

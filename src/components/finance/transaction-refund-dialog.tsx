@@ -1,6 +1,7 @@
 ﻿'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import NextLink from 'next/link';
 import type {
   PostNonReceiptTransactionResult,
   PostRefundInput,
@@ -19,7 +20,10 @@ import {
   AccessibleDialogDescription,
   AccessibleDialogTitle,
 } from '@/components/accessible-dialog';
-import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import {
+  isAuthErrorResponse,
+  isUncertainMutationOutcome,
+} from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
 
 function createClientIdempotencyKey(): string {
@@ -45,6 +49,7 @@ function EgpReadOnly({ piastres }: { piastres: string }) {
 export interface TransactionRefundDialogProps {
   transaction: TransactionDTO;
   transactionKindLabel: string;
+  selectableParties?: Array<{ id: string; name: string }>;
   returnFocusRef: React.RefObject<HTMLElement | null>;
   onClose: () => void;
   onSuccess: (result: PostNonReceiptTransactionResult) => void;
@@ -55,6 +60,7 @@ export interface TransactionRefundDialogProps {
 export function TransactionRefundDialog({
   transaction,
   transactionKindLabel,
+  selectableParties = [],
   returnFocusRef,
   onClose,
   onSuccess,
@@ -67,6 +73,7 @@ export function TransactionRefundDialog({
 
   const [amountEgp, setAmountEgp] = useState('');
   const [selectedSourceLineId, setSelectedSourceLineId] = useState('');
+  const [payeePartyId, setPayeePartyId] = useState('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
     transaction.paymentMethod ?? PaymentMethod.CASH
   );
@@ -74,6 +81,7 @@ export function TransactionRefundDialog({
   const [reason, setReason] = useState('');
   const [fieldErrors, setFieldErrors] = useState<{ amount?: string; reason?: string }>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [frozenPayload, setFrozenPayload] = useState<PostRefundInput | null>(null);
 
@@ -95,8 +103,26 @@ export function TransactionRefundDialog({
     onPendingChange?.(isSubmitting || frozenPayload !== null);
   }, [isSubmitting, frozenPayload, onPendingChange]);
 
+  const [prevTxId, setPrevTxId] = useState(transaction.id);
+  if (transaction.id !== prevTxId) {
+    setPrevTxId(transaction.id);
+    setPreviewLoading(true);
+    setPreviewError(null);
+    setPreview(null);
+    setSelectedSourceLineId('');
+    setPayeePartyId('');
+    setAmountEgp('');
+    setReason('');
+    setFieldErrors({});
+    setSubmitError(null);
+    setSessionExpired(false);
+    setFrozenPayload(null);
+  }
+
   useEffect(() => {
     const controller = new AbortController();
+    initialAmountEgpRef.current = '';
+
     fetch(`/api/finance/transactions/${encodeURIComponent(transaction.id)}/refund-preview`, {
       method: 'GET',
       cache: 'no-store',
@@ -105,8 +131,15 @@ export function TransactionRefundDialog({
       .then(async (res) => {
         const body = (await res.json().catch(() => null)) as
           | { success: true; data: RefundPreviewDTO }
-          | { success: false; error?: string }
+          | { success: false; error?: string; code?: string }
           | null;
+        if (isAuthErrorResponse(res.status, body && !body.success ? body.code : undefined)) {
+          setSessionExpired(true);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
+          }
+          throw new Error('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى للمتابعة.');
+        }
         if (!res.ok || !body || !body.success) {
           throw new Error(
             (body && !body.success && body.error) || 'تعذر تحميل معاينة رد المبلغ.'
@@ -116,15 +149,19 @@ export function TransactionRefundDialog({
         const firstLine = body.data.refundableLines?.[0];
         if (firstLine) {
           setSelectedSourceLineId(firstLine.lineId);
+          setPayeePartyId(firstLine.clientPartyId ?? body.data.defaultPayeePartyId ?? '');
           if (BigInt(firstLine.refundableRemainingPiastres) > 0n) {
             const initialStr = piastresToEgpDecimalString(firstLine.refundableRemainingPiastres);
             initialAmountEgpRef.current = initialStr;
             setAmountEgp(initialStr);
           }
-        } else if (BigInt(body.data.refundableRemainingPiastres) > 0n) {
-          const initialStr = piastresToEgpDecimalString(body.data.refundableRemainingPiastres);
-          initialAmountEgpRef.current = initialStr;
-          setAmountEgp(initialStr);
+        } else {
+          setPayeePartyId(body.data.defaultPayeePartyId ?? '');
+          if (BigInt(body.data.refundableRemainingPiastres) > 0n) {
+            const initialStr = piastresToEgpDecimalString(body.data.refundableRemainingPiastres);
+            initialAmountEgpRef.current = initialStr;
+            setAmountEgp(initialStr);
+          }
         }
       })
       .catch((err) => {
@@ -178,12 +215,27 @@ export function TransactionRefundDialog({
 
       if (!res.ok || !body) {
         const errCode = body && !body.success ? body.code : undefined;
+        if (isAuthErrorResponse(res.status, errCode)) {
+          setSessionExpired(true);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
+          }
+          setFrozenPayload(null);
+          setSubmitError('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى للمتابعة.');
+          return;
+        }
         if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
           setFrozenPayload(payload);
           setSubmitError(
             'انتهت مهلة الاتصال أو لم يصل تأكيد من الخادم. تم حفظ مفتاح منع التكرار للمحاولة الآمنة بنفس البيانات.'
           );
           return;
+        }
+        if (body && !body.success && body.fieldErrors) {
+          setFieldErrors({
+            amount: body.fieldErrors.totalAmountPiastres,
+            reason: body.fieldErrors.reason,
+          });
         }
         setFrozenPayload(null);
         setSubmitError(
@@ -259,7 +311,8 @@ export function TransactionRefundDialog({
       refundOfId: transaction.id,
       transactionDate: transactionDate.trim() || getCairoTodayDateString(),
       paymentMethod,
-      payeePartyId: preview?.defaultPayeePartyId ?? selectedLine?.clientPartyId ?? null,
+      payeePartyId:
+        payeePartyId.trim() || selectedLine?.clientPartyId || preview?.defaultPayeePartyId || null,
       ...(selectedLine ? { sourceLineId: selectedLine.lineId } : {}),
       totalAmountPiastres: parsedAmountPiastres!.toString(),
       reason: trimmedReason,
@@ -268,6 +321,33 @@ export function TransactionRefundDialog({
     setFrozenPayload(payload);
     void executeRefund(payload);
   };
+
+  const activePreviewLine = useMemo(
+    () =>
+      preview?.refundableLines?.find((l) => l.lineId === selectedSourceLineId) ??
+      preview?.refundableLines?.[0] ??
+      null,
+    [preview, selectedSourceLineId]
+  );
+
+  const payeeOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const p of selectableParties) {
+      if (p.id && !map.has(p.id)) map.set(p.id, p.name);
+    }
+    for (const line of preview?.refundableLines ?? []) {
+      if (line.clientPartyId && !map.has(line.clientPartyId)) {
+        map.set(line.clientPartyId, line.clientName ?? 'موكل');
+      }
+    }
+    if (preview?.defaultPayeePartyId && !map.has(preview.defaultPayeePartyId)) {
+      map.set(preview.defaultPayeePartyId, 'المستفيد الافتراضي');
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [selectableParties, preview]);
+
+  const effectiveLimitPiastres =
+    activePreviewLine?.refundableRemainingPiastres ?? preview?.refundableRemainingPiastres ?? '0';
 
   const canSubmit = Boolean(preview?.canRefund) && !previewLoading && !isSubmitting;
 
@@ -278,11 +358,13 @@ export function TransactionRefundDialog({
         if (isSubmitting) return;
         onClose();
       }}
+      isSubmitting={isSubmitting}
+      hasPending={frozenPayload !== null}
       dataTestId="transaction-refund-dialog"
       ariaLabelledBy="transaction-refund-dialog-title"
       initialFocusRef={closeBtnRef}
       returnFocusRef={returnFocusRef}
-      contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-xl w-full p-5 sm:p-6 shadow-xl space-y-4 text-right max-h-[90vh] overflow-y-auto"
+      contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-xl p-5 sm:p-6 shadow-xl space-y-4 text-right max-h-[90vh] overflow-y-auto"
     >
       <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
         <div className="space-y-1 min-w-0">
@@ -336,15 +418,38 @@ export function TransactionRefundDialog({
         <>
           <dl className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1] text-sm">
             <div>
-              <dt className="text-xs text-[#4D606A]">المبلغ الأصلي</dt>
+              <dt className="text-xs text-[#4D606A]">
+                {preview.refundableLines && preview.refundableLines.length > 1
+                  ? 'مبلغ البند الأصلي'
+                  : 'المبلغ الأصلي'}
+              </dt>
               <dd className="font-bold text-[#172A35]">
-                <EgpReadOnly piastres={preview.originalAmountPiastres} />
+                <EgpReadOnly
+                  piastres={
+                    preview.refundableLines &&
+                    preview.refundableLines.length > 1 &&
+                    activePreviewLine
+                      ? activePreviewLine.amountPiastres
+                      : preview.originalAmountPiastres
+                  }
+                />
               </dd>
             </div>
             <div>
               <dt className="text-xs text-[#4D606A]">المسترد سابقاً</dt>
               <dd className="font-semibold text-[#172A35]">
-                <EgpReadOnly piastres={preview.alreadyRefundedPiastres} />
+                <EgpReadOnly
+                  piastres={
+                    preview.refundableLines &&
+                    preview.refundableLines.length > 1 &&
+                    activePreviewLine
+                      ? (
+                          BigInt(activePreviewLine.amountPiastres) -
+                          BigInt(activePreviewLine.refundableRemainingPiastres)
+                        ).toString()
+                      : preview.alreadyRefundedPiastres
+                  }
+                />
               </dd>
             </div>
             <div>
@@ -357,12 +462,7 @@ export function TransactionRefundDialog({
                 data-testid="refund-remaining-limit"
                 className="font-bold text-[#14566B]"
               >
-                <EgpReadOnly
-                  piastres={
-                    preview.refundableLines?.find((l) => l.lineId === selectedSourceLineId)
-                      ?.refundableRemainingPiastres ?? preview.refundableRemainingPiastres
-                  }
-                />
+                <EgpReadOnly piastres={effectiveLimitPiastres} />
               </dd>
             </div>
           </dl>
@@ -376,7 +476,7 @@ export function TransactionRefundDialog({
               {preview.blockerMessage}
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} noValidate className="space-y-4">
               {preview.refundableLines && preview.refundableLines.length > 1 && (
                 <div>
                   <label
@@ -393,13 +493,16 @@ export function TransactionRefundDialog({
                     onChange={(e) => {
                       const line = preview.refundableLines?.find((l) => l.lineId === e.target.value);
                       setSelectedSourceLineId(e.target.value);
+                      setFieldErrors({});
+                      setSubmitError(null);
                       if (line) {
+                        setPayeePartyId(line.clientPartyId ?? preview.defaultPayeePartyId ?? '');
                         const nextStr = piastresToEgpDecimalString(line.refundableRemainingPiastres);
                         initialAmountEgpRef.current = nextStr;
                         setAmountEgp(nextStr);
                       }
                     }}
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                   >
                     {preview.refundableLines.map((line) => {
                       const typeLabel =
@@ -440,29 +543,26 @@ export function TransactionRefundDialog({
                         setAmountEgp(e.target.value);
                         if (fieldErrors.amount) setFieldErrors((p) => ({ ...p, amount: undefined }));
                       }}
+                      aria-invalid={Boolean(fieldErrors.amount)}
+                      aria-describedby={fieldErrors.amount ? 'refund-amount-error' : undefined}
                       placeholder="1000"
-                      className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                      className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                     />
                     <button
                       type="button"
                       disabled={isSubmitting || frozenPayload !== null}
                       onClick={() => {
-                        const line = preview.refundableLines?.find(
-                          (l) => l.lineId === selectedSourceLineId
-                        );
-                        setAmountEgp(
-                          piastresToEgpDecimalString(
-                            line?.refundableRemainingPiastres ?? preview.refundableRemainingPiastres
-                          )
-                        );
+                        setAmountEgp(piastresToEgpDecimalString(effectiveLimitPiastres));
+                        setFieldErrors((p) => ({ ...p, amount: undefined }));
+                        setSubmitError(null);
                       }}
-                      className="px-2.5 py-2 text-xs font-semibold text-[#14566B] border border-[#D5DFE3] rounded-[6px] hover:bg-[#F2F7F9] whitespace-nowrap min-h-[44px]"
+                      className="px-2.5 py-2 text-xs font-semibold text-[#14566B] border border-[#D5DFE3] rounded-[6px] hover:bg-[#F2F7F9] whitespace-nowrap min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-50"
                     >
                       كامل المتاح
                     </button>
                   </div>
                   {fieldErrors.amount && (
-                    <p role="alert" className="text-xs text-rose-700 mt-1">
+                    <p id="refund-amount-error" role="alert" className="text-xs text-rose-700 mt-1">
                       {fieldErrors.amount}
                     </p>
                   )}
@@ -481,7 +581,7 @@ export function TransactionRefundDialog({
                     disabled={isSubmitting || frozenPayload !== null}
                     value={paymentMethod}
                     onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                   >
                     {Object.entries(PAYMENT_METHOD_LABELS).map(([val, label]) => (
                       <option key={val} value={val}>
@@ -508,10 +608,46 @@ export function TransactionRefundDialog({
                     disabled={isSubmitting || frozenPayload !== null}
                     value={transactionDate}
                     onChange={(e) => setTransactionDate(e.target.value)}
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                   />
                 </div>
-                <div className="flex flex-col justify-end text-xs text-[#4D606A] pb-2">
+                {payeeOptions.length > 0 ? (
+                  <div>
+                    <label
+                      htmlFor="refund-payee-party"
+                      className="block text-sm font-semibold text-[#172A35] mb-1"
+                    >
+                      المستفيد من الرد
+                    </label>
+                    <select
+                      id="refund-payee-party"
+                      data-testid="refund-payee-select"
+                      disabled={isSubmitting || frozenPayload !== null}
+                      value={payeePartyId}
+                      onChange={(e) => setPayeePartyId(e.target.value)}
+                      className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                    >
+                      {payeeOptions.map((party) => (
+                        <option key={party.id} value={party.id}>
+                          {party.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : (
+                  <div className="flex flex-col justify-end text-xs text-[#4D606A] pb-2">
+                    <span>تاريخ المعاملة الأصلية: {formatCairoDateArabic(preview.originalDate)}</span>
+                    {preview.receiptNumber && (
+                      <span>
+                        الإيصال الأصلي: <bdi dir="ltr">{preview.receiptNumber}</bdi> (يبقى ثابتاً)
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {payeeOptions.length > 0 && (
+                <div className="flex flex-wrap items-center gap-3 text-xs text-[#4D606A]">
                   <span>تاريخ المعاملة الأصلية: {formatCairoDateArabic(preview.originalDate)}</span>
                   {preview.receiptNumber && (
                     <span>
@@ -519,7 +655,7 @@ export function TransactionRefundDialog({
                     </span>
                   )}
                 </div>
-              </div>
+              )}
 
               <div>
                 <label
@@ -533,17 +669,20 @@ export function TransactionRefundDialog({
                   id="refund-reason"
                   data-testid="refund-reason-input"
                   rows={2}
+                  maxLength={500}
                   disabled={isSubmitting || frozenPayload !== null}
                   value={reason}
                   onChange={(e) => {
                     setReason(e.target.value);
                     if (fieldErrors.reason) setFieldErrors((p) => ({ ...p, reason: undefined }));
                   }}
+                  aria-invalid={Boolean(fieldErrors.reason)}
+                  aria-describedby={fieldErrors.reason ? 'refund-reason-error' : undefined}
                   placeholder="مثال: رد جزء من الأتعاب بالاتفاق مع الموكل..."
-                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                 />
                 {fieldErrors.reason && (
-                  <p role="alert" className="text-xs text-rose-700 mt-1">
+                  <p id="refund-reason-error" role="alert" className="text-xs text-rose-700 mt-1">
                     {fieldErrors.reason}
                   </p>
                 )}
@@ -557,39 +696,54 @@ export function TransactionRefundDialog({
                 <p className="font-bold text-[#172A35]">معاينة الأثر قبل الترحيل</p>
                 <p className="text-[#4D606A] leading-relaxed">{preview.effectSummaryAr}</p>
                 {parsedAmountPiastres !== null && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1 border-t border-[#E8EEF1] text-xs">
-                    <div>
-                      <span className="text-[#4D606A]">صرف نقدي فعلي (خروج نقدية): </span>
-                      <span className="font-bold text-rose-800">
-                        -<EgpReadOnly piastres={parsedAmountPiastres.toString()} />
-                      </span>
+                  <div className="space-y-1.5 pt-1 border-t border-[#E8EEF1] text-xs">
+                    {parsedAmountPiastres > BigInt(effectiveLimitPiastres) && (
+                      <p role="alert" className="text-rose-700 font-semibold">
+                        تنبيه: المبلغ المدخل يتجاوز المتاح للاسترداد (<EgpReadOnly piastres={effectiveLimitPiastres} />).
+                      </p>
+                    )}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <span className="text-[#4D606A]">صرف نقدي فعلي (خروج نقدية): </span>
+                        <span className="font-bold text-rose-800">
+                          <EgpReadOnly piastres={(-parsedAmountPiastres).toString()} />
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-[#4D606A]">
+                          {(() => {
+                            if (activePreviewLine?.accountType === 'FEE_RECEIVABLE') {
+                              return 'إعادة فتح مديونية الأتعاب: ';
+                            }
+                            if (activePreviewLine?.accountType === 'EXPENSE_RECEIVABLE') {
+                              return 'إعادة فتح مديونية المصروف: ';
+                            }
+                            if (activePreviewLine?.accountType === 'CLIENT_ADVANCE') {
+                              return 'تخفيض رصيد الدفعة المقدمة: ';
+                            }
+                            return preview.originalKind === 'FEE_PAYMENT'
+                              ? 'إعادة فتح مديونية الأتعاب: '
+                              : preview.originalKind === 'EXPENSE_REIMBURSEMENT'
+                                ? 'إعادة فتح مديونية المصروف: '
+                                : 'تخفيض رصيد الدفعة المقدمة: ';
+                          })()}
+                        </span>
+                        <span className="font-bold text-[#172A35]">
+                          <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
+                        </span>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-[#4D606A]">
-                        {(() => {
-                          const selectedLine = preview.refundableLines?.find(
-                            (l) => l.lineId === selectedSourceLineId
-                          );
-                          if (selectedLine?.accountType === 'FEE_RECEIVABLE') {
-                            return 'إعادة فتح مديونية الأتعاب: ';
-                          }
-                          if (selectedLine?.accountType === 'EXPENSE_RECEIVABLE') {
-                            return 'إعادة فتح مديونية المصروف: ';
-                          }
-                          if (selectedLine?.accountType === 'CLIENT_ADVANCE') {
-                            return 'تخفيض رصيد الدفعة المقدمة: ';
-                          }
-                          return preview.originalKind === 'FEE_PAYMENT'
-                            ? 'إعادة فتح مديونية الأتعاب: '
-                            : preview.originalKind === 'EXPENSE_REIMBURSEMENT'
-                              ? 'إعادة فتح مديونية المصروف: '
-                              : 'تخفيض رصيد الدفعة المقدمة: ';
-                        })()}
-                      </span>
-                      <span className="font-bold text-[#172A35]">
-                        <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
-                      </span>
-                    </div>
+                    {parsedAmountPiastres <= BigInt(effectiveLimitPiastres) && (
+                      <div className="text-[#4D606A]">
+                        المتبقي القابل للاسترداد بعد العملية:{' '}
+                        <span className="font-semibold text-[#172A35]">
+                          <EgpReadOnly piastres={effectiveLimitPiastres} /> ←{' '}
+                          <EgpReadOnly
+                            piastres={(BigInt(effectiveLimitPiastres) - parsedAmountPiastres).toString()}
+                          />
+                        </span>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -598,18 +752,39 @@ export function TransactionRefundDialog({
                 <div
                   role="alert"
                   data-testid="refund-submit-error"
-                  className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm"
+                  className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm space-y-2"
                 >
-                  {submitError}
+                  <p>{submitError}</p>
+                  {sessionExpired && (
+                    <NextLink
+                      href="/login"
+                      className="inline-flex items-center px-3 py-1.5 rounded-[6px] bg-[#14566B] text-white text-xs font-semibold hover:bg-[#0F4354]"
+                    >
+                      تسجيل الدخول
+                    </NextLink>
+                  )}
                 </div>
               )}
 
               <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
+                {frozenPayload !== null && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={() => {
+                      setFrozenPayload(null);
+                      setSubmitError(null);
+                    }}
+                    className="px-3 py-2 text-xs font-semibold text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] hover:bg-[#F9FBFC] disabled:opacity-50"
+                  >
+                    إلغاء المحاولة وتعديل البيانات
+                  </button>
+                )}
                 <button
                   type="button"
                   disabled={isSubmitting}
                   onClick={onClose}
-                  className="px-4 py-2 text-sm font-medium text-[#4D606A] border border-[#D5DFE3] rounded-[6px] min-h-[44px] hover:bg-[#F9FBFC]"
+                  className="px-4 py-2 text-sm font-medium text-[#4D606A] border border-[#D5DFE3] rounded-[6px] min-h-[44px] hover:bg-[#F9FBFC] disabled:opacity-50"
                 >
                   إلغاء
                 </button>

@@ -5,6 +5,7 @@ import { closeDbPool } from '@/lib/db';
 import { deleteAuditEventsForTest } from '../helpers/test-db';
 import {
   approveFeeAgreement,
+  postOpeningBalance,
   postTransaction,
   receiveClientAdvance,
   recordMatterExpense,
@@ -328,5 +329,40 @@ test.describe('T15c E2E: Multi-Client Distribution, Statements & Opening Balance
     await expect(page.getByTestId('statement-archived-debt-notice')).toBeVisible();
     await expect(page.getByTestId(`statement-matter-archived-${matterSId}`)).toBeVisible();
   });
-});
 
+  test('T15c-Reg-01: opening-only fee balance is payable via standard fee payment form and statement-party-select loads consolidated statement', async ({
+    page,
+  }) => {
+    const actor = createSyntheticActor({ id: owner.id, email: owner.email, name: owner.name });
+    await postOpeningBalance(actor, {
+      kind: 'OPENING_BALANCE',
+      matterId: matterTId,
+      clientMatterPartyId: cmpBId,
+      cutoverDate: '2026-12-01',
+      sourceReference: `OPEN-ONLY-${crypto.randomUUID().slice(0, 6)}`,
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '150000',
+      idempotencyKey: `t15c-e2e-open-only-${crypto.randomUUID()}`,
+    });
+
+    await signInWithTotp(page, owner);
+    await page.goto(`/finance?matterId=${matterTId}`);
+
+    const form = page.getByTestId('fee-payment-form');
+    await expect(form).toBeVisible();
+    await expect(form.getByTestId('allocation-opening-amount-0')).toBeVisible();
+    await form.getByTestId('pay-amount-egp-input').fill('500');
+    await form.getByTestId('submit-payment-button').click();
+
+    await expect(page.getByTestId('finance-receipt-dialog')).toBeVisible();
+    await page.getByTestId('close-receipt-dialog-button').click();
+
+    await page.goto('/finance');
+    const partySelect = page.getByTestId('statement-party-select');
+    await expect(partySelect).toBeVisible();
+    await partySelect.selectOption(partyBId);
+    const stmt = page.getByTestId('client-statement-summary');
+    await expect(stmt).toBeVisible();
+    await expect(stmt).toContainText('1,000');
+  });
+});

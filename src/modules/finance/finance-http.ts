@@ -242,7 +242,7 @@ export async function writeFinanceFromRequest<T, R>(
     }
 
     const payload: Record<string, unknown> = { ...(body as Record<string, unknown>) };
-    if (options.pathIdKey && options.pathIdValue) {
+    if (options.pathIdKey && options.pathIdValue !== undefined) {
       if (options.pathIdKey in payload && payload[options.pathIdKey] !== options.pathIdValue) {
         throw new FinanceValidationError('معرف السجل في الطلب لا يطابق المسار.');
       }

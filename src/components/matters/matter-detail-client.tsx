@@ -136,7 +136,9 @@ export function MatterDetailClient({
       ),
       expenses: initialFinanceSummary.expenses,
       openReimbursableExpenses: initialFinanceSummary.openReimbursableExpenses,
-      openingReceivableLines: initialFinanceSummary.openingReceivableLines ?? [],
+      openingReceivableLines: (initialFinanceSummary.openingReceivableLines ?? []).filter(
+        (l) => BigInt(l.remainingPiastres) > 0n
+      ),
       recentTransactions: initialFinanceSummary.transactions,
       selectedMatterSummary: initialFinanceSummary,
       page: 1,

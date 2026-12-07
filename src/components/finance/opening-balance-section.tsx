@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import NextLink from 'next/link';
 import type {
   PostNonReceiptTransactionResult,
   PostOpeningBalanceInput,
@@ -8,7 +9,10 @@ import type {
 } from '@/modules/finance/finance-types';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
-import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import {
+  isAuthErrorResponse,
+  isUncertainMutationOutcome,
+} from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
 
 function createClientIdempotencyKey(): string {
@@ -23,6 +27,8 @@ export interface OpeningBalanceSectionProps {
   canWriteFinance: boolean;
   initialTodayDate?: string;
   defaultMatterId?: string;
+  lockedMatterId?: string;
+  headingLevel?: 'h2' | 'h3';
   onSuccess: (result: PostNonReceiptTransactionResult) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
@@ -33,14 +39,20 @@ export function OpeningBalanceSection({
   canWriteFinance,
   initialTodayDate,
   defaultMatterId,
+  lockedMatterId,
+  headingLevel = 'h3',
   onSuccess,
   onDirtyChange,
   onPendingChange,
 }: OpeningBalanceSectionProps) {
+  const SectionHeading = headingLevel;
+  const effectiveDefaultMatterId = lockedMatterId ?? defaultMatterId;
   const initialMatter = useMemo(
     () =>
-      selectableMatters.find((m) => m.matterId === defaultMatterId) ?? selectableMatters[0] ?? null,
-    [selectableMatters, defaultMatterId]
+      selectableMatters.find((m) => m.matterId === effectiveDefaultMatterId) ??
+      selectableMatters[0] ??
+      null,
+    [selectableMatters, effectiveDefaultMatterId]
   );
 
   const [matterId, setMatterId] = useState(initialMatter?.matterId ?? '');
@@ -58,6 +70,7 @@ export function OpeningBalanceSection({
   const [ownerReviewConfirmed, setOwnerReviewConfirmed] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [frozenPayload, setFrozenPayload] = useState<PostOpeningBalanceInput | null>(null);
@@ -94,9 +107,9 @@ export function OpeningBalanceSection({
     onPendingChange?.(isSubmitting || frozenPayload !== null);
   }, [isSubmitting, frozenPayload, onPendingChange]);
 
-  const [prevDefaultMatterId, setPrevDefaultMatterId] = useState(defaultMatterId);
-  if (defaultMatterId !== prevDefaultMatterId) {
-    setPrevDefaultMatterId(defaultMatterId);
+  const [prevDefaultMatterId, setPrevDefaultMatterId] = useState(effectiveDefaultMatterId);
+  if (effectiveDefaultMatterId !== prevDefaultMatterId) {
+    setPrevDefaultMatterId(effectiveDefaultMatterId);
     const isClean =
       !sourceReference.trim() &&
       !openingFeesEgp.trim() &&
@@ -111,11 +124,24 @@ export function OpeningBalanceSection({
     }
   }
 
+  const effectiveMatterId =
+    matterId && selectedMatter ? matterId : (initialMatter?.matterId ?? '');
+  const effectiveMatter = useMemo(
+    () => selectableMatters.find((m) => m.matterId === effectiveMatterId) ?? null,
+    [selectableMatters, effectiveMatterId]
+  );
+  const effectiveClientMatterPartyId =
+    clientMatterPartyId &&
+    effectiveMatter?.clients.some((c) => c.clientMatterPartyId === clientMatterPartyId)
+      ? clientMatterPartyId
+      : (effectiveMatter?.clients[0]?.clientMatterPartyId ?? '');
+
   const submitPayload = async (payload: PostOpeningBalanceInput) => {
     if (submittingRef.current) return;
     submittingRef.current = true;
     setIsSubmitting(true);
     setErrorMessage(null);
+    setSessionExpired(false);
     setSuccessMessage(null);
 
     try {
@@ -125,6 +151,15 @@ export function OpeningBalanceSection({
         body: JSON.stringify(payload),
       });
       const json = await response.json().catch(() => null);
+      if (isAuthErrorResponse(response.status, json?.code)) {
+        setSessionExpired(true);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
+        }
+        setFrozenPayload(null);
+        setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى للمتابعة.');
+        return;
+      }
       if (!response.ok || !json?.success) {
         if (response.status >= 500 || isUncertainMutationOutcome(json?.code)) {
           setFrozenPayload(payload);
@@ -149,6 +184,7 @@ export function OpeningBalanceSection({
       onPendingChange?.(false);
       onSuccess(result);
     } catch {
+      setFrozenPayload(payload);
       setErrorMessage(
         'انقطع الاتصال أثناء تسجيل الرصيد الافتتاحي. اضغط "إعادة المحاولة بنفس الطلب" لتجنب التكرار.'
       );
@@ -162,6 +198,7 @@ export function OpeningBalanceSection({
     e.preventDefault();
     if (!canWriteFinance) return;
     setErrorMessage(null);
+    setSessionExpired(false);
     setSuccessMessage(null);
 
     if (frozenPayload) {
@@ -169,8 +206,12 @@ export function OpeningBalanceSection({
       return;
     }
 
-    if (!matterId || !clientMatterPartyId) {
+    if (!effectiveMatterId || !effectiveClientMatterPartyId) {
       setErrorMessage('يرجى اختيار ملف القضية والموكل المسؤول.');
+      return;
+    }
+    if (!cutoverDate.trim()) {
+      setErrorMessage('يرجى تحديد تاريخ القطع الافتتاحي.');
       return;
     }
     if (!sourceReference.trim()) {
@@ -210,8 +251,8 @@ export function OpeningBalanceSection({
 
     const payload: PostOpeningBalanceInput = {
       kind: 'OPENING_BALANCE',
-      matterId,
-      clientMatterPartyId,
+      matterId: effectiveMatterId,
+      clientMatterPartyId: effectiveClientMatterPartyId,
       cutoverDate,
       sourceReference: sourceReference.trim(),
       description: description.trim() || undefined,
@@ -238,9 +279,9 @@ export function OpeningBalanceSection({
       lang="ar-EG"
     >
       <div className="pb-3 border-b border-[#E8EEF1]">
-        <h3 className="text-base sm:text-lg font-bold text-[#172A35]">
+        <SectionHeading className="text-base sm:text-lg font-bold text-[#172A35]">
           تسجيل رصيد افتتاحي مراجَع للانتقال
-        </h3>
+        </SectionHeading>
         <p className="text-xs text-[#4D606A] mt-1">
           مخصص لنقل أرصدة الدفتر الورقي بعد المراجعة: تُفصل ذمم الأتعاب والمصاريف المستردة وأموال الموكلين المقدمة، ولا يُسجّل أي تحصيل نقدي جديد.
         </p>
@@ -250,10 +291,20 @@ export function OpeningBalanceSection({
         <div
           role="alert"
           data-testid="opening-balance-error"
-          className="flex items-start gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C]"
+          className="flex flex-col gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C]"
         >
-          <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
-          <span>{errorMessage}</span>
+          <div className="flex items-start gap-2">
+            <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          {sessionExpired && (
+            <NextLink
+              href="/login"
+              className="self-start inline-flex items-center px-3 py-1.5 rounded-[6px] bg-[#14566B] text-white text-xs font-semibold hover:bg-[#0F4354]"
+            >
+              تسجيل الدخول
+            </NextLink>
+          )}
         </div>
       )}
 
@@ -268,7 +319,7 @@ export function OpeningBalanceSection({
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
             <label htmlFor="open-matter" className="block text-xs font-semibold text-[#172A35] mb-1">
@@ -277,18 +328,21 @@ export function OpeningBalanceSection({
             <select
               id="open-matter"
               data-testid="opening-matter-select"
-              disabled={isSubmitting || frozenPayload !== null}
-              value={matterId}
+              disabled={Boolean(lockedMatterId) || isSubmitting || frozenPayload !== null}
+              value={effectiveMatterId}
               onChange={(e) => {
                 const next = selectableMatters.find((m) => m.matterId === e.target.value);
                 setMatterId(e.target.value);
                 setClientMatterPartyId(next?.clients[0]?.clientMatterPartyId ?? '');
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               <option value="">اختر الملف...</option>
-              {selectableMatters.map((m) => (
+              {(lockedMatterId
+                ? selectableMatters.filter((m) => m.matterId === lockedMatterId)
+                : selectableMatters
+              ).map((m) => (
                 <option key={m.matterId} value={m.matterId}>
                   {m.fileCode} — {m.title}
                 </option>
@@ -304,15 +358,15 @@ export function OpeningBalanceSection({
               id="open-client"
               data-testid="opening-client-select"
               disabled={isSubmitting || frozenPayload !== null}
-              value={clientMatterPartyId}
+              value={effectiveClientMatterPartyId}
               onChange={(e) => {
                 setClientMatterPartyId(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               <option value="">اختر الموكل...</option>
-              {(selectedMatter?.clients ?? []).map((c) => (
+              {(effectiveMatter?.clients ?? []).map((c) => (
                 <option key={c.clientMatterPartyId} value={c.clientMatterPartyId}>
                   {c.partyName}
                 </option>
@@ -328,13 +382,14 @@ export function OpeningBalanceSection({
               id="open-cutover"
               data-testid="opening-cutover-input"
               type="date"
+              dir="ltr"
               disabled={isSubmitting || frozenPayload !== null}
               value={cutoverDate}
               onChange={(e) => {
                 setCutoverDate(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
@@ -347,6 +402,7 @@ export function OpeningBalanceSection({
               data-testid="opening-source-input"
               type="text"
               dir="auto"
+              maxLength={120}
               disabled={isSubmitting || frozenPayload !== null}
               placeholder="PAPER-REG-2026-01"
               value={sourceReference}
@@ -354,7 +410,7 @@ export function OpeningBalanceSection({
                 setSourceReference(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
@@ -371,13 +427,13 @@ export function OpeningBalanceSection({
               inputMode="decimal"
               dir="ltr"
               disabled={isSubmitting || frozenPayload !== null}
-              placeholder="0"
+              placeholder="اختياري"
               value={openingFeesEgp}
               onChange={(e) => {
                 setOpeningFeesEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
@@ -395,13 +451,13 @@ export function OpeningBalanceSection({
               inputMode="decimal"
               dir="ltr"
               disabled={isSubmitting || frozenPayload !== null}
-              placeholder="0"
+              placeholder="اختياري"
               value={openingExpensesEgp}
               onChange={(e) => {
                 setOpeningExpensesEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
@@ -419,13 +475,13 @@ export function OpeningBalanceSection({
               inputMode="decimal"
               dir="ltr"
               disabled={isSubmitting || frozenPayload !== null}
-              placeholder="0"
+              placeholder="اختياري"
               value={openingAdvanceEgp}
               onChange={(e) => {
                 setOpeningAdvanceEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
@@ -438,6 +494,7 @@ export function OpeningBalanceSection({
             id="open-desc"
             data-testid="opening-desc-input"
             type="text"
+            maxLength={250}
             disabled={isSubmitting || frozenPayload !== null}
             value={description}
             onChange={(e) => {
@@ -445,11 +502,11 @@ export function OpeningBalanceSection({
               setFrozenPayload(null);
             }}
             placeholder="رصيد افتتاحي منقول من السجل الورقي بعد مراجعة المكتب"
-            className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+            className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
           />
         </div>
 
-        <label className="flex items-start gap-2 text-xs sm:text-sm text-[#172A35] cursor-pointer">
+        <label className="flex items-center gap-2 min-h-[44px] text-xs sm:text-sm text-[#172A35] cursor-pointer">
           <input
             type="checkbox"
             data-testid="opening-confirm-checkbox"
@@ -459,12 +516,24 @@ export function OpeningBalanceSection({
               setOwnerReviewConfirmed(e.target.checked);
               setFrozenPayload(null);
             }}
-            className="mt-1 rounded border-[#C3D1D7] text-[#1E566E] focus:ring-[#1E566E]"
+            className="w-4 h-4 rounded border-[#C3D1D7] text-[#1E566E] focus:ring-[#1E566E]"
           />
           <span>
             أؤكد أن المالك راجع هذه الأرصدة الافتتاحية مع الدفتر الورقي وأنها لا تمثل تحصيلاً نقدياً جديداً.
           </span>
         </label>
+
+        {(openingFeesEgp.trim() || openingExpensesEgp.trim() || openingAdvanceEgp.trim()) && (
+          <div
+            data-testid="opening-effect-preview"
+            className="p-3 rounded-[6px] bg-[#F9FBFC] border border-[#D5DFE3] text-xs text-[#4D606A] space-y-1"
+          >
+            <p className="font-bold text-[#172A35]">معاينة الأثر قبل الترحيل</p>
+            <p>
+              النقدية الجديدة المحصّلة: <strong className="text-[#172A35]">0 ج.م.</strong> (قيد انتقال مراجَع فقط بدون تحصيل نقدي).
+            </p>
+          </div>
+        )}
 
         <div className="flex flex-wrap justify-end gap-2">
           {frozenPayload && (
@@ -500,4 +569,3 @@ export function OpeningBalanceSection({
     </section>
   );
 }
-

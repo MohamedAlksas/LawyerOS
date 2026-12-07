@@ -9,9 +9,7 @@ import type {
   FeeChargeDTO,
   FinanceOverviewDTO,
   PaymentMethod,
-  PostNonReceiptTransactionResult,
   ReceiptDTO,
-  ReverseTransactionResult,
   TransactionDTO,
 } from '@/modules/finance/finance-types';
 import { ExpensesAdvancesSection } from './expenses-advances-section';
@@ -27,6 +25,7 @@ import {
 } from '@/lib/cairo-date';
 import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
 import {
+  isAuthErrorResponse,
   isUncertainMutationOutcome,
 } from '@/components/productivity/productivity-ui-types';
 import {
@@ -120,16 +119,6 @@ function EgpAmount({ piastres }: { piastres: bigint | string }) {
   );
 }
 
-function isAuthErrorResponse(status: number, code?: string): boolean {
-  return (
-    status === 401 ||
-    code === 'UNAUTHENTICATED' ||
-    code === 'SESSION_EXPIRED' ||
-    code === 'SESSION_INACTIVE' ||
-    code === 'MFA_REQUIRED'
-  );
-}
-
 type FinancePromptModalState =
   | { kind: 'pendingOpAlert' }
   | { kind: 'confirmMatterChange'; nextMatterId: string }
@@ -175,6 +164,10 @@ export function FinanceWorkspace({
   const [selectedMatterId, setSelectedMatterId] = useState<string>(
     lockedMatterId || initialOverview.selectedMatterSummary?.matterId || ''
   );
+  const [activePartyId, setActivePartyId] = useState<string>(
+    initialPartyId ?? initialStatement?.scope.partyId ?? ''
+  );
+  const [matterResetGen, setMatterResetGen] = useState(0);
   const [isLoadingOverview, setIsLoadingOverview] = useState(false);
   const [actionError, setActionError] = useState<React.ReactNode | null>(null);
   const [actionNotice, setActionNotice] = useState<React.ReactNode | null>(null);
@@ -224,15 +217,21 @@ export function FinanceWorkspace({
 
   // Collect fee payment state
   const firstCharge = initialOverview.openCharges[0] ?? null;
+  const firstOpeningFee =
+    initialOverview.openingReceivableLines?.find(
+      (l) => !l.matterArchived && l.accountType === 'FEE_RECEIVABLE' && BigInt(l.remainingPiastres) > 0n
+    ) ?? null;
   const initialPayMatterId =
     lockedMatterId ||
     initialOverview.selectedMatterSummary?.matterId ||
     firstCharge?.matterId ||
+    firstOpeningFee?.matterId ||
     initialOverview.selectableMatters[0]?.matterId ||
     '';
   const [payMatterId, setPayMatterId] = useState<string>(initialPayMatterId);
   const [payClientId, setPayClientId] = useState<string>(
     firstCharge?.clientMatterPartyId ||
+      firstOpeningFee?.clientMatterPartyId ||
       initialOverview.selectedMatterSummary?.clients[0]?.clientMatterPartyId ||
       initialOverview.selectableMatters.find((m) => m.matterId === initialPayMatterId)?.clients[0]
         ?.clientMatterPartyId ||
@@ -379,23 +378,6 @@ export function FinanceWorkspace({
       openingPending
   );
 
-  const refreshLoadedStatement = async () => {
-    if (!loadedStatement) return;
-    if (loadedStatement.scope.clientMatterPartyId) {
-      await handleLoadClientStatement(loadedStatement.scope.clientMatterPartyId);
-      return;
-    }
-    const qs = new URLSearchParams();
-    if (loadedStatement.scope.partyId) qs.set('partyId', loadedStatement.scope.partyId);
-    if (loadedStatement.scope.matterId) qs.set('matterId', loadedStatement.scope.matterId);
-    if (!qs.toString()) return;
-    const res = await fetch(`/api/finance/statement?${qs.toString()}`, { cache: 'no-store' });
-    const json = await res.json().catch(() => null);
-    if (res.ok && json?.success) {
-      setLoadedStatement(json.data as ClientStatementDTO);
-    }
-  };
-
   const focusFirstErrorTarget = (errors: Record<string, string>) => {
     requestAnimationFrame(() => {
       for (const key of Object.keys(errors)) {
@@ -464,9 +446,17 @@ export function FinanceWorkspace({
           (next.selectableMatters.some((m) => m.matterId === payMatterIdRef.current) ||
             next.selectedMatterSummary?.matterId === payMatterIdRef.current);
         if (!payInSelectable) {
-          const fallbackMatter = next.openCharges[0]?.matterId || next.selectableMatters[0]?.matterId || '';
+          const fallbackOpening = next.openingReceivableLines?.find(
+            (l) => !l.matterArchived && l.accountType === 'FEE_RECEIVABLE' && BigInt(l.remainingPiastres) > 0n
+          );
+          const fallbackMatter =
+            next.openCharges[0]?.matterId ||
+            fallbackOpening?.matterId ||
+            next.selectableMatters[0]?.matterId ||
+            '';
           const fallbackClient =
             next.openCharges[0]?.clientMatterPartyId ||
+            fallbackOpening?.clientMatterPartyId ||
             next.selectableMatters.find((m) => m.matterId === fallbackMatter)?.clients[0]?.clientMatterPartyId ||
             '';
           setPayMatterId(fallbackMatter);
@@ -500,6 +490,7 @@ export function FinanceWorkspace({
             setSessionExpired(true);
             setLoadedStatement(null);
             setStatementClientKey('');
+            setActivePartyId('');
             window.dispatchEvent(new Event('lawoffice:recheck-session'));
             setActionError('انتهت الجلسة أثناء تحديث كشف الحساب. يرجى تسجيل الدخول في نافذة جديدة.');
             return next;
@@ -509,6 +500,7 @@ export function FinanceWorkspace({
           } else {
             setLoadedStatement(null);
             setStatementClientKey('');
+            setActivePartyId('');
             setActionError(stmtJson?.error || 'تعذر تحديث كشف حساب الموكل.');
           }
         } finally {
@@ -569,6 +561,10 @@ export function FinanceWorkspace({
   const allOpenCharges: FeeChargeDTO[] = summary
     ? summary.charges.filter((c) => BigInt(c.remainingPiastres) > 0n)
     : overview.openCharges;
+  const allOpenOpeningFeeLines = (summary?.openingReceivableLines ?? overview.openingReceivableLines ?? []).filter(
+    (l) => !l.matterArchived && l.accountType === 'FEE_RECEIVABLE' && BigInt(l.remainingPiastres) > 0n
+  );
+  const hasAnyOpenFeeTarget = allOpenCharges.length > 0 || allOpenOpeningFeeLines.length > 0;
   const transactions: TransactionDTO[] = summary ? summary.transactions : overview.recentTransactions;
 
   const effectivePayMatterId = lockedMatterId || payMatterId;
@@ -578,6 +574,7 @@ export function FinanceWorkspace({
     (summary && summary.matterId === effectivePayMatterId ? summary.clients : []);
   const defaultPayClientId =
     allOpenCharges.find((c) => c.matterId === effectivePayMatterId)?.clientMatterPartyId ||
+    allOpenOpeningFeeLines.find((l) => l.matterId === effectivePayMatterId)?.clientMatterPartyId ||
     payMatterClients[0]?.clientMatterPartyId ||
     '';
   const effectivePayClientId =
@@ -598,6 +595,7 @@ export function FinanceWorkspace({
     effectivePayMatterId && effectivePayClientId
       ? (summary?.openingReceivableLines ?? overview.openingReceivableLines ?? []).filter(
           (l) =>
+            !l.matterArchived &&
             l.accountType === 'FEE_RECEIVABLE' &&
             BigInt(l.remainingPiastres) > 0n &&
             l.matterId === effectivePayMatterId &&
@@ -1039,7 +1037,7 @@ export function FinanceWorkspace({
   }
 
   for (const ol of payEligibleOpeningFeeLines) {
-    const allocKey = `opening:${ol.lineId}`;
+    const allocKey = `opening-${ol.lineId}`;
     const rawAlloc = chargeAllocations[allocKey];
     if (rawAlloc !== undefined && rawAlloc.trim() !== '') {
       hasExplicitAllocationInput = true;
@@ -1073,7 +1071,7 @@ export function FinanceWorkspace({
   } else if (
     payEligibleCharges.length === 0 &&
     payEligibleOpeningFeeLines.length === 1 &&
-    !(`opening:${payEligibleOpeningFeeLines[0].lineId}` in chargeAllocations) &&
+    !(`opening-${payEligibleOpeningFeeLines[0].lineId}` in chargeAllocations) &&
     payAmountEgp.trim() !== '' &&
     parsedPaymentAmount !== null
   ) {
@@ -1083,7 +1081,7 @@ export function FinanceWorkspace({
       amountPiastres: parsedPaymentAmount,
     });
     if (parsedPaymentAmount > BigInt(singleOl.remainingPiastres)) {
-      overAllocatedChargeIds.push(`opening:${singleOl.lineId}`);
+      overAllocatedChargeIds.push(`opening-${singleOl.lineId}`);
     }
   }
 
@@ -1322,6 +1320,7 @@ export function FinanceWorkspace({
     statementAbortRef.current?.abort();
     const gen = ++statementGenRef.current;
     setStatementClientKey(clientMatterPartyId);
+    setActivePartyId('');
     if (!clientMatterPartyId) {
       setLoadedStatement(null);
       setIsLoadingStatement(false);
@@ -1368,10 +1367,62 @@ export function FinanceWorkspace({
     }
   };
 
+  const handleLoadPartyStatement = async (partyId: string) => {
+    statementAbortRef.current?.abort();
+    const gen = ++statementGenRef.current;
+    setActivePartyId(partyId);
+    setStatementClientKey('');
+    if (!partyId) {
+      setLoadedStatement(null);
+      setIsLoadingStatement(false);
+      return;
+    }
+    const controller = new AbortController();
+    statementAbortRef.current = controller;
+    setIsLoadingStatement(true);
+    setActionError(null);
+    try {
+      const res = await fetch(
+        `/api/finance/statement?partyId=${encodeURIComponent(partyId)}`,
+        { cache: 'no-store', signal: controller.signal }
+      );
+      const json = await res.json().catch(() => null);
+      if (controller.signal.aborted || gen !== statementGenRef.current) return;
+
+      if (isAuthErrorResponse(res.status, json?.code)) {
+        setSessionExpired(true);
+        setLoadedStatement(null);
+        setActivePartyId('');
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة.');
+        return;
+      }
+      if (!res.ok || !json?.success) {
+        setLoadedStatement(null);
+        setActivePartyId('');
+        setActionError(json?.error || 'تعذر تحميل كشف حساب الموكل الموحد.');
+        return;
+      }
+      setSessionExpired(false);
+      setLoadedStatement(json.data as ClientStatementDTO);
+    } catch {
+      if (!controller.signal.aborted && gen === statementGenRef.current) {
+        setLoadedStatement(null);
+        setActivePartyId('');
+        setActionError('تعذر الاتصال لتحميل كشف حساب الموكل الموحد.');
+      }
+    } finally {
+      if (gen === statementGenRef.current) {
+        setIsLoadingStatement(false);
+      }
+    }
+  };
+
   const applyMatterFilterChange = (nextId: string) => {
     setSessionExpired(false);
     setSelectedMatterId(nextId);
     setStatementClientKey('');
+    setActivePartyId('');
     setLoadedStatement(null);
     setChargeAllocations({});
     setApprovingAgreementId(null);
@@ -1383,6 +1434,10 @@ export function FinanceWorkspace({
       setFieldErrors({});
       setActionError(null);
       setActionNotice(null);
+      setFeeAdjDirty(false);
+      setMixedDirty(false);
+      setOpeningDirty(false);
+      setMatterResetGen((g) => g + 1);
     }
     if (nextId) {
       setPayMatterId(nextId);
@@ -1399,9 +1454,17 @@ export function FinanceWorkspace({
       }
     } else {
       const activeMatters = overview.selectableMatters;
-      const fallbackPayMatterId = overview.openCharges[0]?.matterId || activeMatters[0]?.matterId || '';
+      const fallbackOpening = overview.openingReceivableLines?.find(
+        (l) => !l.matterArchived && l.accountType === 'FEE_RECEIVABLE' && BigInt(l.remainingPiastres) > 0n
+      );
+      const fallbackPayMatterId =
+        overview.openCharges[0]?.matterId ||
+        fallbackOpening?.matterId ||
+        activeMatters[0]?.matterId ||
+        '';
       const fallbackPayClientId =
         overview.openCharges[0]?.clientMatterPartyId ||
+        fallbackOpening?.clientMatterPartyId ||
         activeMatters.find((item) => item.matterId === fallbackPayMatterId)?.clients[0]?.clientMatterPartyId ||
         '';
       setPayMatterId(fallbackPayMatterId);
@@ -1435,7 +1498,10 @@ export function FinanceWorkspace({
                   frozenPaymentPayload !== null ||
                   frozenDraftPayload !== null ||
                   frozenApprovePayload !== null ||
-                  expensesPending
+                  expensesPending ||
+                  feeAdjPending ||
+                  mixedPending ||
+                  openingPending
                 ) {
                   promptReturnFocusRef.current = e.currentTarget;
                   setPromptModal({ kind: 'pendingOpAlert' });
@@ -1450,7 +1516,7 @@ export function FinanceWorkspace({
               }}
               className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
             >
-              <option value="">كل الملفات النشطة</option>
+              <option value="">كل الملفات (تشمل مديونيات المؤرشفة)</option>
               {matterOptions.map((m) => (
                 <option key={m.matterId} value={m.matterId}>
                   {m.fileCode} — {m.title}
@@ -1536,7 +1602,7 @@ export function FinanceWorkspace({
         </div>
       )}
 
-      {frozenPaymentPayload && !(canWriteFinance && !effectiveReadOnly && allOpenCharges.length > 0) && (
+      {frozenPaymentPayload && !(canWriteFinance && !effectiveReadOnly && hasAnyOpenFeeTarget) && (
         <div
           role="status"
           data-testid="frozen-payment-fallback-banner"
@@ -1751,7 +1817,7 @@ export function FinanceWorkspace({
             <EgpAmount piastres={activeTotals.recordedCashNetPiastres} />
           </p>
           <p className="text-xs text-[#4D606A] leading-relaxed">
-            صافي الحركات النقدية المسجلة بالنظام فقط (تحصيل أتعاب + استرداد مصاريف + عُهد مستلمة − مصاريف منصرفة). مصاريف تشغيل المكتب مستبعدة.
+            صافي الحركات النقدية المسجلة بالنظام فقط (تحصيل أتعاب + استرداد مصاريف + دفعات مقدمة مستلمة − مصاريف منصرفة − ردود نقدية فعلية). مصاريف تشغيل المكتب والأرصدة الافتتاحية والتسويات غير النقدية مستبعدة.
           </p>
         </div>
       </section>
@@ -2148,6 +2214,14 @@ export function FinanceWorkspace({
                       >
                         {AGREEMENT_STATUS_LABELS[ag.status]}
                       </span>
+                      {ag.isReversed && (
+                        <span
+                          data-testid={`agreement-reversed-${ag.id}`}
+                          className="text-xs font-bold px-2 py-0.5 rounded border bg-rose-50 text-rose-800 border-rose-200"
+                        >
+                          معكوس دفترياً
+                        </span>
+                      )}
                     </div>
                     <p className="text-sm text-[#4D606A] [overflow-wrap:anywhere]">
                       <span>الملف: <bdi dir="ltr">{ag.matterFileCode}</bdi></span>
@@ -2506,7 +2580,7 @@ export function FinanceWorkspace({
             </p>
           </div>
 
-          {allOpenCharges.length === 0 ? (
+          {!hasAnyOpenFeeTarget ? (
             <p className="text-sm text-[#4D606A]">
               لا توجد بنود أتعاب مستحقة مفتوحة للتحصيل حالياً. اعتمد اتفاق أتعاب أولاً.
             </p>
@@ -2829,7 +2903,7 @@ export function FinanceWorkspace({
                       </div>
                     ))}
                     {payEligibleOpeningFeeLines.map((ol, idx) => {
-                      const allocKey = `opening:${ol.lineId}`;
+                      const allocKey = `opening-${ol.lineId}`;
                       return (
                         <div
                           key={ol.lineId}
@@ -2887,7 +2961,7 @@ export function FinanceWorkspace({
 
               {/* Mandatory Live Arabic Pre-Save Confirmation Preview */}
               {(parsedPaymentAmount !== null ||
-                payEligibleCharges.length === 0 ||
+                (payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 0) ||
                 invalidAllocationChargeIds.length > 0 ||
                 overAllocatedChargeIds.length > 0 ||
                 hasExplicitAllocationInput) && (
@@ -2898,7 +2972,7 @@ export function FinanceWorkspace({
                   data-testid="finance-presave-preview"
                   className="p-3.5 bg-teal-50 border border-[#14566B]/30 rounded-[6px] text-sm font-bold text-[#14566B]"
                 >
-                  {payEligibleCharges.length === 0 ? (
+                  {payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 0 ? (
                     <span className="text-[#7A4A00]">
                       تنبيه: لا توجد بنود أتعاب مفتوحة للتوزيع للملف والموكل المحددين.
                     </span>
@@ -2982,8 +3056,11 @@ export function FinanceWorkspace({
       {/* 3c. Fee Adjustments & Noncash Reclassifications (T15b) */}
       {summary && (
         <FeeAdjustmentSection
+          key={`fee-adj-${summary.matterId}-${matterResetGen}`}
           matterSummary={summary}
-          canWriteFinance={canWriteFinance && !isReadOnly}
+          canWriteFinance={canWriteFinance && !effectiveReadOnly}
+          initialTodayDate={defaultDate}
+          headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
           onDirtyChange={setFeeAdjDirty}
           onPendingChange={setFeeAdjPending}
           onSuccess={(result) => {
@@ -2993,7 +3070,7 @@ export function FinanceWorkspace({
                 ? 'تم ترحيل إعادة التصنيف غير النقدية إلى الدفعة المقدمة بنجاح دون تغيير النقدية.'
                 : 'تم ترحيل تخفيض الأتعاب غير النقدي بنجاح دون تغيير النقدية.'
             );
-            void refreshOverview(result.matterSummary.matterId);
+            void refreshOverview(lockedMatterId || selectedMatterId);
             onDataChanged?.();
           }}
         />
@@ -3004,12 +3081,15 @@ export function FinanceWorkspace({
         <div className="space-y-6 print:hidden">
           {!lockedMatterId && (
             <MixedReceiptSection
+              key={`mixed-${matterResetGen}`}
               selectableMatters={overview.selectableMatters}
               selectableParties={overview.selectableParties}
               openCharges={overview.openCharges}
               openReimbursableExpenses={overview.openReimbursableExpenses}
               openingReceivableLines={overview.openingReceivableLines}
               canWriteFinance={canWriteFinance}
+              isFiltered={Boolean(selectedMatterId)}
+              headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
               initialTodayDate={defaultDate}
               defaultMatterId={selectedMatterId || undefined}
               onDirtyChange={setMixedDirty}
@@ -3019,18 +3099,20 @@ export function FinanceWorkspace({
                   receiptGenRef.current += 1;
                   setActiveReceipt(result.receipt);
                 }
-                void refreshOverview(selectedMatterId);
-                void refreshLoadedStatement();
+                void refreshOverview(lockedMatterId || selectedMatterId);
                 onDataChanged?.();
               }}
             />
           )}
 
           <OpeningBalanceSection
+            key={`opening-${lockedMatterId || selectedMatterId}-${matterResetGen}`}
             selectableMatters={overview.selectableMatters}
             canWriteFinance={canWriteFinance}
             initialTodayDate={defaultDate}
             defaultMatterId={selectedMatterId || undefined}
+            lockedMatterId={lockedMatterId}
+            headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
             onDirtyChange={setOpeningDirty}
             onPendingChange={setOpeningPending}
             onSuccess={(result) => {
@@ -3038,41 +3120,63 @@ export function FinanceWorkspace({
               setActionNotice(
                 `تم تسجيل الرصيد الافتتاحي المراجع (${formatEgpPiastres(result.transaction.totalAmountPiastres)}) بدون أي تحصيل نقدي جديد.`
               );
-              void refreshOverview(selectedMatterId || result.matterSummary.matterId);
-              void refreshLoadedStatement();
+              void refreshOverview(lockedMatterId || selectedMatterId);
               onDataChanged?.();
             }}
           />
         </div>
       )}
 
-      {/* 4. Single-Client Statement View */}
+      {/* 4. Single-Client & Consolidated Statement View */}
       <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
           <SectionHeading className="text-base font-bold text-[#172A35]">
             كشف حساب الموكل
           </SectionHeading>
-          {summary && summary.clients.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full print:hidden">
-              <label htmlFor="statement-client-select" className="text-sm font-semibold text-[#4D606A]">
-                اختر الموكل:
-              </label>
-              <select
-                id="statement-client-select"
-                data-testid="statement-client-select"
-                value={statementClientKey}
-                onChange={(e) => void handleLoadClientStatement(e.target.value)}
-                className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
-              >
-                <option value="">-- عرض كشف موكل محدد --</option>
-                {summary.clients.map((cl) => (
-                  <option key={cl.clientMatterPartyId} value={cl.clientMatterPartyId}>
-                    {cl.partyName}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full print:hidden">
+            {summary && summary.clients.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+                <label htmlFor="statement-client-select" className="text-sm font-semibold text-[#4D606A]">
+                  اختر الموكل:
+                </label>
+                <select
+                  id="statement-client-select"
+                  data-testid="statement-client-select"
+                  value={statementClientKey}
+                  onChange={(e) => void handleLoadClientStatement(e.target.value)}
+                  className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  <option value="">-- عرض كشف موكل محدد --</option>
+                  {summary.clients.map((cl) => (
+                    <option key={cl.clientMatterPartyId} value={cl.clientMatterPartyId}>
+                      {cl.partyName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {!lockedMatterId && (overview.selectableParties?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+                <label htmlFor="statement-party-select" className="text-sm font-semibold text-[#4D606A]">
+                  كشف موكل موحد:
+                </label>
+                <select
+                  id="statement-party-select"
+                  data-testid="statement-party-select"
+                  value={activePartyId}
+                  onChange={(e) => void handleLoadPartyStatement(e.target.value)}
+                  className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  <option value="">-- كشف موحد عبر الملفات --</option>
+                  {(overview.selectableParties ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
         </div>
 
         {isLoadingStatement && (
@@ -3099,6 +3203,7 @@ export function FinanceWorkspace({
                 onClick={() => {
                   setLoadedStatement(null);
                   setStatementClientKey('');
+                  setActivePartyId('');
                 }}
                 className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] border border-[#D5DFE3] text-[#14566B] text-sm font-semibold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
               >
@@ -3128,7 +3233,7 @@ export function FinanceWorkspace({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 pt-2 border-t border-[#E8EEF1] text-xs text-[#4D606A]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2 border-t border-[#E8EEF1] text-xs text-[#4D606A]">
               <div>
                 أتعاب افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingFeesPiastres} /></strong>
               </div>
@@ -3139,10 +3244,21 @@ export function FinanceWorkspace({
                 دفعات مقدمة افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingAdvancesPiastres} /></strong>
               </div>
               <div>
-                مبالغ مستردة / تخفيضات:{' '}
+                إجمالي المبالغ المستردة فعلياً:{' '}
                 <strong className="text-[#172A35]">
-                  <EgpAmount piastres={loadedStatement.refundsTotalPiastres} /> /{' '}
+                  <EgpAmount piastres={loadedStatement.refundsTotalPiastres} />
+                </strong>
+              </div>
+              <div>
+                إجمالي تخفيضات الأتعاب غير النقدية:{' '}
+                <strong className="text-[#172A35]">
                   <EgpAmount piastres={loadedStatement.feeReductionsPiastres} />
+                </strong>
+              </div>
+              <div>
+                صافي النقدية المسجلة للموكل:{' '}
+                <strong className="text-[#172A35]">
+                  <EgpAmount piastres={loadedStatement.recordedCashNetPiastres} />
                 </strong>
               </div>
             </div>
@@ -3377,7 +3493,7 @@ export function FinanceWorkspace({
                         {ol.accountType === 'FEE_RECEIVABLE' ? 'أتعاب افتتاحية' : 'مصروف افتتاحي'} —{' '}
                         {ol.description}
                       </span>
-                      <span className="text-[#4D606A] mr-2">
+                      <span className="text-[#4D606A] ms-2">
                         (<bdi dir="ltr">{ol.matterFileCode}</bdi>
                         {ol.sourceReference ? ` • ${ol.sourceReference}` : ''})
                       </span>
@@ -3555,7 +3671,7 @@ export function FinanceWorkspace({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <div className="text-left">
+                    <div className="text-end">
                       <span className="text-base font-bold text-[#14566B] block">
                         <EgpAmount piastres={tx.scopedAmountPiastres ?? tx.totalAmountPiastres} />
                       </span>
@@ -3581,6 +3697,7 @@ export function FinanceWorkspace({
                     )}
                     {canWriteFinance &&
                       !effectiveReadOnly &&
+                      !tx.matterArchived &&
                       tx.status === 'POSTED' &&
                       !tx.isReversed &&
                       (tx.kind === 'FEE_PAYMENT' ||
@@ -3606,6 +3723,7 @@ export function FinanceWorkspace({
                       )}
                     {canWriteFinance &&
                       !effectiveReadOnly &&
+                      !tx.matterArchived &&
                       tx.status === 'POSTED' &&
                       tx.kind !== 'REVERSAL' &&
                       !tx.isReversed && (
@@ -4019,8 +4137,10 @@ export function FinanceWorkspace({
 
       {refundingTransaction && (
         <TransactionRefundDialog
+          key={refundingTransaction.id}
           transaction={refundingTransaction}
           transactionKindLabel={TRANSACTION_KIND_LABELS[refundingTransaction.kind] || refundingTransaction.kind}
+          selectableParties={overview.selectableParties}
           returnFocusRef={refundTriggerRef}
           onClose={() => {
             setRefundingTransaction(null);
@@ -4029,7 +4149,7 @@ export function FinanceWorkspace({
           }}
           onDirtyChange={setRefundDirty}
           onPendingChange={setRefundPending}
-          onSuccess={(result: PostNonReceiptTransactionResult) => {
+          onSuccess={() => {
             setRefundingTransaction(null);
             setRefundDirty(false);
             setRefundPending(false);
@@ -4037,7 +4157,7 @@ export function FinanceWorkspace({
             setActionNotice(
               'تم ترحيل رد المبلغ الفعلي (صرف نقدي حقيقي) بنجاح مع بقاء الإيصال الأصلي ثابتاً.'
             );
-            void refreshOverview(result.matterSummary.matterId);
+            void refreshOverview(lockedMatterId || selectedMatterId);
             onDataChanged?.();
           }}
         />
@@ -4045,6 +4165,7 @@ export function FinanceWorkspace({
 
       {reversingTransaction && (
         <TransactionReversalDialog
+          key={reversingTransaction.id}
           transaction={reversingTransaction}
           transactionKindLabel={TRANSACTION_KIND_LABELS[reversingTransaction.kind] || reversingTransaction.kind}
           returnFocusRef={reversalTriggerRef}
@@ -4055,7 +4176,7 @@ export function FinanceWorkspace({
           }}
           onDirtyChange={setReversalDirty}
           onPendingChange={setReversalPending}
-          onSuccess={(result: ReverseTransactionResult) => {
+          onSuccess={() => {
             setReversingTransaction(null);
             setReversalDirty(false);
             setReversalPending(false);
@@ -4063,7 +4184,7 @@ export function FinanceWorkspace({
             setActionNotice(
               'تم عكس التسجيل الخاطئ وترحيل قيد العكس الدفتري بنجاح دون أي صرف نقدي فعلي.'
             );
-            void refreshOverview(result.originalTransaction.matterId ?? selectedMatterId);
+            void refreshOverview(lockedMatterId || selectedMatterId);
             onDataChanged?.();
           }}
         />

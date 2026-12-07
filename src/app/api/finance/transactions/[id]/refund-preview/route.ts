@@ -1,4 +1,4 @@
-﻿import { readFinanceFromRequest } from '@/modules/finance/finance-http';
+import { readFinanceFromRequest } from '@/modules/finance/finance-http';
 import { getTransactionRefundPreview } from '@/modules/finance/finance-service';
 
 export async function GET(

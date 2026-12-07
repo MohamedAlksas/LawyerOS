@@ -170,7 +170,7 @@ test.describe('T15b E2E: Actual Refunds and Fee Adjustments (S11 RTL)', () => {
     // 1. FEE_REDUCTION 500 EGP
     await section.getByTestId('adj-amount-input').fill('500');
     await section.getByTestId('adj-reason-input').fill('خصم ودي معتمد');
-    await expect(section.getByTestId('adj-effect-preview')).toContainText('أثر النقدية = ٠٫٠٠');
+    await expect(section.getByTestId('adj-effect-preview')).toContainText('أثر النقدية = 0 ج.م.');
     await section.getByTestId('submit-fee-adjustment-button').click();
     await expect(section.getByTestId('adj-success-alert')).toBeVisible();
 
@@ -265,10 +265,11 @@ test.describe('T15b E2E: Actual Refunds and Fee Adjustments (S11 RTL)', () => {
       contentType: 'image/png',
     });
 
-    // Open refund dialog and verify 200% text zoom readability + no horizontal overflow
+    // Open refund dialog and verify payee selector + 200% text zoom readability + no horizontal overflow
     await refundBtn.click();
     const dialog = page.getByTestId('transaction-refund-dialog');
     await expect(dialog).toBeVisible();
+    await expect(dialog.getByTestId('refund-payee-select')).toBeVisible();
     await dialog.getByTestId('refund-reason-input').fill('سبب استرداد مؤقت غير مرسل');
     await page.evaluate(() => {
       document.documentElement.style.fontSize = '200%';

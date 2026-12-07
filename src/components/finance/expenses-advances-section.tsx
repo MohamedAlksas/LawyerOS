@@ -1347,7 +1347,15 @@ export function ExpensesAdvancesSection({
               {openReimbursableExpenses.map((exp) => (
                 <div key={exp.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-xs">
                   <div className="min-w-0">
-                    <span className="font-bold text-[#172A35]">{exp.description}</span>{' '}
+                    <span className="font-bold text-[#172A35]">{exp.description}</span>
+                    {exp.isReversed && (
+                      <span
+                        data-testid={`expense-reversed-badge-${exp.id}`}
+                        className="text-xs font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300"
+                      >
+                        معكوس دفترياً
+                      </span>
+                    )}{' '}
                     <span className="text-[#4D606A]">(المتبقي: <EgpAmount piastres={exp.remainingPiastres} />)</span>
                   </div>
                   <input
@@ -1550,6 +1558,14 @@ export function ExpensesAdvancesSection({
                 <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-[#172A35]">{exp.description}</span>
+                    {exp.isReversed && (
+                      <span
+                        data-testid={`expense-reversed-badge-${exp.id}`}
+                        className="text-xs font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300"
+                      >
+                        معكوس دفترياً
+                      </span>
+                    )}
                     <span
                       className={`text-xs font-semibold px-2 py-0.5 rounded ${
                         exp.funding === 'LAWYER'
@@ -1582,7 +1598,13 @@ export function ExpensesAdvancesSection({
                   </div>
                   {exp.funding === 'LAWYER' && (
                     <div className="text-xs text-[#4D606A]">
-                      المتبقي للاسترداد: <EgpAmount piastres={exp.remainingPiastres} />
+                      {exp.isReversed ? (
+                        <span className="text-amber-900 font-semibold">تم عكس هذا المصروف دفترياً</span>
+                      ) : (
+                        <>
+                          المتبقي للاسترداد: <EgpAmount piastres={exp.remainingPiastres} />
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

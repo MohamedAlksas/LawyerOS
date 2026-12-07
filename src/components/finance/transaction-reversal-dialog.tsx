@@ -14,7 +14,11 @@ import {
   AccessibleDialogDescription,
   AccessibleDialogTitle,
 } from '@/components/accessible-dialog';
-import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import NextLink from 'next/link';
+import {
+  isAuthErrorResponse,
+  isUncertainMutationOutcome,
+} from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
 
 function createClientIdempotencyKey(): string {
@@ -55,6 +59,7 @@ export function TransactionReversalDialog({
   const [reason, setReason] = useState('');
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [frozenPayload, setFrozenPayload] = useState<ReverseTransactionInput | null>(null);
 
@@ -70,6 +75,19 @@ export function TransactionReversalDialog({
   useEffect(() => {
     onPendingChange?.(isSubmitting || frozenPayload !== null);
   }, [isSubmitting, frozenPayload, onPendingChange]);
+
+  const [prevTxId, setPrevTxId] = useState(transaction.id);
+  if (transaction.id !== prevTxId) {
+    setPrevTxId(transaction.id);
+    setPreviewLoading(true);
+    setPreviewError(null);
+    setPreview(null);
+    setReason('');
+    setFieldError(null);
+    setSubmitError(null);
+    setSessionExpired(false);
+    setFrozenPayload(null);
+  }
 
   useEffect(() => {
     const controller = new AbortController();
@@ -134,12 +152,24 @@ export function TransactionReversalDialog({
 
       if (!res.ok || !body) {
         const errCode = body && !body.success ? body.code : undefined;
+        if (isAuthErrorResponse(res.status, errCode)) {
+          setSessionExpired(true);
+          setFrozenPayload(payload);
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+          setSubmitError(
+            'انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس المفتاح.'
+          );
+          return;
+        }
         if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
           setFrozenPayload(payload);
           setSubmitError(
             'انتهت مهلة الاتصال أو لم يصل تأكيد من الخادم. تم حفظ مفتاح منع التكرار للمحاولة الآمنة بنفس البيانات.'
           );
           return;
+        }
+        if (body && !body.success && body.fieldErrors?.reason) {
+          setFieldError(body.fieldErrors.reason);
         }
         setFrozenPayload(null);
         setSubmitError(
@@ -174,7 +204,12 @@ export function TransactionReversalDialog({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (preview && !preview.canReverse) return;
+    if (!preview || !preview.canReverse) return;
+
+    if (frozenPayload) {
+      void executeReversal(frozenPayload);
+      return;
+    }
 
     const trimmedReason = reason.trim();
     if (!trimmedReason) {
@@ -183,7 +218,7 @@ export function TransactionReversalDialog({
       return;
     }
 
-    const payload: ReverseTransactionInput = frozenPayload ?? {
+    const payload: ReverseTransactionInput = {
       transactionId: transaction.id,
       transactionDate: transactionDate.trim() || getCairoTodayDateString(),
       reason: trimmedReason,
@@ -204,9 +239,11 @@ export function TransactionReversalDialog({
       }}
       dataTestId="transaction-reversal-dialog"
       ariaLabelledBy="transaction-reversal-dialog-title"
+      isSubmitting={isSubmitting}
+      hasPending={frozenPayload !== null}
       initialFocusRef={closeBtnRef}
       returnFocusRef={returnFocusRef}
-      contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-xl w-full p-5 sm:p-6 shadow-xl space-y-4 text-right max-h-[90vh] overflow-y-auto"
+      contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-xl p-5 sm:p-6 shadow-xl space-y-4 text-right max-h-[90vh] overflow-y-auto"
     >
       <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
         <div className="space-y-1 min-w-0">
@@ -357,17 +394,15 @@ export function TransactionReversalDialog({
           className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-2"
         >
           <p>{submitError}</p>
-          {frozenPayload && (
-            <button
-              type="button"
-              data-testid="reversal-retry-button"
-              disabled={isSubmitting}
-              onClick={() => void executeReversal(frozenPayload)}
-              className="inline-flex items-center gap-1.5 px-3 py-2 bg-red-700 hover:bg-red-800 text-white text-xs font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-red-700 focus-visible:ring-offset-2 disabled:opacity-50"
+          {sessionExpired && (
+            <NextLink
+              href="/login"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center px-3 py-2 bg-[#14566B] text-white text-xs font-bold rounded-[6px] min-h-[44px]"
             >
-              <IconRefresh className="w-4 h-4" />
-              <span>إعادة المحاولة بنفس المفتاح</span>
-            </button>
+              تسجيل الدخول في نافذة جديدة
+            </NextLink>
           )}
         </div>
       )}
@@ -384,10 +419,11 @@ export function TransactionReversalDialog({
             id="reversal-date-input"
             data-testid="reversal-date-input"
             type="date"
+            dir="ltr"
             value={transactionDate}
-            disabled={isSubmitting || Boolean(frozenPayload)}
+            disabled={isSubmitting || Boolean(frozenPayload) || previewLoading || Boolean(previewError)}
             onChange={(e) => setTransactionDate(e.target.value)}
-            className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-sm text-[#172A35] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           />
         </div>
 
@@ -405,7 +441,7 @@ export function TransactionReversalDialog({
             rows={3}
             maxLength={500}
             required
-            disabled={isSubmitting || Boolean(frozenPayload)}
+            disabled={isSubmitting || Boolean(frozenPayload) || previewLoading || Boolean(previewError)}
             value={reason}
             onChange={(e) => {
               setReason(e.target.value);
@@ -414,7 +450,7 @@ export function TransactionReversalDialog({
             placeholder="مثال: قيد مكرر بالخطأ — تم تحصيل المبلغ مرة واحدة فقط"
             aria-invalid={Boolean(fieldError)}
             aria-describedby={fieldError ? 'reversal-reason-error' : undefined}
-            className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-sm text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           />
           {fieldError && (
             <p id="reversal-reason-error" className="text-xs text-red-700 font-semibold">
@@ -424,6 +460,20 @@ export function TransactionReversalDialog({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
+          {frozenPayload && (
+            <button
+              type="button"
+              disabled={isSubmitting}
+              onClick={() => {
+                setFrozenPayload(null);
+                setSubmitError(null);
+                setSessionExpired(false);
+              }}
+              className="px-3 py-2 text-xs font-semibold text-[#4D606A] hover:text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:opacity-50"
+            >
+              إلغاء المحاولة وتعديل البيانات
+            </button>
+          )}
           <button
             type="button"
             disabled={isSubmitting}
@@ -434,13 +484,22 @@ export function TransactionReversalDialog({
           </button>
           <button
             type="submit"
-            data-testid="confirm-reverse-tx-button"
+            data-testid={frozenPayload ? 'reversal-retry-button' : 'confirm-reverse-tx-button'}
             disabled={!canSubmit}
             aria-busy={isSubmitting}
             className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
           >
-            <IconCheck className="w-4 h-4" />
-            <span>{isSubmitting ? 'جارٍ تنفيذ العكس...' : 'تأكيد عكس التسجيل الخاطئ'}</span>
+            {frozenPayload ? (
+              <>
+                <IconRefresh className="w-4 h-4" />
+                <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس المفتاح'}</span>
+              </>
+            ) : (
+              <>
+                <IconCheck className="w-4 h-4" />
+                <span>{isSubmitting ? 'جارٍ تنفيذ العكس...' : 'تأكيد عكس التسجيل الخاطئ'}</span>
+              </>
+            )}
           </button>
         </div>
       </form>

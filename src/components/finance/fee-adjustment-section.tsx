@@ -1,6 +1,7 @@
 ﻿'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import NextLink from 'next/link';
 import type {
   FeeChargeDTO,
   MatterFinanceSummaryDTO,
@@ -14,7 +15,10 @@ import {
   parseEgpToPiastres,
   piastresToEgpDecimalString,
 } from '@/lib/egp-money';
-import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
+import {
+  isAuthErrorResponse,
+  isUncertainMutationOutcome,
+} from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
 
 function createClientIdempotencyKey(): string {
@@ -31,6 +35,8 @@ function EgpReadOnly({ piastres }: { piastres: string }) {
 export interface FeeAdjustmentSectionProps {
   matterSummary: MatterFinanceSummaryDTO;
   canWriteFinance: boolean;
+  initialTodayDate?: string;
+  headingLevel?: 'h2' | 'h3';
   onSuccess: (result: PostNonReceiptTransactionResult) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
@@ -39,21 +45,27 @@ export interface FeeAdjustmentSectionProps {
 export function FeeAdjustmentSection({
   matterSummary,
   canWriteFinance,
+  initialTodayDate,
+  headingLevel = 'h3',
   onSuccess,
   onDirtyChange,
   onPendingChange,
 }: FeeAdjustmentSectionProps) {
+  const SectionHeading = headingLevel;
   const [adjustmentType, setAdjustmentType] = useState<'FEE_REDUCTION' | 'RECLASSIFY_FEE_TO_ADVANCE'>(
     'FEE_REDUCTION'
   );
   const [selectedReductionKey, setSelectedReductionKey] = useState('');
   const [selectedFeeLineKey, setSelectedFeeLineKey] = useState('');
   const [amountEgp, setAmountEgp] = useState('');
-  const [transactionDate, setTransactionDate] = useState(() => getCairoTodayDateString());
+  const [transactionDate, setTransactionDate] = useState(
+    () => initialTodayDate || getCairoTodayDateString()
+  );
   const [reason, setReason] = useState('');
   const [explicitReviewConfirmed, setExplicitReviewConfirmed] = useState(false);
 
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [sessionExpired, setSessionExpired] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [frozenPayload, setFrozenPayload] = useState<PostFeeAdjustmentInput | null>(null);
@@ -112,8 +124,11 @@ export function FeeAdjustmentSection({
           l.matterId === matterSummary.matterId &&
           l.clientMatterPartyId
         ) {
-          const lineAmt = BigInt(l.amountPiastres);
-          const cap = lineAmt < txRem ? lineAmt : txRem;
+          const lineRem =
+            l.reclassifiableRemainingPiastres !== undefined
+              ? BigInt(l.reclassifiableRemainingPiastres)
+              : BigInt(l.amountPiastres);
+          const cap = lineRem < txRem ? lineRem : txRem;
           if (cap <= 0n) continue;
           const clientMatch = matterSummary.clients.find(
             (c) => c.clientMatterPartyId === l.clientMatterPartyId
@@ -167,6 +182,7 @@ export function FeeAdjustmentSection({
     submittingRef.current = true;
     setIsSubmitting(true);
     setErrorMessage(null);
+    setSessionExpired(false);
     setSuccessMessage(null);
 
     try {
@@ -188,6 +204,15 @@ export function FeeAdjustmentSection({
 
       if (!res.ok || !body) {
         const errCode = body && !body.success ? body.code : undefined;
+        if (isAuthErrorResponse(res.status, errCode)) {
+          setSessionExpired(true);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
+          }
+          setFrozenPayload(null);
+          setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى للمتابعة.');
+          return;
+        }
         if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
           setFrozenPayload(payload);
           setErrorMessage(
@@ -316,9 +341,9 @@ export function FeeAdjustmentSection({
     >
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8EEF1]">
         <div>
-          <h3 id="fee-adjustment-section-title" className="text-base font-bold text-[#172A35]">
+          <SectionHeading id="fee-adjustment-section-title" className="text-base font-bold text-[#172A35]">
             تسوية أتعاب أو إعادة تصنيف (قيد غير نقدي)
-          </h3>
+          </SectionHeading>
           <p className="text-xs text-[#4D606A]">
             تخفيض أتعاب مستحقة أو إعادة تصنيف مبالغ محصلة إلى دفعة مقدمة — لا يترتب عليه أي صرف أو تحصيل نقدي.
           </p>
@@ -335,10 +360,15 @@ export function FeeAdjustmentSection({
             disabled={isSubmitting || frozenPayload !== null}
             onClick={() => {
               setAdjustmentType('FEE_REDUCTION');
+              setAmountEgp('');
+              setReason('');
+              setExplicitReviewConfirmed(false);
+              setFrozenPayload(null);
               setErrorMessage(null);
+              setSessionExpired(false);
               setSuccessMessage(null);
             }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[44px] ${
+            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               adjustmentType === 'FEE_REDUCTION'
                 ? 'bg-[#14566B] text-white'
                 : 'text-[#4D606A] hover:text-[#172A35]'
@@ -353,10 +383,15 @@ export function FeeAdjustmentSection({
             disabled={isSubmitting || frozenPayload !== null}
             onClick={() => {
               setAdjustmentType('RECLASSIFY_FEE_TO_ADVANCE');
+              setAmountEgp('');
+              setReason('');
+              setExplicitReviewConfirmed(false);
+              setFrozenPayload(null);
               setErrorMessage(null);
+              setSessionExpired(false);
               setSuccessMessage(null);
             }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[44px] ${
+            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'
                 ? 'bg-[#14566B] text-white'
                 : 'text-[#4D606A] hover:text-[#172A35]'
@@ -367,7 +402,7 @@ export function FeeAdjustmentSection({
         </div>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-4">
+      <form onSubmit={handleSubmit} noValidate className="space-y-4">
         {adjustmentType === 'FEE_REDUCTION' ? (
           reducibleTargets.length === 0 ? (
             <p className="text-sm text-[#4D606A] p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1]">
@@ -522,7 +557,7 @@ export function FeeAdjustmentSection({
                   disabled={isSubmitting || frozenPayload !== null}
                   value={transactionDate}
                   onChange={(e) => setTransactionDate(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                 />
               </div>
               <div className="sm:col-span-2">
@@ -536,11 +571,12 @@ export function FeeAdjustmentSection({
                   id="adj-reason"
                   data-testid="adj-reason-input"
                   type="text"
+                  maxLength={500}
                   disabled={isSubmitting || frozenPayload !== null}
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
                   placeholder="مثال: خصم ودي معتمد من المحامي..."
-                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                 />
               </div>
             </div>
@@ -551,7 +587,7 @@ export function FeeAdjustmentSection({
             >
               <p className="font-bold text-[#172A35] flex items-center gap-1.5">
                 <IconWarning className="w-4 h-4 shrink-0 text-[#14566B]" />
-                <span>معاينة الأثر الدفتري (قيد غير نقدي — أثر النقدية = ٠٫٠٠ ج.م)</span>
+                <span>معاينة الأثر الدفتري (قيد غير نقدي — أثر النقدية = {formatEgpPiastres('0')})</span>
               </p>
               {parsedAmountPiastres !== null ? (
                 adjustmentType === 'FEE_REDUCTION' ? (
@@ -576,32 +612,25 @@ export function FeeAdjustmentSection({
               )}
             </div>
 
-            {errorMessage && (
-              <div
-                role="alert"
-                data-testid="adj-error-alert"
-                className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm"
-              >
-                {errorMessage}
-              </div>
-            )}
-
-            {successMessage && (
-              <div
-                role="status"
-                data-testid="adj-success-alert"
-                className="p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm"
-              >
-                {successMessage}
-              </div>
-            )}
-
-            <div className="flex justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              {frozenPayload !== null && (
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => {
+                    setFrozenPayload(null);
+                    setErrorMessage(null);
+                  }}
+                  className="px-3 py-2 text-xs font-semibold text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] hover:bg-[#F9FBFC] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  إلغاء المحاولة وتعديل البيانات
+                </button>
+              )}
               <button
                 type="submit"
                 data-testid="submit-fee-adjustment-button"
                 disabled={isSubmitting}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-bold text-white bg-[#14566B] hover:bg-[#0F4354] rounded-[6px] min-h-[44px] disabled:opacity-50"
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-bold text-white bg-[#14566B] hover:bg-[#0F4354] rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
               >
                 {frozenPayload ? (
                   <>
@@ -617,6 +646,34 @@ export function FeeAdjustmentSection({
               </button>
             </div>
           </>
+        )}
+
+        {errorMessage && (
+          <div
+            role="alert"
+            data-testid="adj-error-alert"
+            className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm space-y-2"
+          >
+            <p>{errorMessage}</p>
+            {sessionExpired && (
+              <NextLink
+                href="/login"
+                className="inline-flex items-center px-3 py-1.5 rounded-[6px] bg-[#14566B] text-white text-xs font-semibold hover:bg-[#0F4354]"
+              >
+                تسجيل الدخول
+              </NextLink>
+            )}
+          </div>
+        )}
+
+        {successMessage && (
+          <div
+            role="status"
+            data-testid="adj-success-alert"
+            className="p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm"
+          >
+            {successMessage}
+          </div>
         )}
       </form>
     </section>

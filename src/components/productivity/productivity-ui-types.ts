@@ -49,6 +49,16 @@ export const DEADLINE_STATUS_CLASSES: Record<DeadlineStatus, string> = {
   CANCELLED: 'bg-stone-100 text-stone-700 border-stone-300',
 };
 
+export function isAuthErrorResponse(status: number, code?: string): boolean {
+  return (
+    status === 401 ||
+    code === 'UNAUTHENTICATED' ||
+    code === 'SESSION_EXPIRED' ||
+    code === 'SESSION_INACTIVE' ||
+    code === 'MFA_REQUIRED'
+  );
+}
+
 export function isUncertainMutationOutcome(code?: string): boolean {
   return !code || ['INTERNAL_ERROR', 'DATABASE_UNAVAILABLE', 'IDEMPOTENCY_CONCURRENT_CONFLICT'].includes(code);
 }
