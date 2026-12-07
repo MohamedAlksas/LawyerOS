@@ -224,6 +224,13 @@ export function ExpensesAdvancesSection({
     onPendingChange?.(isSubmitting || Boolean(frozenPayload));
   }, [isSubmitting, frozenPayload, onPendingChange]);
 
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
+    };
+  }, [onDirtyChange, onPendingChange]);
+
   const [prevMatterId, setPrevMatterId] = useState(selectedMatterId);
   if (prevMatterId !== selectedMatterId) {
     setPrevMatterId(selectedMatterId);
@@ -260,6 +267,17 @@ export function ExpensesAdvancesSection({
     return matterFiltered.filter((e) => e.clientMatterPartyId === reimbClientId);
   }, [summary?.openReimbursableExpenses, overview.openReimbursableExpenses, selectedMatterId, reimbClientId]);
 
+  const openOpeningExpensesForReimb = useMemo(() => {
+    const list = summary?.openingReceivableLines ?? overview.openingReceivableLines ?? [];
+    return list.filter(
+      (l) =>
+        l.accountType === 'EXPENSE_RECEIVABLE' &&
+        BigInt(l.remainingPiastres) > 0n &&
+        (!selectedMatterId || l.matterId === selectedMatterId) &&
+        (!reimbClientId || l.clientMatterPartyId === reimbClientId)
+    );
+  }, [summary?.openingReceivableLines, overview.openingReceivableLines, selectedMatterId, reimbClientId]);
+
   const openFeeChargesForAtf = useMemo(() => {
     const list = summary
       ? summary.charges.filter((c) => BigInt(c.remainingPiastres) > 0n)
@@ -268,6 +286,17 @@ export function ExpensesAdvancesSection({
     if (!atfClientId) return matterFiltered;
     return matterFiltered.filter((c) => c.clientMatterPartyId === atfClientId);
   }, [summary, overview.openCharges, selectedMatterId, atfClientId]);
+
+  const openOpeningFeesForAtf = useMemo(() => {
+    const list = summary?.openingReceivableLines ?? overview.openingReceivableLines ?? [];
+    return list.filter(
+      (l) =>
+        l.accountType === 'FEE_RECEIVABLE' &&
+        BigInt(l.remainingPiastres) > 0n &&
+        (!selectedMatterId || l.matterId === selectedMatterId) &&
+        (!atfClientId || l.clientMatterPartyId === atfClientId)
+    );
+  }, [summary?.openingReceivableLines, overview.openingReceivableLines, selectedMatterId, atfClientId]);
 
   const activeClientIdForTab =
     activeTab === 'expense'
@@ -560,7 +589,10 @@ export function ExpensesAdvancesSection({
       setStatusError('أدخل مبلغ الاسترداد الصحيح بالجنيه المصري.');
       return;
     }
-    const allocations: Array<{ expenseId: string; amountPiastres: string }> = [];
+    const allocations: Array<
+      | { expenseId: string; amountPiastres: string }
+      | { openingReceivableLineId: string; amountPiastres: string }
+    > = [];
     let allocSum = 0n;
     for (const exp of openReimbursableExpenses) {
       const raw = (reimbAllocInputs[exp.id] ?? '').trim();
@@ -572,6 +604,17 @@ export function ExpensesAdvancesSection({
       }
       allocSum += parsed;
       allocations.push({ expenseId: exp.id, amountPiastres: parsed.toString() });
+    }
+    for (const ol of openOpeningExpensesForReimb) {
+      const raw = (reimbAllocInputs[`opening:${ol.lineId}`] ?? '').trim();
+      if (!raw) continue;
+      const parsed = tryParseEgpSafe(raw);
+      if (!parsed) {
+        setStatusError(`قيمة السداد المدخلة للرصيد الافتتاحي "${ol.description}" غير صالحة.`);
+        return;
+      }
+      allocSum += parsed;
+      allocations.push({ openingReceivableLineId: ol.lineId, amountPiastres: parsed.toString() });
     }
     if (allocations.length === 0) {
       setStatusError('حدد مبلغ السداد على مصروف مسترد واحد على الأقل.');
@@ -621,7 +664,10 @@ export function ExpensesAdvancesSection({
       setStatusError('يجب إدخال سبب مكتوب للتحويل الصريح.');
       return;
     }
-    const allocations: Array<{ feeChargeId: string; amountPiastres: string }> = [];
+    const allocations: Array<
+      | { feeChargeId: string; amountPiastres: string }
+      | { openingReceivableLineId: string; amountPiastres: string }
+    > = [];
     let allocSum = 0n;
     for (const ch of openFeeChargesForAtf) {
       const raw = (atfAllocInputs[ch.id] ?? '').trim();
@@ -633,6 +679,17 @@ export function ExpensesAdvancesSection({
       }
       allocSum += parsed;
       allocations.push({ feeChargeId: ch.id, amountPiastres: parsed.toString() });
+    }
+    for (const ol of openOpeningFeesForAtf) {
+      const raw = (atfAllocInputs[`opening:${ol.lineId}`] ?? '').trim();
+      if (!raw) continue;
+      const parsed = tryParseEgpSafe(raw);
+      if (!parsed) {
+        setStatusError(`قيمة التحويل المدخلة للرصيد الافتتاحي "${ol.description}" غير صالحة.`);
+        return;
+      }
+      allocSum += parsed;
+      allocations.push({ openingReceivableLineId: ol.lineId, amountPiastres: parsed.toString() });
     }
     if (allocations.length === 0) {
       setStatusError('حدد قسط أتعاب واحد على الأقل لتوجيه التحويل إليه.');
@@ -1290,14 +1347,22 @@ export function ExpensesAdvancesSection({
               />
             </div>
           </div>
-          {openReimbursableExpenses.length === 0 ? (
+          {openReimbursableExpenses.length === 0 && openOpeningExpensesForReimb.length === 0 ? (
             <p className="text-xs text-[#4D606A]">لا توجد مصاريف مستردة مفتوحة لهذا الموكل حالياً.</p>
           ) : (
             <div className="space-y-2">
               {openReimbursableExpenses.map((exp) => (
                 <div key={exp.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-xs">
                   <div className="min-w-0">
-                    <span className="font-bold text-[#172A35]">{exp.description}</span>{' '}
+                    <span className="font-bold text-[#172A35]">{exp.description}</span>
+                    {exp.isReversed && (
+                      <span
+                        data-testid={`expense-reversed-badge-${exp.id}`}
+                        className="text-xs font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300"
+                      >
+                        معكوس دفترياً
+                      </span>
+                    )}{' '}
                     <span className="text-[#4D606A]">(المتبقي: <EgpAmount piastres={exp.remainingPiastres} />)</span>
                   </div>
                   <input
@@ -1309,7 +1374,28 @@ export function ExpensesAdvancesSection({
                     value={reimbAllocInputs[exp.id] ?? ''}
                     onChange={(e) => setReimbAllocInputs((prev) => ({ ...prev, [exp.id]: e.target.value }))}
                     placeholder="المبلغ المسدد (ج.م.)"
-                    className="w-40 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                  />
+                </div>
+              ))}
+              {openOpeningExpensesForReimb.map((ol) => (
+                <div key={ol.lineId} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-xs">
+                  <div className="min-w-0">
+                    <span className="font-bold text-[#172A35]">رصيد افتتاحي — {ol.description}</span>{' '}
+                    <span className="text-[#4D606A]">(المتبقي: <EgpAmount piastres={ol.remainingPiastres} />)</span>
+                  </div>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    inputMode="decimal"
+                    data-testid={`reimb-alloc-input-opening-${ol.lineId}`}
+                    aria-label={`مبلغ السداد للرصيد الافتتاحي ${ol.description}`}
+                    value={reimbAllocInputs[`opening:${ol.lineId}`] ?? ''}
+                    onChange={(e) =>
+                      setReimbAllocInputs((prev) => ({ ...prev, [`opening:${ol.lineId}`]: e.target.value }))
+                    }
+                    placeholder="المبلغ المسدد (ج.م.)"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
                   />
                 </div>
               ))}
@@ -1380,7 +1466,7 @@ export function ExpensesAdvancesSection({
             <input type="checkbox" data-testid="atf-confirm-checkbox" checked={atfConfirmed} onChange={(e) => setAtfConfirmed(e.target.checked)} className="focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]" />
             <span>أؤكد موافقة الموكل الصريحة على تحويل هذا الجزء من الدفعة المقدمة لسداد الأتعاب.</span>
           </label>
-          {openFeeChargesForAtf.length === 0 ? (
+          {openFeeChargesForAtf.length === 0 && openOpeningFeesForAtf.length === 0 ? (
             <p className="text-xs text-[#4D606A]">لا توجد أقساط أتعاب مفتوحة لهذا الموكل.</p>
           ) : (
             <div className="space-y-2">
@@ -1399,7 +1485,28 @@ export function ExpensesAdvancesSection({
                     value={atfAllocInputs[ch.id] ?? ''}
                     onChange={(e) => setAtfAllocInputs((prev) => ({ ...prev, [ch.id]: e.target.value }))}
                     placeholder="المبلغ المحول (ج.م.)"
-                    className="w-40 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                  />
+                </div>
+              ))}
+              {openOpeningFeesForAtf.map((ol) => (
+                <div key={ol.lineId} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-xs">
+                  <div>
+                    <span className="font-bold">رصيد افتتاحي — {ol.description}</span>{' '}
+                    <span className="text-[#4D606A]">(المتبقي: <EgpAmount piastres={ol.remainingPiastres} />)</span>
+                  </div>
+                  <input
+                    type="text"
+                    dir="ltr"
+                    inputMode="decimal"
+                    data-testid={`atf-alloc-input-opening-${ol.lineId}`}
+                    aria-label={`مبلغ التحويل للرصيد الافتتاحي ${ol.description}`}
+                    value={atfAllocInputs[`opening:${ol.lineId}`] ?? ''}
+                    onChange={(e) =>
+                      setAtfAllocInputs((prev) => ({ ...prev, [`opening:${ol.lineId}`]: e.target.value }))
+                    }
+                    placeholder="المبلغ المحول (ج.م.)"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
                   />
                 </div>
               ))}
@@ -1458,6 +1565,14 @@ export function ExpensesAdvancesSection({
                 <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-bold text-[#172A35]">{exp.description}</span>
+                    {exp.isReversed && (
+                      <span
+                        data-testid={`expense-reversed-badge-${exp.id}`}
+                        className="text-xs font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300"
+                      >
+                        معكوس دفترياً
+                      </span>
+                    )}
                     <span
                       className={`text-xs font-semibold px-2 py-0.5 rounded ${
                         exp.funding === 'LAWYER'
@@ -1490,7 +1605,13 @@ export function ExpensesAdvancesSection({
                   </div>
                   {exp.funding === 'LAWYER' && (
                     <div className="text-xs text-[#4D606A]">
-                      المتبقي للاسترداد: <EgpAmount piastres={exp.remainingPiastres} />
+                      {exp.isReversed ? (
+                        <span className="text-amber-900 font-semibold">تم عكس هذا المصروف دفترياً</span>
+                      ) : (
+                        <>
+                          المتبقي للاسترداد: <EgpAmount piastres={exp.remainingPiastres} />
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

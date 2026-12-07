@@ -13,6 +13,11 @@ import type {
   TransactionDTO,
 } from '@/modules/finance/finance-types';
 import { ExpensesAdvancesSection } from './expenses-advances-section';
+import { FeeAdjustmentSection } from './fee-adjustment-section';
+import { MixedReceiptSection } from './mixed-receipt-section';
+import { OpeningBalanceSection } from './opening-balance-section';
+import { TransactionRefundDialog } from './transaction-refund-dialog';
+import { TransactionReversalDialog } from './transaction-reversal-dialog';
 import {
   formatCairoDateArabic,
   formatCairoInstantArabic,
@@ -20,6 +25,7 @@ import {
 } from '@/lib/cairo-date';
 import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
 import {
+  isAuthErrorResponse,
   isUncertainMutationOutcome,
 } from '@/components/productivity/productivity-ui-types';
 import {
@@ -68,6 +74,11 @@ const TRANSACTION_KIND_LABELS: Record<string, string> = {
   ADVANCE_RECEIPT: 'استلام دفعة مقدمة (عُهدة)',
   ADVANCE_SPEND: 'صرف من الدفعة المقدمة',
   ADVANCE_TO_FEE: 'تحويل صريح من الدفعة المقدمة للأتعاب',
+  MIXED_RECEIPT: 'إيصال مجمع موزع على بنود وموكلين',
+  OPENING_BALANCE: 'رصيد افتتاحي مراجَع للانتقال',
+  REVERSAL: 'عكس قيد مالي خاطئ',
+  REFUND: 'رد مبلغ فعلي (صرف نقدي)',
+  FEE_ADJUSTMENT: 'تسوية أتعاب غير نقدية',
 };
 
 const ADMINISTRATIVE_NOTICE =
@@ -108,16 +119,6 @@ function EgpAmount({ piastres }: { piastres: bigint | string }) {
   );
 }
 
-function isAuthErrorResponse(status: number, code?: string): boolean {
-  return (
-    status === 401 ||
-    code === 'UNAUTHENTICATED' ||
-    code === 'SESSION_EXPIRED' ||
-    code === 'SESSION_INACTIVE' ||
-    code === 'MFA_REQUIRED'
-  );
-}
-
 type FinancePromptModalState =
   | { kind: 'pendingOpAlert' }
   | { kind: 'confirmMatterChange'; nextMatterId: string }
@@ -133,6 +134,8 @@ interface DraftInstallmentRow {
 
 interface FinanceWorkspaceProps {
   initialOverview: FinanceOverviewDTO;
+  initialStatement?: ClientStatementDTO | null;
+  initialPartyId?: string;
   initialTodayDate?: string;
   lockedMatterId?: string;
   isReadOnly?: boolean;
@@ -143,6 +146,8 @@ interface FinanceWorkspaceProps {
 
 export function FinanceWorkspace({
   initialOverview,
+  initialStatement = null,
+  initialPartyId,
   initialTodayDate,
   lockedMatterId,
   isReadOnly = false,
@@ -159,6 +164,11 @@ export function FinanceWorkspace({
   const [selectedMatterId, setSelectedMatterId] = useState<string>(
     lockedMatterId || initialOverview.selectedMatterSummary?.matterId || ''
   );
+  const [activePartyId, setActivePartyId] = useState<string>(
+    initialPartyId ?? initialStatement?.scope.partyId ?? ''
+  );
+  const [scopedPartyId, setScopedPartyId] = useState<string>(initialPartyId ?? '');
+  const [matterResetGen, setMatterResetGen] = useState(0);
   const [isLoadingOverview, setIsLoadingOverview] = useState(false);
   const [actionError, setActionError] = useState<React.ReactNode | null>(null);
   const [actionNotice, setActionNotice] = useState<React.ReactNode | null>(null);
@@ -208,15 +218,21 @@ export function FinanceWorkspace({
 
   // Collect fee payment state
   const firstCharge = initialOverview.openCharges[0] ?? null;
+  const firstOpeningFee =
+    initialOverview.openingReceivableLines?.find(
+      (l) => !l.matterArchived && l.accountType === 'FEE_RECEIVABLE' && BigInt(l.remainingPiastres) > 0n
+    ) ?? null;
   const initialPayMatterId =
     lockedMatterId ||
     initialOverview.selectedMatterSummary?.matterId ||
     firstCharge?.matterId ||
+    firstOpeningFee?.matterId ||
     initialOverview.selectableMatters[0]?.matterId ||
     '';
   const [payMatterId, setPayMatterId] = useState<string>(initialPayMatterId);
   const [payClientId, setPayClientId] = useState<string>(
     firstCharge?.clientMatterPartyId ||
+      firstOpeningFee?.clientMatterPartyId ||
       initialOverview.selectedMatterSummary?.clients[0]?.clientMatterPartyId ||
       initialOverview.selectableMatters.find((m) => m.matterId === initialPayMatterId)?.clients[0]
         ?.clientMatterPartyId ||
@@ -235,12 +251,31 @@ export function FinanceWorkspace({
 
   // Statement & Receipt modal state
   const [statementClientKey, setStatementClientKey] = useState<string>('');
-  const [loadedStatement, setLoadedStatement] = useState<ClientStatementDTO | null>(null);
+  const [loadedStatement, setLoadedStatement] = useState<ClientStatementDTO | null>(initialStatement);
   const [isLoadingStatement, setIsLoadingStatement] = useState(false);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptDTO | null>(null);
   const [isLoadingReceipt, setIsLoadingReceipt] = useState(false);
   const [expensesDirty, setExpensesDirty] = useState(false);
   const [expensesPending, setExpensesPending] = useState(false);
+
+  const [reversingTransaction, setReversingTransaction] = useState<TransactionDTO | null>(null);
+  const [reversalDirty, setReversalDirty] = useState(false);
+  const [reversalPending, setReversalPending] = useState(false);
+  const reversalTriggerRef = useRef<HTMLElement | null>(null);
+
+  const [refundingTransaction, setRefundingTransaction] = useState<TransactionDTO | null>(null);
+  const [refundDirty, setRefundDirty] = useState(false);
+  const [refundPending, setRefundPending] = useState(false);
+  const refundTriggerRef = useRef<HTMLElement | null>(null);
+
+  const [feeAdjDirty, setFeeAdjDirty] = useState(false);
+  const [feeAdjPending, setFeeAdjPending] = useState(false);
+
+  const [mixedDirty, setMixedDirty] = useState(false);
+  const [mixedPending, setMixedPending] = useState(false);
+
+  const [openingDirty, setOpeningDirty] = useState(false);
+  const [openingPending, setOpeningPending] = useState(false);
 
   const [prevOverviewProps, setPrevOverviewProps] = useState({ initialOverview, lockedMatterId });
   if (
@@ -320,7 +355,12 @@ export function FinanceWorkspace({
       frozenPaymentPayload !== null ||
       frozenDraftPayload !== null ||
       frozenApprovePayload !== null ||
-      expensesDirty
+      expensesDirty ||
+      reversalDirty ||
+      refundDirty ||
+      feeAdjDirty ||
+      mixedDirty ||
+      openingDirty
   );
 
   useLeaveGuard(
@@ -331,7 +371,12 @@ export function FinanceWorkspace({
       Boolean(frozenPaymentPayload) ||
       Boolean(frozenDraftPayload) ||
       Boolean(frozenApprovePayload) ||
-      expensesPending
+      expensesPending ||
+      reversalPending ||
+      refundPending ||
+      feeAdjPending ||
+      mixedPending ||
+      openingPending
   );
 
   const focusFirstErrorTarget = (errors: Record<string, string>) => {
@@ -365,7 +410,9 @@ export function FinanceWorkspace({
   const refreshOverview = async (
     matterFilter: string,
     activeStatementClientId: string | null = loadedStatement?.scope.clientMatterPartyId ?? null,
-    pageNumber: number = overview.page
+    pageNumber: number = overview.page,
+    statementPartyOverride?: string | null,
+    partyScopeOverride?: string
   ): Promise<FinanceOverviewDTO | null> => {
     overviewAbortRef.current?.abort();
     const controller = new AbortController();
@@ -376,6 +423,9 @@ export function FinanceWorkspace({
     try {
       const searchParams = new URLSearchParams();
       if (matterFilter) searchParams.set('matterId', matterFilter);
+      const effectivePartyScope =
+        partyScopeOverride !== undefined ? partyScopeOverride : scopedPartyId;
+      if (effectivePartyScope) searchParams.set('partyId', effectivePartyScope);
       if (pageNumber > 1) searchParams.set('page', String(pageNumber));
       const qs = searchParams.toString() ? `?${searchParams.toString()}` : '';
       const res = await fetch(`/api/finance${qs}`, { cache: 'no-store', signal: controller.signal });
@@ -401,24 +451,45 @@ export function FinanceWorkspace({
           (next.selectableMatters.some((m) => m.matterId === payMatterIdRef.current) ||
             next.selectedMatterSummary?.matterId === payMatterIdRef.current);
         if (!payInSelectable) {
-          const fallbackMatter = next.openCharges[0]?.matterId || next.selectableMatters[0]?.matterId || '';
+          const fallbackOpening = next.openingReceivableLines?.find(
+            (l) => !l.matterArchived && l.accountType === 'FEE_RECEIVABLE' && BigInt(l.remainingPiastres) > 0n
+          );
+          const fallbackMatter =
+            next.openCharges[0]?.matterId ||
+            fallbackOpening?.matterId ||
+            next.selectableMatters[0]?.matterId ||
+            '';
           const fallbackClient =
             next.openCharges[0]?.clientMatterPartyId ||
+            fallbackOpening?.clientMatterPartyId ||
             next.selectableMatters.find((m) => m.matterId === fallbackMatter)?.clients[0]?.clientMatterPartyId ||
             '';
           setPayMatterId(fallbackMatter);
           setPayClientId(fallbackClient);
         }
       }
-      if (activeStatementClientId) {
+      const effectiveStatementPartyId =
+        statementPartyOverride !== undefined
+          ? statementPartyOverride
+          : loadedStatement?.scope.partyId ?? null;
+      if (activeStatementClientId || effectiveStatementPartyId) {
         statementAbortRef.current?.abort();
         const stmtController = new AbortController();
         statementAbortRef.current = stmtController;
         const stmtGen = ++statementGenRef.current;
         setIsLoadingStatement(true);
         try {
+          const stmtQs = new URLSearchParams();
+          if (activeStatementClientId) {
+            stmtQs.set('clientMatterPartyId', activeStatementClientId);
+          } else if (effectiveStatementPartyId) {
+            stmtQs.set('partyId', effectiveStatementPartyId);
+            if (loadedStatement?.scope.matterId) {
+              stmtQs.set('matterId', loadedStatement.scope.matterId);
+            }
+          }
           const stmtRes = await fetch(
-            `/api/finance/statement?clientMatterPartyId=${encodeURIComponent(activeStatementClientId)}`,
+            `/api/finance/statement?${stmtQs.toString()}`,
             { cache: 'no-store', signal: stmtController.signal }
           );
           const stmtJson = await stmtRes.json().catch(() => null);
@@ -428,6 +499,7 @@ export function FinanceWorkspace({
             setSessionExpired(true);
             setLoadedStatement(null);
             setStatementClientKey('');
+            setActivePartyId('');
             window.dispatchEvent(new Event('lawoffice:recheck-session'));
             setActionError('انتهت الجلسة أثناء تحديث كشف الحساب. يرجى تسجيل الدخول في نافذة جديدة.');
             return next;
@@ -437,6 +509,7 @@ export function FinanceWorkspace({
           } else {
             setLoadedStatement(null);
             setStatementClientKey('');
+            setActivePartyId('');
             setActionError(stmtJson?.error || 'تعذر تحديث كشف حساب الموكل.');
           }
         } finally {
@@ -497,6 +570,10 @@ export function FinanceWorkspace({
   const allOpenCharges: FeeChargeDTO[] = summary
     ? summary.charges.filter((c) => BigInt(c.remainingPiastres) > 0n)
     : overview.openCharges;
+  const allOpenOpeningFeeLines = (summary?.openingReceivableLines ?? overview.openingReceivableLines ?? []).filter(
+    (l) => !l.matterArchived && l.accountType === 'FEE_RECEIVABLE' && BigInt(l.remainingPiastres) > 0n
+  );
+  const hasAnyOpenFeeTarget = allOpenCharges.length > 0 || allOpenOpeningFeeLines.length > 0;
   const transactions: TransactionDTO[] = summary ? summary.transactions : overview.recentTransactions;
 
   const effectivePayMatterId = lockedMatterId || payMatterId;
@@ -506,6 +583,7 @@ export function FinanceWorkspace({
     (summary && summary.matterId === effectivePayMatterId ? summary.clients : []);
   const defaultPayClientId =
     allOpenCharges.find((c) => c.matterId === effectivePayMatterId)?.clientMatterPartyId ||
+    allOpenOpeningFeeLines.find((l) => l.matterId === effectivePayMatterId)?.clientMatterPartyId ||
     payMatterClients[0]?.clientMatterPartyId ||
     '';
   const effectivePayClientId =
@@ -520,6 +598,17 @@ export function FinanceWorkspace({
           (c) =>
             c.matterId === effectivePayMatterId &&
             c.clientMatterPartyId === effectivePayClientId
+        )
+      : [];
+  const payEligibleOpeningFeeLines =
+    effectivePayMatterId && effectivePayClientId
+      ? (summary?.openingReceivableLines ?? overview.openingReceivableLines ?? []).filter(
+          (l) =>
+            !l.matterArchived &&
+            l.accountType === 'FEE_RECEIVABLE' &&
+            BigInt(l.remainingPiastres) > 0n &&
+            l.matterId === effectivePayMatterId &&
+            l.clientMatterPartyId === effectivePayClientId
         )
       : [];
 
@@ -933,7 +1022,11 @@ export function FinanceWorkspace({
   const parsedPaymentAmount = tryParseEgpToPiastres(payAmountEgp);
   const invalidAllocationChargeIds: string[] = [];
   const overAllocatedChargeIds: string[] = [];
-  const resolvedAllocations: Array<{ feeChargeId: string; amountPiastres: bigint }> = [];
+  const resolvedAllocations: Array<{
+    feeChargeId?: string;
+    openingReceivableLineId?: string;
+    amountPiastres: bigint;
+  }> = [];
   let hasExplicitAllocationInput = false;
 
   for (const ch of payEligibleCharges) {
@@ -952,8 +1045,26 @@ export function FinanceWorkspace({
     }
   }
 
+  for (const ol of payEligibleOpeningFeeLines) {
+    const allocKey = `opening-${ol.lineId}`;
+    const rawAlloc = chargeAllocations[allocKey];
+    if (rawAlloc !== undefined && rawAlloc.trim() !== '') {
+      hasExplicitAllocationInput = true;
+      const parsedAlloc = tryParseEgpToPiastres(rawAlloc);
+      if (!parsedAlloc) {
+        invalidAllocationChargeIds.push(allocKey);
+      } else {
+        resolvedAllocations.push({ openingReceivableLineId: ol.lineId, amountPiastres: parsedAlloc });
+        if (parsedAlloc > BigInt(ol.remainingPiastres)) {
+          overAllocatedChargeIds.push(allocKey);
+        }
+      }
+    }
+  }
+
   if (
     payEligibleCharges.length === 1 &&
+    payEligibleOpeningFeeLines.length === 0 &&
     !(payEligibleCharges[0].id in chargeAllocations) &&
     payAmountEgp.trim() !== '' &&
     parsedPaymentAmount !== null
@@ -966,13 +1077,27 @@ export function FinanceWorkspace({
     if (parsedPaymentAmount > BigInt(singleCh.remainingPiastres)) {
       overAllocatedChargeIds.push(singleCh.id);
     }
+  } else if (
+    payEligibleCharges.length === 0 &&
+    payEligibleOpeningFeeLines.length === 1 &&
+    !(`opening-${payEligibleOpeningFeeLines[0].lineId}` in chargeAllocations) &&
+    payAmountEgp.trim() !== '' &&
+    parsedPaymentAmount !== null
+  ) {
+    const singleOl = payEligibleOpeningFeeLines[0];
+    resolvedAllocations.push({
+      openingReceivableLineId: singleOl.lineId,
+      amountPiastres: parsedPaymentAmount,
+    });
+    if (parsedPaymentAmount > BigInt(singleOl.remainingPiastres)) {
+      overAllocatedChargeIds.push(`opening-${singleOl.lineId}`);
+    }
   }
 
   const effectiveAllocTotal = resolvedAllocations.reduce((acc, a) => acc + a.amountPiastres, 0n);
-  const totalEligibleDue = payEligibleCharges.reduce(
-    (acc, ch) => acc + BigInt(ch.remainingPiastres),
-    0n
-  );
+  const totalEligibleDue =
+    payEligibleCharges.reduce((acc, ch) => acc + BigInt(ch.remainingPiastres), 0n) +
+    payEligibleOpeningFeeLines.reduce((acc, ol) => acc + BigInt(ol.remainingPiastres), 0n);
   const previewRemainingAfter =
     parsedPaymentAmount !== null ? totalEligibleDue - parsedPaymentAmount : null;
 
@@ -1108,10 +1233,14 @@ export function FinanceWorkspace({
       return;
     }
 
-    if (payEligibleCharges.length === 0 || resolvedAllocations.length === 0) {
+    if ((payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 0) || resolvedAllocations.length === 0) {
       setSessionExpired(false);
       setActionError('يرجى تحديد البند أو القسط المخصص له هذه الدفعة.');
-      const firstAllocId = payEligibleCharges[0] ? `alloc-${payEligibleCharges[0].id}` : null;
+      const firstAllocId = payEligibleCharges[0]
+        ? `alloc-${payEligibleCharges[0].id}`
+        : payEligibleOpeningFeeLines[0]
+          ? `alloc-opening-${payEligibleOpeningFeeLines[0].lineId}`
+          : null;
       focusFirstErrorTarget(
         firstAllocId
           ? { [firstAllocId]: 'alloc', 'pay-amount-egp-input': 'amount' }
@@ -1142,7 +1271,9 @@ export function FinanceWorkspace({
       reference: payReference.trim() || null,
       description: payDescription.trim() || 'تحصيل دفعة أتعاب محاماة',
       allocations: resolvedAllocations.map((a) => ({
-        feeChargeId: a.feeChargeId,
+        ...(a.feeChargeId
+          ? { feeChargeId: a.feeChargeId }
+          : { openingReceivableLineId: a.openingReceivableLineId }),
         amountPiastres: a.amountPiastres.toString(),
       })),
       idempotencyKey: paymentIdempotencyKey,
@@ -1198,6 +1329,7 @@ export function FinanceWorkspace({
     statementAbortRef.current?.abort();
     const gen = ++statementGenRef.current;
     setStatementClientKey(clientMatterPartyId);
+    setActivePartyId('');
     if (!clientMatterPartyId) {
       setLoadedStatement(null);
       setIsLoadingStatement(false);
@@ -1244,10 +1376,65 @@ export function FinanceWorkspace({
     }
   };
 
+  const handleLoadPartyStatement = async (partyId: string) => {
+    statementAbortRef.current?.abort();
+    const gen = ++statementGenRef.current;
+    setActivePartyId(partyId);
+    setStatementClientKey('');
+    if (!partyId) {
+      setLoadedStatement(null);
+      setIsLoadingStatement(false);
+      return;
+    }
+    const controller = new AbortController();
+    statementAbortRef.current = controller;
+    setIsLoadingStatement(true);
+    setActionError(null);
+    try {
+      const res = await fetch(
+        `/api/finance/statement?partyId=${encodeURIComponent(partyId)}`,
+        { cache: 'no-store', signal: controller.signal }
+      );
+      const json = await res.json().catch(() => null);
+      if (controller.signal.aborted || gen !== statementGenRef.current) return;
+
+      if (isAuthErrorResponse(res.status, json?.code)) {
+        setSessionExpired(true);
+        setLoadedStatement(null);
+        setActivePartyId('');
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        setActionError('انتهت الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة.');
+        return;
+      }
+      if (!res.ok || !json?.success) {
+        setLoadedStatement(null);
+        setActivePartyId('');
+        setActionError(json?.error || 'تعذر تحميل كشف حساب الموكل الموحد.');
+        return;
+      }
+      setSessionExpired(false);
+      setLoadedStatement(json.data as ClientStatementDTO);
+    } catch {
+      if (!controller.signal.aborted && gen === statementGenRef.current) {
+        setLoadedStatement(null);
+        setActivePartyId('');
+        setActionError('تعذر الاتصال لتحميل كشف حساب الموكل الموحد.');
+      }
+    } finally {
+      if (gen === statementGenRef.current) {
+        setIsLoadingStatement(false);
+      }
+    }
+  };
+
   const applyMatterFilterChange = (nextId: string) => {
+    statementAbortRef.current?.abort();
+    statementGenRef.current += 1;
+    setIsLoadingStatement(false);
     setSessionExpired(false);
     setSelectedMatterId(nextId);
     setStatementClientKey('');
+    setActivePartyId('');
     setLoadedStatement(null);
     setChargeAllocations({});
     setApprovingAgreementId(null);
@@ -1259,6 +1446,11 @@ export function FinanceWorkspace({
       setFieldErrors({});
       setActionError(null);
       setActionNotice(null);
+      setFeeAdjDirty(false);
+      setMixedDirty(false);
+      setOpeningDirty(false);
+      setExpensesDirty(false);
+      setMatterResetGen((g) => g + 1);
     }
     if (nextId) {
       setPayMatterId(nextId);
@@ -1275,9 +1467,17 @@ export function FinanceWorkspace({
       }
     } else {
       const activeMatters = overview.selectableMatters;
-      const fallbackPayMatterId = overview.openCharges[0]?.matterId || activeMatters[0]?.matterId || '';
+      const fallbackOpening = overview.openingReceivableLines?.find(
+        (l) => !l.matterArchived && l.accountType === 'FEE_RECEIVABLE' && BigInt(l.remainingPiastres) > 0n
+      );
+      const fallbackPayMatterId =
+        overview.openCharges[0]?.matterId ||
+        fallbackOpening?.matterId ||
+        activeMatters[0]?.matterId ||
+        '';
       const fallbackPayClientId =
         overview.openCharges[0]?.clientMatterPartyId ||
+        fallbackOpening?.clientMatterPartyId ||
         activeMatters.find((item) => item.matterId === fallbackPayMatterId)?.clients[0]?.clientMatterPartyId ||
         '';
       setPayMatterId(fallbackPayMatterId);
@@ -1290,7 +1490,7 @@ export function FinanceWorkspace({
         setDraftClientTouched(false);
       }
     }
-    void refreshOverview(nextId, null, 1);
+    void refreshOverview(nextId, null, 1, null);
   };
 
   return (
@@ -1311,7 +1511,10 @@ export function FinanceWorkspace({
                   frozenPaymentPayload !== null ||
                   frozenDraftPayload !== null ||
                   frozenApprovePayload !== null ||
-                  expensesPending
+                  expensesPending ||
+                  feeAdjPending ||
+                  mixedPending ||
+                  openingPending
                 ) {
                   promptReturnFocusRef.current = e.currentTarget;
                   setPromptModal({ kind: 'pendingOpAlert' });
@@ -1326,13 +1529,46 @@ export function FinanceWorkspace({
               }}
               className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
             >
-              <option value="">كل الملفات النشطة</option>
+              <option value="">كل الملفات (تشمل مديونيات المؤرشفة)</option>
               {matterOptions.map((m) => (
                 <option key={m.matterId} value={m.matterId}>
                   {m.fileCode} — {m.title}
+                  {m.status === 'ARCHIVED' ? ' (مؤرشف)' : ''}
                 </option>
               ))}
             </select>
+            {scopedPartyId && (
+              <div
+                data-testid="finance-party-scope-banner"
+                className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-[6px] bg-[#E9F2F5] border border-[#14566B]/30 text-xs sm:text-sm text-[#172A35]"
+              >
+                <span>
+                  نطاق الطرف:{' '}
+                  <strong>
+                    {overview.selectableParties?.find((p) => p.id === scopedPartyId)?.name ??
+                      loadedStatement?.scope.partyName ??
+                      'طرف محدد'}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  data-testid="clear-party-scope-button"
+                  onClick={() => {
+                    statementAbortRef.current?.abort();
+                    statementGenRef.current += 1;
+                    setIsLoadingStatement(false);
+                    setScopedPartyId('');
+                    setActivePartyId('');
+                    setStatementClientKey('');
+                    setLoadedStatement(null);
+                    void refreshOverview(selectedMatterId, null, 1, null, '');
+                  }}
+                  className="px-2.5 py-1 min-h-[44px] rounded-[6px] bg-white border border-[#14566B]/30 text-[#14566B] font-semibold hover:bg-[#F2F7F9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                >
+                  عرض كل القضايا
+                </button>
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -1412,7 +1648,7 @@ export function FinanceWorkspace({
         </div>
       )}
 
-      {frozenPaymentPayload && !(canWriteFinance && !effectiveReadOnly && allOpenCharges.length > 0) && (
+      {frozenPaymentPayload && !(canWriteFinance && !effectiveReadOnly && hasAnyOpenFeeTarget) && (
         <div
           role="status"
           data-testid="frozen-payment-fallback-banner"
@@ -1627,7 +1863,7 @@ export function FinanceWorkspace({
             <EgpAmount piastres={activeTotals.recordedCashNetPiastres} />
           </p>
           <p className="text-xs text-[#4D606A] leading-relaxed">
-            صافي الحركات النقدية المسجلة بالنظام فقط (تحصيل أتعاب + استرداد مصاريف + عُهد مستلمة − مصاريف منصرفة). مصاريف تشغيل المكتب مستبعدة.
+            صافي الحركات النقدية المسجلة بالنظام فقط (تحصيل أتعاب + استرداد مصاريف + دفعات مقدمة مستلمة − مصاريف منصرفة − ردود نقدية فعلية). مصاريف تشغيل المكتب والأرصدة الافتتاحية والتسويات غير النقدية مستبعدة.
           </p>
         </div>
       </section>
@@ -2024,6 +2260,14 @@ export function FinanceWorkspace({
                       >
                         {AGREEMENT_STATUS_LABELS[ag.status]}
                       </span>
+                      {ag.isReversed && (
+                        <span
+                          data-testid={`agreement-reversed-${ag.id}`}
+                          className="text-xs font-bold px-2 py-0.5 rounded border bg-rose-50 text-rose-800 border-rose-200"
+                        >
+                          معكوس دفترياً
+                        </span>
+                      )}
                     </div>
                     <p className="text-sm text-[#4D606A] [overflow-wrap:anywhere]">
                       <span>الملف: <bdi dir="ltr">{ag.matterFileCode}</bdi></span>
@@ -2382,7 +2626,7 @@ export function FinanceWorkspace({
             </p>
           </div>
 
-          {allOpenCharges.length === 0 ? (
+          {!hasAnyOpenFeeTarget ? (
             <p className="text-sm text-[#4D606A]">
               لا توجد بنود أتعاب مستحقة مفتوحة للتحصيل حالياً. اعتمد اتفاق أتعاب أولاً.
             </p>
@@ -2644,71 +2888,126 @@ export function FinanceWorkspace({
                   توزيع الدفعة على بنود الأتعاب المستحقة (إجمالي المفتوح للموكل:{' '}
                   <EgpAmount piastres={totalEligibleDue} />):
                 </span>
-                {payEligibleCharges.length === 0 ? (
+                {payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 0 ? (
                   <p className="text-sm text-[#4D606A] py-1" data-testid="pay-eligible-charges-empty">
                     لا توجد بنود أتعاب مستحقة مفتوحة للملف والموكل المحددين.
                   </p>
                 ) : (
-                  payEligibleCharges.map((ch, idx) => (
-                    <div
-                      key={ch.id}
-                      className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-sm"
-                    >
-                      <div className="min-w-0 max-w-full">
-                        <span className="font-semibold text-[#172A35] block [overflow-wrap:anywhere]">
-                          قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
-                        </span>
-                        <span className="text-[#4D606A]">
-                          المتبقي: <EgpAmount piastres={ch.remainingPiastres} />
-                          {ch.dueDate && (
-                            <>
-                              <span aria-hidden="true"> • </span>
-                              <span>استحقاق: {formatCairoDateArabic(ch.dueDate)}</span>
-                            </>
+                  <>
+                    {payEligibleCharges.map((ch, idx) => (
+                      <div
+                        key={ch.id}
+                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-sm"
+                      >
+                        <div className="min-w-0 max-w-full">
+                          <span className="font-semibold text-[#172A35] block [overflow-wrap:anywhere]">
+                            قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
+                          </span>
+                          <span className="text-[#4D606A]">
+                            المتبقي: <EgpAmount piastres={ch.remainingPiastres} />
+                            {ch.dueDate && (
+                              <>
+                                <span aria-hidden="true"> • </span>
+                                <span>استحقاق: {formatCairoDateArabic(ch.dueDate)}</span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        <div className="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto min-w-0 max-w-full">
+                          <label htmlFor={`alloc-${ch.id}`} className="sr-only">
+                            مبلغ التوزيع للبند {ch.description}
+                          </label>
+                          <input
+                            id={`alloc-${ch.id}`}
+                            data-testid={`allocation-amount-${idx}`}
+                            type="text"
+                            dir="ltr"
+                            inputMode="decimal"
+                            disabled={isPostingPayment || Boolean(frozenPaymentPayload)}
+                            value={
+                              ch.id in chargeAllocations
+                                ? chargeAllocations[ch.id]
+                                : payEligibleCharges.length === 1 && payEligibleOpeningFeeLines.length === 0
+                                ? payAmountEgp
+                                : ''
+                            }
+                            aria-invalid={Boolean(fieldErrors[`alloc-${ch.id}`])}
+                            aria-describedby={fieldErrors[`alloc-${ch.id}`] ? `alloc-${ch.id}-error` : undefined}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setChargeAllocations((prev) => ({ ...prev, [ch.id]: val }));
+                            }}
+                            placeholder="0"
+                            className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                          />
+                          {fieldErrors[`alloc-${ch.id}`] && (
+                            <p id={`alloc-${ch.id}-error`} className="text-xs text-[#A4262C]">
+                              {fieldErrors[`alloc-${ch.id}`]}
+                            </p>
                           )}
-                        </span>
+                        </div>
                       </div>
-                      <div className="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto min-w-0 max-w-full">
-                        <label htmlFor={`alloc-${ch.id}`} className="sr-only">
-                          مبلغ التوزيع للبند {ch.description}
-                        </label>
-                        <input
-                          id={`alloc-${ch.id}`}
-                          data-testid={`allocation-amount-${idx}`}
-                          type="text"
-                          dir="ltr"
-                          inputMode="decimal"
-                          disabled={isPostingPayment || Boolean(frozenPaymentPayload)}
-                          value={
-                            ch.id in chargeAllocations
-                              ? chargeAllocations[ch.id]
-                              : payEligibleCharges.length === 1
-                              ? payAmountEgp
-                              : ''
-                          }
-                          aria-invalid={Boolean(fieldErrors[`alloc-${ch.id}`])}
-                          aria-describedby={fieldErrors[`alloc-${ch.id}`] ? `alloc-${ch.id}-error` : undefined}
-                          onChange={(e) => {
-                            const val = e.target.value;
-                            setChargeAllocations((prev) => ({ ...prev, [ch.id]: val }));
-                          }}
-                          placeholder="0"
-                          className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
-                        />
-                        {fieldErrors[`alloc-${ch.id}`] && (
-                          <p id={`alloc-${ch.id}-error`} className="text-xs text-[#A4262C]">
-                            {fieldErrors[`alloc-${ch.id}`]}
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  ))
+                    ))}
+                    {payEligibleOpeningFeeLines.map((ol, idx) => {
+                      const allocKey = `opening-${ol.lineId}`;
+                      return (
+                        <div
+                          key={ol.lineId}
+                          className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-sm"
+                        >
+                          <div className="min-w-0 max-w-full">
+                            <span className="font-semibold text-[#172A35] block [overflow-wrap:anywhere]">
+                              رصيد افتتاحي: {ol.description}
+                            </span>
+                            <span className="text-[#4D606A]">
+                              المتبقي: <EgpAmount piastres={ol.remainingPiastres} />
+                            </span>
+                          </div>
+                          <div className="flex flex-col items-stretch sm:items-end gap-1 w-full sm:w-auto min-w-0 max-w-full">
+                            <label htmlFor={`alloc-opening-${ol.lineId}`} className="sr-only">
+                              مبلغ التوزيع للرصيد الافتتاحي {ol.description}
+                            </label>
+                            <input
+                              id={`alloc-opening-${ol.lineId}`}
+                              data-testid={`allocation-opening-amount-${idx}`}
+                              type="text"
+                              dir="ltr"
+                              inputMode="decimal"
+                              disabled={isPostingPayment || Boolean(frozenPaymentPayload)}
+                              value={
+                                allocKey in chargeAllocations
+                                  ? chargeAllocations[allocKey]
+                                  : payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 1
+                                  ? payAmountEgp
+                                  : ''
+                              }
+                              aria-invalid={Boolean(fieldErrors[`alloc-${allocKey}`])}
+                              aria-describedby={
+                                fieldErrors[`alloc-${allocKey}`] ? `alloc-${allocKey}-error` : undefined
+                              }
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setChargeAllocations((prev) => ({ ...prev, [allocKey]: val }));
+                              }}
+                              placeholder="0"
+                              className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                            />
+                            {fieldErrors[`alloc-${allocKey}`] && (
+                              <p id={`alloc-${allocKey}-error`} className="text-xs text-[#A4262C]">
+                                {fieldErrors[`alloc-${allocKey}`]}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </>
                 )}
               </div>
 
               {/* Mandatory Live Arabic Pre-Save Confirmation Preview */}
               {(parsedPaymentAmount !== null ||
-                payEligibleCharges.length === 0 ||
+                (payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 0) ||
                 invalidAllocationChargeIds.length > 0 ||
                 overAllocatedChargeIds.length > 0 ||
                 hasExplicitAllocationInput) && (
@@ -2719,7 +3018,7 @@ export function FinanceWorkspace({
                   data-testid="finance-presave-preview"
                   className="p-3.5 bg-teal-50 border border-[#14566B]/30 rounded-[6px] text-sm font-bold text-[#14566B]"
                 >
-                  {payEligibleCharges.length === 0 ? (
+                  {payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 0 ? (
                     <span className="text-[#7A4A00]">
                       تنبيه: لا توجد بنود أتعاب مفتوحة للتوزيع للملف والموكل المحددين.
                     </span>
@@ -2800,33 +3099,129 @@ export function FinanceWorkspace({
         }}
       />
 
-      {/* 4. Single-Client Statement View */}
+      {/* 3c. Fee Adjustments & Noncash Reclassifications (T15b) */}
+      {summary && (
+        <FeeAdjustmentSection
+          key={`fee-adj-${summary.matterId}-${matterResetGen}`}
+          matterSummary={summary}
+          canWriteFinance={canWriteFinance && !effectiveReadOnly}
+          initialTodayDate={defaultDate}
+          headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
+          onDirtyChange={setFeeAdjDirty}
+          onPendingChange={setFeeAdjPending}
+          onSuccess={() => {
+            setActionError(null);
+            void refreshOverview(lockedMatterId || selectedMatterId);
+            onDataChanged?.();
+          }}
+        />
+      )}
+
+      {/* 3d. Multi-Client Mixed Receipt & Restricted Opening Balances (T15c) */}
+      {!effectiveReadOnly && canWriteFinance && (
+        <div className="space-y-6 print:hidden">
+          <MixedReceiptSection
+            key={`mixed-${lockedMatterId || 'all'}-${matterResetGen}`}
+            selectableMatters={overview.selectableMatters}
+            selectableParties={overview.selectableParties}
+            openCharges={overview.openCharges}
+            openReimbursableExpenses={overview.openReimbursableExpenses}
+            openingReceivableLines={overview.openingReceivableLines}
+            canWriteFinance={canWriteFinance}
+            isFiltered={Boolean(lockedMatterId || selectedMatterId)}
+            headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
+            initialTodayDate={defaultDate}
+            defaultMatterId={lockedMatterId || selectedMatterId || undefined}
+            lockedMatterId={lockedMatterId}
+            onDirtyChange={setMixedDirty}
+            onPendingChange={setMixedPending}
+            onSuccess={(result) => {
+              if (result.receipt) {
+                receiptGenRef.current += 1;
+                setActiveReceipt(result.receipt);
+              }
+              void refreshOverview(lockedMatterId || selectedMatterId);
+              onDataChanged?.();
+            }}
+          />
+
+          <OpeningBalanceSection
+            key={`opening-${lockedMatterId || selectedMatterId}-${matterResetGen}`}
+            selectableMatters={overview.selectableMatters}
+            canWriteFinance={canWriteFinance}
+            initialTodayDate={defaultDate}
+            defaultMatterId={selectedMatterId || undefined}
+            lockedMatterId={lockedMatterId}
+            headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
+            onDirtyChange={setOpeningDirty}
+            onPendingChange={setOpeningPending}
+            onSuccess={() => {
+              setActionError(null);
+              void refreshOverview(lockedMatterId || selectedMatterId);
+              onDataChanged?.();
+            }}
+          />
+        </div>
+      )}
+
+      {/* 4. Single-Client & Consolidated Statement View */}
       <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
           <SectionHeading className="text-base font-bold text-[#172A35]">
             كشف حساب الموكل
           </SectionHeading>
-          {summary && summary.clients.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full print:hidden">
-              <label htmlFor="statement-client-select" className="text-sm font-semibold text-[#4D606A]">
-                اختر الموكل:
-              </label>
-              <select
-                id="statement-client-select"
-                data-testid="statement-client-select"
-                value={statementClientKey}
-                onChange={(e) => void handleLoadClientStatement(e.target.value)}
-                className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
-              >
-                <option value="">-- عرض كشف موكل محدد --</option>
-                {summary.clients.map((cl) => (
-                  <option key={cl.clientMatterPartyId} value={cl.clientMatterPartyId}>
-                    {cl.partyName}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full print:hidden">
+            {summary && summary.clients.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+                <label htmlFor="statement-client-select" className="text-sm font-semibold text-[#4D606A]">
+                  اختر الموكل:
+                </label>
+                <select
+                  id="statement-client-select"
+                  data-testid="statement-client-select"
+                  value={statementClientKey}
+                  onChange={(e) => void handleLoadClientStatement(e.target.value)}
+                  className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  <option value="">-- عرض كشف موكل محدد --</option>
+                  {summary.clients.map((cl) => (
+                    <option key={cl.clientMatterPartyId} value={cl.clientMatterPartyId}>
+                      {cl.partyName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            {!lockedMatterId && (overview.selectableParties?.length ?? 0) > 0 && (
+              <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
+                <label htmlFor="statement-party-select" className="text-sm font-semibold text-[#4D606A]">
+                  كشف موكل موحد:
+                </label>
+                <select
+                  id="statement-party-select"
+                  data-testid="statement-party-select"
+                  value={activePartyId}
+                  onChange={(e) => void handleLoadPartyStatement(e.target.value)}
+                  className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  <option value="">-- كشف موحد عبر الملفات --</option>
+                  {(overview.selectableParties ?? []).map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                  {loadedStatement?.scope.partyId &&
+                    !(overview.selectableParties ?? []).some(
+                      (p) => p.id === loadedStatement.scope.partyId
+                    ) && (
+                      <option value={loadedStatement.scope.partyId}>
+                        {loadedStatement.scope.partyName || 'موكل'} (مؤرشف)
+                      </option>
+                    )}
+                </select>
+              </div>
+            )}
+          </div>
         </div>
 
         {isLoadingStatement && (
@@ -2851,8 +3246,12 @@ export function FinanceWorkspace({
                 type="button"
                 data-testid="close-client-statement-button"
                 onClick={() => {
+                  statementAbortRef.current?.abort();
+                  statementGenRef.current += 1;
+                  setIsLoadingStatement(false);
                   setLoadedStatement(null);
                   setStatementClientKey('');
+                  setActivePartyId('');
                 }}
                 className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] border border-[#D5DFE3] text-[#14566B] text-sm font-semibold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
               >
@@ -2864,7 +3263,12 @@ export function FinanceWorkspace({
                 إجمالي الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesChargedPiastres} /></strong>
               </div>
               <div>
-                المحصل من الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesCollectedPiastres} /></strong>
+                التحصيل النقدي للأتعاب: <strong><EgpAmount piastres={loadedStatement.feesCashCollectedPiastres} /></strong>
+                {BigInt(loadedStatement.feesSettledFromAdvancePiastres || '0') > 0n && (
+                  <span className="block text-xs text-[#4D606A]">
+                    محوّل من الدفعة المقدمة: <EgpAmount piastres={loadedStatement.feesSettledFromAdvancePiastres} />
+                  </span>
+                )}
               </div>
               <div>
                 باقي الأتعاب: <strong><EgpAmount piastres={loadedStatement.feesDuePiastres} /></strong>
@@ -2876,6 +3280,95 @@ export function FinanceWorkspace({
                 الدفعة المقدمة المتاحة: <strong><EgpAmount piastres={loadedStatement.advanceAvailablePiastres} /></strong>
               </div>
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2 border-t border-[#E8EEF1] text-xs text-[#4D606A]">
+              <div>
+                أتعاب افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingFeesPiastres} /></strong>
+              </div>
+              <div>
+                مصاريف افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingExpensesPiastres} /></strong>
+              </div>
+              <div>
+                دفعات مقدمة افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingAdvancesPiastres} /></strong>
+              </div>
+              <div>
+                إجمالي المبالغ المستردة فعلياً:{' '}
+                <strong className="text-[#172A35]">
+                  <EgpAmount piastres={loadedStatement.refundsTotalPiastres} />
+                </strong>
+              </div>
+              <div>
+                إجمالي تخفيضات الأتعاب غير النقدية:{' '}
+                <strong className="text-[#172A35]">
+                  <EgpAmount piastres={loadedStatement.feeReductionsPiastres} />
+                </strong>
+              </div>
+              <div>
+                صافي النقدية المسجلة للموكل:{' '}
+                <strong className="text-[#172A35]">
+                  <EgpAmount piastres={loadedStatement.recordedCashNetPiastres} />
+                </strong>
+              </div>
+            </div>
+
+            {(BigInt(loadedStatement.archivedFeesDuePiastres || '0') > 0n ||
+              BigInt(loadedStatement.archivedExpensesDuePiastres || '0') > 0n ||
+              BigInt(loadedStatement.archivedAdvanceAvailablePiastres || '0') > 0n) && (
+              <div
+                data-testid="statement-archived-debt-notice"
+                className="p-2.5 rounded-[6px] bg-amber-50 border border-amber-200 text-xs text-[#7A4A00] font-semibold space-y-1"
+              >
+                <p>تنبيه: توجد أرصدة على ملفات مؤرشفة وتظل ظاهرة في كشف الحساب حتى تسويتها:</p>
+                <div className="flex flex-wrap gap-3">
+                  {BigInt(loadedStatement.archivedFeesDuePiastres || '0') > 0n && (
+                    <span>
+                      أتعاب مستحقة: <EgpAmount piastres={loadedStatement.archivedFeesDuePiastres} />
+                    </span>
+                  )}
+                  {BigInt(loadedStatement.archivedExpensesDuePiastres || '0') > 0n && (
+                    <span>
+                      مصاريف مستحقة: <EgpAmount piastres={loadedStatement.archivedExpensesDuePiastres} />
+                    </span>
+                  )}
+                  {BigInt(loadedStatement.archivedAdvanceAvailablePiastres || '0') > 0n && (
+                    <span>
+                      دفعة مقدمة متاحة: <EgpAmount piastres={loadedStatement.archivedAdvanceAvailablePiastres} />
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {loadedStatement.matters.length > 0 && (
+              <div className="space-y-1.5 pt-2 border-t border-[#E8EEF1]" data-testid="statement-matters-breakdown">
+                <SubHeading className="text-sm font-bold text-[#172A35]">توزيع كشف الحساب حسب الملفات</SubHeading>
+                {loadedStatement.matters.map((m) => (
+                  <div
+                    key={m.matterId}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-xs sm:text-sm"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[#172A35]">
+                        <bdi dir="ltr">{m.matterFileCode}</bdi> — {m.matterTitle}
+                      </span>
+                      {m.matterArchived && (
+                        <span
+                          data-testid={`statement-matter-archived-${m.matterId}`}
+                          className="px-2 py-0.5 rounded bg-amber-100 text-[#7A4A00] text-xs font-bold"
+                        >
+                          ملف مؤرشف
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+                      <span>باقي الأتعاب: <strong className="text-[#172A35]"><EgpAmount piastres={m.feesDuePiastres} /></strong></span>
+                      <span>باقي المصاريف: <strong className="text-[#172A35]"><EgpAmount piastres={m.expensesDuePiastres} /></strong></span>
+                      <span>المقدم المتاح: <strong className="text-[#172A35]"><EgpAmount piastres={m.advanceAvailablePiastres} /></strong></span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {loadedStatement.charges.length > 0 && (
               <div className="space-y-1.5 pt-2 border-t border-[#E8EEF1]">
@@ -2889,6 +3382,17 @@ export function FinanceWorkspace({
                       <span className="font-semibold text-[#172A35]">
                         قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
                       </span>
+                      {(loadedStatement.matters.length > 1 || !loadedStatement.scope.matterId) &&
+                        (() => {
+                          const fc = loadedStatement.matters.find(
+                            (m) => m.matterId === ch.matterId
+                          )?.matterFileCode;
+                          return fc ? (
+                            <bdi dir="ltr" className="ms-2 text-xs font-mono text-[#4D606A]">
+                              {fc}
+                            </bdi>
+                          ) : null;
+                        })()}
                       {ch.dueDate && (
                         <span className="text-[#4D606A] ms-2">
                           (استحقاق: {formatCairoDateArabic(ch.dueDate)})
@@ -2915,11 +3419,21 @@ export function FinanceWorkspace({
                     key={exp.id}
                     className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1]"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-[#172A35]">{exp.description}</span>
-                      <span className="text-[#4D606A] ms-2">
+                      <span className="text-[#4D606A]">
                         ({exp.funding === 'LAWYER' ? 'تمويل المحامي' : 'من العُهدة'})
                       </span>
+                      {(loadedStatement.matters.length > 1 || !loadedStatement.scope.matterId) && (
+                        <bdi dir="ltr" className="text-xs font-mono text-[#4D606A]">
+                          {exp.matterFileCode}
+                        </bdi>
+                      )}
+                      {exp.isReversed && (
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 text-xs font-bold">
+                          معكوس دفترياً
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
                       <span>المبلغ: <EgpAmount piastres={exp.amountPiastres} /></span>
@@ -2947,10 +3461,38 @@ export function FinanceWorkspace({
                         <span className="font-semibold text-[#172A35]">
                           {TRANSACTION_KIND_LABELS[tx.kind] || tx.kind}
                         </span>
+                        {(loadedStatement.matters.length > 1 || !loadedStatement.scope.matterId) &&
+                          tx.matterFileCode && (
+                            <bdi dir="ltr" className="text-xs font-mono text-[#4D606A]">
+                              {tx.matterFileCode}
+                            </bdi>
+                          )}
                         {tx.receiptNumber && (
                           <bdi dir="ltr" className="font-mono text-xs text-[#14566B] bg-[#E9F2F5] px-2 py-0.5 rounded font-bold">
                             {tx.receiptNumber}
                           </bdi>
+                        )}
+                        {tx.isReversed && (
+                          <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 text-xs font-bold">
+                            تم عكسه
+                          </span>
+                        )}
+                        {tx.kind === 'REVERSAL' && tx.reversalOfId && (
+                          <span className="px-2 py-0.5 rounded bg-slate-200 text-[#172A35] text-xs font-bold">
+                            قيد عكس دفتري
+                          </span>
+                        )}
+                        {tx.kind === 'REFUND' && (
+                          <span className="px-2 py-0.5 rounded bg-sky-100 text-sky-950 text-xs font-bold">
+                            صرف نقدي فعلي
+                          </span>
+                        )}
+                        {tx.kind === 'FEE_ADJUSTMENT' && (
+                          <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-950 text-xs font-bold">
+                            {tx.adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'
+                              ? 'إعادة تصنيف غير نقدية'
+                              : 'تخفيض أتعاب غير نقدي'}
+                          </span>
                         )}
                       </div>
                       <p className="text-[#4D606A] [overflow-wrap:anywhere]">
@@ -2975,11 +3517,74 @@ export function FinanceWorkspace({
                             <span>السبب: {tx.reason}</span>
                           </>
                         )}
+                        {tx.isReversed && tx.reversedByDate && (
+                          <>
+                            <span aria-hidden="true"> • </span>
+                            <span className="text-amber-900 font-semibold">
+                              معكوس بتاريخ {formatCairoDateArabic(tx.reversedByDate)}
+                              {tx.reversedByReason ? ` (${tx.reversedByReason})` : ''}
+                            </span>
+                          </>
+                        )}
+                        {tx.reversalOfReceiptNumber && (
+                          <>
+                            <span aria-hidden="true"> • </span>
+                            <span>
+                              عكس للإيصال <bdi dir="ltr">{tx.reversalOfReceiptNumber}</bdi>
+                            </span>
+                          </>
+                        )}
+                        {tx.refundOfReceiptNumber && (
+                          <>
+                            <span aria-hidden="true"> • </span>
+                            <span>
+                              رد من الإيصال <bdi dir="ltr">{tx.refundOfReceiptNumber}</bdi>
+                            </span>
+                          </>
+                        )}
                       </p>
                     </div>
                     <strong className="text-[#14566B]">
-                      <EgpAmount piastres={tx.totalAmountPiastres} />
+                      <EgpAmount piastres={tx.scopedAmountPiastres ?? tx.totalAmountPiastres} />
                     </strong>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {loadedStatement.openingReceivableLines.length > 0 && (
+              <div
+                data-testid="statement-opening-lines"
+                className="space-y-1.5 pt-2 border-t border-[#E8EEF1]"
+              >
+                <SubHeading className="text-sm font-bold text-[#172A35]">الأرصدة الافتتاحية المرحلة</SubHeading>
+                {loadedStatement.openingReceivableLines.map((ol) => (
+                  <div
+                    key={ol.lineId}
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-xs"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-semibold text-[#172A35]">
+                        {ol.accountType === 'FEE_RECEIVABLE' ? 'أتعاب افتتاحية' : 'مصروف افتتاحي'} —{' '}
+                        {ol.description}
+                      </span>
+                      <span className="text-[#4D606A] ms-2">
+                        (<bdi dir="ltr">{ol.matterFileCode}</bdi>
+                        {ol.sourceReference ? (
+                          <>
+                            {' • '}
+                            <bdi dir="ltr">{ol.sourceReference}</bdi>
+                          </>
+                        ) : null}
+                        )
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+                      <span>الأصلي: <EgpAmount piastres={ol.amountPiastres} /></span>
+                      <span className="font-bold text-[#14566B]">
+                        المتبقي: <EgpAmount piastres={ol.remainingPiastres} />
+                      </span>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -3014,7 +3619,7 @@ export function FinanceWorkspace({
           </div>
         ) : (
           <p className="text-sm text-[#4D606A]">
-            اختر ملف قضية أعلاه لعرض أرصدة وكشوف الموكلين المشتقة من القيود المرحلة.
+            اختر ملف قضية أعلاه أو اختر موكلاً من القائمة لعرض أرصدة وكشوف الموكلين المشتقة من القيود المرحلة.
           </p>
         )}
       </section>
@@ -3048,6 +3653,40 @@ export function FinanceWorkspace({
                         <bdi dir="ltr" className="font-mono text-xs text-[#14566B] bg-[#E9F2F5] px-2 py-0.5 rounded font-bold">
                           {tx.receiptNumber}
                         </bdi>
+                      )}
+                      {tx.isReversed && (
+                        <span
+                          data-testid={`tx-reversed-badge-${tx.id}`}
+                          className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 text-xs font-bold"
+                        >
+                          تم عكسه
+                        </span>
+                      )}
+                      {tx.kind === 'REVERSAL' && tx.reversalOfId && (
+                        <span
+                          data-testid={`tx-is-reversal-badge-${tx.id}`}
+                          className="px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B] text-xs font-bold"
+                        >
+                          عكس تسجيل خاطئ
+                        </span>
+                      )}
+                      {tx.kind === 'REFUND' && (
+                        <span
+                          data-testid={`tx-is-refund-badge-${tx.id}`}
+                          className="px-2 py-0.5 rounded bg-sky-100 text-sky-950 text-xs font-bold"
+                        >
+                          صرف نقدي فعلي (رد)
+                        </span>
+                      )}
+                      {tx.kind === 'FEE_ADJUSTMENT' && (
+                        <span
+                          data-testid={`tx-is-adjustment-badge-${tx.id}`}
+                          className="px-2 py-0.5 rounded bg-violet-100 text-violet-950 text-xs font-bold"
+                        >
+                          {tx.adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'
+                            ? 'إعادة تصنيف غير نقدية'
+                            : 'تخفيض أتعاب غير نقدي'}
+                        </span>
                       )}
                     </div>
                     <p className="text-[#4D606A] [overflow-wrap:anywhere]">
@@ -3084,13 +3723,45 @@ export function FinanceWorkspace({
                           <span>السبب: {tx.reason}</span>
                         </>
                       )}
+                      {tx.isReversed && tx.reversedByDate && (
+                        <>
+                          <span aria-hidden="true"> • </span>
+                          <span className="text-amber-900 font-semibold">
+                            معكوس بتاريخ {formatCairoDateArabic(tx.reversedByDate)}
+                            {tx.reversedByReason ? ` (${tx.reversedByReason})` : ''}
+                          </span>
+                        </>
+                      )}
+                      {tx.reversalOfReceiptNumber && (
+                        <>
+                          <span aria-hidden="true"> • </span>
+                          <span>
+                            مرجع الإيصال الأصلي: <bdi dir="ltr">{tx.reversalOfReceiptNumber}</bdi>
+                          </span>
+                        </>
+                      )}
+                      {tx.refundOfReceiptNumber && (
+                        <>
+                          <span aria-hidden="true"> • </span>
+                          <span>
+                            رد من الإيصال: <bdi dir="ltr">{tx.refundOfReceiptNumber}</bdi>
+                          </span>
+                        </>
+                      )}
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-base font-bold text-[#14566B]">
-                      <EgpAmount piastres={tx.totalAmountPiastres} />
-                    </span>
+                    <div className="text-end">
+                      <span className="text-base font-bold text-[#14566B] block">
+                        <EgpAmount piastres={tx.scopedAmountPiastres ?? tx.totalAmountPiastres} />
+                      </span>
+                      {tx.scopedAmountPiastres && tx.scopedAmountPiastres !== tx.totalAmountPiastres && (
+                        <span className="text-[11px] text-[#4D606A] block">
+                          من إجمالي إيصال <EgpAmount piastres={tx.totalAmountPiastres} />
+                        </span>
+                      )}
+                    </div>
                     {tx.receiptId && (
                       <button
                         type="button"
@@ -3105,6 +3776,51 @@ export function FinanceWorkspace({
                         <span>إعادة طباعة الإيصال</span>
                       </button>
                     )}
+                    {canWriteFinance &&
+                      !effectiveReadOnly &&
+                      !tx.matterArchived &&
+                      tx.status === 'POSTED' &&
+                      !tx.isReversed &&
+                      (tx.kind === 'FEE_PAYMENT' ||
+                        tx.kind === 'EXPENSE_REIMBURSEMENT' ||
+                        tx.kind === 'ADVANCE_RECEIPT' ||
+                        tx.kind === 'MIXED_RECEIPT' ||
+                        tx.kind === 'OPENING_BALANCE' ||
+                        (tx.kind === 'FEE_ADJUSTMENT' &&
+                          tx.adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE')) &&
+                      BigInt(tx.refundableRemainingPiastres) > 0n && (
+                        <button
+                          type="button"
+                          data-testid={`open-refund-tx-button-${tx.id}`}
+                          aria-label={`رد مبلغ فعلي للقيد ${tx.description}`}
+                          onClick={(e) => {
+                            refundTriggerRef.current = e.currentTarget;
+                            setRefundingTransaction(tx);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-sky-50 border border-sky-700/50 text-sky-900 text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                        >
+                          <span>رد مبلغ فعلي</span>
+                        </button>
+                      )}
+                    {canWriteFinance &&
+                      !effectiveReadOnly &&
+                      !tx.matterArchived &&
+                      tx.status === 'POSTED' &&
+                      tx.kind !== 'REVERSAL' &&
+                      !tx.isReversed && (
+                        <button
+                          type="button"
+                          data-testid={`open-reverse-tx-button-${tx.id}`}
+                          aria-label={`عكس تسجيل خاطئ للقيد ${tx.description}`}
+                          onClick={(e) => {
+                            reversalTriggerRef.current = e.currentTarget;
+                            setReversingTransaction(tx);
+                          }}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-amber-50 border border-amber-600/50 text-amber-900 text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                        >
+                          <span>عكس تسجيل خاطئ</span>
+                        </button>
+                      )}
                   </div>
                 </div>
               </div>
@@ -3182,18 +3898,67 @@ export function FinanceWorkspace({
                 </button>
               </div>
 
+              {activeReceipt.isReversed && (
+                <div
+                  data-testid="receipt-reversed-notice"
+                  className="p-2.5 rounded-[6px] bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-1"
+                >
+                  <p className="font-bold">تنبيه: تم عكس القيد المرتبط بهذا الإيصال دفترياً</p>
+                  <p>
+                    {activeReceipt.reversalTransactionDate
+                      ? `تاريخ العكس: ${formatCairoDateArabic(activeReceipt.reversalTransactionDate)}`
+                      : 'تم ترحيل قيد عكس كامل'}
+                    {activeReceipt.reversalReason ? ` — السبب: ${activeReceipt.reversalReason}` : ''}
+                  </p>
+                </div>
+              )}
+              {activeReceipt.refundCount > 0 && (
+                <div
+                  data-testid="receipt-refunds-notice"
+                  className="p-2.5 rounded-[6px] bg-sky-50 border border-sky-200 text-sky-950 text-xs space-y-1"
+                >
+                  <p className="font-bold">
+                    مبالغ مستردة فعلياً مرتبطة بهذا الإيصال (إجمالي المسترد:{' '}
+                    <EgpAmount piastres={activeReceipt.refundedTotalPiastres} />):
+                  </p>
+                  <ul className="space-y-0.5 list-disc pr-4">
+                    {activeReceipt.refunds.map((rf) => (
+                      <li key={rf.id}>
+                        <span>{formatCairoDateArabic(rf.transactionDate)}</span>
+                        <span aria-hidden="true"> — </span>
+                        <EgpAmount piastres={rf.amountPiastres} />
+                        {rf.reason ? ` (${rf.reason})` : ''}
+                        {rf.isReversed ? ' [تم عكس الرد]' : ''}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               <dl className="space-y-2 text-sm">
-                <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                  <dt className="text-[#4D606A]">ملف القضية:</dt>
-                  <dd className="font-bold text-[#172A35]">
-                    <bdi dir="ltr">{activeReceipt.headerSnapshot.matterFileCode}</bdi> —{' '}
-                    {activeReceipt.headerSnapshot.matterTitle}
-                  </dd>
-                </div>
-                <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                  <dt className="text-[#4D606A]">الموكل المسؤول:</dt>
-                  <dd className="font-semibold text-[#172A35]">{activeReceipt.headerSnapshot.clientName}</dd>
-                </div>
+                {activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT' &&
+                activeReceipt.headerSnapshot.isMultiScope ? (
+                  <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                    <dt className="text-[#4D606A]">نطاق الإيصال:</dt>
+                    <dd className="font-bold text-[#172A35]">
+                      توزيع مجمع متعدد الملفات / الموكلين (التفصيل أدناه)
+                    </dd>
+                  </div>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                      <dt className="text-[#4D606A]">ملف القضية:</dt>
+                      <dd className="font-bold text-[#172A35]">
+                        <bdi dir="ltr">{activeReceipt.headerSnapshot.matterFileCode}</bdi> —{' '}
+                        {activeReceipt.headerSnapshot.matterTitle}
+                      </dd>
+                    </div>
+                    <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
+                      <dt className="text-[#4D606A]">الموكل المسؤول:</dt>
+                      <dd className="font-semibold text-[#172A35]">{activeReceipt.headerSnapshot.clientName}</dd>
+                    </div>
+                  </>
+                )}
                 <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
                   <dt className="text-[#4D606A]">الدافع الفعلي:</dt>
                   <dd className="font-semibold text-[#172A35]">{activeReceipt.payerName}</dd>
@@ -3235,6 +4000,14 @@ export function FinanceWorkspace({
                 </div>
                 {activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT' ? (
                   <>
+                    {activeReceipt.headerSnapshot.isMultiScope && (
+                      <div className="flex flex-wrap justify-between gap-2 text-xs text-[#4D606A]">
+                        <dt>نطاق الأرصدة بعد العملية:</dt>
+                        <dd>
+                          أول موكل/ملف في التوزيع المجمع ({activeReceipt.headerSnapshot.clientName})
+                        </dd>
+                      </div>
+                    )}
                     <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
                       <dt className="font-bold text-[#172A35]">باقي الأتعاب بعد العملية:</dt>
                       <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
@@ -3282,12 +4055,45 @@ export function FinanceWorkspace({
                 )}
               </dl>
 
+              {activeReceipt.headerSnapshot.distributions &&
+                activeReceipt.headerSnapshot.distributions.length > 0 && (
+                  <div
+                    data-testid="receipt-distributions-list"
+                    className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1.5"
+                  >
+                    <span className="font-bold text-[#172A35] block">تفصيل التوزيع المجمع على الموكلين والملفات:</span>
+                    {activeReceipt.headerSnapshot.distributions.map((dist, idx) => (
+                      <div
+                        key={`${dist.matterId}-${dist.clientMatterPartyId}-${dist.targetKind}-${idx}`}
+                        className="flex flex-wrap justify-between gap-2 text-[#4D606A] border-b border-[#E8EEF1] last:border-b-0 pb-1 last:pb-0"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[#172A35]">{dist.clientName}</span>
+                          <span className="mx-1">—</span>
+                          <span>
+                            <bdi dir="ltr">{dist.matterFileCode}</bdi> ({dist.targetDescription})
+                          </span>
+                        </div>
+                        <strong className="text-[#172A35]">
+                          <EgpAmount piastres={dist.amountPiastres} />
+                        </strong>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
               {activeReceipt.headerSnapshot.allocations.length > 0 && (
                 <div className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1">
                   <span className="font-bold text-[#172A35] block">تفصيل التوزيع:</span>
                   {activeReceipt.headerSnapshot.allocations.map((al) => (
                     <div key={al.feeChargeId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
-                      <span>قسط <bdi dir="ltr">#{al.installmentNumber}</bdi>: {al.description}</span>
+                      <span>
+                        {al.installmentNumber === 0 ? (
+                          <>رصيد افتتاحي: {al.description}</>
+                        ) : (
+                          <>قسط <bdi dir="ltr">#{al.installmentNumber}</bdi>: {al.description}</>
+                        )}
+                      </span>
                       <strong className="text-[#172A35]">
                         <EgpAmount piastres={al.amountPiastres} />
                       </strong>
@@ -3408,6 +4214,61 @@ export function FinanceWorkspace({
                 )}
               </div>
         </AccessibleDialog>
+      )}
+
+      {refundingTransaction && (
+        <TransactionRefundDialog
+          key={refundingTransaction.id}
+          transaction={refundingTransaction}
+          transactionKindLabel={TRANSACTION_KIND_LABELS[refundingTransaction.kind] || refundingTransaction.kind}
+          selectableParties={overview.selectableParties}
+          returnFocusRef={refundTriggerRef}
+          onClose={() => {
+            setRefundingTransaction(null);
+            setRefundDirty(false);
+            setRefundPending(false);
+          }}
+          onDirtyChange={setRefundDirty}
+          onPendingChange={setRefundPending}
+          onSuccess={() => {
+            setRefundingTransaction(null);
+            setRefundDirty(false);
+            setRefundPending(false);
+            setActionError(null);
+            setActionNotice(
+              'تم ترحيل رد المبلغ الفعلي (صرف نقدي حقيقي) بنجاح مع بقاء الإيصال الأصلي ثابتاً.'
+            );
+            void refreshOverview(lockedMatterId || selectedMatterId);
+            onDataChanged?.();
+          }}
+        />
+      )}
+
+      {reversingTransaction && (
+        <TransactionReversalDialog
+          key={reversingTransaction.id}
+          transaction={reversingTransaction}
+          transactionKindLabel={TRANSACTION_KIND_LABELS[reversingTransaction.kind] || reversingTransaction.kind}
+          returnFocusRef={reversalTriggerRef}
+          onClose={() => {
+            setReversingTransaction(null);
+            setReversalDirty(false);
+            setReversalPending(false);
+          }}
+          onDirtyChange={setReversalDirty}
+          onPendingChange={setReversalPending}
+          onSuccess={() => {
+            setReversingTransaction(null);
+            setReversalDirty(false);
+            setReversalPending(false);
+            setActionError(null);
+            setActionNotice(
+              'تم عكس التسجيل الخاطئ وترحيل قيد العكس الدفتري بنجاح دون أي صرف نقدي فعلي.'
+            );
+            void refreshOverview(lockedMatterId || selectedMatterId);
+            onDataChanged?.();
+          }}
+        />
       )}
     </div>
   );

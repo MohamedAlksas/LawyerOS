@@ -130,12 +130,16 @@ export function MatterDetailClient({
           clients: initialFinanceSummary.clients,
         },
       ],
+      selectableParties: initialFinanceSummary.selectableParties,
       agreements: initialFinanceSummary.agreements,
       openCharges: initialFinanceSummary.charges.filter(
         (c) => BigInt(c.remainingPiastres) > 0n
       ),
       expenses: initialFinanceSummary.expenses,
       openReimbursableExpenses: initialFinanceSummary.openReimbursableExpenses,
+      openingReceivableLines: (initialFinanceSummary.openingReceivableLines ?? []).filter(
+        (l) => BigInt(l.remainingPiastres) > 0n
+      ),
       recentTransactions: initialFinanceSummary.transactions,
       selectedMatterSummary: initialFinanceSummary,
       page: 1,

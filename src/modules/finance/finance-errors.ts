@@ -10,6 +10,7 @@ import {
 } from '@/modules/documents/document-types';
 import {
   AlreadyPostedError,
+  AlreadyReversedError,
   ConcurrencyConflictError,
   ExcessAllocationError,
   FinanceValidationError,
@@ -17,6 +18,9 @@ import {
   InsufficientAdvanceError,
   MatterArchivedError,
   NotFoundError,
+  OpeningBalanceConflictError,
+  RefundCapacityExceededError,
+  ReversalBlockedError,
   ScopeMismatchError,
   UnauthorizedError,
   UnsupportedTransactionKindError,
@@ -119,6 +123,39 @@ export function financeError(error: unknown): FinanceActionResult<never> {
       success: false,
       error: error.message,
       code: error.code,
+    };
+  }
+
+  if (error instanceof AlreadyReversedError) {
+    return {
+      success: false,
+      error: error.message,
+      code: error.code,
+    };
+  }
+
+  if (error instanceof RefundCapacityExceededError) {
+    return {
+      success: false,
+      error: error.message,
+      code: error.code,
+    };
+  }
+
+  if (error instanceof OpeningBalanceConflictError) {
+    return {
+      success: false,
+      error: error.message,
+      code: error.code,
+    };
+  }
+
+  if (error instanceof ReversalBlockedError) {
+    return {
+      success: false,
+      error: error.message,
+      code: error.code,
+      ...(error.blockers ? { blockers: error.blockers } : {}),
     };
   }
 

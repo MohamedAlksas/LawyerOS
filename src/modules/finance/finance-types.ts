@@ -55,14 +55,14 @@ export const SUPPORTED_FINANCE_TRANSACTION_KINDS = [
   'ADVANCE_RECEIPT',
   'ADVANCE_SPEND',
   'ADVANCE_TO_FEE',
+  'MIXED_RECEIPT',
+  'REFUND',
+  'OPENING_BALANCE',
+  'FEE_ADJUSTMENT',
 ] as const;
 export const DOCUMENTED_FUTURE_TRANSACTION_KINDS = [
   'FEE_CHARGE',
-  'MIXED_RECEIPT',
-  'REFUND',
   'REVERSAL',
-  'OPENING_BALANCE',
-  'FEE_ADJUSTMENT',
 ] as const;
 
 export const MAX_FINANCE_PAGE = 100;
@@ -154,6 +154,43 @@ export class UnsupportedTransitionError extends Error {
   }
 }
 
+export class AlreadyReversedError extends Error {
+  readonly code = 'ALREADY_REVERSED' as const;
+  constructor(message = 'تم عكس هذا السجل المالي بالكامل مسبقاً ولا يمكن عكسه مرة أخرى.') {
+    super(message);
+    this.name = 'AlreadyReversedError';
+  }
+}
+
+export type ReversalBlockerCode =
+  | 'DRAFT_TRANSACTION'
+  | 'CANNOT_REVERSE_REVERSAL'
+  | 'ALREADY_REVERSED'
+  | 'MATTER_ARCHIVED'
+  | 'HAS_LATER_REFUND'
+  | 'HAS_LATER_ADJUSTMENT'
+  | 'HAS_UNRESOLVED_SETTLEMENTS'
+  | 'ADVANCE_CONSUMED'
+  | 'RESTORED_ALLOCATION_EXCEEDS_BOUNDS';
+
+export interface ReversalBlockerDTO {
+  code: ReversalBlockerCode;
+  message: string;
+}
+
+export class ReversalBlockedError extends Error {
+  readonly code = 'REVERSAL_BLOCKED' as const;
+  readonly blockers?: ReversalBlockerDTO[];
+  constructor(
+    message = 'لا يمكن عكس هذا السجل المالي لوجود عمليات لاحقة أو تسويات مرتبطة به يجب معالجتها أولاً.',
+    blockers?: ReversalBlockerDTO[]
+  ) {
+    super(message);
+    this.name = 'ReversalBlockedError';
+    this.blockers = blockers;
+  }
+}
+
 export class UnauthorizedError extends Error {
   readonly code = 'UNAUTHENTICATED' as const;
   constructor(message = 'غير مصرح. يرجى تسجيل الدخول أولاً.') {
@@ -162,12 +199,39 @@ export class UnauthorizedError extends Error {
   }
 }
 
+export class RefundCapacityExceededError extends Error {
+  readonly code = 'REFUND_EXCEEDS_AVAILABLE' as const;
+  constructor(
+    message = 'مبلغ الاسترداد المطلوب يتجاوز الرصيد المتاح القابل للاسترداد في هذه المعاملة.'
+  ) {
+    super(message);
+    this.name = 'RefundCapacityExceededError';
+  }
+}
+
+export class OpeningBalanceConflictError extends Error {
+  readonly code = 'OPENING_BALANCE_CONFLICT' as const;
+  constructor(
+    message = 'يوجد رصيد افتتاحي نشط أو حركات تاريخية مسجلة مسبقاً لنفس الموكل والملف.'
+  ) {
+    super(message);
+    this.name = 'OpeningBalanceConflictError';
+  }
+}
+
 export type FinanceActionResult<T> =
   | { success: true; data: T }
-  | { success: false; error: string; code: string; fieldErrors?: Record<string, string> };
+  | {
+      success: false;
+      error: string;
+      code: string;
+      fieldErrors?: Record<string, string>;
+      blockers?: ReversalBlockerDTO[];
+    };
 
 export interface FinanceExecutionOptions {
   simulateFailure?: boolean;
+  simulateAllocationFailure?: boolean;
   prismaOverride?: PrismaClient;
 }
 
@@ -299,10 +363,25 @@ export const feeAllocationInputSchema = z
   .object({
     feeChargeId: z
       .string({ error: 'معرف القسط أو البند المستحق مطلوب.' })
-      .uuid('معرف القسط أو البند المستحق غير صالح.'),
+      .uuid('معرف القسط أو البند المستحق غير صالح.')
+      .optional(),
+    openingReceivableLineId: z
+      .string({ error: 'معرف سطر الرصيد الافتتاحي للأتعاب غير صالح.' })
+      .uuid('معرف سطر الرصيد الافتتاحي للأتعاب غير صالح.')
+      .optional(),
     amountPiastres: positivePiastresSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    const hasCharge = data.feeChargeId !== undefined;
+    const hasOpening = data.openingReceivableLineId !== undefined;
+    if (hasCharge === hasOpening) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'يجب تحديد إما معرف قسط الأتعاب أو معرف سطر الرصيد الافتتاحي للأتعاب (وليس كليهما).',
+      });
+    }
+  });
 
 export const explicitLedgerLineInputSchema = z
   .object({
@@ -322,10 +401,25 @@ export const expenseAllocationInputSchema = z
   .object({
     expenseId: z
       .string({ error: 'معرف بند المصروف مطلوب.' })
-      .uuid('معرف بند المصروف غير صالح.'),
+      .uuid('معرف بند المصروف غير صالح.')
+      .optional(),
+    openingReceivableLineId: z
+      .string({ error: 'معرف سطر الرصيد الافتتاحي للمصروفات غير صالح.' })
+      .uuid('معرف سطر الرصيد الافتتاحي للمصروفات غير صالح.')
+      .optional(),
     amountPiastres: positivePiastresSchema,
   })
-  .strict();
+  .strict()
+  .superRefine((data, ctx) => {
+    const hasExpense = data.expenseId !== undefined;
+    const hasOpening = data.openingReceivableLineId !== undefined;
+    if (hasExpense === hasOpening) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'يجب تحديد إما معرف بند المصروف أو معرف سطر الرصيد الافتتاحي للمصروفات (وليس كليهما).',
+      });
+    }
+  });
 
 function validateBalancedLines(
   lines: Array<{ side: MoneyLineSide; amountPiastres: string }> | undefined,
@@ -411,14 +505,17 @@ export const postFeePaymentSchema = z
     const seenCharges = new Set<string>();
     let allocSum = 0n;
     for (const [idx, alloc] of data.allocations.entries()) {
-      if (seenCharges.has(alloc.feeChargeId)) {
+      const targetKey = alloc.feeChargeId
+        ? `charge:${alloc.feeChargeId}`
+        : `opening:${alloc.openingReceivableLineId ?? ''}`;
+      if (seenCharges.has(targetKey)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['allocations', idx, 'feeChargeId'],
+          path: ['allocations', idx, alloc.feeChargeId ? 'feeChargeId' : 'openingReceivableLineId'],
           message: 'لا يمكن تكرار نفس بند الأتعاب في الدفعة الواحدة.',
         });
       }
-      seenCharges.add(alloc.feeChargeId);
+      seenCharges.add(targetKey);
       allocSum += BigInt(alloc.amountPiastres);
     }
 
@@ -532,6 +629,48 @@ export const postReimbursableExpenseSchema = z
     validateBalancedLines(data.lines, total, ctx);
   });
 
+export const FORBIDDEN_PARTIAL_REVERSAL_KEYS = [
+  'amountPiastres',
+  'partialAmountPiastres',
+  'amount',
+  'partial',
+  'partialAmount',
+  'lines',
+] as const;
+
+export function assertNoPartialReversalFields(rawInput: unknown): void {
+  if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
+    return;
+  }
+  const obj = rawInput as Record<string, unknown>;
+  for (const key of FORBIDDEN_PARTIAL_REVERSAL_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(obj, key)) {
+      throw new FinanceValidationError(
+        'العكس المحاسبي يكون لكامل السجل المالي فقط ولا يدعم العكس الجزئي أو تعديل المبلغ.',
+        { [key]: 'العكس الجزئي غير مدعوم؛ يتم عكس كامل مبلغ القيد الأصلي فقط.' }
+      );
+    }
+  }
+}
+
+export const reverseTransactionSchema = z
+  .object({
+    transactionId: z
+      .string({ error: 'معرف السجل المالي مطلوب.' })
+      .trim()
+      .uuid('معرف السجل المالي غير صالح.'),
+    transactionDate: optionalDateSchema,
+    reason: z
+      .string({ error: 'سبب العكس مطلوب.' })
+      .trim()
+      .min(1, 'يجب إدخال سبب واضح لعكس السجل المالي.')
+      .max(500, 'سبب العكس لا يجب أن يتجاوز 500 حرف.'),
+    idempotencyKey: nonEmptyIdempotencyKeySchema,
+  })
+  .strict();
+
+export type ReverseTransactionInput = z.input<typeof reverseTransactionSchema>;
+
 export const postAdvanceSpendSchema = z
   .object({
     kind: z.literal('ADVANCE_SPEND'),
@@ -644,14 +783,17 @@ export const postExpenseReimbursementSchema = z
     const seen = new Set<string>();
     let allocSum = 0n;
     for (const [idx, alloc] of data.allocations.entries()) {
-      if (seen.has(alloc.expenseId)) {
+      const targetKey = alloc.expenseId
+        ? `expense:${alloc.expenseId}`
+        : `opening:${alloc.openingReceivableLineId ?? ''}`;
+      if (seen.has(targetKey)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['allocations', idx, 'expenseId'],
+          path: ['allocations', idx, alloc.expenseId ? 'expenseId' : 'openingReceivableLineId'],
           message: 'لا يمكن تكرار نفس المصروف في السداد الواحد.',
         });
       }
-      seen.add(alloc.expenseId);
+      seen.add(targetKey);
       allocSum += BigInt(alloc.amountPiastres);
     }
     const total = BigInt(data.totalAmountPiastres);
@@ -700,14 +842,17 @@ export const postAdvanceToFeeSchema = z
     const seenCharges = new Set<string>();
     let allocSum = 0n;
     for (const [idx, alloc] of data.allocations.entries()) {
-      if (seenCharges.has(alloc.feeChargeId)) {
+      const targetKey = alloc.feeChargeId
+        ? `charge:${alloc.feeChargeId}`
+        : `opening:${alloc.openingReceivableLineId ?? ''}`;
+      if (seenCharges.has(targetKey)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          path: ['allocations', idx, 'feeChargeId'],
+          path: ['allocations', idx, alloc.feeChargeId ? 'feeChargeId' : 'openingReceivableLineId'],
           message: 'لا يمكن تكرار نفس بند الأتعاب في التحويل الواحد.',
         });
       }
-      seenCharges.add(alloc.feeChargeId);
+      seenCharges.add(targetKey);
       allocSum += BigInt(alloc.amountPiastres);
     }
     const total = BigInt(data.totalAmountPiastres);
@@ -721,14 +866,339 @@ export const postAdvanceToFeeSchema = z
     validateBalancedLines(data.lines, total, ctx);
   });
 
-export const postTransactionSchema = z.discriminatedUnion('kind', [
-  postFeePaymentSchema,
-  postReimbursableExpenseSchema,
-  postAdvanceSpendSchema,
-  postAdvanceReceiptSchema,
-  postExpenseReimbursementSchema,
-  postAdvanceToFeeSchema,
-]);
+export const refundAllocationReleaseInputSchema = z
+  .object({
+    allocationId: z
+      .string({ error: 'معرف التوزيع مطلوب.' })
+      .uuid('معرف التوزيع غير صالح.'),
+    amountPiastres: positivePiastresSchema,
+  })
+  .strict();
+
+export const postRefundSchema = z
+  .object({
+    kind: z.literal('REFUND'),
+    refundOfId: z
+      .string({ error: 'معرف المعاملة الأصلية مطلوب.' })
+      .uuid('معرف المعاملة الأصلية غير صالح.'),
+    transactionDate: strictDateSchema,
+    paymentMethod: z.nativeEnum(PaymentMethod, {
+      error: 'طريقة الصرف غير صالحة.',
+    }),
+    payeePartyId: z
+      .string({ error: 'معرف المستلم غير صالح.' })
+      .uuid('معرف المستلم غير صالح.')
+      .optional()
+      .nullable(),
+    totalAmountPiastres: positivePiastresSchema,
+    reason: z
+      .string({ error: 'سبب الاسترداد مطلوب.' })
+      .trim()
+      .min(1, 'يجب إدخال سبب واضح للاسترداد.')
+      .max(500, 'سبب الاسترداد لا يجب أن يتجاوز 500 حرف.'),
+    reference: optionalReferenceSchema,
+    description: optionalDescriptionSchema,
+    sourceLineId: z
+      .string({ error: 'معرف السطر المالي الأصلي غير صالح.' })
+      .uuid('معرف السطر المالي الأصلي غير صالح.')
+      .optional(),
+    allocationReleases: z
+      .array(refundAllocationReleaseInputSchema, {
+        error: 'قائمة فك التوزيعات غير صالحة.',
+      })
+      .min(1, 'قائمة فك التوزيعات لا يمكن أن تكون فارغة عند تحديدها.')
+      .max(100, 'عدد بنود فك التوزيع كبير جداً.')
+      .optional(),
+    idempotencyKey: nonEmptyIdempotencyKeySchema,
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (!data.allocationReleases) return;
+    const seen = new Set<string>();
+    let sum = 0n;
+    for (const [idx, rel] of data.allocationReleases.entries()) {
+      if (seen.has(rel.allocationId)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['allocationReleases', idx, 'allocationId'],
+          message: 'لا يمكن تكرار نفس معرف التوزيع في طلب الاسترداد.',
+        });
+      }
+      seen.add(rel.allocationId);
+      sum += BigInt(rel.amountPiastres);
+    }
+    if (sum !== BigInt(data.totalAmountPiastres)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['allocationReleases'],
+        message: 'مجموع مبالغ فك التوزيعات يجب أن يساوي إجمالي مبلغ الاسترداد تماماً.',
+      });
+    }
+  });
+
+export const postFeeReductionSchema = z
+  .object({
+    kind: z.literal('FEE_ADJUSTMENT'),
+    adjustmentType: z.literal('FEE_REDUCTION'),
+    matterId: z
+      .string({ error: 'معرف ملف القضية مطلوب.' })
+      .uuid('معرف ملف القضية غير صالح.'),
+    clientMatterPartyId: z
+      .string({ error: 'معرف الموكل المسؤول مطلوب.' })
+      .uuid('معرف الموكل المسؤول غير صالح.'),
+    feeChargeId: z
+      .string({ error: 'معرف بند الأتعاب المستحق غير صالح.' })
+      .uuid('معرف بند الأتعاب المستحق غير صالح.')
+      .optional(),
+    openingReceivableLineId: z
+      .string({ error: 'معرف سطر الرصيد الافتتاحي غير صالح.' })
+      .uuid('معرف سطر الرصيد الافتتاحي غير صالح.')
+      .optional(),
+    transactionDate: strictDateSchema,
+    totalAmountPiastres: positivePiastresSchema,
+    reason: z
+      .string({ error: 'سبب تعديل الأتعاب مطلوب.' })
+      .trim()
+      .min(1, 'يجب إدخال سبب واضح لتعديل الأتعاب.')
+      .max(500, 'سبب التعديل لا يجب أن يتجاوز 500 حرف.'),
+    reference: optionalReferenceSchema,
+    description: optionalDescriptionSchema,
+    idempotencyKey: nonEmptyIdempotencyKeySchema,
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    const hasFeeCharge = Boolean(data.feeChargeId);
+    const hasOpeningLine = Boolean(data.openingReceivableLineId);
+    if (hasFeeCharge === hasOpeningLine) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [hasFeeCharge ? 'openingReceivableLineId' : 'feeChargeId'],
+        message: 'يجب تحديد إما قسط أتعاب أو سطر رصيد افتتاحي للأتعاب فقط.',
+      });
+    }
+  });
+
+export const postReclassifyFeeToAdvanceSchema = z
+  .object({
+    kind: z.literal('FEE_ADJUSTMENT'),
+    adjustmentType: z.literal('RECLASSIFY_FEE_TO_ADVANCE'),
+    matterId: z
+      .string({ error: 'معرف ملف القضية مطلوب.' })
+      .uuid('معرف ملف القضية غير صالح.'),
+    clientMatterPartyId: z
+      .string({ error: 'معرف الموكل المسؤول مطلوب.' })
+      .uuid('معرف الموكل المسؤول غير صالح.'),
+    sourceTransactionId: z
+      .string({ error: 'معرف معاملة التحصيل الأصلية مطلوب.' })
+      .uuid('معرف معاملة التحصيل الأصلية غير صالح.'),
+    allocationId: z
+      .string({ error: 'معرف التوزيع غير صالح.' })
+      .uuid('معرف التوزيع غير صالح.')
+      .optional(),
+    transactionDate: strictDateSchema,
+    totalAmountPiastres: positivePiastresSchema,
+    reason: z
+      .string({ error: 'سبب إعادة التصنيف مطلوب.' })
+      .trim()
+      .min(1, 'يجب إدخال سبب واضح لإعادة التصنيف.')
+      .max(500, 'سبب إعادة التصنيف لا يجب أن يتجاوز 500 حرف.'),
+    explicitReviewConfirmed: z.literal(true, {
+      error: 'يجب تأكيد المراجعة الصريحة لإعادة التصنيف غير النقدية.',
+    }),
+    reference: optionalReferenceSchema,
+    description: optionalDescriptionSchema,
+    idempotencyKey: nonEmptyIdempotencyKeySchema,
+  })
+  .strict();
+
+export const postFeeAdjustmentSchema = z.discriminatedUnion(
+  'adjustmentType',
+  [postFeeReductionSchema, postReclassifyFeeToAdvanceSchema],
+  { error: 'نوع تعديل الأتعاب غير صالح.' }
+);
+
+export const mixedDistributionItemSchema = z
+  .object({
+    targetKind: z.enum(
+      ['FEE_CHARGE', 'OPENING_FEE_LINE', 'EXPENSE', 'OPENING_EXPENSE_LINE', 'CLIENT_ADVANCE'],
+      { error: 'نوع بند التوزيع غير صالح.' }
+    ),
+    matterId: z
+      .string({ error: 'معرف ملف القضية مطلوب.' })
+      .uuid('معرف ملف القضية غير صالح.'),
+    clientMatterPartyId: z
+      .string({ error: 'معرف الموكل المسؤول مطلوب.' })
+      .uuid('معرف الموكل المسؤول غير صالح.'),
+    amountPiastres: positivePiastresSchema,
+    feeChargeId: z
+      .string({ error: 'معرف القسط غير صالح.' })
+      .uuid('معرف القسط غير صالح.')
+      .optional(),
+    expenseId: z
+      .string({ error: 'معرف المصروف غير صالح.' })
+      .uuid('معرف المصروف غير صالح.')
+      .optional(),
+    receivableLineId: z
+      .string({ error: 'معرف سطر الرصيد الافتتاحي غير صالح.' })
+      .uuid('معرف سطر الرصيد الافتتاحي غير صالح.')
+      .optional(),
+  })
+  .strict()
+  .superRefine((item, ctx) => {
+    if (item.targetKind === 'FEE_CHARGE') {
+      if (!item.feeChargeId || item.expenseId || item.receivableLineId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['feeChargeId'],
+          message: 'توزيع قسط الأتعاب يتطلب معرف القسط فقط.',
+        });
+      }
+    } else if (item.targetKind === 'EXPENSE') {
+      if (!item.expenseId || item.feeChargeId || item.receivableLineId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['expenseId'],
+          message: 'توزيع المصروف يتطلب معرف المصروف فقط.',
+        });
+      }
+    } else if (item.targetKind === 'OPENING_FEE_LINE' || item.targetKind === 'OPENING_EXPENSE_LINE') {
+      if (!item.receivableLineId || item.feeChargeId || item.expenseId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['receivableLineId'],
+          message: 'توزيع الرصيد الافتتاحي يتطلب معرف سطر الرصيد الافتتاحي فقط.',
+        });
+      }
+    } else if (item.targetKind === 'CLIENT_ADVANCE') {
+      if (item.feeChargeId || item.expenseId || item.receivableLineId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'توزيع الدفعة المقدمة لا يرتبط ببند قسط أو مصروف.',
+        });
+      }
+    }
+  });
+
+export const postMixedReceiptSchema = z
+  .object({
+    kind: z.literal('MIXED_RECEIPT'),
+    payerPartyId: z
+      .string({ error: 'معرف الدافع الفعلي مطلوب.' })
+      .uuid('معرف الدافع الفعلي غير صالح.'),
+    transactionDate: strictDateSchema,
+    paymentMethod: z.nativeEnum(PaymentMethod, {
+      error: 'طريقة السداد غير صالحة.',
+    }),
+    totalAmountPiastres: positivePiastresSchema,
+    reference: optionalReferenceSchema,
+    description: optionalDescriptionSchema,
+    distributions: z
+      .array(mixedDistributionItemSchema, { error: 'قائمة التوزيعات غير صالحة.' })
+      .min(1, 'يجب تحديد بند توزيع واحد على الأقل.')
+      .max(100, 'عدد بنود التوزيع في الإيصال المجمع كبير جداً.'),
+    idempotencyKey: nonEmptyIdempotencyKeySchema,
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    const seen = new Set<string>();
+    let sum = 0n;
+    for (const [idx, dist] of data.distributions.entries()) {
+      let targetKey: string;
+      if (dist.targetKind === 'FEE_CHARGE') {
+        targetKey = `FEE_CHARGE:${dist.feeChargeId ?? ''}`;
+      } else if (dist.targetKind === 'EXPENSE') {
+        targetKey = `EXPENSE:${dist.expenseId ?? ''}`;
+      } else if (dist.targetKind === 'OPENING_FEE_LINE' || dist.targetKind === 'OPENING_EXPENSE_LINE') {
+        targetKey = `${dist.targetKind}:${dist.receivableLineId ?? ''}`;
+      } else {
+        targetKey = `CLIENT_ADVANCE:${dist.matterId}:${dist.clientMatterPartyId}`;
+      }
+      if (seen.has(targetKey)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['distributions', idx],
+          message: 'لا يمكن تكرار نفس البند المستهدف في التوزيع المجمع.',
+        });
+      }
+      seen.add(targetKey);
+      sum += BigInt(dist.amountPiastres);
+    }
+    if (sum !== BigInt(data.totalAmountPiastres)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['distributions'],
+        message: 'مجموع التوزيعات يجب أن يساوي إجمالي المبلغ المدفوع تماماً.',
+      });
+    }
+  });
+
+export const postOpeningBalanceSchema = z
+  .object({
+    kind: z.literal('OPENING_BALANCE'),
+    matterId: z
+      .string({ error: 'معرف ملف القضية مطلوب.' })
+      .uuid('معرف ملف القضية غير صالح.'),
+    clientMatterPartyId: z
+      .string({ error: 'معرف الموكل المسؤول مطلوب.' })
+      .uuid('معرف الموكل المسؤول غير صالح.'),
+    cutoverDate: strictDateSchema,
+    sourceReference: z
+      .string({ error: 'مرجع المصدر الافتتاحي مطلوب.' })
+      .trim()
+      .min(1, 'مرجع المصدر الافتتاحي مطلوب.')
+      .max(120, 'مرجع المصدر الافتتاحي لا يجب أن يتجاوز 120 حرفاً.'),
+    description: optionalDescriptionSchema,
+    ownerReviewConfirmed: z.literal(true, {
+      error: 'يجب تأكيد مراجعة المالك للرصيد الافتتاحي قبل الترحيل.',
+    }),
+    openingFeesPiastres: positivePiastresSchema
+      .nullable()
+      .optional()
+      .transform((v) => (v === null ? undefined : v)),
+    openingExpensesPiastres: positivePiastresSchema
+      .nullable()
+      .optional()
+      .transform((v) => (v === null ? undefined : v)),
+    openingAdvancePiastres: positivePiastresSchema
+      .nullable()
+      .optional()
+      .transform((v) => (v === null ? undefined : v)),
+    idempotencyKey: nonEmptyIdempotencyKeySchema,
+  })
+  .strict()
+  .superRefine((data, ctx) => {
+    if (
+      data.openingFeesPiastres === undefined &&
+      data.openingExpensesPiastres === undefined &&
+      data.openingAdvancePiastres === undefined
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'يجب إدخال مبلغ افتتاحي موجب واحد على الأقل (أتعاب أو مصاريف أو دفعة مقدمة).',
+      });
+    }
+  });
+
+const postDirectTransactionSchema = z.discriminatedUnion(
+  'kind',
+  [
+    postFeePaymentSchema,
+    postReimbursableExpenseSchema,
+    postAdvanceSpendSchema,
+    postAdvanceReceiptSchema,
+    postExpenseReimbursementSchema,
+    postAdvanceToFeeSchema,
+    postMixedReceiptSchema,
+    postRefundSchema,
+    postOpeningBalanceSchema,
+  ],
+  { error: 'نوع الحركة المالية غير صالح أو غير مدعوم.' }
+);
+
+export const postTransactionSchema = z.union(
+  [postDirectTransactionSchema, postFeeAdjustmentSchema],
+  { error: 'نوع الحركة المالية غير صالح أو غير مدعوم.' }
+);
 
 export const listExpensesSchema = z
   .object({
@@ -787,6 +1257,11 @@ export const listFinanceOverviewSchema = z
       .string({ error: 'معرف ملف القضية غير صالح.' })
       .uuid('معرف ملف القضية غير صالح.')
       .optional(),
+    partyId: z
+      .string({ error: 'معرف الموكل غير صالح.' })
+      .uuid('معرف الموكل غير صالح.')
+      .optional(),
+    includeArchived: z.boolean().optional().default(true),
     q: z
       .string({ error: 'نص البحث غير صالح.' })
       .trim()
@@ -815,6 +1290,10 @@ export type PostAdvanceSpendInput = z.input<typeof postAdvanceSpendSchema>;
 export type PostAdvanceReceiptInput = z.input<typeof postAdvanceReceiptSchema>;
 export type PostExpenseReimbursementInput = z.input<typeof postExpenseReimbursementSchema>;
 export type PostAdvanceToFeeInput = z.input<typeof postAdvanceToFeeSchema>;
+export type PostMixedReceiptInput = z.input<typeof postMixedReceiptSchema>;
+export type PostOpeningBalanceInput = z.input<typeof postOpeningBalanceSchema>;
+export type PostRefundInput = z.input<typeof postRefundSchema>;
+export type PostFeeAdjustmentInput = z.input<typeof postFeeAdjustmentSchema>;
 export type PostTransactionInput =
   | z.input<typeof postTransactionSchema>
   | (Record<string, unknown> & { kind: MoneyTransactionKind | 'OFFICE_EXPENSE' | string });
@@ -863,6 +1342,7 @@ export interface FeeAgreementDTO {
   version: number;
   createdAt: string;
   updatedAt: string;
+  isReversed?: boolean;
   charges: FeeChargeDTO[];
 }
 
@@ -890,6 +1370,7 @@ export interface ExpenseDTO {
   evidenceDocumentTitle: string | null;
   transactionId: string;
   ledgerLineId: string;
+  isReversed?: boolean;
   createdAt: string;
   createdById: string;
 }
@@ -901,6 +1382,8 @@ export interface AdvanceApplicationDTO {
   targetLineId: string;
   amountPiastres: string;
   currency: 'EGP';
+  reversalOfId: string | null;
+  reversalTransactionId: string | null;
   createdAt: string;
 }
 
@@ -914,6 +1397,10 @@ export interface MoneyLineDTO {
   currency: 'EGP';
   matterId: string | null;
   clientMatterPartyId: string | null;
+  originalLineId: string | null;
+  reclassifiableRemainingPiastres?: string;
+  refundedPiastres?: string;
+  refundableRemainingPiastres?: string;
   description: string | null;
 }
 
@@ -928,6 +1415,8 @@ export interface MoneyAllocationDTO {
   amountPiastres: string;
   currency: 'EGP';
   action: MoneyAllocationAction;
+  releasesAllocationId: string | null;
+  adjustmentTransactionId: string | null;
   createdAt: string;
 }
 
@@ -945,8 +1434,11 @@ export interface TransactionDTO {
   matterId: string | null;
   matterFileCode: string | null;
   matterTitle: string | null;
+  matterArchived?: boolean;
   payerPartyId: string | null;
   payerName: string | null;
+  payeePartyId: string | null;
+  payeeName: string | null;
   postedById: string | null;
   postedAt: string | null;
   createdAt: string;
@@ -956,6 +1448,21 @@ export interface TransactionDTO {
   advanceApplications: AdvanceApplicationDTO[];
   receiptId: string | null;
   receiptNumber: string | null;
+  reversalOfId: string | null;
+  reversalOfKind: MoneyTransactionKind | null;
+  reversalOfDescription: string | null;
+  reversalOfReceiptNumber: string | null;
+  refundOfId: string | null;
+  refundOfKind: MoneyTransactionKind | null;
+  refundOfReceiptNumber: string | null;
+  refundedTotalPiastres: string;
+  refundableRemainingPiastres: string;
+  scopedAmountPiastres?: string;
+  adjustmentType: 'FEE_REDUCTION' | 'RECLASSIFY_FEE_TO_ADVANCE' | null;
+  isReversed: boolean;
+  reversedById: string | null;
+  reversedByDate: string | null;
+  reversedByReason: string | null;
 }
 
 export interface ReceiptHeaderSnapshot {
@@ -987,6 +1494,17 @@ export interface ReceiptHeaderSnapshot {
     description: string;
     amountPiastres: string;
   }>;
+  distributions?: Array<{
+    targetKind: 'FEE_CHARGE' | 'OPENING_FEE_LINE' | 'EXPENSE' | 'OPENING_EXPENSE_LINE' | 'CLIENT_ADVANCE';
+    matterId: string;
+    matterFileCode: string;
+    matterTitle: string;
+    clientMatterPartyId: string;
+    clientName: string;
+    targetDescription: string;
+    amountPiastres: string;
+  }>;
+  isMultiScope?: boolean;
   feesRemainingAfterPiastres: string;
   expensesRemainingAfterPiastres?: string;
   advanceAvailableAfterPiastres?: string;
@@ -1006,6 +1524,20 @@ export interface ReceiptDTO {
   issuedById: string;
   headerSnapshot: ReceiptHeaderSnapshot;
   administrativeNotice: string;
+  isReversed: boolean;
+  reversalTransactionId: string | null;
+  reversalTransactionDate: string | null;
+  reversalReason: string | null;
+  refundedTotalPiastres: string;
+  refundCount: number;
+  refunds: Array<{
+    id: string;
+    transactionDate: string;
+    amountPiastres: string;
+    paymentMethod: PaymentMethod | null;
+    reason: string | null;
+    isReversed: boolean;
+  }>;
 }
 
 export interface FinanceBalanceBreakdown {
@@ -1023,6 +1555,25 @@ export interface FinanceBalanceBreakdown {
   advancesSpentPiastres: string;
   advancesTransferredToFeesPiastres: string;
   recordedCashNetPiastres: string;
+}
+
+export interface OpeningReceivableLineDTO {
+  lineId: string;
+  transactionId: string;
+  matterId: string;
+  matterFileCode: string;
+  matterTitle: string;
+  matterArchived: boolean;
+  clientMatterPartyId: string;
+  clientPartyId: string;
+  clientName: string;
+  accountType: 'FEE_RECEIVABLE' | 'EXPENSE_RECEIVABLE';
+  cutoverDate: string;
+  sourceReference: string;
+  description: string;
+  amountPiastres: string;
+  allocatedPiastres: string;
+  remainingPiastres: string;
 }
 
 export interface ClientMatterBalanceDTO extends FinanceBalanceBreakdown {
@@ -1045,9 +1596,25 @@ export interface MatterFinanceSummaryDTO extends FinanceBalanceBreakdown {
   charges: FeeChargeDTO[];
   expenses: ExpenseDTO[];
   openReimbursableExpenses: ExpenseDTO[];
+  openingReceivableLines: OpeningReceivableLineDTO[];
   proceedings: Array<{ id: string; label: string }>;
   linkableDocuments: Array<{ id: string; title: string }>;
   transactions: TransactionDTO[];
+  selectableParties?: Array<{ id: string; name: string }>;
+}
+
+export interface ClientStatementMatterBreakdownDTO extends FinanceBalanceBreakdown {
+  matterId: string;
+  matterFileCode: string;
+  matterTitle: string;
+  matterStatus: string;
+  matterArchived: boolean;
+  clientMatterPartyId: string;
+  openingFeesPiastres: string;
+  openingExpensesPiastres: string;
+  openingAdvancesPiastres: string;
+  refundsTotalPiastres: string;
+  feeReductionsPiastres: string;
 }
 
 export interface ClientStatementDTO extends FinanceBalanceBreakdown {
@@ -1060,6 +1627,16 @@ export interface ClientStatementDTO extends FinanceBalanceBreakdown {
     clientMatterPartyId: string | null;
   };
   currency: 'EGP';
+  openingFeesPiastres: string;
+  openingExpensesPiastres: string;
+  openingAdvancesPiastres: string;
+  refundsTotalPiastres: string;
+  feeReductionsPiastres: string;
+  archivedFeesDuePiastres: string;
+  archivedExpensesDuePiastres: string;
+  archivedAdvanceAvailablePiastres: string;
+  matters: ClientStatementMatterBreakdownDTO[];
+  openingReceivableLines: OpeningReceivableLineDTO[];
   charges: FeeChargeDTO[];
   expenses: ExpenseDTO[];
   transactions: TransactionDTO[];
@@ -1086,10 +1663,12 @@ export interface FinanceOverviewDTO {
   currency: 'EGP';
   totals: FinanceBalanceBreakdown;
   selectableMatters: SelectableFinanceMatterDTO[];
+  selectableParties?: Array<{ id: string; name: string }>;
   agreements: FeeAgreementDTO[];
   openCharges: FeeChargeDTO[];
   expenses: ExpenseDTO[];
   openReimbursableExpenses: ExpenseDTO[];
+  openingReceivableLines: OpeningReceivableLineDTO[];
   recentTransactions: TransactionDTO[];
   selectedMatterSummary: MatterFinanceSummaryDTO | null;
   page: number;
@@ -1119,4 +1698,79 @@ export interface PostTransactionResult {
   transaction: TransactionDTO;
   receipt: ReceiptDTO | null;
   matterSummary: MatterFinanceSummaryDTO;
+}
+
+export interface ReversalPreviewDTO {
+  transactionId: string;
+  canReverse: boolean;
+  isLedgerCorrectionOnly: true;
+  blockers: ReversalBlockerDTO[];
+  originalKind: MoneyTransactionKind;
+  originalDate: string;
+  originalDescription: string;
+  totalAmountPiastres: string;
+  currency: 'EGP';
+  receiptNumber: string | null;
+  matterId: string | null;
+  matterFileCode: string | null;
+  matterTitle: string | null;
+  releasedAllocationCount: number;
+  releasedAllocationTotalPiastres: string;
+  reversedAdvanceApplicationCount: number;
+  effectSummaryAr: string;
+  beforeBalances: FinanceBalanceBreakdown | null;
+  afterBalances: FinanceBalanceBreakdown | null;
+}
+
+export interface ReverseTransactionResult {
+  reversalTransaction: TransactionDTO;
+  originalTransaction: TransactionDTO;
+  matterSummary: MatterFinanceSummaryDTO | null;
+}
+
+export interface RefundPreviewDTO {
+  transactionId: string;
+  canRefund: boolean;
+  isCashDisbursement: true;
+  blockerMessage: string | null;
+  originalKind: MoneyTransactionKind;
+  originalDate: string;
+  originalDescription: string;
+  originalAmountPiastres: string;
+  alreadyRefundedPiastres: string;
+  refundableRemainingPiastres: string;
+  currency: 'EGP';
+  receiptNumber: string | null;
+  matterId: string | null;
+  matterFileCode: string | null;
+  matterTitle: string | null;
+  clientMatterPartyId: string | null;
+  clientName: string | null;
+  defaultPayeePartyId: string | null;
+  defaultPayeeName: string | null;
+  allocations: Array<{
+    allocationId: string;
+    sourceLineId?: string;
+    targetType: 'FEE_CHARGE' | 'EXPENSE';
+    targetId: string;
+    targetDescription: string;
+    appliedAmountPiastres: string;
+    alreadyReleasedPiastres: string;
+    remainingReleasablePiastres: string;
+  }>;
+  effectSummaryAr: string;
+  beforeBalances: MatterFinanceSummaryDTO | null;
+  refundableLines?: Array<{
+    lineId: string;
+    accountType: 'FEE_RECEIVABLE' | 'EXPENSE_RECEIVABLE' | 'CLIENT_ADVANCE';
+    matterId: string | null;
+    matterFileCode: string | null;
+    matterTitle?: string | null;
+    clientPartyId?: string | null;
+    clientMatterPartyId?: string | null;
+    clientName: string | null;
+    amountPiastres: string;
+    alreadyRefundedPiastres: string;
+    refundableRemainingPiastres: string;
+  }>;
 }

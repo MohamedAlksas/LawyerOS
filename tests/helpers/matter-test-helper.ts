@@ -98,12 +98,37 @@ export async function cleanupMatterFixtures(
   if (hasFinanceTx + hasFinanceAg + hasFinanceAcct + hasFinanceLine + hasFinanceCharge + hasFinanceExpense > 0) {
     financeEntityIds = await prisma.$transaction(
       async (tx) => {
-        const [agreements, charges, txs] = await Promise.all([
+        const [agreements, charges, directTxs, matterLines] = await Promise.all([
           tx.feeAgreement.findMany({ where: { matterId: { in: validIds } }, select: { id: true } }),
           tx.feeCharge.findMany({ where: { matterId: { in: validIds } }, select: { id: true } }),
           tx.moneyTransaction.findMany({ where: { matterId: { in: validIds } }, select: { id: true } }),
+          tx.moneyLine.findMany({ where: { matterId: { in: validIds } }, select: { transactionId: true } }),
         ]);
-        const txIds = txs.map((r) => r.id);
+        const txIdSet = new Set<string>([
+          ...directTxs.map((r) => r.id),
+          ...matterLines.map((r) => r.transactionId),
+        ]);
+        let frontier = Array.from(txIdSet);
+        while (frontier.length > 0) {
+          const linkedTxs = await tx.moneyTransaction.findMany({
+            where: {
+              OR: [
+                { reversalOfId: { in: frontier } },
+                { refundOfId: { in: frontier } },
+              ],
+            },
+            select: { id: true },
+          });
+          const nextFrontier: string[] = [];
+          for (const r of linkedTxs) {
+            if (!txIdSet.has(r.id)) {
+              txIdSet.add(r.id);
+              nextFrontier.push(r.id);
+            }
+          }
+          frontier = nextFrontier;
+        }
+        const txIds = Array.from(txIdSet);
         const lines = await tx.moneyLine.findMany({
           where: {
             OR: [
@@ -174,19 +199,30 @@ export async function cleanupMatterFixtures(
           await tx.receipt.deleteMany({ where: { id: { in: receipts.map((r) => r.id) } } });
         }
         if (lineIds.length > 0) {
-          await tx.advanceApplication.deleteMany({
-            where: {
-              OR: [
-                { advanceSourceCreditLineId: { in: lineIds } },
-                { advanceDebitLineId: { in: lineIds } },
-                { targetLineId: { in: lineIds } },
-              ],
-            },
-          });
+          const advanceAppIds = advanceApps.map((r) => r.id);
+          if (advanceAppIds.length > 0) {
+            await tx.advanceApplication.deleteMany({
+              where: { id: { in: advanceAppIds }, reversalOfId: { not: null } },
+            });
+            await tx.advanceApplication.deleteMany({
+              where: { id: { in: advanceAppIds } },
+            });
+          }
         }
-        await tx.expense.deleteMany({ where: { matterId: { in: validIds } } });
+        await tx.expense.deleteMany({
+          where: {
+            OR: [
+              { matterId: { in: validIds } },
+              ...(txIds.length > 0 ? [{ transactionId: { in: txIds } }] : []),
+            ],
+          },
+        });
         if (allocs.length > 0) {
-          await tx.moneyAllocation.deleteMany({ where: { id: { in: allocs.map((r) => r.id) } } });
+          const allocIds = allocs.map((r) => r.id);
+          await tx.moneyAllocation.deleteMany({
+            where: { id: { in: allocIds }, releasesAllocationId: { not: null } },
+          });
+          await tx.moneyAllocation.deleteMany({ where: { id: { in: allocIds } } });
         }
         if (charges.length > 0) {
           await tx.feeCharge.deleteMany({ where: { id: { in: charges.map((r) => r.id) } } });
@@ -194,12 +230,34 @@ export async function cleanupMatterFixtures(
         if (agreements.length > 0) {
           await tx.feeAgreement.deleteMany({ where: { id: { in: agreements.map((r) => r.id) } } });
         }
-        await tx.$executeRaw`
-          DELETE FROM public."money_line"
-          WHERE "matter_id" = ANY(${validIds}::text[])
-             OR "transaction_id" IN (SELECT "id" FROM public."money_transaction" WHERE "matter_id" = ANY(${validIds}::text[]))
-        `;
+        for (let pass = 0; pass < 4; pass++) {
+          const deleted = await tx.$executeRaw`
+            DELETE FROM public."money_line" ml
+            WHERE (
+              ml."matter_id" = ANY(${validIds}::text[])
+              OR ml."transaction_id" = ANY(${txIds}::text[])
+            )
+              AND NOT EXISTS (
+                SELECT 1
+                FROM public."money_line" child
+                WHERE child."original_line_id" = ml."id"
+              )
+          `;
+          if (deleted === 0) break;
+        }
         if (txIds.length > 0) {
+          await tx.moneyTransaction.deleteMany({
+            where: {
+              id: { in: txIds },
+              reversalOfId: { not: null },
+            },
+          });
+          await tx.moneyTransaction.deleteMany({
+            where: {
+              id: { in: txIds },
+              refundOfId: { not: null },
+            },
+          });
           await tx.moneyTransaction.deleteMany({ where: { id: { in: txIds } } });
         }
         await tx.moneyAccount.deleteMany({ where: { matterId: { in: validIds } } });

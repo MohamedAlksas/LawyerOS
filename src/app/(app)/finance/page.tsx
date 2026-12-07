@@ -5,8 +5,8 @@ import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { authorize } from '@/modules/identity/authorize';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
-import { listFinanceOverview } from '@/modules/finance/finance-service';
-import { FinanceValidationError, NotFoundError } from '@/modules/finance/finance-types';
+import { getClientStatement, listFinanceOverview } from '@/modules/finance/finance-service';
+import { FinanceValidationError, NotFoundError, ScopeMismatchError } from '@/modules/finance/finance-types';
 import { readParam } from '@/lib/search-params';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { FinanceWorkspace } from '@/components/finance/finance-workspace';
@@ -25,12 +25,19 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
   const parsedMatterId = rawMatterId ? z.string().uuid().safeParse(rawMatterId) : null;
   const matterId = parsedMatterId?.success ? parsedMatterId.data : undefined;
 
+  const rawPartyId = readParam(params, 'partyId')?.trim();
+  const parsedPartyId = rawPartyId ? z.string().uuid().safeParse(rawPartyId) : null;
+  const partyId = parsedPartyId?.success ? parsedPartyId.data : undefined;
+
   let actor;
   try {
     actor = await requireActor({ requiredPermission: 'READ_FINANCE' });
   } catch (error) {
     if (error instanceof AuthenticationError) {
-      await redirectOnAuthError(error, matterId ? `/finance?matterId=${matterId}` : '/finance');
+      const loginQs = new URLSearchParams();
+      if (matterId) loginQs.set('matterId', matterId);
+      if (partyId) loginQs.set('partyId', partyId);
+      await redirectOnAuthError(error, loginQs.toString() ? `/finance?${loginQs.toString()}` : '/finance');
     }
     if (error instanceof AuthorizationError) {
       return (
@@ -47,19 +54,30 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
     throw error;
   }
 
-  if (rawMatterId && !matterId) {
+  if ((rawMatterId && !matterId) || (rawPartyId && !partyId)) {
     notFound();
   }
 
   if (params.q !== undefined || params.query !== undefined) {
-    redirect(matterId ? `/finance?matterId=${matterId}` : '/finance');
+    const qs = new URLSearchParams();
+    if (matterId) qs.set('matterId', matterId);
+    if (partyId) qs.set('partyId', partyId);
+    redirect(qs.toString() ? `/finance?${qs.toString()}` : '/finance');
   }
 
   let overview;
+  let initialStatement = null;
   try {
-    overview = await listFinanceOverview(actor, { matterId });
+    overview = await listFinanceOverview(actor, { matterId, partyId, includeArchived: true });
+    if (partyId) {
+      initialStatement = await getClientStatement(actor, { partyId, matterId });
+    }
   } catch (error) {
-    if (error instanceof NotFoundError || error instanceof FinanceValidationError) {
+    if (
+      error instanceof NotFoundError ||
+      error instanceof FinanceValidationError ||
+      error instanceof ScopeMismatchError
+    ) {
       notFound();
     }
     throw error;
@@ -80,8 +98,10 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
       </div>
 
       <FinanceWorkspace
-        key={`${actor.id}:${matterId ?? ''}`}
+        key={`${actor.id}:${matterId ?? ''}:${partyId ?? ''}`}
         initialOverview={overview}
+        initialStatement={initialStatement}
+        initialPartyId={partyId}
         initialTodayDate={getCairoTodayDateString()}
         canWriteFinance={canWriteFinance}
         headingLevel="h2"

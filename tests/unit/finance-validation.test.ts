@@ -24,6 +24,9 @@ import {
   piastresToEgpDecimalString as piastresToEgpDirect,
 } from '@/lib/egp-money';
 import {
+  AlreadyReversedError,
+  OpeningBalanceConflictError,
+  ReversalBlockedError,
   applyLineToBucket,
   approveFeeAgreement,
   assertNotOfficeOperatingExpense,
@@ -40,9 +43,11 @@ import {
   FinanceValidationError,
   MAX_PIASTRE_AMOUNT,
   approveFeeAgreementSchema,
+  assertNoPartialReversalFields,
   explicitLedgerLineInputSchema,
   feeAllocationInputSchema,
   feeInstallmentInputSchema,
+  reverseTransactionSchema,
   formatEgpPiastres,
   getClientStatementSchema,
   listFinanceOverviewSchema,
@@ -57,8 +62,11 @@ import {
   postAdvanceReceiptSchema,
   postExpenseReimbursementSchema,
   postAdvanceToFeeSchema,
+  postRefundSchema,
+  postFeeAdjustmentSchema,
   listExpensesSchema,
   InsufficientAdvanceError,
+  RefundCapacityExceededError,
   UnsupportedTransactionKindError,
 } from '@/modules/finance/finance-types';
 import { createSyntheticActor } from '../helpers/party-test-helper';
@@ -180,8 +188,8 @@ describe('T13 Unit Tests: Finance Validation, Arabic/Latin Digits & BigInt Piast
     });
     expect(valid.success).toBe(true);
 
-    // Unsupported OFFICE_EXPENSE and future T15 kinds rejected
-    for (const kind of ['OFFICE_EXPENSE', 'MIXED_RECEIPT', 'REFUND', 'REVERSAL', 'OPENING_BALANCE', 'FEE_ADJUSTMENT']) {
+    // Unsupported OFFICE_EXPENSE and remaining future REVERSAL kind rejected
+    for (const kind of ['OFFICE_EXPENSE', 'REVERSAL']) {
       expect(
         postTransactionSchema.safeParse({
           kind,
@@ -993,6 +1001,129 @@ describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding 
     applyLineToBucket(expRefundRevBucket, 'EXPENSE_RECEIVABLE', 'CREDIT', 15000n, 'REVERSAL', 'REFUND');
     expect(expRefundRevBucket.expenseReceivableDebit).toBe(35000n);
     expect(expRefundRevBucket.expenseReceivableCredit).toBe(35000n);
+
+    // 6. T15b: Noncash FEE_ADJUSTMENT reclassification (FEE -> ADVANCE) and its REVERSAL
+    const reclassBucket = emptyBucket();
+    applyLineToBucket(reclassBucket, 'FEE_RECEIVABLE', 'DEBIT', 150000n, 'FEE_CHARGE');
+    applyLineToBucket(reclassBucket, 'FEE_RECEIVABLE', 'CREDIT', 50000n, 'FEE_PAYMENT');
+    applyLineToBucket(reclassBucket, 'CASH_CLEARING', 'DEBIT', 50000n, 'FEE_PAYMENT');
+    applyLineToBucket(reclassBucket, 'FEE_RECEIVABLE', 'DEBIT', 20000n, 'FEE_ADJUSTMENT', undefined, undefined, true);
+    applyLineToBucket(reclassBucket, 'CLIENT_ADVANCE', 'CREDIT', 20000n, 'FEE_ADJUSTMENT', undefined, undefined, true);
+    expect(reclassBucket.feeReceivableDebit).toBe(150000n);
+    expect(reclassBucket.feeReceivableCredit).toBe(30000n);
+    expect(reclassBucket.feesCashCollected).toBe(30000n);
+    expect(reclassBucket.clientAdvanceCredit).toBe(20000n);
+    expect(reclassBucket.advancesReceived).toBe(20000n);
+    expect(reclassBucket.cashClearingDebit - reclassBucket.cashClearingCredit).toBe(50000n);
+
+    // Reverse the reclassification
+    applyLineToBucket(reclassBucket, 'FEE_RECEIVABLE', 'CREDIT', 20000n, 'REVERSAL', 'FEE_ADJUSTMENT', undefined, true);
+    applyLineToBucket(reclassBucket, 'CLIENT_ADVANCE', 'DEBIT', 20000n, 'REVERSAL', 'FEE_ADJUSTMENT', undefined, true);
+    expect(reclassBucket.feeReceivableCredit).toBe(50000n);
+    expect(reclassBucket.feesCashCollected).toBe(50000n);
+    expect(reclassBucket.clientAdvanceCredit - reclassBucket.clientAdvanceDebit).toBe(0n);
+    expect(reclassBucket.advancesReceived).toBe(0n);
+  });
+
+  it('validates T15b postRefundSchema, postFeeAdjustmentSchema, and RefundCapacityExceededError mapping', () => {
+    const matterId = crypto.randomUUID();
+    const clientMatterPartyId = crypto.randomUUID();
+    const feeChargeId = crypto.randomUUID();
+    const refundOfId = crypto.randomUUID();
+    const sourceTransactionId = crypto.randomUUID();
+
+    // Valid refund
+    expect(
+      postRefundSchema.safeParse({
+        kind: 'REFUND',
+        refundOfId,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '100000',
+        reason: 'رد جزء من الأتعاب بالاتفاق',
+        idempotencyKey: 't15b-ref-1',
+      }).success
+    ).toBe(true);
+
+    // Missing reason / zero amount rejected
+    expect(
+      postRefundSchema.safeParse({
+        kind: 'REFUND',
+        refundOfId,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '100000',
+        reason: '   ',
+        idempotencyKey: 't15b-ref-2',
+      }).success
+    ).toBe(false);
+
+    expect(
+      postRefundSchema.safeParse({
+        kind: 'REFUND',
+        refundOfId,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '0',
+        reason: 'سبب',
+        idempotencyKey: 't15b-ref-3',
+      }).success
+    ).toBe(false);
+
+    // Valid FEE_REDUCTION
+    expect(
+      postFeeAdjustmentSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'FEE_REDUCTION',
+        matterId,
+        clientMatterPartyId,
+        feeChargeId,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'خصم ودي معتمد',
+        idempotencyKey: 't15b-adj-1',
+      }).success
+    ).toBe(true);
+
+    // Valid RECLASSIFY_FEE_TO_ADVANCE
+    expect(
+      postFeeAdjustmentSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+        matterId,
+        clientMatterPartyId,
+        sourceTransactionId,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'إعادة تصنيف إلى دفعة مقدمة',
+        explicitReviewConfirmed: true,
+        idempotencyKey: 't15b-adj-2',
+      }).success
+    ).toBe(true);
+
+    // Missing explicitReviewConfirmed rejected
+    expect(
+      postFeeAdjustmentSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+        matterId,
+        clientMatterPartyId,
+        sourceTransactionId,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'إعادة تصنيف',
+        explicitReviewConfirmed: false,
+        idempotencyKey: 't15b-adj-3',
+      }).success
+    ).toBe(false);
+
+    // Error mapping
+    const errRes = financeError(new RefundCapacityExceededError());
+    expect(errRes.success).toBe(false);
+    if (!errRes.success) {
+      expect(errRes.code).toBe('REFUND_EXCEEDS_AVAILABLE');
+      expect(statusFromFinanceErrorCode(errRes.code)).toBe(409);
+    }
   });
 
   it('rejects FEE_CHARGE in postTransaction with explicit message and rejects null/array in recordMatterExpense', async () => {
@@ -1043,5 +1174,277 @@ describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding 
     expect(parseEgpDirect('١٥٬٠٠٠٫٥٠')).toBe(1500050n);
     expect(piastresToEgpDirect(1500050n)).toBe('15000.50');
     expect(formatEgpDirect(1500050n)).toBe('15,000.50 ج.م.');
+  });
+
+  it('validates reverseTransactionSchema, rejects partial-reversal fields, and maps T15a error codes to HTTP 409', () => {
+    const txId = crypto.randomUUID();
+
+    // Valid full reversal payload
+    const valid = reverseTransactionSchema.safeParse({
+      transactionId: txId,
+      transactionDate: '2026-12-06',
+      reason: 'قيد مكرر بالخطأ - لم يتم تحصيل المبلغ مرتين',
+      idempotencyKey: 't15a-rev-1',
+    });
+    expect(valid.success).toBe(true);
+
+    // Missing/whitespace reason rejected
+    expect(
+      reverseTransactionSchema.safeParse({
+        transactionId: txId,
+        reason: '   ',
+        idempotencyKey: 't15a-rev-empty-reason',
+      }).success
+    ).toBe(false);
+
+    // Unknown strict key rejected
+    expect(
+      reverseTransactionSchema.safeParse({
+        transactionId: txId,
+        reason: 'سبب صحيح',
+        idempotencyKey: 't15a-rev-extra',
+        unknownField: 'x',
+      }).success
+    ).toBe(false);
+
+    // Explicit pre-check helper rejects partial-reversal fields
+    for (const forbiddenKey of ['amountPiastres', 'partialAmountPiastres', 'amount', 'partial', 'partialAmount', 'lines']) {
+      expect(() =>
+        assertNoPartialReversalFields({
+          transactionId: txId,
+          reason: 'سبب صحيح',
+          idempotencyKey: `t15a-${forbiddenKey}`,
+          [forbiddenKey]: '1000',
+        })
+      ).toThrow(FinanceValidationError);
+    }
+
+    // postTransactionSchema continues rejecting REVERSAL
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'REVERSAL',
+        matterId: crypto.randomUUID(),
+        clientMatterPartyId: crypto.randomUUID(),
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '500000',
+        idempotencyKey: 't15a-post-rev',
+      }).success
+    ).toBe(false);
+
+    // Error mapping to 409
+    const alreadyErr = new AlreadyReversedError();
+    expect(financeError(alreadyErr)).toMatchObject({
+      success: false,
+      code: 'ALREADY_REVERSED',
+    });
+    expect(statusFromFinanceErrorCode('ALREADY_REVERSED')).toBe(409);
+
+    const blockedErr = new ReversalBlockedError('محظور', [
+      { code: 'HAS_UNRESOLVED_SETTLEMENTS', message: 'توجد تسويات' },
+    ]);
+    expect(financeError(blockedErr)).toMatchObject({
+      success: false,
+      code: 'REVERSAL_BLOCKED',
+      blockers: [{ code: 'HAS_UNRESOLVED_SETTLEMENTS', message: 'توجد تسويات' }],
+    });
+    expect(statusFromFinanceErrorCode('REVERSAL_BLOCKED')).toBe(409);
+
+    const adjBlockedErr = new ReversalBlockedError('محظور تعديل', [
+      { code: 'HAS_LATER_ADJUSTMENT', message: 'توجد إعادة تصنيف' },
+    ]);
+    expect(financeError(adjBlockedErr)).toMatchObject({
+      success: false,
+      code: 'REVERSAL_BLOCKED',
+      blockers: [{ code: 'HAS_LATER_ADJUSTMENT', message: 'توجد إعادة تصنيف' }],
+    });
+
+    // Synthetic ledger effect: 15,000 EGP fee + 5,000 EGP payment entered twice + 1 reversal => 10,000 EGP due, 5,000 EGP net cash
+    const bucket = emptyBucket();
+    applyLineToBucket(bucket, 'FEE_RECEIVABLE', 'DEBIT', 1_500_000n, 'FEE_CHARGE');
+    applyLineToBucket(bucket, 'CASH_CLEARING', 'DEBIT', 500_000n, 'FEE_PAYMENT');
+    applyLineToBucket(bucket, 'FEE_RECEIVABLE', 'CREDIT', 500_000n, 'FEE_PAYMENT');
+    applyLineToBucket(bucket, 'CASH_CLEARING', 'DEBIT', 500_000n, 'FEE_PAYMENT');
+    applyLineToBucket(bucket, 'FEE_RECEIVABLE', 'CREDIT', 500_000n, 'FEE_PAYMENT');
+    // Reversal of duplicate FEE_PAYMENT
+    applyLineToBucket(bucket, 'CASH_CLEARING', 'CREDIT', 500_000n, 'REVERSAL', 'FEE_PAYMENT');
+    applyLineToBucket(bucket, 'FEE_RECEIVABLE', 'DEBIT', 500_000n, 'REVERSAL', 'FEE_PAYMENT');
+
+    expect(bucket.feeReceivableDebit - bucket.feeReceivableCredit).toBe(1_000_000n);
+    expect(bucket.cashClearingDebit - bucket.cashClearingCredit).toBe(500_000n);
+    expect(bucket.feesCashCollected).toBe(500_000n);
+  });
+
+  it('T15c schemas validate mixed receipt distributions, opening balance requirements, and mutual exclusion on openingReceivableLineId', () => {
+    const m1 = crypto.randomUUID();
+    const c1 = crypto.randomUUID();
+    const payer = crypto.randomUUID();
+    const chargeId = crypto.randomUUID();
+    const openLineId = crypto.randomUUID();
+
+    // Valid mixed receipt
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'MIXED_RECEIPT',
+        payerPartyId: payer,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'BANK_TRANSFER',
+        totalAmountPiastres: '300000',
+        distributions: [
+          {
+            targetKind: 'FEE_CHARGE',
+            matterId: m1,
+            clientMatterPartyId: c1,
+            feeChargeId: chargeId,
+            amountPiastres: '200000',
+          },
+          {
+            targetKind: 'CLIENT_ADVANCE',
+            matterId: m1,
+            clientMatterPartyId: c1,
+            amountPiastres: '100000',
+          },
+        ],
+        idempotencyKey: 't15c-unit-mix-1',
+      }).success
+    ).toBe(true);
+
+    // Mismatched sum rejected
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'MIXED_RECEIPT',
+        payerPartyId: payer,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '300000',
+        distributions: [
+          {
+            targetKind: 'CLIENT_ADVANCE',
+            matterId: m1,
+            clientMatterPartyId: c1,
+            amountPiastres: '200000',
+          },
+        ],
+        idempotencyKey: 't15c-unit-mix-bad',
+      }).success
+    ).toBe(false);
+
+    // Opening balance requires ownerReviewConfirmed: true, sourceReference, and >= 1 positive amount
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'OPENING_BALANCE',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        cutoverDate: '2026-12-01',
+        sourceReference: 'PAPER-01',
+        ownerReviewConfirmed: true,
+        openingFeesPiastres: '100000',
+        idempotencyKey: 't15c-unit-open-ok',
+      }).success
+    ).toBe(true);
+
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'OPENING_BALANCE',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        cutoverDate: '2026-12-01',
+        sourceReference: 'PAPER-01',
+        ownerReviewConfirmed: true,
+        idempotencyKey: 't15c-unit-open-empty',
+      }).success
+    ).toBe(false);
+
+    // Mutual exclusion on feeAllocationInputSchema
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'FEE_PAYMENT',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '100000',
+        allocations: [
+          {
+            feeChargeId: chargeId,
+            openingReceivableLineId: openLineId,
+            amountPiastres: '100000',
+          },
+        ],
+        idempotencyKey: 't15c-unit-alloc-both',
+      }).success
+    ).toBe(false);
+  });
+
+  it('validates FEE_REDUCTION with openingReceivableLineId and rejects providing both or neither', () => {
+    const m1 = '00000000-0000-4000-8000-000000000001';
+    const c1 = '00000000-0000-4000-8000-000000000002';
+    const chargeId = '00000000-0000-4000-8000-000000000003';
+    const openLineId = '00000000-0000-4000-8000-000000000004';
+
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'FEE_REDUCTION',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        openingReceivableLineId: openLineId,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'تخفيض رصيد افتتاحي',
+        idempotencyKey: 't15b-unit-red-open-ok',
+      }).success
+    ).toBe(true);
+
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'FEE_REDUCTION',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        feeChargeId: chargeId,
+        openingReceivableLineId: openLineId,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'تخفيض مكرر',
+        idempotencyKey: 't15b-unit-red-both',
+      }).success
+    ).toBe(false);
+
+    expect(
+      postTransactionSchema.safeParse({
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'FEE_REDUCTION',
+        matterId: m1,
+        clientMatterPartyId: c1,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '50000',
+        reason: 'بدون هدف',
+        idempotencyKey: 't15b-unit-red-none',
+      }).success
+    ).toBe(false);
+  });
+
+  it('maps OpeningBalanceConflictError to HTTP 409 and preserves postFeeAdjustmentSchema discriminatedUnion fieldErrors', () => {
+    const conflictErr = new OpeningBalanceConflictError('مرجع مكرر');
+    expect(conflictErr.code).toBe('OPENING_BALANCE_CONFLICT');
+    expect(statusFromFinanceErrorCode(conflictErr.code)).toBe(409);
+
+    const parsedInvalid = postFeeAdjustmentSchema.safeParse({
+      kind: 'FEE_ADJUSTMENT',
+      adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+      matterId: '00000000-0000-4000-8000-000000000001',
+      clientMatterPartyId: '00000000-0000-4000-8000-000000000002',
+      transactionDate: '2026-12-06',
+      totalAmountPiastres: '10000',
+      reason: 'اختبار التحقق',
+      idempotencyKey: 't15b-unit-reclass-no-target',
+    });
+    expect(parsedInvalid.success).toBe(false);
+    if (!parsedInvalid.success) {
+      const flat = parsedInvalid.error.flatten();
+      const fieldErrors = flat.fieldErrors as Record<string, string[] | undefined>;
+      expect(fieldErrors.sourceTransactionId).toBeDefined();
+    }
   });
 });

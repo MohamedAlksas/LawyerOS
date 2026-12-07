@@ -22,7 +22,7 @@ export default async function playwrightStorageTeardown(): Promise<void> {
     !path.isAbsolute(rel);
 
   const base = path.basename(resolved);
-  const hasAllowedPrefix = /^lawoffice-t\d+-e2e-/.test(base);
+  const hasAllowedPrefix = /^lawoffice-t\d+[a-z]?-e2e-/.test(base);
 
   if (!isInsideTmp || !hasAllowedPrefix) {
     return;
