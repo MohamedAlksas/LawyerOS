@@ -123,3 +123,20 @@
   - T05–T12 regression integration suite -> exit `0` (`6/6` files, `48/48` tests)
   - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
   - Playwright E2E: `t15a` (`4/4`), `t15b` (`5/5`), `t15c` (`5/5`), `t13` (`10/10`), `t14` (`4/4`) -> all exit `0`
+
+## Deep-Audit Remediation Addendum (2026-12-07)
+
+- **Migration & DB Hardening (`prisma/migrations/20261207010000_t15_deep_audit_remediation/migration.sql`)**:
+  - `C2`: Restricted `REFUND` lines to `CASH_CLEARING` `CREDIT` (`original_line_id IS NULL`) and non-cash `DEBIT` (`original_line_id IS NOT NULL`) on `FEE_RECEIVABLE`/`EXPENSE_RECEIVABLE`/`CLIENT_ADVANCE`.
+  - `H1`: Unified `CLIENT_ADVANCE` refund bounds through `trg_advance_application_bounds` to eliminate AB-BA lock inversion.
+- **Backend & UI Fixes**:
+  - `src/modules/finance/finance-types.ts` & `finance-service.ts`: converted `postFeeAdjustmentSchema` to `z.discriminatedUnion('adjustmentType', ...)` (`L2`), added `payeePartyId`/`payeeName` (`L3`), `alreadyRefundedPiastres` on `RefundPreviewDTO['refundableLines']` (`H11`), active-first `defaultPayee` fallback (`M2`), `selectableParties` on `MatterFinanceSummaryDTO` (`M1`), and aligned lock order (`money_account` before `money_line`) in `postRefundInternal`/`postFeeAdjustmentInternal`.
+  - `src/components/finance/transaction-refund-dialog.tsx` & `fee-adjustment-section.tsx`: fixed `EgpReadOnly` formatting (`H7`), removed premature `setFrozenPayload` (`H8`), preserved frozen payloads across `401` with new-tab `/login` links (`H9`), fixed `alreadyRefundedPiastres` display (`H11`), added `confirmDiscardFrozen`, focus management, and `text-base sm:text-sm` inputs (`M10`).
+  - `tests/integration/t15b-refunds-adjustments.test.ts` & `tests/helpers/matter-test-helper.ts`: fixed tautological `FINANCE_REFUND_POSTED` audit count check, unique DB name, `120_000` `beforeAll` timeout, `M2`/`H11` assertions, and leaf-first `money_line` cleanup compatible with `C2`.
+- **Observed Verification Results (Post-Remediation)**:
+  - `npm.cmd run typecheck` & `npm.cmd run lint` (`0` errors, `0` warnings) -> exit `0`
+  - `npm.cmd test` -> exit `0` (`25/25` files, `448/448` unit tests)
+  - `tests/integration/t15b-refunds-adjustments.test.ts` -> exit `0` (`9/9`)
+  - `tests/integration/migration-upgrade.test.ts` (`20261206050000`, `20261207000000`, `20261207010000`) -> exit `0`
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
+  - `npm.cmd run test:e2e:t15b` -> exit `0` (`5/5`, zero cleanup warnings).

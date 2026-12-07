@@ -1011,7 +1011,8 @@ export const postReclassifyFeeToAdvanceSchema = z
   })
   .strict();
 
-export const postFeeAdjustmentSchema = z.union(
+export const postFeeAdjustmentSchema = z.discriminatedUnion(
+  'adjustmentType',
   [postFeeReductionSchema, postReclassifyFeeToAdvanceSchema],
   { error: 'نوع تعديل الأتعاب غير صالح.' }
 );
@@ -1398,6 +1399,8 @@ export interface MoneyLineDTO {
   clientMatterPartyId: string | null;
   originalLineId: string | null;
   reclassifiableRemainingPiastres?: string;
+  refundedPiastres?: string;
+  refundableRemainingPiastres?: string;
   description: string | null;
 }
 
@@ -1434,6 +1437,8 @@ export interface TransactionDTO {
   matterArchived?: boolean;
   payerPartyId: string | null;
   payerName: string | null;
+  payeePartyId: string | null;
+  payeeName: string | null;
   postedById: string | null;
   postedAt: string | null;
   createdAt: string;
@@ -1595,6 +1600,7 @@ export interface MatterFinanceSummaryDTO extends FinanceBalanceBreakdown {
   proceedings: Array<{ id: string; label: string }>;
   linkableDocuments: Array<{ id: string; title: string }>;
   transactions: TransactionDTO[];
+  selectableParties?: Array<{ id: string; name: string }>;
 }
 
 export interface ClientStatementMatterBreakdownDTO extends FinanceBalanceBreakdown {
@@ -1764,6 +1770,7 @@ export interface RefundPreviewDTO {
     clientMatterPartyId?: string | null;
     clientName: string | null;
     amountPiastres: string;
+    alreadyRefundedPiastres: string;
     refundableRemainingPiastres: string;
   }>;
 }

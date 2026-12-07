@@ -156,13 +156,23 @@ test.describe('T15c E2E: Multi-Client Distribution, Statements & Opening Balance
 
   test.afterEach(async () => {
     const prisma = getPrismaClient();
-    await deleteAuditEventsForTest(prisma, { userId: owner.id }).catch(() => {});
-    await cleanupMatterFixtures(prisma, [matterSId, matterTId]).catch(() => {});
+    await deleteAuditEventsForTest(prisma, { userId: owner.id }).catch((err) => {
+      console.warn('[t15c.spec] audit cleanup failed:', err);
+    });
+    await cleanupMatterFixtures(prisma, [matterSId, matterTId]).catch((err) => {
+      console.warn('[t15c.spec] cleanupMatterFixtures failed:', err);
+    });
     await prisma.party
       .deleteMany({ where: { id: { in: [partyAId, partyBId, payerPId].filter(Boolean) } } })
-      .catch(() => {});
-    await deleteT04Owner(owner.id).catch(() => {});
-    await closeDbPool().catch(() => {});
+      .catch((err) => {
+        console.warn('[t15c.spec] party cleanup failed:', err);
+      });
+    await deleteT04Owner(owner.id).catch((err) => {
+      console.warn('[t15c.spec] owner cleanup failed:', err);
+    });
+    await closeDbPool().catch((err) => {
+      console.warn('[t15c.spec] closeDbPool failed:', err);
+    });
   });
 
   test('T15c-TC-01 & T15c-TC-07 @responsive @a11y: defaults to 1 client, adds second allocation deliberately, posts multi-client receipt and inspects statement at 1440/768/390 + 200% zoom', async ({
@@ -220,12 +230,14 @@ test.describe('T15c E2E: Multi-Client Distribution, Statements & Opening Balance
       contentType: 'image/png',
     });
 
-    await page.getByTestId('close-receipt-dialog-button').click().catch(async () => {
-      await page.keyboard.press('Escape');
-    });
+    const closeReceiptBtn = page.getByTestId('close-receipt-dialog-button');
+    await expect(closeReceiptBtn).toBeVisible({ timeout: 5000 });
+    await closeReceiptBtn.click();
 
     // Check Client A statement via ?partyId=
     await page.goto(`/finance?partyId=${partyAId}`);
+    await expect(page.getByTestId('finance-party-scope-banner')).toBeVisible();
+    await expect(page.getByTestId('clear-party-scope-button')).toBeVisible();
     const stmt = page.getByTestId('client-statement-summary');
     await expect(stmt).toBeVisible();
     await expect(stmt).toContainText('13,000');

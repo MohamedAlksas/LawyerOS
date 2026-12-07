@@ -130,6 +130,7 @@ export function MatterDetailClient({
           clients: initialFinanceSummary.clients,
         },
       ],
+      selectableParties: initialFinanceSummary.selectableParties,
       agreements: initialFinanceSummary.agreements,
       openCharges: initialFinanceSummary.charges.filter(
         (c) => BigInt(c.remainingPiastres) > 0n

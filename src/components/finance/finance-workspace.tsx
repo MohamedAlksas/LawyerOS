@@ -167,6 +167,7 @@ export function FinanceWorkspace({
   const [activePartyId, setActivePartyId] = useState<string>(
     initialPartyId ?? initialStatement?.scope.partyId ?? ''
   );
+  const [scopedPartyId, setScopedPartyId] = useState<string>(initialPartyId ?? '');
   const [matterResetGen, setMatterResetGen] = useState(0);
   const [isLoadingOverview, setIsLoadingOverview] = useState(false);
   const [actionError, setActionError] = useState<React.ReactNode | null>(null);
@@ -409,7 +410,9 @@ export function FinanceWorkspace({
   const refreshOverview = async (
     matterFilter: string,
     activeStatementClientId: string | null = loadedStatement?.scope.clientMatterPartyId ?? null,
-    pageNumber: number = overview.page
+    pageNumber: number = overview.page,
+    statementPartyOverride?: string | null,
+    partyScopeOverride?: string
   ): Promise<FinanceOverviewDTO | null> => {
     overviewAbortRef.current?.abort();
     const controller = new AbortController();
@@ -420,7 +423,9 @@ export function FinanceWorkspace({
     try {
       const searchParams = new URLSearchParams();
       if (matterFilter) searchParams.set('matterId', matterFilter);
-      if (initialPartyId) searchParams.set('partyId', initialPartyId);
+      const effectivePartyScope =
+        partyScopeOverride !== undefined ? partyScopeOverride : scopedPartyId;
+      if (effectivePartyScope) searchParams.set('partyId', effectivePartyScope);
       if (pageNumber > 1) searchParams.set('page', String(pageNumber));
       const qs = searchParams.toString() ? `?${searchParams.toString()}` : '';
       const res = await fetch(`/api/finance${qs}`, { cache: 'no-store', signal: controller.signal });
@@ -463,7 +468,11 @@ export function FinanceWorkspace({
           setPayClientId(fallbackClient);
         }
       }
-      if (activeStatementClientId || loadedStatement?.scope.partyId) {
+      const effectiveStatementPartyId =
+        statementPartyOverride !== undefined
+          ? statementPartyOverride
+          : loadedStatement?.scope.partyId ?? null;
+      if (activeStatementClientId || effectiveStatementPartyId) {
         statementAbortRef.current?.abort();
         const stmtController = new AbortController();
         statementAbortRef.current = stmtController;
@@ -473,9 +482,9 @@ export function FinanceWorkspace({
           const stmtQs = new URLSearchParams();
           if (activeStatementClientId) {
             stmtQs.set('clientMatterPartyId', activeStatementClientId);
-          } else if (loadedStatement?.scope.partyId) {
-            stmtQs.set('partyId', loadedStatement.scope.partyId);
-            if (loadedStatement.scope.matterId) {
+          } else if (effectiveStatementPartyId) {
+            stmtQs.set('partyId', effectiveStatementPartyId);
+            if (loadedStatement?.scope.matterId) {
               stmtQs.set('matterId', loadedStatement.scope.matterId);
             }
           }
@@ -1419,6 +1428,9 @@ export function FinanceWorkspace({
   };
 
   const applyMatterFilterChange = (nextId: string) => {
+    statementAbortRef.current?.abort();
+    statementGenRef.current += 1;
+    setIsLoadingStatement(false);
     setSessionExpired(false);
     setSelectedMatterId(nextId);
     setStatementClientKey('');
@@ -1437,6 +1449,7 @@ export function FinanceWorkspace({
       setFeeAdjDirty(false);
       setMixedDirty(false);
       setOpeningDirty(false);
+      setExpensesDirty(false);
       setMatterResetGen((g) => g + 1);
     }
     if (nextId) {
@@ -1477,7 +1490,7 @@ export function FinanceWorkspace({
         setDraftClientTouched(false);
       }
     }
-    void refreshOverview(nextId, null, 1);
+    void refreshOverview(nextId, null, 1, null);
   };
 
   return (
@@ -1520,9 +1533,42 @@ export function FinanceWorkspace({
               {matterOptions.map((m) => (
                 <option key={m.matterId} value={m.matterId}>
                   {m.fileCode} — {m.title}
+                  {m.status === 'ARCHIVED' ? ' (مؤرشف)' : ''}
                 </option>
               ))}
             </select>
+            {scopedPartyId && (
+              <div
+                data-testid="finance-party-scope-banner"
+                className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-[6px] bg-[#E9F2F5] border border-[#14566B]/30 text-xs sm:text-sm text-[#172A35]"
+              >
+                <span>
+                  نطاق الطرف:{' '}
+                  <strong>
+                    {overview.selectableParties?.find((p) => p.id === scopedPartyId)?.name ??
+                      loadedStatement?.scope.partyName ??
+                      'طرف محدد'}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  data-testid="clear-party-scope-button"
+                  onClick={() => {
+                    statementAbortRef.current?.abort();
+                    statementGenRef.current += 1;
+                    setIsLoadingStatement(false);
+                    setScopedPartyId('');
+                    setActivePartyId('');
+                    setStatementClientKey('');
+                    setLoadedStatement(null);
+                    void refreshOverview(selectedMatterId, null, 1, null, '');
+                  }}
+                  className="px-2.5 py-1 min-h-[44px] rounded-[6px] bg-white border border-[#14566B]/30 text-[#14566B] font-semibold hover:bg-[#F2F7F9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                >
+                  عرض كل القضايا
+                </button>
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -3063,13 +3109,8 @@ export function FinanceWorkspace({
           headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
           onDirtyChange={setFeeAdjDirty}
           onPendingChange={setFeeAdjPending}
-          onSuccess={(result) => {
+          onSuccess={() => {
             setActionError(null);
-            setActionNotice(
-              result.transaction.adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'
-                ? 'تم ترحيل إعادة التصنيف غير النقدية إلى الدفعة المقدمة بنجاح دون تغيير النقدية.'
-                : 'تم ترحيل تخفيض الأتعاب غير النقدي بنجاح دون تغيير النقدية.'
-            );
             void refreshOverview(lockedMatterId || selectedMatterId);
             onDataChanged?.();
           }}
@@ -3079,31 +3120,30 @@ export function FinanceWorkspace({
       {/* 3d. Multi-Client Mixed Receipt & Restricted Opening Balances (T15c) */}
       {!effectiveReadOnly && canWriteFinance && (
         <div className="space-y-6 print:hidden">
-          {!lockedMatterId && (
-            <MixedReceiptSection
-              key={`mixed-${matterResetGen}`}
-              selectableMatters={overview.selectableMatters}
-              selectableParties={overview.selectableParties}
-              openCharges={overview.openCharges}
-              openReimbursableExpenses={overview.openReimbursableExpenses}
-              openingReceivableLines={overview.openingReceivableLines}
-              canWriteFinance={canWriteFinance}
-              isFiltered={Boolean(selectedMatterId)}
-              headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
-              initialTodayDate={defaultDate}
-              defaultMatterId={selectedMatterId || undefined}
-              onDirtyChange={setMixedDirty}
-              onPendingChange={setMixedPending}
-              onSuccess={(result) => {
-                if (result.receipt) {
-                  receiptGenRef.current += 1;
-                  setActiveReceipt(result.receipt);
-                }
-                void refreshOverview(lockedMatterId || selectedMatterId);
-                onDataChanged?.();
-              }}
-            />
-          )}
+          <MixedReceiptSection
+            key={`mixed-${lockedMatterId || 'all'}-${matterResetGen}`}
+            selectableMatters={overview.selectableMatters}
+            selectableParties={overview.selectableParties}
+            openCharges={overview.openCharges}
+            openReimbursableExpenses={overview.openReimbursableExpenses}
+            openingReceivableLines={overview.openingReceivableLines}
+            canWriteFinance={canWriteFinance}
+            isFiltered={Boolean(lockedMatterId || selectedMatterId)}
+            headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
+            initialTodayDate={defaultDate}
+            defaultMatterId={lockedMatterId || selectedMatterId || undefined}
+            lockedMatterId={lockedMatterId}
+            onDirtyChange={setMixedDirty}
+            onPendingChange={setMixedPending}
+            onSuccess={(result) => {
+              if (result.receipt) {
+                receiptGenRef.current += 1;
+                setActiveReceipt(result.receipt);
+              }
+              void refreshOverview(lockedMatterId || selectedMatterId);
+              onDataChanged?.();
+            }}
+          />
 
           <OpeningBalanceSection
             key={`opening-${lockedMatterId || selectedMatterId}-${matterResetGen}`}
@@ -3115,11 +3155,8 @@ export function FinanceWorkspace({
             headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
             onDirtyChange={setOpeningDirty}
             onPendingChange={setOpeningPending}
-            onSuccess={(result) => {
+            onSuccess={() => {
               setActionError(null);
-              setActionNotice(
-                `تم تسجيل الرصيد الافتتاحي المراجع (${formatEgpPiastres(result.transaction.totalAmountPiastres)}) بدون أي تحصيل نقدي جديد.`
-              );
               void refreshOverview(lockedMatterId || selectedMatterId);
               onDataChanged?.();
             }}
@@ -3173,6 +3210,14 @@ export function FinanceWorkspace({
                       {p.name}
                     </option>
                   ))}
+                  {loadedStatement?.scope.partyId &&
+                    !(overview.selectableParties ?? []).some(
+                      (p) => p.id === loadedStatement.scope.partyId
+                    ) && (
+                      <option value={loadedStatement.scope.partyId}>
+                        {loadedStatement.scope.partyName || 'موكل'} (مؤرشف)
+                      </option>
+                    )}
                 </select>
               </div>
             )}
@@ -3201,6 +3246,9 @@ export function FinanceWorkspace({
                 type="button"
                 data-testid="close-client-statement-button"
                 onClick={() => {
+                  statementAbortRef.current?.abort();
+                  statementGenRef.current += 1;
+                  setIsLoadingStatement(false);
                   setLoadedStatement(null);
                   setStatementClientKey('');
                   setActivePartyId('');
@@ -3334,6 +3382,17 @@ export function FinanceWorkspace({
                       <span className="font-semibold text-[#172A35]">
                         قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
                       </span>
+                      {(loadedStatement.matters.length > 1 || !loadedStatement.scope.matterId) &&
+                        (() => {
+                          const fc = loadedStatement.matters.find(
+                            (m) => m.matterId === ch.matterId
+                          )?.matterFileCode;
+                          return fc ? (
+                            <bdi dir="ltr" className="ms-2 text-xs font-mono text-[#4D606A]">
+                              {fc}
+                            </bdi>
+                          ) : null;
+                        })()}
                       {ch.dueDate && (
                         <span className="text-[#4D606A] ms-2">
                           (استحقاق: {formatCairoDateArabic(ch.dueDate)})
@@ -3360,11 +3419,21 @@ export function FinanceWorkspace({
                     key={exp.id}
                     className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1]"
                   >
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-[#172A35]">{exp.description}</span>
-                      <span className="text-[#4D606A] ms-2">
+                      <span className="text-[#4D606A]">
                         ({exp.funding === 'LAWYER' ? 'تمويل المحامي' : 'من العُهدة'})
                       </span>
+                      {(loadedStatement.matters.length > 1 || !loadedStatement.scope.matterId) && (
+                        <bdi dir="ltr" className="text-xs font-mono text-[#4D606A]">
+                          {exp.matterFileCode}
+                        </bdi>
+                      )}
+                      {exp.isReversed && (
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-950 text-xs font-bold">
+                          معكوس دفترياً
+                        </span>
+                      )}
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
                       <span>المبلغ: <EgpAmount piastres={exp.amountPiastres} /></span>
@@ -3392,6 +3461,12 @@ export function FinanceWorkspace({
                         <span className="font-semibold text-[#172A35]">
                           {TRANSACTION_KIND_LABELS[tx.kind] || tx.kind}
                         </span>
+                        {(loadedStatement.matters.length > 1 || !loadedStatement.scope.matterId) &&
+                          tx.matterFileCode && (
+                            <bdi dir="ltr" className="text-xs font-mono text-[#4D606A]">
+                              {tx.matterFileCode}
+                            </bdi>
+                          )}
                         {tx.receiptNumber && (
                           <bdi dir="ltr" className="font-mono text-xs text-[#14566B] bg-[#E9F2F5] px-2 py-0.5 rounded font-bold">
                             {tx.receiptNumber}
@@ -3495,7 +3570,13 @@ export function FinanceWorkspace({
                       </span>
                       <span className="text-[#4D606A] ms-2">
                         (<bdi dir="ltr">{ol.matterFileCode}</bdi>
-                        {ol.sourceReference ? ` • ${ol.sourceReference}` : ''})
+                        {ol.sourceReference ? (
+                          <>
+                            {' • '}
+                            <bdi dir="ltr">{ol.sourceReference}</bdi>
+                          </>
+                        ) : null}
+                        )
                       </span>
                     </div>
                     <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
@@ -3538,7 +3619,7 @@ export function FinanceWorkspace({
           </div>
         ) : (
           <p className="text-sm text-[#4D606A]">
-            اختر ملف قضية أعلاه لعرض أرصدة وكشوف الموكلين المشتقة من القيود المرحلة.
+            اختر ملف قضية أعلاه أو اختر موكلاً من القائمة لعرض أرصدة وكشوف الموكلين المشتقة من القيود المرحلة.
           </p>
         )}
       </section>

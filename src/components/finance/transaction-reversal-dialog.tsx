@@ -29,7 +29,12 @@ function createClientIdempotencyKey(): string {
 }
 
 function EgpReadOnly({ piastres }: { piastres: string }) {
-  return <bdi dir="ltr">{formatEgpPiastres(piastres)}</bdi>;
+  return (
+    <>
+      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi>{' '}
+      <span>ج.م.</span>
+    </>
+  );
 }
 
 export interface TransactionReversalDialogProps {
@@ -62,6 +67,7 @@ export function TransactionReversalDialog({
   const [sessionExpired, setSessionExpired] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [frozenPayload, setFrozenPayload] = useState<ReverseTransactionInput | null>(null);
+  const [confirmDiscardFrozen, setConfirmDiscardFrozen] = useState(false);
 
   const submittingRef = useRef(false);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
@@ -87,6 +93,7 @@ export function TransactionReversalDialog({
     setSubmitError(null);
     setSessionExpired(false);
     setFrozenPayload(null);
+    setConfirmDiscardFrozen(false);
   }
 
   useEffect(() => {
@@ -99,8 +106,15 @@ export function TransactionReversalDialog({
       .then(async (res) => {
         const body = (await res.json().catch(() => null)) as
           | { success: true; data: ReversalPreviewDTO }
-          | { success: false; error?: string }
+          | { success: false; error?: string; code?: string }
           | null;
+        if (isAuthErrorResponse(res.status, body && !body.success ? body.code : undefined)) {
+          setSessionExpired(true);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
+          }
+          throw new Error('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى للمتابعة.');
+        }
         if (!res.ok || !body || !body.success) {
           throw new Error(
             (body && !body.success && body.error) || 'تعذر تحميل معاينة العكس المحاسبي.'
@@ -224,8 +238,17 @@ export function TransactionReversalDialog({
       reason: trimmedReason,
       idempotencyKey: createClientIdempotencyKey(),
     };
-    setFrozenPayload(payload);
     void executeReversal(payload);
+  };
+
+  const handleRequestClose = () => {
+    if (isSubmitting) return;
+    if (frozenPayload !== null && !confirmDiscardFrozen) {
+      setConfirmDiscardFrozen(true);
+      return;
+    }
+    setConfirmDiscardFrozen(false);
+    onClose();
   };
 
   const canSubmit = Boolean(preview?.canReverse) && !previewLoading && !isSubmitting;
@@ -233,10 +256,8 @@ export function TransactionReversalDialog({
   return (
     <AccessibleDialog
       isOpen
-      onClose={() => {
-        if (isSubmitting) return;
-        onClose();
-      }}
+      onClose={handleRequestClose}
+      allowBackdropDismiss={frozenPayload === null}
       dataTestId="transaction-reversal-dialog"
       ariaLabelledBy="transaction-reversal-dialog-title"
       isSubmitting={isSubmitting}
@@ -262,7 +283,7 @@ export function TransactionReversalDialog({
           type="button"
           data-testid="close-reversal-dialog-button"
           disabled={isSubmitting}
-          onClick={onClose}
+          onClick={handleRequestClose}
           className="px-3 py-2 text-sm text-[#4D606A] hover:text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
         >
           <span aria-hidden="true">✕</span> إغلاق
@@ -324,9 +345,19 @@ export function TransactionReversalDialog({
       {previewError && (
         <div
           role="alert"
-          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm"
+          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-2"
         >
-          {previewError}
+          <p>{previewError}</p>
+          {sessionExpired && (
+            <NextLink
+              href="/login"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center px-3 py-2 bg-[#14566B] text-white text-xs font-bold rounded-[6px] min-h-[44px]"
+            >
+              تسجيل الدخول في نافذة جديدة
+            </NextLink>
+          )}
         </div>
       )}
 
@@ -421,7 +452,13 @@ export function TransactionReversalDialog({
             type="date"
             dir="ltr"
             value={transactionDate}
-            disabled={isSubmitting || Boolean(frozenPayload) || previewLoading || Boolean(previewError)}
+            disabled={
+              isSubmitting ||
+              Boolean(frozenPayload) ||
+              previewLoading ||
+              Boolean(previewError) ||
+              !preview?.canReverse
+            }
             onChange={(e) => setTransactionDate(e.target.value)}
             className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           />
@@ -441,7 +478,13 @@ export function TransactionReversalDialog({
             rows={3}
             maxLength={500}
             required
-            disabled={isSubmitting || Boolean(frozenPayload) || previewLoading || Boolean(previewError)}
+            disabled={
+              isSubmitting ||
+              Boolean(frozenPayload) ||
+              previewLoading ||
+              Boolean(previewError) ||
+              !preview?.canReverse
+            }
             value={reason}
             onChange={(e) => {
               setReason(e.target.value);
@@ -459,17 +502,55 @@ export function TransactionReversalDialog({
           )}
         </div>
 
+        {confirmDiscardFrozen && frozenPayload && (
+          <div
+            role="alert"
+            className="p-3 rounded-[6px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
+          >
+            <p className="font-bold">
+              تنبيه: قد يكون الخادم قد سجّل هذا العكس أثناء انقطاع الاتصال. تحقق من سجل المعاملات قبل إلغاء المحاولة وإصدار مفتاح جديد.
+            </p>
+            <div className="flex flex-wrap gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardFrozen(false)}
+                className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[6px] font-semibold min-h-[44px]"
+              >
+                الاحتفاظ بالمفتاح
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFrozenPayload(null);
+                  setConfirmDiscardFrozen(false);
+                  setSubmitError(null);
+                  setSessionExpired(false);
+                }}
+                className="px-3 py-1.5 bg-amber-800 text-white rounded-[6px] font-bold min-h-[44px]"
+              >
+                تأكيد إلغاء المحاولة
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmDiscardFrozen(false);
+                  onClose();
+                }}
+                className="px-3 py-1.5 bg-red-700 text-white rounded-[6px] font-bold min-h-[44px]"
+              >
+                إغلاق النافذة وتجاهل المفتاح
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
-          {frozenPayload && (
+          {frozenPayload && !confirmDiscardFrozen && (
             <button
               type="button"
               disabled={isSubmitting}
-              onClick={() => {
-                setFrozenPayload(null);
-                setSubmitError(null);
-                setSessionExpired(false);
-              }}
-              className="px-3 py-2 text-xs font-semibold text-[#4D606A] hover:text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:opacity-50"
+              onClick={() => setConfirmDiscardFrozen(true)}
+              className="px-3 py-2 text-xs font-semibold text-[#4D606A] hover:text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
             >
               إلغاء المحاولة وتعديل البيانات
             </button>
@@ -477,7 +558,7 @@ export function TransactionReversalDialog({
           <button
             type="button"
             disabled={isSubmitting}
-            onClick={onClose}
+            onClick={handleRequestClose}
             className="px-4 py-2 text-sm font-semibold text-[#4D606A] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
           >
             إلغاء

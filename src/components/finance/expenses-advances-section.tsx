@@ -224,6 +224,13 @@ export function ExpensesAdvancesSection({
     onPendingChange?.(isSubmitting || Boolean(frozenPayload));
   }, [isSubmitting, frozenPayload, onPendingChange]);
 
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
+    };
+  }, [onDirtyChange, onPendingChange]);
+
   const [prevMatterId, setPrevMatterId] = useState(selectedMatterId);
   if (prevMatterId !== selectedMatterId) {
     setPrevMatterId(selectedMatterId);
@@ -1367,7 +1374,7 @@ export function ExpensesAdvancesSection({
                     value={reimbAllocInputs[exp.id] ?? ''}
                     onChange={(e) => setReimbAllocInputs((prev) => ({ ...prev, [exp.id]: e.target.value }))}
                     placeholder="المبلغ المسدد (ج.م.)"
-                    className="w-40 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
                   />
                 </div>
               ))}
@@ -1388,7 +1395,7 @@ export function ExpensesAdvancesSection({
                       setReimbAllocInputs((prev) => ({ ...prev, [`opening:${ol.lineId}`]: e.target.value }))
                     }
                     placeholder="المبلغ المسدد (ج.م.)"
-                    className="w-40 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
                   />
                 </div>
               ))}
@@ -1478,7 +1485,7 @@ export function ExpensesAdvancesSection({
                     value={atfAllocInputs[ch.id] ?? ''}
                     onChange={(e) => setAtfAllocInputs((prev) => ({ ...prev, [ch.id]: e.target.value }))}
                     placeholder="المبلغ المحول (ج.م.)"
-                    className="w-40 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
                   />
                 </div>
               ))}
@@ -1499,7 +1506,7 @@ export function ExpensesAdvancesSection({
                       setAtfAllocInputs((prev) => ({ ...prev, [`opening:${ol.lineId}`]: e.target.value }))
                     }
                     placeholder="المبلغ المحول (ج.م.)"
-                    className="w-40 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
                   />
                 </div>
               ))}

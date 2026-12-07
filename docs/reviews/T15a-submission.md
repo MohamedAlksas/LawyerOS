@@ -74,8 +74,8 @@ All required project skills were read directly from disk before implementation a
 | Scenario | Expected Ledger & Cash Effect | Observed (`T15a-TC-01` & `T15a-TC-02`) |
 |---|---|---|
 | 1. Agreement 15,000 + two 5,000 fee receipts (1 actual receipt entered twice) | `feesDue = 5,000`, `feesCashCollected = 10,000`, `recordedCashNet = 10,000` (erroneous duplicate) | `feesDuePiastres = '500000'`, `feesCashCollectedPiastres = '1000000'`, `recordedCashNetPiastres = '1000000'` |
-| 2. Reverse ONLY duplicate 5,000 receipt (`REVERSAL`, no `REFUND`) | `feesDue = 10,000`, `feesCashCollected = 5,000`, `recordedCashNet = 5,000`, 0 `REFUND` rows, both original receipts preserved, `reconciled = true` | `feesDuePiastres = '1000000'`, `feesCashCollectedPiastres = '500000'`, `recordedCashNetPiastres = '500000'`, `refundCount = 0`, `reconciled = true` |
-| 3. Reverse `ADVANCE_SPEND` 700 on 2,000 advance | `advanceAvailable` restores from `1,300` to `2,000` with compensating `AdvanceApplication` (`reversalOfId` + `reversalTransactionId`) | `advanceAvailablePiastres = '200000'`, compensating `AdvanceApplication` persisted |
+| 2. Reverse ONLY duplicate 5,000 receipt (`REVERSAL`, no `REFUND`) | `feesDue = 10,000`, `feesCashCollected = 5,000`, `recordedCashNet = 5,000`, 0 `REFUND` rows, both original receipts preserved, `reconciled = true` | `feesDuePiastres = '1000000'`, `feesCashCollectedPiastres = '500000'`, `recordedCashNetPiastres = '500000'`, `refundCount = 0`, `reconciled = true` (PG `T15a-TC-01`) |
+| 3. Reverse `ADVANCE_SPEND` 700 on 2,000 advance | `advanceAvailable` restores from `1,300` to `2,000` with compensating `AdvanceApplication` (`reversalOfId` + `reversalTransactionId`) | `advanceAvailablePiastres = '200000'`, compensating `AdvanceApplication` persisted (PG `T15a-TC-02`) |
 | 4. Reverse unconsumed `ADVANCE_RECEIPT` 2,000 | `advanceAvailable = 0`, `recordedCashNet` decreases by `2,000` | `advanceAvailablePiastres = '0'` |
 
 ## Requirements & Acceptance Matrix (`T15a-TC-01` .. `T15a-TC-06`)
@@ -183,3 +183,23 @@ All required project skills were read directly from disk before implementation a
   - `npx.cmd playwright test --config=playwright.t15c.config.ts` -> exit `0` (`5/5`)
   - `npx.cmd playwright test --config=playwright.t13.config.ts` -> exit `0` (`10/10`)
   - `npx.cmd playwright test --config=playwright.t14.config.ts` -> exit `0` (`4/4`)
+
+## Deep-Audit Remediation Addendum (2026-12-07)
+
+- **Migration & DB Hardening (`prisma/migrations/20261207010000_t15_deep_audit_remediation/migration.sql`)**:
+  - `C1`: Prevented reversing `REFUND`/`FEE_ADJUSTMENT` from resurrecting allocations onto an already-reversed receivable or settlement, using deterministic `FOR SHARE` parent transaction locks.
+  - `C3`: Hardened `trg_money_allocation_integrity` and `trg_assert_posted_transaction_balanced` for semantic `FEE_ADJUSTMENT` `RELEASE` validation and commit-time `RELEASE` sum enforcement.
+  - `H1`, `H2`, `L5`: Eliminated AB-BA lock cycle in `CLIENT_ADVANCE` refund validation, revalidated kind-specific invariants on `DRAFT -> POSTED`, and scoped `OPENING_BALANCE` refund guard to `CLIENT_ADVANCE`.
+- **Service & UI Fixes**:
+  - `src/modules/finance/finance-service.ts`: added `transaction.reversedBy` checks + `FOR SHARE` parent locks in `evaluateReversalRestoreOverflowBlocker`/`reverseTransaction`, guarded `getTransactionReversalPreview` simulation on non-reversible/already-reversed transactions (`M5`), and included `input.transactionDate ?? null` in reversal idempotency hash (`L1`).
+  - `src/components/finance/transaction-reversal-dialog.tsx`: fixed `EgpReadOnly` formatting (`H7`), removed premature `setFrozenPayload` (`H8`), added preview `401` handling + new-tab `/login` link (`H9`), disabled inputs when `!preview?.canReverse`, and added `confirmDiscardFrozen` (`M8`).
+  - `tests/integration/t15a-reversals.test.ts`: added `T15a-Reg-01` covering reversal-of-reversal, `M5` preview guard, and `L1` date hashing.
+- **Observed Verification Results (Post-Remediation)**:
+  - `git diff --check -- prisma src tests docs` -> exit `0`
+  - `npx.cmd prisma validate` & `npx.cmd prisma generate` -> exit `0`
+  - `npm.cmd run typecheck` (`tsc --noEmit`) & `npm.cmd run lint` (`0` errors, `0` warnings) -> exit `0`
+  - `npm.cmd test` (unit) -> exit `0` (`25/25` files, `448/448` tests)
+  - `tests/integration/t15a-reversals.test.ts` -> exit `0` (`6/6`), `t13-finance-ledger.test.ts` -> exit `0` (`12/12`), `t14-expenses-advances.test.ts` -> exit `0` (`8/8`)
+  - `tests/integration/migration-upgrade.test.ts` (`20261206050000`, `20261207000000`, `20261207010000`) -> exit `0`
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
+  - Playwright E2E: `t15a` (`4/4`), `t15b` (`5/5`), `t15c` (`5/5`), `t13` (`10/10`), `t14` (`4/4`) -> all exit `0`, `STORAGE_EXISTS=False`, `TEMP_LEAKS=0`.

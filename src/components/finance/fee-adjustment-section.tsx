@@ -29,7 +29,12 @@ function createClientIdempotencyKey(): string {
 }
 
 function EgpReadOnly({ piastres }: { piastres: string }) {
-  return <bdi dir="ltr">{formatEgpPiastres(piastres)}</bdi>;
+  return (
+    <>
+      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi>{' '}
+      <span>ج.م.</span>
+    </>
+  );
 }
 
 export interface FeeAdjustmentSectionProps {
@@ -69,7 +74,9 @@ export function FeeAdjustmentSection({
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [frozenPayload, setFrozenPayload] = useState<PostFeeAdjustmentInput | null>(null);
+  const [confirmDiscardFrozen, setConfirmDiscardFrozen] = useState(false);
   const submittingRef = useRef(false);
+  const errorAlertRef = useRef<HTMLDivElement | null>(null);
 
   const openCharges: FeeChargeDTO[] = useMemo(
     () => matterSummary.charges.filter((c) => BigInt(c.remainingPiastres) > 0n),
@@ -156,6 +163,19 @@ export function FeeAdjustmentSection({
     onPendingChange?.(isSubmitting || frozenPayload !== null);
   }, [isSubmitting, frozenPayload, onPendingChange]);
 
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
+    };
+  }, [onDirtyChange, onPendingChange]);
+
+  useEffect(() => {
+    if (errorMessage) {
+      errorAlertRef.current?.focus();
+    }
+  }, [errorMessage]);
+
   const selectedReductionTarget =
     reducibleTargets.find((t) => t.key === selectedReductionKey) ?? reducibleTargets[0] ?? null;
   const selectedFeeLine =
@@ -209,8 +229,8 @@ export function FeeAdjustmentSection({
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
           }
-          setFrozenPayload(null);
-          setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى للمتابعة.');
+          setFrozenPayload(payload);
+          setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس المفتاح.');
           return;
         }
         if (res.status >= 500 || isUncertainMutationOutcome(errCode)) {
@@ -297,7 +317,6 @@ export function FeeAdjustmentSection({
         reason: trimmedReason,
         idempotencyKey: createClientIdempotencyKey(),
       };
-      setFrozenPayload(payload);
       void executeAdjustment(payload);
       return;
     }
@@ -329,7 +348,6 @@ export function FeeAdjustmentSection({
       explicitReviewConfirmed: true,
       idempotencyKey: createClientIdempotencyKey(),
     };
-    setFrozenPayload(payload);
     void executeAdjustment(payload);
   };
 
@@ -403,6 +421,37 @@ export function FeeAdjustmentSection({
       </div>
 
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        {errorMessage && (
+          <div
+            ref={errorAlertRef}
+            tabIndex={-1}
+            role="alert"
+            data-testid="adj-error-alert"
+            className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm space-y-2 focus:outline-none"
+          >
+            <p>{errorMessage}</p>
+            {sessionExpired && (
+              <NextLink
+                href="/login"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center px-3 py-2 rounded-[6px] bg-[#14566B] text-white text-xs font-bold hover:bg-[#0F4354] min-h-[44px]"
+              >
+                تسجيل الدخول في نافذة جديدة
+              </NextLink>
+            )}
+          </div>
+        )}
+
+        {successMessage && (
+          <div
+            role="status"
+            data-testid="adj-success-alert"
+            className="p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm"
+          >
+            {successMessage}
+          </div>
+        )}
         {adjustmentType === 'FEE_REDUCTION' ? (
           reducibleTargets.length === 0 ? (
             <p className="text-sm text-[#4D606A] p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1]">
@@ -423,7 +472,7 @@ export function FeeAdjustmentSection({
                   disabled={isSubmitting || frozenPayload !== null}
                   value={effectiveReductionKey}
                   onChange={(e) => setSelectedReductionKey(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                 >
                   {reducibleTargets.map((t) => (
                     <option key={t.key} value={t.key}>
@@ -450,7 +499,7 @@ export function FeeAdjustmentSection({
                     value={amountEgp}
                     onChange={(e) => setAmountEgp(e.target.value)}
                     placeholder="500"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                   />
                   {selectedReductionTarget && (
                     <button
@@ -461,7 +510,7 @@ export function FeeAdjustmentSection({
                           piastresToEgpDecimalString(selectedReductionTarget.remainingPiastres)
                         )
                       }
-                      className="px-2.5 py-2 text-xs font-semibold text-[#14566B] border border-[#D5DFE3] rounded-[6px] whitespace-nowrap min-h-[44px]"
+                      className="px-2.5 py-2 text-xs font-semibold text-[#14566B] border border-[#D5DFE3] rounded-[6px] whitespace-nowrap min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-50"
                     >
                       كامل المتبقي
                     </button>
@@ -490,7 +539,7 @@ export function FeeAdjustmentSection({
                   disabled={isSubmitting || frozenPayload !== null}
                   value={effectiveFeeLineKey}
                   onChange={(e) => setSelectedFeeLineKey(e.target.value)}
-                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                 >
                   {eligibleFeeLines.map((item) => (
                     <option key={item.key} value={item.key}>
@@ -518,7 +567,7 @@ export function FeeAdjustmentSection({
                   value={amountEgp}
                   onChange={(e) => setAmountEgp(e.target.value)}
                   placeholder="1000"
-                  className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                 />
               </div>
             </div>
@@ -587,7 +636,11 @@ export function FeeAdjustmentSection({
             >
               <p className="font-bold text-[#172A35] flex items-center gap-1.5">
                 <IconWarning className="w-4 h-4 shrink-0 text-[#14566B]" />
-                <span>معاينة الأثر الدفتري (قيد غير نقدي — أثر النقدية = {formatEgpPiastres('0')})</span>
+                <span>
+                  معاينة الأثر الدفتري (قيد غير نقدي — أثر النقدية ={' '}
+                  <bdi dir="ltr">{formatEgpPiastres('0', { includeCurrency: false })}</bdi>{' '}
+                  <span>ج.م.</span>)
+                </span>
               </p>
               {parsedAmountPiastres !== null ? (
                 adjustmentType === 'FEE_REDUCTION' ? (
@@ -612,15 +665,44 @@ export function FeeAdjustmentSection({
               )}
             </div>
 
+            {confirmDiscardFrozen && frozenPayload !== null && (
+              <div
+                role="alert"
+                className="p-3 rounded-[6px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
+              >
+                <p className="font-bold">
+                  تنبيه: قد يكون الخادم قد سجّل هذه التسوية أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
+                </p>
+                <div className="flex flex-wrap gap-2 justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDiscardFrozen(false)}
+                    className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[6px] font-semibold min-h-[44px]"
+                  >
+                    الاحتفاظ بالمفتاح
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFrozenPayload(null);
+                      setConfirmDiscardFrozen(false);
+                      setErrorMessage(null);
+                      setSessionExpired(false);
+                    }}
+                    className="px-3 py-1.5 bg-amber-800 text-white rounded-[6px] font-bold min-h-[44px]"
+                  >
+                    تأكيد إلغاء المحاولة
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-end gap-2">
-              {frozenPayload !== null && (
+              {frozenPayload !== null && !confirmDiscardFrozen && (
                 <button
                   type="button"
                   disabled={isSubmitting}
-                  onClick={() => {
-                    setFrozenPayload(null);
-                    setErrorMessage(null);
-                  }}
+                  onClick={() => setConfirmDiscardFrozen(true)}
                   className="px-3 py-2 text-xs font-semibold text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] hover:bg-[#F9FBFC] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 >
                   إلغاء المحاولة وتعديل البيانات
@@ -648,33 +730,6 @@ export function FeeAdjustmentSection({
           </>
         )}
 
-        {errorMessage && (
-          <div
-            role="alert"
-            data-testid="adj-error-alert"
-            className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm space-y-2"
-          >
-            <p>{errorMessage}</p>
-            {sessionExpired && (
-              <NextLink
-                href="/login"
-                className="inline-flex items-center px-3 py-1.5 rounded-[6px] bg-[#14566B] text-white text-xs font-semibold hover:bg-[#0F4354]"
-              >
-                تسجيل الدخول
-              </NextLink>
-            )}
-          </div>
-        )}
-
-        {successMessage && (
-          <div
-            role="status"
-            data-testid="adj-success-alert"
-            className="p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm"
-          >
-            {successMessage}
-          </div>
-        )}
       </form>
     </section>
   );

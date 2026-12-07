@@ -34,7 +34,7 @@
 - `src/modules/finance/finance-types.ts` (enabled `MIXED_RECEIPT` & `OPENING_BALANCE`, added `OpeningBalanceConflictError`, `postMixedReceiptSchema`, `postOpeningBalanceSchema`, `OpeningReceivableLineDTO`, `ClientStatementDTO` opening/archived/per-matter fields, and `ReceiptHeaderSnapshot.distributions`)
 - `tests/integration/migration-upgrade.test.ts` (added `20261206020000` -> `20261206030000` upgrade and DB guard test)
 - `tests/integration/t13-finance-ledger.test.ts` (updated unsupported-kind loop to reflect `MIXED_RECEIPT`/`OPENING_BALANCE` now implemented while `OFFICE_EXPENSE`, `REVERSAL`, `FEE_CHARGE` remain rejected by `postTransaction`)
-- `tests/unit/finance-validation.test.ts` (updated supported kinds and added `postMixedReceiptSchema`, `postOpeningBalanceSchema`, and `OpeningBalanceConflictError` tests)
+- `tests/unit/finance-validation.test.ts` (updated supported kinds and added `postMixedReceiptSchema`, `postOpeningBalanceSchema`, and `OpeningBalanceConflictError` / `postFeeAdjustmentSchema` `fieldErrors` tests)
 
 ## Skills Loaded
 
@@ -126,3 +126,19 @@
   - T05–T12 regression integration suite -> exit `0` (`6/6` files, `48/48` tests)
   - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
   - Playwright E2E: `t15a` (`4/4`), `t15b` (`5/5`), `t15c` (`5/5`), `t13` (`10/10`), `t14` (`4/4`) -> all exit `0`
+
+## Deep-Audit Remediation Addendum (2026-12-07)
+
+- **Migration & DB Hardening (`prisma/migrations/20261207010000_t15_deep_audit_remediation/migration.sql`)**:
+  - `M6` & `L5`: Hardened `OPENING_BALANCE` commit validation (non-bridge lock, intra-tx duplicate check, exact bridge symmetry), refined `money_transaction_opening_balance_source_idx`, and restored `20261206030000_t15c_opening_balance_distribution_guards/migration.sql` byte-for-byte to match `fdcdf08`.
+- **Backend & UI Fixes**:
+  - `src/modules/finance/finance-service.ts`: added `payeeParty.nameNormalized` & line-matter search + `openingReceivableLines` `q` filtering (`H4`), computed per-line `refundedPiastres`/`refundableRemainingPiastres` on `MIXED_RECEIPT` (`M3`), and used `FinanceValidationError` (400) for archived payer in `postMixedReceiptInternal` (`L4`).
+  - `src/components/finance/mixed-receipt-section.tsx`, `opening-balance-section.tsx`, `finance-workspace.tsx`, `matter-detail-client.tsx`: enabled `MixedReceiptSection` inside S04 (`lockedMatterId`), added `finance-party-scope-banner` / `clear-party-scope-button` (`H5`), aborted in-flight statement requests on matter change/close (`H6`), prevented `401` frozen-payload loss (`H9`), prevented duplicate `CLIENT_ADVANCE` rows & invalidated stale `extraTargetsByMatter` (`H10`), added `confirmDiscardFrozen`, `<bdi dir="ltr">` isolation, and `text-sm` labels.
+  - `tests/integration/t15c-distribution-statements.test.ts` & `tests/e2e/t15c-distribution-statements.spec.ts`: switched `T15c-TC-06` to `archiveMatter()`, added `T15c-Reg-02` (`M1`, `H4`, `M3`), and verified `finance-party-scope-banner` in browser.
+- **Observed Verification Results (Post-Remediation)**:
+  - `npm.cmd run typecheck` & `npm.cmd run lint` (`0` errors, `0` warnings) -> exit `0`
+  - `npm.cmd test` -> exit `0` (`25/25` files, `448/448` unit tests)
+  - `tests/integration/t15c-distribution-statements.test.ts` -> exit `0` (`9/9`)
+  - `tests/integration/migration-upgrade.test.ts` (`20261206050000`, `20261207000000`, `20261207010000`) -> exit `0`
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
+  - `npm.cmd run test:e2e:t15c` -> exit `0` (`5/5`).

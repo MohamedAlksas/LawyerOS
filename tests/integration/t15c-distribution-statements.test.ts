@@ -30,6 +30,7 @@ import {
   saveFeeAgreementDraft,
 } from '@/modules/finance';
 import { AuthorizationError } from '@/modules/identity/types';
+import { archiveMatter } from '@/modules/matters';
 import { POST as transactionsPOST } from '@/app/api/finance/transactions/route';
 import { GET as financeGET } from '@/app/api/finance/route';
 import { GET as statementGET } from '@/app/api/finance/statement/route';
@@ -262,7 +263,7 @@ describe('T15c Integration Tests: Multi-Client Distribution, Statements & Openin
     });
     ownerCookie = signSessionTokenCookie(ownerToken, env.BETTER_AUTH_SECRET);
     staffCookie = signSessionTokenCookie(staffToken, env.BETTER_AUTH_SECRET);
-  }, 60_000);
+  }, 120_000);
 
   afterAll(async () => {
     await clearGlobalSingletons();
@@ -830,17 +831,14 @@ describe('T15c Integration Tests: Multi-Client Distribution, Statements & Openin
   });
 
   it('T15c-TC-06: retains unpaid fees on archived matter in consolidated statement and finance overview', async () => {
-    const prisma = getPrismaClient();
     const arch = await seedMatterWithClient('مؤرشف-06');
     await createApprovedFeeAgreement(arch.matter.id, arch.mp.id, '450000', 'مؤرشف');
 
-    await prisma.matter.update({
-      where: { id: arch.matter.id },
-      data: {
-        status: 'ARCHIVED',
-        archivedAt: new Date('2026-12-06T10:00:00Z'),
-        archiveReason: 'انتهاء العمل المهني مع بقاء الأتعاب مستحقة',
-      },
+    await archiveMatter(owner, {
+      matterId: arch.matter.id,
+      expectedVersion: arch.matter.version,
+      reason: 'انتهاء العمل المهني مع بقاء الأتعاب مستحقة',
+      idempotencyKey: `t15c-tc06-arch-${crypto.randomUUID()}`,
     });
 
     const stmt = await getClientStatement(owner, { partyId: arch.party.id });
@@ -1235,5 +1233,93 @@ describe('T15c Integration Tests: Multi-Client Distribution, Statements & Openin
       where: { id: multiMix.transaction.id },
     });
     expect(remainingMix).toBeNull();
+  }, 30000);
+
+  it('T15c-Reg-02: exposes selectableParties in matter summary (M1), line matterFileCode search & openingReceivableLines filtering (H4), and MIXED_RECEIPT per-line refundableRemainingPiastres (M3)', async () => {
+    const mA = await seedMatterWithClient('ملف-بحث-أ');
+    const mB = await seedMatterWithClient('ملف-بحث-ب');
+    const thirdPayee = await seedStandaloneParty('مسترد-بحث');
+
+    const openA = await postOpeningBalance(owner, {
+      kind: 'OPENING_BALANCE',
+      matterId: mA.matter.id,
+      clientMatterPartyId: mA.mp.id,
+      cutoverDate: '2026-12-01',
+      sourceReference: `OPEN-SRCH-${crypto.randomUUID().slice(0, 6)}`,
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '100000',
+      idempotencyKey: `t15c-reg2-open-${crypto.randomUUID()}`,
+    });
+    const openB = await postOpeningBalance(owner, {
+      kind: 'OPENING_BALANCE',
+      matterId: mB.matter.id,
+      clientMatterPartyId: mB.mp.id,
+      cutoverDate: '2026-12-01',
+      sourceReference: `OPEN-OTHER-${crypto.randomUUID().slice(0, 6)}`,
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '80000',
+      idempotencyKey: `t15c-reg2-openb-${crypto.randomUUID()}`,
+    });
+    expect(openB.transaction.id).toBeTruthy();
+
+    const mix = await postMixedReceipt(owner, {
+      kind: 'MIXED_RECEIPT',
+      payerPartyId: mA.party.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '90000',
+      distributions: [
+        {
+          targetKind: 'CLIENT_ADVANCE',
+          matterId: mA.matter.id,
+          clientMatterPartyId: mA.mp.id,
+          amountPiastres: '40000',
+        },
+        {
+          targetKind: 'CLIENT_ADVANCE',
+          matterId: mB.matter.id,
+          clientMatterPartyId: mB.mp.id,
+          amountPiastres: '50000',
+        },
+      ],
+      idempotencyKey: `t15c-reg2-mix-${crypto.randomUUID()}`,
+    });
+
+    await postRefund(owner, {
+      kind: 'REFUND',
+      refundOfId: mix.transaction.id,
+      payeePartyId: thirdPayee.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '15000',
+      reason: 'رد جزئي على بند واحد',
+      sourceLineId: mix.transaction.lines.find((l) => l.matterId === mA.matter.id)!.id,
+      idempotencyKey: `t15c-reg2-ref-${crypto.randomUUID()}`,
+    });
+
+    // M1: selectableParties populated on getMatterFinanceSummary
+    const summaryA = await getMatterFinanceSummary(owner, mA.matter.id);
+    expect(summaryA.selectableParties?.some((p) => p.id === thirdPayee.id)).toBe(true);
+
+    // H4: search by payeeName and by line matterFileCode, and filter openingReceivableLines
+    const ovByPayee = await listFinanceOverview(owner, { q: 'مسترد-بحث' });
+    expect(ovByPayee.recentTransactions.some((t) => t.payeeName?.includes('مسترد-بحث'))).toBe(true);
+    expect(ovByPayee.openingReceivableLines).toHaveLength(0);
+
+    const ovByOpenRef = await listFinanceOverview(owner, {
+      q: openA.transaction.reference ?? 'OPEN-SRCH',
+    });
+    expect(
+      ovByOpenRef.openingReceivableLines.every((l) => l.matterId === mA.matter.id)
+    ).toBe(true);
+
+    // M3: per-line refundedPiastres / refundableRemainingPiastres on MIXED_RECEIPT
+    const ovMix = await listFinanceOverview(owner, { matterId: mA.matter.id });
+    const scopedMix = ovMix.recentTransactions.find((t) => t.id === mix.transaction.id);
+    expect(scopedMix?.refundedTotalPiastres).toBe('15000');
+    expect(scopedMix?.refundableRemainingPiastres).toBe('25000');
+    const lineA = scopedMix?.lines.find((l) => l.matterId === mA.matter.id);
+    expect(lineA?.refundedPiastres).toBe('15000');
+    expect(lineA?.refundableRemainingPiastres).toBe('25000');
   }, 30000);
 });

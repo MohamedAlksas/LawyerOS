@@ -25,6 +25,7 @@ import {
 } from '@/lib/egp-money';
 import {
   AlreadyReversedError,
+  OpeningBalanceConflictError,
   ReversalBlockedError,
   applyLineToBucket,
   approveFeeAgreement,
@@ -1422,5 +1423,28 @@ describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding 
         idempotencyKey: 't15b-unit-red-none',
       }).success
     ).toBe(false);
+  });
+
+  it('maps OpeningBalanceConflictError to HTTP 409 and preserves postFeeAdjustmentSchema discriminatedUnion fieldErrors', () => {
+    const conflictErr = new OpeningBalanceConflictError('مرجع مكرر');
+    expect(conflictErr.code).toBe('OPENING_BALANCE_CONFLICT');
+    expect(statusFromFinanceErrorCode(conflictErr.code)).toBe(409);
+
+    const parsedInvalid = postFeeAdjustmentSchema.safeParse({
+      kind: 'FEE_ADJUSTMENT',
+      adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+      matterId: '00000000-0000-4000-8000-000000000001',
+      clientMatterPartyId: '00000000-0000-4000-8000-000000000002',
+      transactionDate: '2026-12-06',
+      totalAmountPiastres: '10000',
+      reason: 'اختبار التحقق',
+      idempotencyKey: 't15b-unit-reclass-no-target',
+    });
+    expect(parsedInvalid.success).toBe(false);
+    if (!parsedInvalid.success) {
+      const flat = parsedInvalid.error.flatten();
+      const fieldErrors = flat.fieldErrors as Record<string, string[] | undefined>;
+      expect(fieldErrors.sourceTransactionId).toBeDefined();
+    }
   });
 });

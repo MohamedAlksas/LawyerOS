@@ -209,7 +209,14 @@ export async function cleanupMatterFixtures(
             });
           }
         }
-        await tx.expense.deleteMany({ where: { matterId: { in: validIds } } });
+        await tx.expense.deleteMany({
+          where: {
+            OR: [
+              { matterId: { in: validIds } },
+              ...(txIds.length > 0 ? [{ transactionId: { in: txIds } }] : []),
+            ],
+          },
+        });
         if (allocs.length > 0) {
           const allocIds = allocs.map((r) => r.id);
           await tx.moneyAllocation.deleteMany({
@@ -223,19 +230,21 @@ export async function cleanupMatterFixtures(
         if (agreements.length > 0) {
           await tx.feeAgreement.deleteMany({ where: { id: { in: agreements.map((r) => r.id) } } });
         }
-        await tx.$executeRaw`
-          DELETE FROM public."money_line"
-          WHERE "original_line_id" IS NOT NULL
-            AND (
-              "matter_id" = ANY(${validIds}::text[])
-              OR "transaction_id" = ANY(${txIds}::text[])
+        for (let pass = 0; pass < 4; pass++) {
+          const deleted = await tx.$executeRaw`
+            DELETE FROM public."money_line" ml
+            WHERE (
+              ml."matter_id" = ANY(${validIds}::text[])
+              OR ml."transaction_id" = ANY(${txIds}::text[])
             )
-        `;
-        await tx.$executeRaw`
-          DELETE FROM public."money_line"
-          WHERE "matter_id" = ANY(${validIds}::text[])
-             OR "transaction_id" = ANY(${txIds}::text[])
-        `;
+              AND NOT EXISTS (
+                SELECT 1
+                FROM public."money_line" child
+                WHERE child."original_line_id" = ml."id"
+              )
+          `;
+          if (deleted === 0) break;
+        }
         if (txIds.length > 0) {
           await tx.moneyTransaction.deleteMany({
             where: {

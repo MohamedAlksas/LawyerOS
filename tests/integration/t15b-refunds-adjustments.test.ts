@@ -116,7 +116,9 @@ describe('T15b Integration Tests: Actual Refunds and Fee Adjustments (PG + HTTP)
 
   beforeAll(async () => {
     setupTestEncryptionKeys();
-    dedicated = await createDedicatedTestDatabase('t15b_refunds_adjustments_test');
+    dedicated = await createDedicatedTestDatabase(
+      `t15b_refunds_${crypto.randomUUID().slice(0, 8)}_test`
+    );
     await clearGlobalSingletons();
     prevTestDbUrl = process.env.TEST_DATABASE_URL;
     process.env.TEST_DATABASE_URL = dedicated.url;
@@ -197,7 +199,7 @@ describe('T15b Integration Tests: Actual Refunds and Fee Adjustments (PG + HTTP)
     ownerCookie = signSessionTokenCookie(sess1Token, authSecret);
     ownerCookie2 = signSessionTokenCookie(sess2Token, authSecret);
     staffCookie = signSessionTokenCookie(staffToken, authSecret);
-  }, 60000);
+  }, 120000);
 
   afterAll(async () => {
     await clearGlobalSingletons();
@@ -678,6 +680,9 @@ describe('T15b Integration Tests: Actual Refunds and Fee Adjustments (PG + HTTP)
       reason: 'عكس كامل للاختبار',
       idempotencyKey: 'tc05-rev-adv',
     });
+    const auditCountBefore = await prisma.auditEvent.count({
+      where: { action: 'FINANCE_REFUND_POSTED' },
+    });
     await expect(
       postTransaction(owner, {
         kind: 'REFUND',
@@ -690,10 +695,10 @@ describe('T15b Integration Tests: Actual Refunds and Fee Adjustments (PG + HTTP)
       })
     ).rejects.toThrow(AlreadyReversedError);
 
-    const auditCount = await prisma.auditEvent.count({
-      where: { entityId: advToReverse.transaction.id, action: 'FINANCE_REFUND_POSTED' },
+    const auditCountAfter = await prisma.auditEvent.count({
+      where: { action: 'FINANCE_REFUND_POSTED' },
     });
-    expect(auditCount).toBe(0);
+    expect(auditCountAfter).toBe(auditCountBefore);
   });
 
   it('T15b-TC-06: Allocation failure & audit failure roll everything back cleanly, then retry with same idempotencyKey succeeds', async () => {
@@ -1213,5 +1218,12 @@ describe('T15b Integration Tests: Actual Refunds and Fee Adjustments (PG + HTTP)
         idempotencyKey: `t15b-reg-arch-err-${crypto.randomUUID()}`,
       })
     ).rejects.toThrow(FinanceValidationError);
+
+    // M2 + H11: getTransactionRefundPreview returns defaultPayeePartyId=null & defaultPayeeName=null when both payer & client are archived,
+    // and exposes alreadyRefundedPiastres on refundableLines
+    const previewBothArchived = await getTransactionRefundPreview(owner, adv2.transaction.id);
+    expect(previewBothArchived.defaultPayeePartyId).toBeNull();
+    expect(previewBothArchived.defaultPayeeName).toBeNull();
+    expect(previewBothArchived.refundableLines?.[0]?.alreadyRefundedPiastres).toBe('10000');
   });
 });

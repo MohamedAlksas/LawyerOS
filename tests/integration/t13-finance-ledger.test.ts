@@ -2088,6 +2088,22 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     const adjClient = await dedicated.pool.connect();
     try {
       await adjClient.query('BEGIN');
+      const advAcctRes = await adjClient.query<{ id: string }>(
+        `INSERT INTO public."money_account" ("id", "type", "matter_id", "client_matter_party_id", "currency")
+         VALUES ($1, 'CLIENT_ADVANCE', $2, $3, 'EGP')
+         ON CONFLICT DO NOTHING
+         RETURNING "id"`,
+        [crypto.randomUUID(), guardM1Id, guardM1MpId]
+      );
+      const advAcctId =
+        advAcctRes.rows[0]?.id ??
+        (
+          await adjClient.query<{ id: string }>(
+            `SELECT "id" FROM public."money_account"
+             WHERE "type" = 'CLIENT_ADVANCE' AND "matter_id" = $1 AND "client_matter_party_id" = $2`,
+            [guardM1Id, guardM1MpId]
+          )
+        ).rows[0]!.id;
       await adjClient.query(
         `INSERT INTO public."money_transaction"
            ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","matter_id","posted_by_id","posted_at","created_by_id")
@@ -2104,7 +2120,7 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
           crypto.randomUUID(),
           adjTxId,
           m1CreditRecvLine.accountId,
-          ag1App.transaction.lines.find((l) => l.accountType === 'FEE_BASIS')!.accountId,
+          advAcctId,
           guardM1Id,
           guardM1MpId,
         ]

@@ -74,7 +74,9 @@ export function OpeningBalanceSection({
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [frozenPayload, setFrozenPayload] = useState<PostOpeningBalanceInput | null>(null);
+  const [confirmDiscardFrozen, setConfirmDiscardFrozen] = useState(false);
   const submittingRef = useRef(false);
+  const errorAlertRef = useRef<HTMLDivElement | null>(null);
 
   const selectedMatter = useMemo(
     () => selectableMatters.find((m) => m.matterId === matterId) ?? null,
@@ -106,6 +108,19 @@ export function OpeningBalanceSection({
   useEffect(() => {
     onPendingChange?.(isSubmitting || frozenPayload !== null);
   }, [isSubmitting, frozenPayload, onPendingChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
+    };
+  }, [onDirtyChange, onPendingChange]);
+
+  useEffect(() => {
+    if (errorMessage) {
+      errorAlertRef.current?.focus();
+    }
+  }, [errorMessage]);
 
   const [prevDefaultMatterId, setPrevDefaultMatterId] = useState(effectiveDefaultMatterId);
   if (effectiveDefaultMatterId !== prevDefaultMatterId) {
@@ -156,8 +171,8 @@ export function OpeningBalanceSection({
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
         }
-        setFrozenPayload(null);
-        setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى للمتابعة.');
+        setFrozenPayload(payload);
+        setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس الطلب.');
         return;
       }
       if (!response.ok || !json?.success) {
@@ -263,8 +278,7 @@ export function OpeningBalanceSection({
       idempotencyKey: createClientIdempotencyKey(),
     };
 
-    setFrozenPayload(payload);
-    await submitPayload(payload);
+    void submitPayload(payload);
   };
 
   if (!canWriteFinance) {
@@ -289,9 +303,11 @@ export function OpeningBalanceSection({
 
       {errorMessage && (
         <div
+          ref={errorAlertRef}
+          tabIndex={-1}
           role="alert"
           data-testid="opening-balance-error"
-          className="flex flex-col gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C]"
+          className="flex flex-col gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C] focus:outline-none"
         >
           <div className="flex items-start gap-2">
             <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
@@ -300,9 +316,11 @@ export function OpeningBalanceSection({
           {sessionExpired && (
             <NextLink
               href="/login"
-              className="self-start inline-flex items-center px-3 py-1.5 rounded-[6px] bg-[#14566B] text-white text-xs font-semibold hover:bg-[#0F4354]"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="self-start inline-flex items-center px-3 py-2 rounded-[6px] bg-[#14566B] text-white text-xs font-bold hover:bg-[#0F4354] min-h-[44px]"
             >
-              تسجيل الدخول
+              تسجيل الدخول في نافذة جديدة
             </NextLink>
           )}
         </div>
@@ -322,7 +340,7 @@ export function OpeningBalanceSection({
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
-            <label htmlFor="open-matter" className="block text-xs font-semibold text-[#172A35] mb-1">
+            <label htmlFor="open-matter" className="block text-sm font-semibold text-[#172A35] mb-1">
               ملف القضية
             </label>
             <select
@@ -338,7 +356,7 @@ export function OpeningBalanceSection({
               }}
               className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
-              <option value="">اختر الملف...</option>
+              {selectableMatters.length === 0 && <option value="">اختر الملف...</option>}
               {(lockedMatterId
                 ? selectableMatters.filter((m) => m.matterId === lockedMatterId)
                 : selectableMatters
@@ -351,7 +369,7 @@ export function OpeningBalanceSection({
           </div>
 
           <div>
-            <label htmlFor="open-client" className="block text-xs font-semibold text-[#172A35] mb-1">
+            <label htmlFor="open-client" className="block text-sm font-semibold text-[#172A35] mb-1">
               الموكل المسؤول
             </label>
             <select
@@ -365,7 +383,7 @@ export function OpeningBalanceSection({
               }}
               className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
-              <option value="">اختر الموكل...</option>
+              {(effectiveMatter?.clients.length ?? 0) === 0 && <option value="">اختر الموكل...</option>}
               {(effectiveMatter?.clients ?? []).map((c) => (
                 <option key={c.clientMatterPartyId} value={c.clientMatterPartyId}>
                   {c.partyName}
@@ -375,7 +393,7 @@ export function OpeningBalanceSection({
           </div>
 
           <div>
-            <label htmlFor="open-cutover" className="block text-xs font-semibold text-[#172A35] mb-1">
+            <label htmlFor="open-cutover" className="block text-sm font-semibold text-[#172A35] mb-1">
               تاريخ القطع الافتتاحي
             </label>
             <input
@@ -394,7 +412,7 @@ export function OpeningBalanceSection({
           </div>
 
           <div>
-            <label htmlFor="open-source" className="block text-xs font-semibold text-[#172A35] mb-1">
+            <label htmlFor="open-source" className="block text-sm font-semibold text-[#172A35] mb-1">
               مرجع المصدر / الدفتر الورقي
             </label>
             <input
@@ -417,7 +435,7 @@ export function OpeningBalanceSection({
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label htmlFor="open-fees" className="block text-xs font-semibold text-[#172A35] mb-1">
+            <label htmlFor="open-fees" className="block text-sm font-semibold text-[#172A35] mb-1">
               أتعاب افتتاحية مستحقة (ج.م)
             </label>
             <input
@@ -440,7 +458,7 @@ export function OpeningBalanceSection({
           <div>
             <label
               htmlFor="open-expenses"
-              className="block text-xs font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#172A35] mb-1"
             >
               مصاريف افتتاحية مستردة (ج.م)
             </label>
@@ -464,7 +482,7 @@ export function OpeningBalanceSection({
           <div>
             <label
               htmlFor="open-advance"
-              className="block text-xs font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#172A35] mb-1"
             >
               دفعة مقدمة افتتاحية للموكل (ج.م)
             </label>
@@ -487,7 +505,7 @@ export function OpeningBalanceSection({
         </div>
 
         <div>
-          <label htmlFor="open-desc" className="block text-xs font-semibold text-[#172A35] mb-1">
+          <label htmlFor="open-desc" className="block text-sm font-semibold text-[#172A35] mb-1">
             ملاحظة المراجعة (اختياري)
           </label>
           <input
@@ -526,25 +544,84 @@ export function OpeningBalanceSection({
         {(openingFeesEgp.trim() || openingExpensesEgp.trim() || openingAdvanceEgp.trim()) && (
           <div
             data-testid="opening-effect-preview"
-            className="p-3 rounded-[6px] bg-[#F9FBFC] border border-[#D5DFE3] text-xs text-[#4D606A] space-y-1"
+            className="p-3 rounded-[6px] bg-[#F9FBFC] border border-[#D5DFE3] text-xs text-[#4D606A] space-y-1.5"
           >
             <p className="font-bold text-[#172A35]">معاينة الأثر قبل الترحيل</p>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              {openingFeesEgp.trim() && (
+                <span>
+                  أتعاب افتتاحية مستحقة:{' '}
+                  <strong className="text-[#172A35]">
+                    <bdi dir="ltr">{openingFeesEgp.trim()}</bdi> <span>ج.م.</span>
+                  </strong>
+                </span>
+              )}
+              {openingExpensesEgp.trim() && (
+                <span>
+                  مصاريف افتتاحية مستردة:{' '}
+                  <strong className="text-[#172A35]">
+                    <bdi dir="ltr">{openingExpensesEgp.trim()}</bdi> <span>ج.م.</span>
+                  </strong>
+                </span>
+              )}
+              {openingAdvanceEgp.trim() && (
+                <span>
+                  دفعة مقدمة افتتاحية:{' '}
+                  <strong className="text-[#172A35]">
+                    <bdi dir="ltr">{openingAdvanceEgp.trim()}</bdi> <span>ج.م.</span>
+                  </strong>
+                </span>
+              )}
+            </div>
             <p>
-              النقدية الجديدة المحصّلة: <strong className="text-[#172A35]">0 ج.م.</strong> (قيد انتقال مراجَع فقط بدون تحصيل نقدي).
+              النقدية الجديدة المحصّلة:{' '}
+              <strong className="text-[#172A35]">
+                <bdi dir="ltr">0</bdi> <span>ج.م.</span>
+              </strong>{' '}
+              (قيد انتقال مراجَع فقط بدون تحصيل نقدي).
             </p>
           </div>
         )}
 
+        {confirmDiscardFrozen && frozenPayload && (
+          <div
+            role="alert"
+            className="p-3 rounded-[6px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
+          >
+            <p className="font-bold">
+              تنبيه: قد يكون الخادم قد سجّل هذا الرصيد الافتتاحي أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
+            </p>
+            <div className="flex flex-wrap gap-2 justify-end">
+              <button
+                type="button"
+                onClick={() => setConfirmDiscardFrozen(false)}
+                className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[6px] font-semibold min-h-[44px]"
+              >
+                الاحتفاظ بالطلب
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setFrozenPayload(null);
+                  setConfirmDiscardFrozen(false);
+                  setErrorMessage(null);
+                  setSessionExpired(false);
+                }}
+                className="px-3 py-1.5 bg-amber-800 text-white rounded-[6px] font-bold min-h-[44px]"
+              >
+                تأكيد إلغاء المحاولة
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="flex flex-wrap justify-end gap-2">
-          {frozenPayload && (
+          {frozenPayload && !confirmDiscardFrozen && (
             <button
               type="button"
               disabled={isSubmitting}
-              onClick={() => {
-                setFrozenPayload(null);
-                setErrorMessage(null);
-              }}
-              className="px-3 py-2 min-h-[44px] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] hover:text-[#172A35] text-xs font-semibold disabled:opacity-50"
+              onClick={() => setConfirmDiscardFrozen(true)}
+              className="px-3 py-2 min-h-[44px] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] hover:text-[#172A35] text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1E566E] disabled:opacity-50"
             >
               إلغاء المحاولة وتعديل البيانات
             </button>

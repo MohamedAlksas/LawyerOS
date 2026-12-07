@@ -776,4 +776,54 @@ describe('T15a Integration Tests: Full Reversal of Erroneous Financial Records (
     const receiptAfter = await getReceipt(owner, pay.receipt!.id);
     expect(receiptAfter.isReversed).toBe(false);
   });
+
+  it('T15a-Reg-01: blocks reversal-of-reversal, guards preview on REVERSAL/already-reversed tx (M5), and hashes transactionDate in idempotency (L1)', async () => {
+    const { matterId, clientMpId } = await seedMatterWithClient('T15a-Reg-01');
+    const adv = await receiveClientAdvance(owner, {
+      kind: 'ADVANCE_RECEIPT',
+      matterId,
+      clientMatterPartyId: clientMpId,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '100000',
+      idempotencyKey: `t15a-reg-adv-${crypto.randomUUID()}`,
+    });
+
+    const idemKey = `t15a-reg-rev-${crypto.randomUUID()}`;
+    const rev = await reverseTransaction(owner, {
+      transactionId: adv.transaction.id,
+      transactionDate: '2026-12-06',
+      reason: 'عكس للتحقق',
+      idempotencyKey: idemKey,
+    });
+
+    // L1: different transactionDate with same idempotencyKey must throw IdempotencyPayloadMismatchError
+    await expect(
+      reverseTransaction(owner, {
+        transactionId: adv.transaction.id,
+        transactionDate: '2026-12-07',
+        reason: 'عكس للتحقق',
+        idempotencyKey: idemKey,
+      })
+    ).rejects.toThrow(IdempotencyPayloadMismatchError);
+
+    // M5: reversal preview on already-reversed original & on REVERSAL tx returns canReverse=false with no simulated releases
+    const origPreview = await getTransactionReversalPreview(owner, adv.transaction.id);
+    expect(origPreview.canReverse).toBe(false);
+    expect(origPreview.releasedAllocationCount).toBe(0);
+
+    const revPreview = await getTransactionReversalPreview(owner, rev.reversalTransaction.id);
+    expect(revPreview.canReverse).toBe(false);
+    expect(revPreview.releasedAllocationCount).toBe(0);
+
+    // C1: reversing a REVERSAL transaction is blocked
+    await expect(
+      reverseTransaction(owner, {
+        transactionId: rev.reversalTransaction.id,
+        transactionDate: '2026-12-06',
+        reason: 'محاولة عكس العكس',
+        idempotencyKey: `t15a-reg-revrev-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(ReversalBlockedError);
+  });
 });

@@ -118,15 +118,25 @@ test.describe('T15b E2E: Actual Refunds and Fee Adjustments (S11 RTL)', () => {
 
   test.afterEach(async () => {
     const prisma = getPrismaClient();
-    await cleanupMatterFixtures(prisma, [matterId]).catch(() => {});
+    await cleanupMatterFixtures(prisma, [matterId]).catch((err) => {
+      console.warn('[t15b.spec] cleanupMatterFixtures failed:', err);
+    });
     if (partyId) {
-      await prisma.party.deleteMany({ where: { id: partyId } }).catch(() => {});
+      await prisma.party.deleteMany({ where: { id: partyId } }).catch((err) => {
+        console.warn('[t15b.spec] party cleanup failed:', err);
+      });
     }
     if (owner) {
-      await deleteAuditEventsForTest(prisma, { userId: owner.id }).catch(() => {});
-      await deleteT04Owner(owner.id).catch(() => {});
+      await deleteAuditEventsForTest(prisma, { userId: owner.id }).catch((err) => {
+        console.warn('[t15b.spec] audit cleanup failed:', err);
+      });
+      await deleteT04Owner(owner.id).catch((err) => {
+        console.warn('[t15b.spec] owner cleanup failed:', err);
+      });
     }
-    await closeDbPool().catch(() => {});
+    await closeDbPool().catch((err) => {
+      console.warn('[t15b.spec] closeDbPool failed:', err);
+    });
   });
 
   test('T15b-TC-01 (browser): Partial 1,000 EGP refund updates balances and keeps original receipt immutable with refund history', async ({

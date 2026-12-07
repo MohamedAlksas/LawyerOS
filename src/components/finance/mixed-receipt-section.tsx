@@ -68,6 +68,7 @@ export interface MixedReceiptSectionProps {
   headingLevel?: 'h2' | 'h3';
   initialTodayDate?: string;
   defaultMatterId?: string;
+  lockedMatterId?: string;
   onSuccess: (result: PostReceiptTransactionResult) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
@@ -84,15 +85,17 @@ export function MixedReceiptSection({
   headingLevel = 'h3',
   initialTodayDate,
   defaultMatterId,
+  lockedMatterId,
   onSuccess,
   onDirtyChange,
   onPendingChange,
 }: MixedReceiptSectionProps) {
   const SectionHeading = headingLevel;
+  const effectiveDefaultMatterId = lockedMatterId ?? defaultMatterId;
   const initialMatter = useMemo(
     () =>
-      selectableMatters.find((m) => m.matterId === defaultMatterId) ?? selectableMatters[0] ?? null,
-    [selectableMatters, defaultMatterId]
+      selectableMatters.find((m) => m.matterId === effectiveDefaultMatterId) ?? selectableMatters[0] ?? null,
+    [selectableMatters, effectiveDefaultMatterId]
   );
 
   const payerOptions = useMemo(() => {
@@ -110,16 +113,12 @@ export function MixedReceiptSection({
     return Array.from(merged.entries()).map(([id, name]) => ({ id, name }));
   }, [selectableMatters, selectableParties]);
 
-  const hasUserChangedPayerRef = useRef(false);
+  const [hasUserChangedPayer, setHasUserChangedPayer] = useState(false);
   const [payerPartyId, setPayerPartyId] = useState<string>(
     () => initialMatter?.clients[0]?.partyId ?? payerOptions[0]?.id ?? ''
   );
-  useEffect(() => {
-    if (!hasUserChangedPayerRef.current && !payerPartyId && payerOptions[0]?.id) {
-      setPayerPartyId(payerOptions[0].id);
-    }
-  }, [payerPartyId, payerOptions]);
-  const effectivePayerPartyId = payerPartyId;
+  const effectivePayerPartyId =
+    payerPartyId || (!hasUserChangedPayer ? (payerOptions[0]?.id ?? '') : '');
   const [sessionExpired, setSessionExpired] = useState(false);
   const [extraTargetsByMatter, setExtraTargetsByMatter] = useState<
     Record<
@@ -131,6 +130,25 @@ export function MixedReceiptSection({
       }
     >
   >({});
+  const [prevParentTargets, setPrevParentTargets] = useState({
+    openCharges,
+    openReimbursableExpenses,
+    openingReceivableLines,
+  });
+  if (
+    prevParentTargets.openCharges !== openCharges ||
+    prevParentTargets.openReimbursableExpenses !== openReimbursableExpenses ||
+    prevParentTargets.openingReceivableLines !== openingReceivableLines
+  ) {
+    setPrevParentTargets({
+      openCharges,
+      openReimbursableExpenses,
+      openingReceivableLines,
+    });
+    if (Object.keys(extraTargetsByMatter).length > 0) {
+      setExtraTargetsByMatter({});
+    }
+  }
   const [transactionDate, setTransactionDate] = useState(
     () => initialTodayDate || getCairoTodayDateString()
   );
@@ -156,7 +174,10 @@ export function MixedReceiptSection({
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [frozenPayload, setFrozenPayload] = useState<PostMixedReceiptInput | null>(null);
+  const [confirmDiscardFrozen, setConfirmDiscardFrozen] = useState(false);
   const submittingRef = useRef(false);
+  const errorAlertRef = useRef<HTMLDivElement | null>(null);
+  const rowKeySeqRef = useRef(1);
 
   useEffect(() => {
     const dirty = Boolean(
@@ -170,9 +191,9 @@ export function MixedReceiptSection({
     onDirtyChange?.(dirty);
   }, [totalAmountEgp, reference, description, distributions, frozenPayload, onDirtyChange]);
 
-  const [prevDefaultMatterId, setPrevDefaultMatterId] = useState(defaultMatterId);
-  if (defaultMatterId !== prevDefaultMatterId) {
-    setPrevDefaultMatterId(defaultMatterId);
+  const [prevDefaultMatterId, setPrevDefaultMatterId] = useState(effectiveDefaultMatterId);
+  if (effectiveDefaultMatterId !== prevDefaultMatterId) {
+    setPrevDefaultMatterId(effectiveDefaultMatterId);
     const isClean =
       !totalAmountEgp.trim() &&
       !reference.trim() &&
@@ -181,7 +202,9 @@ export function MixedReceiptSection({
       !distributions[0]?.amountEgp.trim() &&
       frozenPayload === null;
     if (isClean && initialMatter) {
-      setPayerPartyId(initialMatter.clients[0]?.partyId ?? '');
+      if (!hasUserChangedPayer) {
+        setPayerPartyId(initialMatter.clients[0]?.partyId ?? '');
+      }
       setDistributions((prev) =>
         prev.length === 1
           ? [
@@ -202,6 +225,19 @@ export function MixedReceiptSection({
   useEffect(() => {
     onPendingChange?.(isSubmitting || frozenPayload !== null);
   }, [isSubmitting, frozenPayload, onPendingChange]);
+
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
+    };
+  }, [onDirtyChange, onPendingChange]);
+
+  useEffect(() => {
+    if (errorMessage) {
+      errorAlertRef.current?.focus();
+    }
+  }, [errorMessage]);
 
   const tryParseEgp = (raw: string): bigint | null => {
     if (!raw.trim()) return 0n;
@@ -225,11 +261,17 @@ export function MixedReceiptSection({
   }
 
   const handleAddDistribution = () => {
-    const fallbackMatter = selectableMatters[0] ?? null;
+    const fallbackMatter =
+      (lockedMatterId
+        ? selectableMatters.find((m) => m.matterId === lockedMatterId)
+        : undefined) ??
+      selectableMatters[0] ??
+      null;
+    const nextSeq = ++rowKeySeqRef.current;
     setDistributions((prev) => [
       ...prev,
       {
-        rowKey: `dist-${Date.now()}-${prev.length + 1}`,
+        rowKey: `dist-${nextSeq}`,
         targetKind: 'CLIENT_ADVANCE',
         matterId: fallbackMatter?.matterId ?? '',
         clientMatterPartyId: fallbackMatter?.clients[0]?.clientMatterPartyId ?? '',
@@ -273,8 +315,8 @@ export function MixedReceiptSection({
         if (typeof window !== 'undefined') {
           window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
         }
-        setFrozenPayload(null);
-        setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول مرة أخرى للمتابعة.');
+        setFrozenPayload(payload);
+        setErrorMessage('انتهت صلاحية الجلسة. يرجى تسجيل الدخول في نافذة جديدة ثم إعادة المحاولة بنفس الطلب.');
         return;
       }
       if (!response.ok || !json?.success) {
@@ -295,7 +337,7 @@ export function MixedReceiptSection({
       setDescription('');
       setDistributions([
         {
-          rowKey: `dist-${Date.now()}`,
+          rowKey: `dist-${++rowKeySeqRef.current}`,
           targetKind: 'FEE_CHARGE',
           matterId: initialMatter?.matterId ?? '',
           clientMatterPartyId: initialMatter?.clients[0]?.clientMatterPartyId ?? '',
@@ -325,44 +367,57 @@ export function MixedReceiptSection({
   const mergedOpenCharges = useMemo(() => {
     const map = new Map<string, FeeChargeDTO>();
     for (const c of openCharges) map.set(c.id, c);
-    for (const entry of Object.values(extraTargetsByMatter)) {
-      for (const c of entry.charges) if (!map.has(c.id)) map.set(c.id, c);
+    if (isFiltered) {
+      for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
+        if (mId === defaultMatterId) continue;
+        for (const c of entry.charges) if (!map.has(c.id)) map.set(c.id, c);
+      }
     }
     return Array.from(map.values());
-  }, [openCharges, extraTargetsByMatter]);
+  }, [isFiltered, defaultMatterId, openCharges, extraTargetsByMatter]);
 
   const mergedOpenExpenses = useMemo(() => {
     const map = new Map<string, ExpenseDTO>();
     for (const e of openReimbursableExpenses) map.set(e.id, e);
-    for (const entry of Object.values(extraTargetsByMatter)) {
-      for (const e of entry.expenses) if (!map.has(e.id)) map.set(e.id, e);
+    if (isFiltered) {
+      for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
+        if (mId === defaultMatterId) continue;
+        for (const e of entry.expenses) if (!map.has(e.id)) map.set(e.id, e);
+      }
     }
     return Array.from(map.values());
-  }, [openReimbursableExpenses, extraTargetsByMatter]);
+  }, [isFiltered, defaultMatterId, openReimbursableExpenses, extraTargetsByMatter]);
 
   const mergedOpeningLines = useMemo(() => {
     const map = new Map<string, OpeningReceivableLineDTO>();
     for (const l of openingReceivableLines) map.set(l.lineId, l);
-    for (const entry of Object.values(extraTargetsByMatter)) {
-      for (const l of entry.openingLines) if (!map.has(l.lineId)) map.set(l.lineId, l);
+    if (isFiltered) {
+      for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
+        if (mId === defaultMatterId) continue;
+        for (const l of entry.openingLines) if (!map.has(l.lineId)) map.set(l.lineId, l);
+      }
     }
     return Array.from(map.values());
-  }, [openingReceivableLines, extraTargetsByMatter]);
+  }, [isFiltered, defaultMatterId, openingReceivableLines, extraTargetsByMatter]);
 
-  useEffect(() => {
-    if (!isFiltered) return;
-    const neededMatterIds = Array.from(
+  const neededMatterIdsKey = useMemo(() => {
+    if (!isFiltered) return '';
+    return Array.from(
       new Set(
         distributions
           .map((r) => r.matterId)
-          .filter(
-            (id) =>
-              Boolean(id) &&
-              id !== defaultMatterId &&
-              !Object.prototype.hasOwnProperty.call(extraTargetsByMatter, id)
-          )
+          .filter((id) => Boolean(id) && id !== effectiveDefaultMatterId)
       )
-    );
+    )
+      .sort()
+      .join(',');
+  }, [isFiltered, distributions, effectiveDefaultMatterId]);
+
+  useEffect(() => {
+    if (!neededMatterIdsKey) return;
+    const neededMatterIds = neededMatterIdsKey
+      .split(',')
+      .filter((id) => id && !Object.prototype.hasOwnProperty.call(extraTargetsByMatter, id));
     if (neededMatterIds.length === 0) return;
 
     const controller = new AbortController();
@@ -374,7 +429,18 @@ export function MixedReceiptSection({
       })
         .then(async (res) => {
           const body = await res.json().catch(() => null);
-          if (!res.ok || !body?.success || !body.data) return;
+          if (isAuthErrorResponse(res.status, body?.code)) {
+            setSessionExpired(true);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('lawoffice:recheck-session'));
+            }
+            setErrorMessage('انتهت صلاحية الجلسة أثناء تحميل بنود الملف المختار.');
+            return;
+          }
+          if (!res.ok || !body?.success || !body.data) {
+            setErrorMessage(body?.error || 'تعذر تحميل البنود المفتوحة للملف المختار.');
+            return;
+          }
           setExtraTargetsByMatter((prev) => ({
             ...prev,
             [mId]: {
@@ -385,11 +451,13 @@ export function MixedReceiptSection({
           }));
         })
         .catch(() => {
-          // Ignore abort/transient fetch errors; user can still retry or select loaded matters
+          if (!controller.signal.aborted) {
+            setErrorMessage('تعذر الاتصال بالخادم لتحميل بنود الملف المختار.');
+          }
         });
     }
     return () => controller.abort();
-  }, [isFiltered, distributions, defaultMatterId, extraTargetsByMatter]);
+  }, [neededMatterIdsKey, extraTargetsByMatter]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -518,6 +586,12 @@ export function MixedReceiptSection({
           amountPiastres: rowPiastres.toString(),
         });
       } else {
+        const key = `CLIENT_ADVANCE:${row.matterId}:${row.clientMatterPartyId}`;
+        if (seenTargetKeys.has(key)) {
+          setErrorMessage('لا يمكن تكرار بند الدفعة المقدمة لنفس الموكل ونفس الملف في التوزيع الواحد.');
+          return;
+        }
+        seenTargetKeys.add(key);
         builtDistributions.push({
           targetKind: 'CLIENT_ADVANCE',
           matterId: row.matterId,
@@ -546,8 +620,7 @@ export function MixedReceiptSection({
       idempotencyKey: createClientIdempotencyKey(),
     };
 
-    setFrozenPayload(payload);
-    await submitPayload(payload);
+    void submitPayload(payload);
   };
 
   if (!canWriteFinance) {
@@ -589,9 +662,11 @@ export function MixedReceiptSection({
 
       {errorMessage && (
         <div
+          ref={errorAlertRef}
+          tabIndex={-1}
           role="alert"
           data-testid="mixed-receipt-error"
-          className="flex flex-col gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C]"
+          className="flex flex-col gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C] focus:outline-none"
         >
           <div className="flex items-start gap-2">
             <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
@@ -600,9 +675,11 @@ export function MixedReceiptSection({
           {sessionExpired && (
             <NextLink
               href="/login"
-              className="self-start inline-flex items-center px-3 py-1.5 rounded-[6px] bg-[#14566B] text-white text-xs font-semibold hover:bg-[#0F4354]"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="self-start inline-flex items-center px-3 py-2 rounded-[6px] bg-[#14566B] text-white text-xs font-bold hover:bg-[#0F4354] min-h-[44px]"
             >
-              تسجيل الدخول
+              تسجيل الدخول في نافذة جديدة
             </NextLink>
           )}
         </div>
@@ -624,7 +701,7 @@ export function MixedReceiptSection({
           <div>
             <label
               htmlFor="mixed-payer"
-              className="block text-xs font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#172A35] mb-1"
             >
               الدافع الفعلي
             </label>
@@ -634,7 +711,7 @@ export function MixedReceiptSection({
               disabled={isSubmitting || frozenPayload !== null}
               value={effectivePayerPartyId}
               onChange={(e) => {
-                hasUserChangedPayerRef.current = true;
+                setHasUserChangedPayer(true);
                 setPayerPartyId(e.target.value);
                 setFrozenPayload(null);
               }}
@@ -652,7 +729,7 @@ export function MixedReceiptSection({
           <div>
             <label
               htmlFor="mixed-date"
-              className="block text-xs font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#172A35] mb-1"
             >
               تاريخ التحصيل
             </label>
@@ -674,7 +751,7 @@ export function MixedReceiptSection({
           <div>
             <label
               htmlFor="mixed-method"
-              className="block text-xs font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#172A35] mb-1"
             >
               طريقة السداد
             </label>
@@ -700,7 +777,7 @@ export function MixedReceiptSection({
           <div>
             <label
               htmlFor="mixed-total"
-              className="block text-xs font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#172A35] mb-1"
             >
               إجمالي المبلغ المدفوع (ج.م)
             </label>
@@ -726,7 +803,7 @@ export function MixedReceiptSection({
           <div>
             <label
               htmlFor="mixed-reference"
-              className="block text-xs font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#172A35] mb-1"
             >
               مرجع التحويل / الشيك (اختياري)
             </label>
@@ -748,7 +825,7 @@ export function MixedReceiptSection({
           <div>
             <label
               htmlFor="mixed-description"
-              className="block text-xs font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#172A35] mb-1"
             >
               بيان الإيصال (اختياري)
             </label>
@@ -828,14 +905,14 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-matter-${row.rowKey}`}
-                      className="block text-xs font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#4D606A] mb-1"
                     >
                       ملف القضية
                     </label>
                     <select
                       id={`mixed-row-matter-${row.rowKey}`}
                       data-testid={`mixed-row-matter-${idx}`}
-                      disabled={isSubmitting || frozenPayload !== null}
+                      disabled={Boolean(lockedMatterId) || isSubmitting || frozenPayload !== null}
                       value={row.matterId}
                       onChange={(e) => {
                         const nextMatter = selectableMatters.find(
@@ -863,7 +940,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-client-${row.rowKey}`}
-                      className="block text-xs font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#4D606A] mb-1"
                     >
                       الموكل المدين / المستفيد
                     </label>
@@ -894,7 +971,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-kind-${row.rowKey}`}
-                      className="block text-xs font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#4D606A] mb-1"
                     >
                       التصنيف المالي
                     </label>
@@ -924,7 +1001,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-amount-${row.rowKey}`}
-                      className="block text-xs font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#4D606A] mb-1"
                     >
                       المبلغ المخصص (ج.م)
                     </label>
@@ -947,7 +1024,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-target-${row.rowKey}`}
-                      className="block text-xs font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#4D606A] mb-1"
                     >
                       بند الأتعاب المستحق
                     </label>
@@ -982,7 +1059,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-target-${row.rowKey}`}
-                      className="block text-xs font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#4D606A] mb-1"
                     >
                       بند المصروف المسترد
                     </label>
@@ -1018,7 +1095,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-target-${row.rowKey}`}
-                      className="block text-xs font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#4D606A] mb-1"
                     >
                       بند الرصيد الافتتاحي
                     </label>
@@ -1063,71 +1140,157 @@ export function MixedReceiptSection({
 
         <div
           data-testid="mixed-parity-summary"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border border-[#D5DFE3] bg-[#F2F7F9] px-3 py-2.5 text-xs sm:text-sm"
+          className="space-y-3 rounded-[6px] border border-[#D5DFE3] bg-[#F2F7F9] px-3 py-2.5 text-xs sm:text-sm"
         >
-          <div className="flex flex-wrap items-center gap-4">
-            <span>
-              إجمالي المدفوع:{' '}
-              <strong className="text-[#172A35]">
-                <bdi dir="ltr">
-                  {totalEnteredPiastres !== null ? formatEgpPiastres(totalEnteredPiastres) : '—'}
-                </bdi>
-              </strong>
-            </span>
-            <span>
-              مجموع التوزيعات:{' '}
-              <strong className="text-[#172A35]">
-                <bdi dir="ltr">
-                  {distributionsSumPiastres !== null
-                    ? formatEgpPiastres(distributionsSumPiastres)
-                    : '—'}
-                </bdi>
-              </strong>
-            </span>
-            <span>
-              المتبقي للتوزيع:{' '}
-              <strong
-                className={
-                  remainingToAllocate === 0n ? 'text-[#1F5E3B]' : 'text-[#A4262C]'
-                }
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-4">
+              <span>
+                إجمالي المدفوع:{' '}
+                <strong className="text-[#172A35]">
+                  {totalEnteredPiastres !== null ? (
+                    <>
+                      <bdi dir="ltr">
+                        {formatEgpPiastres(totalEnteredPiastres, { includeCurrency: false })}
+                      </bdi>{' '}
+                      <span>ج.م.</span>
+                    </>
+                  ) : (
+                    '—'
+                  )}
+                </strong>
+              </span>
+              <span>
+                مجموع التوزيعات:{' '}
+                <strong className="text-[#172A35]">
+                  {distributionsSumPiastres !== null ? (
+                    <>
+                      <bdi dir="ltr">
+                        {formatEgpPiastres(distributionsSumPiastres, { includeCurrency: false })}
+                      </bdi>{' '}
+                      <span>ج.م.</span>
+                    </>
+                  ) : (
+                    '—'
+                  )}
+                </strong>
+              </span>
+              <span>
+                المتبقي للتوزيع:{' '}
+                <strong
+                  className={
+                    totalEnteredPiastres !== null &&
+                    totalEnteredPiastres > 0n &&
+                    remainingToAllocate === 0n
+                      ? 'text-[#1F5E3B]'
+                      : 'text-[#A4262C]'
+                  }
+                >
+                  {remainingToAllocate !== null ? (
+                    <>
+                      <bdi dir="ltr">
+                        {formatEgpPiastres(remainingToAllocate, { includeCurrency: false })}
+                      </bdi>{' '}
+                      <span>ج.م.</span>
+                    </>
+                  ) : (
+                    '—'
+                  )}
+                </strong>
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {frozenPayload && !confirmDiscardFrozen && (
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setConfirmDiscardFrozen(true)}
+                  className="px-3 py-2 min-h-[44px] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] hover:text-[#172A35] text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1E566E] disabled:opacity-50"
+                >
+                  إلغاء المحاولة وتعديل البيانات
+                </button>
+              )}
+              <button
+                type="submit"
+                data-testid="mixed-submit-btn"
+                disabled={isSubmitting}
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-[6px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
               >
-                <bdi dir="ltr">
-                  {remainingToAllocate !== null ? formatEgpPiastres(remainingToAllocate) : '—'}
-                </bdi>
-              </strong>
-            </span>
+                {frozenPayload ? (
+                  <>
+                    <IconRefresh className="w-4 h-4" />
+                    <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس الطلب'}</span>
+                  </>
+                ) : (
+                  <span>{isSubmitting ? 'جارٍ الترحيل وإصدار الإيصال...' : 'ترحيل التوزيع وإصدار إيصال موحد'}</span>
+                )}
+              </button>
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            {frozenPayload && (
-              <button
-                type="button"
-                disabled={isSubmitting}
-                onClick={() => {
-                  setFrozenPayload(null);
-                  setErrorMessage(null);
-                }}
-                className="px-3 py-2 min-h-[44px] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] hover:text-[#172A35] text-xs font-semibold disabled:opacity-50"
-              >
-                إلغاء المحاولة وتعديل البيانات
-              </button>
-            )}
-            <button
-              type="submit"
-              data-testid="mixed-submit-btn"
-              disabled={isSubmitting}
-              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-[6px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+          {distributions.some((r) => r.amountEgp.trim() && r.matterId && r.clientMatterPartyId) && (
+            <div className="pt-2 border-t border-[#D5DFE3] text-xs text-[#4D606A] space-y-1">
+              <p className="font-bold text-[#172A35]">
+                ملخص الأثر قبل الترحيل (الدافع:{' '}
+                {payerOptions.find((p) => p.id === effectivePayerPartyId)?.name ?? 'غير محدد'})
+              </p>
+              <ul className="list-disc list-inside space-y-0.5">
+                {distributions.map((r) => {
+                  const m = selectableMatters.find((item) => item.matterId === r.matterId);
+                  const c = m?.clients.find((cl) => cl.clientMatterPartyId === r.clientMatterPartyId);
+                  const kindAr =
+                    r.targetKind === 'FEE_CHARGE' || r.targetKind === 'OPENING_FEE_LINE'
+                      ? 'أتعاب'
+                      : r.targetKind === 'EXPENSE' || r.targetKind === 'OPENING_EXPENSE_LINE'
+                        ? 'مصروف مسترد'
+                        : 'دفعة مقدمة';
+                  const pVal = tryParseEgp(r.amountEgp);
+                  if (!pVal || pVal <= 0n) return null;
+                  return (
+                    <li key={r.rowKey}>
+                      {c?.partyName ?? 'موكل'} (<bdi dir="ltr">{m?.fileCode ?? ''}</bdi>) — {kindAr}:{' '}
+                      <strong className="text-[#172A35]">
+                        <bdi dir="ltr">{formatEgpPiastres(pVal, { includeCurrency: false })}</bdi>{' '}
+                        <span>ج.م.</span>
+                      </strong>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          )}
+
+          {confirmDiscardFrozen && frozenPayload && (
+            <div
+              role="alert"
+              className="p-3 rounded-[6px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
             >
-              {frozenPayload ? (
-                <>
-                  <IconRefresh className="w-4 h-4" />
-                  <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس الطلب'}</span>
-                </>
-              ) : (
-                <span>{isSubmitting ? 'جارٍ الترحيل وإصدار الإيصال...' : 'ترحيل التوزيع وإصدار إيصال موحد'}</span>
-              )}
-            </button>
-          </div>
+              <p className="font-bold">
+                تنبيه: قد يكون الخادم قد سجّل هذا الإيصال المجمع أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
+              </p>
+              <div className="flex flex-wrap gap-2 justify-end">
+                <button
+                  type="button"
+                  onClick={() => setConfirmDiscardFrozen(false)}
+                  className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[6px] font-semibold min-h-[44px]"
+                >
+                  الاحتفاظ بالطلب
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFrozenPayload(null);
+                    setConfirmDiscardFrozen(false);
+                    setErrorMessage(null);
+                    setSessionExpired(false);
+                  }}
+                  className="px-3 py-1.5 bg-amber-800 text-white rounded-[6px] font-bold min-h-[44px]"
+                >
+                  تأكيد إلغاء المحاولة
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </form>
     </section>

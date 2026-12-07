@@ -127,16 +127,26 @@ test.describe('T15a E2E: Full Reversal of Erroneous Financial Records (S11 RTL)'
   test.afterEach(async () => {
     const prisma = getPrismaClient();
     if (matterId) {
-      await cleanupMatterFixtures(prisma, [matterId]).catch(() => {});
+      await cleanupMatterFixtures(prisma, [matterId]).catch((err) => {
+        console.warn('[t15a.spec] cleanupMatterFixtures failed:', err);
+      });
     }
     if (partyId) {
-      await prisma.party.deleteMany({ where: { id: partyId } }).catch(() => {});
+      await prisma.party.deleteMany({ where: { id: partyId } }).catch((err) => {
+        console.warn('[t15a.spec] party cleanup failed:', err);
+      });
     }
     if (owner?.id) {
-      await deleteAuditEventsForTest(prisma, { userId: owner.id }).catch(() => {});
-      await deleteT04Owner(owner.id).catch(() => {});
+      await deleteAuditEventsForTest(prisma, { userId: owner.id }).catch((err) => {
+        console.warn('[t15a.spec] audit cleanup failed:', err);
+      });
+      await deleteT04Owner(owner.id).catch((err) => {
+        console.warn('[t15a.spec] owner cleanup failed:', err);
+      });
     }
-    await closeDbPool().catch(() => {});
+    await closeDbPool().catch((err) => {
+      console.warn('[t15a.spec] closeDbPool failed:', err);
+    });
   });
 
   test('T15a-TC-01 (browser): reverses duplicate 5,000 EGP receipt in S11 UI, shows reversed badge and receipt notice', async ({
