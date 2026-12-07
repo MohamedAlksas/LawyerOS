@@ -65,6 +65,7 @@ export interface MixedReceiptSectionProps {
   openingReceivableLines: OpeningReceivableLineDTO[];
   canWriteFinance: boolean;
   isFiltered?: boolean;
+  isPartyScoped?: boolean;
   headingLevel?: 'h2' | 'h3';
   initialTodayDate?: string;
   defaultMatterId?: string;
@@ -82,6 +83,7 @@ export function MixedReceiptSection({
   openingReceivableLines,
   canWriteFinance,
   isFiltered = false,
+  isPartyScoped = false,
   headingLevel = 'h3',
   initialTodayDate,
   defaultMatterId,
@@ -178,6 +180,9 @@ export function MixedReceiptSection({
   const submittingRef = useRef(false);
   const errorAlertRef = useRef<HTMLDivElement | null>(null);
   const rowKeySeqRef = useRef(1);
+  const loadedMattersRef = useRef<Set<string>>(new Set());
+  const inFlightControllersRef = useRef<Map<string, AbortController>>(new Map());
+  const targetGenRef = useRef(0);
 
   useEffect(() => {
     const dirty = Boolean(
@@ -330,6 +335,10 @@ export function MixedReceiptSection({
       }
       const result = json.data as PostReceiptTransactionResult;
       setFrozenPayload(null);
+      targetGenRef.current += 1;
+      for (const c of inFlightControllersRef.current.values()) c.abort();
+      inFlightControllersRef.current.clear();
+      loadedMattersRef.current.clear();
       setExtraTargetsByMatter({});
       setSessionExpired(false);
       setTotalAmountEgp('');
@@ -369,36 +378,36 @@ export function MixedReceiptSection({
     for (const c of openCharges) map.set(c.id, c);
     if (isFiltered) {
       for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
-        if (mId === defaultMatterId) continue;
+        if (!isPartyScoped && mId === defaultMatterId) continue;
         for (const c of entry.charges) if (!map.has(c.id)) map.set(c.id, c);
       }
     }
     return Array.from(map.values());
-  }, [isFiltered, defaultMatterId, openCharges, extraTargetsByMatter]);
+  }, [isFiltered, isPartyScoped, defaultMatterId, openCharges, extraTargetsByMatter]);
 
   const mergedOpenExpenses = useMemo(() => {
     const map = new Map<string, ExpenseDTO>();
     for (const e of openReimbursableExpenses) map.set(e.id, e);
     if (isFiltered) {
       for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
-        if (mId === defaultMatterId) continue;
+        if (!isPartyScoped && mId === defaultMatterId) continue;
         for (const e of entry.expenses) if (!map.has(e.id)) map.set(e.id, e);
       }
     }
     return Array.from(map.values());
-  }, [isFiltered, defaultMatterId, openReimbursableExpenses, extraTargetsByMatter]);
+  }, [isFiltered, isPartyScoped, defaultMatterId, openReimbursableExpenses, extraTargetsByMatter]);
 
   const mergedOpeningLines = useMemo(() => {
     const map = new Map<string, OpeningReceivableLineDTO>();
     for (const l of openingReceivableLines) map.set(l.lineId, l);
     if (isFiltered) {
       for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
-        if (mId === defaultMatterId) continue;
+        if (!isPartyScoped && mId === defaultMatterId) continue;
         for (const l of entry.openingLines) if (!map.has(l.lineId)) map.set(l.lineId, l);
       }
     }
     return Array.from(map.values());
-  }, [isFiltered, defaultMatterId, openingReceivableLines, extraTargetsByMatter]);
+  }, [isFiltered, isPartyScoped, defaultMatterId, openingReceivableLines, extraTargetsByMatter]);
 
   const neededMatterIdsKey = useMemo(() => {
     if (!isFiltered) return '';
@@ -406,22 +415,46 @@ export function MixedReceiptSection({
       new Set(
         distributions
           .map((r) => r.matterId)
-          .filter((id) => Boolean(id) && id !== effectiveDefaultMatterId)
+          .filter((id) => Boolean(id) && (isPartyScoped || id !== effectiveDefaultMatterId))
       )
     )
       .sort()
       .join(',');
-  }, [isFiltered, distributions, effectiveDefaultMatterId]);
+  }, [isFiltered, isPartyScoped, distributions, effectiveDefaultMatterId]);
+
+  useEffect(() => {
+    targetGenRef.current += 1;
+    const controllers = inFlightControllersRef.current;
+    for (const c of controllers.values()) c.abort();
+    controllers.clear();
+    loadedMattersRef.current.clear();
+  }, [openCharges, openReimbursableExpenses, openingReceivableLines]);
+
+  useEffect(() => {
+    const controllers = inFlightControllersRef.current;
+    return () => {
+      targetGenRef.current += 1;
+      for (const c of controllers.values()) c.abort();
+      controllers.clear();
+    };
+  }, []);
 
   useEffect(() => {
     if (!neededMatterIdsKey) return;
     const neededMatterIds = neededMatterIdsKey
       .split(',')
-      .filter((id) => id && !Object.prototype.hasOwnProperty.call(extraTargetsByMatter, id));
+      .filter(
+        (id) =>
+          id &&
+          !loadedMattersRef.current.has(id) &&
+          !inFlightControllersRef.current.has(id)
+      );
     if (neededMatterIds.length === 0) return;
 
-    const controller = new AbortController();
+    const gen = targetGenRef.current;
     for (const mId of neededMatterIds) {
+      const controller = new AbortController();
+      inFlightControllersRef.current.set(mId, controller);
       fetch(`/api/finance?matterId=${encodeURIComponent(mId)}`, {
         method: 'GET',
         cache: 'no-store',
@@ -429,6 +462,7 @@ export function MixedReceiptSection({
       })
         .then(async (res) => {
           const body = await res.json().catch(() => null);
+          if (gen !== targetGenRef.current || controller.signal.aborted) return;
           if (isAuthErrorResponse(res.status, body?.code)) {
             setSessionExpired(true);
             if (typeof window !== 'undefined') {
@@ -441,6 +475,7 @@ export function MixedReceiptSection({
             setErrorMessage(body?.error || 'تعذر تحميل البنود المفتوحة للملف المختار.');
             return;
           }
+          loadedMattersRef.current.add(mId);
           setExtraTargetsByMatter((prev) => ({
             ...prev,
             [mId]: {
@@ -451,13 +486,17 @@ export function MixedReceiptSection({
           }));
         })
         .catch(() => {
-          if (!controller.signal.aborted) {
+          if (gen === targetGenRef.current && !controller.signal.aborted) {
             setErrorMessage('تعذر الاتصال بالخادم لتحميل بنود الملف المختار.');
+          }
+        })
+        .finally(() => {
+          if (inFlightControllersRef.current.get(mId) === controller) {
+            inFlightControllersRef.current.delete(mId);
           }
         });
     }
-    return () => controller.abort();
-  }, [neededMatterIdsKey, extraTargetsByMatter]);
+  }, [neededMatterIdsKey, openCharges, openReimbursableExpenses, openingReceivableLines]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -656,7 +695,7 @@ export function MixedReceiptSection({
           className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] rounded-[6px] text-xs font-semibold border border-[#1E566E] text-[#1E566E] hover:bg-[#F2F7F9] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:opacity-50"
         >
           <IconPlus className="w-4 h-4" />
-          <span>إضافة توزيع لموكل/ملف آخر</span>
+          <span>{lockedMatterId ? 'إضافة بند توزيع آخر' : 'إضافة توزيع لموكل/ملف آخر'}</span>
         </button>
       </div>
 

@@ -1225,5 +1225,117 @@ describe('T15b Integration Tests: Actual Refunds and Fee Adjustments (PG + HTTP)
     expect(previewBothArchived.defaultPayeePartyId).toBeNull();
     expect(previewBothArchived.defaultPayeeName).toBeNull();
     expect(previewBothArchived.refundableLines?.[0]?.alreadyRefundedPiastres).toBe('10000');
+
+    // Final-audit regressions (T15b):
+    // 1. RECLASSIFY_FEE_TO_ADVANCE against same-matter ADVANCE_RECEIPT throws FinanceValidationError (400), not ScopeMismatchError (403)
+    const fSeed = await seedMatterWithClient('T15b-Final-Reg');
+    const advSame = await receiveClientAdvance(owner, {
+      kind: 'ADVANCE_RECEIPT',
+      matterId: fSeed.matterId,
+      clientMatterPartyId: fSeed.clientMatterPartyId,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      idempotencyKey: `t15b-final-adv-${crypto.randomUUID()}`,
+    });
+    await expect(
+      postTransaction(owner, {
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'RECLASSIFY_FEE_TO_ADVANCE',
+        matterId: fSeed.matterId,
+        clientMatterPartyId: fSeed.clientMatterPartyId,
+        sourceTransactionId: advSame.transaction.id,
+        transactionDate: '2026-12-06',
+        totalAmountPiastres: '10000',
+        reason: 'اختبار نوع خاطئ',
+        explicitReviewConfirmed: true,
+        idempotencyKey: `t15b-final-reclass-badkind-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(FinanceValidationError);
+
+    // 2. postFeeAdjustment with simulateAllocationFailure rolls back cleanly
+    const agF = await saveFeeAgreementDraft(owner, {
+      matterId: fSeed.matterId,
+      clientMatterPartyId: fSeed.clientMatterPartyId,
+      description: 'اتفاق لاختبار تراجع التخصيص',
+      totalAmountPiastres: '100000',
+      agreementDate: '2026-12-06',
+      chargingMethod: 'FIXED',
+      idempotencyKey: `t15b-final-agd-${crypto.randomUUID()}`,
+    });
+    const agFApp = await approveFeeAgreement(owner, {
+      feeAgreementId: agF.id,
+      expectedVersion: agF.version,
+      idempotencyKey: `t15b-final-aga-${crypto.randomUUID()}`,
+    });
+    await expect(
+      postTransaction(
+        owner,
+        {
+          kind: 'FEE_ADJUSTMENT',
+          adjustmentType: 'FEE_REDUCTION',
+          matterId: fSeed.matterId,
+          clientMatterPartyId: fSeed.clientMatterPartyId,
+          feeChargeId: agFApp.charges[0]!.id,
+          transactionDate: '2026-12-06',
+          totalAmountPiastres: '20000',
+          reason: 'فشل تخصيص محاكى',
+          idempotencyKey: `t15b-final-red-fail-${crypto.randomUUID()}`,
+        },
+        { simulateAllocationFailure: true }
+      )
+    ).rejects.toThrow(/Simulated allocation failure/i);
+    const sumAfterFail = await getMatterFinanceSummary(owner, fSeed.matterId);
+    expect(sumAfterFail.feesDuePiastres).toBe('100000');
+
+    // 3. Payment & advance on archived client with active third-party payerPartyId are rejected
+    const activePayer = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: 'دافع نشط لموكل مؤرشف',
+        nameNormalized: 'دافع نشط لموكل مؤرشف',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const payF = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId: fSeed.matterId,
+      clientMatterPartyId: fSeed.clientMatterPartyId,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      allocations: [{ feeChargeId: agFApp.charges[0]!.id, amountPiastres: '50000' }],
+      idempotencyKey: `t15b-final-pay-${crypto.randomUUID()}`,
+    });
+    await prisma.party.update({
+      where: { id: fSeed.partyId },
+      data: { archivedAt: new Date() },
+    });
+    await expect(
+      postTransaction(owner, {
+        kind: 'ADVANCE_RECEIPT',
+        matterId: fSeed.matterId,
+        clientMatterPartyId: fSeed.clientMatterPartyId,
+        payerPartyId: activePayer.id,
+        transactionDate: '2026-12-06',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '10000',
+        idempotencyKey: `t15b-final-arch-client-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(FinanceValidationError);
+
+    // 4. Archived matter sets tx.refundableRemainingPiastres = '0' and line.reclassifiableRemainingPiastres = '0'
+    await prisma.matter.update({
+      where: { id: fSeed.matterId },
+      data: { status: 'ARCHIVED', archivedAt: new Date() },
+    });
+    const sumArchived = await getMatterFinanceSummary(owner, fSeed.matterId);
+    const archivedPayTx = sumArchived.transactions.find((t) => t.id === payF.transaction.id);
+    expect(archivedPayTx?.matterArchived).toBe(true);
+    expect(archivedPayTx?.refundableRemainingPiastres).toBe('0');
+    expect(
+      archivedPayTx?.lines.find((l) => l.accountType === 'FEE_RECEIVABLE')?.reclassifiableRemainingPiastres
+    ).toBe('0');
   });
 });

@@ -156,7 +156,9 @@ export function TransactionRefundDialog({
           );
         }
         setPreview(body.data);
-        const firstLine = body.data.refundableLines?.[0];
+        const firstLine =
+          body.data.refundableLines?.find((l) => BigInt(l.refundableRemainingPiastres) > 0n) ??
+          body.data.refundableLines?.[0];
         if (firstLine) {
           setSelectedSourceLineId(firstLine.lineId);
           setPayeePartyId(body.data.defaultPayeePartyId ?? firstLine.clientPartyId ?? '');
@@ -861,12 +863,13 @@ export function TransactionRefundDialog({
                   type="submit"
                   data-testid="submit-refund-button"
                   disabled={!canSubmit}
+                  aria-busy={isSubmitting}
                   className="inline-flex items-center gap-2 px-4 py-2 text-sm font-bold text-white bg-[#14566B] hover:bg-[#0F4354] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
                 >
                   {frozenPayload ? (
                     <>
                       <IconRefresh className="w-4 h-4" />
-                      <span>إعادة المحاولة بنفس المفتاح</span>
+                      <span>{isSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة بنفس المفتاح'}</span>
                     </>
                   ) : (
                     <>

@@ -1316,6 +1316,7 @@ export interface FeeChargeDTO {
   remainingPiastres: string;
   currency: 'EGP';
   receivableLineId: string;
+  isReversed?: boolean;
   createdAt: string;
 }
 
@@ -1580,6 +1581,7 @@ export interface ClientMatterBalanceDTO extends FinanceBalanceBreakdown {
   clientMatterPartyId: string;
   partyId: string;
   partyName: string;
+  partyArchived?: boolean;
   isPrimaryContact: boolean;
   billingEnabled: boolean;
 }
