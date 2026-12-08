@@ -127,7 +127,7 @@ export function MatterDetailClient({
           fileCode: matter.fileCode,
           title: matter.title,
           status: matter.status,
-          clients: initialFinanceSummary.clients,
+          clients: initialFinanceSummary.clients.filter((c) => !c.partyArchived),
         },
       ],
       selectableParties: initialFinanceSummary.selectableParties,

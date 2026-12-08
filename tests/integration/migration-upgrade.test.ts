@@ -3497,6 +3497,202 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       });
     }
   }, 240000);
+
+  it('20261207020000_t15_final_audit_remediation enforces REFUND RELEASE bounds and cross-line guard', async () => {
+    const db = await createDedicatedTestDatabase();
+    try {
+      const migrationsRoot = path.resolve(process.cwd(), 'prisma/migrations');
+      const priorMigrations = fs
+        .readdirSync(migrationsRoot)
+        .filter((name) => {
+          const sqlPath = path.join(migrationsRoot, name, 'migration.sql');
+          return fs.existsSync(sqlPath) && name < '20261207020000_t15_final_audit_remediation';
+        })
+        .sort();
+
+      expect(priorMigrations).toContain('20261207010000_t15_deep_audit_remediation');
+
+      for (const name of priorMigrations) {
+        const sql = fs.readFileSync(path.join(migrationsRoot, name, 'migration.sql'), 'utf-8');
+        await db.pool.query(sql);
+        const resolved = runPrismaCli(['migrate', 'resolve', '--applied', name], db.url);
+        expect(resolved.status, `${name}: ${resolved.stderr}`).toBe(0);
+      }
+
+      const deployRes = runPrismaCli(['migrate', 'deploy'], db.url);
+      expect(deployRes.status, deployRes.stderr).toBe(0);
+
+      const userId = crypto.randomUUID();
+      const partyA = crypto.randomUUID();
+      const partyB = crypto.randomUUID();
+      const matterId = crypto.randomUUID();
+      const mpA = crypto.randomUUID();
+      const mpB = crypto.randomUUID();
+      const feeRecvA = crypto.randomUUID();
+      const feeBasisA = crypto.randomUUID();
+      const feeRecvB = crypto.randomUUID();
+      const feeBasisB = crypto.randomUUID();
+      const cashId = crypto.randomUUID();
+
+      await db.pool.query(
+        `INSERT INTO public."user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "credentialVersion", "createdAt", "updatedAt")
+         VALUES ($1, 'محامي فحص نهائي', $2, true, 'OWNER', true, 1, NOW(), NOW())`,
+        [userId, `t15.final.${crypto.randomUUID().slice(0, 6)}@lawoffice.test`]
+      );
+      await db.pool.query(
+        `INSERT INTO public."party" (id, kind, name, "nameNormalized", "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, 'PERSON', 'موكل أ', 'موكل ا', NOW(), NOW(), $3, $3),
+                ($2, 'PERSON', 'موكل ب', 'موكل ب', NOW(), NOW(), $3, $3)`,
+        [partyA, partyB, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."matter" (id, "fileCode", title, "titleNormalized", kind, status, "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, '2026/1599', 'ملف فحص نهائي', 'ملف فحص نهائي', 'LITIGATION', 'ACTIVE', NOW(), NOW(), $2, $2)`,
+        [matterId, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."matter_party" (id, "matterId", "partyId", role, "isPrimaryContact", "billingEnabled", "createdAt", "updatedAt", "createdById", "updatedById")
+         VALUES ($1, $3, $4, 'CLIENT', true, true, NOW(), NOW(), $6, $6),
+                ($2, $3, $5, 'CLIENT', false, true, NOW(), NOW(), $6, $6)`,
+        [mpA, mpB, matterId, partyA, partyB, userId]
+      );
+      await db.pool.query(
+        `INSERT INTO public."money_account" (id, type, matter_id, client_matter_party_id, cash_method, currency)
+         VALUES ($1, 'FEE_RECEIVABLE', $3, $4, NULL, 'EGP'),
+                ($2, 'FEE_BASIS', $3, $4, NULL, 'EGP'),
+                ($5, 'FEE_RECEIVABLE', $3, $6, NULL, 'EGP'),
+                ($7, 'FEE_BASIS', $3, $6, NULL, 'EGP'),
+                ($8, 'CASH_CLEARING', NULL, NULL, 'CASH', 'EGP')`,
+        [feeRecvA, feeBasisA, matterId, mpA, feeRecvB, mpB, feeBasisB, cashId]
+      );
+
+      const c = await db.pool.connect();
+      try {
+        // Seed two fee charges (A: 500 EGP, B: 500 EGP) and a MIXED_RECEIPT settling both (500 + 500 = 1000 EGP)
+        const chTxA = crypto.randomUUID();
+        const chLineA = crypto.randomUUID();
+        const chTxB = crypto.randomUUID();
+        const chLineB = crypto.randomUUID();
+        const mixTx = crypto.randomUUID();
+        const mixSettleA = crypto.randomUUID();
+        const mixSettleB = crypto.randomUUID();
+        const allocA = crypto.randomUUID();
+        const allocB = crypto.randomUUID();
+
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'POSTED', CURRENT_DATE, 'EGP', 50000, 'قسط أ', $3, $4, NOW(), $4),
+                  ($2, 'FEE_CHARGE', 'POSTED', CURRENT_DATE, 'EGP', 50000, 'قسط ب', $3, $4, NOW(), $4)`,
+          [chTxA, chTxB, matterId, userId]
+        );
+        await c.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $2, $3, 'DEBIT', 50000, 'EGP', $4, $5),
+                  ($6, $2, $7, 'CREDIT', 50000, 'EGP', $4, $5),
+                  ($8, $9, $10, 'DEBIT', 50000, 'EGP', $4, $11),
+                  ($12, $9, $13, 'CREDIT', 50000, 'EGP', $4, $11)`,
+          [
+            chLineA,
+            chTxA,
+            feeRecvA,
+            matterId,
+            mpA,
+            crypto.randomUUID(),
+            feeBasisA,
+            chLineB,
+            chTxB,
+            feeRecvB,
+            mpB,
+            crypto.randomUUID(),
+            feeBasisB,
+          ]
+        );
+        await c.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'MIXED_RECEIPT', 'POSTED', CURRENT_DATE, 'EGP', 100000, 'CASH', 'إيصال مجمع', $2, $3, NOW(), $3)`,
+          [mixTx, matterId, userId]
+        );
+        await c.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $2, $3, 'DEBIT', 100000, 'EGP', NULL, NULL),
+                  ($4, $2, $5, 'CREDIT', 50000, 'EGP', $6, $7),
+                  ($8, $2, $9, 'CREDIT', 50000, 'EGP', $6, $10)`,
+          [
+            crypto.randomUUID(),
+            mixTx,
+            cashId,
+            mixSettleA,
+            feeRecvA,
+            matterId,
+            mpA,
+            mixSettleB,
+            feeRecvB,
+            mpB,
+          ]
+        );
+        await c.query(
+          `INSERT INTO public."money_allocation" (id, settlement_line_id, receivable_line_id, amount_piastres, currency, action, created_by_id)
+           VALUES ($1, $2, $3, 50000, 'EGP', 'APPLY', $4),
+                  ($5, $6, $7, 50000, 'EGP', 'APPLY', $4)`,
+          [allocA, mixSettleA, chLineA, userId, allocB, mixSettleB, chLineB]
+        );
+        await c.query('COMMIT');
+
+        // 1. REFUND of 100 EGP on line A attempting to RELEASE 200 EGP on line A must be rejected
+        const refOver = crypto.randomUUID();
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, refund_of_id, description, reason, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'REFUND', 'POSTED', CURRENT_DATE, 'EGP', 10000, 'CASH', $2, 'رد أ', 'سبب', $3, $4, NOW(), $4)`,
+          [refOver, mixTx, matterId, userId]
+        );
+        await c.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id, original_line_id)
+           VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5, $6),
+                  ($7, $2, $8, 'CREDIT', 10000, 'EGP', NULL, NULL, NULL)`,
+          [crypto.randomUUID(), refOver, feeRecvA, matterId, mpA, mixSettleA, crypto.randomUUID(), cashId]
+        );
+        await expect(
+          c.query(
+            `INSERT INTO public."money_allocation" (id, settlement_line_id, receivable_line_id, amount_piastres, currency, action, releases_allocation_id, adjustment_transaction_id, created_by_id)
+             VALUES ($1, $2, $3, 20000, 'EGP', 'RELEASE', $4, $5, $6)`,
+            [crypto.randomUUID(), mixSettleA, chLineA, allocA, refOver, userId]
+          )
+        ).rejects.toThrow(/exceeds REFUND debit line amount/i);
+        await c.query('ROLLBACK');
+
+        // 2. REFUND of 100 EGP on line A attempting to RELEASE line B's allocation must be rejected
+        const refCross = crypto.randomUUID();
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, payment_method, refund_of_id, description, reason, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'REFUND', 'POSTED', CURRENT_DATE, 'EGP', 10000, 'CASH', $2, 'رد متقاطع', 'سبب', $3, $4, NOW(), $4)`,
+          [refCross, mixTx, matterId, userId]
+        );
+        await c.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id, original_line_id)
+           VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5, $6),
+                  ($7, $2, $8, 'CREDIT', 10000, 'EGP', NULL, NULL, NULL)`,
+          [crypto.randomUUID(), refCross, feeRecvA, matterId, mpA, mixSettleA, crypto.randomUUID(), cashId]
+        );
+        await expect(
+          c.query(
+            `INSERT INTO public."money_allocation" (id, settlement_line_id, receivable_line_id, amount_piastres, currency, action, releases_allocation_id, adjustment_transaction_id, created_by_id)
+             VALUES ($1, $2, $3, 10000, 'EGP', 'RELEASE', $4, $5, $6)`,
+            [crypto.randomUUID(), mixSettleB, chLineB, allocB, refCross, userId]
+          )
+        ).rejects.toThrow(/requires a matching DEBIT line/i);
+        await c.query('ROLLBACK');
+      } finally {
+        c.release();
+      }
+    } finally {
+      await db.drop().catch((err) => {
+        console.warn('[migration-upgrade.test] db.drop() failed:', err);
+      });
+    }
+  }, 240000);
 });
 
 describe('T16 export_job migration upgrade and CHECK constraints (T16)', () => {

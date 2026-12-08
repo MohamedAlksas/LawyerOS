@@ -122,6 +122,7 @@ function EgpAmount({ piastres }: { piastres: bigint | string }) {
 type FinancePromptModalState =
   | { kind: 'pendingOpAlert' }
   | { kind: 'confirmMatterChange'; nextMatterId: string }
+  | { kind: 'confirmClearPartyScope' }
   | { kind: 'confirmCancelFrozenPayment' }
   | null;
 
@@ -1493,6 +1494,35 @@ export function FinanceWorkspace({
     void refreshOverview(nextId, null, 1, null);
   };
 
+  const applyClearPartyScope = () => {
+    statementAbortRef.current?.abort();
+    statementGenRef.current += 1;
+    setIsLoadingStatement(false);
+    setSessionExpired(false);
+    setScopedPartyId('');
+    setActivePartyId('');
+    setStatementClientKey('');
+    setLoadedStatement(null);
+    if (hasUnsavedInput) {
+      setFeeAdjDirty(false);
+      setMixedDirty(false);
+      setOpeningDirty(false);
+      setExpensesDirty(false);
+      setMatterResetGen((g) => g + 1);
+    }
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('partyId')) {
+        url.searchParams.delete('partyId');
+        const nextUrl = url.searchParams.toString()
+          ? `${url.pathname}?${url.searchParams.toString()}`
+          : url.pathname;
+        window.history.replaceState(null, '', nextUrl);
+      }
+    }
+    void refreshOverview(selectedMatterId, null, 1, null, '');
+  };
+
   return (
     <div className="space-y-6" data-testid="finance-workspace">
       {/* Scope Filter Bar */}
@@ -1553,15 +1583,26 @@ export function FinanceWorkspace({
                 <button
                   type="button"
                   data-testid="clear-party-scope-button"
-                  onClick={() => {
-                    statementAbortRef.current?.abort();
-                    statementGenRef.current += 1;
-                    setIsLoadingStatement(false);
-                    setScopedPartyId('');
-                    setActivePartyId('');
-                    setStatementClientKey('');
-                    setLoadedStatement(null);
-                    void refreshOverview(selectedMatterId, null, 1, null, '');
+                  onClick={(e) => {
+                    if (
+                      frozenPaymentPayload !== null ||
+                      frozenDraftPayload !== null ||
+                      frozenApprovePayload !== null ||
+                      expensesPending ||
+                      feeAdjPending ||
+                      mixedPending ||
+                      openingPending
+                    ) {
+                      promptReturnFocusRef.current = e.currentTarget;
+                      setPromptModal({ kind: 'pendingOpAlert' });
+                      return;
+                    }
+                    if (hasUnsavedInput) {
+                      promptReturnFocusRef.current = e.currentTarget;
+                      setPromptModal({ kind: 'confirmClearPartyScope' });
+                      return;
+                    }
+                    applyClearPartyScope();
                   }}
                   className="px-2.5 py-1 min-h-[44px] rounded-[6px] bg-white border border-[#14566B]/30 text-[#14566B] font-semibold hover:bg-[#F2F7F9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
@@ -3128,7 +3169,8 @@ export function FinanceWorkspace({
             openReimbursableExpenses={overview.openReimbursableExpenses}
             openingReceivableLines={overview.openingReceivableLines}
             canWriteFinance={canWriteFinance}
-            isFiltered={Boolean(lockedMatterId || selectedMatterId)}
+            isFiltered={Boolean(lockedMatterId || selectedMatterId || scopedPartyId)}
+            isPartyScoped={Boolean(scopedPartyId)}
             headingLevel={headingLevel === 'h2' ? 'h2' : 'h3'}
             initialTodayDate={defaultDate}
             defaultMatterId={lockedMatterId || selectedMatterId || undefined}
@@ -4166,6 +4208,8 @@ export function FinanceWorkspace({
               ? 'عملية معلقة قيد الانتظار'
               : promptModal.kind === 'confirmMatterChange'
               ? 'تجاهل التعديلات غير المحفوظة'
+              : promptModal.kind === 'confirmClearPartyScope'
+              ? 'تجاهل التعديلات وإلغاء نطاق الموكل'
               : 'إلغاء إعادة المحاولة وتعديل الدفعة'}
           </AccessibleDialogTitle>
           <AccessibleDialogDescription id="finance-prompt-dialog-desc" className="text-sm text-[#4D606A] leading-relaxed">
@@ -4173,6 +4217,8 @@ export function FinanceWorkspace({
               ? 'توجد عملية معلقة لم تتأكد نتيجتها بعد. يرجى إعادة المحاولة أو بدء طلب جديد أولاً.'
               : promptModal.kind === 'confirmMatterChange'
               ? 'توجد تعديلات أو مسودات غير محفوظة. هل تريد متابعة تغيير الملف وتجاهل التعديلات الحالية؟'
+              : promptModal.kind === 'confirmClearPartyScope'
+              ? 'توجد تعديلات أو مسودات غير محفوظة. هل تريد إزالة نطاق الموكل وعرض كل القضايا مع تجاهل التعديلات الحالية؟'
               : 'قد تكون الدفعة السابقة قيد المعالجة أو نُفذت على الخادم. هل تريد فعلاً إلغاء إعادة المحاولة وتعديل البيانات بمفتاح طلب جديد؟'}
           </AccessibleDialogDescription>
               <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
@@ -4197,6 +4243,8 @@ export function FinanceWorkspace({
                     >
                       {promptModal.kind === 'confirmMatterChange'
                         ? 'البقاء في الملف الحالي'
+                        : promptModal.kind === 'confirmClearPartyScope'
+                        ? 'الإبقاء على نطاق الموكل'
                         : 'العودة والاحتفاظ بالطلب'}
                     </button>
                     <button
@@ -4207,6 +4255,8 @@ export function FinanceWorkspace({
                         setPromptModal(null);
                         if (current.kind === 'confirmMatterChange') {
                           applyMatterFilterChange(current.nextMatterId);
+                        } else if (current.kind === 'confirmClearPartyScope') {
+                          applyClearPartyScope();
                         } else if (current.kind === 'confirmCancelFrozenPayment') {
                           setFrozenPaymentPayload(null);
                           setPaymentIdempotencyKey(createClientIdempotencyKey());
@@ -4218,6 +4268,8 @@ export function FinanceWorkspace({
                     >
                       {promptModal.kind === 'confirmMatterChange'
                         ? 'متابعة وتجاهل التعديلات'
+                        : promptModal.kind === 'confirmClearPartyScope'
+                        ? 'عرض كل القضايا وتجاهل التعديلات'
                         : 'إلغاء وتعديل الدفعة'}
                     </button>
                   </>

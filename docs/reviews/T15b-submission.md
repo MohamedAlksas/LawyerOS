@@ -140,3 +140,21 @@
   - `tests/integration/migration-upgrade.test.ts` (`20261206050000`, `20261207000000`, `20261207010000`) -> exit `0`
   - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
   - `npm.cmd run test:e2e:t15b` -> exit `0` (`5/5`, zero cleanup warnings).
+
+
+## Final Audit Remediation Addendum (2026-12-07)
+
+- **Migration (`prisma/migrations/20261207020000_t15_final_audit_remediation/migration.sql`)**:
+  - Enforced `REFUND` `RELEASE` allocation matching against `original_line_id` and per-line debit bounds in `trg_money_allocation_integrity()` and `trg_assert_posted_transaction_balanced()`.
+- **Backend & UI Fixes**:
+  - `src/modules/finance/finance-service.ts`: validated `sourceTransactionId` `status`/`kind`/`reversedBy` before `ScopeMismatchError` in `RECLASSIFY_FEE_TO_ADVANCE`, added `simulateAllocationFailure` hook to `postFeeAdjustmentInternal`, threw `AlreadyReversedError` on reversed opening reduction, selected sole eligible non-archived/non-exhausted line when `sourceLineId` is omitted in `postRefundInternal`, reported advance portion as `originalAmountPiastres` in `OPENING_BALANCE` refund preview, and enforced unconditional archived-client check in `lockMatterAndClientAndParties`.
+  - `src/components/finance/transaction-refund-dialog.tsx`: selected first line with `refundableRemainingPiastres > 0n` and added `aria-busy` + retry spinner text.
+  - `tests/integration/t15b-refunds-adjustments.test.ts` & `tests/integration/migration-upgrade.test.ts`: added regressions for `400` bad-kind reclassification, `simulateAllocationFailure`, archived-client rejection, archived-matter zeroed capacities, and `20261207020000` SQL guards.
+- **Observed Verification Results**:
+  - `npx.cmd prisma validate`, `generate`, `migrate deploy` (45 migrations), `migrate status` -> exit `0`
+  - `npm.cmd run typecheck` & `npm.cmd run lint` (`0` errors, `0` warnings) -> exit `0`
+  - `npm.cmd test` -> `25/25` files, `448/448` unit tests -> exit `0`
+  - `tests/integration/t15b-refunds-adjustments.test.ts` (`9/9`), `t13` (`12/12`), `t14` (`8/8`) -> exit `0`
+  - `tests/integration/migration-upgrade.test.ts -t "20261207010000|20261207020000"` (`2` passed, `36` skipped) -> exit `0`
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
+  - Playwright E2E: `t15a` (`4/4`), `t15b` (`5/5`), `t15c` (`5/5`), `t13` (`10/10`), `t14` (`4/4`) -> all exit `0`, `storage_exists=False`.
