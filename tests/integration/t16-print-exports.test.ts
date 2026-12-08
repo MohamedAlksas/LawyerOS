@@ -109,6 +109,15 @@ describe('T16 Integration: Arabic Printing & Authorized Private Exports', () => 
         credentialVersion: 1,
       },
     });
+    await prisma.twoFactor.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId: ownerId,
+        secret: 'test-encrypted-secret',
+        backupCodes: 'test-encrypted-codes',
+        verified: true,
+      },
+    });
     await prisma.session.create({
       data: {
         id: ownerSessionId,
@@ -650,4 +659,135 @@ describe('T16 Integration: Arabic Printing & Authorized Private Exports', () => 
       await docDownload.close();
     }
   });
+
+  it('recovers stale GENERATING jobs with expired lease, rejects inactive sessions, and cleans up old artifact on expired retry', async () => {
+    const prisma = getPrismaClient();
+
+    // 1. Stale GENERATING job with expired lease should be marked FAILED and free concurrency slot
+    const staleJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        format: 'CSV',
+        dateFrom: '2026-12-01',
+        dateTo: '2026-12-07',
+        includeFinancialDetails: true,
+        includeDocuments: true,
+        idempotencyKey: `stale-${crypto.randomUUID()}`,
+      },
+      { prisma, deferExecution: true }
+    );
+    const staleRow = await prisma.exportJob.findUniqueOrThrow({ where: { id: staleJob.id } });
+    await prisma.exportJob.update({
+      where: { id: staleJob.id },
+      data: { status: 'GENERATING' },
+    });
+    await prisma.jobRun.update({
+      where: { id: staleRow.jobRunId! },
+      data: {
+        status: 'RUNNING',
+        lockedBy: 'crashed-worker',
+        leaseUntil: new Date(Date.now() - 60_000),
+      },
+    });
+
+    const freshJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        format: 'CSV',
+        dateFrom: '2026-12-01',
+        dateTo: '2026-12-07',
+        includeFinancialDetails: true,
+        includeDocuments: true,
+        idempotencyKey: `fresh-${crypto.randomUUID()}`,
+      },
+      { prisma, deferExecution: true }
+    );
+
+    const tick = await runExportWorkerTick({
+      prisma,
+      storageRoot,
+      maxJobs: 1,
+      maxConcurrency: 1,
+    });
+    expect(tick.recoveredStaleCount).toBe(1);
+    expect(tick.succeededCount).toBe(1);
+
+    const staleAfter = await prisma.exportJob.findUniqueOrThrow({ where: { id: staleJob.id } });
+    expect(staleAfter.status).toBe('FAILED');
+    const freshAfter = await prisma.exportJob.findUniqueOrThrow({ where: { id: freshJob.id } });
+    expect(freshAfter.status).toBe('READY');
+
+    // 2. Inactive session (>30m since updatedAt) is rejected at worker execution
+    const inactiveSessionId = crypto.randomUUID();
+    await prisma.session.create({
+      data: {
+        id: inactiveSessionId,
+        token: `tok-${crypto.randomUUID()}`,
+        userId: ownerId,
+        expiresAt: new Date(Date.now() + 3600_000),
+        createdAt: new Date(Date.now() - 45 * 60_000),
+        updatedAt: new Date(Date.now() - 45 * 60_000),
+        credentialVersion: 1,
+      },
+    });
+    const inactiveActor = createSyntheticActor({
+      id: ownerId,
+      name: ownerActor.name,
+      email: ownerActor.email,
+      role: 'OWNER',
+      sessionId: inactiveSessionId,
+    });
+    const inactiveJob = await requestExport(
+      inactiveActor,
+      {
+        reportType: 'HEARING_LIST',
+        format: 'CSV',
+        dateFrom: '2026-12-01',
+        dateTo: '2026-12-07',
+        includeFinancialDetails: true,
+        includeDocuments: true,
+        idempotencyKey: `inactive-${crypto.randomUUID()}`,
+      },
+      { prisma, deferExecution: true }
+    );
+    const inactiveTick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
+    expect(inactiveTick.failedCount).toBe(1);
+    const inactiveJobRow = await prisma.exportJob.findUniqueOrThrow({ where: { id: inactiveJob.id } });
+    expect(inactiveJobRow.status).toBe('FAILED');
+    await prisma.session.delete({ where: { id: inactiveSessionId } }).catch(() => {});
+
+    // 3. Retrying an expired READY job before cleanup deletes old artifact from disk
+    const oldStorageKey = freshAfter.storageKey!;
+    const oldFilePath = path.join(storageRoot, 'exports', 'ready', oldStorageKey);
+    expect(fs.existsSync(oldFilePath)).toBe(true);
+
+    const pastExpiry = new Date(Date.now() + 25 * 3600_000);
+    await retryExportJob(ownerActor, freshJob.id, {
+      prisma,
+      now: pastExpiry,
+      storageRoot,
+      deferExecution: true,
+    });
+    expect(fs.existsSync(oldFilePath)).toBe(false);
+
+    // 4. MATTER_ARCHIVE_ZIP with includeDocuments: false omits documents/
+    const zipNoDocs = await requestExport(
+      ownerActor,
+      {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: matter1Id,
+        includeFinancialDetails: true,
+        includeDocuments: false,
+        idempotencyKey: `zip-nodocs-${crypto.randomUUID()}`,
+      },
+      { prisma, deferExecution: true, documentsStorageRoot: storageRoot }
+    );
+    await runExportWorkerTick({ prisma, storageRoot, maxJobs: 2 });
+    const zipDl = await authorizeExportDownload(ownerActor, zipNoDocs.id, { prisma, storageRoot });
+    const zipEntries = unzipSync(new Uint8Array(zipDl.bytes));
+    expect(Object.keys(zipEntries).some((n) => n.startsWith('documents/'))).toBe(false);
+  }, 60_000);
 });

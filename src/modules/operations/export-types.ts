@@ -246,6 +246,7 @@ export interface MatterSummaryReportData {
   tasks: MatterSummaryTaskRow[];
   financeSummary: MatterFinanceSummaryDTO | null;
   documents: DocumentDTO[];
+  truncationWarnings?: string[];
 }
 
 export interface AdministrativeReceiptReportData {

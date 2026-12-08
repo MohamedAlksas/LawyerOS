@@ -3500,7 +3500,7 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
 });
 
 describe('T16 export_job migration upgrade and CHECK constraints (T16)', () => {
-  it('upgrades from 20261207010000_t15_deep_audit_remediation to 20261207020000_t16_export_jobs and enforces DB CHECK constraints', async () => {
+  it('upgrades to 20261208000000_t16_export_jobs and enforces DB CHECK constraints', async () => {
     const db = await createDedicatedTestDatabase();
     try {
       const migrationsDir = path.resolve(process.cwd(), 'prisma/migrations');
@@ -3510,13 +3510,14 @@ describe('T16 export_job migration upgrade and CHECK constraints (T16)', () => {
         .sort();
 
       const t15Idx = allMigrations.indexOf('20261207010000_t15_deep_audit_remediation');
-      const t16Idx = allMigrations.indexOf('20261207020000_t16_export_jobs');
+      const t16Idx = allMigrations.indexOf('20261208000000_t16_export_jobs');
       expect(t15Idx).toBeGreaterThan(-1);
-      expect(t16Idx).toBe(t15Idx + 1);
+      expect(t16Idx).toBeGreaterThan(t15Idx);
+      expect(t16Idx).toBe(allMigrations.length - 1);
 
       const c = await db.pool.connect();
       try {
-        for (let i = 0; i <= t15Idx; i++) {
+        for (let i = 0; i < t16Idx; i++) {
           const sql = fs.readFileSync(path.join(migrationsDir, allMigrations[i]!, 'migration.sql'), 'utf8');
           await c.query(sql);
         }

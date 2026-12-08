@@ -22,6 +22,14 @@ import { getMatter } from '@/modules/matters/matter-service';
 import { getOfficeSettings } from '@/modules/settings/reference-service';
 import { buildCsvDocument } from './export-csv';
 import {
+  DEADLINE_STATUS_AR,
+  HEARING_STATUS_AR,
+  PRIORITY_AR,
+  TASK_STATUS_AR,
+  TX_KIND_AR,
+  TX_STATUS_AR,
+} from './export-labels';
+import {
   type AdministrativeReceiptReportData,
   type AuthorizedReportData,
   type ClientStatementReportData,
@@ -55,48 +63,6 @@ const REPORT_TITLES_AR: Record<ExportReportType, string> = {
   ADMINISTRATIVE_RECEIPT: 'إيصال سداد إداري',
   CLIENT_STATEMENT: 'كشف حساب موكل',
   MATTER_ARCHIVE_ZIP: 'أرشيف القضية الخاص (ZIP)',
-};
-
-const HEARING_STATUS_AR: Record<string, string> = {
-  SCHEDULED: 'مجدولة',
-  COMPLETED: 'تمت',
-  ADJOURNED: 'مؤجلة',
-  RESCHEDULED: 'أُعيد جدولتها',
-  CANCELLED: 'ملغاة',
-};
-
-const DEADLINE_STATUS_AR: Record<string, string> = {
-  DRAFT: 'مسودة',
-  CONFIRMED: 'مؤكد',
-  COMPLETED: 'مكتمل',
-  CANCELLED: 'ملغى',
-};
-
-const TASK_STATUS_AR: Record<string, string> = {
-  OPEN: 'مفتوحة',
-  IN_PROGRESS: 'قيد التنفيذ',
-  COMPLETED: 'مكتملة',
-  CANCELLED: 'ملغاة',
-};
-
-const PRIORITY_AR: Record<string, string> = {
-  LOW: 'منخفضة',
-  NORMAL: 'عادية',
-  HIGH: 'مرتفعة',
-  URGENT: 'عاجلة',
-};
-
-const TX_KIND_AR: Record<string, string> = {
-  FEE_CHARGE: 'قيد أتعاب',
-  FEE_RECEIPT: 'سداد أتعاب',
-  EXPENSE: 'مصروف قضية',
-  ADVANCE_RECEIPT: 'إيداع أمانة موكل',
-  ADVANCE_APPLICATION: 'تسوية من أمانة الموكل',
-  EXPENSE_REIMBURSEMENT: 'استرداد مصاريف',
-  REVERSAL: 'قيد عكسي',
-  REFUND: 'رد مبلغ للموكل',
-  FEE_ADJUSTMENT: 'تسوية أتعاب',
-  OPENING_BALANCE: 'رصيد افتتاحي',
 };
 
 function buildOfficeHeader(settings: {
@@ -275,11 +241,15 @@ export async function buildAuthorizedReportData(
     const matterId = input.matterId!;
     const matter = await getMatter(matterId, actor);
 
+    const MATTER_ROW_LIMIT = 500;
+    const MATTER_DOC_LIMIT = 1000;
+    const truncationWarnings: string[] = [];
+
     const [hearingsRaw, deadlinesRaw, tasksRaw] = await Promise.all([
       prisma.hearing.findMany({
         where: { proceeding: { matterId } },
         orderBy: [{ hearingDate: 'desc' }, { createdAt: 'desc' }],
-        take: 100,
+        take: MATTER_ROW_LIMIT + 1,
         include: {
           results: { orderBy: { createdAt: 'desc' }, take: 1 },
           proceeding: { include: { court: { select: { name: true } } } },
@@ -288,30 +258,54 @@ export async function buildAuthorizedReportData(
       prisma.deadline.findMany({
         where: { matterId },
         orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
-        take: 100,
+        take: MATTER_ROW_LIMIT + 1,
       }),
       prisma.task.findMany({
         where: { matterId },
         orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
-        take: 100,
+        take: MATTER_ROW_LIMIT + 1,
       }),
     ]);
 
+    if (hearingsRaw.length > MATTER_ROW_LIMIT) {
+      truncationWarnings.push(`تم عرض أحدث ${MATTER_ROW_LIMIT} جلسة فقط في التقرير.`);
+    }
+    if (deadlinesRaw.length > MATTER_ROW_LIMIT) {
+      truncationWarnings.push(`تم عرض أول ${MATTER_ROW_LIMIT} موعد قانوني فقط في التقرير.`);
+    }
+    if (tasksRaw.length > MATTER_ROW_LIMIT) {
+      truncationWarnings.push(`تم عرض أول ${MATTER_ROW_LIMIT} مهمة فقط في التقرير.`);
+    }
+
+    const hearingsBounded = hearingsRaw.slice(0, MATTER_ROW_LIMIT);
+    const deadlinesBounded = deadlinesRaw.slice(0, MATTER_ROW_LIMIT);
+    const tasksBounded = tasksRaw.slice(0, MATTER_ROW_LIMIT);
+
     let financeSummary: MatterFinanceSummaryDTO | null = null;
     if (input.includeFinancialDetails && authorize(actor, 'READ_FINANCE')) {
-      financeSummary = await getMatterFinanceSummary(actor, matterId);
+      financeSummary = await getMatterFinanceSummary(actor, matterId, { prismaOverride: prisma });
     }
 
     let documents: DocumentDTO[] = [];
-    if (
-      (input.reportType === 'MATTER_ARCHIVE_ZIP' || input.includeDocuments) &&
-      authorize(actor, 'READ_DOCUMENTS')
-    ) {
-      const listRes = await listDocuments(
-        actor,
-        { matterId, limit: 100, includeArchived: false }
-      );
-      documents = listRes.documents;
+    if (input.includeDocuments && authorize(actor, 'READ_DOCUMENTS')) {
+      for (let page = 1; page <= 10; page++) {
+        const listRes = await listDocuments(
+          actor,
+          { matterId, page, limit: 100, includeArchived: false },
+          { prismaOverride: prisma }
+        );
+        documents.push(...listRes.documents);
+        if (documents.length >= MATTER_DOC_LIMIT) {
+          if (listRes.total > MATTER_DOC_LIMIT) {
+            truncationWarnings.push(`تم تضمين أول ${MATTER_DOC_LIMIT} مستند فقط في التقرير.`);
+          }
+          documents = documents.slice(0, MATTER_DOC_LIMIT);
+          break;
+        }
+        if (documents.length >= listRes.total || listRes.documents.length < 100) {
+          break;
+        }
+      }
     }
 
     const summaryData: MatterSummaryReportData = {
@@ -323,7 +317,7 @@ export async function buildAuthorizedReportData(
         filterSummary: `ملف القضية: ${matter.fileCode} — ${matter.title}`,
       },
       matter,
-      hearings: hearingsRaw.map((h) => {
+      hearings: hearingsBounded.map((h) => {
         const ymd = formatUtcDateToIsoDate(h.hearingDate) ?? '';
         const caseParts = [
           h.proceeding.court.name,
@@ -342,7 +336,7 @@ export async function buildAuthorizedReportData(
           resultSummary: h.results[0]?.summary ?? null,
         };
       }),
-      deadlines: deadlinesRaw.map((d) => {
+      deadlines: deadlinesBounded.map((d) => {
         const ymd = formatUtcDateToIsoDate(d.dueDate) ?? '';
         return {
           id: d.id,
@@ -353,7 +347,7 @@ export async function buildAuthorizedReportData(
           priority: PRIORITY_AR.NORMAL,
         };
       }),
-      tasks: tasksRaw.map((t) => {
+      tasks: tasksBounded.map((t) => {
         const ymd = formatUtcDateToIsoDate(t.dueDate);
         return {
           id: t.id,
@@ -366,6 +360,7 @@ export async function buildAuthorizedReportData(
       }),
       financeSummary,
       documents,
+      ...(truncationWarnings.length > 0 ? { truncationWarnings } : {}),
     };
 
     if (input.reportType === 'MATTER_SUMMARY') {
@@ -403,7 +398,7 @@ export async function buildAuthorizedReportData(
 
   if (input.reportType === 'ADMINISTRATIVE_RECEIPT') {
     assertAuthorized(actor, 'READ_FINANCE');
-    const receipt = await reprintReceipt(actor, input.receiptId!);
+    const receipt = await reprintReceipt(actor, input.receiptId!, { prismaOverride: prisma });
     return {
       kind: 'ADMINISTRATIVE_RECEIPT',
       meta: {
@@ -422,7 +417,8 @@ export async function buildAuthorizedReportData(
       matterId: input.matterId,
       partyId: input.partyId,
       clientMatterPartyId: input.clientMatterPartyId,
-    }
+    },
+    { prismaOverride: prisma }
   );
 
   const dateFrom = input.dateFrom ?? null;
@@ -554,7 +550,7 @@ export function buildCsvForReport(data: AuthorizedReportData): Buffer {
       tx.matterFileCode ?? data.statement.scope.matterFileCode ?? '',
       piastresToEgpDecimalString(tx.totalAmountPiastres),
       formatEgpPiastres(tx.totalAmountPiastres, { showZeroDecimals: true }),
-      tx.isReversed ? 'معكوس' : tx.status,
+      tx.isReversed ? 'معكوس' : (TX_STATUS_AR[tx.status] ?? tx.status),
     ]);
     return buildCsvDocument(headers, rows);
   }

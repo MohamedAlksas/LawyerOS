@@ -113,6 +113,165 @@ describe('T16 Print HTML templates & Zod validation', () => {
     expect(html).toContain('<bdi dir="ltr">M-2026-001</bdi>');
   });
 
+  it('renders Cairo date (not UTC) for administrative receipts, Arabic payment method, and Arabic Matter/Statement labels', () => {
+    // 22:30 UTC on Dec 8 is 00:30 Cairo (UTC+2) on Dec 9
+    const receiptHtml = renderPrintHtmlDocument({
+      kind: 'ADMINISTRATIVE_RECEIPT',
+      meta: {
+        reportType: 'ADMINISTRATIVE_RECEIPT',
+        titleAr: 'إيصال سداد إداري',
+        office: { officeName: 'مكتب اختبار', contactLine: null, address: null },
+        generatedById: 'u1',
+        generatedByName: 'المحامي',
+        generatedAtIso: '2026-12-08T22:30:00.000Z',
+        generatedAtArabic: '٩ ديسمبر ٢٠٢٦',
+        filterSummary: 'إيصال رقم: R-2026-0001',
+      },
+      receipt: {
+        id: 'r1',
+        receiptNumber: 'R-2026-0001',
+        year: 2026,
+        sequence: 1,
+        transactionId: 'tx1',
+        payerPartyId: 'p1',
+        payerName: 'أحمد علي',
+        amountPiastres: '250000',
+        paymentMethod: 'CASH',
+        issuedAt: '2026-12-08T22:30:00.000Z',
+        headerSnapshot: {
+          officeName: 'مكتب اختبار',
+          matterFileCode: 'M-2026-001',
+          matterTitle: 'دعوى مدنية',
+        } as never,
+        administrativeNotice: 'إيصال سداد إداري — لا يُعد فاتورة ضريبية معتمدة.',
+        isReversed: false,
+        reversalTransactionDate: null,
+        reversalReason: null,
+      } as never,
+    });
+    expect(receiptHtml).toContain('٩ ديسمبر ٢٠٢٦');
+    expect(receiptHtml).not.toContain('٨ ديسمبر ٢٠٢٦');
+    expect(receiptHtml).toContain('نقدي');
+    expect(receiptHtml).not.toContain('>CASH<');
+
+    const matterHtml = renderPrintHtmlDocument({
+      kind: 'MATTER_SUMMARY',
+      meta: {
+        reportType: 'MATTER_SUMMARY',
+        titleAr: 'ملخص القضية',
+        office: { officeName: 'مكتب اختبار', contactLine: null, address: null },
+        generatedById: 'u1',
+        generatedByName: 'المحامي',
+        generatedAtIso: '2026-12-08T10:00:00.000Z',
+        generatedAtArabic: '٨ ديسمبر ٢٠٢٦',
+        filterSummary: 'M-2026-001',
+      },
+      matter: {
+        id: 'm1',
+        fileCode: 'M-2026-001',
+        title: 'دعوى مدنية',
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        openingDate: '2026-12-01',
+        paperLocationName: 'دولاب 1',
+        parties: [
+          {
+            id: 'mp1',
+            partyId: 'p1',
+            partyName: 'موكل أول',
+            role: 'CLIENT',
+            isPrimaryContact: true,
+          },
+        ],
+      } as never,
+      hearings: [],
+      deadlines: [
+        {
+          id: 'd1',
+          title: 'موعد طعن بالاستئناف',
+          dueDate: '2026-12-20',
+          dueDateArabic: 'الأحد 20 ديسمبر 2026',
+          status: 'مؤكد',
+          priority: 'عادية',
+        },
+      ],
+      tasks: [
+        {
+          id: 't1',
+          title: 'تجهيز حافظة المستندات',
+          dueDate: '2026-12-15',
+          dueDateArabic: 'الثلاثاء 15 ديسمبر 2026',
+          status: 'مفتوحة',
+          priority: 'مرتفعة',
+        },
+      ],
+      financeSummary: null,
+      documents: [
+        {
+          id: 'doc1',
+          title: 'صحيفة الدعوى',
+          documentType: 'PLEADING',
+          currentVersion: { originalFilename: 'claim.pdf' },
+        } as never,
+      ],
+    });
+    expect(matterHtml).toContain('نشطة');
+    expect(matterHtml).toContain('موكل');
+    expect(matterHtml).toContain('عريضة / صحيفة دعوى');
+    expect(matterHtml).toContain('المواعيد القانونية');
+    expect(matterHtml).toContain('موعد طعن بالاستئناف');
+    expect(matterHtml).toContain('المهام');
+    expect(matterHtml).toContain('تجهيز حافظة المستندات');
+    expect(matterHtml).not.toContain('>ACTIVE<');
+    expect(matterHtml).not.toContain('>CLIENT<');
+    expect(matterHtml).not.toContain('>PLEADING<');
+
+    const statementHtml = renderPrintHtmlDocument({
+      kind: 'CLIENT_STATEMENT',
+      meta: {
+        reportType: 'CLIENT_STATEMENT',
+        titleAr: 'كشف حساب موكل',
+        office: { officeName: 'مكتب اختبار', contactLine: null, address: null },
+        generatedById: 'u1',
+        generatedByName: 'المحامي',
+        generatedAtIso: '2026-12-08T10:00:00.000Z',
+        generatedAtArabic: '٨ ديسمبر ٢٠٢٦',
+        filterSummary: 'كشف شامل',
+      },
+      statement: {
+        scope: { matterFileCode: 'M-2026-001' },
+        feesChargedPiastres: 100000n,
+        feesCollectedPiastres: 50000n,
+        feesDuePiastres: 50000n,
+        expensesDuePiastres: 0n,
+        expensesReimbursedPiastres: 0n,
+        advanceAvailablePiastres: 0n,
+        advancesReceivedPiastres: 0n,
+        transactions: [],
+      } as never,
+      dateFrom: null,
+      dateTo: null,
+      filteredTransactions: [
+        {
+          id: 'tx1',
+          kind: 'FEE_PAYMENT',
+          status: 'POSTED',
+          transactionDate: '2026-12-05',
+          description: 'سداد دفعة',
+          receiptNumber: 'R-2026-0001',
+          reference: null,
+          totalAmountPiastres: 50000n,
+          isReversed: false,
+        } as never,
+      ],
+      filteredOutCount: 0,
+    });
+    expect(statementHtml).toContain('سداد أتعاب');
+    expect(statementHtml).toContain('مرحّل');
+    expect(statementHtml).not.toContain('>FEE_PAYMENT<');
+    expect(statementHtml).not.toContain('>POSTED<');
+  });
+
   it('validates report scope and allowed formats via Zod', () => {
     expect(
       previewReportSchema.safeParse({

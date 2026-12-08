@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatCairoInstantArabic } from '@/lib/cairo-date';
 import { formatEgpPiastres } from '@/lib/egp-money';
 import type {
   ExportFormat,
@@ -43,6 +44,8 @@ interface ReceiptOption {
 
 export interface ReportsWorkspaceProps {
   actorName: string;
+  defaultWeekStart: string;
+  defaultWeekEnd: string;
   initialReportType: ExportReportType;
   initialDateFrom: string;
   initialDateTo: string;
@@ -140,6 +143,8 @@ function generateClientIdempotencyKey(): string {
 
 export function ReportsWorkspace({
   actorName,
+  defaultWeekStart,
+  defaultWeekEnd,
   initialReportType,
   initialDateFrom,
   initialDateTo,
@@ -154,14 +159,35 @@ export function ReportsWorkspace({
   initialJobs,
 }: ReportsWorkspaceProps) {
   const [reportType, setReportType] = useState<ExportReportType>(initialReportType);
-  const [dateFrom, setDateFrom] = useState<string>(initialDateFrom);
-  const [dateTo, setDateTo] = useState<string>(initialDateTo);
+  const [hearingDateFrom, setHearingDateFrom] = useState<string>(
+    initialReportType === 'HEARING_LIST' ? initialDateFrom || defaultWeekStart : defaultWeekStart
+  );
+  const [hearingDateTo, setHearingDateTo] = useState<string>(
+    initialReportType === 'HEARING_LIST' ? initialDateTo || defaultWeekEnd : defaultWeekEnd
+  );
+  const [statementDateFrom, setStatementDateFrom] = useState<string>(
+    initialReportType === 'CLIENT_STATEMENT' ? initialDateFrom : ''
+  );
+  const [statementDateTo, setStatementDateTo] = useState<string>(
+    initialReportType === 'CLIENT_STATEMENT' ? initialDateTo : ''
+  );
   const [matterId, setMatterId] = useState<string>(initialMatterId);
   const [courtId, setCourtId] = useState<string>(initialCourtId);
   const [partyId, setPartyId] = useState<string>(initialPartyId);
   const [receiptId, setReceiptId] = useState<string>(initialReceiptId);
   const [includeFinancialDetails, setIncludeFinancialDetails] = useState<boolean>(true);
   const [includeDocuments, setIncludeDocuments] = useState<boolean>(true);
+
+  const dateFrom = reportType === 'HEARING_LIST' ? hearingDateFrom : statementDateFrom;
+  const dateTo = reportType === 'HEARING_LIST' ? hearingDateTo : statementDateTo;
+  const setDateFrom = (val: string) => {
+    if (reportType === 'HEARING_LIST') setHearingDateFrom(val);
+    else setStatementDateFrom(val);
+  };
+  const setDateTo = (val: string) => {
+    if (reportType === 'HEARING_LIST') setHearingDateTo(val);
+    else setStatementDateTo(val);
+  };
 
   const [preview, setPreview] = useState<ReportPreviewDTO | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState<boolean>(false);
@@ -179,21 +205,43 @@ export function ReportsWorkspace({
   );
 
   const scopePayload = useMemo(() => {
-    return {
-      reportType,
-      ...(dateFrom ? { dateFrom } : {}),
-      ...(dateTo ? { dateTo } : {}),
-      ...(matterId ? { matterId } : {}),
-      ...(courtId ? { courtId } : {}),
-      ...(partyId ? { partyId } : {}),
-      ...(receiptId ? { receiptId } : {}),
-      includeFinancialDetails,
-      includeDocuments,
-    };
+    switch (reportType) {
+      case 'HEARING_LIST':
+        return {
+          reportType,
+          ...(hearingDateFrom ? { dateFrom: hearingDateFrom } : {}),
+          ...(hearingDateTo ? { dateTo: hearingDateTo } : {}),
+          ...(matterId ? { matterId } : {}),
+          ...(courtId ? { courtId } : {}),
+        };
+      case 'MATTER_SUMMARY':
+      case 'MATTER_ARCHIVE_ZIP':
+        return {
+          reportType,
+          ...(matterId ? { matterId } : {}),
+          includeFinancialDetails,
+          includeDocuments,
+        };
+      case 'ADMINISTRATIVE_RECEIPT':
+        return {
+          reportType,
+          ...(receiptId ? { receiptId } : {}),
+        };
+      case 'CLIENT_STATEMENT':
+        return {
+          reportType,
+          ...(statementDateFrom ? { dateFrom: statementDateFrom } : {}),
+          ...(statementDateTo ? { dateTo: statementDateTo } : {}),
+          ...(matterId ? { matterId } : {}),
+          ...(partyId ? { partyId } : {}),
+        };
+    }
   }, [
     reportType,
-    dateFrom,
-    dateTo,
+    hearingDateFrom,
+    hearingDateTo,
+    statementDateFrom,
+    statementDateTo,
     matterId,
     courtId,
     partyId,
@@ -742,7 +790,9 @@ export function ReportsWorkspace({
         ) : (
           <div className="space-y-3">
             {jobs.map((job) => {
-              const badge = STATUS_BADGE[job.status];
+              const effectiveStatus: ExportJobStatus =
+                job.status === 'READY' && !job.downloadAvailable ? 'EXPIRED' : job.status;
+              const badge = STATUS_BADGE[effectiveStatus];
               return (
                 <article
                   key={job.id}
@@ -772,16 +822,16 @@ export function ReportsWorkspace({
                         سبب الفشل: {job.lastError}
                       </div>
                     )}
-                    {job.expiresAt && job.status === 'READY' && (
+                    {job.expiresAt && effectiveStatus === 'READY' && (
                       <div className="text-xs text-[#4D606A]">
                         متاح للتحميل لمدة 24 ساعة — ينتهي في:{' '}
-                        <bdi dir="ltr">{new Date(job.expiresAt).toLocaleString('ar-EG')}</bdi>
+                        <span>{formatCairoInstantArabic(job.expiresAt)}</span>
                       </div>
                     )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {job.status === 'READY' && job.downloadAvailable && (
+                    {effectiveStatus === 'READY' && job.downloadAvailable && (
                       <a
                         href={`/api/exports/${encodeURIComponent(job.id)}/download`}
                         data-testid={`export-download-link-${job.id}`}
@@ -791,7 +841,7 @@ export function ReportsWorkspace({
                         <span>تحميل الملف ({job.format})</span>
                       </a>
                     )}
-                    {(job.status === 'FAILED' || job.status === 'EXPIRED') && (
+                    {(effectiveStatus === 'FAILED' || effectiveStatus === 'EXPIRED') && (
                       <button
                         type="button"
                         data-testid={`export-retry-button-${job.id}`}

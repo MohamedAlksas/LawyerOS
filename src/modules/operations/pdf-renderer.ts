@@ -6,7 +6,7 @@ type PlaywrightChromium = {
     newContext: (options?: Record<string, unknown>) => Promise<{
       newPage: () => Promise<{
         route: (url: string, handler: (route: { abort: () => Promise<void> }) => Promise<void>) => Promise<void>;
-        setContent: (html: string, options?: { waitUntil?: 'load' | 'domcontentloaded' | 'networkidle' }) => Promise<void>;
+        setContent: (html: string, options?: { waitUntil?: 'load' | 'domcontentloaded' | 'networkidle'; timeout?: number }) => Promise<void>;
         evaluate: <T>(fn: () => T | Promise<T>) => Promise<T>;
         pdf: (options?: Record<string, unknown>) => Promise<Buffer>;
         close: () => Promise<void>;
@@ -37,6 +37,25 @@ export interface RenderPdfOptions {
   footerTitle?: string;
 }
 
+const PDF_RENDER_TIMEOUT_MS = 30_000;
+
+async function withRenderTimeout<T>(promise: Promise<T>, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new ExportRenderError(`انتهت مهلة توليد ملف PDF (${label}).`));
+        }, PDF_RENDER_TIMEOUT_MS);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /**
  * Renders standalone Arabic RTL HTML into a deterministic A4 PDF buffer
  * inside an isolated offline Playwright browser context.
@@ -48,6 +67,7 @@ export async function renderHtmlToPdfBuffer(
   const chromium = await loadChromium();
   const browser = await chromium.launch({
     headless: true,
+    timeout: PDF_RENDER_TIMEOUT_MS,
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
 
@@ -70,36 +90,42 @@ export async function renderHtmlToPdfBuffer(
       await route.abort();
     });
 
-    await page.setContent(html, { waitUntil: 'load' });
-    await page.evaluate(async () => {
-      if (document.fonts && document.fonts.ready) {
-        await document.fonts.ready;
-      }
-    });
+    await page.setContent(html, { waitUntil: 'load', timeout: PDF_RENDER_TIMEOUT_MS });
+    await withRenderTimeout(
+      page.evaluate(async () => {
+        if (document.fonts && document.fonts.ready) {
+          await document.fonts.ready;
+        }
+      }),
+      'fonts.ready'
+    );
 
     const footerLabel = (options?.footerTitle ?? 'مستند مكتب المحاماة')
       .replace(/[<>&"']/g, '');
     const footerFontCss = getEmbeddedArabicFontFaceCss();
 
-    const pdfBytes = await page.pdf({
-      format: 'A4',
-      printBackground: true,
-      preferCSSPageSize: true,
-      displayHeaderFooter: true,
-      headerTemplate: '<span></span>',
-      footerTemplate:
-        `<style>${footerFontCss} * { font-family: 'LawOfficeArabic', Tahoma, Arial, sans-serif; }</style>` +
-        `<div style="width:100%;font-size:8px;color:#64748b;padding:0 12mm;display:flex;justify-content:space-between;direction:rtl;">` +
-        `<span>${footerLabel}</span>` +
-        `<span>صفحة <span class="pageNumber"></span> من <span class="totalPages"></span></span>` +
-        `</div>`,
-      margin: {
-        top: '15mm',
-        right: '12mm',
-        bottom: '18mm',
-        left: '12mm',
-      },
-    });
+    const pdfBytes = await withRenderTimeout(
+      page.pdf({
+        format: 'A4',
+        printBackground: true,
+        preferCSSPageSize: true,
+        displayHeaderFooter: true,
+        headerTemplate: '<span></span>',
+        footerTemplate:
+          `<style>${footerFontCss} * { font-family: 'LawOfficeArabic', Tahoma, Arial, sans-serif; }</style>` +
+          `<div style="width:100%;font-size:8px;color:#64748b;padding:0 12mm;display:flex;justify-content:space-between;direction:rtl;">` +
+          `<span>${footerLabel}</span>` +
+          `<span>صفحة <span class="pageNumber"></span> من <span class="totalPages"></span></span>` +
+          `</div>`,
+        margin: {
+          top: '15mm',
+          right: '12mm',
+          bottom: '18mm',
+          left: '12mm',
+        },
+      }),
+      'page.pdf'
+    );
 
     const buf = Buffer.isBuffer(pdfBytes) ? pdfBytes : Buffer.from(pdfBytes);
     if (buf.length < 4 || buf.subarray(0, 4).toString('ascii') !== '%PDF') {

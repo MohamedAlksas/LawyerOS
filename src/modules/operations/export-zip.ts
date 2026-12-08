@@ -65,6 +65,7 @@ export interface ZipManifest {
   generatedByName: string;
   generatedAtIso: string;
   nonBackupDisclaimer: string;
+  truncationWarnings?: string[];
   entries: ZipManifestEntry[];
 }
 
@@ -193,6 +194,9 @@ export async function buildMatterArchiveZipBuffer(params: {
     generatedAtIso: data.meta.generatedAtIso,
     nonBackupDisclaimer:
       'أرشيف تصدير خاص للقضية — لا يُعد نسخة احتياطية كاملة للنظام.',
+    ...(data.summary.truncationWarnings?.length
+      ? { truncationWarnings: data.summary.truncationWarnings }
+      : {}),
     entries: manifestEntries,
   };
   archiveFiles['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2));

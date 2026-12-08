@@ -1,7 +1,15 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { formatCairoDateArabic } from '@/lib/cairo-date';
+import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
 import { formatEgpPiastres } from '@/lib/egp-money';
+import {
+  DOCUMENT_TYPE_AR,
+  MATTER_STATUS_AR,
+  PARTY_ROLE_AR,
+  PAYMENT_METHOD_AR,
+  TX_KIND_AR,
+  TX_STATUS_AR,
+} from './export-labels';
 import type {
   AdministrativeReceiptReportData,
   AuthorizedReportData,
@@ -310,7 +318,7 @@ function renderMatterSummaryBody(data: MatterSummaryReportData): string {
   const partiesHtml = (m.parties ?? [])
     .map(
       (p) =>
-        `<tr><td>${escapeHtml(p.partyName)}</td><td>${escapeHtml(p.role)}</td><td>${p.isPrimaryContact ? 'نعم' : 'لا'}</td></tr>`
+        `<tr><td>${escapeHtml(p.partyName)}</td><td>${escapeHtml(PARTY_ROLE_AR[p.role] ?? p.role)}</td><td>${p.isPrimaryContact ? 'نعم' : 'لا'}</td></tr>`
     )
     .join('');
 
@@ -320,6 +328,25 @@ function renderMatterSummaryBody(data: MatterSummaryReportData): string {
         `<tr><td>${escapeHtml(h.hearingDateArabic)}</td><td>${escapeHtml(h.hearingTimeDisplay)}</td><td>${escapeHtml(h.proceedingLabel)}</td><td>${escapeHtml(h.resultSummary ?? h.purpose ?? h.status)}</td></tr>`
     )
     .join('');
+
+  const deadlinesHtml = data.deadlines
+    .map(
+      (d) =>
+        `<tr><td>${escapeHtml(d.dueDateArabic)}</td><td>${escapeHtml(d.title)}</td><td>${escapeHtml(d.status)}</td></tr>`
+    )
+    .join('');
+
+  const tasksHtml = data.tasks
+    .map(
+      (t) =>
+        `<tr><td>${escapeHtml(t.dueDateArabic)}</td><td>${escapeHtml(t.title)}</td><td>${escapeHtml(t.priority)}</td><td>${escapeHtml(t.status)}</td></tr>`
+    )
+    .join('');
+
+  const warningsHtml =
+    data.truncationWarnings && data.truncationWarnings.length > 0
+      ? `<div class="notice-banner avoid-break">${data.truncationWarnings.map((w) => escapeHtml(w)).join(' • ')}</div>`
+      : '';
 
   const financeHtml = data.financeSummary
     ? `
@@ -343,11 +370,12 @@ function renderMatterSummaryBody(data: MatterSummaryReportData): string {
     : '';
 
   return `
+  ${warningsHtml}
   <section class="section avoid-break">
     <h3 class="section-title">بيانات الملف الأساسية</h3>
     <table>
       <tbody>
-        <tr><th style="width: 22%;">كود الملف</th><td>${bdiLtr(m.fileCode)}</td><th style="width: 22%;">الحالة</th><td>${escapeHtml(m.status)}</td></tr>
+        <tr><th style="width: 22%;">كود الملف</th><td>${bdiLtr(m.fileCode)}</td><th style="width: 22%;">الحالة</th><td>${escapeHtml(MATTER_STATUS_AR[m.status] ?? m.status)}</td></tr>
         <tr><th>عنوان القضية</th><td colspan="3">${escapeHtml(m.title)}</td></tr>
         <tr><th>موقع الملف الورقي</th><td>${escapeHtml(m.paperLocationName ?? 'غير محدد')}</td><th>تاريخ الفتح</th><td>${m.openingDate ? escapeHtml(formatCairoDateArabic(m.openingDate)) : '—'}</td></tr>
       </tbody>
@@ -363,6 +391,16 @@ function renderMatterSummaryBody(data: MatterSummaryReportData): string {
       ? `<section class="section"><h3 class="section-title">الجلسات (${data.hearings.length})</h3><table><thead><tr><th>التاريخ</th><th>الوقت</th><th>الإجراء / المحكمة</th><th>البيان / النتيجة</th></tr></thead><tbody>${hearingsHtml}</tbody></table></section>`
       : ''
   }
+  ${
+    deadlinesHtml
+      ? `<section class="section"><h3 class="section-title">المواعيد القانونية (${data.deadlines.length})</h3><table><thead><tr><th>تاريخ الاستحقاق</th><th>البيان</th><th>الحالة</th></tr></thead><tbody>${deadlinesHtml}</tbody></table></section>`
+      : ''
+  }
+  ${
+    tasksHtml
+      ? `<section class="section"><h3 class="section-title">المهام (${data.tasks.length})</h3><table><thead><tr><th>تاريخ الاستحقاق</th><th>المهمة</th><th>الأولوية</th><th>الحالة</th></tr></thead><tbody>${tasksHtml}</tbody></table></section>`
+      : ''
+  }
   ${financeHtml}
   <section class="section">
     <h3 class="section-title">المستندات المرفقة (${data.documents.length})</h3>
@@ -372,7 +410,7 @@ function renderMatterSummaryBody(data: MatterSummaryReportData): string {
         : `<table><thead><tr><th>العنوان</th><th>النوع</th><th>النسخة الحالية</th></tr></thead><tbody>${data.documents
             .map(
               (d) =>
-                `<tr><td>${escapeHtml(d.title)}</td><td>${escapeHtml(d.documentType)}</td><td>${escapeHtml(d.currentVersion?.originalFilename ?? 'قيد الرفع')}</td></tr>`
+                `<tr><td>${escapeHtml(d.title)}</td><td>${escapeHtml(DOCUMENT_TYPE_AR[d.documentType] ?? d.documentType)}</td><td>${escapeHtml(d.currentVersion?.originalFilename ?? 'قيد الرفع')}</td></tr>`
             )
             .join('')}</tbody></table>`
     }
@@ -381,6 +419,7 @@ function renderMatterSummaryBody(data: MatterSummaryReportData): string {
 
 function renderAdministrativeReceiptBody(data: AdministrativeReceiptReportData): string {
   const r = data.receipt;
+  const issuedDateCairo = getCairoTodayDateString(new Date(r.issuedAt));
   return `
   <div class="notice-banner avoid-break">
     ${escapeHtml(r.administrativeNotice || 'إيصال سداد إداري — لا يُعد فاتورة ضريبية معتمدة.')}
@@ -395,8 +434,8 @@ function renderAdministrativeReceiptBody(data: AdministrativeReceiptReportData):
     <table>
       <tbody>
         <tr><th style="width: 24%;">رقم الإيصال المتسلسل</th><td>${bdiLtr(r.receiptNumber)}</td><th style="width: 24%;">السنة</th><td>${bdiLtr(r.year)}</td></tr>
-        <tr><th>اسم الدافع</th><td>${escapeHtml(r.payerName)}</td><th>طريقة السداد</th><td>${escapeHtml(r.paymentMethod)}</td></tr>
-        <tr><th>المبلغ المسدد</th><td><strong>${bdiLtr(formatEgpPiastres(r.amountPiastres, { showZeroDecimals: true }))}</strong></td><th>تاريخ الإصدار</th><td>${escapeHtml(formatCairoDateArabic(r.issuedAt.slice(0, 10)))}</td></tr>
+        <tr><th>اسم الدافع</th><td>${escapeHtml(r.payerName)}</td><th>طريقة السداد</th><td>${escapeHtml(PAYMENT_METHOD_AR[r.paymentMethod] ?? r.paymentMethod)}</td></tr>
+        <tr><th>المبلغ المسدد</th><td><strong>${bdiLtr(formatEgpPiastres(r.amountPiastres, { showZeroDecimals: true }))}</strong></td><th>تاريخ الإصدار</th><td>${escapeHtml(formatCairoDateArabic(issuedDateCairo))}</td></tr>
         <tr><th>كود الملف</th><td>${bdiLtr(r.headerSnapshot.matterFileCode ?? '—')}</td><th>عنوان القضية</th><td>${escapeHtml(r.headerSnapshot.matterTitle ?? '—')}</td></tr>
       </tbody>
     </table>
@@ -410,11 +449,11 @@ function renderClientStatementBody(data: ClientStatementReportData): string {
       (tx) => `
     <tr>
       <td>${escapeHtml(formatCairoDateArabic(tx.transactionDate))}<br><small>${bdiLtr(tx.transactionDate)}</small></td>
-      <td>${escapeHtml(tx.kind)}</td>
+      <td>${escapeHtml(TX_KIND_AR[tx.kind] ?? tx.kind)}</td>
       <td>${escapeHtml(tx.description)}</td>
       <td>${bdiLtr(tx.receiptNumber ?? tx.reference ?? '—')}</td>
       <td>${bdiLtr(formatEgpPiastres(tx.totalAmountPiastres, { showZeroDecimals: true }))}</td>
-      <td>${tx.isReversed ? 'معكوس' : escapeHtml(tx.status)}</td>
+      <td>${tx.isReversed ? 'معكوس' : escapeHtml(TX_STATUS_AR[tx.status] ?? tx.status)}</td>
     </tr>`
     )
     .join('');

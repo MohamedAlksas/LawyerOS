@@ -9,7 +9,8 @@ import {
   IdempotencyPayloadMismatchError,
   isIdempotencyUniqueConflict,
 } from '@/lib/idempotency';
-import { assertAuthorized, authorize } from '@/modules/identity/authorize';
+import { assertAuthorized } from '@/modules/identity/authorize';
+import { INACTIVITY_TIMEOUT_MS, MAX_SESSION_LIFETIME_MS } from '@/modules/identity/session-limits';
 import type { Actor } from '@/modules/identity/types';
 import {
   buildAuthorizedReportData,
@@ -46,6 +47,34 @@ import { renderHtmlToPdfBuffer } from './pdf-renderer';
 import { renderPrintHtmlDocument } from './print-templates';
 
 const EXPORT_ADVISORY_LOCK_BASE = 916000;
+const DEFAULT_EXPORT_LEASE_MS = 5 * 60 * 1000;
+const STALE_EXPORT_ERROR_AR =
+  'انتهت مهلة تنفيذ طلب التصدير أو توقف العامل أثناء التوليد. يرجى إعادة المحاولة.';
+
+function assertExportScopePermissions(
+  actor: Actor,
+  reportType: ExportReportType,
+  rawScope?: Prisma.JsonValue | Record<string, unknown> | null
+): void {
+  assertAuthorized(actor, 'EXPORT_DATA');
+  assertAuthorized(actor, 'READ_CLIENT_DATA');
+
+  const scope =
+    rawScope && typeof rawScope === 'object' && !Array.isArray(rawScope)
+      ? (rawScope as Record<string, unknown>)
+      : {};
+
+  if (reportType === 'ADMINISTRATIVE_RECEIPT' || reportType === 'CLIENT_STATEMENT') {
+    assertAuthorized(actor, 'READ_FINANCE');
+  } else if (reportType === 'MATTER_SUMMARY' || reportType === 'MATTER_ARCHIVE_ZIP') {
+    if (scope.includeFinancialDetails !== false) {
+      assertAuthorized(actor, 'READ_FINANCE');
+    }
+    if (scope.includeDocuments !== false) {
+      assertAuthorized(actor, 'READ_DOCUMENTS');
+    }
+  }
+}
 
 function hashExportPayload(payload: unknown): string {
   const canonical = canonicalizeJson(payload);
@@ -101,14 +130,15 @@ function mapExportJobToDTO(row: {
   createdAt: Date;
   updatedAt: Date;
 }, now: Date = new Date()): ExportJobDTO {
-  const isNotExpired = !row.expiresAt || row.expiresAt > now;
-  const downloadAvailable = row.status === 'READY' && isNotExpired;
+  const isExpiredByClock = row.status === 'READY' && Boolean(row.expiresAt && row.expiresAt <= now);
+  const effectiveStatus: ExportJobDTO['status'] = isExpiredByClock ? 'EXPIRED' : row.status;
+  const downloadAvailable = effectiveStatus === 'READY';
 
   return {
     id: row.id,
     reportType: row.reportType,
     format: row.format,
-    status: row.status,
+    status: effectiveStatus,
     requestedById: row.requestedById,
     requestedByName: row.requestedByName,
     scope:
@@ -380,6 +410,7 @@ export async function getExportJob(
   if (!row) {
     throw new ExportNotFoundError();
   }
+  assertExportScopePermissions(actor, row.reportType, row.scope);
   return mapExportJobToDTO(row, now);
 }
 
@@ -389,6 +420,7 @@ export async function retryExportJob(
   options?: {
     prisma?: PrismaClient;
     now?: Date;
+    storageRoot?: string;
     requestId?: string | null;
     deferExecution?: boolean;
   }
@@ -404,14 +436,33 @@ export async function retryExportJob(
   const prisma = options?.prisma ?? getPrismaClient();
   const now = options?.now ?? new Date();
 
-  const updated = await prisma.$transaction(async (tx) => {
-    const existing = await tx.exportJob.findUnique({
-      where: { id: parsed.data.exportJobId },
-    });
+  const { dto, previousStorageKey } = await prisma.$transaction(async (tx) => {
+    const lockedRows = await tx.$queryRaw<
+      Array<{
+        id: string;
+        status: ExportJobDTO['status'];
+        report_type: ExportReportType;
+        scope: Prisma.JsonValue;
+        storage_key: string | null;
+        job_run_id: string | null;
+        expires_at: Date | null;
+      }>
+    >`
+      SELECT "id", "status", "report_type", "scope", "storage_key", "job_run_id", "expires_at"
+      FROM "export_job"
+      WHERE "id" = ${parsed.data.exportJobId}
+      FOR UPDATE
+    `;
+    const existing = lockedRows[0];
     if (!existing) {
       throw new ExportNotFoundError();
     }
-    if (existing.status !== 'FAILED' && existing.status !== 'EXPIRED') {
+
+    assertExportScopePermissions(actor, existing.report_type, existing.scope);
+
+    const isRetryableExpiredReady =
+      existing.status === 'READY' && existing.expires_at !== null && existing.expires_at <= now;
+    if (existing.status !== 'FAILED' && existing.status !== 'EXPIRED' && !isRetryableExpiredReady) {
       throw new ExportConflictError('يمكن إعادة المحاولة فقط للطلبات الفاشلة أو المنتهية الصلاحية.');
     }
 
@@ -426,17 +477,22 @@ export async function retryExportJob(
         sha256: null,
         readyAt: null,
         expiresAt: null,
+        cleanedUpAt: null,
         lastError: null,
-        requestedSessionId: actor.sessionId || existing.requestedSessionId,
+        requestedById: actor.id,
+        requestedByName: actor.name,
+        requestedSessionId: actor.sessionId || null,
       },
     });
 
-    if (existing.jobRunId) {
+    if (existing.job_run_id) {
       await tx.jobRun.update({
-        where: { id: existing.jobRunId },
+        where: { id: existing.job_run_id },
         data: {
           status: 'PENDING',
           availableAt: now,
+          lockedBy: null,
+          leaseUntil: null,
           lastError: null,
           completedAt: null,
         },
@@ -454,14 +510,24 @@ export async function retryExportJob(
       requestId: options?.requestId ?? null,
     });
 
-    return mapExportJobToDTO(nextJob, now);
+    return {
+      dto: mapExportJobToDTO(nextJob, now),
+      previousStorageKey: existing.storage_key,
+    };
   });
+
+  if (previousStorageKey) {
+    await deleteExportArtifactIfExists({
+      storageKey: previousStorageKey,
+      overrideRoot: options?.storageRoot,
+    }).catch(() => {});
+  }
 
   if (!options?.deferExecution) {
     scheduleAsyncExportDispatch();
   }
 
-  return updated;
+  return dto;
 }
 
 async function verifyJobActorAndSession(
@@ -470,6 +536,10 @@ async function verifyJobActorAndSession(
   requestedSessionId: string | null,
   now: Date
 ): Promise<Actor> {
+  if (!requestedSessionId) {
+    throw new Error('لا توجد جلسة نشطة مرتبطة بطلب التصدير.');
+  }
+
   const user = await prisma.user.findUnique({
     where: { id: requestedById },
     select: {
@@ -479,31 +549,50 @@ async function verifyJobActorAndSession(
       role: true,
       twoFactorEnabled: true,
       credentialVersion: true,
+      twoFactors: { orderBy: { id: 'asc' }, select: { verified: true } },
+      accounts: {
+        where: { providerId: 'credential' },
+        orderBy: { id: 'asc' },
+        select: { updatedAt: true },
+      },
     },
   });
 
-  if (!user || user.role !== 'OWNER' || !user.twoFactorEnabled) {
+  if (!user || user.role !== 'OWNER' || user.twoFactorEnabled !== true) {
     throw new Error('لم يعد الحساب مصرحاً له بتنفيذ التصدير.');
   }
 
-  if (requestedSessionId) {
-    const session = await prisma.session.findUnique({
-      where: { id: requestedSessionId },
-      select: {
-        id: true,
-        userId: true,
-        expiresAt: true,
-        credentialVersion: true,
-      },
-    });
-    if (
-      !session ||
-      session.userId !== user.id ||
-      session.expiresAt <= now ||
-      session.credentialVersion !== user.credentialVersion
-    ) {
-      throw new Error('انتهت صلاحية الجلسة أو تم إلغاؤها قبل تنفيذ التصدير.');
-    }
+  const twoFactorRecord = user.twoFactors?.[0];
+  if (!twoFactorRecord || twoFactorRecord.verified === false) {
+    throw new Error('يلزم استكمال التحقق الثنائي (TOTP) قبل تنفيذ التصدير.');
+  }
+
+  const session = await prisma.session.findUnique({
+    where: { id: requestedSessionId },
+    select: {
+      id: true,
+      userId: true,
+      expiresAt: true,
+      createdAt: true,
+      updatedAt: true,
+      credentialVersion: true,
+    },
+  });
+  const nowMs = now.getTime();
+  if (
+    !session ||
+    session.userId !== user.id ||
+    session.expiresAt <= now ||
+    session.credentialVersion !== user.credentialVersion ||
+    nowMs - session.createdAt.getTime() > MAX_SESSION_LIFETIME_MS ||
+    nowMs - session.updatedAt.getTime() > INACTIVITY_TIMEOUT_MS
+  ) {
+    throw new Error('انتهت صلاحية الجلسة أو تم إلغاؤها قبل تنفيذ التصدير.');
+  }
+
+  const credentialAccount = user.accounts?.[0];
+  if (credentialAccount && session.createdAt.getTime() < credentialAccount.updatedAt.getTime()) {
+    throw new Error('تم تغيير كلمة المرور الخاصة بالحساب قبل تنفيذ التصدير.');
   }
 
   const actor: Actor = {
@@ -511,7 +600,7 @@ async function verifyJobActorAndSession(
     name: user.name,
     email: user.email,
     role: user.role,
-    sessionId: requestedSessionId ?? '',
+    sessionId: requestedSessionId,
     twoFactorVerified: true,
   };
   assertAuthorized(actor, 'EXPORT_DATA');
@@ -524,11 +613,14 @@ export interface ExportWorkerTickResult {
   claimedCount: number;
   succeededCount: number;
   failedCount: number;
+  recoveredStaleCount: number;
 }
 
 export async function runExportWorkerTick(options?: {
   prisma?: PrismaClient;
   now?: Date;
+  workerId?: string;
+  leaseDurationMs?: number;
   maxJobs?: number;
   maxConcurrency?: number;
   retentionHours?: number;
@@ -536,7 +628,13 @@ export async function runExportWorkerTick(options?: {
   _faultInject?: 'renderFailure' | 'beforeCommit';
 }): Promise<ExportWorkerTickResult> {
   if (isWorkerDispatchDisabled()) {
-    return { restoreMode: true, claimedCount: 0, succeededCount: 0, failedCount: 0 };
+    return {
+      restoreMode: true,
+      claimedCount: 0,
+      succeededCount: 0,
+      failedCount: 0,
+      recoveredStaleCount: 0,
+    };
   }
 
   const prisma = options?.prisma ?? getPrismaClient();
@@ -550,11 +648,15 @@ export async function runExportWorkerTick(options?: {
     Math.max(1, options?.retentionHours ?? env.EXPORT_RETENTION_HOURS)
   );
   const maxJobs = Math.max(1, options?.maxJobs ?? maxConcurrency);
+  const leaseDurationMs = Math.max(1_000, options?.leaseDurationMs ?? DEFAULT_EXPORT_LEASE_MS);
+  const workerId = options?.workerId ?? `export-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
   const now = options?.now ?? new Date();
+  const staleCutoff = new Date(now.getTime() - leaseDurationMs);
 
   let claimedCount = 0;
   let succeededCount = 0;
   let failedCount = 0;
+  let recoveredStaleCount = 0;
 
   for (let i = 0; i < maxJobs; i++) {
     let claimedJob: {
@@ -567,14 +669,58 @@ export async function runExportWorkerTick(options?: {
       jobRunId: string | null;
     } | null = null;
 
-    claimedJob = await prisma.$transaction(async (tx) => {
+    const claimResult = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${EXPORT_ADVISORY_LOCK_BASE})`;
+
+      // Recover stale GENERATING jobs whose worker lease expired or died mid-flight
+      const staleRows = await tx.$queryRaw<Array<{ id: string; job_run_id: string | null }>>`
+        SELECT ej."id", ej."job_run_id"
+        FROM "export_job" ej
+        LEFT JOIN "job_run" jr ON jr."id" = ej."job_run_id"
+        WHERE ej."status" = 'GENERATING'
+          AND (
+            (jr."id" IS NOT NULL AND (jr."lease_until" IS NULL OR jr."lease_until" <= ${now}))
+            OR (jr."id" IS NULL AND ej."updated_at" <= ${staleCutoff})
+          )
+        FOR UPDATE OF ej SKIP LOCKED
+      `;
+
+      let recoveredHere = 0;
+      if (staleRows.length > 0) {
+        const staleIds = staleRows.map((r) => r.id);
+        const staleJobRunIds = staleRows
+          .map((r) => r.job_run_id)
+          .filter((id): id is string => Boolean(id));
+
+        await tx.exportJob.updateMany({
+          where: { id: { in: staleIds }, status: 'GENERATING' },
+          data: {
+            status: 'FAILED',
+            storageKey: null,
+            readyAt: null,
+            lastError: STALE_EXPORT_ERROR_AR,
+          },
+        });
+        if (staleJobRunIds.length > 0) {
+          await tx.jobRun.updateMany({
+            where: { id: { in: staleJobRunIds } },
+            data: {
+              status: 'FAILED',
+              lockedBy: null,
+              leaseUntil: null,
+              completedAt: now,
+              lastError: STALE_EXPORT_ERROR_AR,
+            },
+          });
+        }
+        recoveredHere = staleRows.length;
+      }
 
       const generatingRows = await tx.$queryRaw<Array<{ cnt: number }>>`
         SELECT COUNT(*)::int AS cnt FROM "export_job" WHERE "status" = 'GENERATING'
       `;
       if ((generatingRows[0]?.cnt ?? 0) >= maxConcurrency) {
-        return null;
+        return { job: null, recoveredHere };
       }
 
       const candidates = await tx.$queryRaw<Array<{ id: string }>>`
@@ -587,7 +733,7 @@ export async function runExportWorkerTick(options?: {
       `;
       const candidateId = candidates[0]?.id;
       if (!candidateId) {
-        return null;
+        return { job: null, recoveredHere };
       }
 
       const updated = await tx.exportJob.update({
@@ -612,13 +758,18 @@ export async function runExportWorkerTick(options?: {
           where: { id: updated.jobRunId },
           data: {
             status: 'RUNNING',
+            lockedBy: workerId,
+            leaseUntil: new Date(now.getTime() + leaseDurationMs),
             attemptCount: { increment: 1 },
           },
         });
       }
 
-      return updated;
+      return { job: updated, recoveredHere };
     });
+
+    recoveredStaleCount += claimResult.recoveredHere;
+    claimedJob = claimResult.job;
 
     if (!claimedJob) {
       break;
@@ -693,8 +844,8 @@ export async function runExportWorkerTick(options?: {
         const mimeType = mimeTypeForFormat(claimedJob.format);
 
         await prisma.$transaction(async (tx) => {
-          await tx.exportJob.update({
-            where: { id: claimedJob!.id },
+          const updatedReady = await tx.exportJob.updateMany({
+            where: { id: claimedJob!.id, status: 'GENERATING' },
             data: {
               status: 'READY',
               storageKey: stored.storageKey,
@@ -707,16 +858,24 @@ export async function runExportWorkerTick(options?: {
               lastError: null,
             },
           });
+          if (updatedReady.count === 0) {
+            throw new ExportRenderError('فقد العامل ملكية طلب التصدير قبل الاعتماد.');
+          }
 
           if (claimedJob!.jobRunId) {
-            await tx.jobRun.update({
-              where: { id: claimedJob!.jobRunId },
+            const updatedRun = await tx.jobRun.updateMany({
+              where: { id: claimedJob!.jobRunId, lockedBy: workerId },
               data: {
                 status: 'SUCCEEDED',
+                lockedBy: null,
+                leaseUntil: null,
                 completedAt: readyAt,
                 lastError: null,
               },
             });
+            if (updatedRun.count === 0) {
+              throw new ExportRenderError('انتهت مهلة قفل العامل قبل اعتماد ملف التصدير.');
+            }
           }
 
           await recordAuditEvent(tx, {
@@ -741,9 +900,10 @@ export async function runExportWorkerTick(options?: {
           }).catch(() => {});
         }
         const safeErr = redactErrorMessage(err);
+        const failureAt = options?.now ?? new Date();
         await prisma.$transaction(async (tx) => {
-          await tx.exportJob.update({
-            where: { id: claimedJob!.id },
+          await tx.exportJob.updateMany({
+            where: { id: claimedJob!.id, status: 'GENERATING' },
             data: {
               status: 'FAILED',
               storageKey: null,
@@ -752,12 +912,14 @@ export async function runExportWorkerTick(options?: {
             },
           });
           if (claimedJob!.jobRunId) {
-            await tx.jobRun.update({
-              where: { id: claimedJob!.jobRunId },
+            await tx.jobRun.updateMany({
+              where: { id: claimedJob!.jobRunId, lockedBy: workerId },
               data: {
                 status: 'FAILED',
+                lockedBy: null,
+                leaseUntil: null,
                 lastError: safeErr,
-                completedAt: new Date(),
+                completedAt: failureAt,
               },
             });
           }
@@ -771,6 +933,7 @@ export async function runExportWorkerTick(options?: {
     claimedCount,
     succeededCount,
     failedCount,
+    recoveredStaleCount,
   };
 }
 
@@ -807,9 +970,7 @@ export async function authorizeExportDownload(
     throw new ExportNotFoundError();
   }
 
-  if (row.requestedById !== actor.id && !authorize(actor, 'EXPORT_DATA')) {
-    throw new ExportNotFoundError();
-  }
+  assertExportScopePermissions(actor, row.reportType, row.scope);
 
   if (row.status === 'EXPIRED') {
     throw new ExportExpiredError();
@@ -908,6 +1069,25 @@ export async function cleanupExpiredExports(options?: {
   let deletedFilesCount = 0;
 
   for (const target of targets) {
+    const claimed = await prisma.exportJob.updateMany({
+      where: {
+        id: target.id,
+        storageKey: target.storageKey,
+        OR: [
+          { status: 'READY', expiresAt: { lte: now } },
+          { status: 'EXPIRED', cleanedUpAt: null },
+        ],
+      },
+      data: {
+        status: 'EXPIRED',
+        storageKey: null,
+        cleanedUpAt: now,
+      },
+    });
+    if (claimed.count === 0) {
+      continue;
+    }
+
     if (target.storageKey) {
       const removed = await deleteExportArtifactIfExists({
         storageKey: target.storageKey,
@@ -917,15 +1097,6 @@ export async function cleanupExpiredExports(options?: {
         deletedFilesCount++;
       }
     }
-
-    await prisma.exportJob.update({
-      where: { id: target.id },
-      data: {
-        status: 'EXPIRED',
-        storageKey: null,
-        cleanedUpAt: now,
-      },
-    });
     expiredCount++;
   }
 

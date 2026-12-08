@@ -134,3 +134,28 @@
 - All `/reports` pages and `/api/reports/*`, `/api/exports/*` routes enforce `requireActor` + `EXPORT_DATA` + domain permissions (`READ_CLIENT_DATA`, `READ_FINANCE`, `READ_DOCUMENTS`), origin/CSRF checks, and `Cache-Control: private, no-store` (`public/sw.js` never caches `/reports` or `/api/exports/*`).
 - Playwright PDF rendering runs offline with `javaScriptEnabled: false` and `page.route('**/*', route => route.abort())` to prevent SSRF.
 - Export files live under `<storageRoot>/exports/{tmp,ready}`, expire after 24 hours (`410`), and cleanup never touches `AuditEvent`, `ready/` source documents, or `BackupFilePin`s.
+
+## Code Review Remediation Addendum (2026-12-08)
+
+- **Migration Collision & Production Dependency**:
+  - Renamed T16 migration from `20261207020000_t16_export_jobs` to `prisma/migrations/20261208000000_t16_export_jobs` to eliminate timestamp collision with `20261207020000_t15_final_audit_remediation` (published separately in [PR #34](https://github.com/MohamedAlksas/LawyerOS/pull/34)).
+  - Added pinned `playwright-core@1.65.0` to `package.json` `dependencies` (and `package-lock.json` + `docs/DEPENDENCIES.md`) so server-side Arabic PDF rendering works in `--omit=dev` production environments.
+- **Security, Worker Lease & Storage Lifecycle (`src/modules/operations/export-service.ts`)**:
+  - Enforced domain-scoped permissions (`assertExportScopePermissions`: `READ_FINANCE` / `READ_DOCUMENTS`) across `getExportJob`, `retryExportJob`, and `authorizeExportDownload`.
+  - Brought `verifyJobActorAndSession` to full parity with `requireActor` (fail closed on missing `requestedSessionId`, `twoFactors[0].verified === true`, 12h max lifetime, 30m inactivity timeout, and `session.createdAt >= account.updatedAt`).
+  - Added `JobRun` lease tracking (`lockedBy`, `leaseUntil`, `DEFAULT_EXPORT_LEASE_MS = 5m`) and automatic stale `GENERATING` recovery in `runExportWorkerTick` so worker crashes cannot deadlock concurrency slots.
+  - Fixed `retryExportJob` vs `cleanupExpiredExports` race and orphan file leak: `retryExportJob` locks with `FOR UPDATE`, supports expired-by-clock `READY` rows, and deletes `previousStorageKey`; `cleanupExpiredExports` claims rows atomically with `updateMany` before deleting files; `mapExportJobToDTO` surfaces clock-expired `READY` rows as `EXPIRED`.
+- **Arabic Localization, Cairo Dates, Completeness & S13 UI**:
+  - Added `src/modules/operations/export-labels.ts` and localized all Prisma enum outputs in PDF/CSV (`MatterStatus`, `MatterPartyRole`, `DocumentType`, `PaymentMethod`, `MoneyTransactionKind`, `MoneyTransactionStatus`).
+  - Fixed `ADMINISTRATIVE_RECEIPT` issued date in `print-templates.ts` to use `getCairoTodayDateString(new Date(r.issuedAt))` instead of UTC `.slice(0, 10)`.
+  - Rendered `deadlines` and `tasks` in `MATTER_SUMMARY` PDF, respected `includeDocuments` for `MATTER_ARCHIVE_ZIP`, paginated `listDocuments` up to 1,000 docs, raised matter row limits to 500 with `truncationWarnings`, forwarded `prismaOverride`, and added 30s timeouts in `pdf-renderer.ts`.
+  - Hardened `src/app/(app)/reports/page.tsx` (`READ_CLIENT_DATA`, `READ_FINANCE` gating for receipts, deep-link hydration, and week-range default scoped only to `HEARING_LIST`) and `src/components/reports/reports-workspace.tsx` (per-report date state, strict `scopePayload`, `formatCairoInstantArabic`, and `effectiveStatus` handling).
+- **Observed Verification Results (2026-12-08)**:
+  - `npx.cmd prisma validate` / `npx.cmd prisma generate` / `npx.cmd prisma migrate deploy` (`20261208000000_t16_export_jobs` on `lawoffice_test`) -> **exit `0`**
+  - `npm.cmd run lint` -> **exit `0`** (`0` errors, `0` warnings)
+  - `npm.cmd run typecheck` -> **exit `0`**
+  - `npm.cmd test` -> **exit `0`** (`26/26` files, `454/454` unit tests passed)
+  - `npx.cmd vitest run tests/integration/t16-print-exports.test.ts` -> **exit `0`** (`1/1` file, `7/7` tests passed)
+  - `npx.cmd vitest run tests/integration/migration-upgrade.test.ts -t "T16 export_job"` -> **exit `0`** (`1` passed, `37` skipped)
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> **exit `0`** (`35/35` routes built)
+  - `$env:NODE_ENV='test'; $env:PLAYWRIGHT_PORT='3319'; npm.cmd run test:e2e:t16` -> **exit `0`** (`3/3` viewports passed)
