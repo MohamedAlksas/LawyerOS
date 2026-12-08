@@ -541,47 +541,62 @@ export function OpeningBalanceSection({
           </span>
         </label>
 
-        {(openingFeesEgp.trim() || openingExpensesEgp.trim() || openingAdvanceEgp.trim()) && (
-          <div
-            data-testid="opening-effect-preview"
-            className="p-3 rounded-[6px] bg-[#F9FBFC] border border-[#D5DFE3] text-xs text-[#4D606A] space-y-1.5"
-          >
-            <p className="font-bold text-[#172A35]">معاينة الأثر قبل الترحيل</p>
-            <div className="flex flex-wrap gap-x-4 gap-y-1">
-              {openingFeesEgp.trim() && (
-                <span>
-                  أتعاب افتتاحية مستحقة:{' '}
-                  <strong className="text-[#172A35]">
-                    <bdi dir="ltr">{openingFeesEgp.trim()}</bdi> <span>ج.م.</span>
-                  </strong>
-                </span>
-              )}
-              {openingExpensesEgp.trim() && (
-                <span>
-                  مصاريف افتتاحية مستردة:{' '}
-                  <strong className="text-[#172A35]">
-                    <bdi dir="ltr">{openingExpensesEgp.trim()}</bdi> <span>ج.م.</span>
-                  </strong>
-                </span>
-              )}
-              {openingAdvanceEgp.trim() && (
-                <span>
-                  دفعة مقدمة افتتاحية:{' '}
-                  <strong className="text-[#172A35]">
-                    <bdi dir="ltr">{openingAdvanceEgp.trim()}</bdi> <span>ج.م.</span>
-                  </strong>
-                </span>
-              )}
-            </div>
-            <p>
-              النقدية الجديدة المحصّلة:{' '}
+        {(() => {
+          const previewVal = (raw: string): { valid: true; piastres: bigint } | { valid: false } | null => {
+            if (!raw.trim()) return null;
+            try {
+              const p = parseEgpToPiastres(raw);
+              return p > 0n ? { valid: true, piastres: p } : { valid: false };
+            } catch {
+              return { valid: false };
+            }
+          };
+          const feesPreview = previewVal(openingFeesEgp);
+          const expensesPreview = previewVal(openingExpensesEgp);
+          const advancePreview = previewVal(openingAdvanceEgp);
+          if (!feesPreview && !expensesPreview && !advancePreview) return null;
+          const renderPreviewAmount = (pv: { valid: true; piastres: bigint } | { valid: false }) =>
+            pv.valid ? (
               <strong className="text-[#172A35]">
-                <bdi dir="ltr">0</bdi> <span>ج.م.</span>
-              </strong>{' '}
-              (قيد انتقال مراجَع فقط بدون تحصيل نقدي).
-            </p>
-          </div>
-        )}
+                <bdi dir="ltr">{formatEgpPiastres(pv.piastres, { includeCurrency: false })}</bdi>{' '}
+                <span>ج.م.</span>
+              </strong>
+            ) : (
+              <strong className="text-[#A4262C]">قيمة غير صالحة</strong>
+            );
+          return (
+            <div
+              data-testid="opening-effect-preview"
+              className="p-3 rounded-[6px] bg-[#F9FBFC] border border-[#D5DFE3] text-xs text-[#4D606A] space-y-1.5"
+            >
+              <p className="font-bold text-[#172A35]">معاينة الأثر قبل الترحيل</p>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {feesPreview && (
+                  <span>
+                    أتعاب افتتاحية مستحقة: {renderPreviewAmount(feesPreview)}
+                  </span>
+                )}
+                {expensesPreview && (
+                  <span>
+                    مصاريف افتتاحية مستردة: {renderPreviewAmount(expensesPreview)}
+                  </span>
+                )}
+                {advancePreview && (
+                  <span>
+                    دفعة مقدمة افتتاحية: {renderPreviewAmount(advancePreview)}
+                  </span>
+                )}
+              </div>
+              <p>
+                النقدية الجديدة المحصّلة:{' '}
+                <strong className="text-[#172A35]">
+                  <bdi dir="ltr">0</bdi> <span>ج.م.</span>
+                </strong>{' '}
+                (قيد انتقال مراجَع فقط بدون تحصيل نقدي).
+              </p>
+            </div>
+          );
+        })()}
 
         {confirmDiscardFrozen && frozenPayload && (
           <div

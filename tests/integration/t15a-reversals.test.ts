@@ -12,6 +12,7 @@ import {
   FinanceValidationError,
   ReversalBlockedError,
   approveFeeAgreement,
+  getClientStatement,
   getMatterFinanceSummary,
   getReceipt,
   getTransactionReversalPreview,
@@ -825,5 +826,77 @@ describe('T15a Integration Tests: Full Reversal of Erroneous Financial Records (
         idempotencyKey: `t15a-reg-revrev-${crypto.randomUUID()}`,
       })
     ).rejects.toThrow(ReversalBlockedError);
+
+    // Final-audit regressions:
+    // 1. FeeChargeDTO.isReversed is true on reversed agreement in getClientStatement & getMatterFinanceSummary
+    const agDraft = await saveFeeAgreementDraft(owner, {
+      matterId,
+      clientMatterPartyId: clientMpId,
+      description: 'اتفاق لفحص isReversed',
+      totalAmountPiastres: '100000',
+      agreementDate: '2026-12-06',
+      chargingMethod: 'FIXED',
+      idempotencyKey: `t15a-reg-ag-d-${crypto.randomUUID()}`,
+    });
+    const agApp = await approveFeeAgreement(owner, {
+      feeAgreementId: agDraft.id,
+      expectedVersion: agDraft.version,
+      idempotencyKey: `t15a-reg-ag-a-${crypto.randomUUID()}`,
+    });
+    await reverseTransaction(owner, {
+      transactionId: agApp.feeAgreement.approvedTransactionId!,
+      transactionDate: '2026-12-06',
+      reason: 'عكس الاتفاق للتحقق',
+      idempotencyKey: `t15a-reg-ag-rev-${crypto.randomUUID()}`,
+    });
+    const stmtAfterAgRev = await getClientStatement(owner, { clientMatterPartyId: clientMpId });
+    const revCharge = stmtAfterAgRev.charges.find((c) => c.feeAgreementId === agApp.feeAgreement.id);
+    expect(revCharge?.isReversed).toBe(true);
+    const sumAfterAgRev = await getMatterFinanceSummary(owner, matterId);
+    expect(
+      sumAfterAgRev.charges.find((c) => c.feeAgreementId === agApp.feeAgreement.id)?.isReversed
+    ).toBe(true);
+
+    // 2. Blocked reversal preview returns afterBalances = null
+    expect(origPreview.afterBalances).toBeNull();
+    expect(revPreview.afterBalances).toBeNull();
+
+    // 3. Reversal preview of REFUND mentions restoring released allocations
+    const ag2Draft = await saveFeeAgreementDraft(owner, {
+      matterId,
+      clientMatterPartyId: clientMpId,
+      description: 'اتفاق 2 للرد',
+      totalAmountPiastres: '200000',
+      agreementDate: '2026-12-06',
+      chargingMethod: 'FIXED',
+      idempotencyKey: `t15a-reg-ag2-d-${crypto.randomUUID()}`,
+    });
+    const ag2App = await approveFeeAgreement(owner, {
+      feeAgreementId: ag2Draft.id,
+      expectedVersion: ag2Draft.version,
+      idempotencyKey: `t15a-reg-ag2-a-${crypto.randomUUID()}`,
+    });
+    const pay2 = await postTransaction(owner, {
+      kind: 'FEE_PAYMENT',
+      matterId,
+      clientMatterPartyId: clientMpId,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '150000',
+      allocations: [{ feeChargeId: ag2App.charges[0]!.id, amountPiastres: '150000' }],
+      idempotencyKey: `t15a-reg-pay2-${crypto.randomUUID()}`,
+    });
+    const ref2 = await postTransaction(owner, {
+      kind: 'REFUND',
+      refundOfId: pay2.transaction.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '50000',
+      reason: 'رد لاختبار معاينة العكس',
+      idempotencyKey: `t15a-reg-ref2-${crypto.randomUUID()}`,
+    });
+    const refRevPreview = await getTransactionReversalPreview(owner, ref2.transaction.id);
+    expect(refRevPreview.canReverse).toBe(true);
+    expect(refRevPreview.effectSummaryAr).toContain('استعادة');
   });
 });

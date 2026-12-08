@@ -142,3 +142,19 @@
   - `tests/integration/migration-upgrade.test.ts` (`20261206050000`, `20261207000000`, `20261207010000`) -> exit `0`
   - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
   - `npm.cmd run test:e2e:t15c` -> exit `0` (`5/5`).
+
+
+## Final Audit Remediation Addendum (2026-12-07)
+
+- **Backend & UI Fixes**:
+  - `src/modules/finance/finance-types.ts` & `finance-service.ts`: scoped `partyLinks` by `matterId` and combined `{ matterId, clientMatterPartyId }` line filter in `listFinanceOverview` (preventing phantom zero-line `MIXED_RECEIPT`s), fixed `!params.matterId && params.includeArchived === false` in `totals` SQL, aligned `postMixedReceiptInternal` `summaryMatterId` with `snapshotDistributions[0].matterId`, and added `ClientMatterBalanceDTO.partyArchived`.
+  - `src/components/matters/matter-detail-client.tsx`, `finance-workspace.tsx`, `mixed-receipt-section.tsx`, `opening-balance-section.tsx`: filtered archived clients from S04 `selectableMatters`, added URL sync + dirty/pending guard to `clear-party-scope-button`, passed `isPartyScoped` and fixed `AbortController` race in `MixedReceiptSection`, and formatted/validated `OpeningBalanceSection` live preview.
+  - `tests/integration/t15c-distribution-statements.test.ts` & `tests/e2e/t15c-distribution-statements.spec.ts`: added regressions for phantom `MIXED_RECEIPT`, `summaryMatterId` ordering, single-remaining-line auto-selection in `postRefund`, `OPENING_BALANCE` refund preview, archived `totals`, and `isPartyScoped` E2E target fetching.
+- **Observed Verification Results**:
+  - `npx.cmd prisma validate`, `generate`, `migrate deploy` (45 migrations), `migrate status` -> exit `0`
+  - `npm.cmd run typecheck` & `npm.cmd run lint` (`0` errors, `0` warnings) -> exit `0`
+  - `npm.cmd test` -> `25/25` files, `448/448` unit tests -> exit `0`
+  - `tests/integration/t15c-distribution-statements.test.ts` (`9/9`) -> exit `0`
+  - `tests/integration/migration-upgrade.test.ts -t "20261207010000|20261207020000"` (`2` passed, `36` skipped) -> exit `0`
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
+  - Playwright E2E: `t15a` (`4/4`), `t15b` (`5/5`), `t15c` (`5/5`), `t13` (`10/10`), `t14` (`4/4`) -> all exit `0`, `storage_exists=False`.

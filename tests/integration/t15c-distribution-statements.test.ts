@@ -1321,5 +1321,111 @@ describe('T15c Integration Tests: Multi-Client Distribution, Statements & Openin
     const lineA = scopedMix?.lines.find((l) => l.matterId === mA.matter.id);
     expect(lineA?.refundedPiastres).toBe('15000');
     expect(lineA?.refundableRemainingPiastres).toBe('25000');
+
+    // Final-audit regressions (T15c):
+    // 1. listFinanceOverview({ matterId: mA, partyId: mB.party }) does NOT leak phantom zero-line MIXED_RECEIPT
+    const mAWithB = await getPrismaClient().matterParty.create({
+      data: {
+        matterId: mA.matter.id,
+        partyId: mB.party.id,
+        role: 'CLIENT',
+        isPrimaryContact: false,
+        billingEnabled: true,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    expect(mAWithB.id).toBeTruthy();
+    const ovPhantom = await listFinanceOverview(owner, {
+      matterId: mA.matter.id,
+      partyId: mB.party.id,
+    });
+    expect(ovPhantom.recentTransactions.some((t) => t.id === mix.transaction.id)).toBe(false);
+
+    // 2. postMixedReceipt returns matterSummary matching snapshotDistributions[0].matterId regardless of UUID sort
+    const sortedAsc = [mA.matter.id, mB.matter.id].sort();
+    const firstIsSmaller = sortedAsc[0] === mA.matter.id;
+    const largerMatter = firstIsSmaller ? mB : mA;
+    const smallerMatter = firstIsSmaller ? mA : mB;
+    const mixOrder = await postMixedReceipt(owner, {
+      kind: 'MIXED_RECEIPT',
+      payerPartyId: thirdPayee.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '20000',
+      distributions: [
+        {
+          targetKind: 'CLIENT_ADVANCE',
+          matterId: largerMatter.matter.id,
+          clientMatterPartyId: largerMatter.mp.id,
+          amountPiastres: '10000',
+        },
+        {
+          targetKind: 'CLIENT_ADVANCE',
+          matterId: smallerMatter.matter.id,
+          clientMatterPartyId: smallerMatter.mp.id,
+          amountPiastres: '10000',
+        },
+      ],
+      idempotencyKey: `t15c-final-order-${crypto.randomUUID()}`,
+    });
+    expect(mixOrder.matterSummary.matterId).toBe(largerMatter.matter.id);
+    expect(mixOrder.receipt.headerSnapshot.matterId).toBe(largerMatter.matter.id);
+
+    // 3. postRefund without sourceLineId succeeds on 2-line MIXED_RECEIPT when one line is exhausted
+    const remA = await postRefund(owner, {
+      kind: 'REFUND',
+      refundOfId: mix.transaction.id,
+      payeePartyId: thirdPayee.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '25000',
+      reason: 'استنفاد بند أ',
+      sourceLineId: lineA!.id,
+      idempotencyKey: `t15c-final-exhaust-a-${crypto.randomUUID()}`,
+    });
+    expect(remA.transaction.status).toBe('POSTED');
+    const autoLineRefund = await postRefund(owner, {
+      kind: 'REFUND',
+      refundOfId: mix.transaction.id,
+      payeePartyId: thirdPayee.id,
+      transactionDate: '2026-12-06',
+      paymentMethod: 'CASH',
+      totalAmountPiastres: '10000',
+      reason: 'رد تلقائي للبند الوحيد المتبقي',
+      idempotencyKey: `t15c-final-auto-b-${crypto.randomUUID()}`,
+    });
+    expect(autoLineRefund.transaction.status).toBe('POSTED');
+
+    // 4. OPENING_BALANCE refund preview reports advance portion as originalAmountPiastres
+    const openMix = await seedMatterWithClient('افتتاحي-مختلط');
+    const openMixedTx = await postOpeningBalance(owner, {
+      kind: 'OPENING_BALANCE',
+      matterId: openMix.matter.id,
+      clientMatterPartyId: openMix.mp.id,
+      cutoverDate: '2026-12-01',
+      sourceReference: `OPEN-MIX-${crypto.randomUUID().slice(0, 6)}`,
+      ownerReviewConfirmed: true,
+      openingFeesPiastres: '100000',
+      openingAdvancePiastres: '30000',
+      idempotencyKey: `t15c-final-openmix-${crypto.randomUUID()}`,
+    });
+    const openPreview = await getTransactionRefundPreview(owner, openMixedTx.transaction.id);
+    expect(openPreview.originalAmountPiastres).toBe('30000');
+    expect(openPreview.refundableRemainingPiastres).toBe('30000');
+
+    // 5. listFinanceOverview({ matterId: archived, partyId, includeArchived: false }) returns non-zero totals
+    await archiveMatter(owner, {
+      matterId: openMix.matter.id,
+      reason: 'أرشفة لفحص إجماليات',
+      expectedVersion: openMix.matter.version,
+      idempotencyKey: `t15c-final-arch-${crypto.randomUUID()}`,
+    });
+    const ovArchived = await listFinanceOverview(owner, {
+      matterId: openMix.matter.id,
+      partyId: openMix.party.id,
+      includeArchived: false,
+    });
+    expect(ovArchived.totals.feesDuePiastres).toBe('100000');
   }, 30000);
 });

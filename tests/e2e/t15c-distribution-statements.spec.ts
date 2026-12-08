@@ -376,5 +376,15 @@ test.describe('T15c E2E: Multi-Client Distribution, Statements & Opening Balance
     const stmt = page.getByTestId('client-statement-summary');
     await expect(stmt).toBeVisible();
     await expect(stmt).toContainText('1,000');
+
+    // Final-audit regression: on /finance?partyId=partyAId, adding a distribution row in MixedReceiptSection
+    // for matterT (Client B) fetches matterT's open targets when isPartyScoped is active
+    await page.goto(`/finance?partyId=${partyAId}`);
+    const mixed = page.getByTestId('mixed-receipt-section');
+    await expect(mixed).toBeVisible();
+    await mixed.getByTestId('mixed-add-distribution-btn').click();
+    await mixed.getByTestId('mixed-row-matter-1').selectOption(matterTId);
+    await mixed.getByTestId('mixed-row-kind-1').selectOption('OPENING_FEE_LINE');
+    await expect(mixed.getByTestId('mixed-row-target-1')).toContainText('1,000');
   });
 });

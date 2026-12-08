@@ -88,6 +88,7 @@ export function TransactionReversalDialog({
     setPreviewLoading(true);
     setPreviewError(null);
     setPreview(null);
+    setTransactionDate(getCairoTodayDateString());
     setReason('');
     setFieldError(null);
     setSubmitError(null);

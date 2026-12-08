@@ -203,3 +203,21 @@ All required project skills were read directly from disk before implementation a
   - `tests/integration/migration-upgrade.test.ts` (`20261206050000`, `20261207000000`, `20261207010000`) -> exit `0`
   - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
   - Playwright E2E: `t15a` (`4/4`), `t15b` (`5/5`), `t15c` (`5/5`), `t13` (`10/10`), `t14` (`4/4`) -> all exit `0`, `STORAGE_EXISTS=False`, `TEMP_LEAKS=0`.
+
+
+## Final Audit Remediation Addendum (2026-12-07)
+
+- **Migration (`prisma/migrations/20261207020000_t15_final_audit_remediation/migration.sql`)**:
+  - Hardened `trg_money_allocation_integrity()` and `trg_assert_posted_transaction_balanced()` to enforce `REFUND` `RELEASE` allocation matching against `original_line_id` and per-line debit bounds.
+- **Backend & UI Fixes**:
+  - `src/modules/finance/finance-types.ts` & `finance-service.ts`: added `FeeChargeDTO.isReversed`, switched `loadOpeningReceivableLinesDTO` to `NOT: { reversedBy: { is: { status: 'POSTED', kind: 'REVERSAL' } } }`, guarded `getTransactionReversalPreview` `afterBalances` when `blockers.length > 0` and noted restored allocations in `effectSummaryAr`, and zeroed `reclassifiableRemainingPiastres`/`refundableRemainingPiastres` on archived matters.
+  - `src/components/finance/transaction-reversal-dialog.tsx`: reset `transactionDate` on `transaction.id` change.
+  - `tests/integration/t15a-reversals.test.ts` & `tests/integration/migration-upgrade.test.ts`: added `FeeChargeDTO.isReversed`, blocked-preview `afterBalances: null`, `REFUND` reversal preview, and `20261207020000` trigger regression tests.
+- **Observed Verification Results**:
+  - `npx.cmd prisma validate`, `generate`, `migrate deploy` (45 migrations on `lawoffice_test`), `migrate status` -> exit `0`
+  - `npm.cmd run typecheck` & `npm.cmd run lint` (`0` errors, `0` warnings) -> exit `0`
+  - `npm.cmd test` -> `25/25` files, `448/448` unit tests -> exit `0`
+  - `tests/integration/t15a-reversals.test.ts` (`6/6`), `t13-finance-ledger.test.ts` (`12/12`), `t14-expenses-advances.test.ts` (`8/8`) -> exit `0`
+  - `tests/integration/migration-upgrade.test.ts -t "20261207010000|20261207020000"` (`2` passed, `36` skipped) -> exit `0`
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> exit `0` (`32/32` pages)
+  - Playwright E2E: `t15a` (`4/4`), `t15b` (`5/5`), `t15c` (`5/5`), `t13` (`10/10`), `t14` (`4/4`) -> all exit `0`, `storage_exists=False`.
