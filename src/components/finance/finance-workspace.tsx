@@ -3806,6 +3806,14 @@ export function FinanceWorkspace({
                     </div>
                     {tx.receiptId && (
                       <>
+                        <a
+                          href={`/reports?reportType=ADMINISTRATIVE_RECEIPT&receiptId=${encodeURIComponent(tx.receiptId)}`}
+                          data-testid={`export-receipt-pdf-link-${tx.receiptId}`}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-[#F4F6F7] border border-[#D5DFE3] text-[#172A35] text-sm font-semibold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        >
+                          <IconPrint className="w-4 h-4 text-[#14566B]" />
+                          <span>PDF</span>
+                        </a>
                         <button
                           type="button"
                           data-testid={`reprint-receipt-button-${tx.receiptId}`}
@@ -3818,14 +3826,6 @@ export function FinanceWorkspace({
                           <IconPrint className="w-4 h-4" />
                           <span>إعادة طباعة الإيصال</span>
                         </button>
-                        <a
-                          href={`/reports?reportType=ADMINISTRATIVE_RECEIPT&receiptId=${encodeURIComponent(tx.receiptId)}`}
-                          data-testid={`export-receipt-pdf-link-${tx.receiptId}`}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-[#F4F6F7] border border-[#D5DFE3] text-[#172A35] text-sm font-semibold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
-                        >
-                          <IconPrint className="w-4 h-4 text-[#14566B]" />
-                          <span>PDF</span>
-                        </a>
                       </>
                     )}
                     {canWriteFinance &&

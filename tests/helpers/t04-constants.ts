@@ -34,6 +34,7 @@ export const T04_TEST_IDS = {
   navParties: 'nav-link-parties',
   navDocuments: 'nav-link-documents',
   navFinance: 'nav-link-finance',
+  navReports: 'nav-link-reports',
   navReference: 'nav-link-reference',
   navSecurity: 'nav-link-security',
   navSearch: 'nav-link-search',
@@ -55,6 +56,7 @@ export const T04_ROUTES = {
   parties: '/parties',
   documents: '/documents',
   finance: '/finance',
+  reports: '/reports',
   reference: '/settings/reference',
   security: '/settings/security',
   search: '/search',
@@ -75,6 +77,7 @@ export const T04_ALLOWED_NAV_HREFS: readonly string[] = [
   T04_ROUTES.parties,
   T04_ROUTES.documents,
   T04_ROUTES.finance,
+  T04_ROUTES.reports,
   T04_ROUTES.security,
   T04_ROUTES.reference,
   T04_ROUTES.search,
@@ -88,7 +91,6 @@ export const T04_FORBIDDEN_MODULE_ROUTES: readonly string[] = [
   '/proceedings',
   '/hearings',
   '/clients',
-  '/reports',
   '/settings',
 ];
 
