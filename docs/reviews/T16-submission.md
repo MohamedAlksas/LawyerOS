@@ -159,3 +159,22 @@
   - `npx.cmd vitest run tests/integration/migration-upgrade.test.ts -t "T16 export_job"` -> **exit `0`** (`1` passed, `37` skipped)
   - `$env:NODE_ENV='production'; npm.cmd run build` -> **exit `0`** (`35/35` routes built)
   - `$env:NODE_ENV='test'; $env:PLAYWRIGHT_PORT='3319'; npm.cmd run test:e2e:t16` -> **exit `0`** (`3/3` viewports passed)
+
+## Main Merge Sync & Final Polish Addendum (2026-12-08)
+
+- **Main Integration & CI E2E Fixes (`28d6887`)**:
+  - Merged `origin/main` (`38f9166`, PR #34) into `feature/t16-print-export` with both `20261207020000_t15_final_audit_remediation` and `20261208000000_t16_export_jobs` intact.
+  - Updated `tests/helpers/t04-constants.ts` to include `/reports` (`navReports`) in `T04_ALLOWED_NAV_HREFS` and remove it from `T04_FORBIDDEN_MODULE_ROUTES`.
+  - Placed `export-receipt-pdf-link` before `reprint-receipt-button` in `src/components/finance/finance-workspace.tsx` to preserve `Tab` adjacency to `open-refund-tx-button`.
+  - Verified locally: `migration-upgrade.test.ts -t "T16 export_job"` (`1/1`), `test:e2e:t04` (`47/47`), `test:e2e:t15b` (`5/5`), `test:e2e:t16` (`3/3`).
+- **Final Hardening Pass**:
+  - `src/modules/operations/export-service.ts`: guarded `runExportWorkerTick` `catch` block with `lockedBy: workerId` ownership before marking `FAILED`; verified `SHA-256` integrity and used `recordAuditEvent` in `authorizeExportDownload`; aligned `listExportJobs` `READY`/`EXPIRED` filters with clock expiry.
+  - `src/modules/operations/export-http.ts` & `/api/exports/*`: added `sanitizeExportRequestId` and `405 Allow: GET` handlers (`HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`) on `/api/exports/[id]/download`.
+  - `src/worker/index.ts`: passed `workerId` to `runExportWorkerTick({ workerId })` and guarded `cleanupExpiredExports()` with `if (!stopping)`.
+- **Observed Final Verification Results**:
+  - `npm.cmd run lint` -> **exit `0`** (`0` errors, `0` warnings)
+  - `npm.cmd run typecheck` -> **exit `0`**
+  - `npm.cmd test` -> **exit `0`** (`26/26` files, `455/455` unit tests passed)
+  - `npx.cmd vitest run tests/integration/t16-print-exports.test.ts` -> **exit `0`** (`1/1` file, `7/7` integration tests passed)
+  - `$env:NODE_ENV='production'; npm.cmd run build` -> **exit `0`** (`35/35` routes built)
+  - `$env:NODE_ENV='test'; $env:PLAYWRIGHT_PORT='3322'; npm.cmd run test:e2e:t16` -> **exit `0`** (`3/3` viewports passed)

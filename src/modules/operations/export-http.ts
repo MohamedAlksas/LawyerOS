@@ -38,6 +38,21 @@ export const EXPORT_NO_STORE_HEADERS = {
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
 };
 
+const REQUEST_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function sanitizeExportRequestId(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  return REQUEST_ID_RE.test(trimmed) ? trimmed : null;
+}
+
+export function exportMethodNotAllowedResponse(allow = 'GET'): NextResponse {
+  return new NextResponse(null, {
+    status: 405,
+    headers: { ...EXPORT_NO_STORE_HEADERS, Allow: allow },
+  });
+}
+
 function isDisallowedFetchSite(request: Request): boolean {
   const secFetchSite = request.headers.get('sec-fetch-site')?.trim().toLowerCase();
   return secFetchSite !== undefined && secFetchSite !== 'same-origin' && secFetchSite !== 'none';

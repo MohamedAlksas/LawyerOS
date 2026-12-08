@@ -26,6 +26,7 @@ import {
   cleanupExpiredExports,
   ExportExpiredError,
   ExportNotReadyError,
+  ExportStorageError,
   listExportJobs,
   parseCsv,
   previewReport,
@@ -789,5 +790,31 @@ describe('T16 Integration: Arabic Printing & Authorized Private Exports', () => 
     const zipDl = await authorizeExportDownload(ownerActor, zipNoDocs.id, { prisma, storageRoot });
     const zipEntries = unzipSync(new Uint8Array(zipDl.bytes));
     expect(Object.keys(zipEntries).some((n) => n.startsWith('documents/'))).toBe(false);
+
+    // 5. listExportJobs status filter aligns with clock expiry (READY excludes expired; EXPIRED includes it)
+    const zipFutureNow = new Date(Date.now() + 25 * 3600_000);
+    const readyAtFuture = await listExportJobs(
+      ownerActor,
+      { status: 'READY' },
+      { prisma, now: zipFutureNow }
+    );
+    expect(readyAtFuture.some((j) => j.id === zipNoDocs.id)).toBe(false);
+    const expiredAtFuture = await listExportJobs(
+      ownerActor,
+      { status: 'EXPIRED' },
+      { prisma, now: zipFutureNow }
+    );
+    expect(expiredAtFuture.some((j) => j.id === zipNoDocs.id && j.status === 'EXPIRED')).toBe(true);
+
+    // 6. authorizeExportDownload rejects SHA-256 mismatch even when byte length is identical
+    const zipRow = await prisma.exportJob.findUniqueOrThrow({ where: { id: zipNoDocs.id } });
+    const zipDiskPath = path.join(storageRoot, 'exports', 'ready', zipRow.storageKey!);
+    const originalBuf = fs.readFileSync(zipDiskPath);
+    const tamperedBuf = Buffer.from(originalBuf);
+    tamperedBuf[tamperedBuf.length - 1] = tamperedBuf[tamperedBuf.length - 1]! ^ 0xff;
+    fs.writeFileSync(zipDiskPath, tamperedBuf);
+    await expect(
+      authorizeExportDownload(ownerActor, zipNoDocs.id, { prisma, storageRoot })
+    ).rejects.toBeInstanceOf(ExportStorageError);
   }, 60_000);
 });

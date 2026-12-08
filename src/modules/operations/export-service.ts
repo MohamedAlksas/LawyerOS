@@ -35,6 +35,7 @@ import {
   ExportNotReadyError,
   ExportRenderError,
   type ExportReportType,
+  ExportStorageError,
   ExportValidationError,
   type ListExportJobsInput,
   listExportJobsSchema,
@@ -377,11 +378,25 @@ export async function listExportJobs(
   const prisma = options?.prisma ?? getPrismaClient();
   const now = options?.now ?? new Date();
 
+  const whereClauses: Prisma.ExportJobWhereInput[] = [];
+  if (parsed.data.reportType) {
+    whereClauses.push({ reportType: parsed.data.reportType });
+  }
+  if (parsed.data.status === 'READY') {
+    whereClauses.push({
+      status: 'READY',
+      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+    });
+  } else if (parsed.data.status === 'EXPIRED') {
+    whereClauses.push({
+      OR: [{ status: 'EXPIRED' }, { status: 'READY', expiresAt: { lte: now } }],
+    });
+  } else if (parsed.data.status) {
+    whereClauses.push({ status: parsed.data.status });
+  }
+
   const rows = await prisma.exportJob.findMany({
-    where: {
-      ...(parsed.data.status ? { status: parsed.data.status } : {}),
-      ...(parsed.data.reportType ? { reportType: parsed.data.reportType } : {}),
-    },
+    where: whereClauses.length > 0 ? { AND: whereClauses } : {},
     orderBy: [{ createdAt: 'desc' }],
     take: parsed.data.limit,
   });
@@ -902,17 +917,9 @@ export async function runExportWorkerTick(options?: {
         const safeErr = redactErrorMessage(err);
         const failureAt = options?.now ?? new Date();
         await prisma.$transaction(async (tx) => {
-          await tx.exportJob.updateMany({
-            where: { id: claimedJob!.id, status: 'GENERATING' },
-            data: {
-              status: 'FAILED',
-              storageKey: null,
-              readyAt: null,
-              lastError: safeErr,
-            },
-          });
+          let ownsLease = !claimedJob!.jobRunId;
           if (claimedJob!.jobRunId) {
-            await tx.jobRun.updateMany({
+            const updatedRun = await tx.jobRun.updateMany({
               where: { id: claimedJob!.jobRunId, lockedBy: workerId },
               data: {
                 status: 'FAILED',
@@ -920,6 +927,18 @@ export async function runExportWorkerTick(options?: {
                 leaseUntil: null,
                 lastError: safeErr,
                 completedAt: failureAt,
+              },
+            });
+            ownsLease = updatedRun.count > 0;
+          }
+          if (ownsLease) {
+            await tx.exportJob.updateMany({
+              where: { id: claimedJob!.id, status: 'GENERATING' },
+              data: {
+                status: 'FAILED',
+                storageKey: null,
+                readyAt: null,
+                lastError: safeErr,
               },
             });
           }
@@ -992,19 +1011,24 @@ export async function authorizeExportDownload(
     overrideRoot: options?.storageRoot,
   });
 
-  await prisma.auditEvent.create({
-    data: {
-      userId: actor.id,
-      action: 'DOWNLOAD_EXPORT',
-      entityType: 'ExportJob',
-      entityId: row.id,
-      changedFields: {
-        reportType: row.reportType,
-        format: row.format,
-        sizeBytes: bytes.byteLength,
-      },
-      requestId: options?.requestId ?? null,
+  if (row.sha256) {
+    const actualSha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    if (actualSha256 !== row.sha256) {
+      throw new ExportStorageError('بصمة ملف التصدير (SHA-256) لا تطابق القيمة المسجلة.');
+    }
+  }
+
+  await recordAuditEvent(prisma, {
+    userId: actor.id,
+    action: 'DOWNLOAD_EXPORT',
+    entityType: 'ExportJob',
+    entityId: row.id,
+    changedFields: {
+      reportType: row.reportType,
+      format: row.format,
+      sizeBytes: bytes.byteLength,
     },
+    requestId: options?.requestId ?? null,
   });
 
   const fileName = row.fileName ?? buildDownloadFileName(row.reportType, row.format, row.id);

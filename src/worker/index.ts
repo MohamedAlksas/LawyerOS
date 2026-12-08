@@ -89,17 +89,19 @@ async function main() {
         );
       }
       if (!stopping) {
-        const exportResult = await runExportWorkerTick();
+        const exportResult = await runExportWorkerTick({ workerId });
         if (exportResult.claimedCount > 0 || exportResult.failedCount > 0) {
           process.stdout.write(
             `[ExportWorker] tick claimed=${exportResult.claimedCount} succeeded=${exportResult.succeededCount} failed=${exportResult.failedCount}\n`
           );
         }
-        const cleanupResult = await cleanupExpiredExports();
-        if (cleanupResult.expiredCount > 0 || cleanupResult.deletedFilesCount > 0) {
-          process.stdout.write(
-            `[ExportCleanup] expired=${cleanupResult.expiredCount} deletedFiles=${cleanupResult.deletedFilesCount} sweptTemp=${cleanupResult.sweptTempCount}\n`
-          );
+        if (!stopping) {
+          const cleanupResult = await cleanupExpiredExports();
+          if (cleanupResult.expiredCount > 0 || cleanupResult.deletedFilesCount > 0) {
+            process.stdout.write(
+              `[ExportCleanup] expired=${cleanupResult.expiredCount} deletedFiles=${cleanupResult.deletedFilesCount} sweptTemp=${cleanupResult.sweptTempCount}\n`
+            );
+          }
         }
       }
     } catch (error) {

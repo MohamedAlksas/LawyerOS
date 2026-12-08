@@ -7,8 +7,10 @@ import {
   previewReportSchema,
   renderPrintHtmlDocument,
   sanitizeCsvCell,
+  sanitizeExportRequestId,
   sanitizeZipFileName,
 } from '@/modules/operations';
+import { HEAD as exportDownloadHead, POST as exportDownloadPost } from '@/app/api/exports/[id]/download/route';
 
 describe('T16 CSV formula neutralization & RFC 4180 (T16-TC-03)', () => {
   it('neutralizes all OWASP formula prefixes including whitespace/control-padded cells', () => {
@@ -298,5 +300,20 @@ describe('T16 Print HTML templates & Zod validation', () => {
         idempotencyKey: 'valid-key-1234',
       }).success
     ).toBe(true);
+  });
+
+  it('sanitizes x-request-id and rejects HEAD/POST on export download route with 405', async () => {
+    expect(sanitizeExportRequestId('req-123_abc:1')).toBe('req-123_abc:1');
+    expect(sanitizeExportRequestId('bad\r\nid')).toBeNull();
+    expect(sanitizeExportRequestId('x'.repeat(129))).toBeNull();
+
+    const headRes = await exportDownloadHead();
+    expect(headRes.status).toBe(405);
+    expect(headRes.headers.get('Allow')).toBe('GET');
+    expect(headRes.headers.get('Cache-Control')).toBe('private, no-store');
+
+    const postRes = await exportDownloadPost();
+    expect(postRes.status).toBe(405);
+    expect(postRes.headers.get('Allow')).toBe('GET');
   });
 });

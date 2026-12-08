@@ -5,6 +5,7 @@ import {
   listExportJobs,
   requestExport,
   requireExportActor,
+  sanitizeExportRequestId,
   verifyExportMutationOrigin,
   verifyExportReadOrigin,
 } from '@/modules/operations';
@@ -45,7 +46,7 @@ export async function POST(request: Request) {
         { status: 400, headers: EXPORT_NO_STORE_HEADERS }
       );
     }
-    const requestId = request.headers.get('x-request-id');
+    const requestId = sanitizeExportRequestId(request.headers.get('x-request-id'));
     const job = await requestExport(actor, body as never, { requestId });
     return NextResponse.json({ success: true, job }, { status: 202, headers: EXPORT_NO_STORE_HEADERS });
   } catch (error) {
