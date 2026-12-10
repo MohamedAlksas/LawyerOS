@@ -127,7 +127,10 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
   }
   const formattedClaimAmount = (() => {
     if (!proceeding.claimAmount) return null;
-    const normalized = normalizeArabicDigits(proceeding.claimAmount).trim();
+    const normalized = normalizeArabicDigits(proceeding.claimAmount)
+      .trim()
+      .replace(/(?:\s*(?:ج\.?\s*م\.?|جنيه(?:\s+مصري)?|EGP))+$/gi, '')
+      .trim();
     if (!normalized) return null;
     const match = /^(-?)(\d+)(?:\.(\d+))?$/.exec(normalized);
     if (match) {
@@ -293,7 +296,8 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
             <span className="font-bold text-[#172A35]">
               {formattedClaimAmount ? (
                 <>
-                  <bdi dir="ltr">{formattedClaimAmount}</bdi> ج.م
+                  <bdi dir="ltr">{formattedClaimAmount}</bdi>
+                  {/(?:ج\.?\s*م\.?|جنيه|EGP)$/i.test(formattedClaimAmount) ? '' : ' ج.م'}
                 </>
               ) : (
                 'غير محدد'

@@ -71,23 +71,34 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
   const seqRef = useRef(0);
   const markReadMutexRef = useRef(false);
   const lastVisibilityRefreshAtRef = useRef(0);
+  const enabledRef = useRef(enabled);
+  const isMountedRef = useRef(true);
+  useEffect(() => {
+    enabledRef.current = enabled;
+  }, [enabled]);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const runFetch = useCallback((controller: AbortController, seq: number) => {
     fetchInboxPreview(controller.signal)
       .then((data) => {
-        if (controller.signal.aborted || seq !== seqRef.current) return;
+        if (controller.signal.aborted || seq !== seqRef.current || !isMountedRef.current || !enabledRef.current) return;
         setLoadError(null);
         setOverview(data);
       })
       .catch((err: unknown) => {
-        if (controller.signal.aborted || seq !== seqRef.current) return;
+        if (controller.signal.aborted || seq !== seqRef.current || !isMountedRef.current || !enabledRef.current) return;
         setLoadError(err instanceof Error ? err.message : 'تعذر الاتصال بالخادم.');
       })
       .finally(() => {
         if (abortRef.current === controller) {
           abortRef.current = null;
         }
-        if (seq === seqRef.current) {
+        if (seq === seqRef.current && isMountedRef.current) {
           setLoading(false);
         }
       });
@@ -110,6 +121,8 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
       setOverview(null);
       setOpen(false);
       setLoadError(null);
+      setMarkError(null);
+      setFilter('all');
       setLoading(false);
     } else {
       setLoading(true);
@@ -197,6 +210,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
         deliveryId: item.id,
         idempotencyKey: generateClientRequestId('header-read'),
       });
+      if (!isMountedRef.current || !enabledRef.current) return;
       if (!res.success) {
         if (isAuthRecoveryCode(res.code) && typeof window !== 'undefined') {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
@@ -225,10 +239,14 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
         window.dispatchEvent(new CustomEvent('lawoffice:inbox-updated', { detail: { source: 'header' } }));
       }
     } catch {
-      setMarkError('تعذر الاتصال بالخادم لتأشير التنبيه كمقروء.');
+      if (isMountedRef.current && enabledRef.current) {
+        setMarkError('تعذر الاتصال بالخادم لتأشير التنبيه كمقروء.');
+      }
     } finally {
       markReadMutexRef.current = false;
-      setMarkingId(null);
+      if (isMountedRef.current) {
+        setMarkingId(null);
+      }
     }
   };
 

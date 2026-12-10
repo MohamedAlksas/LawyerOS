@@ -526,7 +526,7 @@ export function AgendaView({
                 <bdi dir="ltr">{agenda.rangeEnd}</bdi>)
               </p>
             </div>
-            <div className="text-left text-xs text-black space-y-1 border border-black px-3 py-2">
+            <div className="text-start text-xs text-black space-y-1 border border-black px-3 py-2">
               <div>
                 <strong>تاريخ الإصدار:</strong> {formatCairoInstantArabic(generatedAtIso)}
               </div>
@@ -752,6 +752,18 @@ export function AgendaView({
             <IconPrint className="w-4 h-4" />
             <span>طباعة كشف الأجندة</span>
           </button>
+          <Link
+            href={
+              agenda
+                ? `/reports?reportType=HEARING_LIST&dateFrom=${encodeURIComponent(agenda.rangeStart)}&dateTo=${encodeURIComponent(agenda.rangeEnd)}`
+                : '/reports?reportType=HEARING_LIST'
+            }
+            data-testid="agenda-export-pdf-link"
+            className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-sm font-bold rounded-[6px] border border-[#14566B]/40 min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+          >
+            <IconPrint className="w-4 h-4" />
+            <span>تصدير PDF / CSV</span>
+          </Link>
         </div>
       </div>
 
@@ -929,11 +941,17 @@ export function AgendaView({
               title="لا توجد بنود في هذه الفترة"
               description="لا توجد جلسات أو مواعيد قانونية أو مهام مطابقة للفترة أو الفلاتر المحددة."
               action={
-                courtId || itemType !== 'ALL' || includeCompleted ? (
+                courtId || itemType !== 'ALL' || includeCompleted || view !== 'list' || anchorDate !== agenda.cairoToday ? (
                   <button
                     type="button"
                     onClick={() =>
-                      applyFilterChange({ courtId: '', itemType: 'ALL', includeCompleted: false })
+                      applyFilterChange({
+                        view: 'list',
+                        anchorDate: agenda.cairoToday,
+                        courtId: '',
+                        itemType: 'ALL',
+                        includeCompleted: false,
+                      })
                     }
                     className="px-4 py-2 bg-[#14566B] text-white text-sm font-bold rounded-[6px] min-h-[44px]"
                   >

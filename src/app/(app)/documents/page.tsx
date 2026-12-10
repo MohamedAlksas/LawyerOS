@@ -105,7 +105,7 @@ export default async function DocumentsPage({ searchParams }: DocumentsPageProps
     selectableMatters = matters;
     if (matterId && canReadClientData && !selectableMatters.some((m) => m.id === matterId)) {
       const selectedMatter = await getMatter(matterId, actor).catch(() => null);
-      if (selectedMatter) {
+      if (selectedMatter && !selectedMatter.archivedAt && selectedMatter.status !== 'ARCHIVED') {
         selectableMatters = [
           {
             id: selectedMatter.id,
@@ -132,7 +132,7 @@ export default async function DocumentsPage({ searchParams }: DocumentsPageProps
     }));
     if (partyId && canReadClientData && !selectableParties.some((p) => p.id === partyId)) {
       const selectedParty = await getClientProfile(actor, partyId).catch(() => null);
-      if (selectedParty) {
+      if (selectedParty && !selectedParty.archivedAt) {
         selectableParties.unshift({
           id: selectedParty.id,
           name: selectedParty.name,

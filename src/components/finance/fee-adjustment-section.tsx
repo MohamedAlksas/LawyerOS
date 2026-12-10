@@ -69,7 +69,12 @@ export function FeeAdjustmentSection({
   const [reason, setReason] = useState('');
   const [explicitReviewConfirmed, setExplicitReviewConfirmed] = useState(false);
 
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessageRaw] = useState<string | null>(null);
+  const [errorSeq, setErrorSeq] = useState(0);
+  const setErrorMessage = (msg: string | null) => {
+    setErrorMessageRaw(msg);
+    if (msg) setErrorSeq((s) => s + 1);
+  };
   const [sessionExpired, setSessionExpired] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -171,10 +176,10 @@ export function FeeAdjustmentSection({
   }, [onDirtyChange, onPendingChange]);
 
   useEffect(() => {
-    if (errorMessage) {
+    if (errorMessage && errorSeq > 0) {
       errorAlertRef.current?.focus();
     }
-  }, [errorMessage]);
+  }, [errorMessage, errorSeq]);
 
   const selectedReductionTarget =
     reducibleTargets.find((t) => t.key === selectedReductionKey) ?? reducibleTargets[0] ?? null;
@@ -287,6 +292,11 @@ export function FeeAdjustmentSection({
       setErrorMessage('يرجى إدخال مبلغ صحيح أكبر من صفر.');
       return;
     }
+    const trimmedDate = transactionDate.trim();
+    if (!trimmedDate) {
+      setErrorMessage('يجب تحديد تاريخ التسوية.');
+      return;
+    }
     const trimmedReason = reason.trim();
     if (!trimmedReason) {
       setErrorMessage('يجب إدخال سبب واضح للتسوية غير النقدية.');
@@ -312,7 +322,7 @@ export function FeeAdjustmentSection({
         ...(selectedReductionTarget.kind === 'CHARGE'
           ? { feeChargeId: selectedReductionTarget.id }
           : { openingReceivableLineId: selectedReductionTarget.id }),
-        transactionDate: transactionDate.trim() || getCairoTodayDateString(),
+        transactionDate: trimmedDate,
         totalAmountPiastres: parsedAmountPiastres.toString(),
         reason: trimmedReason,
         idempotencyKey: createClientIdempotencyKey(),

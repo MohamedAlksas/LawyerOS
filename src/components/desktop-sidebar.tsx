@@ -13,6 +13,7 @@ import {
   IconDocument,
   IconFolder,
   IconLogout,
+  IconPrint,
   IconSearch,
   IconSettings,
   IconShield,
@@ -63,6 +64,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
   const isPartiesActive = pathname === '/parties' || pathname.startsWith('/parties/');
   const isDocumentsActive = pathname === '/documents' || pathname.startsWith('/documents/');
   const isFinanceActive = pathname === '/finance' || pathname.startsWith('/finance/');
+  const isReportsActive = pathname === '/reports' || pathname.startsWith('/reports/');
   const isSecurityActive = pathname === '/settings/security';
   const isReferenceActive = pathname === '/settings/reference';
 
@@ -170,6 +172,16 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
               >
                 <IconWallet className={`w-5 h-5 shrink-0 ${isFinanceActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
                 <span>الحسابات</span>
+              </Link>
+
+              <Link
+                href="/reports"
+                data-testid="nav-link-reports"
+                aria-current={isReportsActive ? 'page' : undefined}
+                className={navItemClass(isReportsActive)}
+              >
+                <IconPrint className={`w-5 h-5 shrink-0 ${isReportsActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <span>التقارير والطباعة</span>
               </Link>
 
               <Link

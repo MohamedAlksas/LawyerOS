@@ -21,8 +21,8 @@ const PAGE_SECURITY_HEADERS = [
 const NO_STORE_HEADER = [{ key: 'Cache-Control', value: 'private, no-store' }];
 
 const NO_STORE_PATHS = [
-  // Preserve /api/documents/:id/content route-level Cache-Control ('private, no-store, max-age=0' on 200 downloads, 'private, no-store' on errors).
-  '/api/:path((?!documents/[^/]+/content$).*)',
+  // Preserve /api/documents/:id/content and /api/exports/:id/download route-level Cache-Control ('private, no-store, max-age=0' on 200 downloads, 'private, no-store' on errors).
+  '/api/:path((?!documents/[^/]+/content$|exports/[^/]+/download$).*)',
   '/',
   '/today',
   '/agenda',
@@ -39,6 +39,8 @@ const NO_STORE_PATHS = [
   '/documents/:path*',
   '/finance',
   '/finance/:path*',
+  '/reports',
+  '/reports/:path*',
   '/hearings',
   '/hearings/:path*',
   '/search',
@@ -50,7 +52,7 @@ const NO_STORE_PATHS = [
 
 const DEFAULT_DENY_NO_STORE_SOURCES = [
   '/',
-  '/:path((?!_next/static/|icons/|fonts/|manifest\\.webmanifest$|offline\\.html$|sw\\.js$|api/documents/[^/]+/content$).*)',
+  '/:path((?!_next/static/|icons/|fonts/|manifest\\.webmanifest$|offline\\.html$|sw\\.js$|api/documents/[^/]+/content$|api/exports/[^/]+/download$).*)',
 ];
 
 const SW_NO_CACHE_HEADERS = [{ key: 'Cache-Control', value: 'no-cache' }];
@@ -58,11 +60,12 @@ const SW_NO_CACHE_HEADERS = [{ key: 'Cache-Control', value: 'no-cache' }];
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   reactStrictMode: true,
+  serverExternalPackages: ['playwright-core', 'playwright', '@playwright/test'],
   async headers() {
     return [
       { source: '/(.*)', headers: SECURITY_HEADERS },
       {
-        source: '/:path((?!api/documents/[^/]+/content$).*)',
+        source: '/:path((?!api/documents/[^/]+/content$|api/exports/[^/]+/download$).*)',
         headers: PAGE_SECURITY_HEADERS,
       },
       { source: '/sw.js', headers: SW_NO_CACHE_HEADERS },

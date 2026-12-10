@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { isWorkerDispatchDisabled, redactErrorMessage, validateStartupEnv } from '@/lib/env';
+import { cleanupExpiredExports, runExportWorkerTick } from '@/modules/operations/export-service';
 import { runReminderWorkerTick } from './reminder-worker';
 
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
@@ -36,7 +37,8 @@ process.on('uncaughtException', (error) => {
 async function withTimeout(
   promise: Promise<unknown>,
   timeoutMs: number,
-  onTimeout: () => void
+  onTimeout: () => void,
+  unref = true
 ): Promise<boolean> {
   let guardTimer: NodeJS.Timeout | undefined;
   let timedOut = false;
@@ -49,7 +51,7 @@ async function withTimeout(
           onTimeout();
           resolve();
         }, timeoutMs);
-        guardTimer.unref();
+        if (unref) guardTimer.unref();
       }),
     ]);
   } finally {
@@ -87,11 +89,28 @@ async function main() {
           `[ReminderWorker] tick workerId=${workerId} restoreMode=${result.restoreMode} claimed=${result.claimedCount} delivered=${result.deliveredCount} cancelled=${result.cancelledCount} failed=${result.failedCount}\n`
         );
       }
+      if (!stopping) {
+        const exportResult = await runExportWorkerTick({ workerId });
+        if (exportResult.claimedCount > 0 || exportResult.failedCount > 0) {
+          process.stdout.write(
+            `[ExportWorker] tick claimed=${exportResult.claimedCount} succeeded=${exportResult.succeededCount} failed=${exportResult.failedCount}\n`
+          );
+        }
+        if (!stopping) {
+          const cleanupResult = await cleanupExpiredExports();
+          if (cleanupResult.expiredCount > 0 || cleanupResult.deletedFilesCount > 0) {
+            process.stdout.write(
+              `[ExportCleanup] expired=${cleanupResult.expiredCount} deletedFiles=${cleanupResult.deletedFilesCount} sweptTemp=${cleanupResult.sweptTempCount}\n`
+            );
+          }
+        }
+      }
     } catch (error) {
       const redacted = redactErrorMessage(error);
       process.stderr.write(`[ReminderWorker] tick error: ${redacted}\n`);
       try {
         const now = new Date();
+        const currentRestoreMode = isWorkerDispatchDisabled();
         await getPrismaClient().workerHeartbeat.upsert({
           where: { id: 'reminder-worker' },
           create: {
@@ -100,14 +119,14 @@ async function main() {
             lastPollAt: now,
             lastErrorAt: now,
             lastError: redacted,
-            restoreMode,
+            restoreMode: currentRestoreMode,
           },
           update: {
             workerId,
             lastPollAt: now,
             lastErrorAt: now,
             lastError: redacted,
-            restoreMode,
+            restoreMode: currentRestoreMode,
           },
         });
       } catch {
@@ -146,7 +165,7 @@ async function main() {
         process.stderr.write(
           `[ReminderWorker] shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms waiting for active tick; forcing disconnect.\n`
         );
-      });
+      }, false);
       if (tickTimedOut) timedOut = true;
     }
 
@@ -157,7 +176,8 @@ async function main() {
         process.stderr.write(
           `[ReminderWorker] database disconnect timed out after ${DISCONNECT_TIMEOUT_MS}ms; exiting.\n`
         );
-      }
+      },
+      false
     );
     if (disconnectTimedOut) timedOut = true;
 

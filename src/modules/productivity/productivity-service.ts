@@ -1100,8 +1100,8 @@ export async function listAgenda(
   const params = parseOrThrow(listAgendaSchema, rawParams, 'معاملات عرض الأجندة غير صالحة.');
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   const cairoToday = getCairoTodayDateString(opts?.now);
-  const anchorDate = params.anchorDate ?? cairoToday;
   const view: AgendaView = params.view ?? 'list';
+  const anchorDate = view === 'today' ? cairoToday : (params.anchorDate ?? cairoToday);
   const { rangeStart, rangeEnd } = getDateWindow(view, anchorDate);
 
   const rangeStartUtc = parseCalendarDateToUtcDate(rangeStart)!;

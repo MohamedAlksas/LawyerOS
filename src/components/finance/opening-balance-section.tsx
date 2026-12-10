@@ -69,7 +69,12 @@ export function OpeningBalanceSection({
   const [description, setDescription] = useState('');
   const [ownerReviewConfirmed, setOwnerReviewConfirmed] = useState(false);
 
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessageRaw] = useState<string | null>(null);
+  const [errorSeq, setErrorSeq] = useState(0);
+  const setErrorMessage = (msg: string | null) => {
+    setErrorMessageRaw(msg);
+    if (msg) setErrorSeq((s) => s + 1);
+  };
   const [sessionExpired, setSessionExpired] = useState(false);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -117,10 +122,10 @@ export function OpeningBalanceSection({
   }, [onDirtyChange, onPendingChange]);
 
   useEffect(() => {
-    if (errorMessage) {
+    if (errorMessage && errorSeq > 0) {
       errorAlertRef.current?.focus();
     }
-  }, [errorMessage]);
+  }, [errorMessage, errorSeq]);
 
   const [prevDefaultMatterId, setPrevDefaultMatterId] = useState(effectiveDefaultMatterId);
   if (effectiveDefaultMatterId !== prevDefaultMatterId) {
@@ -512,7 +517,7 @@ export function OpeningBalanceSection({
             id="open-desc"
             data-testid="opening-desc-input"
             type="text"
-            maxLength={250}
+            maxLength={500}
             disabled={isSubmitting || frozenPayload !== null}
             value={description}
             onChange={(e) => {

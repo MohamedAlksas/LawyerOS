@@ -3,7 +3,7 @@
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
-import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
+import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { ConfirmModal } from '@/components/confirm-modal';
 import {
   AccessibleDialog,
@@ -88,6 +88,7 @@ export function MatterDetailClient({
   deadlinesError,
 }: MatterDetailClientProps) {
   const router = useRouter();
+  const canLeavePage = useCanLeavePage();
   const [matter, setMatter] = useState<MatterDTO>(initialMatter);
   // U8: router.refresh() supplies a newly confirmed aggregate. Replace the
   // optimistic local copy with it instead of keeping the first server render.
@@ -364,6 +365,7 @@ export function MatterDetailClient({
   const switchMatterTab = (
     nextTab: 'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
   ) => {
+    if (nextTab === activeTab) return;
     if (
       isAssocSubmitting ||
       isSubmittingParty ||
@@ -374,6 +376,9 @@ export function MatterDetailClient({
       Boolean(pendingLifecycleOp)
     ) {
       setActionError('يرجى إتمام أو حسم العملية النشطة أو المجمّدة قبل الانتقال إلى تبويب آخر.');
+      return;
+    }
+    if (!canLeavePage()) {
       return;
     }
     setActiveTab(nextTab);
@@ -689,7 +694,7 @@ export function MatterDetailClient({
           partyId: selectedPartyId,
           role: selectedPartyRole,
           isPrimaryContact: selectedPartyRole === 'CLIENT' && isPrimaryContact,
-          billingEnabled: false,
+          billingEnabled: selectedPartyRole === 'CLIENT',
           notes: partyNotes.trim() || null,
         },
         description: 'ربط طرف بالملف',
@@ -1651,6 +1656,13 @@ export function MatterDetailClient({
               >
                 <span>أرشفة الملف</span>
               </button>
+              <Link
+                href={`/reports?reportType=MATTER_SUMMARY&matterId=${encodeURIComponent(matter.id)}`}
+                data-testid="matter-export-report-link"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white hover:bg-[#E9F2F5] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#14566B]/40 transition-colors min-h-[44px]"
+              >
+                <span>تصدير / طباعة</span>
+              </Link>
               <Link
                 href={`/matters/${matter.id}/edit`}
                 data-testid="edit-matter-button"

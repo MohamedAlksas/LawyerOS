@@ -51,7 +51,7 @@ export function normalizeArabicText(input: string): string {
  * 2. Strips spaces, dashes, parentheses, plus signs, and other non-digit characters.
  * 3. Canonicalizes Egyptian prefixes:
  *    - Leading `0020` -> `0`
- *    - Leading `20` (when followed by 9+ digits) -> `0`
+ *    - Leading `20` (when followed by 8+ digits) -> `0`
  * Preserves leading zeros.
  */
 export function normalizePhone(input: string | null | undefined): string {
@@ -69,9 +69,7 @@ export function normalizePhone(input: string | null | undefined): string {
     digits = rest.startsWith('0') ? rest : '0' + rest;
   } else if (digits.startsWith('20') && digits.length >= 10) {
     const rest = digits.slice(2);
-    if (rest.length >= 8) {
-      digits = rest.startsWith('0') ? rest : '0' + rest;
-    }
+    digits = rest.startsWith('0') ? rest : '0' + rest;
   }
   return digits;
 }

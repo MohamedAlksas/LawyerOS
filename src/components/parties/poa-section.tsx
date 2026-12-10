@@ -635,7 +635,7 @@ export function PoaSection({
                       <span>مكتب التوثيق: </span>
                       <span className="font-medium text-[#172A35]">{poa.notarizationOffice}</span>
                       {poa.issueDate && (
-                        <span className="mr-3">
+                        <span className="ms-3">
                           تاريخ الإصدار: {formatCairoDateOnly(poa.issueDate)}
                         </span>
                       )}
@@ -654,7 +654,7 @@ export function PoaSection({
                         type="button"
                         onClick={() => openForm(poa)}
                         disabled={isFormOpen}
-                        className="mr-2 min-h-[44px] px-2 text-sm font-semibold text-[#14566B] rounded-[6px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        className="ms-2 min-h-[44px] px-2 text-sm font-semibold text-[#14566B] rounded-[6px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                       >
                         تعديل التوكيل
                       </button>

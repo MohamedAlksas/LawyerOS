@@ -24,7 +24,7 @@ function sanitizeAuditValue(value: unknown, seen: WeakSet<object>): unknown {
   if (typeof value === 'number') {
     return Number.isFinite(value) ? value : null;
   }
-  if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+  if (Buffer.isBuffer(value) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
     return '[REDACTED_BINARY]';
   }
   if (typeof value === 'function' || typeof value === 'symbol') {
@@ -156,7 +156,8 @@ function sanitizeAuditRecord(
 
       // Keep only the identity document type (and deletion flag when deleting) in audit history.
       if (normalizedKey === 'identity' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
-        const idObj = value as Record<string, unknown>;
+        const idObj =
+          value instanceof Map ? Object.fromEntries(value.entries()) : (value as Record<string, unknown>);
         sanitized[key] = {
           identificationType: sanitizeAuditValue(idObj.identificationType, seen),
           ...(typeof idObj.deleted === 'boolean' ? { deleted: idObj.deleted } : {}),

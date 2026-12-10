@@ -1,0 +1,867 @@
+'use client';
+
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatCairoInstantArabic } from '@/lib/cairo-date';
+import { formatEgpPiastres } from '@/lib/egp-money';
+import type {
+  ExportFormat,
+  ExportJobDTO,
+  ExportJobStatus,
+  ExportReportType,
+  ReportPreviewDTO,
+} from '@/modules/operations/export-types';
+import {
+  IconCheck,
+  IconClock,
+  IconDocument,
+  IconPrint,
+  IconRefresh,
+  IconWarning,
+} from '@/components/stitch-icons';
+
+interface MatterOption {
+  id: string;
+  fileCode: string;
+  title: string;
+}
+
+interface CourtOption {
+  id: string;
+  nameAr: string;
+}
+
+interface PartyOption {
+  id: string;
+  name: string;
+}
+
+interface ReceiptOption {
+  id: string;
+  receiptNumber: string;
+  payerName: string;
+  amountPiastres: string;
+}
+
+export interface ReportsWorkspaceProps {
+  actorName: string;
+  defaultWeekStart: string;
+  defaultWeekEnd: string;
+  initialReportType: ExportReportType;
+  initialDateFrom: string;
+  initialDateTo: string;
+  initialMatterId: string;
+  initialCourtId: string;
+  initialPartyId: string;
+  initialReceiptId: string;
+  matters: MatterOption[];
+  courts: CourtOption[];
+  parties: PartyOption[];
+  receipts: ReceiptOption[];
+  initialJobs: ExportJobDTO[];
+}
+
+const REPORT_TYPE_OPTIONS: Array<{
+  value: ExportReportType;
+  label: string;
+  description: string;
+  formats: ExportFormat[];
+}> = [
+  {
+    value: 'HEARING_LIST',
+    label: 'كشف الجلسات',
+    description: 'قائمة الجلسات خلال فترة محددة مع المحاكم والموكلين ومواقع الملفات الورقية.',
+    formats: ['PDF', 'CSV'],
+  },
+  {
+    value: 'MATTER_SUMMARY',
+    label: 'ملخص القضية',
+    description: 'بيانات الملف والأطراف والجلسات والمواعيد والملخص المالي والمستندات.',
+    formats: ['PDF', 'CSV'],
+  },
+  {
+    value: 'ADMINISTRATIVE_RECEIPT',
+    label: 'إيصال سداد إداري',
+    description: 'نسخة طباعة للإيصال الإداري المتسلسل (ليس فاتورة ضريبية معتمدة).',
+    formats: ['PDF'],
+  },
+  {
+    value: 'CLIENT_STATEMENT',
+    label: 'كشف حساب موكل',
+    description: 'أرصدة الأتعاب والمصاريف وأمانات الموكل منفصلة مع سجل الحركات.',
+    formats: ['PDF', 'CSV'],
+  },
+  {
+    value: 'MATTER_ARCHIVE_ZIP',
+    label: 'أرشيف القضية الخاص (ZIP)',
+    description: 'حزمة مضغوطة تضم ملخص القضية PDF وملفات CSV والمستندات المعتمدة الجاهزة فقط.',
+    formats: ['ZIP'],
+  },
+];
+
+const STATUS_BADGE: Record<
+  ExportJobStatus,
+  { label: string; className: string; icon: 'clock' | 'check' | 'warn' }
+> = {
+  QUEUED: {
+    label: 'في الانتظار',
+    className: 'bg-slate-100 text-slate-800 border-slate-300',
+    icon: 'clock',
+  },
+  GENERATING: {
+    label: 'جاري التجهيز',
+    className: 'bg-amber-50 text-amber-900 border-amber-300',
+    icon: 'clock',
+  },
+  READY: {
+    label: 'جاهز للتحميل',
+    className: 'bg-emerald-50 text-emerald-900 border-emerald-300',
+    icon: 'check',
+  },
+  FAILED: {
+    label: 'فشل التجهيز',
+    className: 'bg-red-50 text-[#A4262C] border-red-300',
+    icon: 'warn',
+  },
+  EXPIRED: {
+    label: 'منتهي الصلاحية',
+    className: 'bg-slate-100 text-slate-700 border-slate-300',
+    icon: 'warn',
+  },
+  CANCELLED: {
+    label: 'ملغى',
+    className: 'bg-slate-100 text-slate-700 border-slate-300',
+    icon: 'warn',
+  },
+};
+
+function generateClientIdempotencyKey(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `exp-${crypto.randomUUID()}`;
+  }
+  return `exp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function ReportsWorkspace({
+  actorName,
+  defaultWeekStart,
+  defaultWeekEnd,
+  initialReportType,
+  initialDateFrom,
+  initialDateTo,
+  initialMatterId,
+  initialCourtId,
+  initialPartyId,
+  initialReceiptId,
+  matters,
+  courts,
+  parties,
+  receipts,
+  initialJobs,
+}: ReportsWorkspaceProps) {
+  const [reportType, setReportType] = useState<ExportReportType>(initialReportType);
+  const [hearingDateFrom, setHearingDateFrom] = useState<string>(
+    initialReportType === 'HEARING_LIST' ? initialDateFrom || defaultWeekStart : defaultWeekStart
+  );
+  const [hearingDateTo, setHearingDateTo] = useState<string>(
+    initialReportType === 'HEARING_LIST' ? initialDateTo || defaultWeekEnd : defaultWeekEnd
+  );
+  const [statementDateFrom, setStatementDateFrom] = useState<string>(
+    initialReportType === 'CLIENT_STATEMENT' ? initialDateFrom : ''
+  );
+  const [statementDateTo, setStatementDateTo] = useState<string>(
+    initialReportType === 'CLIENT_STATEMENT' ? initialDateTo : ''
+  );
+  const [matterId, setMatterId] = useState<string>(initialMatterId);
+  const [courtId, setCourtId] = useState<string>(initialCourtId);
+  const [partyId, setPartyId] = useState<string>(initialPartyId);
+  const [receiptId, setReceiptId] = useState<string>(initialReceiptId);
+  const [includeFinancialDetails, setIncludeFinancialDetails] = useState<boolean>(true);
+  const [includeDocuments, setIncludeDocuments] = useState<boolean>(true);
+
+  const dateFrom = reportType === 'HEARING_LIST' ? hearingDateFrom : statementDateFrom;
+  const dateTo = reportType === 'HEARING_LIST' ? hearingDateTo : statementDateTo;
+  const setDateFrom = (val: string) => {
+    if (reportType === 'HEARING_LIST') setHearingDateFrom(val);
+    else setStatementDateFrom(val);
+  };
+  const setDateTo = (val: string) => {
+    if (reportType === 'HEARING_LIST') setHearingDateTo(val);
+    else setStatementDateTo(val);
+  };
+
+  const [preview, setPreview] = useState<ReportPreviewDTO | null>(null);
+  const [isPreviewLoading, setIsPreviewLoading] = useState<boolean>(false);
+  const [isRequestingExport, setIsRequestingExport] = useState<boolean>(false);
+  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [jobs, setJobs] = useState<ExportJobDTO[]>(initialJobs);
+
+  const pendingKeysRef = useRef<Map<string, string>>(new Map());
+
+  const activeReportConfig = useMemo(
+    () => REPORT_TYPE_OPTIONS.find((opt) => opt.value === reportType) ?? REPORT_TYPE_OPTIONS[0]!,
+    [reportType]
+  );
+
+  const scopePayload = useMemo(() => {
+    switch (reportType) {
+      case 'HEARING_LIST':
+        return {
+          reportType,
+          ...(hearingDateFrom ? { dateFrom: hearingDateFrom } : {}),
+          ...(hearingDateTo ? { dateTo: hearingDateTo } : {}),
+          ...(matterId ? { matterId } : {}),
+          ...(courtId ? { courtId } : {}),
+        };
+      case 'MATTER_SUMMARY':
+      case 'MATTER_ARCHIVE_ZIP':
+        return {
+          reportType,
+          ...(matterId ? { matterId } : {}),
+          includeFinancialDetails,
+          includeDocuments,
+        };
+      case 'ADMINISTRATIVE_RECEIPT':
+        return {
+          reportType,
+          ...(receiptId ? { receiptId } : {}),
+        };
+      case 'CLIENT_STATEMENT':
+        return {
+          reportType,
+          ...(statementDateFrom ? { dateFrom: statementDateFrom } : {}),
+          ...(statementDateTo ? { dateTo: statementDateTo } : {}),
+          ...(matterId ? { matterId } : {}),
+          ...(partyId ? { partyId } : {}),
+        };
+    }
+  }, [
+    reportType,
+    hearingDateFrom,
+    hearingDateTo,
+    statementDateFrom,
+    statementDateTo,
+    matterId,
+    courtId,
+    partyId,
+    receiptId,
+    includeFinancialDetails,
+    includeDocuments,
+  ]);
+
+  const scopeSignature = useMemo(() => JSON.stringify(scopePayload), [scopePayload]);
+
+  const refreshJobs = useCallback(async () => {
+    try {
+      const res = await fetch('/api/exports?limit=25', { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.success && Array.isArray(data.jobs)) {
+        setJobs(data.jobs);
+      }
+    } catch {
+      // Keep current list on transient polling error
+    }
+  }, []);
+
+  const hasActiveJobs = useMemo(
+    () => jobs.some((j) => j.status === 'QUEUED' || j.status === 'GENERATING'),
+    [jobs]
+  );
+
+  useEffect(() => {
+    if (!hasActiveJobs) return;
+    const timer = setInterval(() => {
+      void refreshJobs();
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [hasActiveJobs, refreshJobs]);
+
+  const handlePreview = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsPreviewLoading(true);
+    try {
+      const res = await fetch('/api/reports/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(scopePayload),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setPreview(null);
+        setErrorMessage(json?.error || 'تعذر تحميل معاينة التقرير.');
+        return;
+      }
+      setPreview(json.preview);
+      setStatusMessage('تم تحديث المعاينة بنجاح.');
+    } catch {
+      setErrorMessage('تعذر الاتصال بالخادم أثناء تحميل المعاينة.');
+    } finally {
+      setIsPreviewLoading(false);
+    }
+  };
+
+  const handleRequestExport = async (format: ExportFormat) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setIsRequestingExport(true);
+
+    const cacheKey = `${format}:${scopeSignature}`;
+    let idempotencyKey = pendingKeysRef.current.get(cacheKey);
+    if (!idempotencyKey) {
+      idempotencyKey = generateClientIdempotencyKey();
+      pendingKeysRef.current.set(cacheKey, idempotencyKey);
+    }
+
+    try {
+      const res = await fetch('/api/exports', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...scopePayload,
+          format,
+          idempotencyKey,
+        }),
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success || !json.job) {
+        setErrorMessage(json?.error || 'تعذر إنشاء طلب التصدير.');
+        return;
+      }
+
+      pendingKeysRef.current.delete(cacheKey);
+      setStatusMessage(`تم إرسال طلب التصدير (${format}) وجاري التجهيز.`);
+      await refreshJobs();
+    } catch {
+      setErrorMessage('فشل الاتصال أثناء إرسال طلب التصدير. يمكنك إعادة المحاولة بأمان.');
+    } finally {
+      setIsRequestingExport(false);
+    }
+  };
+
+  const handleRetryJob = async (jobId: string) => {
+    setErrorMessage(null);
+    setStatusMessage(null);
+    setRetryingJobId(jobId);
+    try {
+      const res = await fetch(`/api/exports/${encodeURIComponent(jobId)}/retry`, {
+        method: 'POST',
+      });
+      const json = await res.json().catch(() => null);
+      if (!res.ok || !json?.success) {
+        setErrorMessage(json?.error || 'تعذر إعادة محاولة التصدير.');
+        return;
+      }
+      setStatusMessage('تمت إعادة جدولة طلب التصدير.');
+      await refreshJobs();
+    } catch {
+      setErrorMessage('تعذر الاتصال بالخادم لإعادة المحاولة.');
+    } finally {
+      setRetryingJobId(null);
+    }
+  };
+
+  const showDateRange = reportType === 'HEARING_LIST' || reportType === 'CLIENT_STATEMENT';
+  const showMatterPicker =
+    reportType === 'MATTER_SUMMARY' ||
+    reportType === 'MATTER_ARCHIVE_ZIP' ||
+    reportType === 'CLIENT_STATEMENT' ||
+    reportType === 'HEARING_LIST';
+  const showCourtPicker = reportType === 'HEARING_LIST';
+  const showPartyPicker = reportType === 'CLIENT_STATEMENT';
+  const showReceiptPicker = reportType === 'ADMINISTRATIVE_RECEIPT';
+  const showOptionalToggles =
+    reportType === 'MATTER_SUMMARY' || reportType === 'MATTER_ARCHIVE_ZIP';
+  return (
+    <div className="space-y-6 max-w-6xl mx-auto" data-testid="reports-workspace">
+      <header className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 sm:p-6 flex flex-wrap items-start justify-between gap-4">
+        <div className="space-y-1">
+          <div className="inline-flex items-center gap-2 text-xs font-bold text-[#14566B] bg-[#E9F2F5] px-2.5 py-1 rounded-[4px]">
+            <IconPrint className="w-4 h-4" />
+            <span>S13 — التقارير والطباعة والتصدير الخاص</span>
+          </div>
+          <h1 className="text-xl sm:text-2xl font-bold text-[#172A35]">
+            مركز التقارير والطباعة العربية
+          </h1>
+          <p className="text-sm text-[#4D606A]">
+            معاينة وتوليد ملفات PDF العربية وتصديرات CSV وملفات أرشيف القضايا الخاصة (تنتهي صلاحية
+            التنزيل بعد 24 ساعة).
+          </p>
+        </div>
+        <div className="text-xs text-[#4D606A] bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px] px-3 py-2">
+          <div>المستخدم الحالي: {actorName}</div>
+          <div>حفظ الملفات على الجهاز الشخصي فقط — لا تخزين محلي سري</div>
+        </div>
+      </header>
+
+      {errorMessage && (
+        <div
+          role="alert"
+          data-testid="reports-error-banner"
+          className="p-3.5 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-semibold flex items-center gap-2"
+        >
+          <IconWarning className="w-5 h-5 shrink-0" />
+          <span>{errorMessage}</span>
+        </div>
+      )}
+
+      {statusMessage && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="reports-status-banner"
+          className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[6px] text-sm font-semibold flex items-center gap-2"
+        >
+          <IconCheck className="w-5 h-5 shrink-0" />
+          <span>{statusMessage}</span>
+        </div>
+      )}
+
+      <section
+        aria-label="إعدادات التقرير والفلاتر"
+        className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 sm:p-6 space-y-5"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          {REPORT_TYPE_OPTIONS.map((opt) => {
+            const active = reportType === opt.value;
+            return (
+              <button
+                key={opt.value}
+                type="button"
+                data-testid={`report-type-${opt.value}`}
+                aria-pressed={active}
+                onClick={() => {
+                  setReportType(opt.value);
+                  setPreview(null);
+                  setErrorMessage(null);
+                }}
+                className={`text-right p-3 rounded-[6px] border transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+                  active
+                    ? 'bg-[#E9F2F5] border-[#14566B] text-[#14566B]'
+                    : 'bg-white border-[#D5DFE3] text-[#172A35] hover:bg-[#F4F6F7]'
+                }`}
+              >
+                <div className="font-bold text-sm">{opt.label}</div>
+                <div className="text-xs text-[#4D606A] mt-1 line-clamp-2">{opt.description}</div>
+              </button>
+            );
+          })}
+        </div>
+
+        <form onSubmit={handlePreview} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            {showDateRange && (
+              <>
+                <label className="block space-y-1 text-sm">
+                  <span className="font-semibold text-[#172A35]">من تاريخ</span>
+                  <input
+                    type="date"
+                    data-testid="filter-date-from"
+                    value={dateFrom}
+                    onChange={(e) => setDateFrom(e.target.value)}
+                    className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  />
+                </label>
+                <label className="block space-y-1 text-sm">
+                  <span className="font-semibold text-[#172A35]">إلى تاريخ</span>
+                  <input
+                    type="date"
+                    data-testid="filter-date-to"
+                    value={dateTo}
+                    onChange={(e) => setDateTo(e.target.value)}
+                    className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  />
+                </label>
+              </>
+            )}
+
+            {showMatterPicker && (
+              <label className="block space-y-1 text-sm">
+                <span className="font-semibold text-[#172A35]">
+                  القضية{' '}
+                  {reportType === 'MATTER_SUMMARY' || reportType === 'MATTER_ARCHIVE_ZIP'
+                    ? '(مطلوب)'
+                    : '(اختياري)'}
+                </span>
+                <select
+                  data-testid="filter-matter-id"
+                  value={matterId}
+                  onChange={(e) => setMatterId(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                >
+                  <option value="">— اختر القضية —</option>
+                  {matters.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.fileCode} — {m.title}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {showCourtPicker && (
+              <label className="block space-y-1 text-sm">
+                <span className="font-semibold text-[#172A35]">المحكمة (اختياري)</span>
+                <select
+                  data-testid="filter-court-id"
+                  value={courtId}
+                  onChange={(e) => setCourtId(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                >
+                  <option value="">كل المحاكم</option>
+                  {courts.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.nameAr}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {showPartyPicker && (
+              <label className="block space-y-1 text-sm">
+                <span className="font-semibold text-[#172A35]">الموكل (اختياري)</span>
+                <select
+                  data-testid="filter-party-id"
+                  value={partyId}
+                  onChange={(e) => setPartyId(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                >
+                  <option value="">— اختر الموكل —</option>
+                  {parties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+
+            {showReceiptPicker && (
+              <label className="block space-y-1 text-sm sm:col-span-2">
+                <span className="font-semibold text-[#172A35]">الإيصال الإداري (مطلوب)</span>
+                <select
+                  data-testid="filter-receipt-id"
+                  value={receiptId}
+                  onChange={(e) => setReceiptId(e.target.value)}
+                  className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                >
+                  <option value="">— اختر الإيصال —</option>
+                  {receipts.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.receiptNumber} — {r.payerName} (
+                      {formatEgpPiastres(r.amountPiastres, { showZeroDecimals: true })})
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+
+          {showOptionalToggles && (
+            <div className="flex flex-wrap gap-4 pt-1">
+              <label className="inline-flex items-center gap-2 text-sm text-[#172A35] min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={includeFinancialDetails}
+                  onChange={(e) => setIncludeFinancialDetails(e.target.checked)}
+                  className="w-4 h-4 accent-[#14566B]"
+                />
+                <span>تضمين الملخص المالي</span>
+              </label>
+              <label className="inline-flex items-center gap-2 text-sm text-[#172A35] min-h-[44px]">
+                <input
+                  type="checkbox"
+                  checked={includeDocuments}
+                  onChange={(e) => setIncludeDocuments(e.target.checked)}
+                  className="w-4 h-4 accent-[#14566B]"
+                />
+                <span>تضمين قائمة المستندات</span>
+              </label>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2.5 pt-2">
+            <button
+              type="submit"
+              data-testid="preview-report-button"
+              disabled={isPreviewLoading}
+              className="px-4 py-2.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-bold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            >
+              <IconDocument className="w-4 h-4 text-[#14566B]" />
+              <span>{isPreviewLoading ? 'جاري المعاينة...' : 'معاينة التقرير'}</span>
+            </button>
+
+            {activeReportConfig.formats.map((fmt) => (
+              <button
+                key={fmt}
+                type="button"
+                data-testid={`export-request-${fmt}`}
+                disabled={isRequestingExport}
+                onClick={() => void handleRequestExport(fmt)}
+                className="px-4 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+              >
+                <IconPrint className="w-4 h-4" />
+                <span>تصدير {fmt}</span>
+              </button>
+            ))}
+          </div>
+        </form>
+      </section>
+      {preview && (
+        <section
+          aria-label="معاينة التقرير"
+          data-testid="report-preview-panel"
+          className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 sm:p-6 space-y-4"
+        >
+          <div className="border-b border-[#D5DFE3] pb-3 flex flex-wrap justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-[#172A35]">{preview.meta.titleAr}</h2>
+              <p className="text-xs text-[#4D606A]">{preview.meta.office.officeName}</p>
+            </div>
+            <div className="text-xs text-[#4D606A] space-y-0.5">
+              <div>مُعد التقرير: {preview.meta.generatedByName}</div>
+              <div>وقت الإنشاء: {preview.meta.generatedAtArabic}</div>
+              <div>النطاق: {preview.meta.filterSummary}</div>
+            </div>
+          </div>
+
+          <div className="p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-[6px] text-xs font-semibold">
+            {preview.privacyNotice}
+          </div>
+
+          {preview.data.kind === 'HEARING_LIST' && (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm border-collapse">
+                <thead>
+                  <tr className="bg-[#F4F6F7] text-[#172A35]">
+                    <th className="p-2 border border-[#D5DFE3] text-right">التاريخ</th>
+                    <th className="p-2 border border-[#D5DFE3] text-right">الوقت</th>
+                    <th className="p-2 border border-[#D5DFE3] text-right">الملف</th>
+                    <th className="p-2 border border-[#D5DFE3] text-right">الموكل</th>
+                    <th className="p-2 border border-[#D5DFE3] text-right">المحكمة / الرقم</th>
+                    <th className="p-2 border border-[#D5DFE3] text-right">الملف الورقي</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {preview.data.rows.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-4 text-center text-[#4D606A] border border-[#D5DFE3]">
+                        لا توجد جلسات مطابقة للفلاتر المحددة.
+                      </td>
+                    </tr>
+                  ) : (
+                    preview.data.rows.map((r) => (
+                      <tr key={r.hearingId}>
+                        <td className="p-2 border border-[#D5DFE3]">{r.hearingDateArabic}</td>
+                        <td className="p-2 border border-[#D5DFE3]">{r.hearingTimeDisplay}</td>
+                        <td className="p-2 border border-[#D5DFE3]">
+                          <bdi dir="ltr">{r.matterFileCode}</bdi> — {r.matterTitle}
+                        </td>
+                        <td className="p-2 border border-[#D5DFE3]">{r.clientNames}</td>
+                        <td className="p-2 border border-[#D5DFE3]">
+                          {r.courtName} (<bdi dir="ltr">{r.caseNumberLabel}</bdi>)
+                        </td>
+                        <td className="p-2 border border-[#D5DFE3]">
+                          {r.paperLocationName ?? 'غير محدد'}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {preview.data.kind === 'ADMINISTRATIVE_RECEIPT' && (
+            <div className="space-y-3">
+              <div className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-sm font-bold">
+                {preview.data.receipt.administrativeNotice}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+                <div className="p-3 bg-[#F4F6F7] rounded-[6px]">
+                  <div className="text-xs text-[#4D606A]">رقم الإيصال</div>
+                  <div className="font-bold">
+                    <bdi dir="ltr">{preview.data.receipt.receiptNumber}</bdi>
+                  </div>
+                </div>
+                <div className="p-3 bg-[#F4F6F7] rounded-[6px]">
+                  <div className="text-xs text-[#4D606A]">الدافع</div>
+                  <div className="font-bold">{preview.data.receipt.payerName}</div>
+                </div>
+                <div className="p-3 bg-[#F4F6F7] rounded-[6px]">
+                  <div className="text-xs text-[#4D606A]">المبلغ</div>
+                  <div className="font-bold">
+                    <bdi dir="ltr">
+                      {formatEgpPiastres(preview.data.receipt.amountPiastres, {
+                        showZeroDecimals: true,
+                      })}
+                    </bdi>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {preview.data.kind === 'CLIENT_STATEMENT' && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
+              <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px]">
+                <div className="text-xs text-[#4D606A]">الأتعاب المستحقة</div>
+                <div className="font-bold text-base">
+                  <bdi dir="ltr">
+                    {formatEgpPiastres(preview.data.statement.feesDuePiastres, {
+                      showZeroDecimals: true,
+                    })}
+                  </bdi>
+                </div>
+              </div>
+              <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px]">
+                <div className="text-xs text-[#4D606A]">مصاريف القضايا المستحقة</div>
+                <div className="font-bold text-base">
+                  <bdi dir="ltr">
+                    {formatEgpPiastres(preview.data.statement.expensesDuePiastres, {
+                      showZeroDecimals: true,
+                    })}
+                  </bdi>
+                </div>
+              </div>
+              <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px]">
+                <div className="text-xs text-[#4D606A]">رصيد أمانات الموكل المتاح</div>
+                <div className="font-bold text-base">
+                  <bdi dir="ltr">
+                    {formatEgpPiastres(preview.data.statement.advanceAvailablePiastres, {
+                      showZeroDecimals: true,
+                    })}
+                  </bdi>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {preview.data.kind === 'MATTER_SUMMARY' && (
+            <div className="text-sm space-y-2">
+              <div className="font-bold">
+                <bdi dir="ltr">{preview.data.matter.fileCode}</bdi> — {preview.data.matter.title}
+              </div>
+              <div className="text-xs text-[#4D606A]">
+                الجلسات: {preview.data.hearings.length} | المواعيد: {preview.data.deadlines.length} |
+                المهام: {preview.data.tasks.length} | المستندات: {preview.data.documents.length}
+              </div>
+            </div>
+          )}
+
+          {preview.data.kind === 'MATTER_ARCHIVE_ZIP' && (
+            <div className="text-sm space-y-2">
+              <div className="font-bold">
+                أرشيف القضية <bdi dir="ltr">{preview.data.summary.matter.fileCode}</bdi>
+              </div>
+              <div className="text-xs text-[#4D606A]">
+                المستندات الجاهزة المضمنة في الحزمة: {preview.data.readyDocuments.length}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+
+      <section
+        aria-label="سجل طلبات التصدير"
+        data-testid="export-jobs-section"
+        className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 sm:p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-lg font-bold text-[#172A35]">سجل وطابور التصدير الخاص</h2>
+          <button
+            type="button"
+            data-testid="refresh-export-jobs-button"
+            onClick={() => void refreshJobs()}
+            className="px-3 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-xs font-bold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+          >
+            <IconRefresh className="w-4 h-4 text-[#14566B]" />
+            <span>تحديث الحالة</span>
+          </button>
+        </div>
+
+        {jobs.length === 0 ? (
+          <div className="p-6 text-center text-sm text-[#4D606A] border border-dashed border-[#D5DFE3] rounded-[6px]">
+            لا توجد طلبات تصدير مسجلة حتى الآن.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {jobs.map((job) => {
+              const effectiveStatus: ExportJobStatus =
+                job.status === 'READY' && !job.downloadAvailable ? 'EXPIRED' : job.status;
+              const badge = STATUS_BADGE[effectiveStatus];
+              return (
+                <article
+                  key={job.id}
+                  data-testid={`export-job-card-${job.id}`}
+                  className="border border-[#D5DFE3] rounded-[6px] p-3.5 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        data-testid={`export-job-status-${job.id}`}
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-bold border rounded-[4px] ${badge.className}`}
+                      >
+                        {badge.icon === 'check' && <IconCheck className="w-3.5 h-3.5" />}
+                        {badge.icon === 'clock' && <IconClock className="w-3.5 h-3.5" />}
+                        {badge.icon === 'warn' && <IconWarning className="w-3.5 h-3.5" />}
+                        <span>{badge.label}</span>
+                      </span>
+                      <span className="font-bold text-sm text-[#172A35]">
+                        {REPORT_TYPE_OPTIONS.find((o) => o.value === job.reportType)?.label ??
+                          job.reportType}{' '}
+                        (<bdi dir="ltr">{job.format}</bdi>)
+                      </span>
+                    </div>
+                    <div className="text-xs text-[#4D606A] break-words">{job.filterSummary}</div>
+                    {job.lastError && (
+                      <div className="text-xs text-[#A4262C] font-semibold" role="alert">
+                        سبب الفشل: {job.lastError}
+                      </div>
+                    )}
+                    {job.expiresAt && effectiveStatus === 'READY' && (
+                      <div className="text-xs text-[#4D606A]">
+                        متاح للتحميل لمدة 24 ساعة — ينتهي في:{' '}
+                        <span>{formatCairoInstantArabic(job.expiresAt)}</span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    {effectiveStatus === 'READY' && job.downloadAvailable && (
+                      <a
+                        href={`/api/exports/${encodeURIComponent(job.id)}/download`}
+                        data-testid={`export-download-link-${job.id}`}
+                        className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                      >
+                        <IconDocument className="w-4 h-4" />
+                        <span>تحميل الملف ({job.format})</span>
+                      </a>
+                    )}
+                    {(effectiveStatus === 'FAILED' || effectiveStatus === 'EXPIRED') && (
+                      <button
+                        type="button"
+                        data-testid={`export-retry-button-${job.id}`}
+                        disabled={retryingJobId === job.id}
+                        onClick={() => void handleRetryJob(job.id)}
+                        className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-xs font-bold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      >
+                        <IconRefresh className="w-4 h-4 text-[#14566B]" />
+                        <span>
+                          {retryingJobId === job.id ? 'جاري الإعادة...' : 'إعادة المحاولة'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useCallback } from 'react';
+import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
 import { ConfirmModal } from '@/components/confirm-modal';
@@ -177,6 +177,14 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
     if (sessionMutationRef.current) return;
     setConfirmSessionAction({ kind: 'revokeOne', sessionId });
   };
+
+  useEffect(() => {
+    if (!showRegenModal || !newCodes) return;
+    const frameId = requestAnimationFrame(() => {
+      dismissCodesButtonRef.current?.focus();
+    });
+    return () => cancelAnimationFrame(frameId);
+  }, [showRegenModal, newCodes]);
 
   const handleRevokeOthers = () => {
     if (sessionMutationRef.current) return;
@@ -406,9 +414,6 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
         ariaDescribedBy="regen-dialog-desc"
         initialFocusRef={newCodes ? dismissCodesButtonRef : passwordInputRef}
         returnFocusRef={triggerButtonRef}
-        overlayClassName={`fixed inset-0 z-50 bg-black/60 lo-animate-fade-in ${
-          newCodes ? 'print:bg-white' : 'print:hidden'
-        }`}
         contentClassName="w-full max-w-md bg-white rounded-lg shadow-xl border border-[#D5DFE3] p-5 sm:p-6 space-y-4 text-right"
       >
         <div className="flex items-center justify-between pb-2 border-b border-[#D5DFE3]">
@@ -451,6 +456,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                 ref={passwordInputRef}
                 id="currentPassword"
                 type="password"
+                autoComplete="current-password"
                 required
                 autoFocus={!newCodes}
                 disabled={isRegeneratingCodes}

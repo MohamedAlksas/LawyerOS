@@ -14,6 +14,7 @@ import {
   IconDocument,
   IconFolder,
   IconLogout,
+  IconPrint,
   IconSearch,
   IconSettings,
   IconShield,
@@ -107,6 +108,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const isPartiesActive = pathname === '/parties' || pathname.startsWith('/parties/');
   const isDocumentsActive = pathname === '/documents' || pathname.startsWith('/documents/');
   const isFinanceActive = pathname === '/finance' || pathname.startsWith('/finance/');
+  const isReportsActive = pathname === '/reports' || pathname.startsWith('/reports/');
   const isSecurityActive = pathname === '/settings/security';
   const isReferenceActive = pathname === '/settings/reference';
 
@@ -323,6 +325,17 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                 >
                   <IconWallet className="w-5 h-5 shrink-0" />
                   <span>الحسابات</span>
+                </Link>
+
+                <Link
+                  href="/reports"
+                  data-testid="nav-link-reports"
+                  aria-current={isReportsActive ? 'page' : undefined}
+                  onNavigate={handleNavigateClose}
+                  className={navItemClass(isReportsActive)}
+                >
+                  <IconPrint className="w-5 h-5 shrink-0" />
+                  <span>التقارير والطباعة</span>
                 </Link>
 
                 <Link

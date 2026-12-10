@@ -787,10 +787,14 @@ describe('Audit fixes unit regressions', () => {
       const pageSecRule = rules.find((r) =>
         r.headers.some((h) => h.key === 'X-Frame-Options' && h.value === 'DENY')
       );
-      expect(pageSecRule?.source).toBe('/:path((?!api/documents/[^/]+/content$).*)');
+      expect(pageSecRule?.source).toBe(
+        '/:path((?!api/documents/[^/]+/content$|api/exports/[^/]+/download$).*)'
+      );
 
       const apiNoStoreRule = rules.find((r) => r.source.startsWith('/api/:path'));
-      expect(apiNoStoreRule?.source).toBe('/api/:path((?!documents/[^/]+/content$).*)');
+      expect(apiNoStoreRule?.source).toBe(
+        '/api/:path((?!documents/[^/]+/content$|exports/[^/]+/download$).*)'
+      );
     });
 
     it('returns 405 with no-store, DENY, and Allow: GET for HEAD and mutating methods on document content route', () => {

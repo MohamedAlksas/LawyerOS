@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { normalizeArabicText } from '@/lib/normalization';
 import { MAX_SEARCH_PAGE } from '@/lib/search-params';
 
 const MAX_SEARCH_OFFSET = MAX_SEARCH_PAGE * 100;
@@ -477,8 +478,12 @@ export function hasCompleteProceedingRegistration(proceeding: {
   registerType?: string | null;
   courtId?: string | null;
 }): boolean {
-  return [proceeding.numberText, proceeding.yearLabel, proceeding.registerType, proceeding.courtId]
-    .every((value) => Boolean(value?.trim()));
+  return (
+    Boolean(proceeding.courtId?.trim()) &&
+    [proceeding.numberText, proceeding.yearLabel, proceeding.registerType].every((value) =>
+      Boolean(normalizeArabicText(value ?? ''))
+    )
+  );
 }
 
 export function validateStrictCalendarDate(val: string): boolean {

@@ -8,6 +8,8 @@ import {
   unregisterModalLayer,
 } from '@/components/productivity/productivity-ui-types';
 
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
 export const AccessibleDialogTitle = Dialog.Title;
 export const AccessibleDialogDescription = Dialog.Description;
 
@@ -26,6 +28,7 @@ export interface AccessibleDialogProps {
   ariaDescribedBy?: string;
   initialFocusRef?: React.RefObject<HTMLElement | null>;
   returnFocusRef?: React.RefObject<HTMLElement | null>;
+  shouldRestoreFocusRef?: React.RefObject<boolean>;
   overlayClassName?: string;
   contentClassName?: string;
   children: React.ReactNode;
@@ -46,6 +49,7 @@ export function AccessibleDialog({
   ariaDescribedBy,
   initialFocusRef,
   returnFocusRef,
+  shouldRestoreFocusRef,
   overlayClassName,
   contentClassName,
   children,
@@ -53,7 +57,7 @@ export function AccessibleDialog({
   const contentRef = useRef<HTMLDivElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isOpen) return;
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
     const layerId = Symbol('accessible-dialog');
@@ -92,11 +96,6 @@ export function AccessibleDialog({
     >
       <Dialog.Portal container={portalContainer}>
         <Dialog.Overlay
-          onClick={() => {
-            if (allowBackdropDismiss && !isSubmitting) {
-              onClose();
-            }
-          }}
           className={
             overlayClassName ??
             'fixed inset-0 z-50 bg-black/50 backdrop-blur-xs print:hidden lo-animate-fade-in'
@@ -121,6 +120,10 @@ export function AccessibleDialog({
             }
           }}
           onCloseAutoFocus={(e) => {
+            if (shouldRestoreFocusRef?.current === false) {
+              e.preventDefault();
+              return;
+            }
             const preferred = returnFocusRef?.current ?? null;
             const fallback = previouslyFocusedRef.current;
             const target = isFocusableElement(preferred)

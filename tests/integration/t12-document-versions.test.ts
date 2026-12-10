@@ -3729,6 +3729,7 @@ describe('T12 Integration Tests: Document Versions, Paper Originals, Links, Sear
       now,
       gracePeriodMs: 60_000,
       actor: owner,
+      includeChecksums: true,
     });
     expect(reconcileRes.skipped).toBe(false);
     expect(reconcileRes.expiredAttemptCount).toBe(1);

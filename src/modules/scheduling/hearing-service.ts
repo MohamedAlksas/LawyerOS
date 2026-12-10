@@ -11,6 +11,7 @@ import {
 import { claimIdempotencyKey, completeIdempotencyKey, resolveConcurrentIdempotency, runWithIdempotencyRetry } from '@/lib/idempotency';
 import {
   cancelSourceReminderJobs,
+  cancelSourceReminderJobsBatch,
   enqueueSourceReminderJob,
   listEnabledRulesForEventType,
 } from '@/modules/reminders/reminder-outbox';
@@ -448,9 +449,9 @@ export async function scheduleHearing(
   }
 
   const normTime = validateAndNormalizeHearingTime(input.hearingTime);
-  const purpose = input.purpose || input.hearingPurpose || null;
-  const courtHall = input.courtHall || input.locationRoom || null;
-  const rollNumber = input.rollNumber || null;
+  const purpose = (input.purpose ?? input.hearingPurpose)?.trim() || null;
+  const courtHall = (input.courtHall ?? input.locationRoom)?.trim() || null;
+  const rollNumber = input.rollNumber?.trim() || null;
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   const intent = {
     proceedingId: input.proceedingId, hearingDate: input.hearingDate, hearingTime: normTime, courtHall, purpose, rollNumber,
@@ -1244,12 +1245,20 @@ export async function rescheduleHearing(
 
     // Pre-acquire reminder_rule (FOR SHARE) in canonical order before any job_run (FOR UPDATE)
     const enabledHearingRules = await listEnabledRulesForEventType(tx, 'HEARING');
-    const enabledTaskRules = changedTasks.some((t) => t.dueDate !== null)
-      ? await listEnabledRulesForEventType(tx, 'TASK')
-      : undefined;
+    const enabledTaskRules =
+      changedTasks.length > 0
+        ? await listEnabledRulesForEventType(tx, 'TASK')
+        : undefined;
+
+    if (changedTasks.length > 0) {
+      await cancelSourceReminderJobsBatch(
+        tx,
+        'Task',
+        changedTasks.map((c) => c.taskId)
+      );
+    }
 
     for (const changed of changedTasks) {
-      await cancelSourceReminderJobs(tx, 'Task', changed.taskId);
       if (changed.dueDate && changed.updatedTask) {
         await enqueueSourceReminderJob(
           tx,

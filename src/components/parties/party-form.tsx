@@ -69,10 +69,11 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
   const additionalPhonesError =
     fieldErrors.additionalPhones ??
     Object.entries(fieldErrors).find(([key]) => key.startsWith('additionalPhones.'))?.[1];
+  const [bypassLeaveGuard, setBypassLeaveGuard] = useState(false);
   const dirty = name !== (party?.name ?? '') || kind !== (party?.kind ?? 'PERSON') ||
     primaryPhone !== (party?.primaryPhone ?? '') || additionalPhones !== (party?.additionalPhones?.join(', ') ?? '') ||
     email !== (party?.email ?? '') || address !== (party?.address ?? '') || notes !== (party?.notes ?? '') || hasIdentity;
-  useLeaveGuard((dirty && duplicateWarnings.length === 0) || Boolean(pending), isSubmitting);
+  useLeaveGuard(!bypassLeaveGuard && ((dirty && duplicateWarnings.length === 0) || Boolean(pending)), isSubmitting);
   useIsomorphicLayoutEffect(() => {
     if (!draft.isCurrent()) return;
     if (savedRef.current || !dirty) editable.clear();
@@ -128,9 +129,17 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
       errors.notes = 'الملاحظات طويلة جداً (الحد الأقصى 2000 حرف).';
     }
 
-    if (!isEdit && hasIdentity && identityNumber.trim()) {
+    if (hasIdentity && identityNumber.trim()) {
       if (identityNumber.trim().length > 50) {
         errors.identityNumber = 'رقم وثيقة الهوية لا يجب أن يتجاوز 50 حرفاً.';
+      } else if (identificationType === 'NATIONAL_ID') {
+        const normalizedId = identityNumber
+          .trim()
+          .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+          .replace(/[\s-]+/g, '');
+        if (!/^\d{14}$/.test(normalizedId)) {
+          errors.identityNumber = 'الرقم القومي المصري يجب أن يتكون من 14 رقماً.';
+        }
       }
     }
 
@@ -212,6 +221,14 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         ) {
           setPending(null);
           draft.clear();
+        } else if (result.code === 'IDEMPOTENCY_PAYLOAD_MISMATCH' && payload.identity) {
+          setPending({
+            ...payload,
+            identity: {
+              identificationType: payload.identity.identificationType,
+              number: '',
+            },
+          });
         }
         if (result.code === 'CONCURRENCY_CONFLICT') {
           setHasConcurrencyConflict(true);
@@ -306,9 +323,10 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
   };
 
   const handleReloadLatest = () => {
+    setBypassLeaveGuard(true);
     draft.clear();
     editable.clear();
-    window.location.reload();
+    window.setTimeout(() => window.location.reload(), 0);
   };
 
   return (
@@ -377,7 +395,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                     <div>
                       <span className="font-bold">{dup.name}</span>
                       {dup.primaryPhone && (
-                        <span className="mr-2 text-amber-800 font-mono">
+                        <span className="ms-2 text-amber-800 font-mono">
                           (هاتف: <bdi dir="ltr">{dup.primaryPhone}</bdi>)
                         </span>
                       )}
@@ -865,6 +883,12 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                 id="pending-identity-number"
                 type="text"
                 value={identityNumber}
+                aria-invalid={Boolean(fieldErrors.identityNumber || fieldErrors['identity.number'])}
+                aria-describedby={
+                  fieldErrors.identityNumber || fieldErrors['identity.number']
+                    ? 'pending-identity-number-error'
+                    : undefined
+                }
                 onChange={(e) => {
                   setIdentityNumber(e.target.value);
                   if (fieldErrors.identityNumber || fieldErrors['identity.number']) {
@@ -880,6 +904,11 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                 placeholder="29001011234567"
                 className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right font-mono"
               />
+              {(fieldErrors.identityNumber || fieldErrors['identity.number']) && (
+                <p id="pending-identity-number-error" role="alert" className="text-xs text-[#A4262C] mt-1 font-medium">
+                  {fieldErrors.identityNumber ?? fieldErrors['identity.number']}
+                </p>
+              )}
             </div>
           )}
         </div>

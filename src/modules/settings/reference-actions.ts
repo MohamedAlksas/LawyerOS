@@ -113,9 +113,13 @@ function handleActionError(error: unknown): ActionResult<never> {
   };
 }
 
-function safeRevalidatePath(path: string): void {
+function safeRevalidatePath(path: string, type?: 'page' | 'layout'): void {
   try {
-    revalidatePath(path);
+    if (type) {
+      revalidatePath(path, type);
+    } else {
+      revalidatePath(path);
+    }
   } catch {
     // Ignore outside Next.js request context (e.g. unit/integration tests)
   }
@@ -138,6 +142,9 @@ export async function updateOfficeSettingsAction(
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await updateOfficeSettings(actor, input);
     safeRevalidatePath('/settings/reference');
+    safeRevalidatePath('/matters', 'layout');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/today');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -164,7 +171,8 @@ export async function createReferenceItemAction(
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await createReferenceItem(actor, input);
     safeRevalidatePath('/settings/reference');
-    safeRevalidatePath('/matters');
+    safeRevalidatePath('/matters', 'layout');
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -178,7 +186,8 @@ export async function updateReferenceItemAction(
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await updateReferenceItem(actor, input);
     safeRevalidatePath('/settings/reference');
-    safeRevalidatePath('/matters');
+    safeRevalidatePath('/matters', 'layout');
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);

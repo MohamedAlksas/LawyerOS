@@ -371,6 +371,7 @@ export function ReferenceSettingsClient({
           officePendingRef.current = null;
           setOfficePending(false);
           setOfficeConflictPending(true);
+          setOfficeIdempotencyKey(generateClientRequestId('off'));
           setOfficeError(
             'تعارض في التعديل المتزامن: تم تحديث بيانات المكتب من مستخدم أو نافذة أخرى. مسودتك محفوظة؛ يمكنك استعراض وتحديث بأحدث بيانات من الخادم واعتمادها قبل إعادة التعديل.'
           );
@@ -2055,25 +2056,26 @@ export function ReferenceSettingsClient({
                   </label>
                 </div>
 
-                <div className="flex justify-end gap-2 pt-3 border-t border-[#E8EEF1]">
-                  <button
-                    type="button"
-                    onClick={handleCloseEditModal}
-                    data-testid="modal-cancel-button"
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
-                  >
-                    إلغاء
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={!canWriteSettings || isSavingEditItem || isReconcilingEditItem || editItemPending || editItemConflictPending || !editItemName.trim()}
-                    data-testid="save-edit-reference-item-button"
-                    className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
-                  >
-                    {isSavingEditItem ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
-                  </button>
-                </div>
               </fieldset>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#E8EEF1]">
+                <button
+                  type="button"
+                  onClick={handleCloseEditModal}
+                  data-testid="modal-cancel-button"
+                  className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                >
+                  إلغاء
+                </button>
+                <button
+                  type="submit"
+                  disabled={!canWriteSettings || isSavingEditItem || isReconcilingEditItem || editItemPending || editItemConflictPending || !editItemName.trim()}
+                  data-testid="save-edit-reference-item-button"
+                  className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
+                >
+                  {isSavingEditItem ? 'جارٍ الحفظ...' : 'حفظ التعديلات'}
+                </button>
+              </div>
             </form>
         </AccessibleDialog>
       )}

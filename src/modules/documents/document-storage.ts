@@ -536,7 +536,7 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
         await handle.close();
         handle = null;
 
-        await fs.promises.rename(tempPartPath, targetPath);
+        await linkReadyTempFile(tempPartPath, targetPath);
 
         return {
           bytesWritten,
@@ -797,8 +797,12 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
       try {
         const st = await fs.promises.lstat(targetPath);
         return !st.isSymbolicLink() && st.isFile();
-      } catch {
-        return false;
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
+          return false;
+        }
+        throw err;
       }
     },
 
@@ -808,8 +812,12 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
         const st = await fs.promises.lstat(targetPath);
         if (st.isSymbolicLink() || !st.isFile()) return null;
         return { sizeBytes: st.size };
-      } catch {
-        return null;
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP') {
+          return null;
+        }
+        throw err;
       }
     },
 

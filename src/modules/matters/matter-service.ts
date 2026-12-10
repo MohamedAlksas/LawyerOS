@@ -213,17 +213,17 @@ async function validateActiveReferenceUnderLock(
   let isActive: boolean | null = null;
   if (type === 'COURT') {
     const rows = await tx.$queryRaw<Array<{ isActive: boolean }>>`
-      SELECT "isActive" FROM "court" WHERE "id" = ${id} FOR UPDATE;
+      SELECT "isActive" FROM "court" WHERE "id" = ${id} FOR SHARE;
     `;
     isActive = rows[0]?.isActive ?? null;
   } else if (type === 'PRACTICE_AREA') {
     const rows = await tx.$queryRaw<Array<{ isActive: boolean }>>`
-      SELECT "isActive" FROM "practice_area" WHERE "id" = ${id} FOR UPDATE;
+      SELECT "isActive" FROM "practice_area" WHERE "id" = ${id} FOR SHARE;
     `;
     isActive = rows[0]?.isActive ?? null;
   } else if (type === 'STORAGE_LOCATION') {
     const rows = await tx.$queryRaw<Array<{ isActive: boolean }>>`
-      SELECT "isActive" FROM "storage_location" WHERE "id" = ${id} FOR UPDATE;
+      SELECT "isActive" FROM "storage_location" WHERE "id" = ${id} FOR SHARE;
     `;
     isActive = rows[0]?.isActive ?? null;
   }
@@ -325,11 +325,19 @@ function resolveDefaultCapacityText(capacityText?: string | null, legalCapacity?
 }
 
 async function querySimilarProceedingRows(tx: Prisma.TransactionClient, params: FindSimilarProceedingsParams) {
-  const normNumber = normalizeArabicDigits(stripBidiMarks(params.numberText).trim()).toLowerCase();
-  const normYear = normalizeArabicDigits(stripBidiMarks(params.yearLabel ?? '').trim()).toLowerCase();
+  const normNumber =
+    normalizeArabicText(params.numberText) ||
+    normalizeArabicDigits(stripBidiMarks(params.numberText).trim()).toLowerCase();
+  const normYear =
+    normalizeArabicText(params.yearLabel ?? '') ||
+    normalizeArabicDigits(stripBidiMarks(params.yearLabel ?? '').trim()).toLowerCase();
   const registerType = normalizeArabicText(params.registerType ?? '');
   const normCircuit = normalizeArabicText(params.circuit ?? '');
-  const normalizedYear = Prisma.sql`COALESCE(p."yearNormalized", lower(trim(translate(p."yearLabel", '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789'))))`;
+  const normalizedYear = Prisma.sql`COALESCE(p."yearNormalized", btrim(lower(regexp_replace(
+    translate(regexp_replace(coalesce(p."yearLabel", ''), '[ً-ٰٟـ\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]', '', 'g'),
+      '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹أإآٱةىئؤ', '01234567890123456789ااااهييو'),
+    '[[:space:]]+', ' ', 'g'
+  ))))`;
   const yearMatches = normYear ? Prisma.sql`${normalizedYear} = ${normYear}` : Prisma.sql`FALSE`;
   const directMatch = normYear && registerType && normCircuit
     ? Prisma.sql`(${yearMatches}
@@ -375,7 +383,11 @@ async function querySimilarProceedingRows(tx: Prisma.TransactionClient, params: 
       AND (
         p."numberNormalized" = ${normNumber}
         OR (p."numberNormalized" IS NULL AND
-            trim(translate(p."numberText", '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹', '01234567890123456789')) = ${normNumber})
+            btrim(lower(regexp_replace(
+              translate(regexp_replace(coalesce(p."numberText", ''), '[ً-ٰٟـ\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]', '', 'g'),
+                '٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹أإآٱةىئؤ', '01234567890123456789ااااهييو'),
+              '[[:space:]]+', ' ', 'g'
+            ))) = ${normNumber})
       )
       ${exclude}
     ORDER BY "directMatch" DESC, "yearMatches" DESC, p."createdAt" DESC, p."id" ASC
@@ -1518,6 +1530,10 @@ export async function updateMatterParty(
         }
       }
 
+      if (input.role === 'CLIENT' && existing.billingEnabled && input.billingEnabled === false) {
+        await assertNoClientFinancialObligations(tx, input.id);
+      }
+
       const nextVersion = existing.version + 1;
 
       const updated = await tx.matterParty.update({
@@ -1895,10 +1911,14 @@ export async function addProceeding(
       const filingDateVal = parseCalendarDateToUtc(input.filingDate);
 
       const normNumber = input.numberText?.trim()
-        ? normalizeArabicDigits(stripBidiMarks(input.numberText).trim()).toLowerCase() || null
+        ? normalizeArabicText(input.numberText) ||
+          normalizeArabicDigits(stripBidiMarks(input.numberText).trim()).toLowerCase() ||
+          null
         : null;
       const normYear = input.yearLabel?.trim()
-        ? normalizeArabicDigits(stripBidiMarks(input.yearLabel).trim()).toLowerCase() || null
+        ? normalizeArabicText(input.yearLabel) ||
+          normalizeArabicDigits(stripBidiMarks(input.yearLabel).trim()).toLowerCase() ||
+          null
         : null;
       const normRegisterType = input.registerType?.trim()
         ? normalizeArabicText(input.registerType.trim()) || null
@@ -2204,12 +2224,16 @@ export async function updateProceeding(
       const filingDateVal = input.filingDate !== undefined ? parseCalendarDateToUtc(input.filingDate) : undefined;
       const normNumber = input.numberText !== undefined
         ? (effectiveNumberText
-            ? normalizeArabicDigits(stripBidiMarks(effectiveNumberText).trim()).toLowerCase() || null
+            ? normalizeArabicText(effectiveNumberText) ||
+              normalizeArabicDigits(stripBidiMarks(effectiveNumberText).trim()).toLowerCase() ||
+              null
             : null)
         : undefined;
       const normYear = input.yearLabel !== undefined
         ? (effectiveYearLabel
-            ? normalizeArabicDigits(stripBidiMarks(effectiveYearLabel).trim()).toLowerCase() || null
+            ? normalizeArabicText(effectiveYearLabel) ||
+              normalizeArabicDigits(stripBidiMarks(effectiveYearLabel).trim()).toLowerCase() ||
+              null
             : null)
         : undefined;
       const normRegisterType = input.registerType !== undefined
@@ -3138,12 +3162,15 @@ function linkedPartyName(query: string, includeArchived: boolean): Prisma.Matter
 }
 
 function proceedingDocketPair(query: string): Prisma.ProceedingWhereInput[] {
-  const pair = /^([^/]+)\/([^/]+)$/.exec(normalizeArabicDigits(query));
-  const number = pair?.[1].trim();
-  const year = pair?.[2].trim();
+  const cleanQuery = stripBidiMarks(query).trim();
+  const pair = /^([^/]+)\/([^/]+)$/.exec(normalizeArabicDigits(cleanQuery));
+  const rawNum = pair?.[1].trim() ?? '';
+  const rawYear = pair?.[2].trim() ?? '';
+  const number = normalizeArabicText(rawNum) || rawNum;
+  const year = normalizeArabicText(rawYear) || rawYear;
   return number && year ? [{
-    OR: [{ numberNormalized: { equals: number, mode: 'insensitive' } }, { numberText: { in: expandSearchVariants(number), mode: 'insensitive' } }],
-    AND: [{ OR: [{ yearNormalized: { equals: year, mode: 'insensitive' } }, { yearLabel: { in: expandSearchVariants(year), mode: 'insensitive' } }] }],
+    OR: [{ numberNormalized: { equals: number, mode: 'insensitive' } }, { numberText: { in: expandSearchVariants(rawNum), mode: 'insensitive' } }],
+    AND: [{ OR: [{ yearNormalized: { equals: year, mode: 'insensitive' } }, { yearLabel: { in: expandSearchVariants(rawYear), mode: 'insensitive' } }] }],
   }] : [];
 }
 
@@ -3213,8 +3240,8 @@ export async function searchMatters(
     };
   }
 
-  if (params.query && params.query.trim().length > 0) {
-    const trimmedQuery = params.query.trim();
+  if (params.query && stripBidiMarks(params.query).trim().length > 0) {
+    const trimmedQuery = stripBidiMarks(params.query).trim();
     const digitsQuery = normalizeArabicDigits(trimmedQuery);
     const normQuery = normalizeArabicText(trimmedQuery);
 
@@ -3376,14 +3403,23 @@ export async function searchMatterClients(
       if (typeof prisma.$queryRaw === 'function') {
         const escapedPhoneLike = `%${phoneNorm.replace(/[!%_]/g, '!$&')}%`;
         const additionalMatches = await prisma.$queryRaw<Array<{ id: string }>>`
-          SELECT "id"
-          FROM "party"
-          WHERE EXISTS (
-            SELECT 1
-            FROM unnest("additionalPhonesNormalized") AS ap
-            WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
-          )
-          LIMIT 500
+          SELECT p."id"
+          FROM "party" p
+          WHERE (${includeArchived} OR p."archivedAt" IS NULL)
+            AND EXISTS (
+              SELECT 1
+              FROM "matter_party" mp
+              JOIN "matter" m ON m."id" = mp."matterId"
+              WHERE mp."partyId" = p."id"
+                AND mp."role" = 'CLIENT'::"MatterPartyRole"
+                AND (${includeArchived} OR (m."archivedAt" IS NULL AND m."status" <> 'ARCHIVED'::"MatterStatus"))
+            )
+            AND EXISTS (
+              SELECT 1
+              FROM unnest(p."additionalPhonesNormalized") AS ap
+              WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
+            )
+          LIMIT 5000
         `;
         if (additionalMatches.length > 0) {
           orClauses.push({ id: { in: additionalMatches.map((m) => m.id) } });
@@ -4417,15 +4453,16 @@ export async function searchProceedings(
     where.matter = { archivedAt: null, status: { not: 'ARCHIVED' } };
   }
 
-  if (params.query && params.query.trim().length > 0) {
-    const q = params.query.trim();
+  if (params.query && stripBidiMarks(params.query).trim().length > 0) {
+    const q = stripBidiMarks(params.query).trim();
     const normDigits = normalizeArabicDigits(q);
     const normText = normalizeArabicText(q);
+    const normDocketTerm = normText || normDigits;
 
     const orClauses: Prisma.ProceedingWhereInput[] = [
       ...proceedingDocketPair(q),
-      { numberNormalized: { contains: normDigits, mode: 'insensitive' } },
-      { yearNormalized: { contains: normDigits, mode: 'insensitive' } },
+      { numberNormalized: { contains: normDocketTerm, mode: 'insensitive' } },
+      { yearNormalized: { contains: normDocketTerm, mode: 'insensitive' } },
     ];
     if (normDigits !== q) {
       orClauses.push({ numberText: { contains: q, mode: 'insensitive' } });
@@ -4690,56 +4727,62 @@ export async function unifiedSearch(
   }
 
   const prisma = getPrismaClient();
-  const query = params.query?.trim() ?? '';
+  const query = stripBidiMarks(params.query ?? '').trim();
   const searchType = params.type ?? 'ALL';
   const includeArchived = params.includeArchived ?? false;
   const limit = Math.min(Math.max(params.limit ?? 20, 1), 50);
 
-  // 1. Party where clause
-  const partyWhere: Prisma.PartyWhereInput = {};
-  if (!includeArchived) {
-    partyWhere.archivedAt = null;
-  }
-  if (query) {
-    const qDigits = normalizeArabicDigits(query);
-    const qPhone = normalizePhone(query);
-    const qText = normalizeArabicText(query);
-
-    const orClauses: Prisma.PartyWhereInput[] = [];
-    if (qText) {
-      orClauses.push({ nameNormalized: { contains: qText, mode: 'insensitive' } });
-    } else {
-      orClauses.push({ name: { contains: query, mode: 'insensitive' } });
+  // 1. Party where clause (additionalPhonesNormalized raw match is resolved inside executeUnifiedSearch on db/tx)
+  const buildPartyWhere = async (
+    db: PrismaClient | Prisma.TransactionClient
+  ): Promise<Prisma.PartyWhereInput> => {
+    const pw: Prisma.PartyWhereInput = {};
+    if (!includeArchived) {
+      pw.archivedAt = null;
     }
-    if (!/\p{L}/u.test(query)) {
-      for (const phoneTerm of Array.from(new Set([query, qDigits].filter(Boolean)))) {
-        orClauses.push({ primaryPhone: { contains: phoneTerm, mode: 'insensitive' } });
+    if (query) {
+      const qDigits = normalizeArabicDigits(query);
+      const qPhone = normalizePhone(query);
+      const qText = normalizeArabicText(query);
+
+      const orClauses: Prisma.PartyWhereInput[] = [];
+      if (qText) {
+        orClauses.push({ nameNormalized: { contains: qText, mode: 'insensitive' } });
+      } else {
+        orClauses.push({ name: { contains: query, mode: 'insensitive' } });
       }
-      for (const normPhoneTerm of Array.from(new Set([qDigits, qPhone].filter(Boolean)))) {
-        orClauses.push({ primaryPhoneNormalized: { contains: normPhoneTerm, mode: 'insensitive' } });
-      }
-      if (qPhone) {
-        orClauses.push({ additionalPhonesNormalized: { has: qPhone } });
-        if (typeof prisma.$queryRaw === 'function') {
-          const escapedPhoneLike = `%${qPhone.replace(/[!%_]/g, '!$&')}%`;
-          const additionalMatches = await prisma.$queryRaw<Array<{ id: string }>>`
-            SELECT "id"
-            FROM "party"
-            WHERE EXISTS (
-              SELECT 1
-              FROM unnest("additionalPhonesNormalized") AS ap
-              WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
-            )
-            LIMIT 500
-          `;
-          if (additionalMatches.length > 0) {
-            orClauses.push({ id: { in: additionalMatches.map((m) => m.id) } });
+      if (!/\p{L}/u.test(query)) {
+        for (const phoneTerm of Array.from(new Set([query, qDigits].filter(Boolean)))) {
+          orClauses.push({ primaryPhone: { contains: phoneTerm, mode: 'insensitive' } });
+        }
+        for (const normPhoneTerm of Array.from(new Set([qDigits, qPhone].filter(Boolean)))) {
+          orClauses.push({ primaryPhoneNormalized: { contains: normPhoneTerm, mode: 'insensitive' } });
+        }
+        if (qPhone) {
+          orClauses.push({ additionalPhonesNormalized: { has: qPhone } });
+          if (typeof db.$queryRaw === 'function') {
+            const escapedPhoneLike = `%${qPhone.replace(/[!%_]/g, '!$&')}%`;
+            const additionalMatches = await db.$queryRaw<Array<{ id: string }>>`
+              SELECT p."id"
+              FROM "party" p
+              WHERE EXISTS (
+                SELECT 1
+                FROM unnest(p."additionalPhonesNormalized") AS ap
+                WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
+              )
+              ${!includeArchived ? Prisma.sql`AND p."archivedAt" IS NULL` : Prisma.empty}
+              LIMIT 5000
+            `;
+            if (additionalMatches.length > 0) {
+              orClauses.push({ id: { in: additionalMatches.map((m) => m.id) } });
+            }
           }
         }
       }
+      pw.OR = orClauses;
     }
-    partyWhere.OR = orClauses;
-  }
+    return pw;
+  };
 
   // 2. Matter where clause
   const matterWhere: Prisma.MatterWhereInput = {};
@@ -4773,11 +4816,12 @@ export async function unifiedSearch(
   if (query) {
     const qDigits = normalizeArabicDigits(query);
     const normText = normalizeArabicText(query);
+    const normDocketTerm = normText || qDigits;
 
     const orClauses: Prisma.ProceedingWhereInput[] = [
       ...proceedingDocketPair(query),
-      { numberNormalized: { contains: qDigits, mode: 'insensitive' } },
-      { yearNormalized: { contains: qDigits, mode: 'insensitive' } },
+      { numberNormalized: { contains: normDocketTerm, mode: 'insensitive' } },
+      { yearNormalized: { contains: normDocketTerm, mode: 'insensitive' } },
     ];
     if (qDigits !== query) {
       orClauses.push({ numberText: { contains: query, mode: 'insensitive' } });
@@ -4844,6 +4888,9 @@ export async function unifiedSearch(
     if (tagCandidates.length > 0) {
       orClauses.push({ tags: { hasSome: tagCandidates } });
     }
+    if (normQuery) {
+      orClauses.push({ tagsNormalized: { has: normQuery } });
+    }
     if (validateStrictCalendarDate(qDigits)) {
       const parsedDate = parseCalendarDateToUtc(qDigits);
       if (parsedDate) {
@@ -4864,6 +4911,7 @@ export async function unifiedSearch(
   }
 
   const executeUnifiedSearch = async (db: PrismaClient | Prisma.TransactionClient) => {
+    const partyWhere = await buildPartyWhere(db);
     // Always compute accurate counts for all categories regardless of active tab
     const [partiesCount, mattersCount, proceedingsCount, documentsCount] = await Promise.all([
       db.party.count({ where: partyWhere }),

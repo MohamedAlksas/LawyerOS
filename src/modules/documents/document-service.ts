@@ -98,7 +98,7 @@ function toSafeFailureReason(err: unknown): string {
 
 const MAX_ACTIVE_PDF_CACHE_ENTRIES = 500;
 const activePdfFeaturesCache = new Map<string, boolean>();
-const inFlightFinalizeKeys = new Map<string, string>();
+const inFlightFinalizeKeys = new Map<string, { actorId: string; idemKey: string }>();
 
 function getActivePdfCacheKey(versionId: string, sha256: string): string {
   return `${versionId}:${sha256}`;
@@ -1317,7 +1317,7 @@ export async function finalizeUpload(
 
   const attemptId = attempt.id;
 
-  async function tryResolveValidatingReplay(): Promise<DocumentDTO | null> {
+  async function tryResolveValidatingReplay(): Promise<DocumentDTO | 'RETRY_CLAIM' | null> {
     const maxPolls = 8;
     const pollDelayMs = 100;
     for (let i = 0; i < maxPolls; i++) {
@@ -1359,6 +1359,14 @@ export async function finalizeUpload(
             }
           }
         }
+        if (currentAttempt?.status === 'REJECTED') {
+          throw new DocumentValidationError(
+            buildRejectedAttemptRetryMessage(currentAttempt.failureReason)
+          );
+        }
+        if (currentAttempt?.status === 'UPLOADED') {
+          return 'RETRY_CLAIM';
+        }
         break;
       }
 
@@ -1370,8 +1378,9 @@ export async function finalizeUpload(
   }
 
   async function throwValidatingConflict(): Promise<never> {
+    const inFlight = inFlightFinalizeKeys.get(attemptId);
     const sameKeyInFlight =
-      inFlightFinalizeKeys.get(attemptId) === idemKey ||
+      (inFlight?.actorId === actor.id && inFlight?.idemKey === idemKey) ||
       Boolean(
         await db.idempotencyRecord.findUnique({
           where: {
@@ -1396,54 +1405,85 @@ export async function finalizeUpload(
 
   if (attempt.status === 'VALIDATING') {
     const replayedDoc = await tryResolveValidatingReplay();
-    if (replayedDoc) {
+    if (replayedDoc && replayedDoc !== 'RETRY_CLAIM') {
       return replayedDoc;
     }
-    return await throwValidatingConflict();
-  }
-
-  if (attempt.status === 'EXPIRED' || attempt.expiresAt.getTime() <= now.getTime()) {
-    await closeOpenAttempt(db, storage, attempt, {
-      status: 'EXPIRED',
-      failureReason: EXPIRED_ATTEMPT_REASON_AR,
+    if (replayedDoc !== 'RETRY_CLAIM') {
+      return await throwValidatingConflict();
+    }
+    const retryClaim = await db.uploadAttempt.updateMany({
+      where: {
+        id: attempt.id,
+        status: 'UPLOADED',
+        quarantineKey: attempt.quarantineKey,
+        expiresAt: { gt: now },
+      },
+      data: { status: 'VALIDATING' },
     });
-    throw new DocumentValidationError('انتهت صلاحية محاولة الرفع. يرجى بدء رفع جديد.');
-  }
-  if (attempt.status !== 'UPLOADED' && attempt.status !== 'FAILED') {
-    throw new DocumentValidationError(
-      'لم يكتمل رفع بيانات الملف إلى الحجر بعد (الرفع غير مكتمل).'
-    );
-  }
-
-  if (attempt.status === 'FAILED' && attempt.bytesWritten === 0) {
-    throw new DocumentValidationError(
-      'فشلت محاولة الرفع السابقة قبل كتابة أي بيانات. يرجى إعادة محاولة رفع الملف أولاً.'
-    );
-  }
-
-  // Atomically claim VALIDATING before reading quarantine bytes to eliminate TOCTOU races
-  const claimValidating = await db.uploadAttempt.updateMany({
-    where: {
-      id: attempt.id,
-      OR: [
-        { status: 'UPLOADED' },
-        { status: 'FAILED', bytesWritten: { gt: 0 } },
-      ],
-      quarantineKey: attempt.quarantineKey,
-      expiresAt: { gt: now },
-    },
-    data: { status: 'VALIDATING' },
-  });
-
-  if (claimValidating.count === 0) {
-    const replayedDoc = await tryResolveValidatingReplay();
-    if (replayedDoc) {
-      return replayedDoc;
+    if (retryClaim.count === 0) {
+      return await throwValidatingConflict();
     }
-    return await throwValidatingConflict();
+  } else {
+    if (attempt.status === 'EXPIRED' || attempt.expiresAt.getTime() <= now.getTime()) {
+      await closeOpenAttempt(db, storage, attempt, {
+        status: 'EXPIRED',
+        failureReason: EXPIRED_ATTEMPT_REASON_AR,
+      });
+      throw new DocumentValidationError('انتهت صلاحية محاولة الرفع. يرجى بدء رفع جديد.');
+    }
+    if (attempt.status !== 'UPLOADED' && attempt.status !== 'FAILED') {
+      throw new DocumentValidationError(
+        'لم يكتمل رفع بيانات الملف إلى الحجر بعد (الرفع غير مكتمل).'
+      );
+    }
+
+    if (attempt.status === 'FAILED' && attempt.bytesWritten === 0) {
+      throw new DocumentValidationError(
+        'فشلت محاولة الرفع السابقة قبل كتابة أي بيانات. يرجى إعادة محاولة رفع الملف أولاً.'
+      );
+    }
+
+    // Atomically claim VALIDATING before reading quarantine bytes to eliminate TOCTOU races
+    const claimValidating = await db.uploadAttempt.updateMany({
+      where: {
+        id: attempt.id,
+        OR: [
+          { status: 'UPLOADED' },
+          { status: 'FAILED', bytesWritten: { gt: 0 } },
+        ],
+        quarantineKey: attempt.quarantineKey,
+        expiresAt: { gt: now },
+      },
+      data: { status: 'VALIDATING' },
+    });
+
+    if (claimValidating.count === 0) {
+      const replayedDoc = await tryResolveValidatingReplay();
+      if (replayedDoc && replayedDoc !== 'RETRY_CLAIM') {
+        return replayedDoc;
+      }
+      if (replayedDoc === 'RETRY_CLAIM') {
+        const retryClaim = await db.uploadAttempt.updateMany({
+          where: {
+            id: attempt.id,
+            status: 'UPLOADED',
+            quarantineKey: attempt.quarantineKey,
+            expiresAt: { gt: now },
+          },
+          data: { status: 'VALIDATING' },
+        });
+        if (retryClaim.count > 0) {
+          // Proceed with claimed VALIDATING attempt
+        } else {
+          return await throwValidatingConflict();
+        }
+      } else {
+        return await throwValidatingConflict();
+      }
+    }
   }
 
-  inFlightFinalizeKeys.set(attemptId, idemKey);
+  inFlightFinalizeKeys.set(attemptId, { actorId: actor.id, idemKey });
 
   const isVersionUpload = attempt.documentId !== null || attempt.expectedDocumentVersion !== null;
   const documentId = attempt.documentId ?? crypto.randomUUID();
@@ -1460,7 +1500,7 @@ export async function finalizeUpload(
       );
     }
 
-    const rawBytes = await storage.readQuarantineBytes(attempt.quarantineKey, MAX_DOCUMENT_BYTES);
+    let rawBytes: Buffer | null = await storage.readQuarantineBytes(attempt.quarantineKey, MAX_DOCUMENT_BYTES);
 
     let inspected;
     try {
@@ -1470,6 +1510,7 @@ export async function finalizeUpload(
         maxBytes: MAX_DOCUMENT_BYTES,
       });
     } catch (err) {
+      rawBytes = null;
       const safeReason = toSafeFailureReason(err);
       const rejected = await db.$transaction(async (tx) => {
         const res = await tx.uploadAttempt.updateMany({
@@ -1505,7 +1546,8 @@ export async function finalizeUpload(
       throw err;
     }
 
-    if (attempt.sha256 && attempt.sha256 !== inspected.sha256) {
+    if (!attempt.sha256 || attempt.sha256 !== inspected.sha256) {
+      rawBytes = null;
       throw new DocumentValidationError('بصمة الملف الفعلي لا تطابق الملف المرفوع.');
     }
 
@@ -1514,13 +1556,13 @@ export async function finalizeUpload(
     try {
       scanPolicy = evaluateDocumentScanPolicy(options?.scanPolicyMode, now);
     } catch (err) {
-      await db.uploadAttempt
+      const reverted = await db.uploadAttempt
         .updateMany({
           where: { id: attempt.id, status: 'VALIDATING' },
           data: { status: 'UPLOADED' },
         })
-        .catch(() => {});
-      statusFinalizedOrReverted = true;
+        .catch(() => ({ count: 0 }));
+      statusFinalizedOrReverted = reverted.count > 0;
       throw err;
     }
 
@@ -1564,13 +1606,13 @@ export async function finalizeUpload(
         originalFilename: dv.originalFilename,
         createdAt: dv.createdAt.toISOString(),
       }));
-      await db.uploadAttempt
+      const reverted = await db.uploadAttempt
         .updateMany({
           where: { id: attempt.id, status: 'VALIDATING' },
           data: { status: 'UPLOADED' },
         })
-        .catch(() => {});
-      statusFinalizedOrReverted = true;
+        .catch(() => ({ count: 0 }));
+      statusFinalizedOrReverted = reverted.count > 0;
       throw new DuplicateChecksumWarningError(matches, inspected.sha256);
     }
 
@@ -1662,6 +1704,7 @@ export async function finalizeUpload(
       // Write candidate bytes before opening the DB transaction so fsync never holds row locks.
       await storage.writeReadyBytes(versionReadyKey, rawBytes);
     }
+    rawBytes = null;
 
     const txResult = await runWithIdempotencyRetry(
       async () =>
@@ -1708,7 +1751,7 @@ export async function finalizeUpload(
             ownsValidatingClaim = false;
             throw new ConcurrencyConflictError('تغيرت بيانات محاولة الرفع أثناء المعالجة.');
           }
-          if (lockedAttempt.sha256 && lockedAttempt.sha256 !== inspected.sha256) {
+          if (!lockedAttempt.sha256 || lockedAttempt.sha256 !== inspected.sha256) {
             throw new DocumentValidationError('بصمة الملف تغيرت أثناء المعالجة.');
           }
 
@@ -1874,6 +1917,9 @@ export async function finalizeUpload(
               documentDate: lockedAttempt.documentDate,
               description: lockedAttempt.description,
               tags: lockedAttempt.tags,
+              tagsNormalized: Array.from(
+                new Set(lockedAttempt.tags.map((t) => normalizeArabicText(t)).filter(Boolean))
+              ),
               originalLocation: lockedAttempt.originalLocation,
               originalPresent: lockedAttempt.originalPresent,
               sensitivity: lockedAttempt.sensitivity,
@@ -2074,7 +2120,8 @@ export async function finalizeUpload(
 
     throw err;
   } finally {
-    if (inFlightFinalizeKeys.get(attemptId) === idemKey) {
+    const inFlight = inFlightFinalizeKeys.get(attemptId);
+    if (inFlight?.actorId === actor.id && inFlight?.idemKey === idemKey) {
       inFlightFinalizeKeys.delete(attemptId);
     }
   }
@@ -2144,7 +2191,6 @@ export async function authorizeDownload(
     let effectiveDisposition: 'inline' | 'attachment' =
       requestedDisposition === 'inline' && isSafePreviewMime ? 'inline' : 'attachment';
 
-    let inspectedPdfBytes: Buffer | null = null;
     if (effectiveDisposition === 'inline' && detectedMime === 'application/pdf') {
       if (targetVersion.inlinePreviewSafe === false) {
         effectiveDisposition = 'attachment';
@@ -2157,17 +2203,22 @@ export async function authorizeDownload(
             effectiveDisposition = 'attachment';
           }
         } else {
-          inspectedPdfBytes = await openedFile.readBytesForInspection();
-          await openedFile.close().catch(() => {});
-          if (inspectedPdfBytes.byteLength !== openedFile.sizeBytes) {
+          const pdfBytes = await openedFile.readBytesForInspection();
+          if (pdfBytes.byteLength !== openedFile.sizeBytes) {
             throw new DocumentNotFoundError(
               'تعذر العثور على ملف المستند في التخزين الخاص أو عدم تطابق حجمه.'
             );
           }
-          const hasActive = hasActivePdfFeatures(inspectedPdfBytes);
+          const hasActive = hasActivePdfFeatures(pdfBytes);
           if (targetVersion.sha256) {
             setCachedActivePdfFeatures(targetVersion.id, targetVersion.sha256, hasActive);
           }
+          await db.documentVersion
+            .updateMany({
+              where: { id: targetVersion.id, inlinePreviewSafe: null },
+              data: { inlinePreviewSafe: !hasActive },
+            })
+            .catch(() => {});
           if (hasActive) {
             effectiveDisposition = 'attachment';
           }
@@ -2209,6 +2260,7 @@ export async function authorizeDownload(
         effectiveDisposition,
         targetVersion.originalFilename
       ),
+      'Accept-Ranges': 'none',
       'Cache-Control': 'private, no-store, max-age=0',
       Pragma: 'no-cache',
       'X-Content-Type-Options': 'nosniff',
@@ -2220,20 +2272,8 @@ export async function authorizeDownload(
       document: mapDocumentToDTO(doc),
       version: mapVersionToDTO(targetVersion),
       headers,
-      openStream: async () => {
-        if (inspectedPdfBytes) {
-          await openedFile.close().catch(() => {});
-          return Readable.from(inspectedPdfBytes);
-        }
-        return openedFile.createStream();
-      },
-      readBytes: async () => {
-        if (inspectedPdfBytes) {
-          await openedFile.close().catch(() => {});
-          return inspectedPdfBytes;
-        }
-        return await openedFile.readBytes();
-      },
+      openStream: async () => openedFile.createStream(),
+      readBytes: async () => await openedFile.readBytes(),
       close: () => openedFile.close(),
     };
   } catch (err) {
@@ -2438,17 +2478,19 @@ export async function getDocumentDetail(
   }
 
   const dto = mapDocumentToDTO(doc, true) as DocumentDetailDTO;
+  const seenVersionIds = new Set<string>();
   const candidatePdfVersions = [
     ...(Array.isArray(doc.versions) ? doc.versions : []),
-    ...(doc.currentVersion && (!Array.isArray(doc.versions) || !doc.versions.some((v) => v.id === doc.currentVersion?.id))
-      ? [doc.currentVersion]
-      : []),
-  ].filter(
-    (ver) =>
-      ver.detectedMime === 'application/pdf' &&
-      ver.inlinePreviewSafe == null &&
-      ver.uploadStatus === 'READY'
-  );
+    ...(doc.currentVersion ? [doc.currentVersion] : []),
+  ].filter((version) => {
+    if (seenVersionIds.has(version.id)) return false;
+    seenVersionIds.add(version.id);
+    return (
+      version.detectedMime === 'application/pdf' &&
+      version.inlinePreviewSafe == null &&
+      version.uploadStatus === 'READY'
+    );
+  });
 
   for (const cv of candidatePdfVersions) {
     let resolvedSafe: boolean | null = null;
@@ -2585,7 +2627,14 @@ export async function updateDocumentMetadata(
           ...(parsed.documentType !== undefined ? { documentType: parsed.documentType } : {}),
           ...(documentDate !== undefined ? { documentDate } : {}),
           ...(description !== undefined ? { description } : {}),
-          ...(tags !== undefined ? { tags } : {}),
+          ...(tags !== undefined
+            ? {
+                tags,
+                tagsNormalized: Array.from(
+                  new Set(tags.map((t) => normalizeArabicText(t)).filter(Boolean))
+                ),
+              }
+            : {}),
           ...(originalLocation !== undefined ? { originalLocation } : {}),
           ...(parsed.originalPresent !== undefined
             ? { originalPresent: parsed.originalPresent }
@@ -3206,16 +3255,10 @@ async function runExpiredUploadAttemptCleanup(
       { status: 'VALIDATING', updatedAt: { lte: staleValidatingCutoff } },
     ],
   };
-  const cleanupEligibilityWhere: Prisma.UploadAttemptWhereInput = {
-    OR: [
-      { status: { in: [...OPEN_UPLOAD_STATUSES, 'EXPIRED', 'REJECTED'] }, expiresAt: { lte: cutoff } },
-      { status: 'VALIDATING', updatedAt: { lte: staleValidatingCutoff } },
-    ],
-  };
 
   let skippedProtectedCount = await db.uploadAttempt.count({
     where: {
-      AND: [cleanupEligibilityWhere, protectedAttemptWhere],
+      AND: [expirableCleanupWhere, protectedAttemptWhere],
     },
   });
 
@@ -3584,7 +3627,7 @@ export async function reconcileAndCleanupDocumentStorage(
     return Boolean(versionMatch);
   }
 
-  const includeChecksums = options?.includeChecksums ?? true;
+  const includeChecksums = options?.includeChecksums ?? false;
 
   async function recordProtectedFile(zone: 'quarantine' | 'ready', key: string): Promise<void> {
     protectedKeySet.add(key);

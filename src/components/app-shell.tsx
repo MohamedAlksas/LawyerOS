@@ -306,7 +306,7 @@ export function AppShell({ children }: AppShellProps) {
   const viewLocked = sessionStatus !== 'ready' || refreshingSession;
   return (
     <>
-      <ConnectivityBanner />
+      {viewLocked && <ConnectivityBanner />}
       {viewLocked && (
         <main className="mx-auto max-w-xl space-y-3 p-6 text-[#172A35]" aria-live="polite" data-testid="protected-view-lock">
           {sessionStatus === 'expired' ? (
@@ -340,6 +340,7 @@ export function AppShell({ children }: AppShellProps) {
 
         {/* 2-4. Sticky Top Bar (Accessible Header) */}
         <div ref={topBarRef} className="sticky top-0 z-40">
+          {!viewLocked && <ConnectivityBanner />}
           <AppHeader
             onToggleDrawer={() => {
               drawerOpenerRef.current = triggerRef.current;

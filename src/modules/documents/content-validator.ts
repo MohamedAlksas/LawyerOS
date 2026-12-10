@@ -409,6 +409,8 @@ const ACTIVE_PDF_DICTIONARY_NAMES = new Set([
   '/Named',
   '/RichMediaExecute',
   '/GoToDp',
+  '/FFilter',
+  '/FDecodeParms',
 ]);
 
 function decodePdfNameToken(rawToken: string): string {
@@ -425,14 +427,26 @@ export function hasActivePdfFeatures(buffer: Buffer): boolean {
   if (!Buffer.isBuffer(buffer) || buffer.byteLength === 0) {
     return false;
   }
-  const text = buffer.toString('latin1');
-  const nameTokenRe = /\/[A-Za-z0-9#]{2,64}(?=[\x00\s/<>\[\]()%{}]|$)/g;
-  let match: RegExpExecArray | null;
-  while ((match = nameTokenRe.exec(text)) !== null) {
-    const decoded = decodePdfNameToken(match[0]);
-    if (ACTIVE_PDF_DICTIONARY_NAMES.has(decoded)) {
-      return true;
+  const CHUNK_SIZE = 256 * 1024;
+  const OVERLAP = 128;
+  const step = CHUNK_SIZE - OVERLAP;
+  const total = buffer.byteLength;
+
+  for (let start = 0; start < total; start += step) {
+    const end = Math.min(total, start + CHUNK_SIZE);
+    const text = buffer.subarray(start, end).toString('latin1');
+    const nameTokenRe =
+      end === total
+        ? /\/[A-Za-z0-9#]{2,64}(?=[\x00\s/<>\[\]()%{}]|$)/g
+        : /\/[A-Za-z0-9#]{2,64}(?=[\x00\s/<>\[\]()%{}])/g;
+    let match: RegExpExecArray | null;
+    while ((match = nameTokenRe.exec(text)) !== null) {
+      const decoded = decodePdfNameToken(match[0]);
+      if (ACTIVE_PDF_DICTIONARY_NAMES.has(decoded)) {
+        return true;
+      }
     }
+    if (end >= total) break;
   }
   return false;
 }

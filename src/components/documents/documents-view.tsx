@@ -410,7 +410,7 @@ export function DocumentsView({
     [fetchDocuments]
   );
 
-  const lastPage = Math.max(totalPages, Math.ceil(total / PAGE_SIZE), 1);
+  const lastPage = Math.min(Math.max(totalPages, Math.ceil(total / PAGE_SIZE), 1), 1000);
 
   const handleToggleUpload = () => {
     if (isUploadOpen && !canLeavePage()) return;

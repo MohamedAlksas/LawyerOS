@@ -49,7 +49,10 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
     rawAnchorDate && validateStrictCalendarDate(rawAnchorDate)
       ? rawAnchorDate
       : getCairoTodayDateString();
-  const courtId = readParam(params, 'courtId') || '';
+  const rawCourtId = readParam(params, 'courtId')?.trim() || '';
+  const courtId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawCourtId)
+    ? rawCourtId
+    : '';
   const rawType = readParam(params, 'type') || readParam(params, 'types') || '';
   const itemType: 'ALL' | AgendaItemType =
     rawType && (VALID_TYPES as readonly string[]).includes(rawType)

@@ -17,6 +17,7 @@ interface PartiesPageProps {
     query?: string | string[];
     q?: string | string[];
     kind?: string | string[];
+    limit?: string | string[];
   }>;
 }
 
@@ -46,6 +47,10 @@ export default async function PartiesPage({ searchParams }: PartiesPageProps) {
       ? rawKind
       : undefined;
 
+  const rawLimit = readParam(params, 'limit')?.trim();
+  const parsedLimit = rawLimit ? Number.parseInt(rawLimit, 10) : 20;
+  const validLimit = Number.isFinite(parsedLimit) && parsedLimit >= 1 && parsedLimit <= 100 ? parsedLimit : 20;
+
   if (params.query !== undefined || params.q !== undefined) {
     redirect(validKind ? `/parties?kind=${validKind}` : '/parties');
   }
@@ -56,7 +61,7 @@ export default async function PartiesPage({ searchParams }: PartiesPageProps) {
     initialResult = await searchParties(actor, {
       kind: validKind,
       page: 1,
-      limit: 20,
+      limit: validLimit,
     });
   } catch {
     initialError = 'تعذر تحميل بيانات الأطراف. يرجى إعادة المحاولة.';

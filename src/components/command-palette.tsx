@@ -61,7 +61,7 @@ function CommandPaletteDialog({
   const inputRef = useRef<HTMLInputElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const requestSeqRef = useRef(0);
-  const [restoreTriggerFocus, setRestoreTriggerFocus] = useState(true);
+  const shouldRestoreFocusRef = useRef(true);
 
   const [query, setQuery] = useState('');
   const [entityResults, setEntityResults] = useState<UnifiedSearchResultItem[]>([]);
@@ -97,6 +97,7 @@ function CommandPaletteDialog({
       return;
     }
 
+    setEntityResults([]);
     setIsSearching(true);
     setSearchError(null);
 
@@ -155,7 +156,7 @@ function CommandPaletteDialog({
   const selectOption = useCallback(
     (option: CommandPaletteOption) => {
       if (!canLeavePage()) return;
-      setRestoreTriggerFocus(false);
+      shouldRestoreFocusRef.current = false;
       handleClose();
       router.push(option.href);
     },
@@ -166,7 +167,7 @@ function CommandPaletteDialog({
     if (options.length === 0) {
       if (event.key === 'Enter' && query.trim().length > 0 && canLeavePage()) {
         event.preventDefault();
-        setRestoreTriggerFocus(false);
+        shouldRestoreFocusRef.current = false;
         handleClose();
         router.push('/search');
       }
@@ -211,7 +212,8 @@ function CommandPaletteDialog({
       dataTestId="command-palette-dialog"
       ariaLabel="البحث السريع والانتقال بين الشاشات"
       initialFocusRef={inputRef}
-      returnFocusRef={restoreTriggerFocus ? triggerRef : undefined}
+      returnFocusRef={triggerRef}
+      shouldRestoreFocusRef={shouldRestoreFocusRef}
       contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-2xl max-w-2xl overflow-hidden text-right p-0"
     >
       <AccessibleDialogTitle className="sr-only">
@@ -281,8 +283,8 @@ function CommandPaletteDialog({
         )}
 
         {entityOptions.length > 0 && (
-          <div className="space-y-1">
-            <div className="px-2.5 py-1 text-xs font-bold text-[#4D606A]">
+          <div role="group" aria-labelledby="cmd-group-entities" className="space-y-1">
+            <div id="cmd-group-entities" className="px-2.5 py-1 text-xs font-bold text-[#4D606A]">
               نتائج البحث المباشر
             </div>
             {entityOptions.map((opt) => {
@@ -343,8 +345,8 @@ function CommandPaletteDialog({
         )}
 
         {screenOptions.length > 0 && (
-          <div className="space-y-1">
-            <div className="px-2.5 py-1 text-xs font-bold text-[#4D606A]">
+          <div role="group" aria-labelledby="cmd-group-screens" className="space-y-1">
+            <div id="cmd-group-screens" className="px-2.5 py-1 text-xs font-bold text-[#4D606A]">
               الانتقال بين الشاشات
             </div>
             {screenOptions.map((opt) => {
@@ -390,7 +392,7 @@ function CommandPaletteDialog({
               type="button"
               onClick={() => {
                 if (!canLeavePage()) return;
-                setRestoreTriggerFocus(false);
+                shouldRestoreFocusRef.current = false;
                 handleClose();
                 router.push('/search');
               }}
