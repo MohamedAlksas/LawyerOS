@@ -135,7 +135,7 @@ export function resolveEncryptionKey(
   const trimmedEnvKeyId = process.env.PARTY_IDENTITY_KEY_ID?.trim();
   const trimmedTargetKeyId = targetKeyId?.trim();
 
-  if (overrideKey) {
+  if (overrideKey !== undefined) {
     const keyBuffer = parseKeyBuffer(overrideKey);
     const keyId = trimmedTargetKeyId || trimmedEnvKeyId || 'k_override';
     return { keyBuffer, keyId };

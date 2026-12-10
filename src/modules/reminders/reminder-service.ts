@@ -22,6 +22,7 @@ import type { Actor, Permission } from '@/modules/identity/types';
 import {
   enqueueMissingSourceReminderJobsBatch,
   ensureDefaultReminderRules,
+  listEnabledRulesForEventType,
   selectNextScheduledReminderRule,
 } from './reminder-outbox';
 import {
@@ -343,7 +344,11 @@ export function computeWorkerHealth(
   failedCount: number,
   now: Date
 ): WorkerHealthDTO {
-  const restoreMode = isWorkerDispatchDisabled() || Boolean(heartbeat?.restoreMode);
+  const isStale = Boolean(
+    heartbeat && now.getTime() - heartbeat.lastPollAt.getTime() > STALE_HEARTBEAT_MS
+  );
+  const restoreMode =
+    isWorkerDispatchDisabled() || (Boolean(heartbeat?.restoreMode) && !isStale);
   const hasNewerError = Boolean(
     heartbeat?.lastErrorAt &&
       (!heartbeat.lastSuccessAt || heartbeat.lastErrorAt.getTime() > heartbeat.lastSuccessAt.getTime())
@@ -356,7 +361,7 @@ export function computeWorkerHealth(
     status = 'FAILED';
   } else if (!heartbeat) {
     status = 'NOT_STARTED';
-  } else if (now.getTime() - heartbeat.lastPollAt.getTime() > STALE_HEARTBEAT_MS) {
+  } else if (isStale) {
     status = 'STALE';
   } else {
     status = 'HEALTHY';
@@ -808,17 +813,19 @@ export function selectRescheduledRuleForPendingJob(
     jobCreatedAt: Date;
     jobScheduledAt: Date;
     hasSentDeliveries: boolean;
+    cairoToday?: string;
   }
 ) {
-  const { jobCreatedAt, jobScheduledAt, hasSentDeliveries } = options;
+  const { jobCreatedAt, jobScheduledAt, hasSentDeliveries, cairoToday } = options;
   const next = selectNextScheduledReminderRule(eventDateYmd, remainingRules, jobCreatedAt, {
     allowElapsedFallback: false,
   });
   if (next) return next;
+  const effectiveToday = cairoToday ?? getCairoTodayDateString(jobCreatedAt);
   if (
     remainingRules.length > 0 &&
     !hasSentDeliveries &&
-    jobScheduledAt.getTime() < jobCreatedAt.getTime()
+    (jobScheduledAt.getTime() < jobCreatedAt.getTime() || eventDateYmd >= effectiveToday)
   ) {
     return selectNextScheduledReminderRule(eventDateYmd, remainingRules, jobCreatedAt, {
       allowElapsedFallback: true,
@@ -854,6 +861,26 @@ export async function retryFailedReminderJob(
         return claim.resultPayload as RetryReminderJobResultDTO;
       }
 
+      // Pre-read sourceType unlocked so we can lock reminder_rule (FOR SHARE) before job_run (FOR UPDATE)
+      const preJob = await tx.jobRun.findUnique({
+        where: { id: input.jobRunId },
+        select: { jobType: true, sourceType: true },
+      });
+      if (!preJob || preJob.jobType !== 'REMINDER_DELIVERY') {
+        throw new NotFoundError('مهمة التذكير المطلوبة غير موجودة.');
+      }
+      const preEventType: ReminderRuleDTO['eventType'] | null =
+        preJob.sourceType === 'Hearing'
+          ? 'HEARING'
+          : preJob.sourceType === 'Deadline'
+            ? 'DEADLINE'
+            : preJob.sourceType === 'Task'
+              ? 'TASK'
+              : null;
+      const lockedEnabledRules = preEventType
+        ? await listEnabledRulesForEventType(tx, preEventType)
+        : [];
+
       const [locked] = await tx.$queryRaw<
         Array<{
           id: string;
@@ -881,6 +908,23 @@ export async function retryFailedReminderJob(
         );
       }
 
+      const activeSibling = await tx.jobRun.findFirst({
+        where: {
+          jobType: 'REMINDER_DELIVERY',
+          sourceType: locked.source_type,
+          sourceId: locked.source_id,
+          sourceVersion: locked.source_version,
+          status: { in: ['PENDING', 'RUNNING'] },
+          id: { not: locked.id },
+        },
+        select: { id: true },
+      });
+      if (activeSibling) {
+        throw new UnsupportedTransitionError(
+          'توجد بالفعل مهمة تذكير نشطة أو قيد التنفيذ لهذا العنصر.'
+        );
+      }
+
       let nextScheduledAt = locked.scheduled_at;
       let nextAvailableAt = now;
       const retryEventType: ReminderRuleDTO['eventType'] | null =
@@ -896,34 +940,40 @@ export async function retryFailedReminderJob(
           [{ sourceType: locked.source_type, sourceId: locked.source_id }],
           tx
         );
-        const eventDateYmd = summaries.get(`${locked.source_type}:${locked.source_id}`)?.eventDate ?? null;
-        if (eventDateYmd) {
-          const [enabledRules, sentDeliveries] = await Promise.all([
-            tx.reminderRule.findMany({
-              where: { eventType: retryEventType, enabled: true },
-              orderBy: [{ dayOffset: 'desc' }],
-            }),
-            tx.reminderDelivery.findMany({
-              where: {
-                sourceType: locked.source_type,
-                sourceId: locked.source_id,
-                sourceVersion: locked.source_version,
-                status: 'SENT',
-              },
-              select: { ruleKey: true },
-            }),
-          ]);
-          const sentKeys = new Set(sentDeliveries.map((d) => d.ruleKey));
-          const remainingRules = enabledRules.filter((r) => !sentKeys.has(`offset_${r.dayOffset}`));
-          const retrySchedule = selectRetryScheduleForFailedJob(eventDateYmd, remainingRules, {
-            now,
-            jobScheduledAt: locked.scheduled_at,
-            jobCreatedAt: locked.created_at,
-            hasSentDeliveries: sentKeys.size > 0,
-          });
-          nextScheduledAt = retrySchedule.scheduledAt;
-          nextAvailableAt = retrySchedule.availableAt;
+        const summary = summaries.get(`${locked.source_type}:${locked.source_id}`);
+        if (!summary?.isActive || !summary.eventDate) {
+          throw new UnsupportedTransitionError(
+            'لا يمكن إعادة تشغيل التذكير لأن الحدث المرتبط لم يعد نشطاً أو بلا تاريخ.'
+          );
         }
+        const enabledRules =
+          retryEventType === preEventType
+            ? lockedEnabledRules
+            : await listEnabledRulesForEventType(tx, retryEventType);
+        const sentDeliveries = await tx.reminderDelivery.findMany({
+          where: {
+            sourceType: locked.source_type,
+            sourceId: locked.source_id,
+            sourceVersion: locked.source_version,
+            status: 'SENT',
+          },
+          select: { ruleKey: true },
+        });
+        const sentKeys = new Set(sentDeliveries.map((d) => d.ruleKey));
+        const remainingRules = enabledRules.filter((r) => !sentKeys.has(`offset_${r.dayOffset}`));
+        if (remainingRules.length === 0) {
+          throw new UnsupportedTransitionError(
+            'لا توجد سياسات تذكير مفعّلة أو متبقية لإعادة جدولة هذه المهمة.'
+          );
+        }
+        const retrySchedule = selectRetryScheduleForFailedJob(summary.eventDate, remainingRules, {
+          now,
+          jobScheduledAt: locked.scheduled_at,
+          jobCreatedAt: locked.created_at,
+          hasSentDeliveries: sentKeys.size > 0,
+        });
+        nextScheduledAt = retrySchedule.scheduledAt;
+        nextAvailableAt = retrySchedule.availableAt;
       }
 
       const updated = await tx.jobRun.update({
@@ -1118,13 +1168,24 @@ async function updatePendingReminderJobSchedule(
   tx: Prisma.TransactionClient,
   jobId: string,
   scheduledAt: Date,
-  deduplicationKey?: string
+  deduplicationKey?: string,
+  options?: { resetRetries?: boolean }
 ): Promise<number> {
   const baseData = {
     ...(deduplicationKey !== undefined ? { deduplicationKey } : {}),
     scheduledAt,
     availableAt: scheduledAt,
+    ...(options?.resetRetries
+      ? { attemptCount: 0, nextAttemptAt: null, lastError: null }
+      : {}),
   };
+  if (options?.resetRetries) {
+    const resetResult = await tx.jobRun.updateMany({
+      where: { id: jobId, status: 'PENDING' },
+      data: baseData,
+    });
+    return resetResult.count;
+  }
   const zeroAttemptResult = await tx.jobRun.updateMany({
     where: { id: jobId, status: 'PENDING', attemptCount: 0 },
     data: { ...baseData, nextAttemptAt: null },
@@ -1285,6 +1346,7 @@ async function reschedulePendingReminderJobs(
           jobCreatedAt: job.createdAt,
           jobScheduledAt: job.scheduledAt,
           hasSentDeliveries: deliveredKeys.size > 0,
+          cairoToday: getCairoTodayDateString(now),
         }
       );
       if (!nextCandidate) {
@@ -1307,6 +1369,7 @@ async function reschedulePendingReminderJobs(
         : job.deduplicationKey;
 
       if (isChained && nextChainedKey !== job.deduplicationKey) {
+        const shouldResetRetries = nextInstant.getTime() > now.getTime();
         const collision = await tx.jobRun.findUnique({
           where: { deduplicationKey: nextChainedKey },
           select: { id: true, status: true },
@@ -1315,7 +1378,9 @@ async function reschedulePendingReminderJobs(
         if (!collision) {
           await tx.$executeRaw`SAVEPOINT sp_resched_dedup`;
           try {
-            await updatePendingReminderJobSchedule(tx, job.id, nextInstant, nextChainedKey);
+            await updatePendingReminderJobSchedule(tx, job.id, nextInstant, nextChainedKey, {
+              resetRetries: shouldResetRetries,
+            });
             await tx.$executeRaw`RELEASE SAVEPOINT sp_resched_dedup`;
             handled = true;
           } catch (err) {
@@ -1337,7 +1402,9 @@ async function reschedulePendingReminderJobs(
             const updatedCollisionCount = await updatePendingReminderJobSchedule(
               tx,
               collision.id,
-              nextInstant
+              nextInstant,
+              undefined,
+              { resetRetries: shouldResetRetries }
             );
             if (updatedCollisionCount === 1) {
               await tx.jobRun.updateMany({
@@ -1358,12 +1425,16 @@ async function reschedulePendingReminderJobs(
           // otherwise ReminderWorker will later see this job as SUCCEEDED on that key and skip the future rule.
           const fallbackKey = `${nextChainedKey}_resched_${job.id}`;
           if (fallbackKey !== job.deduplicationKey) {
-            await updatePendingReminderJobSchedule(tx, job.id, nextInstant, fallbackKey);
+            await updatePendingReminderJobSchedule(tx, job.id, nextInstant, fallbackKey, {
+              resetRetries: shouldResetRetries,
+            });
           } else if (
             job.scheduledAt.getTime() !== nextInstant.getTime() ||
             job.availableAt.getTime() !== nextInstant.getTime()
           ) {
-            await updatePendingReminderJobSchedule(tx, job.id, nextInstant);
+            await updatePendingReminderJobSchedule(tx, job.id, nextInstant, undefined, {
+              resetRetries: shouldResetRetries,
+            });
           }
         }
         continue;
@@ -1493,7 +1564,7 @@ export async function updateReminderRule(
       const willBeEnabled = input.enabled ?? target.enabled;
       const enablingRule = input.enabled === true && !target.enabled;
       const dayOffsetChanged = input.dayOffset !== undefined && input.dayOffset !== target.dayOffset;
-      const timeChanged = input.reminderTime !== undefined && input.reminderTime !== target.reminderTime;
+      const timeChanged = normTime !== undefined && normTime !== target.reminderTime;
       const shouldGatherBackfill =
         willBeEnabled && (enablingRule || dayOffsetChanged || timeChanged);
 
@@ -1525,6 +1596,7 @@ export async function updateReminderRule(
         version: number;
         matter_id: string | null;
         proceeding_id: string | null;
+        hearing_id: string | null;
         deadline_id: string | null;
         due_date: Date | null;
         due_time: string | null;
@@ -1653,7 +1725,7 @@ export async function updateReminderRule(
           for (let i = 0; i < candidates.length; i += BACKFILL_BATCH_SIZE) {
             const chunkIds = candidates.slice(i, i + BACKFILL_BATCH_SIZE).map((t) => t.id);
             const lockedTasks = await tx.$queryRaw<LockedTaskRow[]>`
-              SELECT "id", "version", "matter_id", "proceeding_id", "deadline_id", "due_date", "due_time", "status", "created_by_id"
+              SELECT "id", "version", "matter_id", "proceeding_id", "hearing_id", "deadline_id", "due_date", "due_time", "status", "created_by_id"
               FROM "task"
               WHERE "id" IN (${Prisma.join(chunkIds)})
               ORDER BY "id" ASC
@@ -1987,7 +2059,9 @@ export async function updateReminderRule(
             if (
               candidate &&
               (candidate.deadlineId !== task.deadline_id ||
-                candidate.proceedingId !== task.proceeding_id)
+                candidate.proceedingId !== task.proceeding_id ||
+                candidate.hearingId !== task.hearing_id ||
+                candidate.matterId !== task.matter_id)
             ) {
               throw new ConcurrencyConflictError(
                 'تم تعديل ارتباط المهمة أثناء تحديث سياسة التذكير. يرجى إعادة المحاولة.'

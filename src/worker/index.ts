@@ -37,7 +37,8 @@ process.on('uncaughtException', (error) => {
 async function withTimeout(
   promise: Promise<unknown>,
   timeoutMs: number,
-  onTimeout: () => void
+  onTimeout: () => void,
+  unref = true
 ): Promise<boolean> {
   let guardTimer: NodeJS.Timeout | undefined;
   let timedOut = false;
@@ -50,7 +51,7 @@ async function withTimeout(
           onTimeout();
           resolve();
         }, timeoutMs);
-        guardTimer.unref();
+        if (unref) guardTimer.unref();
       }),
     ]);
   } finally {
@@ -109,6 +110,7 @@ async function main() {
       process.stderr.write(`[ReminderWorker] tick error: ${redacted}\n`);
       try {
         const now = new Date();
+        const currentRestoreMode = isWorkerDispatchDisabled();
         await getPrismaClient().workerHeartbeat.upsert({
           where: { id: 'reminder-worker' },
           create: {
@@ -117,14 +119,14 @@ async function main() {
             lastPollAt: now,
             lastErrorAt: now,
             lastError: redacted,
-            restoreMode,
+            restoreMode: currentRestoreMode,
           },
           update: {
             workerId,
             lastPollAt: now,
             lastErrorAt: now,
             lastError: redacted,
-            restoreMode,
+            restoreMode: currentRestoreMode,
           },
         });
       } catch {
@@ -163,7 +165,7 @@ async function main() {
         process.stderr.write(
           `[ReminderWorker] shutdown timed out after ${SHUTDOWN_TIMEOUT_MS}ms waiting for active tick; forcing disconnect.\n`
         );
-      });
+      }, false);
       if (tickTimedOut) timedOut = true;
     }
 
@@ -174,7 +176,8 @@ async function main() {
         process.stderr.write(
           `[ReminderWorker] database disconnect timed out after ${DISCONNECT_TIMEOUT_MS}ms; exiting.\n`
         );
-      }
+      },
+      false
     );
     if (disconnectTimedOut) timedOut = true;
 

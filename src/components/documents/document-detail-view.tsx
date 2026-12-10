@@ -178,6 +178,7 @@ export function DocumentDetailView({
   const candidateRef = useRef<VersionCandidateState | null>(null);
   const uploadAbortRef = useRef<AbortController | null>(null);
   const uploadAbortReasonRef = useRef<'user' | 'timeout' | null>(null);
+  const versionUploadingRef = useRef(false);
   const refreshAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
 
@@ -348,7 +349,7 @@ export function DocumentDetailView({
     setIsRefreshingDetail(true);
     setRefreshError(null);
     try {
-      const res = await fetch(`/api/documents/${docStateRef.current.id}`, {
+      const res = await fetch(`/api/documents/${encodeURIComponent(docStateRef.current.id)}`, {
         cache: 'no-store',
         signal: controller.signal,
       });
@@ -447,8 +448,11 @@ export function DocumentDetailView({
   const handleVersionFileSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     event.target.value = '';
-    if (!file || isUploadingVersion || isReadOnly) return;
+    if (!file || versionUploadingRef.current || isUploadingVersion || isReadOnly) return;
 
+    if (candidateRef.current?.attemptId && candidateRef.current.status !== 'READY') {
+      cancelServerAttemptBestEffort(candidateRef.current.attemptId);
+    }
     if (candidateRef.current?.localPreviewUrl) {
       URL.revokeObjectURL(candidateRef.current.localPreviewUrl);
     }
@@ -472,11 +476,18 @@ export function DocumentDetailView({
 
   const cancelServerAttemptBestEffort = (attemptId?: string) => {
     if (!attemptId) return;
-    void fetch(`/api/documents/uploads/${attemptId}`, {
+    void fetch(`/api/documents/uploads/${encodeURIComponent(attemptId)}`, {
       method: 'DELETE',
       keepalive: true,
     }).catch(() => {});
   };
+
+  const getAbortErrorMessage = () =>
+    uploadAbortReasonRef.current === 'user'
+      ? 'تم إلغاء الرفع بواسطة المستخدم.'
+      : uploadAbortReasonRef.current === 'timeout'
+        ? 'انتهت مهلة الرفع. يرجى إعادة المحاولة.'
+        : NETWORK_ERROR_MESSAGE;
 
   const handleClearCandidate = () => {
     if (isUploadingVersion) return;
@@ -508,7 +519,7 @@ export function DocumentDetailView({
     );
 
     try {
-      const response = await fetch(`/api/documents/uploads/${attemptId}/finalize`, {
+      const response = await fetch(`/api/documents/uploads/${encodeURIComponent(attemptId)}/finalize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: uploadAbortRef.current?.signal,
@@ -590,12 +601,13 @@ export function DocumentDetailView({
       router.refresh();
     } catch {
       if (!isMountedRef.current) return;
+      const errMsg = getAbortErrorMessage();
       syncCandidate((prev) =>
         prev
           ? {
               ...prev,
               status: 'INCOMPLETE',
-              errorMessage: NETWORK_ERROR_MESSAGE,
+              errorMessage: errMsg,
               isConcurrencyConflict: false,
             }
           : null
@@ -605,7 +617,7 @@ export function DocumentDetailView({
 
   const executeVersionUpload = async (isRetry = false) => {
     const current = candidateRef.current;
-    if (!current || isUploadingVersion || isReadOnly) return;
+    if (!current || versionUploadingRef.current || isUploadingVersion || isReadOnly) return;
 
     const clientRejection = validateClientFile(current.file);
     if (clientRejection) {
@@ -615,6 +627,7 @@ export function DocumentDetailView({
       return;
     }
 
+    versionUploadingRef.current = true;
     setVersionSuccessMessage(null);
     const controller = new AbortController();
     uploadAbortRef.current = controller;
@@ -663,7 +676,7 @@ export function DocumentDetailView({
         );
 
         try {
-          const beginRes = await fetch(`/api/documents/${docState.id}/versions`, {
+          const beginRes = await fetch(`/api/documents/${encodeURIComponent(docState.id)}/versions`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             signal: uploadAbortRef.current?.signal,
@@ -717,12 +730,13 @@ export function DocumentDetailView({
           syncCandidate((prev) => (prev ? { ...prev, attemptId } : null));
         } catch {
           if (!isMountedRef.current) return;
+          const errMsg = getAbortErrorMessage();
           syncCandidate((prev) =>
             prev
               ? {
                   ...prev,
                   status: 'INCOMPLETE',
-                  errorMessage: NETWORK_ERROR_MESSAGE,
+                  errorMessage: errMsg,
                   isConcurrencyConflict: false,
                 }
               : null
@@ -737,7 +751,7 @@ export function DocumentDetailView({
         );
 
         try {
-          const putRes = await fetch(`/api/documents/uploads/${attemptId}/content`, {
+          const putRes = await fetch(`/api/documents/uploads/${encodeURIComponent(attemptId)}/content`, {
             method: 'PUT',
             headers: { 'Content-Type': resolveDeclaredMime(working.file) },
             signal: uploadAbortRef.current?.signal,
@@ -785,12 +799,13 @@ export function DocumentDetailView({
           syncCandidate((prev) => (prev ? { ...prev, contentUploaded: true } : null));
         } catch {
           if (!isMountedRef.current) return;
+          const errMsg = getAbortErrorMessage();
           syncCandidate((prev) =>
             prev
               ? {
                   ...prev,
                   status: 'INCOMPLETE',
-                  errorMessage: NETWORK_ERROR_MESSAGE,
+                  errorMessage: errMsg,
                   isConcurrencyConflict: false,
                 }
               : null
@@ -803,6 +818,7 @@ export function DocumentDetailView({
       const finKey = latest?.finalizeIdempotencyKey ?? working.finalizeIdempotencyKey;
       await runVersionFinalize(attemptId, false, finKey);
     } finally {
+      versionUploadingRef.current = false;
       window.clearTimeout(timeoutId);
       if (isMountedRef.current) {
         uploadAbortRef.current = new AbortController();
@@ -814,7 +830,8 @@ export function DocumentDetailView({
 
   const handleConfirmVersionDuplicate = async () => {
     const current = candidateRef.current;
-    if (!current?.attemptId || isUploadingVersion || isReadOnly) return;
+    if (!current?.attemptId || versionUploadingRef.current || isUploadingVersion || isReadOnly) return;
+    versionUploadingRef.current = true;
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     uploadAbortReasonRef.current = null;
@@ -830,6 +847,7 @@ export function DocumentDetailView({
         current.confirmDuplicateIdempotencyKey
       );
     } finally {
+      versionUploadingRef.current = false;
       window.clearTimeout(timeoutId);
       if (isMountedRef.current) {
         uploadAbortRef.current = new AbortController();
@@ -920,7 +938,7 @@ export function DocumentDetailView({
     setMetadataConflict(false);
 
     try {
-      const response = await fetch(`/api/documents/${docState.id}`, {
+      const response = await fetch(`/api/documents/${encodeURIComponent(docState.id)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(requestToSend.payload),
@@ -1333,7 +1351,7 @@ export function DocumentDetailView({
                   العودة لمعاينة الإصدار الحالي
                 </button>
               )}
-              {isPdf && inlineUrl && (
+              {isPdf && inlineUrl && previewVersion?.inlinePreviewSafe === true && (
                 <a
                   href={inlineUrl}
                   target="_blank"
@@ -1421,7 +1439,7 @@ export function DocumentDetailView({
             </div>
           )
         ) : isPdf ? (
-          previewVersion.inlinePreviewSafe === true ? (
+          previewVersion.inlinePreviewSafe !== false ? (
             <div className="space-y-2">
               <iframe
                 key={inlineUrl}
@@ -1593,15 +1611,17 @@ export function DocumentDetailView({
                           >
                             معاينة هذا الإصدار
                           </button>
-                          <a
-                            href={verInlineUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            aria-label={`فتح الإصدار رقم ${ver.versionNumber} في تبويب جديد: ${ver.originalFilename}`}
-                            className="inline-flex items-center justify-center px-3 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] border border-[#D5DFE3] text-xs font-medium rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
-                          >
-                            تبويب جديد
-                          </a>
+                          {(ver.detectedMime !== 'application/pdf' || ver.inlinePreviewSafe === true) && (
+                            <a
+                              href={verInlineUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              aria-label={`فتح الإصدار رقم ${ver.versionNumber} في تبويب جديد: ${ver.originalFilename}`}
+                              className="inline-flex items-center justify-center px-3 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] border border-[#D5DFE3] text-xs font-medium rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                            >
+                              تبويب جديد
+                            </a>
+                          )}
                           <a
                             href={verDownloadUrl}
                             download

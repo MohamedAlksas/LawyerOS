@@ -660,14 +660,16 @@ export async function searchParties(
       if (typeof prisma.$queryRaw === 'function') {
         const escapedPhoneLike = `%${phoneNorm.replace(/[!%_]/g, '!$&')}%`;
         const additionalMatches = await prisma.$queryRaw<Array<{ id: string }>>`
-          SELECT "id"
-          FROM "party"
+          SELECT p."id"
+          FROM "party" p
           WHERE EXISTS (
             SELECT 1
-            FROM unnest("additionalPhonesNormalized") AS ap
+            FROM unnest(p."additionalPhonesNormalized") AS ap
             WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
           )
-          LIMIT 500
+          ${!params.includeArchived ? Prisma.sql`AND p."archivedAt" IS NULL` : Prisma.empty}
+          ${params.kind ? Prisma.sql`AND p."kind" = ${params.kind}::"PartyKind"` : Prisma.empty}
+          LIMIT 5000
         `;
         if (additionalMatches.length > 0) {
           orClauses.push({ id: { in: additionalMatches.map((m) => m.id) } });
@@ -876,7 +878,7 @@ export async function addCommunicationNote(
               matterId: note.matterId,
               channel: note.channel,
               communicationAt: note.communicationAt.toISOString(),
-              summary: note.summary,
+              summaryLength: note.summary.length,
               followUpRequired: note.followUpRequired,
               followUpDate: result.followUpDate,
             },

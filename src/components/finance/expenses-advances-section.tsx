@@ -257,6 +257,16 @@ export function ExpensesAdvancesSection({
     setAtfReason('');
     setAtfConfirmed(false);
     setAtfAllocInputs({});
+    setFieldErrors({});
+    setConfirmCancelFrozen(false);
+    setExpFundingChoice('CLIENT_ADVANCE');
+    setExpCategory('COURT_FEES');
+    setExpDate(todayStr);
+    setAdvDate(todayStr);
+    setAdvPaymentMethod('CASH');
+    setReimbDate(todayStr);
+    setReimbPaymentMethod('CASH');
+    setAtfDate(todayStr);
   }
 
   const expensesList: ExpenseDTO[] = summary?.expenses ?? overview.expenses ?? [];

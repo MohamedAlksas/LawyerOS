@@ -39,10 +39,20 @@ export async function isAccountLocked(userId: string): Promise<boolean> {
   const record = await prisma.verification.findFirst({
     where: { identifier: getLockoutIdentifier(userId) },
     orderBy: { updatedAt: 'desc' },
-    select: { value: true },
+    select: { value: true, expiresAt: true },
   });
   const state = parseLockoutState(record?.value);
   return Boolean(state.lockedUntil && new Date(state.lockedUntil) > new Date());
+}
+
+export async function isTwoFactorLocked(userId: string): Promise<boolean> {
+  const prisma = getPrismaClient();
+  const tf = await prisma.twoFactor.findFirst({
+    where: { userId },
+    orderBy: { id: 'asc' },
+    select: { lockedUntil: true },
+  });
+  return Boolean(tf?.lockedUntil && new Date(tf.lockedUntil) > new Date());
 }
 
 export async function recordAccountAuthFailure(
@@ -64,7 +74,7 @@ export async function recordAccountAuthFailure(
     const existing = await tx.verification.findFirst({
       where: { identifier },
       orderBy: { updatedAt: 'desc' },
-      select: { id: true, value: true },
+      select: { id: true, value: true, expiresAt: true },
     });
     const state = parseLockoutState(existing?.value);
     const now = new Date();
@@ -72,7 +82,8 @@ export async function recordAccountAuthFailure(
       return { hasRecord: true, locked: true, remainingAttempts: 0 };
     }
 
-    const currentCount = state.lockedUntil ? 0 : state.attempts;
+    const isRetentionExpired = Boolean(existing?.expiresAt && new Date(existing.expiresAt) <= now);
+    const currentCount = state.lockedUntil || isRetentionExpired ? 0 : state.attempts;
     const newCount = currentCount + 1;
     const shouldLock = newCount >= ACCOUNT_MAX_FAILED_ATTEMPTS;
     const lockUntil = shouldLock ? new Date(now.getTime() + ACCOUNT_LOCKOUT_DURATION_MS) : null;
@@ -108,7 +119,41 @@ export async function recordAccountAuthFailure(
 
 export async function resetAccountAuthFailure(userId: string): Promise<void> {
   const prisma = getPrismaClient();
-  await prisma.verification.deleteMany({
-    where: { identifier: getLockoutIdentifier(userId) },
+  await prisma.$transaction(async (tx) => {
+    await tx.$queryRaw<Array<{ id: string }>>`
+      SELECT id
+      FROM "user"
+      WHERE id = ${userId}
+      FOR UPDATE
+    `;
+    await tx.verification.deleteMany({
+      where: { identifier: getLockoutIdentifier(userId) },
+    });
   });
+}
+
+const userAuthSerializationQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Serializes auth lockout check -> credential verification -> failure counter update per userId
+ * within the Node process so concurrent request bursts cannot exceed ACCOUNT_MAX_FAILED_ATTEMPTS.
+ */
+export async function withUserAuthSerialization<T>(
+  userId: string,
+  fn: () => Promise<T>
+): Promise<T> {
+  const prev = userAuthSerializationQueues.get(userId) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  const tail = next.then(
+    () => undefined,
+    () => undefined
+  );
+  userAuthSerializationQueues.set(userId, tail);
+  try {
+    return await next;
+  } finally {
+    if (userAuthSerializationQueues.get(userId) === tail) {
+      userAuthSerializationQueues.delete(userId);
+    }
+  }
 }

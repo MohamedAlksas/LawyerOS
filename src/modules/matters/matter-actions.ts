@@ -295,6 +295,8 @@ export async function linkMatterPartyAction(
     const data = await linkMatterParty(actor, input);
     safeRevalidatePath(`/matters/${input.matterId}`);
     safeRevalidatePath('/matters');
+    safeRevalidatePath('/parties');
+    safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -309,6 +311,9 @@ export async function updateMatterPartyAction(
     const data = await updateMatterParty(actor, input);
     safeRevalidatePath(`/matters/${input.matterId}`);
     safeRevalidatePath('/matters');
+    safeRevalidatePath('/parties');
+    safeRevalidatePath('/search');
+    safeRevalidatePath('/finance');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -323,6 +328,8 @@ export async function unlinkMatterPartyAction(
     await unlinkMatterParty(actor, input);
     safeRevalidatePath(`/matters/${input.matterId}`);
     safeRevalidatePath('/matters');
+    safeRevalidatePath('/parties');
+    safeRevalidatePath('/search');
     return { success: true, data: { success: true } };
   } catch (error) {
     return handleActionError(error);

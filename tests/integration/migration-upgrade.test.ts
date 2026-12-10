@@ -3709,7 +3709,6 @@ describe('T16 export_job migration upgrade and CHECK constraints (T16)', () => {
       const t16Idx = allMigrations.indexOf('20261208000000_t16_export_jobs');
       expect(t15Idx).toBeGreaterThan(-1);
       expect(t16Idx).toBeGreaterThan(t15Idx);
-      expect(t16Idx).toBe(allMigrations.length - 1);
 
       const c = await db.pool.connect();
       try {

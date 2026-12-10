@@ -136,7 +136,11 @@ export function HearingResultClient({
     setCurrentStatus(initialStatus);
     setLatestResult(initialLatestResult);
     setLinkedNext(nextHearing);
-    setDocsList(availableDocuments);
+    setDocsList((prev) => {
+      const incomingIds = new Set(availableDocuments.map((d) => d.id));
+      const preserved = prev.filter((d) => !incomingIds.has(d.id));
+      return [...preserved, ...availableDocuments];
+    });
     setDocsError(documentsLoadError ?? null);
   }
   const [isRetryingDocs, setIsRetryingDocs] = useState(false);

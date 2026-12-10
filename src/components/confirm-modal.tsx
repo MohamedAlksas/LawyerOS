@@ -1,12 +1,14 @@
 'use client';
 
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import * as AlertDialog from '@radix-ui/react-alert-dialog';
 import {
   isFocusableElement,
   registerModalLayer,
   unregisterModalLayer,
 } from '@/components/productivity/productivity-ui-types';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 interface ConfirmModalProps {
   isOpen: boolean;
@@ -34,7 +36,7 @@ export function ConfirmModal({
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
 
-  useLayoutEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isOpen) return;
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
     const layerId = Symbol('confirm-modal');
@@ -60,9 +62,6 @@ export function ConfirmModal({
     >
       <AlertDialog.Portal container={portalContainer}>
         <AlertDialog.Overlay
-          onClick={() => {
-            if (!isSubmitting) onCancel();
-          }}
           className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden lo-animate-fade-in"
         />
         <AlertDialog.Content

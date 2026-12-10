@@ -375,9 +375,8 @@ export function PartyProfileClient({
                   </p>
                 </div>
 
-                {!isArchived && (
-                  <div>
-                    {!revealedNumber ? (
+                <div>
+                  {!revealedNumber ? (
                       <button
                         type="button"
                         data-testid="reveal-identity-button"
@@ -398,7 +397,6 @@ export function PartyProfileClient({
                       </button>
                     )}
                   </div>
-                )}
               </div>
 
               {revealError && (

@@ -172,9 +172,16 @@ export function MixedReceiptSection({
     },
   ]);
 
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessageRaw] = useState<string | null>(null);
+  const [errorSeq, setErrorSeq] = useState(0);
+  const setErrorMessage = (msg: string | null) => {
+    setErrorMessageRaw(msg);
+    if (msg) setErrorSeq((s) => s + 1);
+  };
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [targetLoadError, setTargetLoadError] = useState(false);
+  const [targetRetryNonce, setTargetRetryNonce] = useState(0);
   const [frozenPayload, setFrozenPayload] = useState<PostMixedReceiptInput | null>(null);
   const [confirmDiscardFrozen, setConfirmDiscardFrozen] = useState(false);
   const submittingRef = useRef(false);
@@ -239,10 +246,10 @@ export function MixedReceiptSection({
   }, [onDirtyChange, onPendingChange]);
 
   useEffect(() => {
-    if (errorMessage) {
+    if (errorMessage && errorSeq > 0) {
       errorAlertRef.current?.focus();
     }
-  }, [errorMessage]);
+  }, [errorMessage, errorSeq]);
 
   const tryParseEgp = (raw: string): bigint | null => {
     if (!raw.trim()) return 0n;
@@ -378,36 +385,36 @@ export function MixedReceiptSection({
     for (const c of openCharges) map.set(c.id, c);
     if (isFiltered) {
       for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
-        if (!isPartyScoped && mId === defaultMatterId) continue;
+        if (!isPartyScoped && mId === effectiveDefaultMatterId) continue;
         for (const c of entry.charges) if (!map.has(c.id)) map.set(c.id, c);
       }
     }
     return Array.from(map.values());
-  }, [isFiltered, isPartyScoped, defaultMatterId, openCharges, extraTargetsByMatter]);
+  }, [isFiltered, isPartyScoped, effectiveDefaultMatterId, openCharges, extraTargetsByMatter]);
 
   const mergedOpenExpenses = useMemo(() => {
     const map = new Map<string, ExpenseDTO>();
     for (const e of openReimbursableExpenses) map.set(e.id, e);
     if (isFiltered) {
       for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
-        if (!isPartyScoped && mId === defaultMatterId) continue;
+        if (!isPartyScoped && mId === effectiveDefaultMatterId) continue;
         for (const e of entry.expenses) if (!map.has(e.id)) map.set(e.id, e);
       }
     }
     return Array.from(map.values());
-  }, [isFiltered, isPartyScoped, defaultMatterId, openReimbursableExpenses, extraTargetsByMatter]);
+  }, [isFiltered, isPartyScoped, effectiveDefaultMatterId, openReimbursableExpenses, extraTargetsByMatter]);
 
   const mergedOpeningLines = useMemo(() => {
     const map = new Map<string, OpeningReceivableLineDTO>();
     for (const l of openingReceivableLines) map.set(l.lineId, l);
     if (isFiltered) {
       for (const [mId, entry] of Object.entries(extraTargetsByMatter)) {
-        if (!isPartyScoped && mId === defaultMatterId) continue;
+        if (!isPartyScoped && mId === effectiveDefaultMatterId) continue;
         for (const l of entry.openingLines) if (!map.has(l.lineId)) map.set(l.lineId, l);
       }
     }
     return Array.from(map.values());
-  }, [isFiltered, isPartyScoped, defaultMatterId, openingReceivableLines, extraTargetsByMatter]);
+  }, [isFiltered, isPartyScoped, effectiveDefaultMatterId, openingReceivableLines, extraTargetsByMatter]);
 
   const neededMatterIdsKey = useMemo(() => {
     if (!isFiltered) return '';
@@ -472,9 +479,11 @@ export function MixedReceiptSection({
             return;
           }
           if (!res.ok || !body?.success || !body.data) {
+            setTargetLoadError(true);
             setErrorMessage(body?.error || 'تعذر تحميل البنود المفتوحة للملف المختار.');
             return;
           }
+          setTargetLoadError(false);
           loadedMattersRef.current.add(mId);
           setExtraTargetsByMatter((prev) => ({
             ...prev,
@@ -487,6 +496,7 @@ export function MixedReceiptSection({
         })
         .catch(() => {
           if (gen === targetGenRef.current && !controller.signal.aborted) {
+            setTargetLoadError(true);
             setErrorMessage('تعذر الاتصال بالخادم لتحميل بنود الملف المختار.');
           }
         })
@@ -496,7 +506,7 @@ export function MixedReceiptSection({
           }
         });
     }
-  }, [neededMatterIdsKey, openCharges, openReimbursableExpenses, openingReceivableLines]);
+  }, [neededMatterIdsKey, openCharges, openReimbursableExpenses, openingReceivableLines, targetRetryNonce]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -711,6 +721,19 @@ export function MixedReceiptSection({
             <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
             <span>{errorMessage}</span>
           </div>
+          {targetLoadError && !sessionExpired && (
+            <button
+              type="button"
+              onClick={() => {
+                setErrorMessage(null);
+                setTargetLoadError(false);
+                setTargetRetryNonce((n) => n + 1);
+              }}
+              className="self-start inline-flex items-center px-3 py-1.5 rounded-[6px] bg-white border border-red-300 text-[#A4262C] text-xs font-bold hover:bg-red-100 min-h-[44px]"
+            >
+              إعادة المحاولة
+            </button>
+          )}
           {sessionExpired && (
             <NextLink
               href="/login"
@@ -872,7 +895,7 @@ export function MixedReceiptSection({
               id="mixed-description"
               data-testid="mixed-description-input"
               type="text"
-              maxLength={250}
+              maxLength={500}
               disabled={isSubmitting || frozenPayload !== null}
               value={description}
               onChange={(e) => {

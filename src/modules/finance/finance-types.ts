@@ -1176,6 +1176,19 @@ export const postOpeningBalanceSchema = z
         code: z.ZodIssueCode.custom,
         message: 'يجب إدخال مبلغ افتتاحي موجب واحد على الأقل (أتعاب أو مصاريف أو دفعة مقدمة).',
       });
+      return;
+    }
+
+    const total =
+      (data.openingFeesPiastres ? BigInt(data.openingFeesPiastres) : 0n) +
+      (data.openingExpensesPiastres ? BigInt(data.openingExpensesPiastres) : 0n) +
+      (data.openingAdvancePiastres ? BigInt(data.openingAdvancePiastres) : 0n);
+
+    if (total > MAX_PIASTRE_AMOUNT) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'مجموع الأرصدة الافتتاحية يتجاوز الحد الأقصى المسموح به.',
+      });
     }
   });
 
@@ -1741,6 +1754,7 @@ export interface RefundPreviewDTO {
   originalAmountPiastres: string;
   alreadyRefundedPiastres: string;
   refundableRemainingPiastres: string;
+  maxSingleRefundPiastres?: string;
   currency: 'EGP';
   receiptNumber: string | null;
   matterId: string | null;

@@ -28,7 +28,8 @@ export function normalizeOtpDigits(input: string): string {
  * - Returns structured validation result with Arabic guidance messages.
  */
 export function parseAndValidateOtp(input: string): OtpValidationResult {
-  if (!input || input.trim().length === 0) {
+  const stripped = typeof input === 'string' ? stripBidiMarks(input).trim() : '';
+  if (!stripped) {
     return {
       valid: false,
       code: 'EMPTY',
@@ -37,7 +38,7 @@ export function parseAndValidateOtp(input: string): OtpValidationResult {
   }
 
   // 1. Normalize Eastern Arabic-Indic and Persian digits
-  const normalized = normalizeOtpDigits(input.trim());
+  const normalized = normalizeOtpDigits(stripped);
 
   // Check for allowed single separator between 3-digit groups
   let candidate = normalized;

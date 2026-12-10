@@ -53,6 +53,13 @@ export const COMMAND_PALETTE_SCREENS: readonly CommandPaletteScreen[] = [
     href: '/agenda',
   },
   {
+    id: 'screen-inbox',
+    label: 'صندوق التنبيهات',
+    subtitle: 'التنبيهات الواردة ومهام التذكير وإعداداتها',
+    keywords: 'صندوق التنبيهات تذكيرات اشعارات تنبيه inbox reminders notifications',
+    href: '/inbox',
+  },
+  {
     id: 'screen-tasks',
     label: 'المهام الإجرائية',
     subtitle: 'متابعة وإنجاز مهام المكتب',

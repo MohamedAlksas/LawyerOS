@@ -161,8 +161,8 @@ export function DocumentUploadForm({
   // Shared metadata is already bound to an incomplete/live attempt awaiting retry or duplicate confirmation.
   const metadataLocked = queue.some(
     (item) =>
-      item.status === 'INCOMPLETE' ||
-      (Boolean(item.attemptId) && item.status === 'DUPLICATE_WARNING')
+      Boolean(item.attemptId) &&
+      (item.status === 'INCOMPLETE' || item.status === 'DUPLICATE_WARNING')
   );
   const metadataDisabled = isUploading || metadataLocked;
   const onlyDuplicateWarnings =
@@ -177,6 +177,7 @@ export function DocumentUploadForm({
     isUploading
   );
 
+  const uploadingRef = useRef(false);
   useEffect(() => {
     const urls = objectUrlsRef.current;
     isMountedRef.current = true;
@@ -264,7 +265,7 @@ export function DocumentUploadForm({
 
   const cancelServerAttemptBestEffort = (attemptId?: string) => {
     if (!attemptId) return;
-    void fetch(`/api/documents/uploads/${attemptId}`, {
+    void fetch(`/api/documents/uploads/${encodeURIComponent(attemptId)}`, {
       method: 'DELETE',
       keepalive: true,
     }).catch(() => {});
@@ -298,6 +299,9 @@ export function DocumentUploadForm({
     const existing = queueRef.current.find((item) => item.queueId === targetId);
     if (existing) {
       revokePreviewUrl(existing.previewUrl);
+      if (existing.attemptId && existing.status !== 'READY') {
+        cancelServerAttemptBestEffort(existing.attemptId);
+      }
     }
 
     const rejection = validateClientFile(replacement);
@@ -327,7 +331,7 @@ export function DocumentUploadForm({
 
   const resolveEffectiveTitle = (item: QueueItem, pending: QueueItem[]): string => {
     if (item.sentTitle) return item.sentTitle;
-    if (item.itemTitleEdited) {
+    if (item.itemTitleEdited && pending.length > 1) {
       return clampTitle(item.itemTitle);
     }
     const base = title.trim();
@@ -393,8 +397,13 @@ export function DocumentUploadForm({
       pendingConfirmDuplicate: confirmDuplicate,
     });
 
+    const finalizeTimeoutId = window.setTimeout(() => {
+      uploadAbortReasonRef.current = 'timeout';
+      uploadAbortRef.current?.abort();
+    }, 120_000);
+
     try {
-      const response = await fetch(`/api/documents/uploads/${attemptId}/finalize`, {
+      const response = await fetch(`/api/documents/uploads/${encodeURIComponent(attemptId)}/finalize`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: uploadAbortRef.current?.signal,
@@ -459,6 +468,8 @@ export function DocumentUploadForm({
             : NETWORK_ERROR_MESSAGE;
       updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: abortMessage });
       return 'INCOMPLETE';
+    } finally {
+      window.clearTimeout(finalizeTimeoutId);
     }
   };
 
@@ -494,6 +505,11 @@ export function DocumentUploadForm({
         errorMessage: null,
         sentTitle: frozenTitle,
       });
+
+      const beginTimeoutId = window.setTimeout(() => {
+        uploadAbortReasonRef.current = 'timeout';
+        uploadAbortRef.current?.abort();
+      }, 120_000);
 
       try {
         const beginRes = await fetch('/api/documents/uploads', {
@@ -560,14 +576,21 @@ export function DocumentUploadForm({
               : NETWORK_ERROR_MESSAGE;
         updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: abortMessage });
         return 'INCOMPLETE';
+      } finally {
+        window.clearTimeout(beginTimeoutId);
       }
     }
 
     if (!contentUploaded) {
       updateQueueItem(queueId, { status: 'UPLOADING', errorMessage: null });
 
+      const putTimeoutId = window.setTimeout(() => {
+        uploadAbortReasonRef.current = 'timeout';
+        uploadAbortRef.current?.abort();
+      }, 120_000);
+
       try {
-        const putRes = await fetch(`/api/documents/uploads/${attemptId}/content`, {
+        const putRes = await fetch(`/api/documents/uploads/${encodeURIComponent(attemptId)}/content`, {
           method: 'PUT',
           headers: { 'Content-Type': resolveDeclaredMime(current.file) },
           signal: uploadAbortRef.current?.signal,
@@ -610,6 +633,8 @@ export function DocumentUploadForm({
               : NETWORK_ERROR_MESSAGE;
         updateQueueItem(queueId, { status: 'INCOMPLETE', errorMessage: abortMessage });
         return 'INCOMPLETE';
+      } finally {
+        window.clearTimeout(putTimeoutId);
       }
     }
 
@@ -619,18 +644,16 @@ export function DocumentUploadForm({
   };
 
   const runUploads = async (work: () => Promise<void>) => {
+    if (uploadingRef.current) return;
+    uploadingRef.current = true;
     const controller = new AbortController();
     uploadAbortRef.current = controller;
     uploadAbortReasonRef.current = null;
-    const timeoutId = window.setTimeout(() => {
-      uploadAbortReasonRef.current = 'timeout';
-      controller.abort();
-    }, 120_000);
     setIsUploading(true);
     try {
       await work();
     } finally {
-      window.clearTimeout(timeoutId);
+      uploadingRef.current = false;
       if (isMountedRef.current) {
         uploadAbortRef.current = new AbortController();
         uploadAbortReasonRef.current = null;
@@ -647,7 +670,7 @@ export function DocumentUploadForm({
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (isUploading) return;
+    if (uploadingRef.current || isUploading) return;
     if (!validateBeforeUpload()) return;
 
     const pending = pendingOf(queueRef.current);
@@ -678,7 +701,7 @@ export function DocumentUploadForm({
   };
 
   const handleRetryQueueItem = async (queueId: string) => {
-    if (isUploading) return;
+    if (uploadingRef.current || isUploading) return;
     const item = queueRef.current.find((entry) => entry.queueId === queueId);
     if (!item) return;
 
@@ -719,7 +742,7 @@ export function DocumentUploadForm({
   };
 
   const handleConfirmDuplicate = async (queueId: string) => {
-    if (isUploading) return;
+    if (uploadingRef.current || isUploading) return;
     const item = queueRef.current.find((entry) => entry.queueId === queueId);
     if (!item?.attemptId) return;
     const attemptId = item.attemptId;
@@ -1267,7 +1290,12 @@ export function DocumentUploadForm({
                   data-testid="upload-proceeding-select"
                   value={proceedingId}
                   disabled={metadataDisabled || !matterId || availableProceedings.length === 0}
-                  onChange={(e) => setProceedingId(e.target.value)}
+                  aria-invalid={Boolean(fieldErrors.proceedingId)}
+                  aria-describedby={fieldErrors.proceedingId ? 'upload-proceeding-error' : undefined}
+                  onChange={(e) => {
+                    setProceedingId(e.target.value);
+                    clearFieldError('proceedingId');
+                  }}
                   className={INPUT_CLASS}
                 >
                   <option value="">
@@ -1283,6 +1311,11 @@ export function DocumentUploadForm({
                     </option>
                   ))}
                 </select>
+                {fieldErrors.proceedingId && (
+                  <p id="upload-proceeding-error" className={FIELD_ERROR_CLASS}>
+                    {fieldErrors.proceedingId}
+                  </p>
+                )}
               </div>
             </div>
           ) : (
@@ -1373,7 +1406,12 @@ export function DocumentUploadForm({
               data-testid="upload-type-select"
               value={documentType}
               disabled={metadataDisabled}
-              onChange={(e) => setDocumentType(e.target.value as DocumentType)}
+              aria-invalid={Boolean(fieldErrors.documentType)}
+              aria-describedby={fieldErrors.documentType ? 'upload-type-error' : undefined}
+              onChange={(e) => {
+                setDocumentType(e.target.value as DocumentType);
+                clearFieldError('documentType');
+              }}
               className={INPUT_CLASS}
             >
               {DOCUMENT_TYPE_OPTIONS.map((opt) => (
@@ -1382,6 +1420,11 @@ export function DocumentUploadForm({
                 </option>
               ))}
             </select>
+            {fieldErrors.documentType && (
+              <p id="upload-type-error" className={FIELD_ERROR_CLASS}>
+                {fieldErrors.documentType}
+              </p>
+            )}
           </div>
 
           <div className="min-w-0">
@@ -1398,9 +1441,19 @@ export function DocumentUploadForm({
               dir="ltr"
               value={documentDate}
               disabled={metadataDisabled}
-              onChange={(e) => setDocumentDate(e.target.value)}
+              aria-invalid={Boolean(fieldErrors.documentDate)}
+              aria-describedby={fieldErrors.documentDate ? 'upload-date-error' : undefined}
+              onChange={(e) => {
+                setDocumentDate(e.target.value);
+                clearFieldError('documentDate');
+              }}
               className={INPUT_CLASS}
             />
+            {fieldErrors.documentDate && (
+              <p id="upload-date-error" className={FIELD_ERROR_CLASS}>
+                {fieldErrors.documentDate}
+              </p>
+            )}
           </div>
 
           <div className="min-w-0">
@@ -1415,7 +1468,12 @@ export function DocumentUploadForm({
               data-testid="upload-sensitivity-select"
               value={sensitivity}
               disabled={metadataDisabled}
-              onChange={(e) => setSensitivity(e.target.value as DocumentSensitivity)}
+              aria-invalid={Boolean(fieldErrors.sensitivity)}
+              aria-describedby={fieldErrors.sensitivity ? 'upload-sensitivity-error' : undefined}
+              onChange={(e) => {
+                setSensitivity(e.target.value as DocumentSensitivity);
+                clearFieldError('sensitivity');
+              }}
               className={INPUT_CLASS}
             >
               {SENSITIVITY_OPTIONS.map((opt) => (
@@ -1424,6 +1482,11 @@ export function DocumentUploadForm({
                 </option>
               ))}
             </select>
+            {fieldErrors.sensitivity && (
+              <p id="upload-sensitivity-error" className={FIELD_ERROR_CLASS}>
+                {fieldErrors.sensitivity}
+              </p>
+            )}
           </div>
 
           <div className="min-w-0">
@@ -1438,7 +1501,12 @@ export function DocumentUploadForm({
               data-testid="upload-original-present-select"
               value={originalPresent}
               disabled={metadataDisabled}
-              onChange={(e) => setOriginalPresent(e.target.value as DocumentOriginalPresence)}
+              aria-invalid={Boolean(fieldErrors.originalPresent)}
+              aria-describedby={fieldErrors.originalPresent ? 'upload-original-present-error' : undefined}
+              onChange={(e) => {
+                setOriginalPresent(e.target.value as DocumentOriginalPresence);
+                clearFieldError('originalPresent');
+              }}
               className={INPUT_CLASS}
             >
               {ORIGINAL_PRESENCE_OPTIONS.map((opt) => (
@@ -1447,6 +1515,11 @@ export function DocumentUploadForm({
                 </option>
               ))}
             </select>
+            {fieldErrors.originalPresent && (
+              <p id="upload-original-present-error" className={FIELD_ERROR_CLASS}>
+                {fieldErrors.originalPresent}
+              </p>
+            )}
           </div>
 
           <div className="min-w-0">
@@ -1463,10 +1536,20 @@ export function DocumentUploadForm({
               maxLength={300}
               value={originalLocation}
               disabled={metadataDisabled}
+              aria-invalid={Boolean(fieldErrors.originalLocation)}
+              aria-describedby={fieldErrors.originalLocation ? 'upload-original-location-error' : undefined}
               placeholder="مثال: دولاب القضايا المدني — رف 3"
-              onChange={(e) => setOriginalLocation(e.target.value)}
+              onChange={(e) => {
+                setOriginalLocation(e.target.value);
+                clearFieldError('originalLocation');
+              }}
               className={INPUT_CLASS}
             />
+            {fieldErrors.originalLocation && (
+              <p id="upload-original-location-error" className={FIELD_ERROR_CLASS}>
+                {fieldErrors.originalLocation}
+              </p>
+            )}
           </div>
         </div>
 
@@ -1484,9 +1567,19 @@ export function DocumentUploadForm({
             maxLength={2000}
             value={description}
             disabled={metadataDisabled}
-            onChange={(e) => setDescription(e.target.value)}
+            aria-invalid={Boolean(fieldErrors.description)}
+            aria-describedby={fieldErrors.description ? 'upload-description-error' : undefined}
+            onChange={(e) => {
+              setDescription(e.target.value);
+              clearFieldError('description');
+            }}
             className="w-full max-w-full min-w-0 px-3 py-2 text-base bg-white text-[#172A35] border border-[#6E828C] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-[#14566B] disabled:bg-[#F4F6F7] disabled:opacity-70"
           />
+          {fieldErrors.description && (
+            <p id="upload-description-error" className={FIELD_ERROR_CLASS}>
+              {fieldErrors.description}
+            </p>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-[#D5DFE3]">

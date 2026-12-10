@@ -179,7 +179,7 @@ model Party {
 
 model PartyIdentity {
   id                 String             @id @default(uuid())
-  partyId            String
+  partyId            String             @unique
   identificationType IdentificationType
   ciphertext         String             // Base64 encoded encrypted payload
   iv                 String             // Base64 encoded 12-byte initialization vector
@@ -192,7 +192,6 @@ model PartyIdentity {
 
   party              Party              @relation(fields: [partyId], references: [id], onDelete: Cascade)
 
-  @@index([partyId])
   @@map("party_identity")
 }
 
@@ -971,6 +970,7 @@ model Document {
   documentDate     DateTime?                @db.Date @map("document_date")
   description      String?                  @map("description")
   tags             String[]                 @default([]) @map("tags")
+  tagsNormalized   String[]                 @default([]) @map("tags_normalized")
   originalLocation String?                  @map("original_location")
   originalPresent  DocumentOriginalPresence @default(UNKNOWN) @map("original_present")
   sensitivity      DocumentSensitivity      @default(CONFIDENTIAL) @map("sensitivity")
@@ -1002,6 +1002,7 @@ model Document {
   @@index([archivedAt])
   @@index([titleNormalized])
   @@index([tags], map: "document_tags_gin_idx", type: Gin)
+  @@index([tagsNormalized], map: "document_tags_normalized_gin_idx", type: Gin)
   @@map("document")
 }
 

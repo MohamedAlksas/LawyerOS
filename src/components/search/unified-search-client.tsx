@@ -73,7 +73,7 @@ function renderSearchSubtitle(item: UnifiedSearchResultItem): React.ReactNode {
     return segments.map((seg, idx) => (
       <React.Fragment key={idx}>
         {idx > 0 && ' • '}
-        {/^[A-Za-z0-9/_.\-+\s()]+$/.test(seg) ? (
+        {/^[A-Za-z0-9\u0660-\u0669\u06F0-\u06F9/_.\-+\s()]+$/.test(seg) ? (
           <bdi dir="ltr" className="font-mono">
             {seg}
           </bdi>
@@ -83,7 +83,7 @@ function renderSearchSubtitle(item: UnifiedSearchResultItem): React.ReactNode {
       </React.Fragment>
     ));
   }
-  if (/^[A-Za-z0-9/_.\-+\s()]+$/.test(text)) {
+  if (/^[A-Za-z0-9\u0660-\u0669\u06F0-\u06F9/_.\-+\s()]+$/.test(text)) {
     return (
       <bdi dir="ltr" className="font-mono">
         {text}
@@ -105,6 +105,7 @@ export function UnifiedSearchClient({
 }: UnifiedSearchClientProps) {
   const effectiveInitialType = !canReadDocuments && initialType === 'DOCUMENT' ? 'ALL' : initialType;
   const [query, setQuery] = useState('');
+  const [appliedQuery, setAppliedQuery] = useState('');
   const [filters, setFilters] = useState({
     type: effectiveInitialType,
     includeArchived: initialIncludeArchived,
@@ -166,7 +167,7 @@ export function UnifiedSearchClient({
           limit: initialLimit,
         });
       }
-      if (sessionChanged || !query.trim()) {
+      if (sessionChanged || !appliedQuery.trim()) {
         setSearchResult(initialResult);
       }
       setError(initialError ?? null);
@@ -174,6 +175,7 @@ export function UnifiedSearchClient({
     }
     if (sessionChanged) {
       setQuery('');
+      setAppliedQuery('');
     }
   }
   const debounceTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -195,6 +197,7 @@ export function UnifiedSearchClient({
   const executeSearch = useCallback(async (text: string, view: ReturnType<typeof unifiedSearchFilters>) => {
     clearTimeout(debounceTimer.current);
     const request = ++requestGeneration.current;
+    setAppliedQuery(text);
     setFilters(view);
     setIsLoading(true);
     setError(null);
@@ -206,6 +209,7 @@ export function UnifiedSearchClient({
         if (isAuthRecoveryCode(res.code) || res.code === 'FORBIDDEN') {
           clearSearchSessionStore();
           setQuery('');
+          setAppliedQuery('');
           setSearchResult(undefined);
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
@@ -287,29 +291,30 @@ export function UnifiedSearchClient({
   const handleClear = () => {
     clearTimeout(debounceTimer.current);
     setQuery('');
+    setAppliedQuery('');
     void executeSearch('', { ...filters, type: 'ALL', includeArchived: false, page: 1 });
   };
 
   const handleTypeChange = (type: UnifiedSearchType) => {
     clearTimeout(debounceTimer.current);
-    void executeSearch(query, { ...filters, type, page: 1 });
+    void executeSearch(appliedQuery, { ...filters, type, page: 1 });
   };
 
   const handleIncludeArchivedChange = (includeArchived: boolean) => {
     clearTimeout(debounceTimer.current);
-    void executeSearch(query, { ...filters, includeArchived, page: 1 });
+    void executeSearch(appliedQuery, { ...filters, includeArchived, page: 1 });
   };
 
   const handlePageChange = (page: number) => {
     clearTimeout(debounceTimer.current);
-    void executeSearch(query, { ...filters, page });
+    void executeSearch(appliedQuery, { ...filters, page });
   };
 
   const items = searchResult?.items || [];
   const counts = searchResult?.counts || { all: 0, parties: 0, matters: 0, proceedings: 0, documents: 0 };
   const totalCount = searchResult?.total || 0;
   const totalPages = searchResult?.totalPages || 1;
-  const hasActiveFilters = Boolean(query.trim() || searchType !== 'ALL' || includeArchived);
+  const hasActiveFilters = Boolean(appliedQuery.trim() || searchType !== 'ALL' || includeArchived);
 
   return (
     <div className="space-y-6 min-w-0 max-w-full" dir="rtl" lang="ar-EG">

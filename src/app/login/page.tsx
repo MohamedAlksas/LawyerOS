@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, Suspense } from 'react';
+import React, { useEffect, useState, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { signIn } from '@/lib/auth-client';
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
@@ -26,6 +26,26 @@ function LoginForm() {
   const emailInputRef = useRef<HTMLInputElement>(null);
   const passwordInputRef = useRef<HTMLInputElement>(null);
   const errorAlertRef = useRef<HTMLDivElement>(null);
+  const navResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (navResetTimerRef.current) {
+        clearTimeout(navResetTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (urlErrorCode && submittingRef.current) {
+      if (navResetTimerRef.current) {
+        clearTimeout(navResetTimerRef.current);
+        navResetTimerRef.current = null;
+      }
+      submittingRef.current = false;
+      setIsLoading(false);
+    }
+  }, [urlErrorCode]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -84,11 +104,21 @@ function LoginForm() {
         const verifyUrl = returnTo !== '/' ? `/verify?returnTo=${encodeURIComponent(returnTo)}` : '/verify';
         router.push(verifyUrl);
         router.refresh();
+        if (navResetTimerRef.current) clearTimeout(navResetTimerRef.current);
+        navResetTimerRef.current = setTimeout(() => {
+          submittingRef.current = false;
+          setIsLoading(false);
+        }, 3000);
         return;
       }
 
       router.push(returnTo);
       router.refresh();
+      if (navResetTimerRef.current) clearTimeout(navResetTimerRef.current);
+      navResetTimerRef.current = setTimeout(() => {
+        submittingRef.current = false;
+        setIsLoading(false);
+      }, 3000);
     } catch {
       setError('حدث خطأ أثناء محاولة تسجيل الدخول. برجاء المحاولة مجدداً.');
       submittingRef.current = false;

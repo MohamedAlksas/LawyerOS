@@ -82,6 +82,13 @@ export function TransactionReversalDialog({
     onPendingChange?.(isSubmitting || frozenPayload !== null);
   }, [isSubmitting, frozenPayload, onPendingChange]);
 
+  useEffect(() => {
+    return () => {
+      onDirtyChange?.(false);
+      onPendingChange?.(false);
+    };
+  }, [onDirtyChange, onPendingChange]);
+
   const [prevTxId, setPrevTxId] = useState(transaction.id);
   if (transaction.id !== prevTxId) {
     setPrevTxId(transaction.id);
@@ -226,6 +233,12 @@ export function TransactionReversalDialog({
       return;
     }
 
+    const trimmedDate = transactionDate.trim();
+    if (!trimmedDate) {
+      setFieldError('يجب تحديد تاريخ قيد العكس.');
+      return;
+    }
+
     const trimmedReason = reason.trim();
     if (!trimmedReason) {
       setFieldError('يجب إدخال سبب واضح لعكس السجل المالي.');
@@ -235,7 +248,7 @@ export function TransactionReversalDialog({
 
     const payload: ReverseTransactionInput = {
       transactionId: transaction.id,
-      transactionDate: transactionDate.trim() || getCairoTodayDateString(),
+      transactionDate: trimmedDate,
       reason: trimmedReason,
       idempotencyKey: createClientIdempotencyKey(),
     };
@@ -422,8 +435,12 @@ export function TransactionReversalDialog({
       {submitError && (
         <div
           role="alert"
+          tabIndex={-1}
+          ref={(el) => {
+            if (el) el.focus();
+          }}
           data-testid="reversal-submit-error"
-          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-2"
+          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
         >
           <p>{submitError}</p>
           {sessionExpired && (

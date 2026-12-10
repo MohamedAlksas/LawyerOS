@@ -525,7 +525,7 @@ export function validateEnv(
 
   // Deterministic CI precedence (R11):
   // When caller explicitly specifies CI in source, that takes precedence over ambient process.env.CI
-  if (effectiveSource.CI === undefined && process.env.CI !== undefined) {
+  if (!('CI' in source) && effectiveSource.CI === undefined && process.env.CI !== undefined) {
     effectiveSource.CI = process.env.CI;
   }
 

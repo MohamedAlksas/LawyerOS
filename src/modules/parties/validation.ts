@@ -165,6 +165,18 @@ export const identityInputSchema = z
       .max(50, 'رقم إثبات الهوية لا يمكن أن يتجاوز 50 حرفاً.'),
   })
   .strict()
+  .superRefine((val, ctx) => {
+    if (val.identificationType === 'NATIONAL_ID') {
+      const normalized = normalizeArabicDigits(val.number).replace(/[\s-]+/g, '');
+      if (!/^\d{14}$/.test(normalized)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['number'],
+          message: 'الرقم القومي المصري يجب أن يتكون من 14 رقماً.',
+        });
+      }
+    }
+  })
   .nullable()
   .optional();
 

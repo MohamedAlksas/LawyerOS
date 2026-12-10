@@ -466,9 +466,7 @@ export function ProceedingForm({
         const capState = partyCapacities[mp.id];
         return {
           matterPartyId: mp.id,
-          ...(capState?.legalCapacity
-            ? { legalCapacity: capState.legalCapacity as ProceedingLegalCapacity }
-            : {}),
+          legalCapacity: (capState?.legalCapacity || null) as ProceedingLegalCapacity | null,
           capacityText: capState?.capacityText.trim() || undefined,
         };
       });

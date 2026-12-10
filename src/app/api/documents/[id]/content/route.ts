@@ -85,6 +85,7 @@ function methodNotAllowedResponse() {
 }
 
 export const HEAD = methodNotAllowedResponse;
+export const OPTIONS = methodNotAllowedResponse;
 export const POST = methodNotAllowedResponse;
 export const PUT = methodNotAllowedResponse;
 export const PATCH = methodNotAllowedResponse;

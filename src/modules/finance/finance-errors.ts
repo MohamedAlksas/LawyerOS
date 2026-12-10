@@ -56,6 +56,26 @@ function isPgConcurrencyOrDeadlockError(error: unknown, depth = 0): boolean {
   );
 }
 
+function isPgTriggerRaiseException(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 5) return false;
+  const record = error as Record<string, unknown>;
+  if (
+    record.code === 'P0001' ||
+    record.originalCode === 'P0001' ||
+    record.sqlState === 'P0001' ||
+    (record.code === 'P2010' &&
+      typeof record.message === 'string' &&
+      record.message.includes('P0001'))
+  ) {
+    return true;
+  }
+  return (
+    isPgTriggerRaiseException(record.cause, depth + 1) ||
+    isPgTriggerRaiseException(record.meta, depth + 1) ||
+    isPgTriggerRaiseException(record.driverAdapterError, depth + 1)
+  );
+}
+
 export function financeError(error: unknown): FinanceActionResult<never> {
   if (error instanceof UnsupportedTransactionKindError) {
     return {
@@ -162,7 +182,8 @@ export function financeError(error: unknown): FinanceActionResult<never> {
   if (
     error instanceof ConcurrencyConflictError ||
     isPgConcurrencyOrDeadlockError(error) ||
-    (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025')
+    (error instanceof Prisma.PrismaClientKnownRequestError &&
+      (error.code === 'P2025' || error.code === 'P2028'))
   ) {
     return {
       success: false,
@@ -170,6 +191,30 @@ export function financeError(error: unknown): FinanceActionResult<never> {
         error instanceof ConcurrencyConflictError
           ? error.message
           : 'تعذر إتمام العملية بسبب تعارض تزامن في قاعدة البيانات. يرجى إعادة التحميل والمحاولة مرة أخرى.',
+      code: 'CONCURRENCY_CONFLICT',
+    };
+  }
+
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+    const meta = error.meta as { target?: string[] | string } | undefined;
+    const targetStr = Array.isArray(meta?.target)
+      ? meta.target.join(',')
+      : typeof meta?.target === 'string'
+        ? meta.target
+        : '';
+    if (
+      targetStr.includes('reversal_of_id') ||
+      error.message.includes('reversal_of_id')
+    ) {
+      return {
+        success: false,
+        error: new AlreadyReversedError().message,
+        code: 'ALREADY_REVERSED',
+      };
+    }
+    return {
+      success: false,
+      error: 'تعذر إتمام العملية بسبب تعارض تزامن في قاعدة البيانات. يرجى إعادة التحميل والمحاولة مرة أخرى.',
       code: 'CONCURRENCY_CONFLICT',
     };
   }
@@ -227,6 +272,14 @@ export function financeError(error: unknown): FinanceActionResult<never> {
       success: false,
       error: 'غير مصرح للقيام بهذه العملية المالية.',
       code: 'FORBIDDEN',
+    };
+  }
+
+  if (isPgTriggerRaiseException(error)) {
+    return {
+      success: false,
+      error: 'تعذر تنفيذ العملية المالية لمخالفة قيود سلامة الدفتر المالي.',
+      code: 'CONFLICT',
     };
   }
 

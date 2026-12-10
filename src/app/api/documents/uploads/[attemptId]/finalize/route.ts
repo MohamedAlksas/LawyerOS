@@ -36,7 +36,11 @@ export async function POST(
         }
         const parsedLength = Number(trimmedLength);
         if (!Number.isSafeInteger(parsedLength)) {
-          throw new DocumentValidationError('ترويسة طول المحتوى (Content-Length) غير صالحة.');
+          throw new DocumentValidationError(
+            'ترويسة طول المحتوى (Content-Length) غير صالحة.',
+            undefined,
+            'PAYLOAD_TOO_LARGE',
+          );
         }
         isZeroLength = parsedLength === 0;
       }

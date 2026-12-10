@@ -4,6 +4,7 @@ import { recordAuditEvent } from '@/lib/audit';
 import { verifyPassword, symmetricEncrypt, generateRandomString } from 'better-auth/crypto';
 import { Actor, AuthenticationError } from './types';
 import { assertAuthorized } from './authorize';
+import { isAccountLocked } from './lockout';
 
 const MAX_FAILED_ATTEMPTS = 5;
 const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
@@ -21,6 +22,13 @@ export async function regenerateRecoveryCodes(
   }
 
   assertAuthorized(actor, 'MANAGE_SECURITY');
+
+  if (await isAccountLocked(actor.id)) {
+    throw new AuthenticationError(
+      'RATE_LIMITED',
+      `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${MAX_FAILED_ATTEMPTS} محاولات). تم قفل الإجراء مؤقتاً لمدة 15 دقيقة.`
+    );
+  }
 
   const prisma = getPrismaClient();
   const env = getEnv();

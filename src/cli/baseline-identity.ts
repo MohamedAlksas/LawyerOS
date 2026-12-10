@@ -1466,7 +1466,8 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
     function buildPrismaSubprocessEnv(canonicalUrl: string): NodeJS.ProcessEnv {
   const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
   for (const key of Object.keys(cleanEnv)) {
-    if (key.startsWith('PG')) {
+    const upper = key.toUpperCase();
+    if (upper.startsWith('PG') || upper === 'DATABASE_URL') {
       delete cleanEnv[key];
     }
   }

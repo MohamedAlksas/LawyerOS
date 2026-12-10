@@ -40,9 +40,15 @@ function VerifyForm() {
   const backupTabRef = useRef<HTMLButtonElement>(null);
   const totpInputRef = useRef<HTMLInputElement>(null);
   const backupInputRef = useRef<HTMLInputElement>(null);
+  const navResetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
     totpInputRef.current?.focus();
+    return () => {
+      if (navResetTimerRef.current) {
+        clearTimeout(navResetTimerRef.current);
+      }
+    };
   }, []);
 
   const handleMethodTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -94,6 +100,11 @@ function VerifyForm() {
 
         router.push(returnTo);
         router.refresh();
+        if (navResetTimerRef.current) clearTimeout(navResetTimerRef.current);
+        navResetTimerRef.current = setTimeout(() => {
+          submittingRef.current = false;
+          setIsLoading(false);
+        }, 3000);
       } catch {
         setError('حدث خطأ أثناء الاتصال بالخادم للتحقق من الرمز. برجاء المحاولة مجدداً.');
         submittingRef.current = false;
@@ -129,6 +140,11 @@ function VerifyForm() {
 
         router.push(returnTo);
         router.refresh();
+        if (navResetTimerRef.current) clearTimeout(navResetTimerRef.current);
+        navResetTimerRef.current = setTimeout(() => {
+          submittingRef.current = false;
+          setIsLoading(false);
+        }, 3000);
       } catch {
         setError('حدث خطأ أثناء الاتصال بالخادم للتحقق من الرمز. برجاء المحاولة مجدداً.');
         submittingRef.current = false;

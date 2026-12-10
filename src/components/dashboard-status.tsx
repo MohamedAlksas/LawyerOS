@@ -90,8 +90,10 @@ export function DashboardStatus({
         setErrorMessage(msg);
       }
     );
+    const refSnapshot = abortRef;
     return () => {
       controller.abort();
+      refSnapshot.current?.abort();
     };
   }, []);
 

@@ -412,7 +412,7 @@ export function MatterListClient({
     setQuery('');
     setSelectedClient(undefined);
     closeClientPicker();
-    setClientsList([]);
+    setClientsList(clients);
     void fetchClientOptions('', 1, false);
     void fetchMatters('', { ...matterSearchFilters(() => undefined), limit: view.limit });
   };
@@ -492,7 +492,7 @@ export function MatterListClient({
         {/* Filter Pills */}
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8EEF1]">
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="تصفية حسب طبيعة الملف">
-            <span className="text-xs font-semibold text-[#4D606A] ml-1">النوع:</span>
+            <span className="text-xs font-semibold text-[#4D606A] me-1">النوع:</span>
             <button
               type="button"
               data-testid="filter-kind-all"
@@ -525,7 +525,7 @@ export function MatterListClient({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="تصفية حسب الحالة">
-            <span className="text-xs font-semibold text-[#4D606A] ml-1">الحالة:</span>
+            <span className="text-xs font-semibold text-[#4D606A] me-1">الحالة:</span>
             <button
               type="button"
               data-testid="filter-status-all"
@@ -643,7 +643,7 @@ export function MatterListClient({
                       dismissClientPicker();
                     }
                   }}
-                  className="absolute top-full mt-1.5 right-0 z-30 w-72 max-w-[calc(100vw-2rem)] bg-white border border-[#D5DFE3] rounded-[6px] shadow-lg p-3 space-y-2 text-xs"
+                  className="absolute top-full mt-1.5 start-0 z-30 w-72 max-w-[calc(100vw-2rem)] bg-white border border-[#D5DFE3] rounded-[6px] shadow-lg p-3 space-y-2 text-xs"
                 >
                   <div className="flex items-center justify-between pb-1 border-b border-[#E8EEF1]">
                     <span className="font-semibold text-[#172A35]">اختيار موكل</span>

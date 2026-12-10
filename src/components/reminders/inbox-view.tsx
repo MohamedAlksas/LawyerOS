@@ -143,6 +143,17 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
   const ruleKeysRef = useRef<Map<string, string>>(new Map());
   const refreshAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
+  const actionErrorRef = useRef<HTMLDivElement | null>(null);
+  const [actionErrorSeq, setActionErrorSeq] = useState(0);
+  const triggerActionError = (msg: string) => {
+    setActionError(msg);
+    setActionErrorSeq((s) => s + 1);
+  };
+  useEffect(() => {
+    if (actionError && actionErrorSeq > 0) {
+      actionErrorRef.current?.focus();
+    }
+  }, [actionError, actionErrorSeq]);
   const markReadMutexRef = useRef(false);
   const retryJobMutexRef = useRef(false);
   const saveRuleMutexRef = useRef(false);
@@ -335,12 +346,12 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
 
     const trimmedOffset = normalizeArabicDigits(draft.dayOffset).trim();
     if (!/^\d+$/.test(trimmedOffset)) {
-      setActionError('عدد الأيام يجب أن يكون رقماً صحيحاً بين 0 و 365.');
+      triggerActionError('عدد الأيام يجب أن يكون رقماً صحيحاً بين 0 و 365.');
       return;
     }
     const parsedDayOffset = Number.parseInt(trimmedOffset, 10);
     if (parsedDayOffset < 0 || parsedDayOffset > 365) {
-      setActionError('عدد الأيام يجب أن يكون رقماً صحيحاً بين 0 و 365.');
+      triggerActionError('عدد الأيام يجب أن يكون رقماً صحيحاً بين 0 و 365.');
       return;
     }
 
@@ -597,9 +608,11 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
       )}
       {actionError && (
         <div
+          ref={actionErrorRef}
+          tabIndex={-1}
           role="alert"
           data-testid="inbox-action-error"
-          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
         >
           {actionError}
         </div>
@@ -621,6 +634,9 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
             </div>
             <span className="text-xs font-semibold text-[#A4262C]">
               توقفت بعد استنفاد المحاولات — أعد التشغيل يدوياً بعد فحص السبب
+              {overview.failedJobs.length < overview.failedCount
+                ? ` (يُعرض أحدث ${overview.failedJobs.length} من أصل ${overview.failedCount})`
+                : ''}
             </span>
           </div>
 
@@ -665,7 +681,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                     data-testid={`retry-failed-job-${job.id}`}
                     disabled={Boolean(retryingJobId)}
                     onClick={() => handleRetryFailedJob(job)}
-                    className="min-h-[44px] px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-xs font-bold rounded-[6px] inline-flex items-center gap-1.5 transition-colors"
+                    className="min-h-[44px] px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-xs font-bold rounded-[6px] inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
                   >
                     <IconRefresh className="w-4 h-4" />
                     <span>
@@ -852,7 +868,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                       data-testid={`mark-reminder-read-${item.id}`}
                       disabled={Boolean(markingId)}
                       onClick={() => handleMarkRead(item)}
-                      className="min-h-[44px] px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-xs font-bold rounded-[6px] inline-flex items-center gap-1.5 transition-colors"
+                      className="min-h-[44px] px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-xs font-bold rounded-[6px] inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
                     >
                       <IconCheck className="w-4 h-4" />
                       <span>
@@ -980,9 +996,14 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                   <button
                     type="button"
                     data-testid={`save-rule-${rule.id}`}
-                    disabled={Boolean(savingRuleId)}
+                    disabled={
+                      Boolean(savingRuleId) ||
+                      (draft.dayOffset === String(rule.dayOffset) &&
+                        draft.reminderTime === rule.reminderTime &&
+                        draft.enabled === rule.enabled)
+                    }
                     onClick={() => handleSaveRule(rule)}
-                    className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#E9F2F5] text-[#14566B] border border-[#14566B] rounded-[6px] text-xs font-bold transition-colors disabled:opacity-50"
+                    className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#E9F2F5] text-[#14566B] border border-[#14566B] rounded-[6px] text-xs font-bold transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
                   >
                     {savingRuleId === rule.id ? 'جارٍ الحفظ...' : 'حفظ السياسة'}
                   </button>

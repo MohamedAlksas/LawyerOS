@@ -6,8 +6,10 @@ import { regenerateRecoveryCodes } from '@/modules/identity/recovery-codes';
 import {
   ACCOUNT_MAX_FAILED_ATTEMPTS,
   isAccountLocked,
+  isTwoFactorLocked,
   recordAccountAuthFailure,
   resetAccountAuthFailure,
+  withUserAuthSerialization,
 } from '@/modules/identity/lockout';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { recordAuditEvent } from '@/lib/audit';
@@ -590,12 +592,23 @@ export async function POST(request: NextRequest) {
         if (err.code === 'RATE_LIMITED') {
           return noStoreJson({ error: err.message }, { status: 429 });
         }
+        if (err.code === 'MFA_REQUIRED') {
+          const mfaRes = noStoreJson({ error: err.message }, { status: 403 });
+          clearAuthCookie(mfaRes, 'better-auth.session_token');
+          clearAuthCookie(mfaRes, '__Secure-better-auth.session_token');
+          return mfaRes;
+        }
         if (
           err.code === 'UNAUTHENTICATED' ||
           err.code === 'SESSION_EXPIRED' ||
           err.code === 'SESSION_INACTIVE'
         ) {
-          return noStoreJson({ error: err.message }, { status: 401 });
+          const authRes = noStoreJson({ error: err.message }, { status: 401 });
+          if (err.code === 'SESSION_EXPIRED' || err.code === 'SESSION_INACTIVE') {
+            clearAuthCookie(authRes, 'better-auth.session_token');
+            clearAuthCookie(authRes, '__Secure-better-auth.session_token');
+          }
+          return authRes;
         }
         return noStoreJson({ error: err.message }, { status: 400 });
       }
@@ -639,18 +652,6 @@ export async function POST(request: NextRequest) {
           });
           if (userRow) {
             signInUserId = userRow.id;
-            if (await isAccountLocked(userRow.id)) {
-            await auditIdentityOutcome(userRow.id, 'SIGN_IN_PASSWORD_FAILED', {
-              changedFields: { locked: true },
-            });
-            return noStoreJson(
-              {
-                error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
-                code: 'RATE_LIMITED',
-              },
-              { status: 429 }
-            );
-            }
           }
         }
       } catch {
@@ -958,29 +959,10 @@ export async function POST(request: NextRequest) {
       });
       passwordChangeUserId = sessionData?.session?.userId ?? null;
     } catch {
-      // Non-blocking: audit best-effort
-    }
-
-    if (passwordChangeUserId) {
-      try {
-        if (await isAccountLocked(passwordChangeUserId)) {
-          await auditIdentityOutcome(passwordChangeUserId, 'REJECT_PASSWORD_CHANGE', {
-            changedFields: { locked: true },
-          });
-          return noStoreJson(
-            {
-              error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
-              code: 'RATE_LIMITED',
-            },
-            { status: 429 }
-          );
-        }
-      } catch {
-        return noStoreJson(
-          { error: 'فشل في قراءة حالة أمان الحساب. يرجى إعادة المحاولة.' },
-          { status: 500 }
-        );
-      }
+      return noStoreJson(
+        { error: 'فشل في قراءة حالة أمان الحساب. يرجى إعادة المحاولة.' },
+        { status: 500 }
+      );
     }
 
     const nextHeaders = new Headers(boundedRequest.headers);
@@ -1009,45 +991,126 @@ export async function POST(request: NextRequest) {
     }
   }
 
-  const response = await auth.handler(reqToExecute);
-  // Successful rotations are audited atomically by DB trigger trg_audit_password_rotation ('CHANGE_PASSWORD').
-  if (normalizedPath === '/api/auth/change-password' && passwordChangeUserId) {
-    if (!response.ok) {
-      let locked = false;
-      if (response.status === 400 || response.status === 401 || response.status === 403) {
-        try {
-          const lockRes = await recordAccountAuthFailure(passwordChangeUserId);
-          locked = lockRes.locked;
-        } catch {
-          // Best-effort lockout recording
+  const executeAuthCriticalSection = async (): Promise<{
+    response: Response;
+    earlyReturn?: NextResponse;
+  }> => {
+    if (normalizedPath === '/api/auth/sign-in/email' && signInUserId) {
+      try {
+        if (await isAccountLocked(signInUserId)) {
+          await auditIdentityOutcome(signInUserId, 'SIGN_IN_PASSWORD_FAILED', {
+            changedFields: { locked: true },
+          });
+          return {
+            response: new Response(null, { status: 429 }),
+            earlyReturn: noStoreJson(
+              {
+                error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+                code: 'RATE_LIMITED',
+              },
+              { status: 429 }
+            ),
+          };
         }
+      } catch {
+        return {
+          response: new Response(null, { status: 500 }),
+          earlyReturn: noStoreJson(
+            { error: 'فشل في قراءة حالة أمان الحساب. يرجى إعادة المحاولة.' },
+            { status: 500 }
+          ),
+        };
       }
-      await auditIdentityOutcome(passwordChangeUserId, 'REJECT_PASSWORD_CHANGE', {
-        ...(locked ? { changedFields: { locked: true } } : {}),
-      });
-      if (locked) {
-        return noStoreJson(
-          {
-            error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
-            code: 'RATE_LIMITED',
-          },
-          { status: 429 }
-        );
-      }
-    } else {
-      await resetAccountAuthFailure(passwordChangeUserId).catch(() => {});
     }
-  }
-  if (normalizedPath === '/api/auth/sign-out' && response.ok && signOutUserId) {
-    await auditIdentityOutcome(signOutUserId, 'SIGN_OUT');
-  }
 
-  // R11-01 & R12-01: In POST /api/auth/sign-in/email:
-  // When Better Auth issues a 2FA challenge cookie, stamp companion record in verification:
-  // identifier: '2fa-cred-ver-' + verifUserId + '-' + rawToken, value: String(userCredentialVersion), with matching expiresAt.
-  if (normalizedPath === '/api/auth/sign-in/email') {
+    if (normalizedPath === '/api/auth/change-password' && passwordChangeUserId) {
+      try {
+        if (
+          (await isAccountLocked(passwordChangeUserId)) ||
+          (await isTwoFactorLocked(passwordChangeUserId))
+        ) {
+          await auditIdentityOutcome(passwordChangeUserId, 'REJECT_PASSWORD_CHANGE', {
+            changedFields: { locked: true },
+          });
+          return {
+            response: new Response(null, { status: 429 }),
+            earlyReturn: noStoreJson(
+              {
+                error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+                code: 'RATE_LIMITED',
+              },
+              { status: 429 }
+            ),
+          };
+        }
+      } catch {
+        return {
+          response: new Response(null, { status: 500 }),
+          earlyReturn: noStoreJson(
+            { error: 'فشل في قراءة حالة أمان الحساب. يرجى إعادة المحاولة.' },
+            { status: 500 }
+          ),
+        };
+      }
+    }
+
+    const authResponse = await auth.handler(reqToExecute);
+
+    // Successful rotations are audited atomically by DB trigger trg_audit_password_rotation ('CHANGE_PASSWORD').
+    if (normalizedPath === '/api/auth/change-password' && passwordChangeUserId) {
+      if (!authResponse.ok) {
+        let locked = false;
+        let isInvalidCurrentPassword =
+          authResponse.status === 401 || authResponse.status === 403;
+        if (!isInvalidCurrentPassword && authResponse.status === 400) {
+          const errBody = (await authResponse
+            .clone()
+            .json()
+            .catch(() => null)) as { code?: unknown; message?: unknown } | null;
+          isInvalidCurrentPassword =
+            errBody?.code === 'INVALID_PASSWORD' ||
+            (typeof errBody?.message === 'string' &&
+              /invalid password/i.test(errBody.message));
+        }
+        if (isInvalidCurrentPassword) {
+          try {
+            const lockRes = await recordAccountAuthFailure(passwordChangeUserId);
+            locked = lockRes.locked;
+          } catch {
+            // Best-effort lockout recording
+          }
+        }
+        await auditIdentityOutcome(passwordChangeUserId, 'REJECT_PASSWORD_CHANGE', {
+          ...(locked ? { changedFields: { locked: true } } : {}),
+        });
+        if (locked) {
+          return {
+            response: authResponse,
+            earlyReturn: noStoreJson(
+              {
+                error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+                code: 'RATE_LIMITED',
+              },
+              { status: 429 }
+            ),
+          };
+        }
+      } else {
+        await resetAccountAuthFailure(passwordChangeUserId).catch(() => {});
+      }
+    }
+
     if (
-      (response.status === 401 || response.status === 403) &&
+      normalizedPath === '/api/auth/sign-in/email' &&
+      authResponse.ok &&
+      signInUserId
+    ) {
+      await resetAccountAuthFailure(signInUserId).catch(() => {});
+    }
+
+    if (
+      normalizedPath === '/api/auth/sign-in/email' &&
+      (authResponse.status === 401 || authResponse.status === 403) &&
       normalizedSignInEmail &&
       signInUserCredentialVersion !== null
     ) {
@@ -1067,19 +1130,49 @@ export async function POST(request: NextRequest) {
             changedFields: { locked: lockRes.locked },
           });
           if (lockRes.locked) {
-            return noStoreJson(
-              {
-                error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
-                code: 'RATE_LIMITED',
-              },
-              { status: 429 }
-            );
+            return {
+              response: authResponse,
+              earlyReturn: noStoreJson(
+                {
+                  error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+                  code: 'RATE_LIMITED',
+                },
+                { status: 429 }
+              ),
+            };
           }
         }
       } catch {
         console.error('[Identity Audit] Failed to resolve user for failed sign-in audit');
       }
     }
+
+    return { response: authResponse };
+  };
+
+  const lockUserId =
+    normalizedPath === '/api/auth/sign-in/email'
+      ? signInUserId
+      : normalizedPath === '/api/auth/change-password'
+        ? passwordChangeUserId
+        : null;
+
+  const { response, earlyReturn } = lockUserId
+    ? await withUserAuthSerialization(lockUserId, executeAuthCriticalSection)
+    : await executeAuthCriticalSection();
+
+  if (earlyReturn) {
+    return earlyReturn;
+  }
+
+  if (normalizedPath === '/api/auth/sign-out' && response.ok && signOutUserId) {
+    await auditIdentityOutcome(signOutUserId, 'SIGN_OUT');
+  }
+
+  // R11-01 & R12-01: In POST /api/auth/sign-in/email:
+  // When Better Auth issues a 2FA challenge cookie, stamp companion record in verification:
+  // identifier: '2fa-cred-ver-' + verifUserId + '-' + rawToken, value: String(userCredentialVersion), with matching expiresAt.
+  if (normalizedPath === '/api/auth/sign-in/email') {
 
     const setCookies = response.headers.getSetCookie?.() || [
       response.headers.get('set-cookie') || '',
@@ -1130,7 +1223,6 @@ export async function POST(request: NextRequest) {
             expiresAt,
           },
         });
-        await resetAccountAuthFailure(verifUserId).catch(() => {});
         await auditIdentityOutcome(verifUserId, 'SIGN_IN_MFA_CHALLENGE_ISSUED', {
           failClosed: true,
         });
@@ -1224,7 +1316,6 @@ export async function POST(request: NextRequest) {
           session.id,
           signInUserCredentialVersion
         );
-        await resetAccountAuthFailure(session.userId).catch(() => {});
         await auditIdentityOutcome(session.userId, 'SIGN_IN_DIRECT', { failClosed: true });
       } catch {
         if (directSessionId) {
@@ -1256,6 +1347,7 @@ export async function POST(request: NextRequest) {
     response.status === 200
   ) {
     let newSessionId: string | null = null;
+    let sessionCandidateIdentifiers: string[] = [];
     const prisma = getPrismaClient();
     try {
       const setCookies = response.headers.getSetCookie?.() || [
@@ -1267,6 +1359,7 @@ export async function POST(request: NextRequest) {
       );
       if (sessionCookie) {
         const { rawToken, candidateIdentifiers } = extractRawTokens(sessionCookie);
+        sessionCandidateIdentifiers = candidateIdentifiers;
         if (!rawToken) {
           throw new Error('Failed to extract issued session token');
         }
@@ -1329,6 +1422,12 @@ export async function POST(request: NextRequest) {
       // R13-01: Fail closed if post-MFA security verification fails
       if (newSessionId) {
         await prisma.session.delete({ where: { id: newSessionId } }).catch(() => {});
+      } else if (sessionCandidateIdentifiers.length > 0) {
+        await prisma.session
+          .deleteMany({
+            where: { OR: sessionCandidateIdentifiers.map((token) => ({ token })) },
+          })
+          .catch(() => {});
       }
       const errRes = noStoreJson(
         { error: 'حدث خطأ غير متوقع أثناء التحقق من أمان الجلسة.' },
