@@ -4,6 +4,7 @@ import {
   IdempotencyConcurrentConflictError,
   IdempotencyPayloadMismatchError,
 } from '@/lib/idempotency';
+import { assertAuthorized } from '@/modules/identity/authorize';
 import { requireActor } from '@/modules/identity/require-actor';
 import {
   type Actor,
@@ -80,10 +81,7 @@ export async function requireImportActor(request: Request): Promise<Actor> {
     headers: request.headers,
     requiredPermission: 'WRITE_CLIENT_DATA',
   });
-  await requireActor({
-    headers: request.headers,
-    requiredPermission: 'READ_CLIENT_DATA',
-  });
+  assertAuthorized(actor, 'READ_CLIENT_DATA');
   return actor;
 }
 

@@ -15,7 +15,7 @@ import {
 
 const STRICT_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
 const STRICT_TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
-const MULTI_VALUE_DELIM_RE = /[,،;|&|\r\n]/;
+const MULTI_VALUE_DELIM_RE = /[,،;|&+\r\n]/;
 
 export interface ParsedCsvData {
   headers: string[];
@@ -218,6 +218,23 @@ export function resolveImportColumnMapping(
   headers: string[],
   explicitMapping?: Partial<Record<ImportTemplateColumn, string>>
 ): Record<ImportTemplateColumn, string | null> {
+  if (explicitMapping !== undefined) {
+    if (
+      typeof explicitMapping !== 'object' ||
+      explicitMapping === null ||
+      Array.isArray(explicitMapping)
+    ) {
+      throw new ImportValidationError('تنسيق تعيين الأعمدة (columnMapping) غير صالح.');
+    }
+    for (const [key, value] of Object.entries(explicitMapping)) {
+      if (value !== undefined && typeof value !== 'string') {
+        throw new ImportValidationError(
+          `قيمة تعيين العمود للحقل "${key}" يجب أن تكون نصاً.`
+        );
+      }
+    }
+  }
+
   assertNoForbiddenBalanceColumns(headers);
 
   const headerLookup = new Map<string, string>();
@@ -270,6 +287,20 @@ export function resolveImportColumnMapping(
   }
 
   return mapping;
+}
+
+export function findUnmappedImportHeaders(
+  headers: string[],
+  mapping: Record<ImportTemplateColumn, string | null>
+): string[] {
+  const mappedHeaders = new Set<string>();
+  for (const col of IMPORT_TEMPLATE_COLUMNS) {
+    const mapped = mapping[col];
+    if (mapped) {
+      mappedHeaders.add(mapped);
+    }
+  }
+  return headers.filter((h) => !mappedHeaders.has(h));
 }
 
 export function parseStrictImportDate(

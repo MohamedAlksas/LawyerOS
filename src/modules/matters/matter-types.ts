@@ -111,6 +111,10 @@ export interface MatterDTO {
   noteRevisions?: { version: number; notes: string | null; changedById: string; createdAt: string }[];
   paperLocationId?: string | null;
   paperLocationName?: string | null;
+  paperFileCode?: string | null;
+  verificationStatus?: 'UNREVIEWED' | 'VERIFIED' | 'DISPUTED' | null;
+  verifiedByName?: string | null;
+  verifiedDate?: string | null;
   archivedAt?: string | null;
   archiveReason?: string | null;
   version: number;
@@ -282,6 +286,10 @@ export interface MatterListItemDTO {
   status: MatterStatus;
   practiceAreaName: string | null;
   paperLocationName: string | null;
+  paperFileCode?: string | null;
+  verificationStatus?: 'UNREVIEWED' | 'VERIFIED' | 'DISPUTED' | null;
+  verifiedByName?: string | null;
+  verifiedDate?: string | null;
   openingDate: string | null;
   primaryClientName: string | null;
   clientCount: number;

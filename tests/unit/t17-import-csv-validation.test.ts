@@ -3,6 +3,7 @@ import {
   buildImportTemplateCsv,
   buildSyntheticSampleImportCsv,
   decodeStrictUtf8Csv,
+  findUnmappedImportHeaders,
   hasMultiValueAmbiguity,
   parseStrictImportDate,
   parseStrictImportTime,
@@ -43,7 +44,7 @@ describe('T17 CSV validation & strict parser (unit)', () => {
     expect(() => parseStrictRfc4180Csv(manyRows.join('\n'))).toThrow(ImportValidationError);
   });
 
-  it('rejects forbidden balance/financial columns', () => {
+  it('rejects forbidden balance/financial columns including plain English headers', () => {
     expect(() =>
       resolveImportColumnMapping(['source_row_id', 'matter_title', 'opening_balance'])
     ).toThrow(ImportValidationError);
@@ -53,6 +54,31 @@ describe('T17 CSV validation & strict parser (unit)', () => {
     expect(() =>
       resolveImportColumnMapping(['source_row_id', 'matter_title', 'fees_due'])
     ).toThrow(ImportValidationError);
+    for (const forbidden of ['fees', 'fee', 'paid', 'due', 'advance', 'expenses', 'amount', 'balance']) {
+      expect(() =>
+        resolveImportColumnMapping(['source_row_id', 'matter_title', forbidden])
+      ).toThrow(ImportValidationError);
+    }
+  });
+
+  it('rejects non-string columnMapping values and reports unmapped headers', () => {
+    expect(() =>
+      resolveImportColumnMapping(
+        ['source_row_id', 'matter_title'],
+        { client_name: 123 as unknown as string }
+      )
+    ).toThrow(ImportValidationError);
+
+    const mapping = resolveImportColumnMapping([
+      'source_row_id',
+      'matter_title',
+      'extra_notes_col',
+      'legacy_ref',
+    ]);
+    expect(findUnmappedImportHeaders(['source_row_id', 'matter_title', 'extra_notes_col', 'legacy_ref'], mapping)).toEqual([
+      'extra_notes_col',
+      'legacy_ref',
+    ]);
   });
 
   it('enforces strict YYYY-MM-DD dates with Arabic digit normalization and rejects ambiguous formats', () => {
@@ -82,9 +108,10 @@ describe('T17 CSV validation & strict parser (unit)', () => {
     expect(parseStrictImportTime('9:30').ok).toBe(false);
   });
 
-  it('detects multi-party / multi-proceeding cell ambiguity', () => {
+  it('detects multi-party / multi-proceeding cell ambiguity including + delimiter', () => {
     expect(hasMultiValueAmbiguity('أحمد علي، محمود حسن')).toBe(true);
     expect(hasMultiValueAmbiguity('101; 102')).toBe(true);
+    expect(hasMultiValueAmbiguity('أحمد + محمود')).toBe(true);
     expect(hasMultiValueAmbiguity('أحمد علي')).toBe(false);
   });
 });

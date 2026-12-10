@@ -1,4 +1,5 @@
 import React from 'react';
+import { assertAuthorized } from '@/modules/identity/authorize';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { requireActor } from '@/modules/identity/require-actor';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
@@ -13,7 +14,7 @@ export default async function ImportsPage() {
   let actor;
   try {
     actor = await requireActor({ requiredPermission: 'WRITE_CLIENT_DATA' });
-    await requireActor({ requiredPermission: 'READ_CLIENT_DATA' });
+    assertAuthorized(actor, 'READ_CLIENT_DATA');
   } catch (error) {
     if (error instanceof AuthenticationError) {
       await redirectOnAuthError(error, '/imports');

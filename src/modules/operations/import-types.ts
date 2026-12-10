@@ -68,15 +68,15 @@ export const IMPORT_HEADER_ALIASES: Record<ImportTemplateColumn, readonly string
 };
 
 export const FORBIDDEN_BALANCE_COLUMN_PATTERNS: readonly RegExp[] = [
-  /\bbalance\b/i,
-  /\bopening_?balance\b/i,
-  /\bfees?_?due\b/i,
-  /\bfee_?amount\b/i,
-  /\bpaid_?amount\b/i,
-  /\bcollected_?amount\b/i,
-  /\bexpense_?amount\b/i,
-  /\badvance_?balance\b/i,
+  /\b(opening_?)?balance\b/i,
+  /\bfees?(_?(due|amount|paid))?\b/i,
+  /\b(paid|collected|expense|total)_?(amount|due|fees?)?\b/i,
+  /\bpaid\b/i,
+  /\bdue\b/i,
+  /\badvance(_?balance)?\b/i,
   /\bclient_?advance\b/i,
+  /\bexpenses?\b/i,
+  /\bamount\b/i,
   /\bdebit\b/i,
   /\bcredit\b/i,
   /الرصيد/u,

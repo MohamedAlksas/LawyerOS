@@ -457,6 +457,10 @@ function mapMatterToDTO(raw: MatterWithRelations): MatterDTO {
     notes: raw.notes ?? null,
     paperLocationId: raw.paperLocationId ?? null,
     paperLocationName: raw.paperLocation?.name ?? null,
+    paperFileCode: raw.paperFileCode ?? null,
+    verificationStatus: raw.verificationStatus ?? null,
+    verifiedByName: raw.verifiedByName ?? null,
+    verifiedDate: raw.verifiedDate ? raw.verifiedDate.toISOString().slice(0, 10) : null,
     version: raw.version,
     createdAt: raw.createdAt.toISOString(),
     updatedAt: raw.updatedAt.toISOString(),
@@ -3270,6 +3274,7 @@ export async function searchMatters(
       { status: 'ACTIVE', paperLocationId: null },
       { parties: { none: { role: 'CLIENT', party: { archivedAt: null } } } },
       { proceedings: { some: { status: 'DRAFT', archivedAt: null } } },
+      { verificationStatus: { in: ['UNREVIEWED', 'DISPUTED'] } },
     ];
     if (where.AND) {
       if (Array.isArray(where.AND)) {
@@ -3314,6 +3319,10 @@ export async function searchMatters(
         status: true,
         archivedAt: true,
         openingDate: true,
+        paperFileCode: true,
+        verificationStatus: true,
+        verifiedByName: true,
+        verifiedDate: true,
         practiceArea: { select: { name: true } },
         paperLocation: { select: { name: true } },
         parties: {
@@ -3340,6 +3349,10 @@ export async function searchMatters(
       openingDate: matter.openingDate?.toISOString().slice(0, 10) ?? null,
       practiceAreaName: matter.practiceArea?.name ?? null,
       paperLocationName: matter.paperLocation?.name ?? null,
+      paperFileCode: matter.paperFileCode ?? null,
+      verificationStatus: matter.verificationStatus ?? null,
+      verifiedByName: matter.verifiedByName ?? null,
+      verifiedDate: matter.verifiedDate?.toISOString().slice(0, 10) ?? null,
       primaryClientName: matter.parties[0]?.party.name ?? null,
       clientCount: matter._count.parties,
     })),

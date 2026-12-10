@@ -19,12 +19,17 @@ import {
 } from '@/lib/idempotency';
 import { normalizeArabicDigits, normalizeArabicText, normalizePhone } from '@/lib/normalization';
 import { assertAuthorized } from '@/modules/identity/authorize';
-import type { Actor } from '@/modules/identity/types';
+import { type Actor, AuthenticationError } from '@/modules/identity/types';
 import { addProceeding, openMatter } from '@/modules/matters/matter-service';
+import { MatterValidationError } from '@/modules/matters/matter-types';
 import { findDuplicateWarnings, saveParty } from '@/modules/parties/service';
+import { isValidPhoneNumber, ValidationError } from '@/modules/parties/validation';
+import { cancelSourceReminderJobsBatch } from '@/modules/reminders/reminder-outbox';
 import { scheduleHearing } from '@/modules/scheduling/hearing-service';
+import { SchedulingValidationError } from '@/modules/scheduling/hearing-types';
 import {
   decodeStrictUtf8Csv,
+  findUnmappedImportHeaders,
   hasMultiValueAmbiguity,
   parseStrictImportDate,
   parseStrictImportTime,
@@ -74,11 +79,33 @@ export interface ImportServiceOptions {
 
 function assertImportActor(actor: Actor | null | undefined): Actor {
   if (!actor || !actor.id || !actor.role) {
-    throw new ImportValidationError('غير مصرح. يرجى تسجيل الدخول أولاً.');
+    throw new AuthenticationError('UNAUTHENTICATED', 'غير مصرح. يرجى تسجيل الدخول أولاً.');
   }
   assertAuthorized(actor, 'READ_CLIENT_DATA');
   assertAuthorized(actor, 'WRITE_CLIENT_DATA');
   return actor;
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isRowDomainCommitError(err: unknown): boolean {
+  if (
+    err instanceof ValidationError ||
+    err instanceof MatterValidationError ||
+    err instanceof SchedulingValidationError ||
+    err instanceof ImportValidationError
+  ) {
+    return true;
+  }
+  const code = (err as { code?: unknown } | null)?.code;
+  return (
+    code === 'VALIDATION_ERROR' ||
+    code === 'NOT_FOUND' ||
+    code === 'ARCHIVED' ||
+    code === 'MATTER_ARCHIVED' ||
+    code === 'PROCEEDING_ARCHIVED' ||
+    code === 'PARTY_ARCHIVED'
+  );
 }
 
 function sanitizeFilename(raw: string): string {
@@ -229,6 +256,7 @@ export async function previewImport(
   const csvText = decodeStrictUtf8Csv(input.csvBytes);
   const parsed = parseStrictRfc4180Csv(csvText);
   const columnMapping = resolveImportColumnMapping(parsed.headers, input.columnMapping);
+  const unmappedHeaders = findUnmappedImportHeaders(parsed.headers, columnMapping);
 
   const headerIndex = new Map<string, number>();
   parsed.headers.forEach((h, i) => headerIndex.set(h, i));
@@ -296,6 +324,8 @@ export async function previewImport(
   const existingLinkMap = new Map(existingLinks.map((l) => [l.sourceRowId, l]));
 
   const seenSourceIds = new Set<string>();
+  const seenBatchClientByName = new Map<string, number>();
+  const seenBatchClientByPhone = new Map<string, number>();
   const batchId = crypto.randomUUID();
   const retentionDays = getEnv().IMPORT_STAGING_RETENTION_DAYS;
   const expiresAt = new Date(now.getTime() + retentionDays * 24 * 60 * 60 * 1000);
@@ -341,6 +371,13 @@ export async function previewImport(
     const warnings: ImportRowIssueDTO[] = [];
     const transformations: ImportTransformationDTO[] = [];
 
+    if (row.rowNumber === 1 && unmappedHeaders.length > 0) {
+      warnings.push({
+        code: 'UNMAPPED_COLUMNS_IGNORED',
+        message: `تم تجاهل الأعمدة غير المعينة في القالب: ${unmappedHeaders.join('، ')}`,
+      });
+    }
+
     const sourceRowId = rawPayload.source_row_id ?? '';
     const effectiveSourceRowId = sourceRowId || `__MISSING_ROW_${row.rowNumber}`;
     if (!sourceRowId) {
@@ -370,6 +407,21 @@ export async function previewImport(
       } else {
         seenSourceIds.add(sourceRowId);
       }
+    }
+
+    if (rawPayload.paper_file_code && rawPayload.paper_file_code.length > 100) {
+      errors.push({
+        code: 'INVALID_FIELD_LENGTH',
+        field: 'paper_file_code',
+        message: 'كود الملف الورقي يتجاوز الحد الأقصى (100 حرف).',
+      });
+    }
+    if (rawPayload.reviewer_name && rawPayload.reviewer_name.length > 150) {
+      errors.push({
+        code: 'INVALID_FIELD_LENGTH',
+        field: 'reviewer_name',
+        message: 'اسم المراجع يتجاوز الحد الأقصى (150 حرفاً).',
+      });
     }
 
     const matterTitle = rawPayload.matter_title ?? '';
@@ -455,9 +507,22 @@ export async function previewImport(
         field: 'client_name',
         message: 'موكل غير محدد — سيُحفظ الملف كمسودة تحتاج مراجعة.',
       });
+    } else if (clientName.length > 200 || !normalizeArabicText(clientName)) {
+      errors.push({
+        code: 'INVALID_CLIENT_NAME',
+        field: 'client_name',
+        message: 'اسم الموكل غير صالح أو يتجاوز 200 حرف.',
+      });
     }
 
     if (rawPayload.client_phone) {
+      if (!isValidPhoneNumber(rawPayload.client_phone)) {
+        errors.push({
+          code: 'INVALID_CLIENT_PHONE',
+          field: 'client_phone',
+          message: `رقم هاتف الموكل "${rawPayload.client_phone}" غير صالح.`,
+        });
+      }
       const digitsNorm = normalizeArabicDigits(rawPayload.client_phone);
       clientPhoneNorm = normalizePhone(digitsNorm) || digitsNorm;
       if (digitsNorm !== rawPayload.client_phone) {
@@ -490,6 +555,27 @@ export async function previewImport(
           message: 'يوجد طرف مشابه مسجل مسبقاً؛ يلزم اختيار ربطه أو إنشاء سجل جديد يدوياً.',
         });
       }
+
+      if (!isDuplicateInBatch) {
+        const normClientName = normalizeArabicText(clientName);
+        const dupRowNumByName = normClientName ? seenBatchClientByName.get(normClientName) : undefined;
+        const dupRowNumByPhone = clientPhoneNorm ? seenBatchClientByPhone.get(clientPhoneNorm) : undefined;
+        const dupRowNum = dupRowNumByName ?? dupRowNumByPhone;
+        if (dupRowNum !== undefined && (!similarPartyCandidates || similarPartyCandidates.length === 0)) {
+          errors.push({
+            code: 'SAME_BATCH_DUPLICATE_CLIENT',
+            field: dupRowNumByName !== undefined ? 'client_name' : 'client_phone',
+            message: `بيانات الموكل مطابقة للصف #${dupRowNum} في نفس الملف؛ يجب توحيد بيانات الموكل أو ربطه بطرف قائم لتجنب التكرار.`,
+          });
+        } else {
+          if (normClientName && !seenBatchClientByName.has(normClientName)) {
+            seenBatchClientByName.set(normClientName, row.rowNumber);
+          }
+          if (clientPhoneNorm && !seenBatchClientByPhone.has(clientPhoneNorm)) {
+            seenBatchClientByPhone.set(clientPhoneNorm, row.rowNumber);
+          }
+        }
+      }
     }
 
     const courtName = rawPayload.court_name ?? '';
@@ -497,6 +583,27 @@ export async function previewImport(
     const caseNumber = rawPayload.case_number ?? '';
     const caseYearRaw = rawPayload.case_year ?? '';
     const caseYearNorm = caseYearRaw ? normalizeArabicDigits(caseYearRaw) : '';
+    if (registerType.length > 100) {
+      errors.push({
+        code: 'INVALID_FIELD_LENGTH',
+        field: 'register_type',
+        message: 'نوع الجدول يتجاوز الحد الأقصى (100 حرف).',
+      });
+    }
+    if (caseNumber.length > 100) {
+      errors.push({
+        code: 'INVALID_FIELD_LENGTH',
+        field: 'case_number',
+        message: 'رقم القضية يتجاوز الحد الأقصى (100 حرف).',
+      });
+    }
+    if (caseYearNorm.length > 20) {
+      errors.push({
+        code: 'INVALID_FIELD_LENGTH',
+        field: 'case_year',
+        message: 'سنة القضية تتجاوز الحد الأقصى (20 حرفاً).',
+      });
+    }
     if (caseYearRaw && caseYearNorm !== caseYearRaw) {
       transformations.push({
         field: 'case_year',
@@ -823,9 +930,33 @@ export async function commitImport(
   }
 
   const normalizedResolutions: Record<string, PartyResolutionChoice> = {};
-  if (input.partyResolutions) {
+  if (input.partyResolutions !== undefined) {
+    if (
+      typeof input.partyResolutions !== 'object' ||
+      input.partyResolutions === null ||
+      Array.isArray(input.partyResolutions)
+    ) {
+      throw new ImportValidationError('تنسيق قرارات حسم تشابه الأطراف (partyResolutions) غير صالح.');
+    }
     for (const key of Object.keys(input.partyResolutions).sort()) {
-      normalizedResolutions[key] = input.partyResolutions[key]!;
+      const choice = input.partyResolutions[key] as unknown;
+      if (typeof choice !== 'object' || choice === null || Array.isArray(choice)) {
+        throw new ImportValidationError(`قرار حسم الطرف للصف "${key}" غير صالح.`);
+      }
+      const action = (choice as { action?: unknown }).action;
+      if (action === 'CREATE_NEW') {
+        normalizedResolutions[key] = { action: 'CREATE_NEW' };
+      } else if (action === 'LINK_EXISTING') {
+        const partyId = (choice as { partyId?: unknown }).partyId;
+        if (typeof partyId !== 'string' || !UUID_RE.test(partyId)) {
+          throw new ImportValidationError(
+            `معرّف الطرف المحدد للربط في "${key}" غير صالح؛ يجب أن يكون UUID صحيحاً.`
+          );
+        }
+        normalizedResolutions[key] = { action: 'LINK_EXISTING', partyId };
+      } else {
+        throw new ImportValidationError(`إجراء حسم الطرف للصف "${key}" غير مدعوم.`);
+      }
     }
   }
 
@@ -893,6 +1024,13 @@ export async function commitImport(
       createdFreshIdemId = createdIdem.id;
     }
 
+    if (
+      batch.status === ImportBatchStatus.COMMITTED ||
+      (batch.closedAt !== null && !batch.rows.some((r) => r.status === ImportRowStatus.PENDING))
+    ) {
+      throw new ImportConflictError('تم إغلاق هذه الدفعة بالفعل ولا توجد صفوف معلقة للاعتماد.');
+    }
+
     for (const row of batch.rows) {
       const choice =
         normalizedResolutions[row.id] ?? normalizedResolutions[row.sourceRowId] ?? null;
@@ -938,22 +1076,24 @@ export async function commitImport(
 
     if (input.approvalMode === 'VALID_ONLY' && unresolvedSimilarRows.length > 0) {
       for (const r of unresolvedSimilarRows) {
-        const currentErrors = Array.isArray(r.errors) ? (r.errors as unknown as ImportRowIssueDTO[]) : [];
-        await tx.importRow.update({
-          where: { id: r.id },
-          data: {
-            status: ImportRowStatus.INVALID,
-            outcomeCode: 'SIMILAR_PARTY_REVIEW_REQUIRED',
-            errors: [
-              ...currentErrors,
-              {
-                code: 'SIMILAR_PARTY_REVIEW_REQUIRED',
-                field: 'client_name',
-                message: 'يجب حسم تشابه الاسم يدوياً (ربط بموجود أو إنشاء جديد) قبل اعتماد الصف.',
-              },
-            ] as unknown as Prisma.InputJsonValue,
-          },
-        });
+        const currentWarnings = Array.isArray(r.warnings)
+          ? (r.warnings as unknown as ImportRowIssueDTO[])
+          : [];
+        if (!currentWarnings.some((w) => w.code === 'SIMILAR_PARTY_REVIEW_REQUIRED')) {
+          await tx.importRow.update({
+            where: { id: r.id },
+            data: {
+              warnings: [
+                ...currentWarnings,
+                {
+                  code: 'SIMILAR_PARTY_REVIEW_REQUIRED',
+                  field: 'client_name',
+                  message: 'بانتظار حسم تشابه الاسم يدوياً (ربط بموجود أو إنشاء جديد) قبل اعتماد الصف.',
+                },
+              ] as unknown as Prisma.InputJsonValue,
+            },
+          });
+        }
       }
     }
 
@@ -982,6 +1122,12 @@ export async function commitImport(
       )
       .map((r) => r.id);
 
+    if (pendingRowIds.length === 0 && unresolvedSimilarRows.length > 0) {
+      throw new ImportValidationError(
+        'لا توجد صفوف جاهزة للاعتماد؛ يرجى حسم تشابه أسماء الأطراف يدوياً أولاً.'
+      );
+    }
+
     return {
       mode: 'EXECUTE' as const,
       sourceNamespace: batch.sourceNamespace,
@@ -995,245 +1141,276 @@ export async function commitImport(
 
   let processedUnits = 0;
 
-  for (const rowId of prep.pendingRowIds) {
-    if (
-      options._faultInjectAfterUnits !== undefined &&
-      processedUnits >= options._faultInjectAfterUnits
-    ) {
-      await prisma.$transaction(async (tx) => {
-        const allRows = await tx.importRow.findMany({ where: { batchId } });
-        const committedCount = allRows.filter((r) => r.status === ImportRowStatus.COMMITTED).length;
-        const skippedCount = allRows.filter((r) => r.status === ImportRowStatus.SKIPPED).length;
-        const invalidCount = allRows.filter((r) => r.status === ImportRowStatus.INVALID).length;
-        await tx.importBatch.update({
-          where: { id: batchId },
-          data: {
-            status: committedCount > 0 ? ImportBatchStatus.PARTIALLY_COMMITTED : ImportBatchStatus.FAILED,
-            committedRows: committedCount,
-            skippedRows: skippedCount,
-            invalidRows: invalidCount,
-            commitLeaseUntil: null,
-            lastError: 'انقطعت عملية الاعتماد أثناء التنفيذ؛ يمكن استئناف الصفوف المتبقية بأمان.',
-            version: { increment: 1 },
-          },
-        });
-      });
-      throw new ImportConflictError('توقفت عملية الاعتماد قبل إتمام جميع الوحدات؛ أعد المحاولة لاستئناف المتبقي.');
-    }
-
-    await prisma.$transaction(async (tx) => {
-      const row = await tx.importRow.findUniqueOrThrow({ where: { id: rowId } });
-      if (row.status !== ImportRowStatus.PENDING) {
-        return;
+  try {
+    for (const rowId of prep.pendingRowIds) {
+      if (
+        options._faultInjectAfterUnits !== undefined &&
+        processedUnits >= options._faultInjectAfterUnits
+      ) {
+        throw new ImportConflictError('توقفت عملية الاعتماد قبل إتمام جميع الوحدات؛ أعد المحاولة لاستئناف المتبقي.');
       }
 
-      const existingLink = await tx.importSourceLink.findUnique({
-        where: {
-          sourceNamespace_entityType_sourceRowId: {
-            sourceNamespace: prep.sourceNamespace,
-            entityType: ImportEntityType.MATTER,
-            sourceRowId: row.sourceRowId,
-          },
-        },
-      });
+      try {
+        await prisma.$transaction(async (tx) => {
+          const row = await tx.importRow.findUniqueOrThrow({ where: { id: rowId } });
+          if (row.status !== ImportRowStatus.PENDING) {
+            return;
+          }
 
-      if (existingLink) {
-        if (existingLink.payloadHash === row.rowHash) {
-          await tx.importRow.update({
-            where: { id: row.id },
-            data: {
-              status: ImportRowStatus.SKIPPED,
-              outcomeCode: 'ALREADY_LINKED_IDENTICAL',
-              resultMatterId: existingLink.targetId,
+          const existingLink = await tx.importSourceLink.findUnique({
+            where: {
+              sourceNamespace_entityType_sourceRowId: {
+                sourceNamespace: prep.sourceNamespace,
+                entityType: ImportEntityType.MATTER,
+                sourceRowId: row.sourceRowId,
+              },
             },
           });
-        } else {
-          const prevErrors = Array.isArray(row.errors) ? (row.errors as unknown as ImportRowIssueDTO[]) : [];
-          await tx.importRow.update({
-            where: { id: row.id },
-            data: {
-              status: ImportRowStatus.INVALID,
-              outcomeCode: 'SOURCE_LINK_PAYLOAD_CONFLICT',
-              errors: [
-                ...prevErrors,
-                {
-                  code: 'SOURCE_LINK_PAYLOAD_CONFLICT',
-                  field: 'source_row_id',
-                  message: 'معرّف الصف المصدري مرتبط مسبقاً ببيانات مختلفة.',
+
+          if (existingLink) {
+            if (existingLink.payloadHash === row.rowHash) {
+              await tx.importRow.update({
+                where: { id: row.id },
+                data: {
+                  status: ImportRowStatus.SKIPPED,
+                  outcomeCode: 'ALREADY_LINKED_IDENTICAL',
+                  resultMatterId: existingLink.targetId,
                 },
-              ] as unknown as Prisma.InputJsonValue,
+              });
+            } else {
+              const prevErrors = Array.isArray(row.errors) ? (row.errors as unknown as ImportRowIssueDTO[]) : [];
+              await tx.importRow.update({
+                where: { id: row.id },
+                data: {
+                  status: ImportRowStatus.INVALID,
+                  outcomeCode: 'SOURCE_LINK_PAYLOAD_CONFLICT',
+                  errors: [
+                    ...prevErrors,
+                    {
+                      code: 'SOURCE_LINK_PAYLOAD_CONFLICT',
+                      field: 'source_row_id',
+                      message: 'معرّف الصف المصدري مرتبط مسبقاً ببيانات مختلفة.',
+                    },
+                  ] as unknown as Prisma.InputJsonValue,
+                },
+              });
+            }
+            return;
+          }
+
+          const norm = (row.normalizedPayload ?? {}) as Record<string, string | null>;
+          const partyResolution = row.partyResolution as PartyResolutionChoice | null;
+
+          let resultPartyId: string | null = null;
+          if (norm.client_name) {
+            if (partyResolution?.action === 'LINK_EXISTING') {
+              resultPartyId = partyResolution.partyId;
+            } else {
+              const savedParty = await saveParty(
+                authorizedActor,
+                {
+                  kind: 'PERSON',
+                  name: norm.client_name,
+                  primaryPhone: norm.client_phone ?? undefined,
+                  idempotencyKey: `import:${batchId}:${row.id}:party`,
+                },
+                { prismaOverride: prisma, tx }
+              );
+              resultPartyId = savedParty.party.id;
+            }
+
+            await tx.importSourceLink.upsert({
+              where: {
+                sourceNamespace_entityType_sourceRowId: {
+                  sourceNamespace: prep.sourceNamespace,
+                  entityType: ImportEntityType.PARTY,
+                  sourceRowId: row.sourceRowId,
+                },
+              },
+              create: {
+                sourceNamespace: prep.sourceNamespace,
+                entityType: ImportEntityType.PARTY,
+                sourceRowId: row.sourceRowId,
+                targetId: resultPartyId,
+                payloadHash: row.rowHash,
+                importBatchId: batchId,
+                importRowId: row.id,
+                createdById: authorizedActor.id,
+              },
+              update: {},
+            });
+          }
+
+          const matterResult = await openMatter(
+            authorizedActor,
+            {
+              title: norm.matter_title || `ملف مستورد ${row.sourceRowId}`,
+              kind: (norm.work_type as MatterKind) || 'LITIGATION',
+              status: resultPartyId ? 'ACTIVE' : 'DRAFT',
+              practiceAreaId: norm.practice_area ?? undefined,
+              paperLocationId: norm.paper_location ?? undefined,
+              initialClientId: resultPartyId ?? undefined,
+              idempotencyKey: `import:${batchId}:${row.id}:matter`,
+            },
+            { prismaOverride: prisma, tx }
+          );
+          const resultMatterId = matterResult.matter.id;
+
+          await tx.matter.update({
+            where: { id: resultMatterId },
+            data: {
+              paperFileCode: norm.paper_file_code ?? null,
+              verificationStatus:
+                (norm.review_status as MigrationVerificationStatus | null) ?? 'UNREVIEWED',
+              verifiedByName: norm.reviewer_name ?? null,
+              verifiedDate: norm.review_date ? new Date(`${norm.review_date}T00:00:00.000Z`) : null,
             },
           });
-        }
-        return;
-      }
-
-      const norm = (row.normalizedPayload ?? {}) as Record<string, string | null>;
-      const partyResolution = row.partyResolution as PartyResolutionChoice | null;
-
-      let resultPartyId: string | null = null;
-      if (norm.client_name) {
-        if (partyResolution?.action === 'LINK_EXISTING') {
-          resultPartyId = partyResolution.partyId;
-        } else {
-          const savedParty = await saveParty(
-            authorizedActor,
-            {
-              kind: 'PERSON',
-              name: norm.client_name,
-              primaryPhone: norm.client_phone ?? undefined,
-              idempotencyKey: `import:${batchId}:${row.id}:party`,
-            },
-            { prismaOverride: prisma, tx }
-          );
-          resultPartyId = savedParty.party.id;
-        }
-
-        await tx.importSourceLink.upsert({
-          where: {
-            sourceNamespace_entityType_sourceRowId: {
-              sourceNamespace: prep.sourceNamespace,
-              entityType: ImportEntityType.PARTY,
-              sourceRowId: row.sourceRowId,
-            },
-          },
-          create: {
-            sourceNamespace: prep.sourceNamespace,
-            entityType: ImportEntityType.PARTY,
-            sourceRowId: row.sourceRowId,
-            targetId: resultPartyId,
-            payloadHash: row.rowHash,
-            importBatchId: batchId,
-            importRowId: row.id,
-            createdById: authorizedActor.id,
-          },
-          update: {},
-        });
-      }
-
-      const matterResult = await openMatter(
-        authorizedActor,
-        {
-          title: norm.matter_title || `ملف مستورد ${row.sourceRowId}`,
-          kind: (norm.work_type as MatterKind) || 'LITIGATION',
-          status: resultPartyId ? 'ACTIVE' : 'DRAFT',
-          practiceAreaId: norm.practice_area ?? undefined,
-          paperLocationId: norm.paper_location ?? undefined,
-          initialClientId: resultPartyId ?? undefined,
-          idempotencyKey: `import:${batchId}:${row.id}:matter`,
-        },
-        { prismaOverride: prisma, tx }
-      );
-      const resultMatterId = matterResult.matter.id;
-
-      await tx.matter.update({
-        where: { id: resultMatterId },
-        data: {
-          paperFileCode: norm.paper_file_code ?? null,
-          verificationStatus:
-            (norm.review_status as MigrationVerificationStatus | null) ?? 'UNREVIEWED',
-          verifiedByName: norm.reviewer_name ?? null,
-          verifiedDate: norm.review_date ? new Date(`${norm.review_date}T00:00:00.000Z`) : null,
-        },
-      });
-
-      await tx.importSourceLink.create({
-        data: {
-          sourceNamespace: prep.sourceNamespace,
-          entityType: ImportEntityType.MATTER,
-          sourceRowId: row.sourceRowId,
-          targetId: resultMatterId,
-          payloadHash: row.rowHash,
-          importBatchId: batchId,
-          importRowId: row.id,
-          createdById: authorizedActor.id,
-        },
-      });
-
-      let resultProceedingId: string | null = null;
-      let resultHearingId: string | null = null;
-
-      if (norm.court_name) {
-        const isCompleteProceeding = Boolean(
-          norm.register_type && norm.case_number && norm.case_year
-        );
-        const proceedingDto = await addProceeding(
-          authorizedActor,
-          {
-            matterId: resultMatterId,
-            courtId: norm.court_name,
-            instance: 'FIRST_INSTANCE',
-            registerType: norm.register_type ?? undefined,
-            numberText: norm.case_number ?? undefined,
-            yearLabel: norm.case_year ?? undefined,
-            status: isCompleteProceeding ? 'ACTIVE' : 'DRAFT',
-            idempotencyKey: `import:${batchId}:${row.id}:proceeding`,
-          },
-          { prismaOverride: prisma, tx }
-        );
-        resultProceedingId = proceedingDto.id;
-
-        await tx.importSourceLink.create({
-          data: {
-            sourceNamespace: prep.sourceNamespace,
-            entityType: ImportEntityType.PROCEEDING,
-            sourceRowId: row.sourceRowId,
-            targetId: resultProceedingId,
-            payloadHash: row.rowHash,
-            importBatchId: batchId,
-            importRowId: row.id,
-            createdById: authorizedActor.id,
-          },
-        });
-
-        if (norm.next_hearing_date) {
-          const hearingDto = await scheduleHearing(
-            authorizedActor,
-            {
-              proceedingId: resultProceedingId,
-              hearingDate: norm.next_hearing_date,
-              hearingTime: norm.next_hearing_time ?? undefined,
-              idempotencyKey: `import:${batchId}:${row.id}:hearing`,
-            },
-            { prismaOverride: prisma, tx }
-          );
-          resultHearingId = hearingDto.id;
 
           await tx.importSourceLink.create({
             data: {
               sourceNamespace: prep.sourceNamespace,
-              entityType: ImportEntityType.HEARING,
+              entityType: ImportEntityType.MATTER,
               sourceRowId: row.sourceRowId,
-              targetId: resultHearingId,
+              targetId: resultMatterId,
               payloadHash: row.rowHash,
               importBatchId: batchId,
               importRowId: row.id,
               createdById: authorizedActor.id,
             },
           });
+
+          let resultProceedingId: string | null = null;
+          let resultHearingId: string | null = null;
+
+          if (norm.court_name) {
+            const isCompleteProceeding = Boolean(
+              norm.register_type && norm.case_number && norm.case_year
+            );
+            const proceedingDto = await addProceeding(
+              authorizedActor,
+              {
+                matterId: resultMatterId,
+                courtId: norm.court_name,
+                instance: 'FIRST_INSTANCE',
+                registerType: norm.register_type ?? undefined,
+                numberText: norm.case_number ?? undefined,
+                yearLabel: norm.case_year ?? undefined,
+                status: isCompleteProceeding ? 'ACTIVE' : 'DRAFT',
+                idempotencyKey: `import:${batchId}:${row.id}:proceeding`,
+              },
+              { prismaOverride: prisma, tx }
+            );
+            resultProceedingId = proceedingDto.id;
+
+            await tx.importSourceLink.create({
+              data: {
+                sourceNamespace: prep.sourceNamespace,
+                entityType: ImportEntityType.PROCEEDING,
+                sourceRowId: row.sourceRowId,
+                targetId: resultProceedingId,
+                payloadHash: row.rowHash,
+                importBatchId: batchId,
+                importRowId: row.id,
+                createdById: authorizedActor.id,
+              },
+            });
+
+            if (norm.next_hearing_date) {
+              const hearingDto = await scheduleHearing(
+                authorizedActor,
+                {
+                  proceedingId: resultProceedingId,
+                  hearingDate: norm.next_hearing_date,
+                  hearingTime: norm.next_hearing_time ?? undefined,
+                  idempotencyKey: `import:${batchId}:${row.id}:hearing`,
+                },
+                { prismaOverride: prisma, tx }
+              );
+              resultHearingId = hearingDto.id;
+
+              await tx.importSourceLink.create({
+                data: {
+                  sourceNamespace: prep.sourceNamespace,
+                  entityType: ImportEntityType.HEARING,
+                  sourceRowId: row.sourceRowId,
+                  targetId: resultHearingId,
+                  payloadHash: row.rowHash,
+                  importBatchId: batchId,
+                  importRowId: row.id,
+                  createdById: authorizedActor.id,
+                },
+              });
+            }
+          }
+
+          const outcomeCode =
+            row.willCreateDraftMatter || row.willCreateDraftProceeding
+              ? 'COMMITTED_DRAFT'
+              : 'COMMITTED';
+
+          await tx.importRow.update({
+            where: { id: row.id },
+            data: {
+              status: ImportRowStatus.COMMITTED,
+              outcomeCode,
+              resultPartyId,
+              resultMatterId,
+              resultProceedingId,
+              resultHearingId,
+              committedAt: now,
+            },
+          });
+        });
+      } catch (rowErr) {
+        if (!isRowDomainCommitError(rowErr)) {
+          throw rowErr;
         }
+        const existingRow = await prisma.importRow.findUnique({
+          where: { id: rowId },
+          select: { errors: true },
+        });
+        const prevErrors = Array.isArray(existingRow?.errors)
+          ? (existingRow.errors as unknown as ImportRowIssueDTO[])
+          : [];
+        await prisma.importRow.update({
+          where: { id: rowId },
+          data: {
+            status: ImportRowStatus.INVALID,
+            outcomeCode: 'ROW_COMMIT_FAILED',
+            errors: [
+              ...prevErrors,
+              {
+                code: 'ROW_COMMIT_FAILED',
+                message: redactErrorMessage(rowErr),
+              },
+            ] as unknown as Prisma.InputJsonValue,
+          },
+        });
       }
 
-      const outcomeCode =
-        row.willCreateDraftMatter || row.willCreateDraftProceeding
-          ? 'COMMITTED_DRAFT'
-          : 'COMMITTED';
-
-      await tx.importRow.update({
-        where: { id: row.id },
+      processedUnits++;
+    }
+  } catch (loopErr) {
+    await prisma.$transaction(async (tx) => {
+      const allRows = await tx.importRow.findMany({ where: { batchId } });
+      const committedCount = allRows.filter((r) => r.status === ImportRowStatus.COMMITTED).length;
+      const skippedCount = allRows.filter((r) => r.status === ImportRowStatus.SKIPPED).length;
+      const invalidCount = allRows.filter((r) => r.status === ImportRowStatus.INVALID).length;
+      await tx.importBatch.update({
+        where: { id: batchId },
         data: {
-          status: ImportRowStatus.COMMITTED,
-          outcomeCode,
-          resultPartyId,
-          resultMatterId,
-          resultProceedingId,
-          resultHearingId,
-          committedAt: now,
+          status: committedCount > 0 ? ImportBatchStatus.PARTIALLY_COMMITTED : ImportBatchStatus.FAILED,
+          committedRows: committedCount,
+          skippedRows: skippedCount,
+          invalidRows: invalidCount,
+          commitLeaseUntil: null,
+          lastError: redactErrorMessage(loopErr),
+          version: { increment: 1 },
         },
       });
     });
-
-    processedUnits++;
+    throw loopErr;
   }
 
   await prisma.$transaction(async (tx) => {
@@ -1250,6 +1427,10 @@ export async function commitImport(
           ? ImportBatchStatus.PARTIALLY_COMMITTED
           : ImportBatchStatus.FAILED;
 
+    const refreshedExpiresAt = new Date(
+      now.getTime() + getEnv().IMPORT_STAGING_RETENTION_DAYS * 24 * 60 * 60 * 1000
+    );
+
     const batch = await tx.importBatch.update({
       where: { id: batchId },
       data: {
@@ -1258,7 +1439,8 @@ export async function commitImport(
         skippedRows: skippedCount,
         invalidRows: invalidCount,
         committedAt: now,
-        closedAt: now,
+        closedAt: pendingCount === 0 ? now : null,
+        ...(pendingCount === 0 ? { expiresAt: refreshedExpiresAt } : {}),
         commitLeaseUntil: null,
         lastError: null,
         version: { increment: 1 },
@@ -1378,38 +1560,52 @@ async function inspectImportBatchRollbackInternal(
   if (matterIds.length > 0) {
     const [
       matters,
-      tasksCount,
-      deadlinesCount,
-      docsCount,
-      uploadCount,
-      txCount,
-      feeCount,
-      expenseCount,
-      extraProceedings,
+      taskBlocker,
+      deadlineBlocker,
+      docBlocker,
+      uploadBlocker,
+      txBlocker,
+      feeBlocker,
+      expenseBlocker,
+      moneyLineBlocker,
+      commNoteBlocker,
+      authBlocker,
+      extraProceedingBlocker,
+      matterParties,
     ] = await Promise.all([
       prisma.matter.findMany({
         where: { id: { in: matterIds } },
         select: { id: true, version: true },
       }),
-      prisma.task.count({ where: { matterId: { in: matterIds } } }),
-      prisma.deadline.count({ where: { matterId: { in: matterIds } } }),
-      prisma.document.count({ where: { matterId: { in: matterIds } } }),
-      prisma.uploadAttempt.count({ where: { matterId: { in: matterIds } } }),
-      prisma.moneyTransaction.count({ where: { matterId: { in: matterIds } } }),
-      prisma.feeAgreement.count({ where: { matterId: { in: matterIds } } }),
-      prisma.expense.count({ where: { matterId: { in: matterIds } } }),
-      prisma.proceeding.count({
+      prisma.task.findFirst({ where: { matterId: { in: matterIds } }, select: { matterId: true } }),
+      prisma.deadline.findFirst({ where: { matterId: { in: matterIds } }, select: { matterId: true } }),
+      prisma.document.findFirst({ where: { matterId: { in: matterIds } }, select: { matterId: true } }),
+      prisma.uploadAttempt.findFirst({ where: { matterId: { in: matterIds } }, select: { matterId: true } }),
+      prisma.moneyTransaction.findFirst({ where: { matterId: { in: matterIds } }, select: { matterId: true } }),
+      prisma.feeAgreement.findFirst({ where: { matterId: { in: matterIds } }, select: { matterId: true } }),
+      prisma.expense.findFirst({ where: { matterId: { in: matterIds } }, select: { matterId: true } }),
+      prisma.moneyLine.findFirst({ where: { matterId: { in: matterIds } }, select: { matterId: true } }),
+      prisma.communicationNote.findFirst({ where: { matterId: { in: matterIds } }, select: { matterId: true } }),
+      prisma.matterAuthorization.findFirst({ where: { matterId: { in: matterIds } }, select: { matterId: true } }),
+      prisma.proceeding.findFirst({
         where: {
           matterId: { in: matterIds },
           ...(proceedingIds.length > 0 ? { id: { notIn: proceedingIds } } : {}),
         },
+        select: { matterId: true },
+      }),
+      prisma.matterParty.findMany({
+        where: { matterId: { in: matterIds } },
+        select: { matterId: true, partyId: true },
       }),
     ]);
 
     const expectedVersionByMatter = new Map<string, number>();
+    const importedPartyByMatter = new Map<string, string | null>();
     for (const r of committedRows) {
       if (r.resultMatterId) {
         expectedVersionByMatter.set(r.resultMatterId, r.resultProceedingId ? 2 : 1);
+        importedPartyByMatter.set(r.resultMatterId, r.resultPartyId ?? null);
       }
     }
 
@@ -1425,19 +1621,30 @@ async function inspectImportBatchRollbackInternal(
       }
     }
 
-    if (
-      tasksCount > 0 ||
-      deadlinesCount > 0 ||
-      docsCount > 0 ||
-      uploadCount > 0 ||
-      txCount > 0 ||
-      feeCount > 0 ||
-      expenseCount > 0 ||
-      extraProceedings > 0
-    ) {
+    const extraMatterParty = matterParties.find((mp) => {
+      const expectedPartyId = importedPartyByMatter.get(mp.matterId) ?? null;
+      return mp.partyId !== expectedPartyId;
+    });
+
+    const firstBlockingMatterId =
+      taskBlocker?.matterId ??
+      deadlineBlocker?.matterId ??
+      docBlocker?.matterId ??
+      uploadBlocker?.matterId ??
+      txBlocker?.matterId ??
+      feeBlocker?.matterId ??
+      expenseBlocker?.matterId ??
+      moneyLineBlocker?.matterId ??
+      commNoteBlocker?.matterId ??
+      authBlocker?.matterId ??
+      extraProceedingBlocker?.matterId ??
+      extraMatterParty?.matterId ??
+      null;
+
+    if (firstBlockingMatterId) {
       blockers.push({
         entityType: 'MATTER',
-        entityId: matterIds[0]!,
+        entityId: firstBlockingMatterId,
         reasonCode: 'SUBSEQUENT_ACTIVITY_LINKED',
         message: 'توجد معاملات أو مستندات أو مهام أو قيود لاحقة مرتبطة بملفات هذه الدفعة.',
       });
@@ -1445,32 +1652,62 @@ async function inspectImportBatchRollbackInternal(
   }
 
   if (proceedingIds.length > 0) {
-    const extraHearings = await prisma.hearing.count({
-      where: {
-        proceedingId: { in: proceedingIds },
-        ...(hearingIds.length > 0 ? { id: { notIn: hearingIds } } : {}),
-      },
-    });
-    if (extraHearings > 0) {
+    const [extraHearingBlocker, modifiedProceedings] = await Promise.all([
+      prisma.hearing.findFirst({
+        where: {
+          proceedingId: { in: proceedingIds },
+          ...(hearingIds.length > 0 ? { id: { notIn: hearingIds } } : {}),
+        },
+        select: { proceedingId: true },
+      }),
+      prisma.proceeding.findMany({
+        where: { id: { in: proceedingIds }, version: { gt: 1 } },
+        select: { id: true },
+      }),
+    ]);
+    if (extraHearingBlocker) {
       blockers.push({
         entityType: 'PROCEEDING',
-        entityId: proceedingIds[0]!,
+        entityId: extraHearingBlocker.proceedingId,
         reasonCode: 'SUBSEQUENT_HEARINGS_LINKED',
         message: 'تمت إضافة جلسات لاحقة على القيد المستورد.',
+      });
+    }
+    for (const p of modifiedProceedings) {
+      blockers.push({
+        entityType: 'PROCEEDING',
+        entityId: p.id,
+        reasonCode: 'PROCEEDING_MODIFIED_AFTER_IMPORT',
+        message: 'تم تعديل القيد القضائي بعد الاستيراد.',
       });
     }
   }
 
   if (hearingIds.length > 0) {
-    const hearingResultsCount = await prisma.hearingResult.count({
-      where: { hearingId: { in: hearingIds } },
-    });
-    if (hearingResultsCount > 0) {
+    const [hearingResultBlocker, modifiedHearings] = await Promise.all([
+      prisma.hearingResult.findFirst({
+        where: { hearingId: { in: hearingIds } },
+        select: { hearingId: true },
+      }),
+      prisma.hearing.findMany({
+        where: { id: { in: hearingIds }, version: { gt: 1 } },
+        select: { id: true },
+      }),
+    ]);
+    if (hearingResultBlocker) {
       blockers.push({
         entityType: 'HEARING',
-        entityId: hearingIds[0]!,
+        entityId: hearingResultBlocker.hearingId,
         reasonCode: 'HEARING_RESULT_RECORDED',
         message: 'تم تسجيل نتيجة جلسة على موعد مستورد.',
+      });
+    }
+    for (const h of modifiedHearings) {
+      blockers.push({
+        entityType: 'HEARING',
+        entityId: h.id,
+        reasonCode: 'HEARING_MODIFIED_AFTER_IMPORT',
+        message: 'تم تعديل الجلسة بعد الاستيراد.',
       });
     }
   }
@@ -1539,6 +1776,9 @@ export async function rollbackImportBatch(
       include: { rows: true },
     });
 
+    if (batch.status === ImportBatchStatus.EXPIRED) {
+      throw new ImportExpiredError('انتهت صلاحية هذه الدفعة ولا يمكن التراجع عنها.');
+    }
     if (batch.rolledBackAt) {
       throw new ImportConflictError('تم التراجع عن هذه الدفعة مسبقاً.');
     }
@@ -1562,16 +1802,33 @@ export async function rollbackImportBatch(
     const matterIds = Array.from(
       new Set(committedRows.map((r) => r.resultMatterId).filter((v): v is string => Boolean(v)))
     );
+    const proceedingIds = Array.from(
+      new Set(committedRows.map((r) => r.resultProceedingId).filter((v): v is string => Boolean(v)))
+    );
     const hearingIds = Array.from(
       new Set(committedRows.map((r) => r.resultHearingId).filter((v): v is string => Boolean(v)))
     );
 
     if (hearingIds.length > 0) {
+      await cancelSourceReminderJobsBatch(tx, 'Hearing', hearingIds, now);
       await tx.hearing.updateMany({
         where: { id: { in: hearingIds }, status: 'SCHEDULED' },
         data: {
           status: 'CANCELLED',
           cancellationReason: `تراجع دفعة استيراد: ${reason}`,
+          updatedById: authorizedActor.id,
+          version: { increment: 1 },
+        },
+      });
+    }
+
+    if (proceedingIds.length > 0) {
+      await tx.proceeding.updateMany({
+        where: { id: { in: proceedingIds }, archivedAt: null },
+        data: {
+          archivedAt: now,
+          archiveReason: `تراجع دفعة استيراد: ${reason}`,
+          updatedById: authorizedActor.id,
           version: { increment: 1 },
         },
       });
@@ -1598,12 +1855,26 @@ export async function rollbackImportBatch(
       },
     });
 
+    await tx.importRow.updateMany({
+      where: { batchId: batch.id },
+      data: {
+        rawPayload: Prisma.DbNull,
+        normalizedPayload: Prisma.DbNull,
+        transformations: Prisma.DbNull,
+        similarPartyCandidates: Prisma.DbNull,
+      },
+    });
+
+    const previousStorageKey = batch.stagingStorageKey;
+
     await tx.importBatch.update({
       where: { id: batch.id },
       data: {
         rolledBackAt: now,
         rollbackReason: reason,
         closedAt: batch.closedAt ?? now,
+        stagingStorageKey: null,
+        stagingCleanedUpAt: batch.stagingCleanedUpAt ?? now,
         version: { increment: 1 },
       },
     });
@@ -1624,6 +1895,7 @@ export async function rollbackImportBatch(
       blocked: false as const,
       archivedMatterIds: matterIds,
       cancelledHearingIds: hearingIds,
+      previousStorageKey,
     };
   });
 
@@ -1631,6 +1903,12 @@ export async function rollbackImportBatch(
     throw new ImportRollbackBlockedError(
       outcome.inspection.summaryMessage,
       outcome.inspection.blockers
+    );
+  }
+
+  if (outcome.previousStorageKey) {
+    await deleteImportStagingIfExists(outcome.previousStorageKey, options.storageRoot).catch(
+      () => false
     );
   }
 
@@ -1684,22 +1962,29 @@ export async function cleanupExpiredImportStaging(
 
   for (const batch of candidates) {
     try {
-      if (batch.stagingStorageKey) {
-        const deleted = await deleteImportStagingIfExists(
-          batch.stagingStorageKey,
-          options.storageRoot
-        );
-        if (deleted) {
-          deletedFilesCount++;
+      const txResult = await prisma.$transaction(async (tx) => {
+        const locked = await tx.$queryRaw<Array<{ id: string }>>`
+          SELECT "id" FROM "import_batch" WHERE "id" = ${batch.id} FOR UPDATE SKIP LOCKED
+        `;
+        if (locked.length === 0) {
+          return { skipped: true as const };
         }
-      }
 
-      const isUnapprovedAbandoned =
-        batch.status === ImportBatchStatus.DRAFT || batch.status === ImportBatchStatus.VALIDATED;
+        const fresh = await tx.importBatch.findUnique({ where: { id: batch.id } });
+        if (
+          !fresh ||
+          fresh.expiresAt > now ||
+          (fresh.commitLeaseUntil && fresh.commitLeaseUntil > now)
+        ) {
+          return { skipped: true as const };
+        }
 
-      await prisma.$transaction(async (tx) => {
+        const isUnapprovedAbandoned =
+          fresh.status === ImportBatchStatus.DRAFT || fresh.status === ImportBatchStatus.VALIDATED;
+        const storageKeyToDelete = fresh.stagingStorageKey;
+
         await tx.importRow.updateMany({
-          where: { batchId: batch.id },
+          where: { batchId: fresh.id },
           data: {
             rawPayload: Prisma.DbNull,
             normalizedPayload: Prisma.DbNull,
@@ -1708,33 +1993,51 @@ export async function cleanupExpiredImportStaging(
           },
         });
 
-        if (isUnapprovedAbandoned) {
-          await tx.importRow.updateMany({
-            where: { batchId: batch.id, status: ImportRowStatus.PENDING },
-            data: {
-              status: ImportRowStatus.SKIPPED,
-              outcomeCode: 'BATCH_EXPIRED',
-            },
-          });
-        }
+        await tx.importRow.updateMany({
+          where: { batchId: fresh.id, status: ImportRowStatus.PENDING },
+          data: {
+            status: ImportRowStatus.SKIPPED,
+            outcomeCode: 'BATCH_EXPIRED',
+          },
+        });
 
         await tx.importBatch.update({
-          where: { id: batch.id },
+          where: { id: fresh.id },
           data: {
             stagingStorageKey: null,
-            stagingCleanedUpAt: now,
+            stagingCleanedUpAt: fresh.stagingCleanedUpAt ?? now,
             ...(isUnapprovedAbandoned
               ? {
                   status: ImportBatchStatus.EXPIRED,
-                  closedAt: batch.closedAt ?? now,
+                  closedAt: fresh.closedAt ?? now,
                 }
               : {}),
             version: { increment: 1 },
           },
         });
+
+        return {
+          skipped: false as const,
+          isUnapprovedAbandoned,
+          storageKeyToDelete,
+        };
       });
 
-      if (isUnapprovedAbandoned) {
+      if (txResult.skipped) {
+        continue;
+      }
+
+      if (txResult.storageKeyToDelete) {
+        const deleted = await deleteImportStagingIfExists(
+          txResult.storageKeyToDelete,
+          options.storageRoot
+        );
+        if (deleted) {
+          deletedFilesCount++;
+        }
+      }
+
+      if (txResult.isUnapprovedAbandoned) {
         expiredBatchesCount++;
       }
       cleanedBatchesCount++;

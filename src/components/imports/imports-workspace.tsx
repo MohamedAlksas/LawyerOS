@@ -1,7 +1,7 @@
 'use client';
 
-import React, { useState } from 'react';
-import Link from 'next/link';
+import React, { useEffect, useRef, useState } from 'react';
+import { GuardedLink as Link } from '@/components/navigation-guard';
 import type {
   ImportApprovalModeValue,
   ImportBatchDetailDTO,
@@ -93,6 +93,13 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [commitRecoveryNote, setCommitRecoveryNote] = useState<string | null>(null);
+  const errorAlertRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (errorMsg && errorAlertRef.current) {
+      errorAlertRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  }, [errorMsg]);
 
   const refreshBatchList = async () => {
     try {
@@ -333,6 +340,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
 
       {errorMsg && (
         <div
+          ref={errorAlertRef}
           role="alert"
           data-testid="import-error-alert"
           className="bg-[#FDECEA] border border-[#F5C2C7] text-[#A4262C] rounded-[6px] p-4 flex items-start gap-2.5"
@@ -587,7 +595,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                     <div className="text-xs text-[#4D606A] bg-[#F4F6F7] p-2 rounded">
                       <span className="font-bold">تحويلات مطبقة: </span>
                       {row.transformations.map((t, i) => (
-                        <span key={i} className="inline-block me-3">
+                        <span key={i} className="inline-flex items-center gap-1 me-3 whitespace-nowrap">
                           <bdi dir="ltr">{t.field}</bdi>:{' '}
                           <bdi dir="ltr" className="whitespace-nowrap">
                             {t.originalValue || '(فارغ)'}
@@ -636,12 +644,13 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                               type="radio"
                               name={`party-res-${row.id}`}
                               checked={chosenRes?.action === 'CREATE_NEW'}
-                              onChange={() =>
+                              onChange={() => {
                                 setPartyResolutions((prev) => ({
                                   ...prev,
                                   [row.id]: { action: 'CREATE_NEW' },
-                                }))
-                              }
+                                }));
+                                setCommitIdempotencyKey(crypto.randomUUID());
+                              }}
                             />
                             <span>إنشاء طرف جديد مستقل بهذا الاسم</span>
                           </label>
@@ -657,12 +666,13 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                                   chosenRes?.action === 'LINK_EXISTING' &&
                                   chosenRes.partyId === cand.partyId
                                 }
-                                onChange={() =>
+                                onChange={() => {
                                   setPartyResolutions((prev) => ({
                                     ...prev,
                                     [row.id]: { action: 'LINK_EXISTING', partyId: cand.partyId },
-                                  }))
-                                }
+                                  }));
+                                  setCommitIdempotencyKey(crypto.randomUUID());
+                                }}
                               />
                               <span>
                                 ربط بالطرف القائم: <strong>{cand.name}</strong>
@@ -695,7 +705,10 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                     name="approvalMode"
                     data-testid="approval-mode-all"
                     checked={approvalMode === 'ALL_OR_NOTHING'}
-                    onChange={() => setApprovalMode('ALL_OR_NOTHING')}
+                    onChange={() => {
+                      setApprovalMode('ALL_OR_NOTHING');
+                      setCommitIdempotencyKey(crypto.randomUUID());
+                    }}
                   />
                   <span>تصحيح الدفعة بالكامل (يرفض الاعتماد إذا وُجد أي خطأ أو تشابه غير محسوم)</span>
                 </label>
@@ -705,7 +718,10 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                     name="approvalMode"
                     data-testid="approval-mode-valid"
                     checked={approvalMode === 'VALID_ONLY'}
-                    onChange={() => setApprovalMode('VALID_ONLY')}
+                    onChange={() => {
+                      setApprovalMode('VALID_ONLY');
+                      setCommitIdempotencyKey(crypto.randomUUID());
+                    }}
                   />
                   <span>اعتماد الصفوف الصالحة فقط وإصدار تقرير بالأخطاء</span>
                 </label>

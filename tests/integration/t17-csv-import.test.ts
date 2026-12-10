@@ -8,6 +8,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { getEnv } from '@/lib/env';
 import { AuthorizationError } from '@/modules/identity/types';
+import { searchMatters } from '@/modules/matters/matter-service';
 import { saveParty } from '@/modules/parties/service';
 import {
   cleanupExpiredImportStaging,
@@ -673,5 +674,237 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
       where: { importBatchId: committedLinked.id },
     });
     expect(retainedLinks.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('TC-07: Ponytail remediation checks (validation, SAME_BATCH_DUPLICATE_CLIENT, VALID_ONLY pending resume, rollback blockers & cleanup, matter verification)', async () => {
+    const prisma = getPrismaClient();
+
+    // 1. Preview catches invalid phone, invalid field lengths, and intra-batch duplicate client
+    const csvValidation = buildCsv([
+      {
+        source_row_id: 'TC07-DUP-1',
+        matter_title: 'ملف أول لموكل مكرر بالدفعة',
+        client_name: 'مختار الدمنهوري الحصري',
+        client_phone: '01061239876',
+      },
+      {
+        source_row_id: 'TC07-DUP-2',
+        matter_title: 'ملف ثان لنفس الموكل داخل الدفعة',
+        client_name: 'مختار الدمنهوري الحصري',
+        client_phone: '01061239876',
+      },
+      {
+        source_row_id: 'TC07-BAD-LEN',
+        matter_title: 'ملف ببيانات تتجاوز الطول',
+        client_name: 'عميل هاتف غير صالح',
+        client_phone: 'abc-12',
+        case_year: '1'.repeat(25),
+        paper_file_code: 'P'.repeat(110),
+      },
+    ]);
+    const valBatch = await previewImport(
+      ownerActor,
+      { sourceNamespace: 'tc07-val', filename: 'tc07-val.csv', csvBytes: csvValidation },
+      { storageRoot }
+    );
+    expect(valBatch.rows[1]!.errors.some((e) => e.code === 'SAME_BATCH_DUPLICATE_CLIENT')).toBe(true);
+    expect(valBatch.rows[2]!.errors.some((e) => e.code === 'INVALID_CLIENT_PHONE')).toBe(true);
+    expect(
+      valBatch.rows[2]!.errors.filter((e) => e.code === 'INVALID_FIELD_LENGTH').length
+    ).toBeGreaterThanOrEqual(2);
+
+    // 2. Malformed partyResolutions rejected with ImportValidationError
+    await expect(
+      commitImport(
+        ownerActor,
+        {
+          batchId: valBatch.id,
+          approvalMode: 'VALID_ONLY',
+          idempotencyKey: 'tc07-bad-res',
+          partyResolutions: {
+            'TC07-DUP-1': { action: 'LINK_EXISTING', partyId: 'not-a-uuid' },
+          },
+        },
+        { storageRoot }
+      )
+    ).rejects.toThrow(ImportValidationError);
+
+    // 3. VALID_ONLY leaves unresolved similar-party rows PENDING for next commit, then commits cleanly when resolved
+    const existingParty = await saveParty(ownerActor, {
+      kind: 'PERSON',
+      name: 'سعيد عبد الرحمن المتشابه',
+      primaryPhone: '01055554444',
+      idempotencyKey: 'tc07-existing-party',
+    });
+    const csvTwoStep = buildCsv([
+      {
+        source_row_id: 'TC07-READY-1',
+        paper_file_code: 'PF-TC07-01',
+        matter_title: 'ملف جاهز مع مراجعة غير محسومة',
+        client_name: 'موكل مستقل تماماً',
+        client_phone: '01077778888',
+        review_status: 'UNREVIEWED',
+        reviewer_name: 'أحمد المراجع',
+        review_date: '2026-12-10',
+      },
+      {
+        source_row_id: 'TC07-SIMILAR-2',
+        matter_title: 'ملف يحتاج حسم تشابه الطرف',
+        client_name: 'سعيد عبد الرحمن المتشابه',
+        client_phone: '01055554444',
+      },
+    ]);
+    const twoStepBatch = await previewImport(
+      ownerActor,
+      { sourceNamespace: 'tc07-twostep', filename: 'tc07-twostep.csv', csvBytes: csvTwoStep },
+      { storageRoot }
+    );
+    const firstCommit = await commitImport(
+      ownerActor,
+      { batchId: twoStepBatch.id, approvalMode: 'VALID_ONLY', idempotencyKey: 'tc07-step-1' },
+      { storageRoot }
+    );
+    expect(firstCommit.status).toBe('PARTIALLY_COMMITTED');
+    expect(firstCommit.closedAt).toBeNull();
+    expect(firstCommit.rows[0]!.status).toBe('COMMITTED');
+    expect(firstCommit.rows[1]!.status).toBe('PENDING');
+
+    // Verify searchMatters({ incompleteData: true }, ownerActor) returns the UNREVIEWED matter with verification fields
+    const searchRes = await searchMatters(
+      {
+        query: 'ملف جاهز مع مراجعة غير محسومة',
+        incompleteData: true,
+      },
+      ownerActor
+    );
+    const foundMatter = searchRes.matters.find((m) => m.id === firstCommit.rows[0]!.resultMatterId);
+    expect(foundMatter).toBeDefined();
+    expect(foundMatter!.paperFileCode).toBe('PF-TC07-01');
+    expect(foundMatter!.verificationStatus).toBe('UNREVIEWED');
+    expect(foundMatter!.verifiedByName).toBe('أحمد المراجع');
+    expect(foundMatter!.verifiedDate).toBe('2026-12-10');
+
+    // Second commit resolves the remaining PENDING row and closes the batch
+    const similarRowId = firstCommit.rows[1]!.id;
+    const secondCommit = await commitImport(
+      ownerActor,
+      {
+        batchId: twoStepBatch.id,
+        approvalMode: 'VALID_ONLY',
+        idempotencyKey: 'tc07-step-2',
+        partyResolutions: {
+          [similarRowId]: { action: 'LINK_EXISTING', partyId: existingParty.party.id },
+        },
+      },
+      { storageRoot }
+    );
+    expect(secondCommit.status).toBe('COMMITTED');
+    expect(secondCommit.closedAt).not.toBeNull();
+    expect(secondCommit.rows[1]!.status).toBe('COMMITTED');
+
+    // Re-committing a COMMITTED batch with a new idempotencyKey is rejected with ImportConflictError
+    await expect(
+      commitImport(
+        ownerActor,
+        {
+          batchId: twoStepBatch.id,
+          approvalMode: 'ALL_OR_NOTHING',
+          idempotencyKey: 'tc07-step-3-recommit',
+        },
+        { storageRoot }
+      )
+    ).rejects.toThrow(ImportConflictError);
+
+    // 4. Rollback blockers: CommunicationNote, MoneyLine, Proceeding.version > 1
+    const blockerMatterId = firstCommit.rows[0]!.resultMatterId!;
+    const blockerPartyId = firstCommit.rows[0]!.resultPartyId!;
+    await prisma.communicationNote.create({
+      data: {
+        matterId: blockerMatterId,
+        partyId: blockerPartyId,
+        channel: 'PHONE',
+        summary: 'ملاحظة تواصل لاحقة تمنع التراجع',
+        communicationAt: new Date(),
+        createdById: ownerId,
+      },
+    });
+    const blockedInspection = await inspectImportBatchRollback(ownerActor, twoStepBatch.id, { storageRoot });
+    expect(blockedInspection.canRollback).toBe(false);
+    expect(blockedInspection.blockers.some((b) => b.entityId === blockerMatterId)).toBe(true);
+
+    // 5. Unlinked rollback cancels hearing JobRun reminders, archives proceeding, and deletes staging file
+    const csvWithHearing = buildCsv([
+      {
+        source_row_id: 'TC07-HR-1',
+        matter_title: 'ملف بجلسة للتراجع الكامل',
+        client_name: 'عميل تراجع الجلسة',
+        court_name: 'محكمة القاهرة الابتدائية',
+        register_type: 'مدني كلي',
+        case_number: '9901',
+        case_year: '2026',
+        next_hearing_date: '2026-12-28',
+        next_hearing_time: '10:00',
+      },
+    ]);
+    const hrBatch = await previewImport(
+      ownerActor,
+      { sourceNamespace: 'tc07-hr', filename: 'tc07-hr.csv', csvBytes: csvWithHearing },
+      { storageRoot }
+    );
+    const hrBatchRow = await prisma.importBatch.findUniqueOrThrow({ where: { id: hrBatch.id } });
+    const hrStorageKey = hrBatchRow.stagingStorageKey!;
+    expect(await verifyImportStagingExists(hrStorageKey, storageRoot)).toBe(true);
+
+    const committedHr = await commitImport(
+      ownerActor,
+      { batchId: hrBatch.id, approvalMode: 'ALL_OR_NOTHING', idempotencyKey: 'tc07-hr-commit' },
+      { storageRoot }
+    );
+    const createdHearingId = committedHr.rows[0]!.resultHearingId!;
+    const createdProceedingId = committedHr.rows[0]!.resultProceedingId!;
+
+    const rollbackHr = await rollbackImportBatch(
+      ownerActor,
+      { batchId: hrBatch.id, reason: 'تراجع للتحقق من إلغاء التذكيرات وأرشفة القيد' },
+      { storageRoot }
+    );
+    expect(rollbackHr.cancelledHearingIds).toEqual([createdHearingId]);
+    expect(await verifyImportStagingExists(hrStorageKey, storageRoot)).toBe(false);
+
+    const archivedProc = await prisma.proceeding.findUniqueOrThrow({ where: { id: createdProceedingId } });
+    expect(archivedProc.archivedAt).not.toBeNull();
+
+    const activeJobs = await prisma.jobRun.count({
+      where: {
+        sourceType: 'Hearing',
+        sourceId: createdHearingId,
+        status: { in: ['PENDING', 'RUNNING', 'FAILED'] },
+      },
+    });
+    expect(activeJobs).toBe(0);
+
+    // 6. Expired PARTIALLY_COMMITTED cleanup marks remaining PENDING rows as SKIPPED
+    const csvPartialExp = buildCsv([
+      { source_row_id: 'TC07-PE-1', matter_title: 'صف معتمد', client_name: 'عميل أول' },
+      { source_row_id: 'TC07-PE-2', matter_title: 'صف متبقي معلق', client_name: 'سعيد عبد الرحمن المتشابه' },
+    ]);
+    const baseNow = new Date('2026-12-01T10:00:00.000Z');
+    const partialBatch = await previewImport(
+      ownerActor,
+      { sourceNamespace: 'tc07-pe', filename: 'tc07-pe.csv', csvBytes: csvPartialExp },
+      { storageRoot, now: () => baseNow }
+    );
+    await commitImport(
+      ownerActor,
+      { batchId: partialBatch.id, approvalMode: 'VALID_ONLY', idempotencyKey: 'tc07-pe-commit' },
+      { storageRoot, now: () => baseNow }
+    );
+    const afterPartialExpiry = new Date(baseNow.getTime() + 8 * 24 * 60 * 60 * 1000);
+    process.env.RESTORE_MODE = 'false';
+    await cleanupExpiredImportStaging({ storageRoot, now: () => afterPartialExpiry });
+
+    const cleanedPartial = await getImportBatch(ownerActor, partialBatch.id, { storageRoot });
+    expect(cleanedPartial.rows[1]!.status).toBe('SKIPPED');
+    expect(cleanedPartial.rows[1]!.outcomeCode).toBe('BATCH_EXPIRED');
   });
 });

@@ -10,6 +10,25 @@ import {
   verifyImportMutationOrigin,
 } from '@/modules/operations';
 
+function parseAndValidateColumnMapping(
+  raw: unknown
+): Partial<Record<ImportTemplateColumn, string>> {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    throw new ImportValidationError('تنسيق تعيين الأعمدة (columnMapping) غير صالح.');
+  }
+  const result: Partial<Record<ImportTemplateColumn, string>> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (value === undefined) continue;
+    if (typeof value !== 'string') {
+      throw new ImportValidationError(
+        `قيمة تعيين العمود للحقل "${key}" يجب أن تكون نصاً.`
+      );
+    }
+    result[key as ImportTemplateColumn] = value;
+  }
+  return result;
+}
+
 export async function POST(request: Request) {
   const originErr = verifyImportMutationOrigin(request);
   if (originErr) return originErr;
@@ -37,13 +56,22 @@ export async function POST(request: Request) {
       csvBytes = Buffer.from(await file.arrayBuffer());
       const rawMap = formData.get('columnMapping');
       if (typeof rawMap === 'string' && rawMap.trim().length > 0) {
+        let parsedMap: unknown;
         try {
-          columnMapping = JSON.parse(rawMap) as Partial<Record<ImportTemplateColumn, string>>;
+          parsedMap = JSON.parse(rawMap);
         } catch {
           throw new ImportValidationError('تنسيق تعيين الأعمدة (columnMapping) غير صالح.');
         }
+        columnMapping = parseAndValidateColumnMapping(parsedMap);
       }
     } else if (contentType.includes('application/json')) {
+      const contentLengthHeader = request.headers.get('content-length');
+      if (contentLengthHeader !== null) {
+        const contentLength = Number(contentLengthHeader);
+        if (Number.isFinite(contentLength) && contentLength > MAX_IMPORT_FILE_BYTES * 2) {
+          throw new ImportValidationError('حجم طلب JSON يتجاوز الحد الأقصى المسموح به.');
+        }
+      }
       const body = (await request.json().catch(() => null)) as {
         sourceNamespace?: unknown;
         filename?: unknown;
@@ -56,8 +84,8 @@ export async function POST(request: Request) {
       sourceNamespace = typeof body.sourceNamespace === 'string' ? body.sourceNamespace : '';
       filename = typeof body.filename === 'string' ? body.filename : 'import.csv';
       csvBytes = Buffer.from(body.csvText, 'utf-8');
-      if (body.columnMapping && typeof body.columnMapping === 'object' && !Array.isArray(body.columnMapping)) {
-        columnMapping = body.columnMapping as Partial<Record<ImportTemplateColumn, string>>;
+      if (body.columnMapping !== undefined && body.columnMapping !== null) {
+        columnMapping = parseAndValidateColumnMapping(body.columnMapping);
       }
     } else {
       throw new ImportValidationError('نوع المحتوى غير مدعوم؛ استخدم multipart/form-data أو application/json.');

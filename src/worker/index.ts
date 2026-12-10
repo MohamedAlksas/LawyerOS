@@ -110,7 +110,8 @@ async function main() {
           if (
             importCleanup.expiredBatchesCount > 0 ||
             importCleanup.cleanedBatchesCount > 0 ||
-            importCleanup.deletedFilesCount > 0
+            importCleanup.deletedFilesCount > 0 ||
+            importCleanup.sweptTempCount > 0
           ) {
             process.stdout.write(
               `[ImportCleanup] expiredBatches=${importCleanup.expiredBatchesCount} cleanedBatches=${importCleanup.cleanedBatchesCount} deletedFiles=${importCleanup.deletedFilesCount} sweptTemp=${importCleanup.sweptTempCount}\n`

@@ -8,7 +8,7 @@ It is intentionally scoped to single-file paper migration batches and is **not**
 - **Encoding & Format:** Strict UTF-8 (optional BOM), RFC 4180 CSV. NUL bytes, invalid UTF-8, unclosed quotes, and ragged rows are rejected.
 - **Batch Size Limits:** Maximum **2 MB** per file and **500 data rows** per batch.
 - **Required Stable Source Identity:** Every import requires a `sourceNamespace` (2–64 ASCII chars matching `^[A-Za-z0-9][A-Za-z0-9._:-]{1,63}$`) and a non-empty `source_row_id` per row.
-- **No Universal / Multi-File Engine:** Multi-party or multi-proceeding cells (e.g. comma/semicolon-separated names or case numbers) are rejected for manual review rather than flattened into invented relationships.
+- **No Universal / Multi-File Engine:** Multi-party or multi-proceeding cells (separated by `,`, `،`, `;`, `|`, `&`, `+`, newlines, or `/` in names/courts/case numbers) are rejected for manual review rather than flattened into invented relationships.
 - **No Financial Balance Import:** Balance, fee, expense, or advance columns are strictly rejected. Opening financial balances must be entered through the dedicated financial workflow.
 - **No Automatic Party Merging:** Similar existing parties trigger an explicit per-row review choice (`LINK_EXISTING` vs `CREATE_NEW`).
 
@@ -25,7 +25,7 @@ It is intentionally scoped to single-file paper migration batches and is **not**
 | 7 | `practice_area` | No | Must match an active `PracticeArea` by name if provided. |
 | 8 | `court_name` | No | Must match an active `Court` by name. Required if any proceeding field or `next_hearing_date` is provided. |
 | 9 | `register_type` | No | Docket/register type. If `court_name` is present and any of `register_type`/`case_number`/`case_year` is missing, the proceeding is created as `DRAFT` ("الرقم غير مستكمل"). |
-| 10 | `case_number` | No | Single court case number (never fabricated). |
+| 10 | `case_number` | No | Single court case number (never fabricated; `/` is rejected as multi-value ambiguity). |
 | 11 | `case_year` | No | Case year label (Arabic digits normalized). |
 | 12 | `next_hearing_date` | No | Strict Gregorian `YYYY-MM-DD` (Arabic digits normalized). Ambiguous formats (`DD/MM/YYYY`, `MM/DD/YYYY`, etc.) stop with `AMBIGUOUS_OR_INVALID_DATE`. |
 | 13 | `next_hearing_time` | No | Optional strict `HH:mm` (24-hour). Cannot be set without `next_hearing_date`. Unknown time remains `null`. |
@@ -39,5 +39,5 @@ It is intentionally scoped to single-file paper migration batches and is **not**
 1. **Private Preview (`POST /api/imports/preview`):** Stages the CSV privately under `<storageRoot>/imports/staged`, performs **zero domain writes**, and returns row-by-row validations, transformations, draft flags, and similar-party candidates.
 2. **Explicit Approval (`POST /api/imports/[id]/commit`):** Requires choosing `ALL_OR_NOTHING` or `VALID_ONLY` plus an `idempotencyKey`. Commits 1 row = 1 atomic transaction with `ImportSourceLink(sourceNamespace, entityType, sourceRowId)` and `rowHash`.
 3. **Safe Replay:** Re-importing an identical `sourceNamespace + source_row_id + rowHash` skips duplication. Re-importing the same key with a different payload fails with `SOURCE_LINK_PAYLOAD_CONFLICT` without overwriting existing records. Interrupted batches resume only unsettled `PENDING` rows.
-4. **Rollback Limits (`POST /api/imports/[id]/rollback`):** Unlinked batches can be safely archived/cancelled; once subsequent activity (hearings, results, tasks, deadlines, documents, or financial entries) exists, destructive rollback is blocked (`409 IMPORT_ROLLBACK_BLOCKED`).
+4. **Rollback Limits (`POST /api/imports/[id]/rollback`):** Unlinked batches can be safely archived/cancelled (archiving imported matters/proceedings, cancelling scheduled hearings and pending reminder jobs, and purging raw staging payloads/files while retaining `ImportSourceLink` and `rowHash` audit history); once subsequent activity (hearings, results, tasks, deadlines, documents, extra parties/authorizations, communication notes, or financial entries) exists, destructive rollback is blocked (`409 IMPORT_ROLLBACK_BLOCKED`).
 5. **7-Day Staging Cleanup:** Configurable via `IMPORT_STAGING_RETENTION_DAYS` (default `7`). Expired raw CSV files and raw staging payloads are purged while retaining `ImportSourceLink`, `rowHash`, and redacted outcome codes.

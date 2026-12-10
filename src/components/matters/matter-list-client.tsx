@@ -854,6 +854,15 @@ export function MatterListClient({
                           >
                             {matter.title}
                           </Link>
+                          {(matter.verificationStatus === 'UNREVIEWED' ||
+                            matter.verificationStatus === 'DISPUTED') && (
+                            <span
+                              data-testid="matter-verification-badge"
+                              className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold border bg-amber-50 text-amber-800 border-amber-200"
+                            >
+                              البيانات لسه محتاجة مراجعة
+                            </span>
+                          )}
                         </td>
                         <td className="px-4 py-3 text-xs">
                           <div className="flex flex-col gap-0.5">
@@ -954,6 +963,15 @@ export function MatterListClient({
                           {matter.title}
                         </Link>
                       </h2>
+                      {(matter.verificationStatus === 'UNREVIEWED' ||
+                        matter.verificationStatus === 'DISPUTED') && (
+                        <span
+                          data-testid="matter-verification-badge"
+                          className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold border bg-amber-50 text-amber-800 border-amber-200"
+                        >
+                          البيانات لسه محتاجة مراجعة
+                        </span>
+                      )}
                     </div>
                     {matter.status === 'ARCHIVED' || matter.archivedAt ? (
                       <span
