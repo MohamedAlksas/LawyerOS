@@ -5,8 +5,8 @@
 - **Task ID**: `T17` (`docs/tasks/T17.md`) — Limited V1 single-file CSV import (`V1_LIMITED_SINGLE_FILE_MATTERS` v1.0), private staging, Arabic RTL preview & row-by-row review, explicit `ALL_OR_NOTHING` vs `VALID_ONLY` approval, manual similar-party resolution, atomic per-row commit with persistent `ImportSourceLink`, resumable crash/retry recovery, rollback limits after later linked activity, and 7-day staging cleanup.
 - **Base commit / snapshot**: `f54b8350a0fdb6e6be3e640180cc17e64932394e` (`origin/main`, PR #35; includes T16 `61cde66` PR #33).
 - **Branch / upstream / PR URL**: `feature/t17-csv-import` / `origin/feature/t17-csv-import` / [Draft PR #36](https://github.com/MohamedAlksas/LawyerOS/pull/36) -> `main`
-- **Final Verified Implementation SHA (Checkpoint #2)**: `a5b13113beb5cac38577c22d7cd27fec9f000bda` (preceded by Checkpoint #1 `d925051889b1ff3d65967541442a3d578bfddbee`).
-- **Submission Report Attestation**: Committed directly on top of `a5b13113beb5cac38577c22d7cd27fec9f000bda` touching only `docs/reviews/T17-submission.md` and pushed to `origin/feature/t17-csv-import`.
+- **Final Verified Implementation SHA (Checkpoint #4)**: `b703c3d0a1496ca7b8a0a77aad63dd4d6564c164` (preceded by Checkpoint #3 `e8242dd31301c939daa359e2a7513449dc5523d3`, Checkpoint #2 `a5b13113beb5cac38577c22d7cd27fec9f000bda`, and Checkpoint #1 `d925051889b1ff3d65967541442a3d578bfddbee`).
+- **Submission Report Attestation**: Updated directly on top of `b703c3d0a1496ca7b8a0a77aad63dd4d6564c164` touching only `docs/reviews/T17-submission.md` and pushed to `origin/feature/t17-csv-import`.
 
 ## Changed Files (`f54b835..a5b1311` + Submission Attestation)
 
@@ -40,10 +40,13 @@
 - `prisma/schema.prisma`
 - `public/sw.js`
 - `src/components/desktop-sidebar.tsx`
+- `src/components/matters/matter-detail-client.tsx`
+- `src/components/matters/matter-list-client.tsx`
 - `src/components/tablet-drawer.tsx`
 - `src/lib/command-palette.ts`
 - `src/lib/env.ts`
 - `src/modules/matters/matter-service.ts`
+- `src/modules/matters/matter-types.ts`
 - `src/modules/operations/index.ts`
 - `src/modules/parties/service.ts`
 - `src/modules/scheduling/hearing-service.ts`
@@ -66,6 +69,11 @@
 | Lead: `agency-backend-architect` | `c63d7535-8643-481d-943e-cfd18da21f6f` | `D:/Lawyer/.agents/agents/agency-backend-architect.md` | `D:/Lawyer/.agents/skills/engineering-backend-architect/SKILL.md` / `agency-backend-architect` / `05a2fd1cbc4e1c05147b3574fe4cad69a08e851a72d43a4591427df6bd061aaf` (drift: none) | Owned all T17 implementation & test files in `D:/Lawyer` across Phase 1 and Checkpoint #2 reconciliation | `f54b835`, `d925051` (reconciliation working tree prior to `a5b1311`) | Preflight `PREFLIGHT_PASS`; Phase 1 implementation + reconciliation of all 5 Support findings complete (`lint` 0, `typecheck` 0, `test` 476/476, `t17-csv-import.test.ts` 6/6, `migration-upgrade` T17 1/1, `build` 0, `test:e2e:t17` 3/3) |
 | Support 1: `agency-frontend-developer` | `de2f95b2-b886-46a1-9c61-7d942e07bbc8` | `D:/Lawyer/.agents/agents/agency-frontend-developer.md` | `D:/Lawyer/.agents/skills/engineering-frontend-developer/SKILL.md` / `agency-frontend-developer` / `69d473c132831e0861bbf3cc50bb933c1dc231d74872b08731c3b453d79925f0` (drift: none) | Examined `src/app/(app)/imports/page.tsx`, `src/components/imports/imports-workspace.tsx`, `desktop-sidebar.tsx`, `tablet-drawer.tsx`, `command-palette.ts`, `public/sw.js`, `work/t17-evidence/*.png` | `d925051`, `a5b1311` | Preflight `PREFLIGHT_PASS`; Checkpoint #1 **CLEAN** (0 P0/P1/P2; 2 P3 notes incl. Bidi `t.field` polish); Checkpoint #2 delta (`a5b1311`) **CLEAN** (P3 Bidi/wrap polish verified in `t17-preview-390.png` & `t17-preview-1440.png`). Live browser/axe audit `NOT RUN` by reviewer |
 | Support 2: `agency-test-automation-engineer` | `35f1f573-02a5-41b3-838b-4ca29a3cc3df` | `D:/Lawyer/.agents/agents/agency-test-automation-engineer.md` | `D:/Lawyer/.agents/skills/testing-test-automation-engineer/SKILL.md` / `agency-test-automation-engineer` / `af5a9b7ef8ecedf45988ae39ee169050b036037466a4d7fc4bf476fad847cab4` (drift: none) | Examined `tests/unit/t17-import-csv-validation.test.ts`, `tests/integration/t17-csv-import.test.ts`, `tests/integration/migration-upgrade.test.ts`, `tests/e2e/t17-csv-import.spec.ts`, `playwright.t17.config.ts`, `.github/workflows/ci.yml`, `src/modules/operations/import-*`, `migration.sql` | `d925051`, `a5b1311` | Preflight `PREFLIGHT_PASS`; Checkpoint #1 raised 2 P2 (E2E keyboard nav & duplicate row; HTTP `MAINTAINER` `403`) + 2 P3 (direct `AuditEvent` query; remaining 4 SQL `CHECK` tests); Checkpoint #2 delta (`a5b1311`) **CLEAN** (all 4 resolved). Test suites `NOT RUN` by reviewer |
+| Lead (Remediation): `agency-backend-architect` | `de0b0599-7890-45a5-8d05-d9fe0bc62c88` | `D:/Lawyer/.agents/agents/agency-backend-architect.md` | `D:/Lawyer/.agents/skills/engineering-backend-architect/SKILL.md` / `agency-backend-architect` / `05a2fd1cbc4e1c05147b3574fe4cad69a08e851a72d43a4591427df6bd061aaf` (drift: none) | Owned T17 ponytail remediation across `import-*`, `preview/route.ts`, `worker/index.ts`, `matters/*`, `imports-workspace.tsx`, `IMPORT_TEMPLATE_V1.md`, and unit/integration tests (`e8242dd`, `b703c3d`) | `d1e2372`, `e8242dd` | Preflight `PREFLIGHT_PASS`; implemented all ponytail fixes (`e8242dd`) and reconciled all 3 Support findings (`b703c3d`: `matter-list-client.tsx` P2 badge wrap, `imports-workspace.tsx` P3 44px link, `t17-csv-import.test.ts` P3 `MoneyLine`/`Proceeding.version` assertions) |
+| Support 1 (Remediation): `agency-frontend-developer` | `6defeb9c-5c18-434d-bad7-8cc4a6b79b2f` | `D:/Lawyer/.agents/agents/agency-frontend-developer.md` | `D:/Lawyer/.agents/skills/engineering-frontend-developer/SKILL.md` / `agency-frontend-developer` / `69d473c132831e0861bbf3cc50bb933c1dc231d74872b08731c3b453d79925f0` (drift: none) | Examined `imports-workspace.tsx`, `matter-list-client.tsx`, `matter-detail-client.tsx`, `imports/page.tsx`, and refreshed `work/t17-evidence/*.png` | `e8242dd`, `b703c3d` | Preflight `PREFLIGHT_PASS`; Checkpoint #3 (`e8242dd`) raised 1 P2 (`matter-list-client.tsx` desktop `truncate` clipping badge) + 1 P3 (`44px` touch target on matter link); Checkpoint #4 (`b703c3d`) **CLEAN**. Live interactive browser/axe audit `NOT RUN` by reviewer |
+| Support 2 (Remediation): `agency-test-automation-engineer` | `09e1a7c7-01fb-459f-801f-74f3c6a15030` | `D:/Lawyer/.agents/agents/agency-test-automation-engineer.md` | `D:/Lawyer/.agents/skills/testing-test-automation-engineer/SKILL.md` / `agency-test-automation-engineer` / `af5a9b7ef8ecedf45988ae39ee169050b036037466a4d7fc4bf476fad847cab4` (drift: none) | Examined `tests/unit/t17-import-csv-validation.test.ts`, `tests/integration/t17-csv-import.test.ts`, `tests/e2e/t17-csv-import.spec.ts`, `src/modules/operations/*`, `preview/route.ts`, `matter-service.ts`, `worker/index.ts` | `e8242dd`, `b703c3d` | Preflight `PREFLIGHT_PASS`; Checkpoint #3 (`e8242dd`) **CLEAN** (1 P3 note for direct `MoneyLine` + `Proceeding.version > 1` assertions); Checkpoint #4 (`b703c3d`) **CLEAN**. Test suites `NOT RUN` by reviewer |
+
+- **Lead reconciliation (Checkpoint #4)**: Lead `agency-backend-architect` (`de0b0599-7890-45a5-8d05-d9fe0bc62c88`) resolved all 3 Support findings (`matter-list-client.tsx` P2, `imports-workspace.tsx` P3, `t17-csv-import.test.ts` P3) in Checkpoint #4 (`b703c3d`), and both Supports independently confirmed **CLEAN** on `b703c3d`.
 
 - **Lead reconciliation**: Lead `agency-backend-architect` (`c63d7535-8643-481d-943e-cfd18da21f6f`) resolved all 5 findings (Support 1 P3 Bidi polish + Support 2 2×P2 & 2×P3) in Checkpoint #2 (`a5b1311`), re-ran all T17 checks, and both supports independently confirmed `CLEAN` on `a5b1311`.
 
@@ -100,17 +108,24 @@
 
 ## Commands Actually Run + Exit Status
 
-### On Final Implementation SHA `a5b13113beb5cac38577c22d7cd27fec9f000bda` (in `D:\Lawyer`)
+### On Final Implementation SHA `b703c3d0a1496ca7b8a0a77aad63dd4d6564c164` (Checkpoint #4)
 1. `git diff --check` -> **exit `0`**
 2. `npm.cmd run lint` -> **exit `0`** (`0` errors, `0` warnings)
 3. `npm.cmd run typecheck` -> **exit `0`**
-4. `npm.cmd test` -> **exit `0`** (`29/29` files, `476/476` unit tests passed, incl. `t17-import-csv-validation.test.ts` 6/6)
-5. `npx.cmd vitest run tests/integration/t17-csv-import.test.ts` -> **exit `0`** (`1/1` file, `6/6` integration tests passed against real PostgreSQL)
-6. `npx.cmd vitest run tests/integration/migration-upgrade.test.ts -t "T17"` -> **exit `0`** (`1` passed, `39` skipped by `-t "T17"` filter; verified `20261210000000_codebase_review_fixes` -> `20261210010000_t17_csv_import`, partial unique index, and all 7 SQL `CHECK` constraints)
-7. `$env:NODE_ENV='production'; npm.cmd run build` -> **exit `0`** (`39/39` static pages + dynamic `/imports` & `/api/imports/*` routes built)
-8. `$env:NODE_ENV='test'; $env:PLAYWRIGHT_PORT='3319'; npm.cmd run test:e2e:t17` -> **exit `0`** (`3/3` E2E tests passed: `desktop-1440`, `tablet-768`, `mobile-390`)
+4. `npx.cmd vitest run tests/integration/t17-csv-import.test.ts` -> **exit `0`** (`1/1` file, `7/7` integration tests passed against real PostgreSQL, incl. `TC-07` `MoneyLine` + `Proceeding.version > 1` rollback blockers)
+5. `$env:NODE_ENV='production'; npm.cmd run build` -> **exit `0`** (`39/39` static pages + dynamic routes built)
+6. `$env:NODE_ENV='test'; $env:PLAYWRIGHT_PORT='3419'; npm.cmd run test:e2e:t17` -> **exit `0`** (`3/3` E2E tests passed: `desktop-1440`, `tablet-768`, `mobile-390`; screenshots refreshed)
 
-### On Checkpoint #1 `d925051889b1ff3d65967541442a3d578bfddbee` (prior to Checkpoint #2 delta)
+### On Checkpoint #3 `e8242dd31301c939daa359e2a7513449dc5523d3`
+1. `npm.cmd run lint` -> **exit `0`**
+2. `npm.cmd run typecheck` -> **exit `0`**
+3. `npm.cmd test` -> **exit `0`** (`29/29` files, `477/477` unit tests passed, incl. `t17-import-csv-validation.test.ts` 7/7)
+4. `npx.cmd vitest run tests/integration/t17-csv-import.test.ts tests/integration/matter-search-archiving.test.ts tests/integration/matter-atomicity-idempotency.test.ts tests/integration/hearing-transactions.test.ts tests/integration/party-basic.test.ts tests/integration/worker-process.test.ts` -> **exit `0`** (`6/6` files, `50/50` integration tests passed)
+5. `npx.cmd vitest run tests/integration/migration-upgrade.test.ts -t "T17"` -> **exit `0`** (`1` passed, `39` skipped by `-t "T17"` filter)
+6. `$env:NODE_ENV='production'; npm.cmd run build` -> **exit `0`**
+7. `$env:NODE_ENV='test'; $env:PLAYWRIGHT_PORT='3419'; npm.cmd run test:e2e:t17` -> **exit `0`** (`3/3` E2E tests passed)
+
+### On Earlier Checkpoints (`a5b1311`, `d925051`)
 - `npx.cmd prisma validate` / `npx.cmd prisma generate` -> **exit `0`**
 - `lint` (0), `typecheck` (0), `npm test` (476/476), `t17-csv-import.test.ts` (6/6), `migration-upgrade.test.ts -t "T17"` (1/1), `build` (0), `test:e2e:t17` (3/3) -> all **exit `0`**
 
