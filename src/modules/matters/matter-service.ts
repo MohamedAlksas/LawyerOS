@@ -110,14 +110,19 @@ function extractOperationVersion(payload: unknown, fallback: number): number {
 
 export interface ServiceExecutionOptions {
   prismaOverride?: PrismaClient;
+  tx?: Prisma.TransactionClient;
 }
 
 async function runMatterCommand<T>(
   prisma: PrismaClient,
   params: { actorId: string; commandType: string; key: string; payload: unknown },
   executeTx: (tx: Prisma.TransactionClient) => Promise<T>,
-  onConcurrentReplay: (resolved: ClaimReplayResult) => Promise<T>
+  onConcurrentReplay: (resolved: ClaimReplayResult) => Promise<T>,
+  txOverride?: Prisma.TransactionClient
 ): Promise<T> {
+  if (txOverride) {
+    return executeTx(txOverride);
+  }
   return runWithIdempotencyRetry(
     () => prisma.$transaction(executeTx),
     async () => {
@@ -903,7 +908,8 @@ export async function openMatter(
         fileCode: currentMatter.fileCode,
         operationVersion: opVersion,
       };
-    }
+    },
+    options.tx
   );
 }
 
@@ -2075,7 +2081,8 @@ export async function addProceeding(
       const dto = await getProceedingDTO(prisma, resourceId);
       const opVersion = extractOperationVersion(resolved.resultPayload, dto.version);
       return { ...dto, operationVersion: opVersion };
-    }
+    },
+    options.tx
   );
 }
 

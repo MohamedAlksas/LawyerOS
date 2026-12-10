@@ -3,6 +3,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { isWorkerDispatchDisabled, redactErrorMessage, validateStartupEnv } from '@/lib/env';
 import { cleanupExpiredExports, runExportWorkerTick } from '@/modules/operations/export-service';
+import { cleanupExpiredImportStaging } from '@/modules/operations/import-service';
 import { runReminderWorkerTick } from './reminder-worker';
 
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
@@ -101,6 +102,18 @@ async function main() {
           if (cleanupResult.expiredCount > 0 || cleanupResult.deletedFilesCount > 0) {
             process.stdout.write(
               `[ExportCleanup] expired=${cleanupResult.expiredCount} deletedFiles=${cleanupResult.deletedFilesCount} sweptTemp=${cleanupResult.sweptTempCount}\n`
+            );
+          }
+        }
+        if (!stopping) {
+          const importCleanup = await cleanupExpiredImportStaging();
+          if (
+            importCleanup.expiredBatchesCount > 0 ||
+            importCleanup.cleanedBatchesCount > 0 ||
+            importCleanup.deletedFilesCount > 0
+          ) {
+            process.stdout.write(
+              `[ImportCleanup] expiredBatches=${importCleanup.expiredBatchesCount} cleanedBatches=${importCleanup.cleanedBatchesCount} deletedFiles=${importCleanup.deletedFilesCount} sweptTemp=${importCleanup.sweptTempCount}\n`
             );
           }
         }

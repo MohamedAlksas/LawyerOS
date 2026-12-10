@@ -3768,3 +3768,91 @@ describe('T16 export_job migration upgrade and CHECK constraints (T16)', () => {
     }
   }, 180000);
 });
+
+describe('T17 import_batch / import_row / import_source_link migration upgrade and CHECK constraints (T17)', () => {
+  it('upgrades to 20261210010000_t17_csv_import and enforces DB CHECK and partial unique constraints', async () => {
+    const db = await createDedicatedTestDatabase();
+    try {
+      const migrationsDir = path.resolve(process.cwd(), 'prisma/migrations');
+      const allMigrations = fs
+        .readdirSync(migrationsDir)
+        .filter((n) => fs.existsSync(path.join(migrationsDir, n, 'migration.sql')))
+        .sort();
+
+      const t16Idx = allMigrations.indexOf('20261208000000_t16_export_jobs');
+      const t17Idx = allMigrations.indexOf('20261210010000_t17_csv_import');
+      expect(t16Idx).toBeGreaterThan(-1);
+      expect(t17Idx).toBeGreaterThan(t16Idx);
+
+      const c = await db.pool.connect();
+      try {
+        for (let i = 0; i < t17Idx; i++) {
+          const sql = fs.readFileSync(path.join(migrationsDir, allMigrations[i]!, 'migration.sql'), 'utf8');
+          await c.query(sql);
+        }
+
+        const userId = crypto.randomUUID();
+        await c.query(
+          `INSERT INTO public."user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "updatedAt")
+           VALUES ($1, 'أحمد المحامي', 't17.upgrade@office.eg', true, 'OWNER', true, NOW())`,
+          [userId]
+        );
+
+        const t17Sql = fs.readFileSync(path.join(migrationsDir, allMigrations[t17Idx]!, 'migration.sql'), 'utf8');
+        await c.query(t17Sql);
+
+        // 1. file_size_bytes <= 0 fails import_batch_file_size_positive_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_batch" (id, source_namespace, original_filename, file_sha256, file_size_bytes, column_mapping, owner_id, owner_name, expires_at)
+             VALUES ($1, 'ns-1', 'bad.csv', 'abc', 0, '{}'::jsonb, $2, 'أحمد المحامي', NOW() + interval '7 days')`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/import_batch_file_size_positive_chk/);
+
+        // 2. EXPIRED with non-null staging_storage_key fails import_batch_expired_no_storage_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_batch" (id, source_namespace, original_filename, file_sha256, file_size_bytes, staging_storage_key, status, column_mapping, owner_id, owner_name, expires_at)
+             VALUES ($1, 'ns-1', 'exp.csv', 'abc', 100, 'i/2026/12/exp.csv', 'EXPIRED', '{}'::jsonb, $2, 'أحمد المحامي', NOW())`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/import_batch_expired_no_storage_chk/);
+
+        const batchId = crypto.randomUUID();
+        await c.query(
+          `INSERT INTO public."import_batch" (id, source_namespace, original_filename, file_sha256, file_size_bytes, staging_storage_key, status, column_mapping, owner_id, owner_name, expires_at)
+           VALUES ($1, 'ns-1', 'ok.csv', 'abc', 128, 'i/2026/12/ok.csv', 'VALIDATED', '{}'::jsonb, $2, 'أحمد المحامي', NOW() + interval '7 days')`,
+          [batchId, userId]
+        );
+
+        // 3. COMMITTED import_row without result_matter_id fails import_row_committed_has_matter_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_row" (id, batch_id, row_number, source_row_id, row_hash, status)
+             VALUES ($1, $2, 1, 'R-1', 'hash1', 'COMMITTED')`,
+            [crypto.randomUUID(), batchId]
+          )
+        ).rejects.toThrow(/import_row_committed_has_matter_chk/);
+
+        // 4. Partial unique index rejects two active (is_duplicate_in_batch=false) rows with same source_row_id
+        await c.query(
+          `INSERT INTO public."import_row" (id, batch_id, row_number, source_row_id, row_hash, is_duplicate_in_batch, status)
+           VALUES ($1, $2, 1, 'R-1', 'hash1', false, 'PENDING')`,
+          [crypto.randomUUID(), batchId]
+        );
+        await expect(
+          c.query(
+            `INSERT INTO public."import_row" (id, batch_id, row_number, source_row_id, row_hash, is_duplicate_in_batch, status)
+             VALUES ($1, $2, 2, 'R-1', 'hash1', false, 'PENDING')`,
+            [crypto.randomUUID(), batchId]
+          )
+        ).rejects.toThrow(/import_row_batch_entity_source_active_key/);
+      } finally {
+        c.release();
+      }
+    } finally {
+      await db.drop().catch(() => {});
+    }
+  }, 180000);
+});

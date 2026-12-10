@@ -1,0 +1,3 @@
+﻿source_row_id,paper_file_code,matter_title,client_name,client_phone,work_type,practice_area,court_name,register_type,case_number,case_year,next_hearing_date,next_hearing_time,paper_location,review_status,reviewer_name,review_date
+SYN-2026-001,PF-2026-101,دعوى مطالبة تجارية - شركة النيل التجريبية,شركة النيل للمستلزمات (بيانات تجريبية),01000000101,LITIGATION,تجاري,محكمة القاهرة الابتدائية,مدني كلي,1450,2026,2026-12-20,09:30,خزانة أ - رف 2,UNREVIEWED,أحمد المراجع,2026-12-10
+SYN-2026-002,PF-2026-102,مراجعة عقد توريد تجريبي بدون رقم قضائي,طارق عبد الله التجريبي,01000000102,CONTRACT,عقود,,,,,,خزانة ب - رف 1,VERIFIED,أحمد المراجع,2026-12-10

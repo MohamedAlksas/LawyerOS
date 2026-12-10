@@ -66,6 +66,7 @@ export class NotFoundError extends Error {
 export interface ServiceExecutionOptions {
   prismaOverride?: PrismaClient;
   simulateAuditFailure?: boolean;
+  tx?: Prisma.TransactionClient;
 }
 
 const PARTY_IDENTITY_INCLUDE = {
@@ -139,7 +140,7 @@ function mapPartySummary(
  * Advisory warning only — does not block party creation.
  */
 export async function findDuplicateWarnings(
-  prisma: PrismaClient,
+  prisma: PrismaClient | Prisma.TransactionClient,
   name: string,
   primaryPhone?: string | null,
   excludePartyId?: string
@@ -315,7 +316,7 @@ export async function saveParty(
 
   // Find duplicate advisory warnings upfront
   const duplicateWarnings = await findDuplicateWarnings(
-    prisma,
+    options.tx ?? prisma,
     input.name,
     input.primaryPhone,
     input.id
@@ -330,11 +331,7 @@ export async function saveParty(
 
   const payloadForIdempotency = input;
 
-  let attempts = 0;
-  while (attempts < 3) {
-    attempts++;
-    try {
-      return await prisma.$transaction(async (tx) => {
+  const executeSaveParty = async (tx: Prisma.TransactionClient): Promise<SavePartyResult> => {
         // 1. Claim or verify idempotency token
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
@@ -595,7 +592,17 @@ export async function saveParty(
       party: partySummary,
       duplicateWarnings,
     };
-  });
+  };
+
+  if (options.tx) {
+    return await executeSaveParty(options.tx);
+  }
+
+  let attempts = 0;
+  while (attempts < 3) {
+    attempts++;
+    try {
+      return await prisma.$transaction(executeSaveParty);
     } catch (error) {
       if (isIdempotencyUniqueConflict(error)) {
         const concurrent = await resolveConcurrentIdempotency(prisma, {

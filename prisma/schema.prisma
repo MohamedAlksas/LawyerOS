@@ -26,6 +26,7 @@ model User {
   accounts          Account[]
   twoFactors        TwoFactor[]
   exportJobs        ExportJob[]
+  importBatches     ImportBatch[]
 
   @@map("user")
 }
@@ -276,6 +277,7 @@ model IdempotencyRecord {
   moneyTransaction   MoneyTransaction?
   uploadAttempt      UploadAttempt?
   exportJob          ExportJob?
+  importBatch        ImportBatch?
 
   @@unique([actorId, commandType, key])
   @@index([createdAt])
@@ -333,20 +335,30 @@ enum ReferenceItemType {
   STORAGE_LOCATION
 }
 
+enum MigrationVerificationStatus {
+  UNREVIEWED
+  VERIFIED
+  DISPUTED
+}
+
 model Matter {
-  id              String            @id @default(uuid())
-  fileCode        String            @unique
-  title           String
-  titleNormalized String?
-  kind            MatterKind
-  status          MatterStatus      @default(DRAFT)
-  practiceAreaId  String?
-  openingDate     DateTime?         @db.Date
-  closingDate     DateTime?         @db.Date
-  summary         String?
-  notes           String?
-  paperLocationId String?
-  archivedAt      DateTime?         @db.Timestamptz(3)
+  id                 String                       @id @default(uuid())
+  fileCode           String                       @unique
+  title              String
+  titleNormalized    String?
+  kind               MatterKind
+  status             MatterStatus                 @default(DRAFT)
+  practiceAreaId     String?
+  openingDate        DateTime?                    @db.Date
+  closingDate        DateTime?                    @db.Date
+  summary            String?
+  notes              String?
+  paperLocationId    String?
+  paperFileCode      String?                      @map("paper_file_code")
+  verificationStatus MigrationVerificationStatus? @map("verification_status")
+  verifiedByName     String?                      @map("verified_by_name")
+  verifiedDate       DateTime?                    @db.Date @map("verified_date")
+  archivedAt         DateTime?                    @db.Timestamptz(3)
   archiveReason   String?
   version         Int               @default(1)
   createdAt       DateTime          @default(now()) @db.Timestamptz(3)
@@ -378,6 +390,7 @@ model Matter {
   @@index([practiceAreaId])
   @@index([paperLocationId])
   @@index([titleNormalized])
+  @@index([verificationStatus])
   @@map("matter")
 }
 
@@ -1505,4 +1518,137 @@ model ExportJob {
   @@index([status, expiresAt])
   @@index([status, createdAt])
   @@map("export_job")
+}
+
+enum ImportBatchStatus {
+  DRAFT
+  VALIDATED
+  COMMITTED
+  PARTIALLY_COMMITTED
+  FAILED
+  EXPIRED
+}
+
+enum ImportApprovalMode {
+  ALL_OR_NOTHING
+  VALID_ONLY
+}
+
+enum ImportRowStatus {
+  PENDING
+  INVALID
+  COMMITTED
+  SKIPPED
+}
+
+enum ImportEntityType {
+  PARTY
+  MATTER
+  PROCEEDING
+  HEARING
+}
+
+model ImportBatch {
+  id                   String              @id @default(uuid()) @map("id")
+  sourceNamespace      String              @map("source_namespace")
+  templateType         String              @default("V1_LIMITED_SINGLE_FILE_MATTERS") @map("template_type")
+  templateVersion      String              @default("1.0") @map("template_version")
+  originalFilename     String              @map("original_filename")
+  fileSha256           String              @map("file_sha256")
+  fileSizeBytes        Int                 @map("file_size_bytes")
+  stagingStorageKey    String?             @unique @map("staging_storage_key")
+  columnMapping        Json                @map("column_mapping")
+  status               ImportBatchStatus   @default(VALIDATED) @map("status")
+  approvalMode         ImportApprovalMode? @map("approval_mode")
+  totalRows            Int                 @default(0) @map("total_rows")
+  validRows            Int                 @default(0) @map("valid_rows")
+  invalidRows          Int                 @default(0) @map("invalid_rows")
+  duplicateRows        Int                 @default(0) @map("duplicate_rows")
+  committedRows        Int                 @default(0) @map("committed_rows")
+  skippedRows          Int                 @default(0) @map("skipped_rows")
+  draftRecordRows      Int                 @default(0) @map("draft_record_rows")
+  commitIdempotencyKey String?             @map("commit_idempotency_key")
+  commitPayloadHash    String?             @map("commit_payload_hash")
+  commitLeaseUntil     DateTime?           @db.Timestamptz(3) @map("commit_lease_until")
+  idempotencyRecordId  String?             @unique @map("idempotency_record_id")
+  ownerId              String              @map("owner_id")
+  ownerName            String              @map("owner_name")
+  previewedAt          DateTime            @default(now()) @db.Timestamptz(3) @map("previewed_at")
+  committedAt          DateTime?           @db.Timestamptz(3) @map("committed_at")
+  closedAt             DateTime?           @db.Timestamptz(3) @map("closed_at")
+  expiresAt            DateTime            @db.Timestamptz(3) @map("expires_at")
+  stagingCleanedUpAt   DateTime?           @db.Timestamptz(3) @map("staging_cleaned_up_at")
+  rolledBackAt         DateTime?           @db.Timestamptz(3) @map("rolled_back_at")
+  rollbackReason       String?             @map("rollback_reason")
+  lastError            String?             @map("last_error")
+  version              Int                 @default(1) @map("version")
+  createdAt            DateTime            @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt            DateTime            @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  owner                User                @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  idempotencyRecord    IdempotencyRecord?  @relation(fields: [idempotencyRecordId], references: [id], onDelete: SetNull)
+  rows                 ImportRow[]
+  sourceLinks          ImportSourceLink[]
+
+  @@index([ownerId, createdAt(sort: Desc)])
+  @@index([status, expiresAt])
+  @@index([sourceNamespace, createdAt(sort: Desc)])
+  @@map("import_batch")
+}
+
+model ImportRow {
+  id                        String           @id @default(uuid()) @map("id")
+  batchId                   String           @map("batch_id")
+  rowNumber                 Int              @map("row_number")
+  sourceRowId               String           @map("source_row_id")
+  entityType                ImportEntityType @default(MATTER) @map("entity_type")
+  rowHash                   String           @map("row_hash")
+  isDuplicateInBatch        Boolean          @default(false) @map("is_duplicate_in_batch")
+  rawPayload                Json?            @map("raw_payload")
+  normalizedPayload         Json?            @map("normalized_payload")
+  transformations           Json?            @map("transformations")
+  errors                    Json             @default("[]") @map("errors")
+  warnings                  Json             @default("[]") @map("warnings")
+  similarPartyCandidates    Json?            @map("similar_party_candidates")
+  partyResolution           Json?            @map("party_resolution")
+  willCreateDraftMatter     Boolean          @default(false) @map("will_create_draft_matter")
+  willCreateDraftProceeding Boolean          @default(false) @map("will_create_draft_proceeding")
+  status                    ImportRowStatus  @default(PENDING) @map("status")
+  outcomeCode               String?          @map("outcome_code")
+  resultPartyId             String?          @map("result_party_id")
+  resultMatterId            String?          @map("result_matter_id")
+  resultProceedingId        String?          @map("result_proceeding_id")
+  resultHearingId           String?          @map("result_hearing_id")
+  committedAt               DateTime?        @db.Timestamptz(3) @map("committed_at")
+  createdAt                 DateTime         @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt                 DateTime         @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  batch                     ImportBatch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  sourceLinks               ImportSourceLink[]
+
+  @@unique([batchId, rowNumber])
+  @@index([batchId, status])
+  @@index([batchId, sourceRowId])
+  @@map("import_row")
+}
+
+model ImportSourceLink {
+  id              String           @id @default(uuid()) @map("id")
+  sourceNamespace String           @map("source_namespace")
+  entityType      ImportEntityType @map("entity_type")
+  sourceRowId     String           @map("source_row_id")
+  targetId        String           @map("target_id")
+  payloadHash     String           @map("payload_hash")
+  importBatchId   String           @map("import_batch_id")
+  importRowId     String           @map("import_row_id")
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById     String           @map("created_by_id")
+
+  batch           ImportBatch      @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
+  row             ImportRow        @relation(fields: [importRowId], references: [id], onDelete: Restrict)
+
+  @@unique([sourceNamespace, entityType, sourceRowId])
+  @@index([targetId])
+  @@index([importBatchId])
+  @@map("import_source_link")
 }
