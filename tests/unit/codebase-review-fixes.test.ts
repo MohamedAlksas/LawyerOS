@@ -23,7 +23,17 @@ describe('Codebase Review Fixes (Unit Regressions)', () => {
   });
 
   it('resolveEncryptionKey fails closed when overrideKey is empty string', () => {
-    expect(() => resolveEncryptionKey('')).toThrow();
+    const prevKey = process.env.PARTY_IDENTITY_ENCRYPTION_KEY;
+    process.env.PARTY_IDENTITY_ENCRYPTION_KEY = '0'.repeat(64);
+    try {
+      expect(() => resolveEncryptionKey(undefined, '')).toThrow();
+    } finally {
+      if (prevKey === undefined) {
+        delete process.env.PARTY_IDENTITY_ENCRYPTION_KEY;
+      } else {
+        process.env.PARTY_IDENTITY_ENCRYPTION_KEY = prevKey;
+      }
+    }
   });
 
   it('parseAndValidateOtp strips BiDi marks around OTP digits', () => {
