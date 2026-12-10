@@ -846,23 +846,25 @@ export function MatterListClient({
                             {matter.fileCode}
                           </bdi>
                         </td>
-                        <td className="px-4 py-3 font-semibold text-[#172A35] max-w-xs truncate">
-                          <Link
-                            href={`/matters/${matter.id}`}
-                            title={matter.title}
-                            className="hover:text-[#14566B] hover:underline focus:outline-none focus:ring-1 focus:ring-[#14566B] rounded"
-                          >
-                            {matter.title}
-                          </Link>
-                          {(matter.verificationStatus === 'UNREVIEWED' ||
-                            matter.verificationStatus === 'DISPUTED') && (
-                            <span
-                              data-testid="matter-verification-badge"
-                              className="mt-1 inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold border bg-amber-50 text-amber-800 border-amber-200"
+                        <td className="px-4 py-3 font-semibold text-[#172A35] max-w-xs">
+                          <div className="flex flex-col items-start gap-1">
+                            <Link
+                              href={`/matters/${matter.id}`}
+                              title={matter.title}
+                              className="truncate max-w-full block hover:text-[#14566B] hover:underline focus:outline-none focus:ring-1 focus:ring-[#14566B] rounded"
                             >
-                              البيانات لسه محتاجة مراجعة
-                            </span>
-                          )}
+                              {matter.title}
+                            </Link>
+                            {(matter.verificationStatus === 'UNREVIEWED' ||
+                              matter.verificationStatus === 'DISPUTED') && (
+                              <span
+                                data-testid="matter-verification-badge"
+                                className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold border bg-amber-50 text-amber-800 border-amber-200"
+                              >
+                                البيانات لسه محتاجة مراجعة
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-xs">
                           <div className="flex flex-col gap-0.5">

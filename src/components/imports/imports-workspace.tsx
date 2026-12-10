@@ -584,7 +584,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                     {row.resultMatterId && (
                       <Link
                         href={`/matters/${row.resultMatterId}`}
-                        className="px-2 py-0.5 rounded bg-[#E6F4EA] text-[#137333] border border-[#B7DFBF] hover:underline"
+                        className="inline-flex items-center min-h-[44px] px-3 py-1 rounded bg-[#E6F4EA] text-[#137333] border border-[#B7DFBF] hover:underline"
                       >
                         فتح الملف المنشأ
                       </Link>

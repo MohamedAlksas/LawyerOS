@@ -832,6 +832,114 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
     expect(blockedInspection.canRollback).toBe(false);
     expect(blockedInspection.blockers.some((b) => b.entityId === blockerMatterId)).toBe(true);
 
+    // 4b. Rollback blocker: MIXED_RECEIPT MoneyTransaction (matterId: null) + MoneyLine referencing matterId
+    const mlCsv = buildCsv([
+      {
+        source_row_id: 'TC07-ML-1',
+        matter_title: 'ملف لاختبار مانع سطر مالي مختلط',
+        client_name: 'عميل سطر مالي مختلط',
+      },
+    ]);
+    const mlPreview = await previewImport(
+      ownerActor,
+      { sourceNamespace: 'tc07-ml', filename: 'tc07-ml.csv', csvBytes: mlCsv },
+      { storageRoot }
+    );
+    const mlCommitted = await commitImport(
+      ownerActor,
+      { batchId: mlPreview.id, approvalMode: 'ALL_OR_NOTHING', idempotencyKey: 'tc07-ml-commit' },
+      { storageRoot }
+    );
+    const mlMatterId = mlCommitted.rows[0]!.resultMatterId!;
+    const cashAccount = await prisma.moneyAccount.create({
+      data: {
+        type: 'CASH_CLEARING',
+        cashMethod: 'CASH',
+      },
+    });
+    const mlMatterParty = await prisma.matterParty.findFirstOrThrow({
+      where: { matterId: mlMatterId, role: 'CLIENT' },
+      select: { id: true },
+    });
+    const matterReceivableAccount = await prisma.moneyAccount.create({
+      data: {
+        type: 'FEE_RECEIVABLE',
+        matterId: mlMatterId,
+        clientMatterPartyId: mlMatterParty.id,
+      },
+    });
+    await prisma.moneyTransaction.create({
+      data: {
+        kind: 'MIXED_RECEIPT',
+        transactionDate: new Date('2026-12-10T00:00:00.000Z'),
+        totalAmountPiastres: 10000n,
+        description: 'إيصال مختلط لاحق يمنع التراجع',
+        matterId: null,
+        postedById: ownerId,
+        postedAt: new Date('2026-12-10T10:00:00.000Z'),
+        createdById: ownerId,
+        lines: {
+          create: [
+            {
+              accountId: cashAccount.id,
+              side: 'DEBIT',
+              amountPiastres: 10000n,
+              matterId: null,
+            },
+            {
+              accountId: matterReceivableAccount.id,
+              side: 'CREDIT',
+              amountPiastres: 10000n,
+              matterId: mlMatterId,
+              clientMatterPartyId: mlMatterParty.id,
+            },
+          ],
+        },
+      },
+    });
+    const mlBlocked = await inspectImportBatchRollback(ownerActor, mlCommitted.id, { storageRoot });
+    expect(mlBlocked.canRollback).toBe(false);
+    expect(
+      mlBlocked.blockers.some(
+        (b) => b.entityId === mlMatterId && b.reasonCode === 'SUBSEQUENT_ACTIVITY_LINKED'
+      )
+    ).toBe(true);
+
+    // 4c. Rollback blocker: Proceeding.version > 1
+    const procCsv = buildCsv([
+      {
+        source_row_id: 'TC07-PV-1',
+        matter_title: 'ملف لاختبار تعديل القيد بعد الاستيراد',
+        client_name: 'عميل تعديل القيد',
+        court_name: 'محكمة القاهرة الابتدائية',
+        register_type: 'مدني كلي',
+        case_number: '9902',
+        case_year: '2026',
+      },
+    ]);
+    const procPreview = await previewImport(
+      ownerActor,
+      { sourceNamespace: 'tc07-pv', filename: 'tc07-pv.csv', csvBytes: procCsv },
+      { storageRoot }
+    );
+    const procCommitted = await commitImport(
+      ownerActor,
+      { batchId: procPreview.id, approvalMode: 'ALL_OR_NOTHING', idempotencyKey: 'tc07-pv-commit' },
+      { storageRoot }
+    );
+    const modifiedProcId = procCommitted.rows[0]!.resultProceedingId!;
+    await prisma.proceeding.update({
+      where: { id: modifiedProcId },
+      data: { version: { increment: 1 } },
+    });
+    const procBlocked = await inspectImportBatchRollback(ownerActor, procCommitted.id, { storageRoot });
+    expect(procBlocked.canRollback).toBe(false);
+    expect(
+      procBlocked.blockers.some(
+        (b) => b.entityId === modifiedProcId && b.reasonCode === 'PROCEEDING_MODIFIED_AFTER_IMPORT'
+      )
+    ).toBe(true);
+
     // 5. Unlinked rollback cancels hearing JobRun reminders, archives proceeding, and deletes staging file
     const csvWithHearing = buildCsv([
       {
