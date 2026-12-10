@@ -241,24 +241,6 @@ BEGIN
         END IF;
     END IF;
 
-    IF v_tx."kind" = 'FEE_CHARGE'::"MoneyTransactionKind" THEN
-        IF NOT (
-            (v_acct."type" = 'FEE_RECEIVABLE'::"MoneyAccountType" AND NEW."side" = 'DEBIT'::"MoneyLineSide")
-            OR (v_acct."type" = 'FEE_BASIS'::"MoneyAccountType" AND NEW."side" = 'CREDIT'::"MoneyLineSide")
-        ) THEN
-            RAISE EXCEPTION 'FEE_CHARGE money_line has invalid account type (%) or side (%)', v_acct."type", NEW."side";
-        END IF;
-    END IF;
-
-    IF v_tx."kind" = 'FEE_PAYMENT'::"MoneyTransactionKind" THEN
-        IF NOT (
-            (v_acct."type" = 'CASH_CLEARING'::"MoneyAccountType" AND NEW."side" = 'DEBIT'::"MoneyLineSide")
-            OR (v_acct."type" = 'FEE_RECEIVABLE'::"MoneyAccountType" AND NEW."side" = 'CREDIT'::"MoneyLineSide")
-        ) THEN
-            RAISE EXCEPTION 'FEE_PAYMENT money_line has invalid account type (%) or side (%)', v_acct."type", NEW."side";
-        END IF;
-    END IF;
-
     IF v_tx."kind" = 'EXPENSE_REIMBURSEMENT'::"MoneyTransactionKind" THEN
         IF NOT (
             (v_acct."type" = 'CASH_CLEARING'::"MoneyAccountType" AND NEW."side" = 'DEBIT'::"MoneyLineSide")
@@ -308,9 +290,6 @@ BEGIN
             'CLIENT_ADVANCE'::"MoneyAccountType"
         ) THEN
             RAISE EXCEPTION 'FEE_ADJUSTMENT money_line has unsupported account type (%)', v_acct."type";
-        END IF;
-        IF v_acct."type" = 'FEE_BASIS'::"MoneyAccountType" AND NEW."side" <> 'DEBIT'::"MoneyLineSide" THEN
-            RAISE EXCEPTION 'FEE_ADJUSTMENT FEE_BASIS money_line must be DEBIT';
         END IF;
         IF v_acct."type" = 'CLIENT_ADVANCE'::"MoneyAccountType" AND NEW."side" <> 'CREDIT'::"MoneyLineSide" THEN
             RAISE EXCEPTION 'FEE_ADJUSTMENT CLIENT_ADVANCE money_line must be CREDIT';
@@ -451,34 +430,6 @@ BEGIN
             NEW."id", NEW."kind";
     END IF;
 
-    IF NEW."kind" = 'FEE_CHARGE'::"MoneyTransactionKind"
-       AND EXISTS (
-           SELECT 1
-           FROM public."money_line" ml
-           JOIN public."money_account" ma ON ma."id" = ml."account_id"
-           WHERE ml."transaction_id" = NEW."id"
-             AND NOT (
-                 (ma."type" = 'FEE_RECEIVABLE'::"MoneyAccountType" AND ml."side" = 'DEBIT'::"MoneyLineSide")
-                 OR (ma."type" = 'FEE_BASIS'::"MoneyAccountType" AND ml."side" = 'CREDIT'::"MoneyLineSide")
-             )
-       ) THEN
-        RAISE EXCEPTION 'FEE_CHARGE money_transaction (%) contains invalid account type or side', NEW."id";
-    END IF;
-
-    IF NEW."kind" = 'FEE_PAYMENT'::"MoneyTransactionKind"
-       AND EXISTS (
-           SELECT 1
-           FROM public."money_line" ml
-           JOIN public."money_account" ma ON ma."id" = ml."account_id"
-           WHERE ml."transaction_id" = NEW."id"
-             AND NOT (
-                 (ma."type" = 'CASH_CLEARING'::"MoneyAccountType" AND ml."side" = 'DEBIT'::"MoneyLineSide")
-                 OR (ma."type" = 'FEE_RECEIVABLE'::"MoneyAccountType" AND ml."side" = 'CREDIT'::"MoneyLineSide")
-             )
-       ) THEN
-        RAISE EXCEPTION 'FEE_PAYMENT money_transaction (%) contains invalid account type or side', NEW."id";
-    END IF;
-
     IF NEW."kind" = 'EXPENSE_REIMBURSEMENT'::"MoneyTransactionKind"
        AND EXISTS (
            SELECT 1
@@ -560,7 +511,6 @@ BEGIN
                       'FEE_RECEIVABLE'::"MoneyAccountType",
                       'CLIENT_ADVANCE'::"MoneyAccountType"
                   )
-                  OR (ma."type" = 'FEE_BASIS'::"MoneyAccountType" AND ml."side" <> 'DEBIT'::"MoneyLineSide")
                   OR (ma."type" = 'CLIENT_ADVANCE'::"MoneyAccountType" AND ml."side" <> 'CREDIT'::"MoneyLineSide")
               )
         ) THEN

@@ -399,32 +399,6 @@ export async function enqueueMissingSourceReminderJobsBatch(
   }
 
   if (jobsToCreate.length > 0) {
-    const backfillSourceIds = Array.from(new Set(jobsToCreate.map((j) => j.sourceId))).sort();
-    const supersededFailedJobs = await tx.$queryRaw<Array<{ id: string }>>`
-      SELECT "id"
-      FROM "job_run"
-      WHERE "job_type" = 'REMINDER_DELIVERY'::"JobType"
-        AND "source_type" = ${sourceType}
-        AND "source_id" = ANY(${backfillSourceIds}::text[])
-        AND "status" = 'FAILED'::"JobRunStatus"
-      ORDER BY "id" ASC
-      FOR UPDATE
-    `;
-    if (supersededFailedJobs.length > 0) {
-      await tx.jobRun.updateMany({
-        where: {
-          id: { in: supersededFailedJobs.map((j) => j.id) },
-          status: 'FAILED',
-        },
-        data: {
-          status: 'CANCELLED',
-          completedAt: referenceDate,
-          leaseUntil: null,
-          lockedBy: null,
-        },
-      });
-    }
-
     await tx.jobRun.createMany({
       data: jobsToCreate,
       skipDuplicates: true,

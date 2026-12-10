@@ -9,7 +9,6 @@ import {
   isTwoFactorLocked,
   recordAccountAuthFailure,
   resetAccountAuthFailure,
-  withUserAuthSerialization,
 } from '@/modules/identity/lockout';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { recordAuditEvent } from '@/lib/audit';
@@ -1150,16 +1149,7 @@ export async function POST(request: NextRequest) {
     return { response: authResponse };
   };
 
-  const lockUserId =
-    normalizedPath === '/api/auth/sign-in/email'
-      ? signInUserId
-      : normalizedPath === '/api/auth/change-password'
-        ? passwordChangeUserId
-        : null;
-
-  const { response, earlyReturn } = lockUserId
-    ? await withUserAuthSerialization(lockUserId, executeAuthCriticalSection)
-    : await executeAuthCriticalSection();
+  const { response, earlyReturn } = await executeAuthCriticalSection();
 
   if (earlyReturn) {
     return earlyReturn;

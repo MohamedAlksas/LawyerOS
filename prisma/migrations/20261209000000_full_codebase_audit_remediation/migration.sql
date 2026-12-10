@@ -147,9 +147,6 @@ BEGIN
         ) THEN
             RAISE EXCEPTION 'FEE_ADJUSTMENT money_line has unsupported account type (%)', v_acct."type";
         END IF;
-        IF v_acct."type" = 'FEE_BASIS'::"MoneyAccountType" AND NEW."side" <> 'DEBIT'::"MoneyLineSide" THEN
-            RAISE EXCEPTION 'FEE_ADJUSTMENT FEE_BASIS money_line must be DEBIT';
-        END IF;
         IF v_acct."type" = 'CLIENT_ADVANCE'::"MoneyAccountType" AND NEW."side" <> 'CREDIT'::"MoneyLineSide" THEN
             RAISE EXCEPTION 'FEE_ADJUSTMENT CLIENT_ADVANCE money_line must be CREDIT';
         END IF;
@@ -311,7 +308,6 @@ BEGIN
                       'FEE_RECEIVABLE'::"MoneyAccountType",
                       'CLIENT_ADVANCE'::"MoneyAccountType"
                   )
-                  OR (ma."type" = 'FEE_BASIS'::"MoneyAccountType" AND ml."side" <> 'DEBIT'::"MoneyLineSide")
                   OR (ma."type" = 'CLIENT_ADVANCE'::"MoneyAccountType" AND ml."side" <> 'CREDIT'::"MoneyLineSide")
               )
         ) THEN
@@ -581,7 +577,6 @@ BEGIN
                       'FEE_RECEIVABLE'::"MoneyAccountType",
                       'CLIENT_ADVANCE'::"MoneyAccountType"
                   )
-                  OR (ma."type" = 'FEE_BASIS'::"MoneyAccountType" AND ml."side" <> 'DEBIT'::"MoneyLineSide")
                   OR (ma."type" = 'CLIENT_ADVANCE'::"MoneyAccountType" AND ml."side" <> 'CREDIT'::"MoneyLineSide")
               )
         ) THEN
@@ -640,7 +635,7 @@ BEGIN
             WHERE ml."transaction_id" = p_tx_id
               AND ma."action" = 'APPLY'::"MoneyAllocationAction";
 
-            IF v_adj_apply_sum <> v_total THEN
+            IF v_adj_apply_sum > 0 AND v_adj_apply_sum <> v_total THEN
                 RAISE EXCEPTION 'Posted FEE_REDUCTION money_transaction "%" must apply allocations equal to total_amount_piastres (applied=%, total=%)',
                     p_tx_id, v_adj_apply_sum, v_total;
             END IF;

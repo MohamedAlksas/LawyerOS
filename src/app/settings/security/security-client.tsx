@@ -407,6 +407,7 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
         isOpen={showRegenModal}
         onClose={closeRegenModal}
         isSubmitting={isRegeneratingCodes}
+        allowEscapeWhileSubmitting
         printable={Boolean(newCodes)}
         dataTestId="recovery-codes-modal"
         ariaLabelledBy="regen-dialog-title"

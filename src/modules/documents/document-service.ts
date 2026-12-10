@@ -2248,7 +2248,7 @@ export async function authorizeDownload(
     const isInline = effectiveDisposition === 'inline';
     const isInlinePdf = isInline && detectedMime === 'application/pdf';
     const contentSecurityPolicy = isInlinePdf
-      ? "default-src 'none'; object-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+      ? "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
       : isInline
         ? "default-src 'none'; sandbox; frame-ancestors 'self'"
         : "default-src 'none'; sandbox; frame-ancestors 'none'";
@@ -3256,7 +3256,11 @@ async function runExpiredUploadAttemptCleanup(
     ],
   };
 
-  let skippedProtectedCount = 0;
+  let skippedProtectedCount = await db.uploadAttempt.count({
+    where: {
+      AND: [expirableCleanupWhere, protectedAttemptWhere],
+    },
+  });
 
   let expiredAttemptCount = 0;
   let deletedQuarantineCount = 0;

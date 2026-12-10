@@ -7767,6 +7767,7 @@ async function evaluateReversalRestoreOverflowBlocker(
           originalLineId: { in: settleIds },
           side: 'DEBIT',
           transaction: {
+            id: { not: orig.id },
             status: 'POSTED',
             kind: 'REFUND',
             NOT: { reversedBy: { is: { status: 'POSTED', kind: 'REVERSAL' } } },
@@ -7793,6 +7794,7 @@ async function evaluateReversalRestoreOverflowBlocker(
         );
         if (
           sa.action === 'RELEASE' &&
+          sa.adjustmentTransactionId !== orig.id &&
           sa.adjustmentTransaction?.kind === 'FEE_ADJUSTMENT' &&
           sa.adjustmentTransaction?.status === 'POSTED'
         ) {
