@@ -84,8 +84,8 @@ An initial organizational estimate is 6–10 weeks of part-time work, including 
 
 | Task | Scope | Submission requirement |
 |---|---|---|
-| T18 Restricted deployment | Production Compose, least privilege, HTTPS/private network, updates and secrets | No public database port; registration disabled; sanitized health checks; mobile smoke test outside the home network |
-| T19 Backup/restore | Consistent DB/files backup, current/old recovery keys, offsite/offline copies, monitoring/status in S14 | Independent restore, complete manifest, matching finance/dates/files, test identity decryption and MFA login, old sessions revoked, no job dispatch during restore, measured RPO/RTO |
+| T18 Restricted deployment | ARM64-compatible production Compose, least privilege, Cloudflare Tunnel + Access HTTPS/Bypass Cache, OCI PAYG free-tier budget guard, Worker Cron monitoring, updates and secrets ([ADR 0006](adr/0006-oracle-cloud-cloudflare-hosting.md)) | No public application/database ports; registration disabled; sanitized health checks; mobile smoke test outside the home network |
+| T19 Backup/restore | Consistent DB/files backup, current/old recovery keys, Cloudflare R2 `restic` offsite + disconnected USB copies, monitoring/status in S14 ([ADR 0006](adr/0006-oracle-cloud-cloudflare-hosting.md)) | Independent restore, complete manifest, matching finance/dates/files, test identity decryption and MFA login, old sessions revoked, no job dispatch during restore, measured RPO/RTO |
 
 **Stop condition:** any failed recovery or possible document disclosure blocks production data. Upgrades require a valid backup and a schema-compatible rollback plan; reverting the image alone cannot reverse every migration.
 

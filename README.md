@@ -21,7 +21,7 @@ There are 21 main task numbers, initially divided into 23 delivery assignments a
 
 ## Plan status and limits
 
-Estimates, colors, sizes, and resource figures are recommendations to validate. The lawyer reviews legal deadlines and real data. No VPS provider, location, or offsite backup service has been selected. Paper records and originals are not automatically retired.
+Estimates, colors, sizes, and resource figures are recommendations to validate. The lawyer reviews legal deadlines and real data. Target hosting and offsite backup architecture are specified in [ADR 0006](docs/adr/0006-oracle-cloud-cloudflare-hosting.md) (Oracle Cloud Always Free ARM64 on PAYG within free limits + Cloudflare Tunnel/Access + Cloudflare R2 `restic` offsite backups + Worker Cron monitoring), while OCI Home Region review, live provisioning, and real-data authorization remain open. Paper records and originals are not automatically retired.
 
 Canonical references live at the repository root and in `docs/`. [outputs](outputs/) contains derived reading and handoff packages. The current plan review is in [PLAN_REVIEW](docs/PLAN_REVIEW.md) and is updated as checks are completed.
 

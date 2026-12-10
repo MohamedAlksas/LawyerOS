@@ -1,71 +1,71 @@
 {
-  "scope": "Planning documents only; no application tests executed",
-  "documentationLanguage": "English",
-  "applicationLocale": "Arabic RTL / ar-EG / Africa/Cairo",
-  "sourceDocuments": 73,
-  "taskCards": 23,
-  "projectSkills": 7,
-  "nativeAgentDefinitions": 14,
-  "bundledAgencyProfiles": 155,
-  "agencyProfiles": 14,
-  "localLinksChecked": 268,
-  "brokenLinks": 0,
-  "codeFences": "Balanced",
-  "encoding": "UTF-8 checked",
-  "zipEntries": 346,
-  "zipSourceHashes": "All match",
-  "outputs": [
-    {
-      "Name": "Agency-Agent-Catalog.json",
-      "Length": 126827
-    },
-    {
-      "Name": "Agency-Agent-Installed-Validation.json",
-      "Length": 15314
-    },
-    {
-      "Name": "Agency-Agent-Negative-Validation.json",
-      "Length": 712
-    },
-    {
-      "Name": "Agency-Agent-Validation.json",
-      "Length": 8951
-    },
-    {
-      "Name": "Agency-Profile-Recovery.json",
-      "Length": 35959
-    },
-    {
-      "Name": "Agency-Profile-Secret-Review.json",
-      "Length": 748
-    },
-    {
-      "Name": "LawOffice-OS-Antigravity-T01.md",
-      "Length": 7492
-    },
-    {
-      "Name": "LawOffice-OS-Gemini-Prompts.md",
-      "Length": 254147
-    },
-    {
-      "Name": "LawOffice-OS-Master-Plan.md",
-      "Length": 609807
-    },
-    {
-      "Name": "LawOffice-OS-Planning-Kit.zip",
-      "Length": 1882366
-    },
-    {
-      "Name": "LawOffice-OS-Start-Here.md",
-      "Length": 3914
-    },
-    {
-      "Name": "Native-Agent-Policy-Validation.json",
-      "Length": 792
-    },
-    {
-      "Name": "Prompt-Skill-Validation.json",
-      "Length": 7925
-    }
-  ]
+    "scope":  "Planning documents only; no application tests executed",
+    "documentationLanguage":  "English",
+    "applicationLocale":  "Arabic RTL / ar-EG / Africa/Cairo",
+    "sourceDocuments":  74,
+    "taskCards":  23,
+    "projectSkills":  7,
+    "nativeAgentDefinitions":  14,
+    "bundledAgencyProfiles":  26,
+    "agencyProfiles":  1,
+    "localLinksChecked":  290,
+    "brokenLinks":  0,
+    "codeFences":  "Balanced",
+    "encoding":  "UTF-8 checked",
+    "zipEntries":  228,
+    "zipSourceHashes":  "All match",
+    "outputs":  [
+                    {
+                        "Name":  "Agency-Agent-Catalog.json",
+                        "Length":  126827
+                    },
+                    {
+                        "Name":  "Agency-Agent-Installed-Validation.json",
+                        "Length":  14943
+                    },
+                    {
+                        "Name":  "Agency-Agent-Negative-Validation.json",
+                        "Length":  712
+                    },
+                    {
+                        "Name":  "Agency-Agent-Validation.json",
+                        "Length":  8951
+                    },
+                    {
+                        "Name":  "Agency-Profile-Recovery.json",
+                        "Length":  35959
+                    },
+                    {
+                        "Name":  "Agency-Profile-Secret-Review.json",
+                        "Length":  748
+                    },
+                    {
+                        "Name":  "LawOffice-OS-Antigravity-T01.md",
+                        "Length":  7535
+                    },
+                    {
+                        "Name":  "LawOffice-OS-Gemini-Prompts.md",
+                        "Length":  257351
+                    },
+                    {
+                        "Name":  "LawOffice-OS-Master-Plan.md",
+                        "Length":  625349
+                    },
+                    {
+                        "Name":  "LawOffice-OS-Planning-Kit.zip",
+                        "Length":  1073758
+                    },
+                    {
+                        "Name":  "LawOffice-OS-Start-Here.md",
+                        "Length":  4119
+                    },
+                    {
+                        "Name":  "Native-Agent-Policy-Validation.json",
+                        "Length":  792
+                    },
+                    {
+                        "Name":  "Prompt-Skill-Validation.json",
+                        "Length":  13938
+                    }
+                ]
 }
