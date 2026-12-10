@@ -3836,10 +3836,11 @@ describe('T17 import_batch / import_row / import_source_link migration upgrade a
         ).rejects.toThrow(/import_row_committed_has_matter_chk/);
 
         // 4. Partial unique index rejects two active (is_duplicate_in_batch=false) rows with same source_row_id
+        const rowId1 = crypto.randomUUID();
         await c.query(
           `INSERT INTO public."import_row" (id, batch_id, row_number, source_row_id, row_hash, is_duplicate_in_batch, status)
            VALUES ($1, $2, 1, 'R-1', 'hash1', false, 'PENDING')`,
-          [crypto.randomUUID(), batchId]
+          [rowId1, batchId]
         );
         await expect(
           c.query(
@@ -3848,6 +3849,42 @@ describe('T17 import_batch / import_row / import_source_link migration upgrade a
             [crypto.randomUUID(), batchId]
           )
         ).rejects.toThrow(/import_row_batch_entity_source_active_key/);
+
+        // 5. Negative total_rows fails import_batch_counts_non_negative_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_batch" (id, source_namespace, original_filename, file_sha256, file_size_bytes, total_rows, column_mapping, owner_id, owner_name, expires_at)
+             VALUES ($1, 'ns-1', 'neg.csv', 'abc', 100, -1, '{}'::jsonb, $2, 'أحمد المحامي', NOW() + interval '7 days')`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/import_batch_counts_non_negative_chk/);
+
+        // 6. staging_cleaned_up_at IS NOT NULL with non-null staging_storage_key fails import_batch_cleaned_no_storage_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_batch" (id, source_namespace, original_filename, file_sha256, file_size_bytes, staging_storage_key, staging_cleaned_up_at, column_mapping, owner_id, owner_name, expires_at)
+             VALUES ($1, 'ns-1', 'cleaned.csv', 'abc', 100, 'i/2026/12/cleaned.csv', NOW(), '{}'::jsonb, $2, 'أحمد المحامي', NOW() + interval '7 days')`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/import_batch_cleaned_no_storage_chk/);
+
+        // 7. row_number <= 0 fails import_row_row_number_positive_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_row" (id, batch_id, row_number, source_row_id, row_hash, status)
+             VALUES ($1, $2, 0, 'R-ZERO', 'hash0', 'PENDING')`,
+            [crypto.randomUUID(), batchId]
+          )
+        ).rejects.toThrow(/import_row_row_number_positive_chk/);
+
+        // 8. Empty/whitespace source_namespace fails import_source_link_non_empty_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_source_link" (id, source_namespace, entity_type, source_row_id, target_id, payload_hash, import_batch_id, import_row_id, created_by_id)
+             VALUES ($1, '   ', 'MATTER', 'R-1', 'target-1', 'hash1', $2, $3, $4)`,
+            [crypto.randomUUID(), batchId, rowId1, userId]
+          )
+        ).rejects.toThrow(/import_source_link_non_empty_chk/);
       } finally {
         c.release();
       }

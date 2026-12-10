@@ -588,8 +588,14 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                       <span className="font-bold">تحويلات مطبقة: </span>
                       {row.transformations.map((t, i) => (
                         <span key={i} className="inline-block me-3">
-                          {t.field}: <bdi dir="ltr">{t.originalValue || '(فارغ)'}</bdi> ←{' '}
-                          <bdi dir="ltr">{t.normalizedValue}</bdi>
+                          <bdi dir="ltr">{t.field}</bdi>:{' '}
+                          <bdi dir="ltr" className="whitespace-nowrap">
+                            {t.originalValue || '(فارغ)'}
+                          </bdi>{' '}
+                          ←{' '}
+                          <bdi dir="ltr" className="whitespace-nowrap">
+                            {t.normalizedValue}
+                          </bdi>
                         </span>
                       ))}
                     </div>

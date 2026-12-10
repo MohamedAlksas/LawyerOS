@@ -126,6 +126,11 @@ test.describe('T17 E2E: Limited CSV Import, Preview, Replay & Recovery (S15 RTL)
         court_name: (await getPrismaClient().court.findUniqueOrThrow({ where: { id: courtId } })).name,
         next_hearing_date: '28/12/2026',
       },
+      {
+        source_row_id: `E2E-OK-${suffix}`,
+        matter_title: `صف مكرر ${suffix}`,
+        client_name: `موكل مكرر ${suffix}`,
+      },
     ]);
 
     await page.getByTestId('import-source-namespace').fill(`e2e-ns-${suffix}`);
@@ -140,6 +145,7 @@ test.describe('T17 E2E: Limited CSV Import, Preview, Replay & Recovery (S15 RTL)
     await expect(page.getByTestId('import-row-2')).toContainText('موكل غير محدد — مسودة');
     await expect(page.getByTestId('import-row-2')).toContainText('الرقم غير مستكمل');
     await expect(page.getByTestId('import-row-4')).toContainText('YYYY-MM-DD');
+    await expect(page.getByTestId('import-row-5')).toContainText('مكرر');
     await expect(page.getByTestId('similar-party-box-3')).toBeVisible();
 
     // Screenshot of preview & error states
@@ -148,11 +154,18 @@ test.describe('T17 E2E: Limited CSV Import, Preview, Replay & Recovery (S15 RTL)
       fullPage: true,
     });
 
-    // Resolve similar party on row 3 manually via keyboard/click
-    await page.getByTestId('similar-party-box-3').getByRole('radio').nth(1).check();
+    // Resolve similar party on row 3 via real keyboard navigation (focus + ArrowDown + Space)
+    const firstPartyRadio = page.getByTestId('similar-party-box-3').getByRole('radio').first();
+    await firstPartyRadio.focus();
+    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Space');
+    await expect(page.getByTestId('similar-party-box-3').getByRole('radio').nth(1)).toBeChecked();
 
-    // Select VALID_ONLY mode
-    await page.getByTestId('approval-mode-valid').check();
+    // Select VALID_ONLY mode via keyboard
+    const allModeRadio = page.getByTestId('approval-mode-all');
+    await allModeRadio.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(page.getByTestId('approval-mode-valid')).toBeChecked();
 
     // Simulate failed commit on first click (503) to verify recovery UI never implies uncommitted rows were written
     let intercepted = false;
@@ -169,7 +182,9 @@ test.describe('T17 E2E: Limited CSV Import, Preview, Replay & Recovery (S15 RTL)
       await route.continue();
     });
 
-    await page.getByTestId('import-commit-submit').click();
+    const commitBtn = page.getByTestId('import-commit-submit');
+    await commitBtn.focus();
+    await page.keyboard.press('Enter');
     await expect(page.getByTestId('import-error-alert')).toBeVisible();
     await expect(page.getByTestId('import-recovery-note')).toBeVisible();
     await expect(page.getByTestId('import-committed-count')).toHaveText('0');
@@ -179,8 +194,10 @@ test.describe('T17 E2E: Limited CSV Import, Preview, Replay & Recovery (S15 RTL)
       fullPage: true,
     });
 
-    // Retry using the same idempotencyKey
-    await page.getByTestId('import-retry-commit').click();
+    // Retry using the same idempotencyKey via keyboard Enter
+    const retryBtn = page.getByTestId('import-retry-commit');
+    await retryBtn.focus();
+    await page.keyboard.press('Enter');
     await expect(page.getByTestId('import-success-alert')).toBeVisible();
     await expect(page.getByTestId('import-committed-count')).toHaveText('3');
 

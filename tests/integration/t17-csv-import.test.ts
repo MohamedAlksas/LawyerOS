@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
+import { getEnv } from '@/lib/env';
 import { AuthorizationError } from '@/modules/identity/types';
 import { saveParty } from '@/modules/parties/service';
 import {
@@ -23,6 +24,7 @@ import {
   verifyImportStagingExists,
 } from '@/modules/operations';
 import { POST as previewApiPOST } from '@/app/api/imports/preview/route';
+import { GET as getImportApiGET } from '@/app/api/imports/[id]/route';
 import { POST as commitApiPOST } from '@/app/api/imports/[id]/commit/route';
 import { createSyntheticActor, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
@@ -100,7 +102,7 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
           email: `maint.${maintainerId}@office.eg`,
           emailVerified: true,
           role: 'MAINTAINER',
-          twoFactorEnabled: true,
+          twoFactorEnabled: false,
         },
       ],
     });
@@ -229,6 +231,19 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
     expect(m1?.paperFileCode).toBe('PF-1001');
     expect(m1?.verificationStatus).toBe('VERIFIED');
     expect(m1?.verifiedByName).toBe('أحمد المراجع');
+
+    const auditEvents = await prisma.auditEvent.findMany({
+      where: { entityType: 'ImportBatch', entityId: committed.id },
+      orderBy: { createdAt: 'asc' },
+    });
+    expect(auditEvents.map((a) => a.action)).toEqual([
+      'PREVIEW_IMPORT_BATCH',
+      'COMMIT_IMPORT_BATCH',
+    ]);
+    const serializedAudit = JSON.stringify(auditEvents.map((a) => a.changedFields));
+    expect(serializedAudit).not.toContain('شركة التقدم التجريبية');
+    expect(serializedAudit).not.toContain('دعوى تجارية أولى');
+    expect(serializedAudit).not.toContain('01001112223');
   });
 
   it('T17-TC-02: stops ambiguous dates & invalid relations; preserves drafts; separates ALL_OR_NOTHING vs VALID_ONLY', async () => {
@@ -484,6 +499,67 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
     });
     const unauthCommitRes = await commitApiPOST(unauthCommitReq, { params: Promise.resolve({ id: preview.id }) });
     expect(unauthCommitRes.status).toBe(401);
+
+    // Authenticated MAINTAINER session must receive 403 on preview, commit, and detail without leaking staged data
+    const prisma = getPrismaClient();
+    const maintToken = `maint-tok-${crypto.randomUUID()}`;
+    await prisma.session.create({
+      data: {
+        id: crypto.randomUUID(),
+        token: maintToken,
+        userId: maintainerActor.id,
+        expiresAt: new Date(Date.now() + 3600_000),
+      },
+    });
+    const sig = crypto.createHmac('sha256', getEnv().BETTER_AUTH_SECRET).update(maintToken).digest('base64');
+    const maintCookie = `better-auth.session_token=${encodeURIComponent(`${maintToken}.${sig}`)}`;
+
+    const maintPreviewRes = await previewApiPOST(
+      new Request('http://127.0.0.1:3000/api/imports/preview', {
+        method: 'POST',
+        headers: {
+          host: '127.0.0.1:3000',
+          origin: 'http://127.0.0.1:3000',
+          cookie: maintCookie,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({
+          sourceNamespace: 'tc05-maint-denied',
+          filename: 'tc05.csv',
+          csvText: csvBytes.toString('utf-8'),
+        }),
+      })
+    );
+    expect(maintPreviewRes.status).toBe(403);
+
+    const maintCommitRes = await commitApiPOST(
+      new Request(`http://127.0.0.1:3000/api/imports/${preview.id}/commit`, {
+        method: 'POST',
+        headers: {
+          host: '127.0.0.1:3000',
+          origin: 'http://127.0.0.1:3000',
+          cookie: maintCookie,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ approvalMode: 'ALL_OR_NOTHING', idempotencyKey: 'maint-commit' }),
+      }),
+      { params: Promise.resolve({ id: preview.id }) }
+    );
+    expect(maintCommitRes.status).toBe(403);
+
+    const maintGetRes = await getImportApiGET(
+      new Request(`http://127.0.0.1:3000/api/imports/${preview.id}`, {
+        method: 'GET',
+        headers: {
+          host: '127.0.0.1:3000',
+          cookie: maintCookie,
+        },
+      }),
+      { params: Promise.resolve({ id: preview.id }) }
+    );
+    expect(maintGetRes.status).toBe(403);
+    const maintGetBody = await maintGetRes.text();
+    expect(maintGetBody).not.toContain('إبراهيم حسن التجريبي');
   });
 
   it('T17-TC-06: blocks destructive rollback after later activity, honors RESTORE_MODE, and purges expired raw staging while retaining mappings', async () => {
