@@ -409,26 +409,33 @@ async function hearingCommand<T>(
   actor: Actor, commandType: string, key: string, payload: unknown,
   write: (tx: Prisma.TransactionClient) => Promise<{ value: T; resultId: string; acknowledgment: unknown }>,
   replay: (tx: Prisma.TransactionClient, payload: unknown, resultId: string) => Promise<T>,
+  options?: { prismaOverride?: PrismaClient; tx?: Prisma.TransactionClient },
 ): Promise<T> {
   const params = { actorId: actor.id, commandType, key, payload };
-  const execute = () => prisma.$transaction(async (tx) => {
+  const runInTx = async (tx: Prisma.TransactionClient) => {
     const claim = await claimIdempotencyKey(tx, params);
     if (claim.isReplay && claim.resultId) return replay(tx, claim.resultPayload, claim.resultId);
     const { value, resultId, acknowledgment } = await write(tx);
     await completeIdempotencyKey(tx, { ...params, resultType: 'HearingOperation', resultId, resultPayload: acknowledgment });
     return value;
-  });
+  };
+  if (options?.tx) {
+    return runInTx(options.tx);
+  }
+  const db = options?.prismaOverride ?? prisma;
+  const execute = () => db.$transaction(runInTx);
   return runWithIdempotencyRetry(execute, async () => {
-    const claim = await resolveConcurrentIdempotency(prisma, params);
+    const claim = await resolveConcurrentIdempotency(db, params);
     if (!claim?.resultId) return { resolved: false };
-    const value = await prisma.$transaction((tx) => replay(tx, claim.resultPayload, claim.resultId!));
+    const value = await db.$transaction((tx) => replay(tx, claim.resultPayload, claim.resultId!));
     return { resolved: true, value };
   });
 }
 
 export async function scheduleHearing(
   actor: Actor,
-  rawInput: ScheduleHearingInput
+  rawInput: ScheduleHearingInput,
+  options?: { prismaOverride?: PrismaClient; tx?: Prisma.TransactionClient }
 ): Promise<HearingDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
 
@@ -528,7 +535,7 @@ export async function scheduleHearing(
     const dto = mapHearingToDTO(hearing, duplicateWarning, canReadDocuments);
 
     return { value: dto, resultId: dto.id, acknowledgment: hearingAcknowledgment(dto) };
-  }, (tx, ack) => replayHearing(tx, ack as HearingAcknowledgment, undefined, canReadDocuments));
+  }, (tx, ack) => replayHearing(tx, ack as HearingAcknowledgment, undefined, canReadDocuments), options);
 }
 
 export async function recordHearingResult(

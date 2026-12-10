@@ -20,6 +20,7 @@ import {
   IconShield,
   IconTask,
   IconToday,
+  IconUpload,
   IconUsers,
   IconWallet,
 } from './stitch-icons';
@@ -109,6 +110,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const isDocumentsActive = pathname === '/documents' || pathname.startsWith('/documents/');
   const isFinanceActive = pathname === '/finance' || pathname.startsWith('/finance/');
   const isReportsActive = pathname === '/reports' || pathname.startsWith('/reports/');
+  const isImportsActive = pathname === '/imports' || pathname.startsWith('/imports/');
   const isSecurityActive = pathname === '/settings/security';
   const isReferenceActive = pathname === '/settings/reference';
 
@@ -336,6 +338,17 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                 >
                   <IconPrint className="w-5 h-5 shrink-0" />
                   <span>التقارير والطباعة</span>
+                </Link>
+
+                <Link
+                  href="/imports"
+                  data-testid="nav-link-imports"
+                  aria-current={isImportsActive ? 'page' : undefined}
+                  onNavigate={handleNavigateClose}
+                  className={navItemClass(isImportsActive)}
+                >
+                  <IconUpload className="w-5 h-5 shrink-0" />
+                  <span>استيراد البيانات</span>
                 </Link>
 
                 <Link

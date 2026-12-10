@@ -184,6 +184,8 @@ jobs:
             suites: t15a t15b t15c
           - shard: t16
             suites: t16
+          - shard: t17
+            suites: t17
     services:
       postgres:
         image: postgres:16.8-alpine

@@ -109,6 +109,13 @@ export const COMMAND_PALETTE_SCREENS: readonly CommandPaletteScreen[] = [
     href: '/reports',
   },
   {
+    id: 'screen-imports',
+    label: 'استيراد البيانات',
+    subtitle: 'استيراد محدود لقالب CSV التجريبي ومعاينة الأخطاء والاعتماد',
+    keywords: 'استيراد البيانات ترحيل ورقي csv import migration',
+    href: '/imports',
+  },
+  {
     id: 'screen-search',
     label: 'البحث الموحد',
     subtitle: 'البحث المتقدم والتصفية والأرشيف',

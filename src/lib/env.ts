@@ -418,6 +418,10 @@ const baseEnvSchema = z.object({
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
     z.coerce.number().int().min(1).max(168).default(24)
   ),
+  IMPORT_STAGING_RETENTION_DAYS: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().int().min(1).max(30).default(7)
+  ),
 }).superRefine((env, ctx) => {
   if (env.TRUSTED_PROXY_IPS !== undefined && env.TRUSTED_PROXY_IPS.trim().length > 0) {
     const { hasInvalid } = parseTrustedProxyEntries(env.TRUSTED_PROXY_IPS);

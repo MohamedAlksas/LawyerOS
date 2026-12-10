@@ -1960,6 +1960,65 @@ export function MatterDetailClient({
         </div>
       ) : null}
 
+      {(matter.paperFileCode || matter.verificationStatus) && (
+        <div
+          dir="rtl"
+          data-testid="matter-migration-verification-card"
+          className="bg-white rounded-[6px] border border-[#D5DFE3] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#172A35]"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            {matter.paperFileCode && (
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold text-[#4D606A]">كود الملف الورقي:</span>
+                <bdi
+                  dir="ltr"
+                  className="font-mono font-bold text-[#14566B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200"
+                >
+                  {matter.paperFileCode}
+                </bdi>
+              </div>
+            )}
+            {matter.verificationStatus && (
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold text-[#4D606A]">حالة مراجعة البيانات:</span>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded font-semibold border ${
+                    matter.verificationStatus === 'VERIFIED'
+                      ? 'bg-[#E6F4EA] text-[#137333] border-[#B7DFBF]'
+                      : matter.verificationStatus === 'DISPUTED'
+                        ? 'bg-[#FDECEA] text-[#A4262C] border-[#F5C2C7]'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {matter.verificationStatus === 'VERIFIED'
+                    ? 'تمت مراجعة البيانات'
+                    : matter.verificationStatus === 'DISPUTED'
+                      ? 'بيانات محل خلاف'
+                      : 'البيانات لسه محتاجة مراجعة'}
+                </span>
+              </div>
+            )}
+          </div>
+          {(matter.verifiedByName || matter.verifiedDate) && (
+            <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+              {matter.verifiedByName && (
+                <span>
+                  المراجع: <strong className="text-[#172A35]">{matter.verifiedByName}</strong>
+                </span>
+              )}
+              {matter.verifiedDate && (
+                <span>
+                  تاريخ المراجعة:{' '}
+                  <bdi dir="ltr" className="font-mono text-[#172A35]">
+                    {matter.verifiedDate}
+                  </bdi>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 3. Core Meta Summary Card */}
       <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 shadow-xs grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
         <div>
