@@ -456,7 +456,6 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                 ref={passwordInputRef}
                 id="currentPassword"
                 type="password"
-                dir="ltr"
                 autoComplete="current-password"
                 required
                 autoFocus={!newCodes}
