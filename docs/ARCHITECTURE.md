@@ -15,9 +15,9 @@ One `Modular Monolith`, one repository, and one PostgreSQL database. Desktop and
 | File validation / deferred malware scanning | Initial release omits ClamAV under ADR 0003; private staging, signature/MIME/size/checksum checks remain | READY may carry NOT_SCANNED_POLICY; no fabricated CLEAN result or external scanning. If later enabled, failed/stale scans prevent READY |
 | Jobs | Worker process from the same project; PostgreSQL jobs/outbox + leases | Reminders and file scanning without adding Redis merely because a worker exists |
 | Printing | HTML print layouts + server-side Playwright PDF generation | Consistent Arabic CSS and a local font; queueing and resource limits for large reports |
-| Deployment | Docker Compose for app/worker/PostgreSQL + HTTPS through Tailscale Serve; ClamAV deferred initially under ADR 0003; Caddy if public access is selected | Document the access choice before production; database/documents and any later scanner remain private |
+| Deployment | Docker Compose (`linux/arm64` / `x86_64`) for app/worker/PostgreSQL/`cloudflared` on Oracle Cloud Always Free Ampere A1 (PAYG within free limits) + HTTPS private access via Cloudflare Tunnel and Cloudflare Access (Zero Trust) with Bypass Cache and private host administration (Tailscale or restricted SSH), per [ADR 0006](adr/0006-oracle-cloud-cloudflare-hosting.md); ClamAV deferred initially under [ADR 0003](adr/0003-initial-malware-scan-deferral.md); Tailscale Serve and Caddy remain non-default alternatives | Document the selected Home Region and access choice before production; database/documents and any later scanner remain internal |
 | Tests | Vitest + integration tests with real PostgreSQL + Playwright E2E | Verify financial rules, persistence, and transactions, then actual user journeys |
-| Backup | PostgreSQL dump + immutable file snapshot + restic | Consistent off-device recovery rather than copying a live volume alone |
+| Backup | PostgreSQL dump + immutable file snapshot + client-side encrypted `restic` offsite copy on Cloudflare R2 + weekly disconnected USB drive ([ADR 0006](adr/0006-oracle-cloud-cloudflare-hosting.md)) | Consistent off-device, cross-provider recovery rather than copying a live volume or keeping backups on the same cloud account |
 
 **Compatibility constraint checked on November 10, 2026:** Better Auth's Prisma adapter documentation stated support for Prisma 7 and no support for the Prisma 8 interface at review time. M0 therefore pins compatible CLI, Client, and driver adapter major versions rather than blindly using `latest`. Source: [Better Auth Prisma adapter](https://better-auth.com/docs/adapters/prisma). If support changes before implementation, Codex reviews the evidence and updates the decision; Gemini does not independently replace the stack.
 
@@ -36,7 +36,7 @@ flowchart TD
     Worker --> Modules
     Backups[Coordinated backup job] --> PG
     Backups --> Files
-    Backups --> Offsite[Encrypted offsite + offline copy]
+    Backups --> Offsite["Encrypted offsite (Cloudflare R2) + offline USB copy"]
 ```
 
 Screens do not call Prisma directly. Each Module's Interface is the surface used by callers and tests and hides implementation details. Data access runs server-side only and returns limited DTOs. Every mutation verifies the session and authorization even when its page is protected. This follows [Next.js data security](https://nextjs.org/docs/app/guides/data-security).
@@ -81,7 +81,7 @@ These names are design contracts, not executable implementation. DATA_MODEL and 
 
 Do not expose a generic Interface allowing screens to write arbitrary tables. Do not create a Repository abstraction for every Model merely for abstraction's sake. Introduce an Adapter at a Seam with real variation, such as current storage and upload-failure testing. Inject clocks and identifier generation where needed for tests; database details remain inside the Module.
 
-File scanning and PDF generation consume memory and must be measured. The initial integrated-test recommendation is `2 vCPU / 8 GB RAM`, not a guaranteed minimum. Backup design includes field-encryption and MFA key recovery and a restore mode that prevents jobs, sending, and cleanup until checks complete. See SECURITY_OPERATIONS.
+File scanning and PDF generation consume memory and must be measured. The initial integrated-test recommendation is `2 vCPU / 8 GB RAM`, while the planned [ADR 0006](adr/0006-oracle-cloud-cloudflare-hosting.md) Oracle Cloud Ampere A1 target provides up to `2 OCPUs / 12 GB RAM` within Always Free limits—still a target to measure on real workloads, not a guaranteed minimum. Backup design includes field-encryption and MFA key recovery and a restore mode that prevents jobs, sending, and cleanup until checks complete. See SECURITY_OPERATIONS.
 
 ## 4. Shared rules
 

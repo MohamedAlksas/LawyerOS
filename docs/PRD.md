@@ -68,7 +68,7 @@ Before selecting an external storage location or sending a document to an AI ser
 
 | Decision | Current working assumption | Latest resolution point |
 |---|---|---|
-| Hosting | Local trial with synthetic data, then a VPS with private access is recommended | Before M7 and use of real data |
+| Hosting | Local synthetic trial, then Oracle Cloud Always Free ARM64 (PAYG within free limits) + Cloudflare Tunnel/Access + Cloudflare R2 offsite backups per [ADR 0006](adr/0006-oracle-cloud-cloudflare-hosting.md) | Home Region confidentiality review and launch gates pass before M7/M8 real data |
 | Notifications outside the app | Deferred; today's schedule and printing are the MVP foundation | After the pilot or before relying on them |
 | Document sizes | 25 MB per file as an adjustable initial limit | M4 with actual photography trials |
 | Identity data | Optional and collected only when needed | M2 form review |

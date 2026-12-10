@@ -32,6 +32,6 @@ The plan contains 9 milestones, 21 main task numbers initially divided into 23 d
 - `outputs/LawOffice-OS-Planning-Kit.zip`: canonical references in the project folder structure, ready to attach or transfer.
 - Root files and `docs/` remain the sources to edit; regenerate `outputs/` when they change.
 
-Your father reviews legal deadlines. Finance is not accepted until its examples are tested, and real data starts only after protection, backup, and recovery checks pass. VPS versus home-server hosting remains an operational decision; the plan explains both options and their responsibilities.
+Your father reviews legal deadlines. Finance is not accepted until its examples are tested, and real data starts only after protection, backup, and recovery checks pass. The target production architecture in `docs/adr/0006-oracle-cloud-cloudflare-hosting.md` integrates Oracle Cloud Always Free ARM64 (PAYG within free limits) with Cloudflare Tunnel/Access, Cloudflare R2 `restic` offsite backups, and Worker Cron monitoring, while local Ubuntu remains supported for synthetic trials and fallback.
 
 The planning package is in English. The intended application remains Arabic RTL for use in Egypt.

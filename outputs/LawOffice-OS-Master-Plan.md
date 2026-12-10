@@ -29,7 +29,7 @@ There are 21 main task numbers, initially divided into 23 delivery assignments a
 
 ## Plan status and limits
 
-Estimates, colors, sizes, and resource figures are recommendations to validate. The lawyer reviews legal deadlines and real data. No VPS provider, location, or offsite backup service has been selected. Paper records and originals are not automatically retired.
+Estimates, colors, sizes, and resource figures are recommendations to validate. The lawyer reviews legal deadlines and real data. Target hosting and offsite backup architecture are specified in [ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md) (Oracle Cloud Always Free ARM64 on PAYG within free limits + Cloudflare Tunnel/Access + Cloudflare R2 `restic` offsite backups + Worker Cron monitoring), while OCI Home Region review, live provisioning, and real-data authorization remain open. Paper records and originals are not automatically retired.
 
 Canonical references live at the repository root and in `docs/`. [outputs](.) contains derived reading and handoff packages. The current plan review is in [PLAN_REVIEW](../docs/PLAN_REVIEW.md) and is updated as checks are completed.
 
@@ -200,7 +200,7 @@ The previous conversation, "اقتراحات نظام محاماة" (law office 
 
 Owner decision, 17 November 2026: malware scanning/ClamAV is deferred for the initial release. Private uploads still require type/size/signature validation, authorization and atomic finalization, and must be recorded as unscanned rather than CLEAN. See [ADR 0003](../docs/adr/0003-initial-malware-scan-deferral.md). Future activation is a separate owner-approved assignment.
 
-The hosting and offsite backup provider and location, archive size, external notification channel and its budget, and actual printers and devices remain open. These decisions do not prevent implementing a trial version with synthetic data.
+Owner decision, 9 December 2026: hosting and cross-provider offsite operations target **Oracle Cloud Always Free ARM64** (`VM.Standard.A1.Flex` Ampere on PAYG strictly within Always Free limits with a `$1` budget alert) integrated with **Cloudflare Tunnel + Access**, **Cloudflare R2** encrypted `restic` offsite backups + rotating disconnected USB drive, and **Cloudflare Worker Cron** external monitoring. See [ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md). Selected OCI Home Region confidentiality review, custom domain, archive size, external alert destination, and actual printers and devices remain open before real data. These decisions do not prevent implementing or testing with synthetic data.
 
 ---
 
@@ -346,7 +346,7 @@ Before selecting an external storage location or sending a document to an AI ser
 
 | Decision | Current working assumption | Latest resolution point |
 |---|---|---|
-| Hosting | Local trial with synthetic data, then a VPS with private access is recommended | Before M7 and use of real data |
+| Hosting | Local synthetic trial, then Oracle Cloud Always Free ARM64 (PAYG within free limits) + Cloudflare Tunnel/Access + Cloudflare R2 offsite backups per [ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md) | Home Region confidentiality review and launch gates pass before M7/M8 real data |
 | Notifications outside the app | Deferred; today's schedule and printing are the MVP foundation | After the pilot or before relying on them |
 | Document sizes | 25 MB per file as an adjustable initial limit | M4 with actual photography trials |
 | Identity data | Optional and collected only when needed | M2 form review |
@@ -862,9 +862,9 @@ One `Modular Monolith`, one repository, and one PostgreSQL database. Desktop and
 | File validation / deferred malware scanning | Initial release omits ClamAV under ADR 0003; private staging, signature/MIME/size/checksum checks remain | READY may carry NOT_SCANNED_POLICY; no fabricated CLEAN result or external scanning. If later enabled, failed/stale scans prevent READY |
 | Jobs | Worker process from the same project; PostgreSQL jobs/outbox + leases | Reminders and file scanning without adding Redis merely because a worker exists |
 | Printing | HTML print layouts + server-side Playwright PDF generation | Consistent Arabic CSS and a local font; queueing and resource limits for large reports |
-| Deployment | Docker Compose for app/worker/PostgreSQL + HTTPS through Tailscale Serve; ClamAV deferred initially under ADR 0003; Caddy if public access is selected | Document the access choice before production; database/documents and any later scanner remain private |
+| Deployment | Docker Compose (`linux/arm64` / `x86_64`) for app/worker/PostgreSQL/`cloudflared` on Oracle Cloud Always Free Ampere A1 (PAYG within free limits) + HTTPS private access via Cloudflare Tunnel and Cloudflare Access (Zero Trust) with Bypass Cache and private host administration (Tailscale or restricted SSH), per [ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md); ClamAV deferred initially under [ADR 0003](../docs/adr/0003-initial-malware-scan-deferral.md); Tailscale Serve and Caddy remain non-default alternatives | Document the selected Home Region and access choice before production; database/documents and any later scanner remain internal |
 | Tests | Vitest + integration tests with real PostgreSQL + Playwright E2E | Verify financial rules, persistence, and transactions, then actual user journeys |
-| Backup | PostgreSQL dump + immutable file snapshot + restic | Consistent off-device recovery rather than copying a live volume alone |
+| Backup | PostgreSQL dump + immutable file snapshot + client-side encrypted `restic` offsite copy on Cloudflare R2 + weekly disconnected USB drive ([ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md)) | Consistent off-device, cross-provider recovery rather than copying a live volume or keeping backups on the same cloud account |
 
 **Compatibility constraint checked on November 10, 2026:** Better Auth's Prisma adapter documentation stated support for Prisma 7 and no support for the Prisma 8 interface at review time. M0 therefore pins compatible CLI, Client, and driver adapter major versions rather than blindly using `latest`. Source: [Better Auth Prisma adapter](https://better-auth.com/docs/adapters/prisma). If support changes before implementation, Codex reviews the evidence and updates the decision; Gemini does not independently replace the stack.
 
@@ -883,7 +883,7 @@ flowchart TD
     Worker --> Modules
     Backups[Coordinated backup job] --> PG
     Backups --> Files
-    Backups --> Offsite[Encrypted offsite + offline copy]
+    Backups --> Offsite["Encrypted offsite (Cloudflare R2) + offline USB copy"]
 ```
 
 Screens do not call Prisma directly. Each Module's Interface is the surface used by callers and tests and hides implementation details. Data access runs server-side only and returns limited DTOs. Every mutation verifies the session and authorization even when its page is protected. This follows [Next.js data security](https://nextjs.org/docs/app/guides/data-security).
@@ -928,7 +928,7 @@ These names are design contracts, not executable implementation. DATA_MODEL and 
 
 Do not expose a generic Interface allowing screens to write arbitrary tables. Do not create a Repository abstraction for every Model merely for abstraction's sake. Introduce an Adapter at a Seam with real variation, such as current storage and upload-failure testing. Inject clocks and identifier generation where needed for tests; database details remain inside the Module.
 
-File scanning and PDF generation consume memory and must be measured. The initial integrated-test recommendation is `2 vCPU / 8 GB RAM`, not a guaranteed minimum. Backup design includes field-encryption and MFA key recovery and a restore mode that prevents jobs, sending, and cleanup until checks complete. See SECURITY_OPERATIONS.
+File scanning and PDF generation consume memory and must be measured. The initial integrated-test recommendation is `2 vCPU / 8 GB RAM`, while the planned [ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md) Oracle Cloud Ampere A1 target provides up to `2 OCPUs / 12 GB RAM` within Always Free limits—still a target to measure on real workloads, not a guaranteed minimum. Backup design includes field-encryption and MFA key recovery and a restore mode that prevents jobs, sending, and cleanup until checks complete. See SECURITY_OPERATIONS.
 
 ## 4. Shared rules
 
@@ -984,26 +984,26 @@ Document status: proposed implementation plan, not evidence that the system has 
 
 | Option | Suitable for | Requirements and limitations | Proposed decision |
 |---|---|---|---|
-| Ubuntu at home/in the office | Development and testing with synthetic data, followed by a limited pilot | Healthy storage, stable electricity and a UPS, internet access, a machine kept running, and someone monitoring it | Start the pilot through a private network |
-| VPS | Daily desktop and mobile use outside the office | Recurring subscription, updates, monitoring, backups outside the server, and review of the data-storage location | Default production choice after reviewing whether it is suitable for the office's files |
+| Ubuntu at home/in the office | Development, synthetic trials, and local fallback | Healthy storage, stable electricity and a UPS, internet access, a machine kept running, and someone monitoring it | Use for synthetic trials and as a local fallback |
+| Oracle Cloud Always Free ARM64 (`VM.Standard.A1.Flex` Ampere, `2 OCPUs / 12 GB RAM`, `120–200 GB Block Volume`) on PAYG within free limits | Daily desktop and mobile use outside the office at \$0 compute/storage target | Upgrade OCI tenancy to PAYG strictly within Always Free limits (with a \$1 budget alert) to prevent Oracle's 7-day Idle Reclamation (`<20%` CPU/network/memory); review immutable Home Region confidentiality before real data; do not use `AMD Micro` (1 GB RAM) | Default production choice under [ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md) after Home Region and security gates pass |
 
-The VPS choice is an operational recommendation. It does not decide the hosting country or data processor on the user's behalf. Before introducing real data, your father reviews file confidentiality and retention obligations and any conditions concerning storage outside Egypt or external services. If external hosting is unsuitable, the same application runs locally with an electricity, internet, and recovery plan. Choosing a hosting company is not a certificate of legal compliance.
+The Oracle Cloud Always Free choice is an operational architecture under [ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md). It does not decide the hosting country or data processor on the user's behalf. Before introducing real data, your father reviews file confidentiality and retention obligations and any conditions concerning storage in the chosen OCI Home Region (which cannot be changed after account creation) or external services. If external hosting is unsuitable, the same application runs locally with an electricity, internet, and recovery plan. Choosing a hosting provider is not a certificate of legal compliance.
 
-Initial access path: the desktop and phone join `Tailscale`, and the application is accessed through `Tailscale Serve` using `HTTPS`, with access rules restricted to the required devices. `Serve` shares the service inside the private network; public sharing is a different service, `Funnel`, which is outside this plan. [Tailscale Serve documentation](https://tailscale.com/docs/features/tailscale-serve).
+Initial primary access path ([ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md)): the OCI Compose stack runs `cloudflared` (**Cloudflare Tunnel**) outbound-only, with **zero open inbound application ports** on Oracle (`5432`, `3000`, `80`, `443` closed). **Cloudflare Access** (Zero Trust Free, up to 50 users) enforces identity-based authentication in front of `/login` without requiring a VPN client on mobile or desktop, while Better Auth + TOTP MFA + server-side authorization remain mandatory inside the application. Configure Cloudflare rules to **`Bypass Cache`** on all dynamic pages and `/api/*` routes (never `Cache Everything`). Host/SSH administration stays on a separate restricted channel (Tailscale or tightly IP-restricted key-only SSH). Note that Cloudflare Tunnel/Access terminates TLS at the Cloudflare edge before re-encrypting over the tunnel.
 
-If a public interface on a domain is chosen later, place `Caddy` in front of the application with `HTTPS`, configured headers, and request limits. Server administration stays on the private network. Next.js documentation recommends a reverse proxy for self-hosting; changing the access path requires complete testing, rather than simply opening a port. [Self-hosting documentation](https://nextjs.org/docs/app/guides/self-hosting).
+Alternative access paths: `Tailscale Serve` (end-to-end private-network HTTPS without edge TLS termination, keeping `Funnel` disabled) and `Caddy` (for direct domain hosting with HTTPS, security headers, and rate limits) remain documented non-default alternatives; switching the active access path requires updating the selected deployment configuration and complete testing rather than simply opening a port. [Cloudflare Tunnel documentation](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), [Tailscale Serve documentation](https://tailscale.com/docs/features/tailscale-serve), [Self-hosting documentation](https://nextjs.org/docs/app/guides/self-hosting).
 
 ## 2. Runtime layout and resources
 
-`Docker Compose` initially runs `app`, a `worker` using the same code and release, `postgres`, and a separate backup job. The owner deferred ClamAV under [ADR 0003](../docs/adr/0003-initial-malware-scan-deferral.md); do not install or reserve a scanner service for the initial release. `Caddy` is optional for public access; for private access, `Tailscale Serve` provides the HTTPS endpoint. PostgreSQL and any later scanner stay on an internal network without internet-published ports. Files live in a private volume that is never served as a static folder.
+`Docker Compose` initially runs `app`, a `worker` using the same code and release, `postgres`, pinned `cloudflared` (for Cloudflare Tunnel under [ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md)), and a separate backup job, using `linux/arm64` (or multi-arch) images including ARM64 Playwright Chromium and locally hosted Arabic fonts on OCI Ampere A1. The owner deferred ClamAV under [ADR 0003](../docs/adr/0003-initial-malware-scan-deferral.md); do not install or reserve a scanner service for the initial release. `Tailscale Serve` and `Caddy` remain non-default access alternatives; under the default OCI + Cloudflare path, PostgreSQL, any later scanner, and application ports stay strictly on an internal Docker network without internet-published ports. Files live in a private volume that is never served as a static folder.
 
 Kubernetes and Redis are unnecessary initially. Jobs are stored in PostgreSQL with `lease_until`, `attempt_count`, `next_attempt_at`, and a key preventing duplication of the same job. A crashed worker's job can be reclaimed after its lease expires, and every handler must tolerate retries. Write the `outbox` within the business transaction, then let the worker perform side effects afterward; this is not a promise of exactly-once delivery.
 
-Resource sizing must follow the active release policy and measured workloads. The initial ADR 0003 release does not install a scanner or reserve ClamAV RAM; measure app/database/worker/PDF/backup peaks and existing host workloads. The earlier scanning-enabled proposal was `2 vCPU`, `8 GB RAM` and an `80–120 GB` SSD plus external backups. If scanning is later enabled, account separately for ClamAV's documented `3 GiB` minimum / `4 GiB` preferred and update peaks. [ClamAV resource requirements](https://docs.clamav.net/manual/Installing/Docker.html). Deferral is not a guarantee that any smaller host meets production requirements.
+Resource sizing must follow the active release policy and measured workloads. The initial ADR 0003 release does not install a scanner or reserve ClamAV RAM; measure app/database/worker/PDF/backup peaks and existing host workloads. Under [ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md), the OCI Always Free `VM.Standard.A1.Flex` target provides up to `2 OCPUs`, `12 GB RAM`, and `120–200 GB` Block Volume (exceeding the earlier `2 vCPU / 8 GB RAM` baseline). If scanning is later enabled, account separately for ClamAV's documented `3 GiB` minimum / `4 GiB` preferred and update peaks. [ClamAV resource requirements](https://docs.clamav.net/manual/Installing/Docker.html). Always Free limits remain a target to measure, not a guarantee that unmeasured workloads will fit.
 
-Document volume is the main disk-sizing factor. Illustrative estimate: `20,000` pages averaging `0.5 MB` per page produce approximately `10 GB` of images, before original attachments and versions. Reserve capacity for data, the database, staging, and logs, plus at least 30% free headroom; calculate external backups separately. If the average page size differs, recalculate using an actual sample.
+Document volume is the main disk-sizing factor. Illustrative estimate: `20,000` pages averaging `0.5 MB` per page produce approximately `10 GB` of images, before original attachments and versions. Reserve capacity for data, the database, staging, and logs, plus at least 30% free headroom within the `120–200 GB` Block Volume; calculate external backups separately. If the average page size differs, recalculate using an actual sample.
 
-Cost categories: a VPS or electricity/UPS and local storage, external backup capacity, a USB drive for the disconnected copy, an optional domain, and optional monitoring or notification services. Do not fix a monthly price before selecting a provider, capacity, and actual hosting location.
+Cost categories: OCI Ampere A1 compute and `120–200 GB` Block Volume (`\$0` target within Always Free limits on a PAYG-verified account with a `\$1` budget alert), **Cloudflare R2** offsite backups (`10 GB` Standard free tier and `\$0` egress; `~\$0.015/GB-month` above `10 GB`), a custom domain on Cloudflare DNS (required for Cloudflare Tunnel + Access), a payment card for OCI PAYG and R2 activation, two rotating USB drives for disconnected copies, and optional notification channels. Do not assume zero cost above free storage thresholds before measuring actual archive growth.
 
 ## 3. Authentication and permissions
 
@@ -1049,7 +1049,7 @@ Encryption in transit is mandatory. Document disk/provider encryption according 
 
 Proposed targets are `RPO ≤ 24 hours` and `RTO ≤ 4 hours`: at most one working day of targeted data loss, with recovery targeted within four hours. Establish these through a recovery drill using the actual data volume; they are not guarantees before measurement. If the last healthy backup is older than 24 hours, show a clear failure and start remediation, even if the next scheduled job is not yet due.
 
-Keep three copies including the original: production data, an encrypted daily copy outside the server, and an encrypted weekly copy on a disconnected drive, rotating two drives. A copy on the production disk does not provide the required protection. Initial retention proposal: the latest 14 daily, 8 weekly, and 12 monthly backups. Review this against capacity and the office's approved retention/deletion policy.
+Keep three copies across independent providers/media including the original: live production data on **OCI Block Volume**, a client-side encrypted daily `restic` copy on **Cloudflare R2** (S3-compatible, independent provider from Oracle, with **\$0 egress** supporting `restic check --read-data` and full restore drills), and an encrypted weekly copy on a **disconnected USB drive**, rotating two drives. A copy on the production disk—or relying solely on OCI Object Storage within the same Oracle account—does not provide the required cross-provider resilience. Initial retention proposal: the latest 14 daily, 8 weekly, and 12 monthly backups. Review this against capacity (including the 10 GB R2 free tier threshold) and the office's approved retention/deletion policy.
 
 ### A consistent database-and-file backup
 
@@ -1071,7 +1071,7 @@ Prefer append-only permissions for the daily backup writer, or a policy preventi
 | Clock out of sync | Alert because TOTP, appointments, and leases depend on time; synchronize with NTP |
 | Certificate or private-network access nearing expiration | Alert and test an alternative device before access is lost |
 
-External monitoring receives only general status and a technical identifier. Do not send client names or case numbers in alerts or health-check links. Define daily schedules in local time with the correct zone, prevent duplicate executions when daylight-saving time changes, and record execution timestamps in UTC.
+External monitoring uses a **Cloudflare Worker + Cron Trigger** (Free tier) polling `/api/health/ready` via a dedicated **Cloudflare Access Service Token** (`CF-Access-Client-Id` / `CF-Access-Client-Secret` authorized by a **Service Auth** policy) to alert on application/worker downtime, disk thresholds (`75%`/`85%`), or backup age `>24h`. External monitoring receives only general status and a technical identifier. Do not send client names or case numbers in alerts or health-check links. Define daily schedules in local time with the correct zone, prevent duplicate executions when daylight-saving time changes, and record execution timestamps in UTC.
 
 V1 in-app hearing reminders are checked when the application is opened; there is no promise of delivery while it is closed. Show the last refresh clearly and list reminders that became due during downtime. Generic email/push may be added later through explicit opt-in. Denied permission or provider failure appears as failure/retry, and successful sending does not mean the lawyer read the notification. Your father reviews and manually confirms legal deadlines.
 
@@ -1087,12 +1087,12 @@ Run a recovery drill before introducing the first real data, then monthly in an 
 
 ## 8. Production launch gate
 
-- [ ] Choose the hosting location and review its suitability for office files; document the maintainer and contact route.
-- [ ] Test login, TOTP, recovery, session/device revocation, and closure of public registration and database ports.
-- [ ] Test a document link without login and using the maintenance account: rejection is consistent, with no cache exposing content.
+- [ ] Review the selected OCI Home Region confidentiality/residency suitability, confirm PAYG-within-Always-Free constraints and `\$1` budget alert, and document the maintainer and contact route.
+- [ ] Test login, TOTP, recovery, session/device revocation, Cloudflare Access pre-auth gate, private host admin channel, and closure of all public application/database ports (`5432`, `3000`, `80`, `443`) plus public registration.
+- [ ] Test a document link without login, without Cloudflare Access, and using the maintenance account: rejection is consistent, and Cloudflare `Bypass Cache` prevents confidential routes/files from entering CDN or PWA caches.
 - [ ] Test forbidden/disguised/oversized files and failed finalization; no document is available before policy validation completes. Under initial ADR 0003, record NOT_SCANNED_POLICY truthfully. Scanner failure tests become required when scanning is enabled later.
-- [ ] Have a consistent off-server backup, a disconnected copy, and a timed full recovery, with the separate key bundle accessible. Synthetic identity decryption and MFA login succeed after recovery; dispatch and jobs remain blocked until review.
-- [ ] Test backup failure, a full disk, internet loss, and a stopped worker; confirm actual external-alert delivery.
+- [ ] Have a consistent client-side encrypted `restic` backup on Cloudflare R2, a disconnected USB copy, and a timed full recovery, with the separate key bundle accessible. Synthetic identity decryption and MFA login succeed after recovery; dispatch and jobs remain blocked until review.
+- [ ] Test backup failure, a full disk, internet loss, and a stopped worker; confirm actual Cloudflare Worker Cron external-alert delivery using the Access Service Token.
 - [ ] Use pinned system/package releases, retain the previous release image, and take a backup before any production migration; reverting the image does not automatically revert data.
 - [ ] Train your father on the daily hearing list, outages, deadline review, and who to contact during a failure.
 
@@ -1274,8 +1274,8 @@ An initial organizational estimate is 6–10 weeks of part-time work, including 
 
 | Task | Scope | Submission requirement |
 |---|---|---|
-| T18 Restricted deployment | Production Compose, least privilege, HTTPS/private network, updates and secrets | No public database port; registration disabled; sanitized health checks; mobile smoke test outside the home network |
-| T19 Backup/restore | Consistent DB/files backup, current/old recovery keys, offsite/offline copies, monitoring/status in S14 | Independent restore, complete manifest, matching finance/dates/files, test identity decryption and MFA login, old sessions revoked, no job dispatch during restore, measured RPO/RTO |
+| T18 Restricted deployment | ARM64-compatible production Compose, least privilege, Cloudflare Tunnel + Access HTTPS/Bypass Cache, OCI PAYG free-tier budget guard, Worker Cron monitoring, updates and secrets ([ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md)) | No public application/database ports; registration disabled; sanitized health checks; mobile smoke test outside the home network |
+| T19 Backup/restore | Consistent DB/files backup, current/old recovery keys, Cloudflare R2 `restic` offsite + disconnected USB copies, monitoring/status in S14 ([ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md)) | Independent restore, complete manifest, matching finance/dates/files, test identity decryption and MFA login, old sessions revoked, no job dispatch during restore, measured RPO/RTO |
 
 **Stop condition:** any failed recovery or possible document disclosure blocks production data. Upgrades require a valid backup and a schema-compatible rollback plan; reverting the image alone cannot reverse every migration.
 
@@ -1648,6 +1648,51 @@ Installed Agency/project skills may describe a broader ledger including office e
 
 ---
 
+Source: `docs/adr/0006-oracle-cloud-cloudflare-hosting.md`
+
+---
+status: accepted-owner-decision
+date: 2026-12-09
+---
+
+# ADR 0006 — Oracle Cloud Always Free (PAYG) and Cloudflare Free hosting, access, backup, and monitoring integration
+
+## Decision and scope
+
+The project owner approved integrating **Oracle Cloud Infrastructure (OCI) Always Free** compute and storage with **Cloudflare Free** access, offsite backup storage, and external monitoring as the default production hosting architecture for LawOffice OS (`T18`–`T21`).
+
+This ADR updates planning documentation only. It does not authorize live infrastructure provisioning, service purchases, or real client-data migration before the `T18`–`T21` operational, backup/restore, and pilot gates pass.
+
+## Compute and storage (Oracle Cloud Infrastructure)
+
+1. **Target VM shape and architecture:** Run the Docker Compose modular monolith (`app`, `worker`, `postgres`, `cloudflared`, and coordinated backup job) on an OCI ARM64 instance (`VM.Standard.A1.Flex`, `linux/arm64`), up to **2 OCPUs / 12 GB RAM** and **120–200 GB Block Volume** within Always Free limits. Do **not** use `AMD Micro` (1 GB RAM), which is insufficient for Next.js, PostgreSQL, and Playwright PDF rendering.
+2. **Pay-As-You-Go (PAYG) strictly within Always Free limits:** Upgrade the OCI tenancy to PAYG while constraining all provisioned compute and block-volume resources strictly inside Always Free quotas, with an OCI **\$1 monthly budget alert** configured. This keeps expected monthly compute/block-volume cost at **\$0** while exempting Ampere A1 instances from Oracle's **7-day Idle Reclamation** policy (`<20%` 95th-percentile CPU, network, and memory utilization).
+3. **ARM64 image compatibility:** Pin `linux/arm64` (or multi-arch) container images for `app`, `worker`, `postgres:16.8-alpine`, and `cloudflared`, verifying ARM64 Playwright Chromium and locally hosted Arabic fonts in `T18`.
+4. **Data-residency and fallback:** The OCI Home Region is immutable after account creation; before introducing real client files, the office owner/lawyer must review the selected Home Region against confidentiality and contractual obligations. Local Ubuntu at home or in the office remains supported for synthetic trials and as a local fallback.
+
+## Private access and cache isolation (Cloudflare Tunnel + Access)
+
+1. **Outbound-only tunnel, zero open inbound ports:** Expose the application exclusively through **Cloudflare Tunnel (`cloudflared`)** running inside the private Docker Compose network. Keep all inbound ports closed on OCI (`5432`, `3000`, `80`, `443` never publicly exposed); PostgreSQL and private document storage stay on an internal Docker network.
+2. **Pre-application identity gate (Cloudflare Access):** Place **Cloudflare Access (Zero Trust Free, up to 50 users)** in front of the application hostname so unauthenticated internet traffic cannot reach `/login` or application routes. Better Auth password + TOTP MFA, server-side `requireActor` authorization, and disabled public registration remain mandatory inside the application.
+3. **Private host administration:** Host/SSH administration remains off the public internet on a separate restricted channel (Tailscale or tightly IP-restricted key-only SSH).
+4. **Strict cache bypass:** Configure Cloudflare rules to enforce **`Bypass Cache`** on all dynamic pages and `/api/*` routes (especially `/api/documents/[id]/content`, `/api/auth/*`, matter, and financial endpoints). Never enable `Cache Everything`; preserve application `Cache-Control: private, no-store` headers.
+5. **TLS termination transparency & alternatives:** Unlike end-to-end Tailscale Serve, Cloudflare Tunnel/Access terminates TLS at the Cloudflare edge before re-encrypting over the tunnel to `cloudflared`. `Tailscale Serve` (end-to-end private-network HTTPS) and `Caddy` remain documented non-default alternatives if the owner selects them later.
+
+## Cross-provider backups and off-server monitoring (Cloudflare R2 + Worker Cron)
+
+1. **Daily offsite backup to Cloudflare R2:** Run daily client-side encrypted `restic` backups of `pg_dump`, immutable document files, manifest, and release/config metadata to **Cloudflare R2** (S3-compatible, independent provider from OCI). R2 provides **10 GB Standard storage/month**, **1M Class A / 10M Class B operations**, and **\$0 egress** (allowing `restic check --read-data` and full restore drills without transfer charges; pay-as-you-go `~\$0.015/GB-month` applies above `10 GB`).
+2. **Cross-provider 3-2-1 rule:** Keep a weekly encrypted copy on a rotating **disconnected USB drive** alongside the live OCI Block Volume and daily R2 copy. Do **not** rely on OCI Object Storage (20 GB Always Free) as the sole offsite backup for an Oracle-hosted VM, because a single-tenancy account restriction or compromise could affect both compute and backups.
+3. **Off-server monitoring (Cloudflare Worker + Cron Trigger):** Deploy a lightweight **Cloudflare Worker** on a **Cron Trigger** (Free tier) to poll `/api/health/ready` and report downtime, disk-threshold warnings (`75%`/`85%`), or backup age `>24h` via a dedicated **Cloudflare Access Service Token** (`CF-Access-Client-Id` / `CF-Access-Client-Secret` authorized by a **Service Auth** policy). Alerts must carry only redacted technical status and identifiers—never client names, case numbers, or secrets.
+
+## Exclusions, prerequisites, and precedence
+
+- **Monolith stays on OCI Docker Compose:** Do **not** move Next.js, PostgreSQL, Playwright PDF generation, background jobs, or private document storage into Cloudflare Workers or Pages; Workers lack persistent local POSIX storage, Chromium PDF rendering, and long-running PostgreSQL worker semantics.
+- **Prerequisites:** Upgrading OCI to PAYG and activating Cloudflare R2 both require a payment card for account verification (even at `\$0` usage inside free limits). Cloudflare Tunnel + Access requires an owner-managed domain on Cloudflare DNS.
+- **Preserved decisions:** [ADR 0003](../docs/adr/0003-initial-malware-scan-deferral.md) (initial ClamAV deferral), [ADR 0004](../docs/adr/0004-exclude-office-operating-expenses.md), and [ADR 0005](../docs/adr/0005-post-v1-ai-legal-assistant.md) remain unchanged.
+- **Precedence:** This ADR supersedes earlier `Tailscale Serve`-default and generic-VPS wording in [ARCHITECTURE](../docs/ARCHITECTURE.md), [SECURITY_OPERATIONS](../docs/SECURITY_OPERATIONS.md), [T18](../docs/tasks/T18.md), and [T19](../docs/tasks/T19.md) while preserving installed `.agents/` assets.
+
+---
+
 Source: `docs/PLAN_REVIEW.md`
 
 # Planning package review
@@ -1677,13 +1722,14 @@ Review date: November 10, 2026. Scope: document consistency and conversion into 
 - Assign PWA and settings implementation to specific tasks rather than leaving them unowned descriptions.
 - Apply ACs within task scope/dependencies rather than requiring an early task to test features that do not exist yet.
 - Superseded for the initial release by owner decision on 2026-11-17: [ADR 0003](../docs/adr/0003-initial-malware-scan-deferral.md) defers ClamAV and its resource allocation; preserve content validation/privacy and truthful unscanned status. Reassess scanner sizing when later activation is assigned.
+- Superseded for hosting, private access, cross-provider backups, and external monitoring by owner decision on 2026-12-09: [ADR 0006](../docs/adr/0006-oracle-cloud-cloudflare-hosting.md) integrates Oracle Cloud Always Free ARM64 (`VM.Standard.A1.Flex`, PAYG within Always Free limits) with Cloudflare Tunnel + Access (`Bypass Cache`), Cloudflare R2 `restic` offsite backups + rotating USB drives, and Cloudflare Worker Cron monitoring (`T18`/`T19`), while keeping local Ubuntu for synthetic trials/fallback and `Tailscale Serve`/`Caddy` as non-default alternatives.
 - Add recovery of old encryption keys/MFA and a restore mode preventing sending and cleanup.
 - Add expiry policies for staging, exports, and incomplete uploads; approved office documents are excluded from generic cleanup.
 - Prevent archiving from hiding a future hearing or open confirmed legal deadline.
 
 ## Source verification
 
-Technology choices are planning recommendations. Changeable facts were checked against official documentation, particularly [Next.js self-hosting](https://nextjs.org/docs/app/guides/self-hosting), [Next.js data security](https://nextjs.org/docs/app/guides/data-security), [Better Auth Prisma](https://better-auth.com/docs/adapters/prisma), [Better Auth 2FA](https://better-auth.com/docs/plugins/2fa), [PostgreSQL SQL Dump](https://www.postgresql.org/docs/current/backup-dump.html), [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve), [restic](https://restic.readthedocs.io/en/stable/045_working_with_repos.html), and [ClamAV Docker](https://docs.clamav.net/manual/Installing/Docker.html).
+Technology choices are planning recommendations. Changeable facts were checked against official documentation, particularly [Next.js self-hosting](https://nextjs.org/docs/app/guides/self-hosting), [Next.js data security](https://nextjs.org/docs/app/guides/data-security), [Better Auth Prisma](https://better-auth.com/docs/adapters/prisma), [Better Auth 2FA](https://better-auth.com/docs/plugins/2fa), [PostgreSQL SQL Dump](https://www.postgresql.org/docs/current/backup-dump.html), [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/connections/connect-networks/), [Cloudflare R2](https://developers.cloudflare.com/r2/), [Tailscale Serve](https://tailscale.com/docs/features/tailscale-serve), [restic](https://restic.readthedocs.io/en/stable/045_working_with_repos.html), and [ClamAV Docker](https://docs.clamav.net/manual/Installing/Docker.html).
 
 This verification does not replace compatibility checks at implementation time. No service prices or real-data hosting location are settled, and the named Gemini model's availability/tool integration has not been verified.
 
@@ -1771,7 +1817,7 @@ The plan contains 9 milestones, 21 main task numbers initially divided into 23 d
 - `outputs/LawOffice-OS-Planning-Kit.zip`: canonical references in the project folder structure, ready to attach or transfer.
 - Root files and `docs/` remain the sources to edit; regenerate `outputs/` when they change.
 
-Your father reviews legal deadlines. Finance is not accepted until its examples are tested, and real data starts only after protection, backup, and recovery checks pass. VPS versus home-server hosting remains an operational decision; the plan explains both options and their responsibilities.
+Your father reviews legal deadlines. Finance is not accepted until its examples are tested, and real data starts only after protection, backup, and recovery checks pass. The target production architecture in `docs/adr/0006-oracle-cloud-cloudflare-hosting.md` integrates Oracle Cloud Always Free ARM64 (PAYG within free limits) with Cloudflare Tunnel/Access, Cloudflare R2 `restic` offsite backups, and Worker Cron monitoring, while local Ubuntu remains supported for synthetic trials and fallback.
 
 The planning package is in English. The intended application remains Arabic RTL for use in Egypt.
 
@@ -3520,29 +3566,29 @@ Git delivery contract (required):
 
 Implement LawOffice OS T18 only in D:\Lawyer through Antigravity. The project owner reviews PRs and authorizes merges.
 
-Read .agents/skills/lawoffice-delivery/SKILL.md, .agents/skills/lawoffice-security-operations/SKILL.md, .agents/skills/lawoffice-testing/SKILL.md, GEMINI.md, ARCHITECTURE, SECURITY_OPERATIONS sections 1–4/6–8, DATA_LIFECYCLE, and the accepted dependency register.
+Read .agents/skills/lawoffice-delivery/SKILL.md, .agents/skills/lawoffice-security-operations/SKILL.md, .agents/skills/lawoffice-testing/SKILL.md, GEMINI.md, ARCHITECTURE, SECURITY_OPERATIONS sections 1–4/6–8, docs/adr/0003-initial-malware-scan-deferral.md, docs/adr/0006-oracle-cloud-cloudflare-hosting.md, DATA_LIFECYCLE, and the accepted dependency register.
 
 Verify T17 is merged on origin/main and inspect the actual app/schema/config. Missing predecessor stops dependent implementation. This prompt authorizes configuration and isolated synthetic validation, not purchase of services, external deployment, or use of real credentials/data.
 
-Allowed edits: ops/ production Compose and runbooks, app/worker image/build configuration, environment examples, sanitized operational health/monitoring code, S14 operational status display, targeted checks, and docs/reviews/T18-submission.md. No product feature additions or replacement of the approved stack.
+Allowed edits: ops/ production Compose and runbooks, app/worker image/build configuration, environment examples, Cloudflare Tunnel/Access/Bypass-Cache/Worker-monitoring templates, sanitized operational health/monitoring code, S14 operational status display, targeted checks, and docs/reviews/T18-submission.md. No product feature additions or replacement of the approved stack.
 
-1. Prepare pinned versions for app/worker and PostgreSQL. Under owner-approved ADR 0003, omit ClamAV/freshclam and scanner jobs/resources from the initial release; document the disabled policy and truthful per-version scan status. Use least-privilege runtime users, persistent private data volumes, restart/health behavior and bounded concurrency. Distinguish deployment credentials from synthetic examples; never commit secrets.
-2. Document and configure the proposed Tailscale Serve HTTPS private-access path. Do not enable Funnel, expose database/scanner ports, or enable public registration. Treat Caddy/public access as an alternative requiring a documented selected target, not a simultaneous default.
-3. Configure sanitized external health/worker-heartbeat/backup-status monitoring contracts and disk threshold handling (75% warning, 85% urgent). Include UTC storage/Cairo scheduling, NTP, update procedure, and safe migration/rollback steps. A prior image does not revert a changed schema.
-4. Exercise an isolated synthetic deployment: startup, readiness, lost database, stopped worker, restart, private volume persistence, direct unauthorized routes and configured scan deferral. Prove no scanner service is required and files are not falsely marked CLEAN. Scanner-failure tests apply when a separate activation is approved. Verify installation/caching behavior on actual HTTPS when an approved test endpoint exists; confidential content must not enter PWA/public caches.
-5. Report the selected real deployment target and its explicit authorization if one exists. If none exists, finish all local configuration/checks and mark external HTTPS/mobile-outside-network, provider monitoring, and real-host tests NOT RUN with the exact missing prerequisites. Do not claim production readiness or manufacture a successful deployment.
+1. Prepare pinned versions for app/worker, PostgreSQL, and cloudflared supporting linux/arm64 (and x86_64) for Oracle Cloud Always Free Ampere A1 (VM.Standard.A1.Flex, up to 2 OCPUs / 12 GB RAM, 120–200 GB Block Volume, PAYG strictly within Always Free limits with a $1 budget alert). Verify ARM64 Playwright Chromium and locally hosted Arabic fonts. Under owner-approved ADR 0003, omit ClamAV/freshclam and scanner jobs/resources from the initial release; document the disabled policy and truthful per-version scan status. Use least-privilege runtime users, persistent private data volumes, restart/health behavior and bounded concurrency. Distinguish deployment credentials from synthetic examples; never commit secrets.
+2. Document and configure the primary ADR 0006 access path: outbound-only Cloudflare Tunnel (cloudflared) + Cloudflare Access (Zero Trust Free) over HTTPS with zero open inbound ports on OCI (5432, 3000, 80, 443 closed), strict Cloudflare Bypass Cache rules on all dynamic pages and /api/* (never Cache Everything), and private host administration (Tailscale or restricted key-only SSH). Keep public registration disabled and treat Tailscale Serve and Caddy as documented non-default alternatives.
+3. Configure sanitized external health/worker-heartbeat/backup-status monitoring contracts—including a Cloudflare Worker + Cron Trigger template polling /api/health/ready with a Cloudflare Access Service Token (CF-Access-Client-Id / CF-Access-Client-Secret under a Service Auth policy)—and disk threshold handling (75% warning, 85% urgent). Include UTC storage/Cairo scheduling, NTP, OCI PAYG Always-Free budget-guard checks, update procedure, and safe migration/rollback steps. A prior image does not revert a changed schema.
+4. Exercise an isolated synthetic deployment: startup, readiness, lost database, stopped worker, restart, private volume persistence, direct unauthorized routes and configured scan deferral. Prove no scanner service is required and files are not falsely marked CLEAN. Scanner-failure tests apply when a separate activation is approved. Verify installation/caching behavior on actual HTTPS when an approved test endpoint exists; confidential content must not enter Cloudflare CDN or PWA caches.
+5. Report the selected real deployment target (including OCI Home Region review status and custom domain readiness) and its explicit authorization if one exists. If none exists, finish all local configuration/checks and mark external HTTPS/mobile-outside-network, OCI/Cloudflare provider provisioning, and real-host tests NOT RUN with the exact missing prerequisites. Do not claim production readiness or manufacture a successful deployment.
 
 Submit docs/reviews/T18-submission.md with loaded skills, commands/exit codes, effective port/access configuration, operational observations, and each untested production gate. Stop after submission for owner review; T19 owns backup/restore, and real-data operation remains gated.
 
 Planned acceptance test cases
 Use synthetic fixtures and record each case ID, actual result and evidence in the task submission. Mark unexecuted cases NOT RUN with a reason. PG means real PostgreSQL in an isolated test database.
 ID | Level | Setup | Steps | Expected result
-T18-TC-01 | Local operations | An isolated synthetic Compose environment with fresh private volumes. | Build/start the pinned images, inspect effective configuration/ports/runtime privileges, and record readiness and restart wiring. | App/worker and PostgreSQL use the documented versions and least-privilege roles. No public database or scanner listener, scanner service, Funnel or registration flow is enabled.
+T18-TC-01 | Local operations | An isolated synthetic Compose environment with fresh private volumes. | Build/start the pinned ARM64-compatible images, inspect effective configuration/ports/runtime privileges, and record readiness and restart wiring. | App/worker, PostgreSQL, and cloudflared use documented pinned versions and least-privilege roles. No public database, app, or scanner listener, scanner service, Funnel, or registration flow is enabled.
 T18-TC-02 | Local operations + HTTP | A healthy synthetic deployment with jobs scheduled and a test volume marker. | Stop PostgreSQL and separately stop the worker, then restart services and recheck health and data. | Readiness fails safely on database loss, worker heartbeat exposes the outage, recovery restores service and recorded volume data survives.
 T18-TC-03 | Local operations + browser | The active scan-deferral policy and one harmless synthetic PDF. | Upload and inspect the worker services, final file status, private storage and direct access without a valid session. | Validation can produce READY with NOT_SCANNED_POLICY only. No scanner job/status is fabricated and private routes/files require current authorization.
-T18-TC-04 | Local operations | A controlled disk-capacity metric and sanitized worker/backup-status fixtures. | Exercise values below 75%, at 75% and at 85%, a stale heartbeat and a failed/stale backup marker. | Severity matches the configured thresholds, operational status reflects stale/failure states, and health/alert evidence omits private data and secrets.
+T18-TC-04 | Local operations | A controlled disk-capacity metric and sanitized worker/backup-status fixtures. | Exercise values below 75%, at 75% and at 85%, a stale heartbeat and a failed/stale backup marker, plus the sanitized Worker Cron Service-Token contract. | Severity matches the configured thresholds, operational status reflects stale/failure states, and health/alert evidence omits private data and secrets.
 T18-TC-05 | Local operations | A prior-version synthetic database on a disposable installation and the documented update plan. | Read effective NTP/timezone settings, rehearse the update/migration and inspect the rollback decision and configuration. | The application schedules for Cairo while storage preserves agreed timestamp semantics. The rehearsed plan distinguishes app image rollback from schema or data recovery.
-T18-TC-06 | Manual + device | An explicitly approved private HTTPS test endpoint and actual mobile/desktop devices. | Verify authorized private access, mobile access outside the home network, installed PWA state and browser cache contents; record missing prerequisites if unavailable. | The approved HTTPS path works and no confidential route/file appears in PWA caches. Unavailable external, host or provider checks are NOT RUN, with reasons.
+T18-TC-06 | Manual + device | An explicitly approved Cloudflare Tunnel + Access HTTPS test endpoint and actual mobile/desktop devices. | Verify Cloudflare Access + app MFA login, mobile access outside the home network, installed PWA state, and Cloudflare Bypass Cache / browser cache contents; record missing prerequisites if unavailable. | The approved HTTPS path works and no confidential route/file appears in CDN or PWA caches. Unavailable external, host or provider checks are NOT RUN, with reasons.
 ```
 
 ---
@@ -3575,17 +3621,17 @@ Git delivery contract (required):
 
 Implement LawOffice OS T19 only in D:\Lawyer through Antigravity. The project owner reviews PRs and authorizes merges the evidence.
 
-Load .agents/skills/lawoffice-delivery/SKILL.md, .agents/skills/lawoffice-security-operations/SKILL.md, and .agents/skills/lawoffice-testing/SKILL.md. Read GEMINI.md, SECURITY_OPERATIONS sections 3/5–8, DATA_LIFECYCLE, DATA_MODEL BackupRun/BackupFilePin/JobRun and encrypted identity fields, and AC-17 in REVIEW_PROTOCOL.
+Load .agents/skills/lawoffice-delivery/SKILL.md, .agents/skills/lawoffice-security-operations/SKILL.md, and .agents/skills/lawoffice-testing/SKILL.md. Read GEMINI.md, SECURITY_OPERATIONS sections 3/5–8, docs/adr/0006-oracle-cloud-cloudflare-hosting.md, DATA_LIFECYCLE, DATA_MODEL BackupRun/BackupFilePin/JobRun and encrypted identity fields, and AC-17 in REVIEW_PROTOCOL.
 
 Prerequisite: verify T18 is merged on origin/main and inspect actual deployment configuration. If absent, report and stop dependent implementation. Use a disposable isolated synthetic environment. This prompt does not authorize accessing real clients, uploading to an unselected service, or overwriting an existing database.
 
 Allowed edits: ops/ backup/restore scripts and runbooks, backup metadata/pin schema and operations commands, RESTORE_MODE/job controls, S14 backup/restore-test status, tests/evidence, and docs/reviews/T19-submission.md. No new business features.
 
-1. Build one coordinated backup operation: exclusive run identity; temporarily gate writes/upload finalization and drain worker transactions with timeout; produce pg_dump and a referenced immutable-file manifest; pin required versions before resuming writes; copy/encrypt the bundle with restic; verify completeness/checksums before marking success or releasing pins. Handle timeout/failure without a permanent write freeze or false successful status.
-2. Preserve required application/schema versions and settings. Document separate encrypted recovery-key escrow, current/old key IDs and Auth secrets, retention, offsite/offline rotation, pruning privileges, and externally observable failure/age. A dump alone or a second directory on the production disk is not an offsite backup.
+1. Build one coordinated backup operation: exclusive run identity; temporarily gate writes/upload finalization and drain worker transactions with timeout; produce pg_dump and a referenced immutable-file manifest; pin required versions before resuming writes; copy and client-side encrypt the bundle with restic targeting an S3-compatible offsite repository (Cloudflare R2 under ADR 0006, using synthetic/isolated test buckets unless an authorized live target is explicitly approved); verify completeness/checksums (including restic check --read-data support at $0 egress) before marking success or releasing pins. Handle timeout/failure without a permanent write freeze or false successful status.
+2. Preserve required application/schema versions and settings. Document separate encrypted recovery-key escrow, current/old key IDs and Auth secrets, retention (14 daily / 8 weekly / 12 monthly, accounting for the 10 GB R2 free-tier threshold), cross-provider R2 + disconnected USB drive rotation (explicitly excluding OCI Object Storage alone as sole offsite protection), separate write/prune token scoping where supported, and externally observable failure/age via the Cloudflare Worker Cron watchdog. A dump alone, a second directory on the production disk, or a same-account OCI bucket alone is not a compliant offsite backup.
 3. Restore into a clean isolated destination with RESTORE_MODE preventing outgoing notifications, jobs, cleanup, and backup scheduling. Verify manifest, counts, sample multipage files, hearing dates, ledger/allocations/statements, synthetic identity decryption, MFA/recovery, and old-session revocation. Review queued jobs before release; never automatically replay old notifications.
 4. Run deliberate missing-file/checksum failure, failed backup, interrupted run, and lost-host recovery scenarios. Measure actual data gap and recovery duration against target RPO<=24h/RTO<=4h; label these targets rather than guarantees. Complete AC-17 with concrete evidence.
-5. Use independently controlled test destinations where available. If an actual offsite/offline location or external watchdog is not selected, finish local synthetic drills and mark those resilience checks NOT RUN; do not count a same-host test as full 3-2-1 validation. List what must be resolved before production.
+5. Use independently controlled test destinations where available. If an authorized Cloudflare R2 test bucket, disconnected USB rotation, or external Cloudflare Worker watchdog is not provisioned, finish local synthetic drills and mark those resilience checks NOT RUN; do not count a same-host test as full 3-2-1 validation. List what must be resolved before production.
 
 Record commands/exit codes, backup/snapshot IDs, manifest reconciliation, restore timing, remaining limits, and loaded skills in docs/reviews/T19-submission.md. Stop after submission for owner review. Do not start the lawyer pilot or migrate real records.
 
@@ -3597,7 +3643,7 @@ T19-TC-02 | Operations + PG + file | An active transaction exceeding the drain l
 T19-TC-03 | Restore drill | A verified backup artifact and independent clean disposable restore destination with ready and overdue jobs. | Restore with RESTORE_MODE enabled; run checksum and count comparisons, open sample files, and attempt dispatch, cleanup and backup scheduling. | Restored IDs, bytes and counts match the manifest. No jobs or outbound notifications execute, and old jobs are reviewed before release.
 T19-TC-04 | Restore drill | Backup data with a date-only hearing, known ledger/allocations, two encrypted identities, a synthetic Owner and an old session. | Compare dates and independently expected balances, test identity recovery and a fresh MFA/recovery path, then check the old session. | Dates and statements match. Authorized decryption works for both key IDs, fresh login works, and pre-restore sessions are rejected.
 T19-TC-05 | Restore drill | Independent copies of the backup with one file missing, a separate corrupt file, and a run missing a required key. | Inspect verification and attempt the documented restore acceptance in each run. | Missing data, checksum mismatch or required key failure prevents successful restore acceptance. The isolated destination remains protected and observations identify the missing requirement safely.
-T19-TC-06 | Operations + manual | A lost-host rehearsal and a simulated source change after the last snapshot. | Recover to an independent available test destination, record snapshot/incident/new-host-ready/recovery times, and compare against RPO 24h and RTO 4h targets. | The measured data gap and duration are reported independently and any missed target is explicit. Offsite/offline/watchdog checks without approved prerequisites are NOT RUN.
+T19-TC-06 | Operations + manual | A lost-host rehearsal and a simulated source change after the last snapshot. | Recover to an independent available test destination, record snapshot/incident/new-host-ready/recovery times, and compare against RPO 24h and RTO 4h targets. | The measured data gap and duration are reported independently and any missed target is explicit. Cloudflare R2 offsite, disconnected USB, and Cloudflare Worker watchdog checks without approved prerequisites are NOT RUN.
 T19-TC-07 | Operations | A restored database with pinned current/old document versions and a backup-status display. | Exercise configured retention/pruning in a synthetic run and inspect S14 and operator alert evidence. | Required versions and recovery material remain protected. Status reflects last verified backup and restore and surfaces failures without sensitive contents.
 ```
 
