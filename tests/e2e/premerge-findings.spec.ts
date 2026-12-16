@@ -709,7 +709,7 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
         title: `مهمة منجزة R05 ${String(i + 1).padStart(3, '0')}`,
         status: 'DONE' as const,
         priority: 'NORMAL' as const,
-        dueDate: new Date(Date.UTC(2025, 0, 1 + i)),
+        dueDate: new Date(Date.now() + (30 + i) * 86_400_000),
         completedAt: new Date('2025-08-01T10:00:00.000Z'),
         completedById: owner.id,
         createdById: owner.id,
