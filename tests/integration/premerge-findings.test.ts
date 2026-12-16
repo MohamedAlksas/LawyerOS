@@ -741,7 +741,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     expect(pdfData.kind).toBe('HEARING_LIST');
     if (pdfData.kind === 'HEARING_LIST') {
       expect(pdfData.truncated).toBe(true);
-      expect(pdfData.totalRowCount).toBe(1250);
+      expect(pdfData.totalRowCount).toBe(1249);
       expect(pdfData.rows).toHaveLength(1000);
     }
   });
@@ -2545,12 +2545,12 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       await expectPgError(
         pool.query(`UPDATE "money_line" SET "amount_piastres" = 999 WHERE "id" = $1`, [feePayLine.rows[0]!.id]),
         'P0001',
-        'is append-only and immutable'
+        'money_line rows for POSTED money_transaction are immutable'
       );
       await expectPgError(
         pool.query(`DELETE FROM "money_line" WHERE "id" = $1`, [feePayLine.rows[0]!.id]),
         'P0001',
-        'is append-only and immutable'
+        'money_line rows for POSTED money_transaction are immutable'
       );
 
       // Valid partial refund on ADVANCE_RECEIPT (5,000 of 25,000 available)

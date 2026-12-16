@@ -57,6 +57,15 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
       await prisma.exportJob.deleteMany({ where: { id: { in: createdExportJobIds } } });
       createdExportJobIds.length = 0;
     }
+    if (owner) {
+      const ownerBatches = await prisma.importBatch.findMany({
+        where: { ownerId: owner.id },
+        select: { id: true },
+      });
+      for (const b of ownerBatches) {
+        if (!createdBatchIds.includes(b.id)) createdBatchIds.push(b.id);
+      }
+    }
     if (createdBatchIds.length > 0) {
       await prisma.importSourceLink.deleteMany({ where: { importBatchId: { in: createdBatchIds } } });
       await prisma.importRow.deleteMany({ where: { batchId: { in: createdBatchIds } } });
@@ -686,6 +695,13 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
       },
     });
 
+    // Query existing counts BEFORE seeding so reopening 1 DONE task gives ACTIVE page 2 exactly 1 item regardless of prior E2E tests
+    const existingOpen = await prisma.task.count({ where: { status: { in: ['OPEN', 'IN_PROGRESS'] } } });
+    const existingDone = await prisma.task.count({ where: { status: 'DONE' } });
+    const activeToSeed = 50 - (existingOpen % 50);
+    const totalOpen = existingOpen + activeToSeed;
+    const totalDone = existingDone + 205;
+
     await prisma.task.createMany({
       data: Array.from({ length: 205 }, (_, i) => ({
         id: crypto.randomUUID(),
@@ -701,13 +717,6 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
         version: 2,
       })),
     });
-
-    // Query existing counts so reopening 1 DONE task gives ACTIVE page 2 exactly 1 item regardless of prior E2E tests
-    const existingOpen = await prisma.task.count({ where: { status: { in: ['OPEN', 'IN_PROGRESS'] } } });
-    const existingDone = await prisma.task.count({ where: { status: 'DONE' } });
-    const activeToSeed = 50 - (existingOpen % 50);
-    const totalOpen = existingOpen + activeToSeed;
-    const totalDone = existingDone + 205;
 
     const activeIds: string[] = [];
     await prisma.task.createMany({
