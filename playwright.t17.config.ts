@@ -31,7 +31,7 @@ Object.assign(process.env, {
 
 export default defineConfig({
   testDir: './tests/e2e',
-  testMatch: '**/t17-*.spec.ts',
+  testMatch: ['**/t17-*.spec.ts', '**/premerge-findings.spec.ts'],
   globalTeardown: './tests/helpers/playwright-storage-teardown.ts',
   fullyParallel: false,
   forbidOnly: true,

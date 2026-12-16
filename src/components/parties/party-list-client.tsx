@@ -20,12 +20,14 @@ interface PartyListClientProps {
   initialResult?: SearchPartiesResult | null;
   initialError?: string;
   initialKind?: PartyKind;
+  initialLimit?: number;
 }
 
 export function PartyListClient({
   initialResult,
   initialError,
   initialKind,
+  initialLimit = 20,
 }: PartyListClientProps) {
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
@@ -82,7 +84,7 @@ export function PartyListClient({
           query: searchQuery.trim() || undefined,
           kind,
           page: pageNum,
-          limit: 20,
+          limit: initialLimit,
         });
 
         if (currentGen !== requestGenRef.current) {
@@ -110,7 +112,7 @@ export function PartyListClient({
         setIsLoading(false);
       }
     },
-    []
+    [initialLimit]
   );
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -122,8 +124,9 @@ export function PartyListClient({
 
   const handleKindFilterChange = (kind?: PartyKind) => {
     setSelectedKind(kind);
+    setAppliedQuery(query);
     setPage(1);
-    fetchParties(appliedQuery, kind, 1);
+    fetchParties(query, kind, 1);
   };
 
   const handleClearFilters = () => {
@@ -244,8 +247,20 @@ export function PartyListClient({
             </button>
           </div>
 
-          <div role="status" aria-live="polite" className="text-xs font-medium text-[#4D606A]" data-testid="party-total-count">
-            إجمالي الأطراف: <span className="font-bold text-[#172A35]">{totalCount}</span>
+          <div className="flex items-center gap-3">
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleClearFilters}
+                data-testid="clear-party-filters"
+                className="px-3 py-1.5 text-xs font-medium rounded-[6px] min-h-[44px] border border-[#D5DFE3] text-[#14566B] hover:bg-[#E9F2F5]"
+              >
+                مسح الفلاتر
+              </button>
+            )}
+            <div role="status" aria-live="polite" className="text-xs font-medium text-[#4D606A]" data-testid="party-total-count">
+              إجمالي الأطراف: <span className="font-bold text-[#172A35]">{totalCount}</span>
+            </div>
           </div>
         </div>
       </div>

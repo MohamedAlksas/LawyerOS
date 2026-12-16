@@ -16,6 +16,7 @@ export const DEADLINE_STATUS_AR: Record<string, string> = {
 export const TASK_STATUS_AR: Record<string, string> = {
   OPEN: 'مفتوحة',
   IN_PROGRESS: 'قيد التنفيذ',
+  DONE: 'مكتملة',
   COMPLETED: 'مكتملة',
   CANCELLED: 'ملغاة',
 };

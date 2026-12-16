@@ -112,6 +112,57 @@ export async function requireExportActor(
   });
 }
 
+export async function parseExportJsonBody(request: Request): Promise<Record<string, unknown>> {
+  const contentType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase();
+  if (contentType !== 'application/json') {
+    throw new ExportValidationError('يجب إرسال الطلب بصيغة application/json.');
+  }
+
+  const maxBytes = 128 * 1024;
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      throw new ExportValidationError('حجم بيانات الطلب يتجاوز الحد الأقصى المسموح به (128 كيلوبايت).');
+    }
+  }
+
+  if (!request.body) {
+    throw new ExportValidationError('بيانات الطلب مطلوبة.');
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          throw new ExportValidationError('حجم بيانات الطلب يتجاوز الحد الأقصى المسموح به (128 كيلوبايت).');
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const rawText = Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8');
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new ExportValidationError('تنسيق JSON غير صالح.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new ExportValidationError('بيانات الطلب غير صالحة.');
+  }
+  return parsed as Record<string, unknown>;
+}
+
 export function exportHttpErrorResponse(error: unknown): NextResponse {
   if (error instanceof AuthenticationError) {
     return NextResponse.json(
@@ -158,18 +209,40 @@ export function exportHttpErrorResponse(error: unknown): NextResponse {
       { status: 410, headers: EXPORT_NO_STORE_HEADERS }
     );
   }
+  if (error instanceof IdempotencyPayloadMismatchError) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: 'IDEMPOTENCY_PAYLOAD_MISMATCH',
+        error: error.message,
+      },
+      { status: 409, headers: EXPORT_NO_STORE_HEADERS }
+    );
+  }
+  if (error instanceof IdempotencyConcurrentConflictError) {
+    return NextResponse.json(
+      {
+        success: false,
+        code: 'IDEMPOTENCY_CONCURRENT_CONFLICT',
+        error: error.message,
+      },
+      { status: 409, headers: EXPORT_NO_STORE_HEADERS }
+    );
+  }
   if (
     error instanceof ExportNotReadyError ||
     error instanceof ExportConflictError ||
     error instanceof DocumentNotReadyError ||
-    error instanceof FinanceConflictError ||
-    error instanceof IdempotencyPayloadMismatchError ||
-    error instanceof IdempotencyConcurrentConflictError
+    error instanceof FinanceConflictError
   ) {
+    const code =
+      error instanceof DocumentNotReadyError
+        ? 'DOCUMENT_NOT_READY'
+        : error.code;
     return NextResponse.json(
       {
         success: false,
-        code: 'CONFLICT',
+        code,
         error: error.message,
       },
       { status: 409, headers: EXPORT_NO_STORE_HEADERS }

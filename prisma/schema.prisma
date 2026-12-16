@@ -549,7 +549,7 @@ model Court {
   proceedings  Proceeding[]
 
   @@index([isActive, name])
-  @@index([nameNormalized])
+  @@unique([nameNormalized])
   @@map("court")
 }
 
@@ -569,7 +569,7 @@ model PracticeArea {
   matters     Matter[]
 
   @@index([isActive, name])
-  @@index([nameNormalized])
+  @@unique([nameNormalized])
   @@map("practice_area")
 }
 
@@ -589,7 +589,7 @@ model StorageLocation {
   matters     Matter[]
 
   @@index([isActive, name])
-  @@index([nameNormalized])
+  @@unique([nameNormalized])
   @@map("storage_location")
 }
 
@@ -1576,14 +1576,15 @@ model ImportBatch {
   previewedAt          DateTime            @default(now()) @db.Timestamptz(3) @map("previewed_at")
   committedAt          DateTime?           @db.Timestamptz(3) @map("committed_at")
   closedAt             DateTime?           @db.Timestamptz(3) @map("closed_at")
-  expiresAt            DateTime            @db.Timestamptz(3) @map("expires_at")
-  stagingCleanedUpAt   DateTime?           @db.Timestamptz(3) @map("staging_cleaned_up_at")
-  rolledBackAt         DateTime?           @db.Timestamptz(3) @map("rolled_back_at")
+  expiresAt                DateTime            @db.Timestamptz(3) @map("expires_at")
+  stagingCleanedUpAt       DateTime?           @db.Timestamptz(3) @map("staging_cleaned_up_at")
+  stagingPayloadRedactedAt DateTime?           @db.Timestamptz(3) @map("staging_payload_redacted_at")
+  rolledBackAt             DateTime?           @db.Timestamptz(3) @map("rolled_back_at")
   rollbackReason       String?             @map("rollback_reason")
   lastError            String?             @map("last_error")
   version              Int                 @default(1) @map("version")
   createdAt            DateTime            @default(now()) @db.Timestamptz(3) @map("created_at")
-  updatedAt            DateTime            @updatedAt @db.Timestamptz(3) @map("updated_at")
+  updatedAt            DateTime            @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
 
   owner                User                @relation(fields: [ownerId], references: [id], onDelete: Restrict)
   idempotencyRecord    IdempotencyRecord?  @relation(fields: [idempotencyRecordId], references: [id], onDelete: SetNull)
@@ -1621,7 +1622,7 @@ model ImportRow {
   resultHearingId           String?          @map("result_hearing_id")
   committedAt               DateTime?        @db.Timestamptz(3) @map("committed_at")
   createdAt                 DateTime         @default(now()) @db.Timestamptz(3) @map("created_at")
-  updatedAt                 DateTime         @updatedAt @db.Timestamptz(3) @map("updated_at")
+  updatedAt                 DateTime         @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
 
   batch                     ImportBatch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
   sourceLinks               ImportSourceLink[]
@@ -1650,5 +1651,6 @@ model ImportSourceLink {
   @@unique([sourceNamespace, entityType, sourceRowId])
   @@index([targetId])
   @@index([importBatchId])
+  @@index([importRowId])
   @@map("import_source_link")
 }

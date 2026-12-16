@@ -508,10 +508,12 @@ export function MatterForm({
             <button
               type="submit"
               form={formDomId}
+              disabled={isSaving}
+              aria-busy={isSaving}
               data-testid="session-recovery-retry-button"
-              className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px]"
+              className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px] disabled:opacity-50"
             >
-              إعادة محاولة الحفظ
+              {isSaving ? 'جارٍ إعادة المحاولة...' : 'إعادة محاولة الحفظ'}
             </button>
           </div>
         </div>
@@ -535,10 +537,12 @@ export function MatterForm({
             <button
               type="submit"
               form={formDomId}
+              disabled={isSaving}
+              aria-busy={isSaving}
               data-testid="operation-retry-button"
-              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px]"
+              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50"
             >
-              إعادة محاولة العملية الأصلية
+              {isSaving ? 'جارٍ إعادة المحاولة...' : 'إعادة محاولة العملية الأصلية'}
             </button>
             {isEdit && (
               <button

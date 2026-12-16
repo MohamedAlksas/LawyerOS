@@ -1,0 +1,621 @@
+﻿import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { unzipSync, strFromU8 } from 'fflate';
+import type { Actor } from '@/modules/identity/types';
+import {
+  deleteImportStagingIfExists,
+  writeImportStagingAtomically,
+} from '@/modules/operations/import-storage';
+import { ImportStorageError } from '@/modules/operations/import-types';
+import {
+  MAX_MATTER_ARCHIVE_BYTES,
+  buildMatterArchiveZipBuffer,
+} from '@/modules/operations/export-zip';
+
+const ACTOR: Actor = {
+  id: '00000000-0000-4000-8000-000000000001',
+  name: 'محامي الاختبار',
+  email: 'lawyer@example.test',
+  role: 'OWNER',
+  sessionId: 'sess-1',
+  twoFactorVerified: true,
+};
+
+describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
+  let tempRoot: string;
+
+  beforeEach(async () => {
+    tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'lawoffice-premerge-unit-'));
+  });
+
+  afterEach(async () => {
+    vi.restoreAllMocks();
+    vi.resetModules();
+    await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  describe('P1-02: deleteImportStagingIfExists', () => {
+    it('enforces batch-ID prefix guard, returns DELETED vs NOT_FOUND, and redacts raw fs errors', async () => {
+      const batchId = 'batch_123';
+      const { stagingStorageKey } = await writeImportStagingAtomically({
+        batchId,
+        bytes: Buffer.from('source_row_id,matter_title\nM-1,قضية\n', 'utf8'),
+        overrideRoot: tempRoot,
+      });
+
+      await expect(
+        deleteImportStagingIfExists(stagingStorageKey, tempRoot, 'other_batch_999')
+      ).rejects.toThrow(ImportStorageError);
+
+      const errWithPath = Object.assign(new Error(`EACCES: permission denied, unlink '${tempRoot}'`), {
+        code: 'EACCES',
+      });
+      await expect(
+        deleteImportStagingIfExists(stagingStorageKey, tempRoot, batchId, async () => {
+          throw errWithPath;
+        })
+      ).rejects.toMatchObject({
+        name: 'ImportStorageError',
+        message: 'تعذر حذف ملف الاستيراد المنتهي.',
+      });
+
+      const first = await deleteImportStagingIfExists(stagingStorageKey, tempRoot, batchId);
+      expect(first).toBe('DELETED');
+
+      const second = await deleteImportStagingIfExists(stagingStorageKey, tempRoot, batchId);
+      expect(second).toBe('NOT_FOUND');
+    });
+  });
+
+  describe('P1-03: CSV chunked reading & maxCsvRows ceiling', () => {
+    it('reads hearings in 500-row chunks and rejects when count exceeds maxCsvRows', async () => {
+      vi.resetModules();
+      const { buildAuthorizedReportData } = await import('@/modules/operations/export-data');
+
+      const makeHearing = (idx: number) => ({
+        id: `h-${idx}`,
+        hearingDate: new Date('2026-12-10T00:00:00.000Z'),
+        hearingTime: '10:00',
+        status: 'SCHEDULED',
+        purpose: `جلسة ${idx}`,
+        results: [],
+        proceeding: {
+          court: { id: 'c1', name: 'محكمة القاهرة' },
+          circuit: null,
+          numberText: String(idx),
+          yearLabel: '2026',
+          matter: {
+            id: `m-${idx}`,
+            fileCode: `M-${idx}`,
+            title: `قضية ${idx}`,
+            paperLocation: null,
+            parties: [],
+          },
+        },
+      });
+
+      const findManyMock = vi.fn().mockImplementation(async ({ skip = 0, take = 500 }) => {
+        const total = 1001;
+        const end = Math.min(skip + take, total);
+        const rows = [];
+        for (let i = skip; i < end; i++) rows.push(makeHearing(i));
+        return rows;
+      });
+      const countMock = vi.fn().mockResolvedValue(1001);
+
+      const prismaMock = {
+        officeSettings: {
+          findUnique: vi.fn().mockResolvedValue({
+            id: 'singleton',
+            officeName: 'مكتب اختبار',
+            phone: null,
+            email: null,
+            address: null,
+            timeZone: 'Africa/Cairo',
+            version: 1,
+            updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+          }),
+        },
+        $transaction: vi.fn().mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) =>
+          fn({
+            hearing: { count: countMock, findMany: findManyMock },
+          })
+        ),
+        hearing: { count: countMock, findMany: findManyMock },
+      } as never;
+
+      const report = await buildAuthorizedReportData(
+        ACTOR,
+        {
+          reportType: 'HEARING_LIST',
+          dateFrom: '2026-12-01',
+          dateTo: '2026-12-31',
+          includeFinancialDetails: false,
+          includeDocuments: false,
+        },
+        { prisma: prismaMock, outputMode: 'CSV', maxCsvRows: 1200 }
+      );
+
+      expect(report.kind).toBe('HEARING_LIST');
+      if (report.kind === 'HEARING_LIST') {
+        expect(report.rows).toHaveLength(1001);
+        expect(report.truncated).toBe(false);
+        expect(report.totalRowCount).toBe(1001);
+      }
+      expect(findManyMock).toHaveBeenCalledTimes(3);
+      expect(findManyMock.mock.calls.map((c) => c[0].skip)).toEqual([0, 500, 1000]);
+
+      await expect(
+        buildAuthorizedReportData(
+          ACTOR,
+          {
+            reportType: 'HEARING_LIST',
+            dateFrom: '2026-12-01',
+            dateTo: '2026-12-31',
+            includeFinancialDetails: false,
+            includeDocuments: false,
+          },
+          { prisma: prismaMock, outputMode: 'CSV', maxCsvRows: 1000 }
+        )
+      ).rejects.toMatchObject({ name: 'ExportValidationError' });
+    });
+  });
+
+  describe('P2-01: SAME_BATCH_SHARED_CLIENT_INFO warning instead of INVALID error', () => {
+    it('flags shared client_name/client_phone across distinct source_row_ids as WARNING, not INVALID', async () => {
+      vi.resetModules();
+
+      const createdRows: Array<{ rowNumber: number; status: string; warnings: unknown[]; errors: unknown[] }> = [];
+      const storedBatch: Record<string, unknown> = {
+        id: 'batch-p201',
+        sourceNamespace: 'test-ns',
+        templateType: 'V1_LIMITED_SINGLE_FILE_MATTERS',
+        templateVersion: '1.0',
+        originalFilename: 'shared-client.csv',
+        fileSha256: 'hash',
+        fileSizeBytes: 120,
+        stagingStorageKey: 'i/2026/12/batch-p201.csv',
+        columnMapping: {},
+        status: 'VALIDATED',
+        approvalMode: null,
+        totalRows: 0,
+        validRows: 0,
+        invalidRows: 0,
+        duplicateRows: 0,
+        committedRows: 0,
+        skippedRows: 0,
+        draftRecordRows: 0,
+        ownerId: ACTOR.id,
+        ownerName: ACTOR.name,
+        previewedAt: new Date(),
+        committedAt: null,
+        closedAt: null,
+        expiresAt: new Date(Date.now() + 60_000),
+        stagingCleanedUpAt: null,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+        rows: createdRows,
+      };
+      const txMock = {
+        importBatch: {
+          create: vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+            Object.assign(storedBatch, data);
+            return storedBatch;
+          }),
+          update: vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
+            Object.assign(storedBatch, data);
+            return storedBatch;
+          }),
+        },
+        importRow: {
+          createMany: vi.fn().mockImplementation(async ({ data }) => {
+            createdRows.push(...data);
+            return { count: data.length };
+          }),
+        },
+      };
+
+      const prismaMock = {
+        importBatch: {
+          findFirst: vi.fn().mockResolvedValue(null),
+          findUnique: vi.fn().mockImplementation(async () => storedBatch),
+        },
+        importSourceLink: { findMany: vi.fn().mockResolvedValue([]) },
+        matter: { findMany: vi.fn().mockResolvedValue([]) },
+        party: { findMany: vi.fn().mockResolvedValue([]) },
+        court: { findMany: vi.fn().mockResolvedValue([{ id: 'c1', name: 'محكمة القاهرة', isActive: true }]) },
+        practiceArea: { findMany: vi.fn().mockResolvedValue([]) },
+        storageLocation: { findMany: vi.fn().mockResolvedValue([]) },
+        $transaction: vi.fn().mockImplementation(async (fn: (tx: typeof txMock) => Promise<unknown>) =>
+          fn(txMock)
+        ),
+      } as never;
+
+      vi.doMock('@/lib/auth', () => ({ getPrismaClient: () => prismaMock }));
+      vi.doMock('@/lib/prisma', () => ({ getPrismaClient: () => prismaMock }));
+      vi.doMock('@/modules/parties/service', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('@/modules/parties/service')>();
+        return {
+          ...actual,
+          findDuplicateWarnings: vi.fn().mockResolvedValue([]),
+        };
+      });
+      vi.doMock('@/lib/audit', () => ({
+        recordAuditEvent: vi.fn().mockResolvedValue(undefined),
+      }));
+
+      const { previewImport } = await import('@/modules/operations/import-service');
+      const { ImportRowStatus } = await import('@prisma/client');
+
+      const csv = [
+        'source_row_id,matter_title,client_name,client_phone,court_name,proceeding_number,proceeding_year',
+        'SRC-1,قضية أولى,أحمد علي,+201000000001,محكمة القاهرة,101,2026',
+        'SRC-2,قضية ثانية,أحمد علي,+201000000001,محكمة القاهرة,102,2026',
+      ].join('\n');
+
+      const preview = await previewImport(
+        ACTOR,
+        {
+          sourceNamespace: 'test-ns',
+          filename: 'shared-client.csv',
+          csvBytes: Buffer.from(csv, 'utf8'),
+        },
+        { storageRoot: tempRoot }
+      );
+
+      expect(preview.validRows).toBe(2);
+      expect(preview.invalidRows).toBe(0);
+      expect(createdRows).toHaveLength(2);
+      for (const row of createdRows) {
+        expect(row.status).toBe(ImportRowStatus.PENDING);
+        expect(row.errors).toEqual([]);
+        expect(row.warnings).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ code: 'SAME_BATCH_SHARED_CLIENT_INFO' }),
+          ])
+        );
+      }
+    });
+  });
+
+  describe('P2-03: 3-way commit verification in runExportWorkerTick', () => {
+    it('handles CONFIRMED_COMMITTED, CONFIRMED_UNREFERENCED, and UNKNOWN accurately', async () => {
+      vi.resetModules();
+
+      const deleteMock = vi.fn().mockResolvedValue('DELETED');
+      let lastWrittenKey: string | null = null;
+
+      vi.doMock('@/modules/operations/export-storage', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('@/modules/operations/export-storage')>();
+        return {
+          ...actual,
+          writeExportArtifactAtomically: vi.fn().mockImplementation(async (params) => {
+            lastWrittenKey = `${params.exportJobId}.${params.ext}`;
+            return { storageKey: lastWrittenKey, sizeBytes: params.bytes.byteLength, sha256: 'abc' };
+          }),
+          deleteExportArtifactIfExists: (...args: unknown[]) => deleteMock(...args),
+        };
+      });
+
+      vi.doMock('@/lib/env', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('@/lib/env')>();
+        return {
+          ...actual,
+          isWorkerDispatchDisabled: () => false,
+          getEnv: () => ({ EXPORT_MAX_CONCURRENCY: 1, EXPORT_RETENTION_HOURS: 24 }),
+        };
+      });
+      vi.doMock('@/modules/operations/export-data', () => ({
+        buildAuthorizedReportData: vi.fn().mockResolvedValue({
+          kind: 'HEARING_LIST',
+          meta: { titleAr: 'كشف الجلسات', generatedAtIso: new Date().toISOString(), generatedByName: ACTOR.name },
+          office: { officeName: 'مكتب', phone: null, email: null, address: null, timeZone: 'Africa/Cairo' },
+          dateFrom: '2026-12-01',
+          dateTo: '2026-12-31',
+          rows: [],
+          truncated: false,
+          totalRowCount: 0,
+        }),
+        buildReportCsvBuffer: vi.fn().mockReturnValue(Buffer.from('a,b\n1,2\n', 'utf8')),
+        buildCsvForReport: vi.fn().mockReturnValue(Buffer.from('a,b\n1,2\n', 'utf8')),
+      }));
+      vi.doMock('@/lib/audit', () => ({
+        recordAuditEvent: vi.fn().mockResolvedValue(undefined),
+      }));
+
+      const { runExportWorkerTick } = await import('@/modules/operations/export-service');
+
+      const makePrisma = (mode: 'COMMITTED' | 'UNREFERENCED' | 'UNKNOWN') => {
+        let claimed = false;
+        let txIdx = 0;
+        let capturedLockedBy = 'w';
+        const now = new Date();
+        const prisma = {
+          user: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: ACTOR.id,
+              name: ACTOR.name,
+              email: ACTOR.email,
+              role: ACTOR.role,
+              twoFactorEnabled: true,
+              credentialVersion: 1,
+              twoFactors: [{ verified: true }],
+              accounts: [],
+            }),
+          },
+          session: {
+            findUnique: vi.fn().mockResolvedValue({
+              id: ACTOR.sessionId,
+              userId: ACTOR.id,
+              expiresAt: new Date(now.getTime() + 3600_000),
+              createdAt: now,
+              updatedAt: now,
+              credentialVersion: 1,
+            }),
+          },
+          $transaction: vi.fn().mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) => {
+            txIdx++;
+            if (txIdx === 1) {
+              return fn({
+                $executeRaw: vi.fn().mockResolvedValue(1),
+                $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
+                  const sql = strings.join(' ');
+                  if (sql.includes('FROM "export_job" ej')) return [];
+                  if (sql.includes('COUNT(*)::int')) return [{ cnt: 0 }];
+                  if (sql.includes('WHERE "status" = \'QUEUED\'')) {
+                    if (!claimed) {
+                      claimed = true;
+                      return [{ id: `job-${mode}` }];
+                    }
+                    return [];
+                  }
+                  return [];
+                }),
+                exportJob: {
+                  update: vi.fn().mockResolvedValue({
+                    id: `job-${mode}`,
+                    reportType: 'HEARING_LIST',
+                    format: 'CSV',
+                    requestedById: ACTOR.id,
+                    requestedSessionId: ACTOR.sessionId,
+                    scope: { reportType: 'HEARING_LIST', dateFrom: '2026-12-01', dateTo: '2026-12-31' },
+                    jobRunId: `jr-${mode}`,
+                  }),
+                },
+                jobRun: {
+                  update: vi.fn().mockImplementation(async ({ data }: { data: { lockedBy?: string } }) => {
+                    if (data?.lockedBy) capturedLockedBy = data.lockedBy;
+                    return {};
+                  }),
+                },
+              });
+            }
+            if (txIdx === 2) {
+              if (mode === 'UNREFERENCED') {
+                throw new Error('transaction rolled back');
+              }
+              return fn({
+                $queryRaw: vi.fn().mockResolvedValue([
+                  { id: `jr-${mode}`, status: 'RUNNING', lockedBy: capturedLockedBy, leaseUntil: new Date(Date.now() + 60_000) },
+                ]),
+                exportJob: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+                jobRun: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+                auditEvent: { create: vi.fn() },
+              });
+            }
+            return fn({
+              exportJob: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+              jobRun: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+            });
+          }),
+          exportJob: {
+            findUnique: vi.fn().mockImplementation(async () => {
+              if (mode === 'COMMITTED') return { id: `job-${mode}`, status: 'READY', storageKey: lastWrittenKey };
+              if (mode === 'UNREFERENCED') return { id: `job-${mode}`, status: 'GENERATING', storageKey: null };
+              return null;
+            }),
+          },
+        } as never;
+
+        return prisma;
+      };
+
+      // 1. CONFIRMED_COMMITTED
+      deleteMock.mockClear();
+      const resCommitted = await runExportWorkerTick({
+        prisma: makePrisma('COMMITTED'),
+        storageRoot: tempRoot,
+        maxJobs: 1,
+        _faultInject: 'afterCommitLostAck',
+      });
+      expect(resCommitted.succeededCount).toBe(1);
+      expect(resCommitted.failedCount).toBe(0);
+      expect(deleteMock).not.toHaveBeenCalled();
+
+      // 2. CONFIRMED_UNREFERENCED
+      deleteMock.mockClear();
+      const resUnref = await runExportWorkerTick({
+        prisma: makePrisma('UNREFERENCED'),
+        storageRoot: tempRoot,
+        maxJobs: 1,
+      });
+      expect(resUnref.succeededCount).toBe(0);
+      expect(resUnref.failedCount).toBe(1);
+      expect(deleteMock).toHaveBeenCalledTimes(1);
+
+      // 3. UNKNOWN
+      deleteMock.mockClear();
+      const resUnknown = await runExportWorkerTick({
+        prisma: makePrisma('UNKNOWN'),
+        storageRoot: tempRoot,
+        maxJobs: 1,
+        _faultInject: 'afterCommitLostAckAndVerifyFail',
+      });
+      expect(resUnknown.failedCount).toBe(1);
+      expect(deleteMock).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('P2-04: buildMatterArchiveZipBuffer byte limits, duplicate filenames & manifest coverage', () => {
+    it('enforces MAX_MATTER_ARCHIVE_BYTES (limit - 1, limit, limit + 1), deduplicates filenames, and writes coverage', async () => {
+      vi.resetModules();
+      vi.doMock('@/modules/operations/print-templates', () => ({
+        renderPrintHtmlDocument: vi.fn().mockReturnValue('<html><body>stub</body></html>'),
+      }));
+      vi.doMock('@/modules/operations/pdf-renderer', () => ({
+        renderHtmlToPdfBuffer: vi.fn().mockResolvedValue(Buffer.from('%PDF-1.4\nstub\n', 'utf8')),
+      }));
+      vi.doMock('@/modules/documents/document-service', () => ({
+        authorizeDownload: vi.fn().mockImplementation(async (_actor, docId: string) => ({
+          document: { id: docId, matterId: 'matter-1' },
+          readBytes: async () => Buffer.from(`bytes-for-${docId}`, 'utf8'),
+          close: async () => {},
+        })),
+      }));
+
+      const { buildMatterArchiveZipBuffer: buildZip, MAX_MATTER_ARCHIVE_BYTES: LIMIT } = await import(
+        '@/modules/operations/export-zip'
+      );
+
+      const baseSummary = {
+        kind: 'MATTER_SUMMARY' as const,
+        meta: {
+          titleAr: 'ملخص قضية',
+        },
+        matter: {
+          id: 'matter-1',
+          fileCode: 'M-100',
+          title: 'قضية اختبار',
+        },
+        hearings: [],
+        financeSummary: null,
+      };
+
+      const zipMeta = {
+        reportType: 'MATTER_ARCHIVE_ZIP' as const,
+        titleAr: 'أرشيف القضية',
+        office: { officeName: 'مكتب', address: null, contactLine: null },
+        generatedById: ACTOR.id,
+        generatedByName: ACTOR.name,
+        generatedAtIso: '2026-12-15T10:00:00.000Z',
+        generatedAtArabic: '2026-12-15 12:00',
+        filterSummary: 'بدون تصفية',
+      };
+
+      const zipBuf = await buildZip({
+        actor: ACTOR,
+        data: {
+          kind: 'MATTER_ARCHIVE_ZIP',
+          summary: baseSummary as never,
+          meta: zipMeta,
+          readyDocuments: [
+            {
+              documentId: 'd1',
+              versionId: 'v1',
+              title: 'عقد',
+              originalFileName: 'contract.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 12,
+            },
+            {
+              documentId: 'd2',
+              versionId: 'v2',
+              title: 'عقد 2',
+              originalFileName: 'contract.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 12,
+            },
+          ],
+          totalReadyDocumentsCount: 3,
+          unavailableDocumentsCount: 1,
+          selectedDocumentIds: ['d1', 'd2'],
+          isPartialSelection: true,
+          estimatedDocumentsBytes: 24,
+          maxArchiveBytes: LIMIT,
+          exceedsArchiveLimit: false,
+        },
+      });
+
+      const entries = unzipSync(new Uint8Array(zipBuf));
+      expect(Object.keys(entries)).toEqual(
+        expect.arrayContaining([
+          'matter-summary.pdf',
+          'documents/001-contract.pdf',
+          'documents/002-contract.pdf',
+          'manifest.json',
+        ])
+      );
+      const manifest = JSON.parse(strFromU8(entries['manifest.json']!));
+      expect(manifest.coverage).toEqual({
+        isCompleteArchive: false,
+        includedDocumentCount: 2,
+        totalReadyDocumentCount: 3,
+        unavailableDocumentsCount: 1,
+        selectedDocumentIds: ['d1', 'd2'],
+      });
+
+      expect(LIMIT).toBe(MAX_MATTER_ARCHIVE_BYTES);
+      const pdfLen = Buffer.from('%PDF-1.4\nstub\n', 'utf8').byteLength;
+      const remainingAtLimit = LIMIT - pdfLen;
+
+      await expect(
+        buildZip({
+          actor: ACTOR,
+          data: {
+            kind: 'MATTER_ARCHIVE_ZIP',
+            summary: baseSummary as never,
+            meta: zipMeta,
+            readyDocuments: [
+              {
+                documentId: 'd-over',
+                versionId: 'v-over',
+                title: 'ضخم',
+                originalFileName: 'huge.pdf',
+                mimeType: 'application/pdf',
+                sizeBytes: remainingAtLimit + 1,
+              },
+            ],
+            totalReadyDocumentsCount: 1,
+            unavailableDocumentsCount: 0,
+            selectedDocumentIds: null,
+            isPartialSelection: false,
+            estimatedDocumentsBytes: remainingAtLimit + 1,
+            maxArchiveBytes: LIMIT,
+            exceedsArchiveLimit: true,
+          },
+        })
+      ).rejects.toMatchObject({ name: 'ExportValidationError' });
+
+      for (const delta of [-1, 0]) {
+        const res = await buildZip({
+          actor: ACTOR,
+          data: {
+            kind: 'MATTER_ARCHIVE_ZIP',
+            summary: baseSummary as never,
+            meta: zipMeta,
+            readyDocuments: [
+              {
+                documentId: `d-${delta}`,
+                versionId: `v-${delta}`,
+                title: 'حد أقصى',
+                originalFileName: 'edge.pdf',
+                mimeType: 'application/pdf',
+                sizeBytes: remainingAtLimit + delta,
+              },
+            ],
+            totalReadyDocumentsCount: 1,
+            unavailableDocumentsCount: 0,
+            selectedDocumentIds: null,
+            isPartialSelection: false,
+            estimatedDocumentsBytes: remainingAtLimit + delta,
+            maxArchiveBytes: LIMIT,
+            exceedsArchiveLimit: false,
+          },
+        });
+        expect(res.byteLength).toBeGreaterThan(0);
+      }
+    });
+  });
+});

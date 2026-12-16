@@ -6,8 +6,7 @@ import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { authorize } from '@/modules/identity/authorize';
 import { getMatter } from '@/modules/matters/matter-service';
-import { hasCompleteProceedingRegistration } from '@/modules/matters/matter-types';
-import { NotFoundError } from '@/modules/matters/matter-types';
+import { hasCompleteProceedingRegistration, MatterValidationError, NotFoundError } from '@/modules/matters/matter-types';
 import { EmptyStateContainer } from '@/components/presentation-state';
 import {
   PROCEEDING_INSTANCE_LABELS,
@@ -30,7 +29,7 @@ interface ProceedingDetailPageProps {
 
 export const metadata = { title: 'القيد القضائي — LawOffice OS' };
 
-const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
 export default async function ProceedingDetailPage({ params }: ProceedingDetailPageProps) {
   const { id, proceedingId } = await params;
@@ -68,6 +67,9 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
   try {
     matter = await getMatter(id, actor);
   } catch (error) {
+    if (error instanceof MatterValidationError) {
+      notFound();
+    }
     if (error instanceof NotFoundError) {
       return (
         <div className="max-w-3xl mx-auto py-12">

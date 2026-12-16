@@ -1,4 +1,4 @@
-import { normalizeArabicDigits } from '@/lib/normalization';
+import { normalizeArabicDigits, normalizeArabicText, stripBidiMarks } from '@/lib/normalization';
 import {
   FORBIDDEN_BALANCE_COLUMN_PATTERNS,
   IMPORT_HEADER_ALIASES,
@@ -171,7 +171,7 @@ export function parseStrictRfc4180Csv(text: string): ParsedCsvData {
 
   const seenHeaders = new Set<string>();
   for (const h of rawHeaders) {
-    const key = h.toLowerCase();
+    const key = normalizeArabicText(stripBidiMarks(h)).toLowerCase();
     if (seenHeaders.has(key)) {
       throw new ImportValidationError(`يوجد عمود مكرر في ملف CSV: ${h}`);
     }
@@ -206,7 +206,10 @@ export function parseStrictRfc4180Csv(text: string): ParsedCsvData {
 export function assertNoForbiddenBalanceColumns(headers: string[]): void {
   for (const header of headers) {
     const trimmed = header.trim();
-    if (FORBIDDEN_BALANCE_COLUMN_PATTERNS.some((re) => re.test(trimmed))) {
+    const normalized = normalizeArabicText(stripBidiMarks(trimmed));
+    if (
+      FORBIDDEN_BALANCE_COLUMN_PATTERNS.some((re) => re.test(trimmed) || re.test(normalized))
+    ) {
       throw new ImportValidationError(
         `العمود "${trimmed}" مرفوض: استيراد الأرصدة أو الأتعاب أو الأمانات المالية غير مسموح عبر قالب CSV. استخدم شاشة الحسابات المخصصة للأرصدة الافتتاحية.`
       );
@@ -226,7 +229,11 @@ export function resolveImportColumnMapping(
     ) {
       throw new ImportValidationError('تنسيق تعيين الأعمدة (columnMapping) غير صالح.');
     }
+    const validCols = new Set<string>(IMPORT_TEMPLATE_COLUMNS);
     for (const [key, value] of Object.entries(explicitMapping)) {
+      if (!validCols.has(key)) {
+        throw new ImportValidationError(`حقل التعيين "${key}" غير معروف في قالب الاستيراد.`);
+      }
       if (value !== undefined && typeof value !== 'string') {
         throw new ImportValidationError(
           `قيمة تعيين العمود للحقل "${key}" يجب أن تكون نصاً.`
@@ -237,18 +244,22 @@ export function resolveImportColumnMapping(
 
   assertNoForbiddenBalanceColumns(headers);
 
+  const normalizeHeaderKey = (val: string) =>
+    normalizeArabicText(stripBidiMarks(val)).toLowerCase();
+
   const headerLookup = new Map<string, string>();
   for (const h of headers) {
-    headerLookup.set(h.trim().toLowerCase(), h);
+    headerLookup.set(normalizeHeaderKey(h), h);
   }
 
   const mapping = {} as Record<ImportTemplateColumn, string | null>;
   const usedHeaders = new Set<string>();
 
+  // Pass 1: resolve explicit mappings so auto-aliases never steal an explicitly mapped header
   for (const col of IMPORT_TEMPLATE_COLUMNS) {
     const explicit = explicitMapping?.[col]?.trim();
     if (explicit) {
-      const matched = headerLookup.get(explicit.toLowerCase());
+      const matched = headerLookup.get(normalizeHeaderKey(explicit));
       if (!matched) {
         throw new ImportValidationError(
           `العمود المحدد في التعيين للحقل "${col}" غير موجود في الملف: ${explicit}`
@@ -259,21 +270,22 @@ export function resolveImportColumnMapping(
       }
       mapping[col] = matched;
       usedHeaders.add(matched);
-      continue;
+    } else {
+      mapping[col] = null;
     }
+  }
 
+  // Pass 2: auto-match remaining unmapped template columns via aliases
+  for (const col of IMPORT_TEMPLATE_COLUMNS) {
+    if (mapping[col] !== null) continue;
     const aliases = IMPORT_HEADER_ALIASES[col];
-    let found: string | null = null;
     for (const alias of aliases) {
-      const candidate = headerLookup.get(alias.toLowerCase());
+      const candidate = headerLookup.get(normalizeHeaderKey(alias));
       if (candidate && !usedHeaders.has(candidate)) {
-        found = candidate;
+        mapping[col] = candidate;
+        usedHeaders.add(candidate);
         break;
       }
-    }
-    mapping[col] = found;
-    if (found) {
-      usedHeaders.add(found);
     }
   }
 
@@ -309,7 +321,8 @@ export function parseStrictImportDate(
   | { ok: true; value: string; transformed: boolean; originalValue: string }
   | { ok: false; code: 'AMBIGUOUS_OR_INVALID_DATE'; message: string } {
   const trimmed = raw.trim();
-  const normalizedDigits = normalizeArabicDigits(trimmed);
+  const cleaned = stripBidiMarks(trimmed).trim();
+  const normalizedDigits = normalizeArabicDigits(cleaned);
   const match = STRICT_ISO_DATE_RE.exec(normalizedDigits);
   if (!match) {
     return {
@@ -324,6 +337,8 @@ export function parseStrictImportDate(
   const day = Number(match[3]);
   const utc = new Date(Date.UTC(year, month - 1, day));
   if (
+    year < 1900 ||
+    year > 2100 ||
     utc.getUTCFullYear() !== year ||
     utc.getUTCMonth() !== month - 1 ||
     utc.getUTCDate() !== day
@@ -331,7 +346,7 @@ export function parseStrictImportDate(
     return {
       ok: false,
       code: 'AMBIGUOUS_OR_INVALID_DATE',
-      message: `التاريخ "${trimmed}" لا يطابق يوماً تقويمياً صحيحاً.`,
+      message: `التاريخ "${trimmed}" لا يطابق يوماً تقويمياً صحيحاً (1900–2100).`,
     };
   }
 
@@ -349,7 +364,8 @@ export function parseStrictImportTime(
   | { ok: true; value: string; transformed: boolean; originalValue: string }
   | { ok: false; code: 'INVALID_TIME_FORMAT'; message: string } {
   const trimmed = raw.trim();
-  const normalizedDigits = normalizeArabicDigits(trimmed);
+  const cleaned = stripBidiMarks(trimmed).trim();
+  const normalizedDigits = normalizeArabicDigits(cleaned);
   const match = STRICT_TIME_RE.exec(normalizedDigits);
   if (!match) {
     return {

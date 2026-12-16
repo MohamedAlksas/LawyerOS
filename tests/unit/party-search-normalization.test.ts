@@ -92,5 +92,11 @@ describe('T05-02: Party Search Normalization (Unit)', () => {
       expect(normalizePhone('0020')).toBe('');
     });
   });
+
+  describe('NFKC Arabic presentation forms', () => {
+    it('normalizes Arabic presentation forms via NFKC before Alef unification', () => {
+      expect(normalizeArabicText('ﻷحمد')).toBe('لاحمد');
+    });
+  });
 });
 

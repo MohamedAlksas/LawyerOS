@@ -56,7 +56,9 @@ function rowStatusBadge(row: ImportRowDTO): {
       };
     case 'INVALID':
       return {
-        label: 'غير صالح للمعاينة',
+        label: row.outcomeCode === 'ROW_COMMIT_FAILED' || row.outcomeCode === 'SOURCE_LINK_PAYLOAD_CONFLICT'
+          ? 'فشل عند الاعتماد'
+          : 'غير صالح للمعاينة',
         className: 'bg-[#FDECEA] text-[#A4262C] border-[#F5C2C7]',
         icon: 'warn',
       };
@@ -91,15 +93,24 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
   const [isRollingBack, setIsRollingBack] = useState(false);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [warningMsg, setWarningMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
   const [commitRecoveryNote, setCommitRecoveryNote] = useState<string | null>(null);
   const errorAlertRef = useRef<HTMLDivElement | null>(null);
+  const loadSeqRef = useRef(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (errorMsg && errorAlertRef.current) {
       errorAlertRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   }, [errorMsg]);
+
+  useEffect(() => {
+    return () => {
+      loadAbortRef.current?.abort();
+    };
+  }, []);
 
   const refreshBatchList = async () => {
     try {
@@ -113,37 +124,56 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
     }
   };
 
-  const loadBatchDetail = async (batchId: string) => {
+  const loadBatchDetail = async (batchId: string, opts?: { preserveError?: boolean }) => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
     setIsLoadingBatch(true);
-    setErrorMsg(null);
+    if (!opts?.preserveError) {
+      setErrorMsg(null);
+      setWarningMsg(null);
+    }
     try {
       const res = await fetch(`/api/imports/${encodeURIComponent(batchId)}`, {
         method: 'GET',
         cache: 'no-store',
+        signal: controller.signal,
       });
       const data = (await res.json().catch(() => null)) as {
         success?: boolean;
         batch?: ImportBatchDetailDTO;
         error?: string;
       } | null;
+      if (seq !== loadSeqRef.current) return;
       if (!res.ok || !data?.success || !data.batch) {
-        setErrorMsg(data?.error ?? 'تعذر تحميل تفاصيل دفعة الاستيراد.');
+        if (!opts?.preserveError) {
+          setErrorMsg(data?.error ?? 'تعذر تحميل تفاصيل دفعة الاستيراد.');
+        }
         return;
       }
       setActiveBatch(data.batch);
       setCommitIdempotencyKey(crypto.randomUUID());
       setPartyResolutions({});
       setCommitRecoveryNote(null);
-    } catch {
-      setErrorMsg('تعذر الاتصال بالخادم لتحميل الدفعة.');
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === 'AbortError' || seq !== loadSeqRef.current) {
+        return;
+      }
+      if (!opts?.preserveError) {
+        setErrorMsg('تعذر الاتصال بالخادم لتحميل الدفعة.');
+      }
     } finally {
-      setIsLoadingBatch(false);
+      if (seq === loadSeqRef.current) {
+        setIsLoadingBatch(false);
+      }
     }
   };
 
   const handlePreviewSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
+    setWarningMsg(null);
     setSuccessMsg(null);
     setCommitRecoveryNote(null);
 
@@ -195,6 +225,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
   const executeCommit = async (keyToUse: string) => {
     if (!activeBatch) return;
     setErrorMsg(null);
+    setWarningMsg(null);
     setSuccessMsg(null);
     setCommitRecoveryNote(null);
     setIsCommitting(true);
@@ -230,9 +261,11 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
           } | null;
           if (checkData?.success && checkData.batch) {
             setActiveBatch(checkData.batch);
-            setCommitRecoveryNote(
-              'تم التحقق من الحالة الفعلية المحفوظة في قاعدة البيانات. الصفوف غير المعتمدة لم تُكتب ويمكنك إعادة المحاولة بنفس مفتاح عدم التكرار.'
-            );
+            if (res.status >= 500 || res.status === 409) {
+              setCommitRecoveryNote(
+                'تم التحقق من الحالة الفعلية المحفوظة في قاعدة البيانات. الصفوف غير المعتمدة لم تُكتب ويمكنك إعادة المحاولة بنفس مفتاح عدم التكرار.'
+              );
+            }
           }
         }
         await refreshBatchList();
@@ -240,7 +273,15 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
       }
 
       setActiveBatch(data.batch);
-      setSuccessMsg('تم اعتماد الدفعة وتوثيق نتائج كل صف بنجاح.');
+      if (data.batch.status === 'FAILED') {
+        setErrorMsg('فشل اعتماد الدفعة؛ راجع أخطاء الصفوف أدناه قبل إعادة المحاولة.');
+      } else if (data.batch.status === 'PARTIALLY_COMMITTED') {
+        setWarningMsg(
+          'تم اعتماد جزء من الدفعة فقط مع تعذر اعتماد أو تخطي صفوف أخرى؛ راجع تفاصيل الصفوف أدناه.'
+        );
+      } else {
+        setSuccessMsg('تم اعتماد الدفعة وتوثيق نتائج كل صف بنجاح.');
+      }
       setCommitIdempotencyKey(crypto.randomUUID());
       await refreshBatchList();
     } catch {
@@ -272,6 +313,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
     e.preventDefault();
     if (!activeBatch) return;
     setErrorMsg(null);
+    setWarningMsg(null);
     setSuccessMsg(null);
     setIsRollingBack(true);
 
@@ -289,7 +331,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
 
       if (!res.ok || !data?.success || !data.batch) {
         setErrorMsg(data?.error ?? 'تعذر التراجع عن الدفعة.');
-        await loadBatchDetail(activeBatch.id);
+        await loadBatchDetail(activeBatch.id, { preserveError: true });
         return;
       }
 
@@ -350,6 +392,17 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
             <p className="font-bold">{errorMsg}</p>
             {commitRecoveryNote && <p data-testid="import-recovery-note">{commitRecoveryNote}</p>}
           </div>
+        </div>
+      )}
+
+      {warningMsg && (
+        <div
+          role="status"
+          data-testid="import-partial-alert"
+          className="bg-[#FEF7E0] border border-[#F6D365] text-[#8A5A00] rounded-[6px] p-4 flex items-start gap-2.5 text-sm font-medium"
+        >
+          <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
+          <span>{warningMsg}</span>
         </div>
       )}
 
@@ -423,6 +476,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
           <div>
             <button
               type="button"
+              aria-expanded={showMapping}
               onClick={() => setShowMapping((v) => !v)}
               className="text-sm font-medium text-[#14566B] hover:underline min-h-[44px] px-2 focus:outline-none focus:ring-2 focus:ring-[#14566B] rounded-[4px]"
             >
@@ -482,7 +536,11 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
               </h2>
               <p className="text-xs text-[#4D606A] mt-1">
                 النطاق: <bdi dir="ltr">{activeBatch.sourceNamespace}</bdi> | الحالة:{' '}
-                <strong data-testid="import-batch-status">{batchStatusLabel(activeBatch.status)}</strong>
+                <strong data-testid="import-batch-status">
+                  {activeBatch.rolledBackAt
+                    ? `تم التراجع عنها (${batchStatusLabel(activeBatch.status)})`
+                    : batchStatusLabel(activeBatch.status)}
+                </strong>
               </p>
             </div>
             <button
@@ -496,6 +554,28 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
               <span>تحديث الحالة الفعلية</span>
             </button>
           </div>
+
+          {activeBatch.status === 'PARTIALLY_COMMITTED' && hasPendingRows && !isBatchExpiredOrRolledBack && (
+            <div
+              role="status"
+              data-testid="import-partially-committed-banner"
+              className="p-3 bg-[#FFF8E1] border border-[#F2D58A] text-[#8A5A00] rounded-[6px] text-sm space-y-1"
+            >
+              <p className="font-bold">
+                الدفعة معتمدة جزئياً: تم حفظ {activeBatch.committedRows} صفوف معتمدة وتخطي {activeBatch.skippedRows} صفوف، ولا يزال هناك {activeBatch.rows.filter((r) => r.status === 'PENDING').length} صف/صفوف قيد الانتظار.
+              </p>
+              <p className="text-xs">
+                تبقى الصفوف المعتمدة محفوظة بأمان. يمكنك استكمال مراجعة الصفوف المتبقية وتأكيد اعتمادها قبل انتهاء صلاحية الدفعة
+                {activeBatch.expiresAt ? (
+                  <>
+                    {' '}
+                    (<bdi dir="ltr">{new Date(activeBatch.expiresAt).toLocaleString('ar-EG')}</bdi>)
+                  </>
+                ) : null}
+                .
+              </p>
+            </div>
+          )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-center">
             <div className="p-3 bg-[#F8FAFB] rounded-[6px] border border-[#E5ECEF]">
@@ -597,9 +677,13 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                       {row.transformations.map((t, i) => (
                         <span key={i} className="inline-flex items-center gap-1 me-3 whitespace-nowrap">
                           <bdi dir="ltr">{t.field}</bdi>:{' '}
-                          <bdi dir="ltr" className="whitespace-nowrap">
-                            {t.originalValue || '(فارغ)'}
-                          </bdi>{' '}
+                          {t.originalValue ? (
+                            <bdi dir="ltr" className="whitespace-nowrap">
+                              {t.originalValue}
+                            </bdi>
+                          ) : (
+                            <span>(فارغ)</span>
+                          )}{' '}
                           ←{' '}
                           <bdi dir="ltr" className="whitespace-nowrap">
                             {t.normalizedValue}
@@ -629,14 +713,20 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                   )}
 
                   {row.status === 'PENDING' &&
-                    row.similarPartyCandidates &&
-                    row.similarPartyCandidates.length > 0 && (
+                    ((row.similarPartyCandidates?.length ?? 0) > 0 ||
+                      row.warnings.some((w) => w.code === 'SAME_BATCH_SHARED_CLIENT_INFO')) && (
                       <div
                         data-testid={`similar-party-box-${row.rowNumber}`}
                         className="p-3 bg-[#FFF8E1] border border-[#F2D58A] rounded space-y-2 text-xs"
                       >
                         <p className="font-bold text-[#8A5A00]">
-                          تم العثور على أطراف مشابهة — يرجى اختيار الإجراء يدوياً (لا يوجد دمج تلقائي):
+                          {row.warnings.some((w) => w.code === 'SAME_BATCH_SHARED_CLIENT_INFO') &&
+                          !(row.similarPartyCandidates?.length ?? 0)
+                            ? 'تطابق اسم أو هاتف الموكل مع صف آخر في نفس الدفعة — يلزم اختيار الإجراء يدوياً:'
+                            : 'تم العثور على أطراف مشابهة — يرجى اختيار الإجراء يدوياً:'}
+                        </p>
+                        <p className="text-[#7A4A00] leading-relaxed">
+                          لا يقوم LawOffice OS بدمج أو تخمين هوية الموكل من تكرار الاسم أو رقم الهاتف؛ يجب تحديد «إنشاء طرف جديد» أو «ربط بطرف قائم» صراحةً قبل الاعتماد.
                         </p>
                         <div className="flex flex-col gap-2">
                           <label className="inline-flex items-center gap-2 min-h-[44px] cursor-pointer">
@@ -654,7 +744,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                             />
                             <span>إنشاء طرف جديد مستقل بهذا الاسم</span>
                           </label>
-                          {row.similarPartyCandidates.map((cand) => (
+                          {(row.similarPartyCandidates ?? []).map((cand) => (
                             <label
                               key={cand.partyId}
                               className="inline-flex items-center gap-2 min-h-[44px] cursor-pointer"
@@ -762,12 +852,29 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
             >
               <h3 className="text-sm font-bold text-[#172A35]">حدود التراجع عن الدفعة</h3>
               <p className="text-sm text-[#4D606A]">{activeBatch.rollbackInspection.summaryMessage}</p>
+              {!activeBatch.rollbackInspection.canRollback &&
+                activeBatch.rollbackInspection.blockers.length > 0 && (
+                  <ul className="space-y-1 text-xs text-[#A4262C] bg-[#FDECEA] p-3 rounded border border-[#F5C2C7]">
+                    {activeBatch.rollbackInspection.blockers.map((blocker, idx) => (
+                      <li key={`${blocker.entityId}-${idx}`} className="flex items-center justify-between gap-2">
+                        <span>{blocker.message}</span>
+                        {blocker.entityType === 'MATTER' && (
+                          <Link href={`/matters/${blocker.entityId}`} className="underline font-bold shrink-0">
+                            عرض الملف
+                          </Link>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
               {activeBatch.rollbackInspection.canRollback && (
                 <form onSubmit={handleRollback} className="flex flex-col sm:flex-row gap-2">
                   <input
                     type="text"
                     required
                     minLength={3}
+                    maxLength={300}
+                    aria-label="سبب التراجع أو إلغاء المسودة"
                     value={rollbackReason}
                     onChange={(e) => setRollbackReason(e.target.value)}
                     placeholder="سبب التراجع أو إلغاء المسودة..."
@@ -813,7 +920,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                     </span>
                   </div>
                   <div className="text-xs text-[#4D606A]">
-                    {batchStatusLabel(b.status)} | الإجمالي: {b.totalRows} | معتمدة: {b.committedRows} | أخطاء:{' '}
+                    {b.rolledBackAt ? `تم التراجع عنها (${batchStatusLabel(b.status)})` : batchStatusLabel(b.status)} | الإجمالي: {b.totalRows} | معتمدة: {b.committedRows} | أخطاء:{' '}
                     {b.invalidRows}
                   </div>
                 </div>

@@ -35,9 +35,9 @@ export async function POST(
       approvalMode: body.approvalMode as ImportApprovalModeValue,
       idempotencyKey: body.idempotencyKey,
       partyResolutions:
-        body.partyResolutions && typeof body.partyResolutions === 'object' && !Array.isArray(body.partyResolutions)
-          ? (body.partyResolutions as Record<string, PartyResolutionChoice>)
-          : undefined,
+        body.partyResolutions === undefined
+          ? undefined
+          : (body.partyResolutions as Record<string, PartyResolutionChoice>),
     });
 
     return NextResponse.json(

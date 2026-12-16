@@ -311,6 +311,7 @@ export async function enqueueMissingSourceReminderJobsBatch(
   }
 
   const jobsToCreate: Prisma.JobRunCreateManyInput[] = [];
+  const sourceIdsToCancelFailed = new Set<string>();
   for (const item of eligibleItems) {
     if (activeSourceIds.has(item.sourceId)) continue;
 
@@ -361,6 +362,10 @@ export async function enqueueMissingSourceReminderJobsBatch(
     const pendingRules = deliveredKeys
       ? rules.filter((rule) => !deliveredKeys.has(`offset_${rule.dayOffset}`))
       : rules;
+    if (pendingRules.length === 0) {
+      sourceIdsToCancelFailed.add(item.sourceId);
+      continue;
+    }
     const selected = selectNextScheduledReminderRule(
       item.eventDateYmd,
       pendingRules,
@@ -368,6 +373,8 @@ export async function enqueueMissingSourceReminderJobsBatch(
       { allowElapsedFallback: false }
     );
     if (!selected) continue;
+
+    sourceIdsToCancelFailed.add(item.sourceId);
 
     const earliestInstant = selected.instant;
 
@@ -396,6 +403,23 @@ export async function enqueueMissingSourceReminderJobsBatch(
       payload: jobPayload,
     });
     activeSourceIds.add(item.sourceId);
+  }
+
+  if (sourceIdsToCancelFailed.size > 0) {
+    await tx.jobRun.updateMany({
+      where: {
+        jobType: 'REMINDER_DELIVERY',
+        sourceType,
+        sourceId: { in: Array.from(sourceIdsToCancelFailed) },
+        status: 'FAILED',
+      },
+      data: {
+        status: 'CANCELLED',
+        completedAt: new Date(),
+        leaseUntil: null,
+        lockedBy: null,
+      },
+    });
   }
 
   if (jobsToCreate.length > 0) {

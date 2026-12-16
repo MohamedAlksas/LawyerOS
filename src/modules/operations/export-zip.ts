@@ -1,16 +1,21 @@
 import crypto from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
-import { strToU8, zipSync } from 'fflate';
+import { strToU8, zip } from 'fflate';
 import { formatEgpPiastres, piastresToEgpDecimalString } from '@/lib/egp-money';
 import { authorizeDownload } from '@/modules/documents/document-service';
 import { createLocalDocumentStorage } from '@/modules/documents/document-storage';
 import type { Actor } from '@/modules/identity/types';
 import { buildCsvDocument } from './export-csv';
-import type { MatterArchiveZipData } from './export-types';
+import { ExportValidationError, type MatterArchiveZipData } from './export-types';
 import { renderHtmlToPdfBuffer } from './pdf-renderer';
 import { renderPrintHtmlDocument } from './print-templates';
 
+export const MAX_MATTER_ARCHIVE_BYTES = 200 * 1024 * 1024;
+const OVERSIZED_ARCHIVE_MESSAGE_AR =
+  'تجاوز الحجم الإجمالي لأرشيف القضية الحد الأقصى المسموح به (200 ميجابايت). يرجى تحميل المستندات الكبيرة بشكل فردي أو تحديد مجموعة جزئية من المستندات ضمن الحد المسموح.';
+const PRECOMPRESSED_EXT_RE = /\.(pdf|jpe?g|png|webp|zip|gz)$/i;
 const WINDOWS_RESERVED_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i;
+const BIDI_AND_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u061c\u202a-\u202e\u2066-\u2069<>:"|?*]/g;
 
 /**
  * Sanitizes a filename for safe inclusion inside a ZIP archive.
@@ -20,7 +25,7 @@ const WINDOWS_RESERVED_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|$)/i;
 export function sanitizeZipFileName(rawName: string, fallbackBase = 'document'): string {
   const baseOnly = rawName.split(/[/\\]/).pop() ?? '';
   let cleaned = baseOnly
-    .replace(/[\u0000-\u001f\u007f<>:"|?*]/g, '_')
+    .replace(BIDI_AND_CONTROL_RE, '_')
     .replace(/\s+/g, ' ')
     .trim();
 
@@ -42,6 +47,10 @@ export function sanitizeZipFileName(rawName: string, fallbackBase = 'document'):
       cleaned = `${cleaned.slice(0, 120 - ext.length)}${ext}`;
     } else {
       cleaned = cleaned.slice(0, 120);
+    }
+    cleaned = cleaned.replace(/[.\s]+$/, '');
+    if (!cleaned || cleaned === '.' || cleaned === '..') {
+      cleaned = fallbackBase;
     }
   }
 
@@ -65,6 +74,13 @@ export interface ZipManifest {
   generatedByName: string;
   generatedAtIso: string;
   nonBackupDisclaimer: string;
+  coverage: {
+    isCompleteArchive: boolean;
+    includedDocumentCount: number;
+    totalReadyDocumentCount: number;
+    unavailableDocumentsCount: number;
+    selectedDocumentIds: string[] | null;
+  };
   truncationWarnings?: string[];
   entries: ZipManifestEntry[];
 }
@@ -77,18 +93,43 @@ export async function buildMatterArchiveZipBuffer(params: {
   requestId?: string | null;
 }): Promise<Buffer> {
   const { actor, data, prisma, documentsStorageRoot, requestId } = params;
-  const archiveFiles: Record<string, Uint8Array> = {};
+  const archiveFiles: Record<string, Uint8Array | [Uint8Array, { level: 0 | 6 }]> = {};
   const manifestEntries: ZipManifestEntry[] = [];
+  let cumulativeBytes = 0;
+
+  const usedPaths = new Set<string>();
+  const ensureUniquePath = (candidatePath: string): string => {
+    if (!usedPaths.has(candidatePath)) {
+      usedPaths.add(candidatePath);
+      return candidatePath;
+    }
+    const dotIdx = candidatePath.lastIndexOf('.');
+    const base = dotIdx > 0 ? candidatePath.slice(0, dotIdx) : candidatePath;
+    const ext = dotIdx > 0 ? candidatePath.slice(dotIdx) : '';
+    let suffix = 2;
+    while (usedPaths.has(`${base}-${suffix}${ext}`)) {
+      suffix++;
+    }
+    const unique = `${base}-${suffix}${ext}`;
+    usedPaths.add(unique);
+    return unique;
+  };
 
   const addEntry = (
     entryPath: string,
     bytes: Uint8Array,
     extra?: { documentId?: string; title?: string }
   ) => {
+    cumulativeBytes += bytes.byteLength;
+    if (cumulativeBytes > MAX_MATTER_ARCHIVE_BYTES) {
+      throw new ExportValidationError(OVERSIZED_ARCHIVE_MESSAGE_AR);
+    }
+    const uniquePath = ensureUniquePath(entryPath);
     const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
-    archiveFiles[entryPath] = buf;
+    const level: 0 | 6 = PRECOMPRESSED_EXT_RE.test(uniquePath) ? 0 : 6;
+    archiveFiles[uniquePath] = [buf, { level }];
     manifestEntries.push({
-      path: entryPath,
+      path: uniquePath,
       sizeBytes: buf.byteLength,
       sha256: crypto.createHash('sha256').update(buf).digest('hex'),
       ...(extra?.documentId ? { documentId: extra.documentId } : {}),
@@ -157,6 +198,9 @@ export async function buildMatterArchiveZipBuffer(params: {
   // 4. Authorized READY documents belonging ONLY to this matter
   let docIndex = 1;
   for (const doc of data.readyDocuments) {
+    if (cumulativeBytes + doc.sizeBytes > MAX_MATTER_ARCHIVE_BYTES) {
+      throw new ExportValidationError(OVERSIZED_ARCHIVE_MESSAGE_AR);
+    }
     const downloaded = await authorizeDownload(actor, doc.documentId, doc.versionId, {
       prismaOverride: prisma,
       storage: documentsStorageRoot ? createLocalDocumentStorage(documentsStorageRoot) : undefined,
@@ -194,13 +238,32 @@ export async function buildMatterArchiveZipBuffer(params: {
     generatedAtIso: data.meta.generatedAtIso,
     nonBackupDisclaimer:
       'أرشيف تصدير خاص للقضية — لا يُعد نسخة احتياطية كاملة للنظام.',
+    coverage: {
+      isCompleteArchive:
+        !data.isPartialSelection &&
+        data.unavailableDocumentsCount === 0 &&
+        docIndex - 1 === data.totalReadyDocumentsCount,
+      includedDocumentCount: docIndex - 1,
+      totalReadyDocumentCount: data.totalReadyDocumentsCount,
+      unavailableDocumentsCount: data.unavailableDocumentsCount,
+      selectedDocumentIds: data.selectedDocumentIds,
+    },
     ...(data.summary.truncationWarnings?.length
       ? { truncationWarnings: data.summary.truncationWarnings }
       : {}),
     entries: manifestEntries,
   };
-  archiveFiles['manifest.json'] = strToU8(JSON.stringify(manifest, null, 2));
+  const manifestBytes = strToU8(JSON.stringify(manifest, null, 2));
+  if (cumulativeBytes + manifestBytes.byteLength > MAX_MATTER_ARCHIVE_BYTES) {
+    throw new ExportValidationError(OVERSIZED_ARCHIVE_MESSAGE_AR);
+  }
+  archiveFiles['manifest.json'] = manifestBytes;
 
-  const zipped = zipSync(archiveFiles, { level: 6 });
-  return Buffer.from(zipped);
+  const zipped = await new Promise<Uint8Array>((resolve, reject) => {
+    zip(archiveFiles, (err, data) => {
+      if (err) reject(err);
+      else resolve(data);
+    });
+  });
+  return Buffer.from(zipped.buffer, zipped.byteOffset, zipped.byteLength);
 }

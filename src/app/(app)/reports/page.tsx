@@ -70,7 +70,7 @@ export default async function ReportsPage({ searchParams }: ReportsPageProps) {
 
   const [mattersBase, courtsBase, partiesBase, receiptsBase, initialJobs] = await Promise.all([
     prisma.matter.findMany({
-      where: { archivedAt: null },
+      where: { archivedAt: null, status: { not: 'ARCHIVED' } },
       orderBy: [{ updatedAt: 'desc' }],
       take: 100,
       select: { id: true, fileCode: true, title: true },

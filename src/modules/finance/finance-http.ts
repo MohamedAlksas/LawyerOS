@@ -23,6 +23,7 @@ export function statusFromFinanceErrorCode(code: string | undefined): number {
   }
   if (
     [
+      'CONFLICT',
       'CONCURRENCY_CONFLICT',
       'IDEMPOTENCY_PAYLOAD_MISMATCH',
       'IDEMPOTENCY_CONCURRENT_CONFLICT',

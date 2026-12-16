@@ -292,7 +292,7 @@ function isValidPartyPreviousKeysFormat(raw: string): boolean {
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
       const cleanId = k.trim();
       if (
-        !cleanId ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(cleanId) ||
         seenIds.has(cleanId) ||
         typeof v !== 'string' ||
         !v.trim() ||
@@ -315,7 +315,12 @@ function isValidPartyPreviousKeysFormat(raw: string): boolean {
     }
     const cleanId = entry.slice(0, colonIdx).trim();
     const keyVal = entry.slice(colonIdx + 1).trim();
-    if (!cleanId || !keyVal || seenIds.has(cleanId) || !isValidPartyIdentityKeyFormat(keyVal)) {
+    if (
+      !/^[A-Za-z0-9_-]{1,64}$/.test(cleanId) ||
+      !keyVal ||
+      seenIds.has(cleanId) ||
+      !isValidPartyIdentityKeyFormat(keyVal)
+    ) {
       return false;
     }
     seenIds.add(cleanId);

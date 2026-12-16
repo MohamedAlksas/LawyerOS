@@ -31,7 +31,9 @@ import {
 } from '@/modules/documents/document-types';
 import {
   DeadlineDTO,
+  DeadlineListPageDTO,
   DeadlineStatus,
+  DeadlineTabCountsDTO,
   CreateDeadlineInput,
   UpdateDeadlineDraftInput,
   ConfirmDeadlineInput,
@@ -245,8 +247,12 @@ interface DeadlineAcknowledgment {
   confirmedAt: string | null;
   confirmedById: string | null;
   confirmedByName?: string | null;
+  dateChangeReason?: string | null;
+  completionDescription?: string | null;
   completedDate: string | null;
   completedAt: string | null;
+  completedById?: string | null;
+  cancellationReason?: string | null;
   cancelledAt: string | null;
   updatedAt: string;
 }
@@ -261,8 +267,12 @@ function buildDeadlineAck(dto: DeadlineDTO): DeadlineAcknowledgment {
     confirmedAt: dto.confirmedAt,
     confirmedById: dto.confirmedById,
     confirmedByName: dto.confirmedByName,
+    dateChangeReason: dto.dateChangeReason,
+    completionDescription: dto.completionDescription,
     completedDate: dto.completedDate,
     completedAt: dto.completedAt,
+    completedById: dto.completedById,
+    cancellationReason: dto.cancellationReason,
     cancelledAt: dto.cancelledAt,
     updatedAt: dto.updatedAt,
   };
@@ -302,8 +312,27 @@ async function replayDeadline(
     confirmedById: ack.confirmedById,
     confirmedByName: ackConfirmedByName,
     reviewedByName: ackConfirmedByName,
+    dateChangeReason: ack.dateChangeReason !== undefined ? ack.dateChangeReason : null,
+    completionDescription:
+      ack.completionDescription !== undefined
+        ? ack.completionDescription
+        : ack.status === 'COMPLETED'
+          ? baseDto.completionDescription
+          : null,
     completedDate: ack.completedDate,
     completedAt: ack.completedAt,
+    completedById:
+      ack.completedById !== undefined
+        ? ack.completedById
+        : ack.status === 'COMPLETED'
+          ? baseDto.completedById
+          : null,
+    cancellationReason:
+      ack.cancellationReason !== undefined
+        ? ack.cancellationReason
+        : ack.status === 'CANCELLED'
+          ? baseDto.cancellationReason
+          : null,
     cancelledAt: ack.cancelledAt,
     updatedAt: ack.updatedAt,
   };
@@ -751,6 +780,11 @@ export async function updateDeadlineDraft(
             hearingId: null,
             status: { in: ['OPEN', 'IN_PROGRESS'] },
             OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
+            AND: [
+              input.proceedingId === null
+                ? { proceedingId: { not: null } }
+                : { OR: [{ proceedingId: null }, { proceedingId: { not: input.proceedingId } }] },
+            ],
           },
           select: { id: true, version: true, proceedingId: true },
           orderBy: { id: 'asc' },
@@ -1275,18 +1309,14 @@ export async function getDeadline(
   );
 }
 
-export async function listDeadlines(
-  actor: Actor,
-  rawParams: ListDeadlinesParams = {},
-  opts?: { now?: Date }
-): Promise<DeadlineDTO[]> {
-  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
-  const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+const DEADLINE_LIST_ORDER_BY: Prisma.DeadlineOrderByWithRelationInput[] = [
+  { dueDate: { sort: 'asc', nulls: 'last' } },
+  { dueTime: { sort: 'asc', nulls: 'last' } },
+  { createdAt: 'asc' },
+  { id: 'asc' },
+];
 
-  const params = parseOrThrow(listDeadlinesSchema, rawParams, 'معاملات تصفية المواعيد غير صالحة.');
-  const cairoToday = getCairoTodayDateString(opts?.now);
-  const todayUtc = parseCalendarDateToUtcDate(cairoToday)!;
-
+function buildDeadlineBaseWhere(params: ListDeadlinesParams): Prisma.DeadlineWhereInput {
   const where: Prisma.DeadlineWhereInput = {};
   if (params.matterId) where.matterId = params.matterId;
   if (params.proceedingId) where.proceedingId = params.proceedingId;
@@ -1295,6 +1325,36 @@ export async function listDeadlines(
     where.matter = { archivedAt: null, status: { not: 'ARCHIVED' } };
     if (!params.proceedingId) {
       where.OR = [{ proceedingId: null }, { proceeding: { archivedAt: null } }];
+    }
+  }
+
+  return where;
+}
+
+function buildDeadlineWhere(
+  baseWhere: Prisma.DeadlineWhereInput,
+  params: ListDeadlinesParams,
+  todayUtc: Date
+): { where: Prisma.DeadlineWhereInput; impossible: boolean } {
+  const filters: Prisma.DeadlineWhereInput[] = [baseWhere];
+
+  if (params.tab !== undefined) {
+    switch (params.tab) {
+      case 'DRAFT':
+        filters.push({ status: 'DRAFT' });
+        break;
+      case 'CONFIRMED':
+        filters.push({ status: 'CONFIRMED' });
+        break;
+      case 'OVERDUE':
+        filters.push({ status: 'CONFIRMED', dueDate: { lt: todayUtc } });
+        break;
+      case 'CLOSED':
+        filters.push({ status: { in: ['COMPLETED', 'CANCELLED'] } });
+        break;
+      case 'ALL':
+      default:
+        break;
     }
   }
 
@@ -1307,30 +1367,38 @@ export async function listDeadlines(
   }
   if (params.overdueOnly) {
     requiredStatuses.push('CONFIRMED');
-    where.dueDate = { lt: todayUtc };
+    filters.push({ dueDate: { lt: todayUtc } });
   }
 
   if (requiredStatuses.length > 0) {
     const distinctStatuses = Array.from(new Set(requiredStatuses));
     if (distinctStatuses.length > 1) {
-      return [];
+      return { where: baseWhere, impossible: true };
     }
-    where.status = distinctStatuses[0];
-  } else if (!params.includeClosed) {
-    where.status = { in: ['DRAFT', 'CONFIRMED'] };
+    const targetStatus = distinctStatuses[0];
+    if (params.tab === 'DRAFT' && targetStatus !== 'DRAFT') return { where: baseWhere, impossible: true };
+    if ((params.tab === 'CONFIRMED' || params.tab === 'OVERDUE') && targetStatus !== 'CONFIRMED') {
+      return { where: baseWhere, impossible: true };
+    }
+    if (params.tab === 'CLOSED' && targetStatus !== 'COMPLETED' && targetStatus !== 'CANCELLED') {
+      return { where: baseWhere, impossible: true };
+    }
+    filters.push({ status: targetStatus });
+  } else if (params.tab === undefined && !params.includeClosed) {
+    filters.push({ status: { in: ['DRAFT', 'CONFIRMED'] } });
   }
 
-  const limit = params.limit ?? 100;
-  const page = params.page ?? 1;
+  return {
+    where: filters.length === 1 ? baseWhere : { AND: filters },
+    impossible: false,
+  };
+}
 
-  const rows = (await prisma.deadline.findMany({
-    where,
-    include: getDeadlineRelationsInclude(canReadDocuments),
-    orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
-    skip: (page - 1) * limit,
-    take: limit,
-  })) as unknown as DeadlineWithRelations[];
-
+async function hydrateDeadlineDTOs(
+  rows: DeadlineWithRelations[],
+  cairoToday: string,
+  canReadDocuments: boolean
+): Promise<DeadlineDTO[]> {
   if (rows.length === 0) return [];
 
   const pendingCounts = await prisma.jobRun.groupBy({
@@ -1348,4 +1416,107 @@ export async function listDeadlines(
   return rows.map((row) =>
     mapDeadlineToDTO(row, pendingMap.get(row.id) ?? 0, cairoToday, canReadDocuments)
   );
+}
+
+export async function listDeadlines(
+  actor: Actor,
+  rawParams: ListDeadlinesParams = {},
+  opts?: { now?: Date }
+): Promise<DeadlineDTO[]> {
+  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+
+  const params = parseOrThrow(listDeadlinesSchema, rawParams, 'معاملات تصفية المواعيد غير صالحة.');
+  const cairoToday = getCairoTodayDateString(opts?.now);
+  const todayUtc = parseCalendarDateToUtcDate(cairoToday)!;
+
+  const baseWhere = buildDeadlineBaseWhere(params);
+  const { where, impossible } = buildDeadlineWhere(baseWhere, params, todayUtc);
+  if (impossible) return [];
+
+  const limit = params.limit ?? 100;
+  const page = params.page ?? 1;
+
+  const rows = (await prisma.deadline.findMany({
+    where,
+    include: getDeadlineRelationsInclude(canReadDocuments),
+    orderBy: DEADLINE_LIST_ORDER_BY,
+    skip: (page - 1) * limit,
+    take: limit,
+  })) as unknown as DeadlineWithRelations[];
+
+  return hydrateDeadlineDTOs(rows, cairoToday, canReadDocuments);
+}
+
+export async function listDeadlinesPage(
+  actor: Actor,
+  rawParams: ListDeadlinesParams = {},
+  opts?: { now?: Date }
+): Promise<DeadlineListPageDTO> {
+  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+
+  const params = parseOrThrow(listDeadlinesSchema, rawParams, 'معاملات تصفية المواعيد غير صالحة.');
+  const cairoToday = getCairoTodayDateString(opts?.now);
+  const todayUtc = parseCalendarDateToUtcDate(cairoToday)!;
+
+  const baseWhere = buildDeadlineBaseWhere(params);
+  const { where, impossible } = buildDeadlineWhere(baseWhere, params, todayUtc);
+
+  const limit = params.limit ?? 50;
+  const requestedPage = params.page ?? 1;
+
+  const [all, draft, confirmed, overdue, closed, total] = await Promise.all([
+    prisma.deadline.count({ where: baseWhere }),
+    prisma.deadline.count({ where: { AND: [baseWhere, { status: 'DRAFT' }] } }),
+    prisma.deadline.count({ where: { AND: [baseWhere, { status: 'CONFIRMED' }] } }),
+    prisma.deadline.count({
+      where: { AND: [baseWhere, { status: 'CONFIRMED', dueDate: { lt: todayUtc } }] },
+    }),
+    prisma.deadline.count({
+      where: { AND: [baseWhere, { status: { in: ['COMPLETED', 'CANCELLED'] } }] },
+    }),
+    impossible ? Promise.resolve(0) : prisma.deadline.count({ where }),
+  ]);
+
+  const counts: DeadlineTabCountsDTO = {
+    all,
+    draft,
+    confirmed,
+    overdue,
+    closed,
+  };
+
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.min(requestedPage, totalPages);
+
+  if (impossible || total === 0) {
+    return {
+      items: [],
+      total,
+      page,
+      limit,
+      totalPages,
+      counts,
+    };
+  }
+
+  const rows = (await prisma.deadline.findMany({
+    where,
+    include: getDeadlineRelationsInclude(canReadDocuments),
+    orderBy: DEADLINE_LIST_ORDER_BY,
+    skip: (page - 1) * limit,
+    take: limit,
+  })) as unknown as DeadlineWithRelations[];
+
+  const items = await hydrateDeadlineDTOs(rows, cairoToday, canReadDocuments);
+
+  return {
+    items,
+    total,
+    page,
+    limit,
+    totalPages,
+    counts,
+  };
 }

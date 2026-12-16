@@ -624,6 +624,32 @@ describe('T05-01: Party Validation Schemas (Unit)', () => {
         })
       ).toThrowError(ValidationError);
     });
+
+    it('accepts 14-digit Egyptian National ID after stripping BiDi marks and rejects 13-digit', () => {
+      const valid = validateInput(savePartySchema, {
+        kind: 'PERSON',
+        name: 'أحمد محمود',
+        identity: {
+          identificationType: 'NATIONAL_ID',
+          number: '29901011234567\u200F',
+        },
+        idempotencyKey: 'idemp-bidi-nid',
+      });
+      expect(valid.identity?.identificationType).toBe('NATIONAL_ID');
+      expect(valid.identity?.number).toBe('29901011234567\u200F');
+
+      expect(() =>
+        validateInput(savePartySchema, {
+          kind: 'PERSON',
+          name: 'أحمد محمود',
+          identity: {
+            identificationType: 'NATIONAL_ID',
+            number: '2990101123456\u200F',
+          },
+          idempotencyKey: 'idemp-bidi-nid-short',
+        })
+      ).toThrowError(ValidationError);
+    });
   });
 });
 

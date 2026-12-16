@@ -1,6 +1,15 @@
 'use server';
 
+import { revalidatePath } from 'next/cache';
 import { verifyActionSecurity } from '@/modules/identity/action-security';
+
+function safeRevalidatePath(path: string): void {
+  try {
+    revalidatePath(path);
+  } catch {
+    // Ignore outside Next.js request context
+  }
+}
 import { reminderError } from './reminder-errors';
 import {
   listInbox,
@@ -37,7 +46,10 @@ export async function markReminderReadAction(
 ): Promise<ActionResult<InboxItemDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await markReminderRead(actor, input) };
+    const data = await markReminderRead(actor, input);
+    safeRevalidatePath('/inbox');
+    safeRevalidatePath('/today');
+    return { success: true, data };
   } catch (error) {
     return reminderError(error);
   }
@@ -48,7 +60,10 @@ export async function retryFailedReminderJobAction(
 ): Promise<ActionResult<RetryReminderJobResultDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await retryFailedReminderJob(actor, input) };
+    const data = await retryFailedReminderJob(actor, input);
+    safeRevalidatePath('/inbox');
+    safeRevalidatePath('/today');
+    return { success: true, data };
   } catch (error) {
     return reminderError(error);
   }
@@ -68,7 +83,11 @@ export async function updateReminderRuleAction(
 ): Promise<ActionResult<ReminderRuleDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await updateReminderRule(actor, input) };
+    const data = await updateReminderRule(actor, input);
+    safeRevalidatePath('/inbox');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/settings/reference');
+    return { success: true, data };
   } catch (error) {
     return reminderError(error);
   }

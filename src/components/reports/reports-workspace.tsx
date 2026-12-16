@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { formatCairoInstantArabic } from '@/lib/cairo-date';
 import { formatEgpPiastres } from '@/lib/egp-money';
 import type {
@@ -190,9 +191,11 @@ export function ReportsWorkspace({
   };
 
   const [preview, setPreview] = useState<ReportPreviewDTO | null>(null);
+  const [selectedArchiveDocIds, setSelectedArchiveDocIds] = useState<string[] | null>(null);
   const [isPreviewLoading, setIsPreviewLoading] = useState<boolean>(false);
   const [isRequestingExport, setIsRequestingExport] = useState<boolean>(false);
-  const [retryingJobId, setRetryingJobId] = useState<string | null>(null);
+  const [retryingJobIds, setRetryingJobIds] = useState<Set<string>>(() => new Set());
+  const retryingJobIdsRef = useRef<Set<string>>(new Set());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [jobs, setJobs] = useState<ExportJobDTO[]>(initialJobs);
@@ -203,6 +206,41 @@ export function ReportsWorkspace({
     () => REPORT_TYPE_OPTIONS.find((opt) => opt.value === reportType) ?? REPORT_TYPE_OPTIONS[0]!,
     [reportType]
   );
+
+  const archiveSelectionStats = useMemo(() => {
+    if (reportType !== 'MATTER_ARCHIVE_ZIP' || preview?.data.kind !== 'MATTER_ARCHIVE_ZIP') {
+      return null;
+    }
+    const readyDocs = preview.data.readyDocuments;
+    const maxArchiveBytes = preview.data.maxArchiveBytes;
+    const activeIds =
+      selectedArchiveDocIds !== null
+        ? selectedArchiveDocIds
+        : readyDocs.map((d) => d.documentId);
+    const activeSet = new Set(activeIds);
+    const selectedBytes = readyDocs
+      .filter((d) => activeSet.has(d.documentId))
+      .reduce((sum, d) => sum + d.sizeBytes, 0);
+    const isPartialSubset =
+      selectedArchiveDocIds !== null && activeIds.length < readyDocs.length;
+    const isOversized = selectedBytes > maxArchiveBytes;
+    const isEmptySubset =
+      includeDocuments &&
+      readyDocs.length > 0 &&
+      selectedArchiveDocIds !== null &&
+      activeIds.length === 0;
+
+    return {
+      readyDocs,
+      activeIds,
+      activeSet,
+      selectedBytes,
+      maxArchiveBytes,
+      isPartialSubset,
+      isOversized,
+      isEmptySubset,
+    };
+  }, [reportType, preview, selectedArchiveDocIds, includeDocuments]);
 
   const scopePayload = useMemo(() => {
     switch (reportType) {
@@ -215,12 +253,21 @@ export function ReportsWorkspace({
           ...(courtId ? { courtId } : {}),
         };
       case 'MATTER_SUMMARY':
+        return {
+          reportType,
+          ...(matterId ? { matterId } : {}),
+          includeFinancialDetails,
+          includeDocuments,
+        };
       case 'MATTER_ARCHIVE_ZIP':
         return {
           reportType,
           ...(matterId ? { matterId } : {}),
           includeFinancialDetails,
           includeDocuments,
+          ...(archiveSelectionStats?.isPartialSubset && archiveSelectionStats.activeIds.length > 0
+            ? { selectedDocumentIds: archiveSelectionStats.activeIds }
+            : {}),
         };
       case 'ADMINISTRATIVE_RECEIPT':
         return {
@@ -248,15 +295,28 @@ export function ReportsWorkspace({
     receiptId,
     includeFinancialDetails,
     includeDocuments,
+    archiveSelectionStats,
   ]);
 
   const scopeSignature = useMemo(() => JSON.stringify(scopePayload), [scopePayload]);
 
+  const previewAbortRef = useRef<AbortController | null>(null);
+  const refreshGenRef = useRef<number>(0);
+  const [pollStoppedAuth, setPollStoppedAuth] = useState(false);
+
   const refreshJobs = useCallback(async () => {
+    const gen = ++refreshGenRef.current;
     try {
       const res = await fetch('/api/exports?limit=25', { cache: 'no-store' });
       const data = await res.json().catch(() => null);
+      if (gen !== refreshGenRef.current) return;
+      if (isAuthFailureResponse(res, data?.code)) {
+        setPollStoppedAuth(true);
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        return;
+      }
       if (res.ok && data?.success && Array.isArray(data.jobs)) {
+        setPollStoppedAuth(false);
         setJobs(data.jobs);
       }
     } catch {
@@ -265,8 +325,8 @@ export function ReportsWorkspace({
   }, []);
 
   const hasActiveJobs = useMemo(
-    () => jobs.some((j) => j.status === 'QUEUED' || j.status === 'GENERATING'),
-    [jobs]
+    () => !pollStoppedAuth && jobs.some((j) => j.status === 'QUEUED' || j.status === 'GENERATING'),
+    [jobs, pollStoppedAuth]
   );
 
   useEffect(() => {
@@ -277,8 +337,17 @@ export function ReportsWorkspace({
     return () => clearInterval(timer);
   }, [hasActiveJobs, refreshJobs]);
 
+  useEffect(() => {
+    return () => {
+      previewAbortRef.current?.abort();
+    };
+  }, []);
+
   const handlePreview = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
     setErrorMessage(null);
     setStatusMessage(null);
     setIsPreviewLoading(true);
@@ -287,19 +356,30 @@ export function ReportsWorkspace({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(scopePayload),
+        signal: controller.signal,
       });
       const json = await res.json().catch(() => null);
+      if (isAuthFailureResponse(res, json?.code)) {
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        return;
+      }
       if (!res.ok || !json?.success) {
         setPreview(null);
         setErrorMessage(json?.error || 'تعذر تحميل معاينة التقرير.');
         return;
       }
       setPreview(json.preview);
+      setSelectedArchiveDocIds(null);
       setStatusMessage('تم تحديث المعاينة بنجاح.');
-    } catch {
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === 'AbortError') {
+        return;
+      }
       setErrorMessage('تعذر الاتصال بالخادم أثناء تحميل المعاينة.');
     } finally {
-      setIsPreviewLoading(false);
+      if (previewAbortRef.current === controller) {
+        setIsPreviewLoading(false);
+      }
     }
   };
 
@@ -326,12 +406,26 @@ export function ReportsWorkspace({
         }),
       });
       const json = await res.json().catch(() => null);
+      if (isAuthFailureResponse(res, json?.code)) {
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        return;
+      }
       if (!res.ok || !json?.success || !json.job) {
+        if (res.status === 400 || (res.status === 409 && json?.code === 'IDEMPOTENCY_PAYLOAD_MISMATCH')) {
+          pendingKeysRef.current.delete(cacheKey);
+        }
         setErrorMessage(json?.error || 'تعذر إنشاء طلب التصدير.');
         return;
       }
 
       pendingKeysRef.current.delete(cacheKey);
+      setPollStoppedAuth(false);
+      refreshGenRef.current++;
+      setJobs((prev) => {
+        const incoming = json.job as ExportJobDTO;
+        const filtered = prev.filter((j) => j.id !== incoming.id);
+        return [incoming, ...filtered].slice(0, 25);
+      });
       setStatusMessage(`تم إرسال طلب التصدير (${format}) وجاري التجهيز.`);
       await refreshJobs();
     } catch {
@@ -342,24 +436,51 @@ export function ReportsWorkspace({
   };
 
   const handleRetryJob = async (jobId: string) => {
+    if (retryingJobIdsRef.current.has(jobId)) {
+      return;
+    }
+    retryingJobIdsRef.current.add(jobId);
+    setRetryingJobIds((prev) => {
+      const next = new Set(prev);
+      next.add(jobId);
+      return next;
+    });
     setErrorMessage(null);
     setStatusMessage(null);
-    setRetryingJobId(jobId);
     try {
       const res = await fetch(`/api/exports/${encodeURIComponent(jobId)}/retry`, {
         method: 'POST',
       });
       const json = await res.json().catch(() => null);
+      if (isAuthFailureResponse(res, json?.code)) {
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        return;
+      }
       if (!res.ok || !json?.success) {
         setErrorMessage(json?.error || 'تعذر إعادة محاولة التصدير.');
         return;
+      }
+      setPollStoppedAuth(false);
+      if (json?.job) {
+        refreshGenRef.current++;
+        setJobs((prev) => {
+          const incoming = json.job as ExportJobDTO;
+          return prev.some((j) => j.id === incoming.id)
+            ? prev.map((j) => (j.id === incoming.id ? incoming : j))
+            : [incoming, ...prev].slice(0, 25);
+        });
       }
       setStatusMessage('تمت إعادة جدولة طلب التصدير.');
       await refreshJobs();
     } catch {
       setErrorMessage('تعذر الاتصال بالخادم لإعادة المحاولة.');
     } finally {
-      setRetryingJobId(null);
+      retryingJobIdsRef.current.delete(jobId);
+      setRetryingJobIds((prev) => {
+        const next = new Set(prev);
+        next.delete(jobId);
+        return next;
+      });
     }
   };
 
@@ -433,7 +554,9 @@ export function ReportsWorkspace({
                 data-testid={`report-type-${opt.value}`}
                 aria-pressed={active}
                 onClick={() => {
+                  previewAbortRef.current?.abort();
                   setReportType(opt.value);
+                  setSelectedArchiveDocIds(null);
                   setPreview(null);
                   setErrorMessage(null);
                 }}
@@ -488,7 +611,10 @@ export function ReportsWorkspace({
                 <select
                   data-testid="filter-matter-id"
                   value={matterId}
-                  onChange={(e) => setMatterId(e.target.value)}
+                  onChange={(e) => {
+                    setMatterId(e.target.value);
+                    setSelectedArchiveDocIds(null);
+                  }}
                   className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
                   <option value="">— اختر القضية —</option>
@@ -575,7 +701,10 @@ export function ReportsWorkspace({
                 <input
                   type="checkbox"
                   checked={includeDocuments}
-                  onChange={(e) => setIncludeDocuments(e.target.checked)}
+                  onChange={(e) => {
+                    setIncludeDocuments(e.target.checked);
+                    setSelectedArchiveDocIds(null);
+                  }}
                   className="w-4 h-4 accent-[#14566B]"
                 />
                 <span>تضمين قائمة المستندات</span>
@@ -594,19 +723,24 @@ export function ReportsWorkspace({
               <span>{isPreviewLoading ? 'جاري المعاينة...' : 'معاينة التقرير'}</span>
             </button>
 
-            {activeReportConfig.formats.map((fmt) => (
-              <button
-                key={fmt}
-                type="button"
-                data-testid={`export-request-${fmt}`}
-                disabled={isRequestingExport}
-                onClick={() => void handleRequestExport(fmt)}
-                className="px-4 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
-              >
-                <IconPrint className="w-4 h-4" />
-                <span>تصدير {fmt}</span>
-              </button>
-            ))}
+            {activeReportConfig.formats.map((fmt) => {
+              const zipBlocked =
+                fmt === 'ZIP' &&
+                Boolean(archiveSelectionStats?.isOversized || archiveSelectionStats?.isEmptySubset);
+              return (
+                <button
+                  key={fmt}
+                  type="button"
+                  data-testid={`export-request-${fmt}`}
+                  disabled={isRequestingExport || zipBlocked}
+                  onClick={() => void handleRequestExport(fmt)}
+                  className="px-4 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                >
+                  <IconPrint className="w-4 h-4" />
+                  <span>تصدير {fmt}</span>
+                </button>
+              );
+            })}
           </div>
         </form>
       </section>
@@ -633,7 +767,19 @@ export function ReportsWorkspace({
           </div>
 
           {preview.data.kind === 'HEARING_LIST' && (
-            <div className="overflow-x-auto">
+            <div className="space-y-3">
+              {preview.data.truncated && (
+                <div
+                  role="status"
+                  data-testid="hearing-list-truncated-notice"
+                  className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
+                >
+                  تنبيه: تعرض المعاينة وتصدير PDF أول 1,000 جلسة فقط من أصل{' '}
+                  {(preview.data.totalRowCount ?? preview.data.rows.length).toLocaleString('ar-EG')} جلسة مطابقة،
+                  بينما يشمل تصدير CSV كامل الجلسات المصفاة دون اقتطاع.
+                </div>
+              )}
+              <div className="overflow-x-auto">
               <table className="w-full text-sm border-collapse">
                 <thead>
                   <tr className="bg-[#F4F6F7] text-[#172A35]">
@@ -672,6 +818,7 @@ export function ReportsWorkspace({
                   )}
                 </tbody>
               </table>
+              </div>
             </div>
           )}
 
@@ -680,6 +827,22 @@ export function ReportsWorkspace({
               <div className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-sm font-bold">
                 {preview.data.receipt.administrativeNotice}
               </div>
+              {preview.data.receipt.isReversed && (
+                <div className="p-3 bg-red-50 border border-red-300 text-red-900 rounded-[6px] text-sm font-bold">
+                  تنبيه: تم عكس هذا القيد محاسبياً بتاريخ {preview.data.receipt.reversalTransactionDate ?? '—'} — السبب:{' '}
+                  {preview.data.receipt.reversalReason ?? '—'}
+                </div>
+              )}
+              {preview.data.receipt.refundCount > 0 &&
+                BigInt(preview.data.receipt.refundedTotalPiastres || '0') > 0n && (
+                <div className="p-3 bg-amber-50 border border-amber-300 text-amber-950 rounded-[6px] text-sm font-bold">
+                  تنبيه استرداد: تم رد مبلغ{' '}
+                  <bdi dir="ltr">
+                    {formatEgpPiastres(preview.data.receipt.refundedTotalPiastres, { showZeroDecimals: true })}
+                  </bdi>{' '}
+                  من هذا الإيصال ({preview.data.receipt.refundCount} حركة رد).
+                </div>
+              )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
                 <div className="p-3 bg-[#F4F6F7] rounded-[6px]">
                   <div className="text-xs text-[#4D606A]">رقم الإيصال</div>
@@ -753,13 +916,161 @@ export function ReportsWorkspace({
           )}
 
           {preview.data.kind === 'MATTER_ARCHIVE_ZIP' && (
-            <div className="text-sm space-y-2">
-              <div className="font-bold">
-                أرشيف القضية <bdi dir="ltr">{preview.data.summary.matter.fileCode}</bdi>
+            <div className="text-sm space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="font-bold text-[#172A35]">
+                  أرشيف القضية <bdi dir="ltr">{preview.data.summary.matter.fileCode}</bdi>
+                </div>
+                <div className="text-xs text-[#4D606A]">
+                  إجمالي المستندات الجاهزة: {preview.data.totalReadyDocumentsCount}
+                  {preview.data.unavailableDocumentsCount > 0 && (
+                    <span className="mr-2 text-[#7A4A00] font-semibold">
+                      • مستندات غير جاهزة أو مستبعدة: {preview.data.unavailableDocumentsCount}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="text-xs text-[#4D606A]">
-                المستندات الجاهزة المضمنة في الحزمة: {preview.data.readyDocuments.length}
-              </div>
+
+              {(() => {
+                const archiveData = preview.data;
+                const formatMb = (bytes: number) =>
+                  `${(bytes / (1024 * 1024)).toFixed(2)} ميجابايت`;
+                const selectedBytes =
+                  archiveSelectionStats?.selectedBytes ?? archiveData.estimatedDocumentsBytes;
+                const activeSet =
+                  archiveSelectionStats?.activeSet ??
+                  new Set(archiveData.readyDocuments.map((d) => d.documentId));
+                const isOversized = selectedBytes > archiveData.maxArchiveBytes;
+                const isPartial = archiveSelectionStats?.isPartialSubset ?? false;
+
+                return (
+                  <div className="space-y-3">
+                    <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px] flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div>
+                        <span className="font-semibold text-[#172A35]">الحجم المقدر للمستندات المحددة: </span>
+                        <strong className={isOversized ? 'text-[#A4262C]' : 'text-[#14566B]'}>
+                          {formatMb(selectedBytes)}
+                        </strong>
+                        <span className="text-[#4D606A]"> (الحد الأقصى لحزمة ZIP: 200 ميجابايت)</span>
+                      </div>
+
+                      {archiveData.readyDocuments.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            data-testid="archive-select-all-button"
+                            onClick={() => setSelectedArchiveDocIds(null)}
+                            className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                          >
+                            تحديد الكل ({archiveData.readyDocuments.length})
+                          </button>
+                          <button
+                            type="button"
+                            data-testid="archive-deselect-all-button"
+                            onClick={() => setSelectedArchiveDocIds([])}
+                            className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                          >
+                            إلغاء التحديد
+                          </button>
+                        </div>
+                      )}
+                    </div>
+
+                    {isOversized && (
+                      <div
+                        role="alert"
+                        data-testid="archive-size-limit-alert"
+                        className="p-3 bg-red-50 border border-red-300 text-[#A4262C] rounded-[6px] text-xs font-semibold space-y-1"
+                      >
+                        <p>
+                          يتجاوز الحجم المحدد ({formatMb(selectedBytes)}) الحد الأقصى المسموح به لحزمة ZIP وهو 200 ميجابايت.
+                        </p>
+                        <p>
+                          يرجى تقليص عدد المستندات المحددة لتكون دون 200 ميجابايت، أو تحميل الملفات الكبيرة بشكل فردي من الروابط أدناه.
+                        </p>
+                      </div>
+                    )}
+
+                    {isPartial && !isOversized && (
+                      <div
+                        role="status"
+                        data-testid="archive-partial-coverage-notice"
+                        className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
+                      >
+                        تغطية جزئية: سيتم تضمين {activeSet.size} مستنداً فقط من أصل {archiveData.totalReadyDocumentsCount} مستندات جاهزة داخل حزمة ZIP.
+                      </div>
+                    )}
+
+                    {archiveSelectionStats?.isEmptySubset && (
+                      <div
+                        role="alert"
+                        className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
+                      >
+                        لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو ألغِ خيار «تضمين قائمة المستندات».
+                      </div>
+                    )}
+
+                    {archiveData.readyDocuments.length === 0 ? (
+                      <p className="text-xs text-[#4D606A]">لا توجد مستندات جاهزة للتضمين في الحزمة.</p>
+                    ) : (
+                      <ul className="space-y-2" aria-label="قائمة المستندات الجاهزة في الأرشيف">
+                        {archiveData.readyDocuments.map((doc) => {
+                          const isChecked = activeSet.has(doc.documentId);
+                          const downloadHref = `/api/documents/${encodeURIComponent(
+                            doc.documentId
+                          )}/content?versionId=${encodeURIComponent(doc.versionId)}&disposition=attachment`;
+                          return (
+                            <li
+                              key={doc.documentId}
+                              data-testid={`archive-doc-row-${doc.documentId}`}
+                              className="p-3 border border-[#D5DFE3] rounded-[6px] flex flex-wrap items-center justify-between gap-3 bg-[#FAFBFB]"
+                            >
+                              <label className="inline-flex items-center gap-2.5 min-h-[44px] cursor-pointer min-w-0 flex-1">
+                                <input
+                                  type="checkbox"
+                                  data-testid={`archive-doc-checkbox-${doc.documentId}`}
+                                  checked={isChecked}
+                                  onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    setSelectedArchiveDocIds((prev) => {
+                                      const base =
+                                        prev ?? archiveData.readyDocuments.map((d) => d.documentId);
+                                      const nextSet = new Set(base);
+                                      if (checked) {
+                                        nextSet.add(doc.documentId);
+                                      } else {
+                                        nextSet.delete(doc.documentId);
+                                      }
+                                      return Array.from(nextSet);
+                                    });
+                                  }}
+                                  className="w-4 h-4 accent-[#14566B] shrink-0"
+                                />
+                                <div className="min-w-0">
+                                  <div className="font-semibold text-[#172A35] text-sm [overflow-wrap:anywhere]">
+                                    {doc.title}
+                                  </div>
+                                  <div className="text-xs text-[#4D606A]">
+                                    <bdi dir="ltr">{doc.originalFileName}</bdi> • {formatMb(doc.sizeBytes)}
+                                  </div>
+                                </div>
+                              </label>
+
+                              <a
+                                href={downloadHref}
+                                data-testid={`archive-doc-download-${doc.documentId}`}
+                                className="px-3 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#14566B] min-h-[44px] inline-flex items-center justify-center shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                              >
+                                تحميل فردي
+                              </a>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </section>
@@ -845,13 +1156,13 @@ export function ReportsWorkspace({
                       <button
                         type="button"
                         data-testid={`export-retry-button-${job.id}`}
-                        disabled={retryingJobId === job.id}
+                        disabled={retryingJobIds.has(job.id)}
                         onClick={() => void handleRetryJob(job.id)}
                         className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-xs font-bold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                       >
                         <IconRefresh className="w-4 h-4 text-[#14566B]" />
                         <span>
-                          {retryingJobId === job.id ? 'جاري الإعادة...' : 'إعادة المحاولة'}
+                          {retryingJobIds.has(job.id) ? 'جاري الإعادة...' : 'إعادة المحاولة'}
                         </span>
                       </button>
                     )}

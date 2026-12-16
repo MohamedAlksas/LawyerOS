@@ -43,6 +43,13 @@ export async function POST(request: Request) {
     let columnMapping: Partial<Record<ImportTemplateColumn, string>> | undefined;
 
     if (contentType.includes('multipart/form-data')) {
+      const contentLengthHeader = request.headers.get('content-length');
+      if (contentLengthHeader !== null) {
+        const contentLength = Number(contentLengthHeader);
+        if (Number.isFinite(contentLength) && contentLength > MAX_IMPORT_FILE_BYTES + 256 * 1024) {
+          throw new ImportValidationError('حجم ملف CSV يتجاوز الحد الأقصى المسموح به (2 ميجابايت).');
+        }
+      }
       const formData = await request.formData();
       sourceNamespace = String(formData.get('sourceNamespace') ?? '');
       const file = formData.get('file');

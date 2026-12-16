@@ -1,19 +1,25 @@
 'use client';
 
+import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
+
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import {
   createTaskAction,
   updateTaskAction,
   completeTaskAction,
+  reopenTaskAction,
   cancelTaskAction,
 } from '@/modules/productivity/productivity-actions';
 import type {
   ActionResult,
   CreateTaskInput,
   SelectableMatterOptionDTO,
+  TaskFilterMode,
   TaskItemDTO,
+  TaskListPageDTO,
   TaskPriority,
+  TaskTabCountsDTO,
   UpdateTaskInput,
 } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
@@ -37,6 +43,8 @@ import {
 interface TasksViewProps {
   actorId: string;
   initialTasks: TaskItemDTO[];
+  initialTasksMeta?: Omit<TaskListPageDTO, 'items'>;
+  initialFilterMode?: TaskFilterMode;
   selectableMatters: SelectableMatterOptionDTO[];
   initialError?: string;
   lockedMatterId?: string;
@@ -45,11 +53,21 @@ interface TasksViewProps {
   onDataChanged?: () => void;
 }
 
-type TaskFilterMode = 'ACTIVE' | 'OVERDUE' | 'UNDATED' | 'DONE' | 'ALL';
+function computeFallbackTaskCounts(list: TaskItemDTO[]): TaskTabCountsDTO {
+  return {
+    all: list.length,
+    active: list.filter((t) => t.status === 'OPEN' || t.status === 'IN_PROGRESS').length,
+    overdue: list.filter((t) => t.isOverdue).length,
+    undated: list.filter((t) => (t.status === 'OPEN' || t.status === 'IN_PROGRESS') && !t.dueDate).length,
+    done: list.filter((t) => t.status === 'DONE').length,
+  };
+}
 
 export function TasksView({
   actorId,
   initialTasks,
+  initialTasksMeta,
+  initialFilterMode = 'ALL',
   selectableMatters,
   initialError,
   lockedMatterId,
@@ -62,6 +80,13 @@ export function TasksView({
   const createDraft = useFormDraft<CreateTaskInput>(`${actorId}:create-task:${lockedMatterId ?? 'all'}`, scopePath);
 
   const [tasks, setTasks] = useState<TaskItemDTO[]>(initialTasks);
+  const [filterMode, setFilterMode] = useState<TaskFilterMode>(initialFilterMode);
+  const [page, setPage] = useState<number>(initialTasksMeta?.page ?? 1);
+  const [total, setTotal] = useState<number>(initialTasksMeta?.total ?? initialTasks.length);
+  const [totalPages, setTotalPages] = useState<number>(initialTasksMeta?.totalPages ?? 1);
+  const [counts, setCounts] = useState<TaskTabCountsDTO>(
+    () => initialTasksMeta?.counts ?? computeFallbackTaskCounts(initialTasks)
+  );
   const prevInitialTasksRef = useRef(initialTasks);
   useEffect(() => {
     if (prevInitialTasksRef.current !== initialTasks) {
@@ -69,7 +94,6 @@ export function TasksView({
       setTasks(initialTasks);
     }
   }, [initialTasks]);
-  const [filterMode, setFilterMode] = useState<TaskFilterMode>('ALL');
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -221,48 +245,106 @@ export function TasksView({
     };
   }, []);
 
-  const refreshTasks = useCallback(async () => {
-    refreshAbortRef.current?.abort();
-    const controller = new AbortController();
-    refreshAbortRef.current = controller;
-    const seq = ++refreshSeqRef.current;
+  const refreshTasks = useCallback(
+    async (opts?: { filterMode?: TaskFilterMode; page?: number; clampPage?: boolean }) => {
+      const targetFilter = opts?.filterMode ?? filterMode;
+      const targetPage = opts?.page ?? page;
+      refreshAbortRef.current?.abort();
+      const controller = new AbortController();
+      refreshAbortRef.current = controller;
+      const seq = ++refreshSeqRef.current;
 
-    setIsLoading(true);
-    setLoadError(null);
-    try {
-      const sp = new URLSearchParams({ includeCompleted: 'true', limit: '200' });
-      if (lockedMatterId) {
-        sp.set('matterId', lockedMatterId);
+      setIsLoading(true);
+      setLoadError(null);
+      try {
+        const sp = new URLSearchParams({
+          withMeta: 'true',
+          filterMode: targetFilter,
+          page: String(targetPage),
+          limit: '50',
+        });
+        if (lockedMatterId) {
+          sp.set('matterId', lockedMatterId);
+        }
+        const res = await fetch(`/api/tasks?${sp.toString()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const body = (await res.json().catch(() => null)) as ActionResult<TaskListPageDTO> | null;
+        if (
+          isAuthFailureResponse(res, body && !body.success ? body.code : undefined) &&
+          typeof window !== 'undefined'
+        ) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        if (seq !== refreshSeqRef.current) return;
+        if (!res.ok || !body || !body.success) {
+          throw new LocalizedApiError(
+            body && !body.success ? body.error : 'تعذر تحميل قائمة المهام من الخادم.'
+          );
+        }
+
+        let pageData = body.data;
+        if (
+          opts?.clampPage !== false &&
+          pageData.totalPages > 0 &&
+          targetPage > pageData.totalPages
+        ) {
+          const clampedPage = Math.max(1, pageData.totalPages);
+          const clampedSp = new URLSearchParams({
+            withMeta: 'true',
+            filterMode: targetFilter,
+            page: String(clampedPage),
+            limit: '50',
+          });
+          if (lockedMatterId) {
+            clampedSp.set('matterId', lockedMatterId);
+          }
+          const clampedRes = await fetch(`/api/tasks?${clampedSp.toString()}`, {
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          const clampedBody = (await clampedRes
+            .json()
+            .catch(() => null)) as ActionResult<TaskListPageDTO> | null;
+          if (seq !== refreshSeqRef.current) return;
+          if (clampedRes.ok && clampedBody?.success) {
+            pageData = clampedBody.data;
+          }
+        }
+
+        setTasks(pageData.items);
+        setCounts(pageData.counts);
+        setTotal(pageData.total);
+        setPage(pageData.page);
+        setTotalPages(pageData.totalPages);
+        setConflictNotice(null);
+      } catch (err) {
+        if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
+        setLoadError(toLocalizedErrorMessage(err, 'تعذر تحميل قائمة المهام من الخادم.'));
+      } finally {
+        if (refreshAbortRef.current === controller) {
+          refreshAbortRef.current = null;
+        }
+        if (seq === refreshSeqRef.current) {
+          setIsLoading(false);
+        }
       }
-      const res = await fetch(`/api/tasks?${sp.toString()}`, {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const body = (await res.json().catch(() => null)) as ActionResult<TaskItemDTO[]> | null;
-      if (
-        isAuthFailureResponse(res, body && !body.success ? body.code : undefined) &&
-        typeof window !== 'undefined'
-      ) {
-        window.dispatchEvent(new Event('lawoffice:recheck-session'));
-      }
-      if (seq !== refreshSeqRef.current) return;
-      if (!res.ok || !body || !body.success) {
-        throw new Error(body && !body.success ? body.error : 'تعذر تحميل قائمة المهام من الخادم.');
-      }
-      setTasks(body.data);
-      setConflictNotice(null);
-    } catch (err) {
-      if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
-      setLoadError(err instanceof Error ? err.message : 'تعذر تحميل قائمة المهام من الخادم.');
-    } finally {
-      if (refreshAbortRef.current === controller) {
-        refreshAbortRef.current = null;
-      }
-      if (seq === refreshSeqRef.current) {
-        setIsLoading(false);
-      }
-    }
-  }, [lockedMatterId]);
+    },
+    [filterMode, lockedMatterId, page]
+  );
+
+  const handleFilterChange = (nextFilter: TaskFilterMode) => {
+    setFilterMode(nextFilter);
+    setPage(1);
+    void refreshTasks({ filterMode: nextFilter, page: 1 });
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    const bounded = Math.max(1, Math.min(totalPages, nextPage));
+    setPage(bounded);
+    void refreshTasks({ filterMode, page: bounded });
+  };
 
   const openNewTaskModal = () => {
     if (frozenUpdateTaskId) {
@@ -436,6 +518,7 @@ export function TasksView({
         setIsCreateOpen(false);
         setEditingTask(null);
         setStatusNotice('تم تحديث بيانات المهمة بنجاح.');
+        await refreshTasks();
         onDataChanged?.();
         router.refresh();
       } catch {
@@ -494,6 +577,10 @@ export function TasksView({
     setIsSubmittingCreate(true);
     try {
       const res = await createTaskAction(pendingCreateRef.current);
+      if (res.success || (!isAuthRecoveryCode(res.code) && !isUncertainMutationOutcome(res.code))) {
+        pendingCreateRef.current = undefined;
+        createDraft.clear();
+      }
       if (!createDraft.isCurrent()) return;
       if (!res.success) {
         if (isAuthRecoveryCode(res.code)) {
@@ -535,6 +622,7 @@ export function TasksView({
       setTasks((prev) => [res.data, ...prev.filter((t) => t.id !== res.data.id)]);
       setIsCreateOpen(false);
       setStatusNotice('تم حفظ المهمة بنجاح.');
+      await refreshTasks();
       onDataChanged?.();
       router.refresh();
     } catch {
@@ -587,11 +675,63 @@ export function TasksView({
       setUncertainCompleteTaskIds((prev) => prev.filter((id) => id !== task.id));
       setTasks((prev) => prev.map((t) => (t.id === res.data.id ? res.data : t)));
       setStatusNotice('تم تسجيل إتمام المهمة (دون تغيير حالة أي موعد قانوني مرتبط).');
+      await refreshTasks();
       onDataChanged?.();
       router.refresh();
     } catch {
       setUncertainCompleteTaskIds((prev) => (prev.includes(task.id) ? prev : [...prev, task.id]));
       setActionError('تعذر الاتصال بالخادم لتأكيد إتمام المهمة. يمكنك إعادة المحاولة بأمان.');
+    } finally {
+      mutatingTaskRef.current = false;
+      setMutatingTaskId(null);
+    }
+  };
+
+  const handleReopenTask = async (task: TaskItemDTO) => {
+    if (mutatingTaskRef.current || mutatingTaskId || isReadOnly) return;
+    mutatingTaskRef.current = true;
+    setActionError(null);
+    setStatusNotice(null);
+    setConflictNotice(null);
+    setMutatingTaskId(task.id);
+
+    const opKeyId = `reopen:${task.id}:${task.version}`;
+    const idempotencyKey = pendingTaskKeysRef.current.get(opKeyId) ?? generateClientRequestId('task-reopen');
+    pendingTaskKeysRef.current.set(opKeyId, idempotencyKey);
+
+    try {
+      const res = await reopenTaskAction({
+        taskId: task.id,
+        expectedVersion: task.version,
+        idempotencyKey,
+      });
+      if (!res.success) {
+        if (isAuthRecoveryCode(res.code)) {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('lawoffice:recheck-session'));
+          }
+          setActionError('انتهت صلاحية الجلسة أو يلزم استكمال التحقق. سجّل الدخول ثم أعد المحاولة.');
+          return;
+        }
+        if (!isUncertainMutationOutcome(res.code)) {
+          pendingTaskKeysRef.current.delete(opKeyId);
+        }
+        if (res.code === 'CONCURRENCY_CONFLICT') {
+          setConflictNotice('تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل التنفيذ.');
+        } else {
+          setActionError(res.error || 'تعذر إعادة فتح المهمة.');
+        }
+        return;
+      }
+
+      pendingTaskKeysRef.current.delete(opKeyId);
+      setTasks((prev) => prev.map((t) => (t.id === res.data.id ? res.data : t)));
+      setStatusNotice('تمت إعادة فتح المهمة بنجاح.');
+      await refreshTasks();
+      onDataChanged?.();
+      router.refresh();
+    } catch {
+      setActionError('تعذر الاتصال بالخادم لإعادة فتح المهمة. يمكنك إعادة المحاولة.');
     } finally {
       mutatingTaskRef.current = false;
       setMutatingTaskId(null);
@@ -653,6 +793,7 @@ export function TasksView({
       setCancelTarget(null);
       setCancelReason('');
       setStatusNotice('تم إلغاء المهمة بنجاح.');
+      await refreshTasks();
       onDataChanged?.();
       router.refresh();
     } catch {
@@ -664,17 +805,11 @@ export function TasksView({
     }
   };
 
-  const filteredTasks = tasks.filter((task) => {
-    if (filterMode === 'ACTIVE') return task.status === 'OPEN' || task.status === 'IN_PROGRESS';
-    if (filterMode === 'OVERDUE') return task.isOverdue;
-    if (filterMode === 'UNDATED') return (task.status === 'OPEN' || task.status === 'IN_PROGRESS') && !task.dueDate;
-    if (filterMode === 'DONE') return task.status === 'DONE';
-    return true;
-  });
+  const filteredTasks = tasks;
 
-  const openCount = tasks.filter((t) => t.status === 'OPEN' || t.status === 'IN_PROGRESS').length;
-  const overdueCount = tasks.filter((t) => t.isOverdue).length;
-  const undatedCount = tasks.filter((t) => (t.status === 'OPEN' || t.status === 'IN_PROGRESS') && !t.dueDate).length;
+  const openCount = counts.active;
+  const overdueCount = counts.overdue;
+  const undatedCount = counts.undated;
 
   return (
     <div className="space-y-6" data-testid="tasks-view">
@@ -704,7 +839,7 @@ export function TasksView({
           <button
             type="button"
             data-testid="tasks-refresh-button"
-            onClick={refreshTasks}
+            onClick={() => void refreshTasks()}
             disabled={isLoading}
             className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           >
@@ -793,7 +928,7 @@ export function TasksView({
           <span>{conflictNotice}</span>
           <button
             type="button"
-            onClick={refreshTasks}
+            onClick={() => void refreshTasks()}
             className="px-4 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           >
             تحديث البيانات
@@ -871,18 +1006,19 @@ export function TasksView({
       <div className="flex flex-wrap items-center gap-2" role="group" aria-label="تصفية المهام">
         {(
           [
-            { key: 'ALL', label: `الكل (${tasks.length})` },
-            { key: 'ACTIVE', label: `مفتوحة (${openCount})` },
-            { key: 'OVERDUE', label: `متأخرة (${overdueCount})` },
-            { key: 'UNDATED', label: `بدون تاريخ (${undatedCount})` },
-            { key: 'DONE', label: 'منتهية' },
+            { key: 'ALL', label: `الكل (${counts.all})` },
+            { key: 'ACTIVE', label: `مفتوحة (${counts.active})` },
+            { key: 'OVERDUE', label: `متأخرة (${counts.overdue})` },
+            { key: 'UNDATED', label: `بدون تاريخ (${counts.undated})` },
+            { key: 'DONE', label: `منتهية (${counts.done})` },
           ] as const
         ).map((tab) => (
           <button
             key={tab.key}
             type="button"
+            data-testid={`tasks-filter-${tab.key.toLowerCase()}`}
             aria-pressed={filterMode === tab.key}
-            onClick={() => setFilterMode(tab.key)}
+            onClick={() => handleFilterChange(tab.key)}
             className={`px-3.5 py-2 rounded-[6px] text-sm font-semibold border transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
               filterMode === tab.key
                 ? 'bg-[#14566B] text-white border-[#14566B]'
@@ -903,23 +1039,23 @@ export function TasksView({
         <ErrorContainer
           title="تعذر تحميل المهام"
           message={loadError}
-          onRetry={refreshTasks}
+          onRetry={() => void refreshTasks()}
           isRetrying={isLoading}
           headingLevel={lockedMatterId ? 'h3' : 'h2'}
         />
       ) : filteredTasks.length === 0 ? (
         <EmptyStateContainer
-          title={tasks.length === 0 ? 'لا توجد مهام مسجلة حالياً' : 'لا توجد مهام مطابقة للتصفية الحالية'}
+          title={counts.all === 0 ? 'لا توجد مهام مسجلة حالياً' : 'لا توجد مهام مطابقة للتصفية الحالية'}
           description={
-            tasks.length === 0
+            counts.all === 0
               ? 'يمكنك إضافة مهمة متابعة عامة أو ربطها بملف قضية وتحديد تاريخ استحقاق أو تركها بدون تاريخ.'
               : 'غيّر الفلاتر لعرض باقي المهام المسجلة.'
           }
           action={
-            tasks.length > 0 && filterMode !== 'ALL' ? (
+            counts.all > 0 && filterMode !== 'ALL' ? (
               <button
                 type="button"
-                onClick={() => setFilterMode('ALL')}
+                onClick={() => handleFilterChange('ALL')}
                 className="px-4 py-2 bg-[#14566B] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
               >
                 غيّر الفلاتر لعرض الكل
@@ -1029,6 +1165,20 @@ export function TasksView({
                     )}
                   </div>
 
+                  {task.status === 'DONE' && !isReadOnly && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        data-testid={`reopen-task-button-${task.id}`}
+                        disabled={Boolean(mutatingTaskId)}
+                        onClick={() => handleReopenTask(task)}
+                        className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-sm font-bold rounded-[6px] border border-[#14566B] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                      >
+                        {isBusy ? 'جارٍ التنفيذ...' : 'إعادة فتح المهمة'}
+                      </button>
+                    </div>
+                  )}
+
                   {isOpenTask && !isReadOnly && (
                     <div className="flex flex-wrap items-center gap-2">
                       <button
@@ -1086,6 +1236,36 @@ export function TasksView({
               </article>
             );
           })}
+
+          {totalPages > 1 && (
+            <nav
+              aria-label="ترقيم صفحات المهام"
+              data-testid="tasks-pagination"
+              className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#D5DFE3] rounded-[6px] p-3"
+            >
+              <button
+                type="button"
+                data-testid="tasks-prev-page"
+                disabled={page <= 1 || isLoading}
+                onClick={() => handlePageChange(page - 1)}
+                className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                الصفحة السابقة
+              </button>
+              <span className="text-sm text-[#4D606A] font-medium">
+                صفحة {page} من {totalPages} — إجمالي {total}
+              </span>
+              <button
+                type="button"
+                data-testid="tasks-next-page"
+                disabled={page >= totalPages || isLoading}
+                onClick={() => handlePageChange(page + 1)}
+                className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                الصفحة التالية
+              </button>
+            </nav>
+          )}
         </div>
       )}
 

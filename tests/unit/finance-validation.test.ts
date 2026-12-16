@@ -37,7 +37,9 @@ import {
   recordMatterExpense,
   saveFeeAgreementDraft,
 } from '@/modules/finance';
+import { NotFoundError } from '@/modules/finance/finance-types';
 import { financeError } from '@/modules/finance/finance-errors';
+import { EgpAmount } from '@/components/finance/finance-ui-helpers';
 import { statusFromFinanceErrorCode } from '@/modules/finance/finance-http';
 import {
   FinanceValidationError,
@@ -1446,5 +1448,54 @@ describe('T14 Unit Tests: Reimbursable Expenses, Client Advances, Mixed Funding 
       const fieldErrors = flat.fieldErrors as Record<string, string[] | undefined>;
       expect(fieldErrors.sourceTransactionId).toBeDefined();
     }
+  });
+
+  it('rejects empty string in piastresToEgpDecimalString and formatEgpPiastres instead of returning 0.00', () => {
+    expect(() => piastresToEgpDirect('')).toThrow();
+    expect(() => formatEgpDirect('')).toThrow();
+  });
+
+  it('renders EgpAmount with only numeric amount inside <bdi dir="ltr"> and currency outside', () => {
+    const html = renderToStaticMarkup(React.createElement(EgpAmount, { piastres: '150000' }));
+    expect(html).toContain('<bdi dir="ltr">1,500</bdi>');
+    expect(html).toContain('<span>ج.م.</span>');
+    expect(html).not.toContain('ج.م.</bdi>');
+  });
+
+  it('listFinanceOverview checks matter existence before party-matter scope mismatch (404 before 403)', async () => {
+    const owner = {
+      id: 'owner-1',
+      email: 'owner@example.com',
+      name: 'Owner',
+      role: 'OWNER' as const,
+      sessionId: 'sess-1',
+      twoFactorVerified: true,
+    };
+    const fakeTx = {
+      party: {
+        findUnique: vi.fn().mockResolvedValue({ id: '00000000-0000-4000-8000-000000000001' }),
+      },
+      matter: {
+        findUnique: vi.fn().mockResolvedValue(null),
+      },
+      matterParty: {
+        findUnique: vi.fn(),
+      },
+    };
+    const fakeDb = {
+      $transaction: async <T>(fn: (tx: typeof fakeTx) => Promise<T>) => fn(fakeTx),
+    };
+
+    await expect(
+      listFinanceOverview(
+        owner,
+        {
+          partyId: '00000000-0000-4000-8000-000000000001',
+          matterId: '00000000-0000-4000-8000-000000000099',
+        },
+        { prismaOverride: fakeDb as unknown as Parameters<typeof listFinanceOverview>[2] extends { prismaOverride?: infer D } ? D : never }
+      )
+    ).rejects.toBeInstanceOf(NotFoundError);
+    expect(fakeTx.matterParty.findUnique).not.toHaveBeenCalled();
   });
 });

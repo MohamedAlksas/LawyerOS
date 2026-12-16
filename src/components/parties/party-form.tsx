@@ -7,6 +7,7 @@ import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/n
 import { generateClientRequestId, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { isUncertainMutationOutcome } from '@/components/productivity/productivity-ui-types';
 import { savePartyAction, checkPartyDuplicatesAction } from '@/modules/parties/actions';
+import { normalizeArabicDigits, stripBidiMarks } from '@/lib/normalization';
 import {
   PartyKind,
   IdentificationType,
@@ -133,9 +134,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
       if (identityNumber.trim().length > 50) {
         errors.identityNumber = 'رقم وثيقة الهوية لا يجب أن يتجاوز 50 حرفاً.';
       } else if (identificationType === 'NATIONAL_ID') {
-        const normalizedId = identityNumber
-          .trim()
-          .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+        const normalizedId = normalizeArabicDigits(stripBidiMarks(identityNumber).trim())
           .replace(/[\s-]+/g, '');
         if (!/^\d{14}$/.test(normalizedId)) {
           errors.identityNumber = 'الرقم القومي المصري يجب أن يتكون من 14 رقماً.';

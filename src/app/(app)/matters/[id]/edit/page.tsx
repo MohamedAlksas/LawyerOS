@@ -5,7 +5,7 @@ import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { getMatter } from '@/modules/matters/matter-service';
-import { NotFoundError } from '@/modules/matters/matter-types';
+import { MatterValidationError, NotFoundError } from '@/modules/matters/matter-types';
 import { listReferenceItems } from '@/modules/settings/reference-service';
 import { MatterForm } from '@/components/matters/matter-form';
 import { EmptyStateContainer } from '@/components/presentation-state';
@@ -18,7 +18,7 @@ interface MatterEditPageProps {
 
 export const metadata = { title: 'تعديل الملف — LawOffice OS' };
 
-const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
 export default async function MatterEditPage({ params }: MatterEditPageProps) {
   const { id } = await params;
@@ -48,6 +48,9 @@ export default async function MatterEditPage({ params }: MatterEditPageProps) {
   try {
     matter = await getMatter(id, actor);
   } catch (error) {
+    if (error instanceof MatterValidationError) {
+      notFound();
+    }
     if (error instanceof NotFoundError) {
       return (
         <div className="max-w-3xl mx-auto py-12">

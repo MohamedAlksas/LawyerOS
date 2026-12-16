@@ -1,5 +1,7 @@
 'use client';
 
+import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
+
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import {
@@ -17,6 +19,9 @@ import type {
   ConfirmDeadlineInput,
   CreateDeadlineInput,
   DeadlineDTO,
+  DeadlineListPageDTO,
+  DeadlineTab,
+  DeadlineTabCountsDTO,
   LinkableDocumentSummary,
   UpdateDeadlineDraftInput,
 } from '@/modules/scheduling/deadline-types';
@@ -43,6 +48,9 @@ import {
 interface DeadlinesViewProps {
   actorId: string;
   initialDeadlines: DeadlineDTO[];
+  initialDeadlinesMeta?: Omit<DeadlineListPageDTO, 'items'>;
+  initialTab?: DeadlineTab;
+  initialReviewDeadline?: DeadlineDTO | null;
   initialTodayDate?: string;
   selectableMatters: SelectableMatterOptionDTO[];
   canReadDocuments?: boolean;
@@ -75,9 +83,22 @@ type PendingDeadlineDraftOp =
 type PendingChangeDateOp = ChangeDeadlineDateInput;
 type PendingCompleteOp = CompleteDeadlineInput;
 
+function computeFallbackDeadlineCounts(list: DeadlineDTO[]): DeadlineTabCountsDTO {
+  return {
+    all: list.length,
+    draft: list.filter((d) => d.status === 'DRAFT').length,
+    confirmed: list.filter((d) => d.status === 'CONFIRMED').length,
+    overdue: list.filter((d) => d.isOverdue).length,
+    closed: list.filter((d) => d.status === 'COMPLETED' || d.status === 'CANCELLED').length,
+  };
+}
+
 export function DeadlinesView({
   actorId,
   initialDeadlines,
+  initialDeadlinesMeta,
+  initialTab = 'ALL',
+  initialReviewDeadline,
   initialTodayDate,
   selectableMatters,
   canReadDocuments = false,
@@ -108,6 +129,13 @@ export function DeadlinesView({
   );
 
   const [deadlines, setDeadlines] = useState<DeadlineDTO[]>(initialDeadlines);
+  const [activeTab, setActiveTab] = useState<DeadlineTab>(initialTab);
+  const [page, setPage] = useState<number>(initialDeadlinesMeta?.page ?? 1);
+  const [total, setTotal] = useState<number>(initialDeadlinesMeta?.total ?? initialDeadlines.length);
+  const [totalPages, setTotalPages] = useState<number>(initialDeadlinesMeta?.totalPages ?? 1);
+  const [counts, setCounts] = useState<DeadlineTabCountsDTO>(
+    () => initialDeadlinesMeta?.counts ?? computeFallbackDeadlineCounts(initialDeadlines)
+  );
   const prevInitialDeadlinesRef = useRef(initialDeadlines);
   useEffect(() => {
     if (prevInitialDeadlinesRef.current !== initialDeadlines) {
@@ -121,7 +149,12 @@ export function DeadlinesView({
   const [actionError, setActionError] = useState<string | null>(null);
 
   const initialReviewTarget = initialReviewDeadlineId
-    ? initialDeadlines.find((d) => d.id === initialReviewDeadlineId && d.status === 'DRAFT') ?? null
+    ? initialDeadlines.find((d) => d.id === initialReviewDeadlineId && d.status === 'DRAFT') ??
+      (initialReviewDeadline &&
+      initialReviewDeadline.id === initialReviewDeadlineId &&
+      initialReviewDeadline.status === 'DRAFT'
+        ? initialReviewDeadline
+        : null)
     : null;
 
   const restoredDraftOp = draftModalDraft.restored;
@@ -461,54 +494,112 @@ export function DeadlinesView({
     };
   }, []);
 
-  const refreshDeadlines = useCallback(async () => {
-    refreshAbortRef.current?.abort();
-    const controller = new AbortController();
-    refreshAbortRef.current = controller;
-    const seq = ++refreshSeqRef.current;
+  const refreshDeadlines = useCallback(
+    async (opts?: { tab?: DeadlineTab; page?: number; clampPage?: boolean }) => {
+      const targetTab = opts?.tab ?? activeTab;
+      const targetPage = opts?.page ?? page;
+      refreshAbortRef.current?.abort();
+      const controller = new AbortController();
+      refreshAbortRef.current = controller;
+      const seq = ++refreshSeqRef.current;
 
-    setIsLoading(true);
-    setLoadError(null);
-    try {
-      const sp = new URLSearchParams({ includeClosed: 'true', limit: '200' });
-      if (lockedMatterId) {
-        sp.set('matterId', lockedMatterId);
+      setIsLoading(true);
+      setLoadError(null);
+      try {
+        const sp = new URLSearchParams({
+          withMeta: 'true',
+          tab: targetTab,
+          page: String(targetPage),
+          limit: '50',
+        });
+        if (lockedMatterId) {
+          sp.set('matterId', lockedMatterId);
+        }
+        const res = await fetch(`/api/deadlines?${sp.toString()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const body = (await res.json().catch(() => null)) as ActionResult<DeadlineListPageDTO> | null;
+        if (
+          isAuthFailureResponse(res, body && !body.success ? body.code : undefined) &&
+          typeof window !== 'undefined'
+        ) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        if (seq !== refreshSeqRef.current) return;
+        if (!res.ok || !body || !body.success) {
+          throw new LocalizedApiError(
+            body && !body.success ? body.error : 'تعذر تحميل قائمة المواعيد القانونية.'
+          );
+        }
+
+        let pageData = body.data;
+        if (
+          opts?.clampPage !== false &&
+          pageData.totalPages > 0 &&
+          targetPage > pageData.totalPages
+        ) {
+          const clampedPage = Math.max(1, pageData.totalPages);
+          const clampedSp = new URLSearchParams({
+            withMeta: 'true',
+            tab: targetTab,
+            page: String(clampedPage),
+            limit: '50',
+          });
+          if (lockedMatterId) {
+            clampedSp.set('matterId', lockedMatterId);
+          }
+          const clampedRes = await fetch(`/api/deadlines?${clampedSp.toString()}`, {
+            cache: 'no-store',
+            signal: controller.signal,
+          });
+          const clampedBody = (await clampedRes
+            .json()
+            .catch(() => null)) as ActionResult<DeadlineListPageDTO> | null;
+          if (seq !== refreshSeqRef.current) return;
+          if (clampedRes.ok && clampedBody?.success) {
+            pageData = clampedBody.data;
+          }
+        }
+
+        setDeadlines(pageData.items);
+        setCounts(pageData.counts);
+        setTotal(pageData.total);
+        setPage(pageData.page);
+        setTotalPages(pageData.totalPages);
+        setFetchedDocsByMatter({});
+        setDocsLoadErrorByMatter({});
+        setDocsFetchNonce((n) => n + 1);
+        setDraftConflictError(null);
+        setDateChangeConflict(null);
+        setCompleteConflict(null);
+        setCancelConflict(null);
+      } catch (err) {
+        if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
+        setLoadError(toLocalizedErrorMessage(err, 'تعذر تحميل قائمة المواعيد القانونية.'));
+      } finally {
+        if (refreshAbortRef.current === controller) {
+          refreshAbortRef.current = null;
+        }
+        if (seq === refreshSeqRef.current) {
+          setIsLoading(false);
+        }
       }
-      const res = await fetch(`/api/deadlines?${sp.toString()}`, {
-        cache: 'no-store',
-        signal: controller.signal,
-      });
-      const body = (await res.json().catch(() => null)) as ActionResult<DeadlineDTO[]> | null;
-      if (
-        isAuthFailureResponse(res, body && !body.success ? body.code : undefined) &&
-        typeof window !== 'undefined'
-      ) {
-        window.dispatchEvent(new Event('lawoffice:recheck-session'));
-      }
-      if (seq !== refreshSeqRef.current) return;
-      if (!res.ok || !body || !body.success) {
-        throw new Error(body && !body.success ? body.error : 'تعذر تحميل قائمة المواعيد القانونية.');
-      }
-      setDeadlines(body.data);
-      setFetchedDocsByMatter({});
-      setDocsLoadErrorByMatter({});
-      setDocsFetchNonce((n) => n + 1);
-      setDraftConflictError(null);
-      setDateChangeConflict(null);
-      setCompleteConflict(null);
-      setCancelConflict(null);
-    } catch (err) {
-      if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
-      setLoadError(err instanceof Error ? err.message : 'تعذر تحميل قائمة المواعيد القانونية.');
-    } finally {
-      if (refreshAbortRef.current === controller) {
-        refreshAbortRef.current = null;
-      }
-      if (seq === refreshSeqRef.current) {
-        setIsLoading(false);
-      }
-    }
-  }, [lockedMatterId]);
+    },
+    [activeTab, lockedMatterId, page]
+  );
+
+  const handleTabChange = (nextTab: DeadlineTab) => {
+    setActiveTab(nextTab);
+    setPage(1);
+    void refreshDeadlines({ tab: nextTab, page: 1 });
+  };
+
+  const handlePageChange = (nextPage: number) => {
+    const bounded = Math.max(1, Math.min(totalPages, nextPage));
+    setPage(bounded);
+    void refreshDeadlines({ tab: activeTab, page: bounded });
+  };
 
   useEffect(() => {
     if (initialDraftMissing) draftModalDraft.clear();
@@ -1328,7 +1419,7 @@ export function DeadlinesView({
       return;
     }
     setCompleteTarget(deadline);
-    setCompletionDate(initialTodayDate ?? getCairoTodayDateString());
+    setCompletionDate(getCairoTodayDateString());
     setCompletionNotes('');
     setCompleteError(null);
     setCompleteErrorField(null);
@@ -1754,7 +1845,7 @@ export function DeadlinesView({
           <button
             type="button"
             data-testid="deadlines-refresh-button"
-            onClick={refreshDeadlines}
+            onClick={() => void refreshDeadlines()}
             disabled={isLoading}
             className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           >
@@ -1798,12 +1889,12 @@ export function DeadlinesView({
           <div>
             <span className="text-xs font-semibold text-[#7A4A00] block">مسودات مقترحة تحتاج مراجعة</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#7A4A00]">{draftList.length}</strong>
+              <strong className="text-2xl font-bold text-[#7A4A00]">{counts.draft}</strong>
               <span className="text-xs text-[#4D606A]">معلقة الاعتماد</span>
             </div>
           </div>
           <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] flex items-center justify-center text-[#7A4A00] font-bold text-sm">
-            {draftList.length}
+            {counts.draft}
           </span>
         </div>
 
@@ -1811,12 +1902,17 @@ export function DeadlinesView({
           <div>
             <span className="text-xs font-semibold text-[#14566B] block">مواعيد معتمدة رسمياً</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#14566B]">{confirmedList.length}</strong>
+              <strong className="text-2xl font-bold text-[#14566B]">{counts.confirmed}</strong>
               <span className="text-xs text-[#4D606A]">مواعيد حاسمة قيد السريان</span>
             </div>
+            {counts.overdue > 0 && (
+              <span className="inline-block mt-1 text-xs font-bold text-[#A4262C] bg-red-50 border border-red-200 px-2 py-0.5 rounded">
+                منها {counts.overdue} متأخرة
+              </span>
+            )}
           </div>
           <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#E9F2F5] border border-[#C2D9E2] flex items-center justify-center text-[#14566B] font-bold text-sm">
-            {confirmedList.length}
+            {counts.confirmed}
           </span>
         </div>
 
@@ -1824,14 +1920,42 @@ export function DeadlinesView({
           <div>
             <span className="text-xs font-semibold text-[#176449] block">مواعيد موثقة ومنتهية</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#176449]">{closedList.length}</strong>
+              <strong className="text-2xl font-bold text-[#176449]">{counts.closed}</strong>
               <span className="text-xs text-[#4D606A]">مقيدة بمحاضر التنفيذ</span>
             </div>
           </div>
           <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#176449] font-bold text-sm">
-            {closedList.length}
+            {counts.closed}
           </span>
         </div>
+      </div>
+
+      {/* Filter Tabs */}
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="تصفية المواعيد القانونية">
+        {(
+          [
+            { key: 'ALL', label: `الكل (${counts.all})` },
+            { key: 'DRAFT', label: `تحتاج مراجعة (${counts.draft})` },
+            { key: 'CONFIRMED', label: `مؤكدة (${counts.confirmed})` },
+            { key: 'OVERDUE', label: `متأخرة (${counts.overdue})` },
+            { key: 'CLOSED', label: `منتهية/ملغاة (${counts.closed})` },
+          ] as const
+        ).map((tabItem) => (
+          <button
+            key={tabItem.key}
+            type="button"
+            data-testid={`deadlines-filter-${tabItem.key.toLowerCase()}`}
+            aria-pressed={activeTab === tabItem.key}
+            onClick={() => handleTabChange(tabItem.key)}
+            className={`px-3.5 py-2 rounded-[6px] text-sm font-semibold border transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+              activeTab === tabItem.key
+                ? 'bg-[#14566B] text-white border-[#14566B]'
+                : 'bg-white text-[#172A35] border-[#D5DFE3] hover:bg-[#F4F6F7]'
+            }`}
+          >
+            {tabItem.label}
+          </button>
+        ))}
       </div>
 
       {statusNotice && (
@@ -1915,15 +2039,31 @@ export function DeadlinesView({
           title="تعذر تحميل المواعيد القانونية"
           message={loadError}
           headingLevel={lockedMatterId ? 'h3' : 'h2'}
-          onRetry={refreshDeadlines}
+          onRetry={() => void refreshDeadlines()}
           isRetrying={isLoading}
         />
       ) : deadlines.length === 0 ? (
         <EmptyStateContainer
-          title="لا توجد مواعيد قانونية مسجلة"
-          description="أضف موعداً قانونياً كمسودة للمراجعة أو اعتمد موعداً بعد التحقق من مصدره القانوني."
+          title={
+            counts.all > 0 && activeTab !== 'ALL'
+              ? 'لا توجد مواعيد مطابقة للتصفية الحالية'
+              : 'لا توجد مواعيد قانونية مسجلة'
+          }
+          description={
+            counts.all > 0 && activeTab !== 'ALL'
+              ? 'يمكنك العودة لعرض كل المواعيد القانونية المسجلة.'
+              : 'أضف موعداً قانونياً كمسودة للمراجعة أو اعتمد موعداً بعد التحقق من مصدره القانوني.'
+          }
           action={
-            !isReadOnly ? (
+            counts.all > 0 && activeTab !== 'ALL' ? (
+              <button
+                type="button"
+                onClick={() => handleTabChange('ALL')}
+                className="px-4 py-2 bg-[#14566B] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+              >
+                عرض كل المواعيد
+              </button>
+            ) : !isReadOnly ? (
               <button
                 type="button"
                 onClick={openNewDeadlineModal}
@@ -1936,48 +2076,85 @@ export function DeadlinesView({
         />
       ) : (
         <div className="space-y-8">
-          {/* Draft Section */}
-          <section data-testid="deadlines-draft-section" className="space-y-3" aria-labelledby="draft-deadlines-heading">
-            <h2 id="draft-deadlines-heading" className="text-lg font-bold text-[#7A4A00] flex items-center gap-2">
-              <span>مواعيد تحتاج مراجعة واعتماد ({draftList.length})</span>
-            </h2>
-            {draftList.length === 0 ? (
-              <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
-                لا توجد مسودات مواعيد بانتظار المراجعة.
-              </p>
-            ) : (
-              <div className="space-y-3">{draftList.map(renderDeadlineCard)}</div>
-            )}
-          </section>
+          {(activeTab === 'ALL' || activeTab === 'DRAFT') && (
+            <section data-testid="deadlines-draft-section" className="space-y-3" aria-labelledby="draft-deadlines-heading">
+              <h2 id="draft-deadlines-heading" className="text-lg font-bold text-[#7A4A00] flex items-center gap-2">
+                <span>مواعيد تحتاج مراجعة واعتماد ({counts.draft})</span>
+              </h2>
+              {draftList.length === 0 ? (
+                <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
+                  لا توجد مسودات مواعيد بانتظار المراجعة{totalPages > 1 ? ' في هذه الصفحة' : ''}.
+                </p>
+              ) : (
+                <div className="space-y-3">{draftList.map(renderDeadlineCard)}</div>
+              )}
+            </section>
+          )}
 
-          {/* Confirmed Section */}
-          <section data-testid="deadlines-confirmed-section" className="space-y-3" aria-labelledby="confirmed-deadlines-heading">
-            <h2 id="confirmed-deadlines-heading" className="text-lg font-bold text-[#14566B] flex items-center gap-2">
-              <span aria-hidden="true">✓</span>
-              <span>مواعيد قانونية مؤكدة ({confirmedList.length})</span>
-            </h2>
-            {confirmedList.length === 0 ? (
-              <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
-                لا توجد مواعيد قانونية مؤكدة مفتوحة حالياً.
-              </p>
-            ) : (
-              <div className="space-y-3">{confirmedList.map(renderDeadlineCard)}</div>
-            )}
-          </section>
+          {(activeTab === 'ALL' || activeTab === 'CONFIRMED' || activeTab === 'OVERDUE') && (
+            <section data-testid="deadlines-confirmed-section" className="space-y-3" aria-labelledby="confirmed-deadlines-heading">
+              <h2 id="confirmed-deadlines-heading" className="text-lg font-bold text-[#14566B] flex items-center gap-2">
+                <span aria-hidden="true">✓</span>
+                <span>
+                  {activeTab === 'OVERDUE'
+                    ? `مواعيد قانونية متأخرة (${counts.overdue})`
+                    : `مواعيد قانونية مؤكدة (${counts.confirmed})`}
+                </span>
+              </h2>
+              {confirmedList.length === 0 ? (
+                <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
+                  لا توجد مواعيد قانونية مؤكدة مفتوحة{totalPages > 1 ? ' في هذه الصفحة' : ' حالياً'}.
+                </p>
+              ) : (
+                <div className="space-y-3">{confirmedList.map(renderDeadlineCard)}</div>
+              )}
+            </section>
+          )}
 
-          {/* Completed / Cancelled Section */}
-          <section data-testid="deadlines-completed-section" className="space-y-3" aria-labelledby="closed-deadlines-heading">
-            <h2 id="closed-deadlines-heading" className="text-lg font-bold text-[#172A35] flex items-center gap-2">
-              <span>مواعيد منتهية أو ملغاة ({closedList.length})</span>
-            </h2>
-            {closedList.length === 0 ? (
-              <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
-                لا توجد مواعيد منتهية أو ملغاة مسجلة.
-              </p>
-            ) : (
-              <div className="space-y-3">{closedList.map(renderDeadlineCard)}</div>
-            )}
-          </section>
+          {(activeTab === 'ALL' || activeTab === 'CLOSED') && (
+            <section data-testid="deadlines-completed-section" className="space-y-3" aria-labelledby="closed-deadlines-heading">
+              <h2 id="closed-deadlines-heading" className="text-lg font-bold text-[#172A35] flex items-center gap-2">
+                <span>مواعيد منتهية أو ملغاة ({counts.closed})</span>
+              </h2>
+              {closedList.length === 0 ? (
+                <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
+                  لا توجد مواعيد منتهية أو ملغاة مسجلة{totalPages > 1 ? ' في هذه الصفحة' : ''}.
+                </p>
+              ) : (
+                <div className="space-y-3">{closedList.map(renderDeadlineCard)}</div>
+              )}
+            </section>
+          )}
+
+          {totalPages > 1 && (
+            <nav
+              aria-label="ترقيم صفحات المواعيد القانونية"
+              data-testid="deadlines-pagination"
+              className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#D5DFE3] rounded-[6px] p-3"
+            >
+              <button
+                type="button"
+                data-testid="deadlines-prev-page"
+                disabled={page <= 1 || isLoading}
+                onClick={() => handlePageChange(page - 1)}
+                className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                الصفحة السابقة
+              </button>
+              <span className="text-sm text-[#4D606A] font-medium">
+                صفحة {page} من {totalPages} — إجمالي {total}
+              </span>
+              <button
+                type="button"
+                data-testid="deadlines-next-page"
+                disabled={page >= totalPages || isLoading}
+                onClick={() => handlePageChange(page + 1)}
+                className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              >
+                الصفحة التالية
+              </button>
+            </nav>
+          )}
         </div>
       )}
 
@@ -2034,7 +2211,7 @@ export function DeadlinesView({
                     type="button"
                     onClick={() => {
                       closeDraftModal();
-                      refreshDeadlines();
+                      void refreshDeadlines();
                     }}
                     className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >
@@ -2478,7 +2655,7 @@ export function DeadlinesView({
                     type="button"
                     onClick={() => {
                       closeChangeDateModal();
-                      refreshDeadlines();
+                      void refreshDeadlines();
                     }}
                     className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >
@@ -2657,7 +2834,7 @@ export function DeadlinesView({
                     type="button"
                     onClick={() => {
                       closeCompleteModal();
-                      refreshDeadlines();
+                      void refreshDeadlines();
                     }}
                     className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >
@@ -2817,7 +2994,7 @@ export function DeadlinesView({
                     type="button"
                     onClick={() => {
                       closeCancelModal();
-                      refreshDeadlines();
+                      void refreshDeadlines();
                     }}
                     className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   >

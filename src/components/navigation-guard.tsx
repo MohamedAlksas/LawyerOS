@@ -8,6 +8,14 @@ const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffec
 type GuardEntry = { dirty: boolean; pending: boolean };
 const NavigationGuards = createContext<Set<GuardEntry> | null>(null);
 const FormDrafts = createContext<Map<string, unknown> | null>(null);
+const activeBeforeUnloadCleanups = new Set<() => void>();
+
+export function bypassBeforeUnload(): void {
+  for (const cleanup of Array.from(activeBeforeUnloadCleanups)) {
+    cleanup();
+  }
+  activeBeforeUnloadCleanups.clear();
+}
 
 export function NavigationGuardProvider({ children }: { children: ReactNode }) {
   const [guards] = useState(() => new Set<GuardEntry>());
@@ -57,12 +65,16 @@ export function useLeaveGuard(dirty: boolean, pending: boolean) {
       event.returnValue = '';
     };
 
-    guards?.add(entry);
-    window.addEventListener('beforeunload', beforeUnload);
-    return () => {
+    const cleanup = () => {
       guards?.delete(entry);
       window.removeEventListener('beforeunload', beforeUnload);
+      activeBeforeUnloadCleanups.delete(cleanup);
     };
+
+    guards?.add(entry);
+    window.addEventListener('beforeunload', beforeUnload);
+    activeBeforeUnloadCleanups.add(cleanup);
+    return cleanup;
   }, [dirty, guards, pending]);
 }
 
@@ -88,7 +100,22 @@ export function GuardedLink({ onNavigate, ...props }: ComponentProps<typeof Link
     <Link
       {...props}
       onNavigate={(event) => {
-        const href = typeof props.href === 'string' ? props.href : props.href.pathname ?? '';
+        const href =
+          typeof props.href === 'string'
+            ? props.href
+            : (() => {
+                const path = props.href.pathname ?? '';
+                if (!props.href.query) return path;
+                if (typeof props.href.query === 'string') return `${path}?${props.href.query}`;
+                const sp = new URLSearchParams();
+                for (const [k, v] of Object.entries(props.href.query)) {
+                  if (v === undefined || v === null) continue;
+                  if (Array.isArray(v)) v.forEach((item) => sp.append(k, String(item)));
+                  else sp.set(k, String(v));
+                }
+                const qs = sp.toString();
+                return qs ? `${path}?${qs}` : path;
+              })();
         if (typeof window !== 'undefined' && href) {
           try {
             const targetUrl = new URL(href, window.location.href);

@@ -62,7 +62,7 @@ export function TransactionReversalDialog({
 
   const [transactionDate, setTransactionDate] = useState(() => getCairoTodayDateString());
   const [reason, setReason] = useState('');
-  const [fieldError, setFieldError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ transactionDate?: string; reason?: string }>({});
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [sessionExpired, setSessionExpired] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -70,8 +70,11 @@ export function TransactionReversalDialog({
   const [confirmDiscardFrozen, setConfirmDiscardFrozen] = useState(false);
 
   const submittingRef = useRef(false);
+  const previewGenRef = useRef(0);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dateInputRef = useRef<HTMLInputElement | null>(null);
   const reasonInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const submitErrorRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     const dirty = Boolean(reason.trim() || frozenPayload !== null);
@@ -97,7 +100,7 @@ export function TransactionReversalDialog({
     setPreview(null);
     setTransactionDate(getCairoTodayDateString());
     setReason('');
-    setFieldError(null);
+    setFieldErrors({});
     setSubmitError(null);
     setSessionExpired(false);
     setFrozenPayload(null);
@@ -105,7 +108,15 @@ export function TransactionReversalDialog({
   }
 
   useEffect(() => {
+    if (submitError) {
+      submitErrorRef.current?.focus();
+    }
+  }, [submitError]);
+
+  useEffect(() => {
     const controller = new AbortController();
+    const gen = ++previewGenRef.current;
+    let cancelled = false;
     fetch(`/api/finance/transactions/${encodeURIComponent(transaction.id)}/reversal-preview`, {
       method: 'GET',
       cache: 'no-store',
@@ -116,6 +127,7 @@ export function TransactionReversalDialog({
           | { success: true; data: ReversalPreviewDTO }
           | { success: false; error?: string; code?: string }
           | null;
+        if (cancelled || controller.signal.aborted || gen !== previewGenRef.current) return;
         if (isAuthErrorResponse(res.status, body && !body.success ? body.code : undefined)) {
           setSessionExpired(true);
           if (typeof window !== 'undefined') {
@@ -131,18 +143,21 @@ export function TransactionReversalDialog({
         setPreview(body.data);
       })
       .catch((err) => {
-        if (controller.signal.aborted) return;
+        if (cancelled || controller.signal.aborted || gen !== previewGenRef.current) return;
         setPreviewError(
           err instanceof Error ? err.message : 'تعذر تحميل معاينة العكس المحاسبي.'
         );
       })
       .finally(() => {
-        if (!controller.signal.aborted) {
+        if (!cancelled && !controller.signal.aborted && gen === previewGenRef.current) {
           setPreviewLoading(false);
         }
       });
 
-    return () => controller.abort();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [transaction.id]);
 
   const executeReversal = async (payload: ReverseTransactionInput) => {
@@ -150,7 +165,7 @@ export function TransactionReversalDialog({
     submittingRef.current = true;
     setIsSubmitting(true);
     setSubmitError(null);
-    setFieldError(null);
+    setFieldErrors({});
 
     try {
       const res = await fetch(
@@ -190,8 +205,11 @@ export function TransactionReversalDialog({
           );
           return;
         }
-        if (body && !body.success && body.fieldErrors?.reason) {
-          setFieldError(body.fieldErrors.reason);
+        if (body && !body.success && body.fieldErrors) {
+          setFieldErrors({
+            transactionDate: body.fieldErrors.transactionDate,
+            reason: body.fieldErrors.reason,
+          });
         }
         setFrozenPayload(null);
         setSubmitError(
@@ -201,8 +219,11 @@ export function TransactionReversalDialog({
       }
 
       if (!body.success) {
-        if (body.fieldErrors?.reason) {
-          setFieldError(body.fieldErrors.reason);
+        if (body.fieldErrors) {
+          setFieldErrors({
+            transactionDate: body.fieldErrors.transactionDate,
+            reason: body.fieldErrors.reason,
+          });
         }
         setFrozenPayload(null);
         setSubmitError(body.error || 'تعذر تنفيذ عكس السجل المالي.');
@@ -233,18 +254,27 @@ export function TransactionReversalDialog({
       return;
     }
 
+    const nextErrors: { transactionDate?: string; reason?: string } = {};
     const trimmedDate = transactionDate.trim();
     if (!trimmedDate) {
-      setFieldError('يجب تحديد تاريخ قيد العكس.');
-      return;
+      nextErrors.transactionDate = 'يجب تحديد تاريخ قيد العكس.';
     }
 
     const trimmedReason = reason.trim();
     if (!trimmedReason) {
-      setFieldError('يجب إدخال سبب واضح لعكس السجل المالي.');
-      reasonInputRef.current?.focus();
+      nextErrors.reason = 'يجب إدخال سبب واضح لعكس السجل المالي.';
+    }
+
+    if (nextErrors.transactionDate || nextErrors.reason) {
+      setFieldErrors(nextErrors);
+      if (nextErrors.transactionDate) {
+        dateInputRef.current?.focus();
+      } else {
+        reasonInputRef.current?.focus();
+      }
       return;
     }
+    setFieldErrors({});
 
     const payload: ReverseTransactionInput = {
       transactionId: transaction.id,
@@ -397,6 +427,23 @@ export function TransactionReversalDialog({
         >
           <p className="font-bold text-[#172A35]">الأثر المتوقع قبل الترحيل:</p>
           <p className="text-[#172A35] leading-relaxed">{preview.effectSummaryAr}</p>
+          {preview.affectedMatters && preview.affectedMatters.length > 1 && (
+            <div
+              data-testid="reversal-multi-matter-warning"
+              className="p-2.5 rounded-[4px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-1"
+            >
+              <p className="font-bold">
+                تنبيه: هذا القيد مشترك بين {preview.affectedMatters.length} ملفات قضايا، وسيؤدي عكسه إلى إلغاء أثره في جميع الملفات التالية:
+              </p>
+              <ul className="list-disc list-inside space-y-0.5">
+                {preview.affectedMatters.map((m) => (
+                  <li key={m.matterId}>
+                    <bdi dir="ltr">{m.fileCode}</bdi> — {m.title} (<EgpReadOnly piastres={m.amountPiastres} />)
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {preview.beforeBalances && preview.afterBalances && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#14566B]/15 text-xs">
               <div>
@@ -436,9 +483,7 @@ export function TransactionReversalDialog({
         <div
           role="alert"
           tabIndex={-1}
-          ref={(el) => {
-            if (el) el.focus();
-          }}
+          ref={submitErrorRef}
           data-testid="reversal-submit-error"
           className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
         >
@@ -465,6 +510,7 @@ export function TransactionReversalDialog({
             تاريخ قيد العكس
           </label>
           <input
+            ref={dateInputRef}
             id="reversal-date-input"
             data-testid="reversal-date-input"
             type="date"
@@ -477,9 +523,22 @@ export function TransactionReversalDialog({
               Boolean(previewError) ||
               !preview?.canReverse
             }
-            onChange={(e) => setTransactionDate(e.target.value)}
+            onChange={(e) => {
+              setTransactionDate(e.target.value);
+              if (fieldErrors.transactionDate) {
+                setFieldErrors((prev) => ({ ...prev, transactionDate: undefined }));
+              }
+              if (submitError) setSubmitError(null);
+            }}
+            aria-invalid={Boolean(fieldErrors.transactionDate)}
+            aria-describedby={fieldErrors.transactionDate ? 'reversal-date-error' : undefined}
             className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           />
+          {fieldErrors.transactionDate && (
+            <p id="reversal-date-error" className="text-xs text-red-700 font-semibold">
+              {fieldErrors.transactionDate}
+            </p>
+          )}
         </div>
 
         <div className="space-y-1">
@@ -506,16 +565,19 @@ export function TransactionReversalDialog({
             value={reason}
             onChange={(e) => {
               setReason(e.target.value);
-              if (fieldError) setFieldError(null);
+              if (fieldErrors.reason) {
+                setFieldErrors((prev) => ({ ...prev, reason: undefined }));
+              }
+              if (submitError) setSubmitError(null);
             }}
             placeholder="مثال: قيد مكرر بالخطأ — تم تحصيل المبلغ مرة واحدة فقط"
-            aria-invalid={Boolean(fieldError)}
-            aria-describedby={fieldError ? 'reversal-reason-error' : undefined}
+            aria-invalid={Boolean(fieldErrors.reason)}
+            aria-describedby={fieldErrors.reason ? 'reversal-reason-error' : undefined}
             className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
           />
-          {fieldError && (
+          {fieldErrors.reason && (
             <p id="reversal-reason-error" className="text-xs text-red-700 font-semibold">
-              {fieldError}
+              {fieldErrors.reason}
             </p>
           )}
         </div>

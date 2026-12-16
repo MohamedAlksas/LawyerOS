@@ -83,7 +83,11 @@ export function TransactionRefundDialog({
   );
   const [transactionDate, setTransactionDate] = useState(() => getCairoTodayDateString());
   const [reason, setReason] = useState('');
-  const [fieldErrors, setFieldErrors] = useState<{ amount?: string; reason?: string }>({});
+  const [fieldErrors, setFieldErrors] = useState<{
+    amount?: string;
+    transactionDate?: string;
+    reason?: string;
+  }>({});
   const [submitError, setSubmitErrorRaw] = useState<string | null>(null);
   const [submitErrorSeq, setSubmitErrorSeq] = useState(0);
   const setSubmitError = (msg: string | null) => {
@@ -96,8 +100,10 @@ export function TransactionRefundDialog({
   const [confirmDiscardFrozen, setConfirmDiscardFrozen] = useState(false);
 
   const submittingRef = useRef(false);
+  const previewGenRef = useRef(0);
   const closeBtnRef = useRef<HTMLButtonElement | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const dateInputRef = useRef<HTMLInputElement | null>(null);
   const reasonInputRef = useRef<HTMLTextAreaElement | null>(null);
   const submitErrorRef = useRef<HTMLDivElement | null>(null);
   const initialAmountEgpRef = useRef('');
@@ -121,6 +127,15 @@ export function TransactionRefundDialog({
     };
   }, [onDirtyChange, onPendingChange]);
 
+  const previewScopeKey = `${transaction.id}|${scopedMatterId ?? ''}|${scopedPartyId ?? ''}`;
+  const [prevPreviewScopeKey, setPrevPreviewScopeKey] = useState(previewScopeKey);
+  if (previewScopeKey !== prevPreviewScopeKey) {
+    setPrevPreviewScopeKey(previewScopeKey);
+    setPreviewLoading(true);
+    setPreviewError(null);
+    setPreview(null);
+  }
+
   const [prevTxId, setPrevTxId] = useState(transaction.id);
   if (transaction.id !== prevTxId) {
     setPrevTxId(transaction.id);
@@ -142,6 +157,8 @@ export function TransactionRefundDialog({
 
   useEffect(() => {
     const controller = new AbortController();
+    const gen = ++previewGenRef.current;
+    let cancelled = false;
     initialAmountEgpRef.current = '';
 
     const qs = new URLSearchParams();
@@ -159,6 +176,7 @@ export function TransactionRefundDialog({
           | { success: true; data: RefundPreviewDTO }
           | { success: false; error?: string; code?: string }
           | null;
+        if (cancelled || controller.signal.aborted || gen !== previewGenRef.current) return;
         if (isAuthErrorResponse(res.status, body && !body.success ? body.code : undefined)) {
           setSessionExpired(true);
           if (typeof window !== 'undefined') {
@@ -193,18 +211,21 @@ export function TransactionRefundDialog({
         }
       })
       .catch((err) => {
-        if (controller.signal.aborted) return;
+        if (cancelled || controller.signal.aborted || gen !== previewGenRef.current) return;
         setPreviewError(
           err instanceof Error ? err.message : 'تعذر تحميل معاينة رد المبلغ.'
         );
       })
       .finally(() => {
-        if (!controller.signal.aborted) {
+        if (!cancelled && !controller.signal.aborted && gen === previewGenRef.current) {
           setPreviewLoading(false);
         }
       });
 
-    return () => controller.abort();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
   }, [transaction.id, scopedMatterId, scopedPartyId]);
 
   const parsedAmountPiastres = useMemo(() => {
@@ -268,6 +289,7 @@ export function TransactionRefundDialog({
         if (body && !body.success && body.fieldErrors) {
           setFieldErrors({
             amount: body.fieldErrors.totalAmountPiastres,
+            transactionDate: body.fieldErrors.transactionDate,
             reason: body.fieldErrors.reason,
           });
         }
@@ -282,6 +304,7 @@ export function TransactionRefundDialog({
         if (body.fieldErrors) {
           setFieldErrors({
             amount: body.fieldErrors.totalAmountPiastres,
+            transactionDate: body.fieldErrors.transactionDate,
             reason: body.fieldErrors.reason,
           });
         }
@@ -307,7 +330,7 @@ export function TransactionRefundDialog({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (preview && !preview.canRefund) return;
+    if (!preview || !preview.canRefund) return;
 
     if (frozenPayload) {
       void executeRefund(frozenPayload);
@@ -321,7 +344,7 @@ export function TransactionRefundDialog({
     const effectiveLimit =
       selectedLine?.refundableRemainingPiastres ?? preview?.refundableRemainingPiastres ?? '0';
 
-    const nextErrors: { amount?: string; reason?: string } = {};
+    const nextErrors: { amount?: string; transactionDate?: string; reason?: string } = {};
     if (parsedAmountPiastres === null) {
       nextErrors.amount = 'يرجى إدخال مبلغ صحيح أكبر من صفر.';
     } else if (preview && parsedAmountPiastres > BigInt(effectiveLimit)) {
@@ -330,8 +353,7 @@ export function TransactionRefundDialog({
 
     const trimmedDate = transactionDate.trim();
     if (!trimmedDate) {
-      setSubmitError('يجب تحديد تاريخ الصرف.');
-      return;
+      nextErrors.transactionDate = 'يجب تحديد تاريخ الصرف.';
     }
 
     const trimmedReason = reason.trim();
@@ -339,20 +361,22 @@ export function TransactionRefundDialog({
       nextErrors.reason = 'يجب إدخال سبب واضح لرد المبلغ الفعلي.';
     }
 
-    if (nextErrors.amount || nextErrors.reason) {
+    if (nextErrors.amount || nextErrors.transactionDate || nextErrors.reason) {
       setFieldErrors(nextErrors);
+      setSubmitError(null);
       if (nextErrors.amount) amountInputRef.current?.focus();
+      else if (nextErrors.transactionDate) dateInputRef.current?.focus();
       else reasonInputRef.current?.focus();
       return;
     }
+    setFieldErrors({});
 
     const payload: PostRefundInput = {
       kind: 'REFUND',
       refundOfId: transaction.id,
       transactionDate: trimmedDate,
       paymentMethod,
-      payeePartyId:
-        payeePartyId.trim() || preview?.defaultPayeePartyId || selectedLine?.clientPartyId || null,
+      payeePartyId: payeePartyId.trim() || null,
       ...(selectedLine ? { sourceLineId: selectedLine.lineId } : {}),
       totalAmountPiastres: parsedAmountPiastres!.toString(),
       reason: trimmedReason,
@@ -651,15 +675,28 @@ export function TransactionRefundDialog({
                     تاريخ الصرف <span className="text-rose-700">*</span>
                   </label>
                   <input
+                    ref={dateInputRef}
                     id="refund-date"
                     data-testid="refund-date-input"
                     type="date"
                     dir="ltr"
                     disabled={isSubmitting || frozenPayload !== null}
                     value={transactionDate}
-                    onChange={(e) => setTransactionDate(e.target.value)}
+                    onChange={(e) => {
+                      setTransactionDate(e.target.value);
+                      if (fieldErrors.transactionDate) {
+                        setFieldErrors((p) => ({ ...p, transactionDate: undefined }));
+                      }
+                    }}
+                    aria-invalid={Boolean(fieldErrors.transactionDate)}
+                    aria-describedby={fieldErrors.transactionDate ? 'refund-date-error' : undefined}
                     className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
                   />
+                  {fieldErrors.transactionDate && (
+                    <p id="refund-date-error" role="alert" className="text-xs text-rose-700 mt-1">
+                      {fieldErrors.transactionDate}
+                    </p>
+                  )}
                 </div>
                 {payeeOptions.length > 0 ? (
                   <div>

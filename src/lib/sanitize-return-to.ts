@@ -10,6 +10,8 @@ const ALLOWED_EXACT_ROUTES = new Set([
   '/deadlines',
   '/documents',
   '/finance',
+  '/reports',
+  '/imports',
   '/search',
   '/matters',
   '/matters/new',

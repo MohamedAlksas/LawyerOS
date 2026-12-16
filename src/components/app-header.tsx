@@ -56,7 +56,7 @@ export function AppHeader({
         {/* Office Branding — Stitch LO Monogram & Wordmark */}
         <Link
           href="/"
-          className="flex min-w-0 items-center gap-2.5 text-[#14566B] hover:text-[#0F4354] focus:outline-none focus:ring-2 focus:ring-[#14566B] rounded-[6px] p-1"
+          className="flex min-w-0 min-h-[44px] items-center gap-2.5 text-[#14566B] hover:text-[#0F4354] focus:outline-none focus:ring-2 focus:ring-[#14566B] rounded-[6px] p-1"
         >
           <div
             className="w-8 h-8 shrink-0 rounded-[6px] bg-[#14566B] flex items-center justify-center text-white font-bold text-xs tracking-wider select-none"

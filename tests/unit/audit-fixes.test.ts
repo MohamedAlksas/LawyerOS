@@ -446,6 +446,19 @@ describe('Audit fixes unit regressions', () => {
       expect(sanitized.nested.longer.number).toBe('****5678');
     });
 
+    it('redacts non-object identity strings and structured { from, to } number diffs', () => {
+      const sanitized = sanitizeAuditPayload({
+        identity: 'raw-secret-string',
+        number: { from: '12345678', to: '87654321' },
+      }) as {
+        identity: string;
+        number: { from: string; to: string };
+      };
+
+      expect(sanitized.identity).toBe('[REDACTED_SECRET]');
+      expect(sanitized.number).toEqual({ from: '****5678', to: '****4321' });
+    });
+
     it('configures page CSP (excluding /api/documents/:id/content) and CORP same-origin in next.config.ts headers()', async () => {
       const rules = await nextConfig.headers!();
       const globalRule = rules.find((r) => r.source === '/(.*)');

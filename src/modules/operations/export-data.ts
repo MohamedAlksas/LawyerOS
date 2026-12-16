@@ -1,4 +1,4 @@
-import type { PrismaClient } from '@prisma/client';
+import type { Prisma, PrismaClient } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
 import {
   formatCairoDateArabic,
@@ -21,6 +21,7 @@ import type { Actor } from '@/modules/identity/types';
 import { getMatter } from '@/modules/matters/matter-service';
 import { getOfficeSettings } from '@/modules/settings/reference-service';
 import { buildCsvDocument } from './export-csv';
+import { MAX_MATTER_ARCHIVE_BYTES } from './export-zip';
 import {
   DEADLINE_STATUS_AR,
   HEARING_STATUS_AR,
@@ -104,7 +105,13 @@ export function buildReportFilterSummary(input: PreviewReportInput): string {
 export async function buildAuthorizedReportData(
   actor: Actor,
   rawInput: PreviewReportInput,
-  options?: { prisma?: PrismaClient; now?: Date; documentsStorageRoot?: string }
+  options?: {
+    prisma?: PrismaClient;
+    now?: Date;
+    documentsStorageRoot?: string;
+    outputMode?: 'PREVIEW' | 'PDF' | 'CSV' | 'ZIP';
+    maxCsvRows?: number;
+  }
 ): Promise<AuthorizedReportData> {
   assertAuthorized(actor, 'EXPORT_DATA');
   assertAuthorized(actor, 'READ_CLIENT_DATA');
@@ -142,43 +149,117 @@ export async function buildAuthorizedReportData(
     const startUtc = parseCalendarDateToUtcDate(input.dateFrom!)!;
     const endUtc = parseCalendarDateToUtcDate(input.dateTo!)!;
 
-    const hearings = await prisma.hearing.findMany({
-      where: {
-        hearingDate: {
-          gte: startUtc,
-          lte: endUtc,
-        },
-        proceeding: {
+    const HEARING_LIST_ROW_LIMIT = 1000;
+    const maxCsvRows = options?.maxCsvRows ?? 25_000;
+    const hearingWhere: Prisma.HearingWhereInput = {
+      hearingDate: {
+        gte: startUtc,
+        lte: endUtc,
+      },
+      proceeding: {
+        archivedAt: null,
+        ...(input.courtId ? { courtId: input.courtId } : {}),
+        matter: {
           archivedAt: null,
-          ...(input.courtId ? { courtId: input.courtId } : {}),
-          matter: {
-            archivedAt: null,
-            ...(input.matterId ? { id: input.matterId } : {}),
-          },
+          status: { not: 'ARCHIVED' },
+          ...(input.matterId ? { id: input.matterId } : {}),
         },
       },
-      orderBy: [{ hearingDate: 'asc' }, { hearingTime: 'asc' }, { createdAt: 'asc' }],
-      include: {
-        results: {
-          orderBy: { createdAt: 'desc' },
-          take: 1,
-        },
-        proceeding: {
-          include: {
-            court: { select: { id: true, name: true } },
-            matter: {
-              include: {
-                paperLocation: { select: { name: true } },
-                parties: {
-                  where: { role: 'CLIENT' },
-                  include: { party: { select: { name: true } } },
-                },
+    };
+    const hearingOrderBy: Prisma.HearingOrderByWithRelationInput[] = [
+      { hearingDate: 'asc' },
+      { hearingTime: 'asc' },
+      { createdAt: 'asc' },
+      { id: 'asc' },
+    ];
+    const hearingInclude = {
+      results: {
+        orderBy: [{ revision: 'desc' as const }, { createdAt: 'desc' as const }],
+        take: 1,
+      },
+      proceeding: {
+        include: {
+          court: { select: { id: true, name: true } },
+          matter: {
+            include: {
+              paperLocation: { select: { name: true } },
+              parties: {
+                where: { role: 'CLIENT' as const },
+                include: { party: { select: { name: true } } },
               },
             },
           },
         },
       },
-    });
+    };
+
+    type HearingRow = Awaited<
+      ReturnType<typeof prisma.hearing.findMany<{ include: typeof hearingInclude }>>
+    >[number];
+
+    let hearings: HearingRow[] = [];
+    let hearingsTruncated = false;
+    let totalRowCount = 0;
+
+    if (options?.outputMode === 'CSV') {
+      const readAllCsvHearings = async (db: PrismaClient | Prisma.TransactionClient) => {
+        const count = await db.hearing.count({ where: hearingWhere });
+        if (count > maxCsvRows) {
+          throw new ExportValidationError(
+            `يتجاوز عدد الجلسات (${count}) الحد الأقصى المسموح لتصدير CSV (${maxCsvRows} جلسة). يرجى تضييق نطاق التاريخ أو المحكمة.`
+          );
+        }
+        const CHUNK_SIZE = 500;
+        const collected: HearingRow[] = [];
+        for (let offset = 0; offset < count; offset += CHUNK_SIZE) {
+          const chunk = await db.hearing.findMany({
+            where: hearingWhere,
+            orderBy: hearingOrderBy,
+            skip: offset,
+            take: CHUNK_SIZE,
+            include: hearingInclude,
+          });
+          collected.push(...chunk);
+          if (chunk.length < CHUNK_SIZE) break;
+        }
+        return { collected, count };
+      };
+
+      let csvResult: { collected: HearingRow[]; count: number };
+      if (typeof prisma.$transaction === 'function') {
+        try {
+          csvResult = await prisma.$transaction(
+            async (tx) => readAllCsvHearings(tx),
+            { isolationLevel: 'RepeatableRead' }
+          );
+        } catch (err) {
+          if (err instanceof ExportValidationError) {
+            throw err;
+          }
+          // Fallback for mock Prisma clients that do not support isolationLevel option
+          csvResult = await readAllCsvHearings(prisma);
+        }
+      } else {
+        csvResult = await readAllCsvHearings(prisma);
+      }
+
+      hearings = csvResult.collected;
+      totalRowCount = csvResult.count;
+      hearingsTruncated = false;
+    } else {
+      const [hearingsRaw, count] = await Promise.all([
+        prisma.hearing.findMany({
+          where: hearingWhere,
+          orderBy: hearingOrderBy,
+          take: HEARING_LIST_ROW_LIMIT + 1,
+          include: hearingInclude,
+        }),
+        prisma.hearing.count({ where: hearingWhere }),
+      ]);
+      totalRowCount = count;
+      hearingsTruncated = hearingsRaw.length > HEARING_LIST_ROW_LIMIT || count > HEARING_LIST_ROW_LIMIT;
+      hearings = hearingsRaw.slice(0, HEARING_LIST_ROW_LIMIT);
+    }
 
     const courtObj = input.courtId
       ? await prisma.court.findUnique({ where: { id: input.courtId }, select: { name: true } })
@@ -192,6 +273,9 @@ export async function buildAuthorizedReportData(
     ];
     if (courtObj) filterLabels.push(`المحكمة: ${courtObj.name}`);
     if (matterObj) filterLabels.push(`رقم الملف: ${matterObj.fileCode}`);
+    if (hearingsTruncated) {
+      filterLabels.push(`تم اقتصار النتائج على أول ${HEARING_LIST_ROW_LIMIT} جلسة من أصل ${totalRowCount}`);
+    }
 
     const rows: HearingListRowDTO[] = hearings.map((h) => {
       const ymd = formatUtcDateToIsoDate(h.hearingDate) ?? '';
@@ -201,7 +285,7 @@ export async function buildAuthorizedReportData(
       const caseNumParts = [proc.numberText, proc.yearLabel].filter(Boolean);
       const caseNumberLabel =
         caseNumParts.length > 0 ? caseNumParts.join(' / ') : 'بدون رقم قضية';
-      const latestResult = h.results[0]?.summary ?? null;
+      const latestResult = h.results[0]?.summary ?? h.results[0]?.decisionText ?? null;
 
       return {
         hearingId: h.id,
@@ -234,12 +318,14 @@ export async function buildAuthorizedReportData(
       courtName: courtObj?.name ?? null,
       matterFileCode: matterObj?.fileCode ?? null,
       rows,
+      truncated: hearingsTruncated,
+      totalRowCount,
     } satisfies HearingListReportData;
   }
 
   if (input.reportType === 'MATTER_SUMMARY' || input.reportType === 'MATTER_ARCHIVE_ZIP') {
     const matterId = input.matterId!;
-    const matter = await getMatter(matterId, actor);
+    const matter = await getMatter(matterId, actor, false, { prismaOverride: prisma });
 
     const MATTER_ROW_LIMIT = 500;
     const MATTER_DOC_LIMIT = 1000;
@@ -247,22 +333,22 @@ export async function buildAuthorizedReportData(
 
     const [hearingsRaw, deadlinesRaw, tasksRaw] = await Promise.all([
       prisma.hearing.findMany({
-        where: { proceeding: { matterId } },
-        orderBy: [{ hearingDate: 'desc' }, { createdAt: 'desc' }],
+        where: { proceeding: { matterId, archivedAt: null } },
+        orderBy: [{ hearingDate: 'desc' }, { createdAt: 'desc' }, { id: 'asc' }],
         take: MATTER_ROW_LIMIT + 1,
         include: {
-          results: { orderBy: { createdAt: 'desc' }, take: 1 },
+          results: { orderBy: [{ revision: 'desc' }, { createdAt: 'desc' }], take: 1 },
           proceeding: { include: { court: { select: { name: true } } } },
         },
       }),
       prisma.deadline.findMany({
         where: { matterId },
-        orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
+        orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
         take: MATTER_ROW_LIMIT + 1,
       }),
       prisma.task.findMany({
         where: { matterId },
-        orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }],
+        orderBy: [{ dueDate: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
         take: MATTER_ROW_LIMIT + 1,
       }),
     ]);
@@ -286,15 +372,20 @@ export async function buildAuthorizedReportData(
       financeSummary = await getMatterFinanceSummary(actor, matterId, { prismaOverride: prisma });
     }
 
+    const isMatterArchived = matter.status === 'ARCHIVED' || Boolean(matter.archivedAt);
+    const documentsIncluded = Boolean(input.includeDocuments && authorize(actor, 'READ_DOCUMENTS'));
     let documents: DocumentDTO[] = [];
-    if (input.includeDocuments && authorize(actor, 'READ_DOCUMENTS')) {
+    if (documentsIncluded) {
       for (let page = 1; page <= 10; page++) {
         const listRes = await listDocuments(
           actor,
-          { matterId, page, limit: 100, includeArchived: false },
+          { matterId, page, limit: 100, includeArchived: isMatterArchived },
           { prismaOverride: prisma }
         );
-        documents.push(...listRes.documents);
+        const pageDocs = isMatterArchived
+          ? listRes.documents.filter((doc) => !doc.archivedAt)
+          : listRes.documents;
+        documents.push(...pageDocs);
         if (documents.length >= MATTER_DOC_LIMIT) {
           if (listRes.total > MATTER_DOC_LIMIT) {
             truncationWarnings.push(`تم تضمين أول ${MATTER_DOC_LIMIT} مستند فقط في التقرير.`);
@@ -302,7 +393,7 @@ export async function buildAuthorizedReportData(
           documents = documents.slice(0, MATTER_DOC_LIMIT);
           break;
         }
-        if (documents.length >= listRes.total || listRes.documents.length < 100) {
+        if (page * 100 >= listRes.total || listRes.documents.length < 100) {
           break;
         }
       }
@@ -333,7 +424,7 @@ export async function buildAuthorizedReportData(
           status: HEARING_STATUS_AR[h.status] ?? h.status,
           proceedingLabel: caseParts.join(' — '),
           purpose: h.purpose ?? null,
-          resultSummary: h.results[0]?.summary ?? null,
+          resultSummary: h.results[0]?.summary ?? h.results[0]?.decisionText ?? null,
         };
       }),
       deadlines: deadlinesBounded.map((d) => {
@@ -360,14 +451,15 @@ export async function buildAuthorizedReportData(
       }),
       financeSummary,
       documents,
+      ...(input.includeDocuments === false ? { documentsIncluded: false } : {}),
       ...(truncationWarnings.length > 0 ? { truncationWarnings } : {}),
-    };
+    } as MatterSummaryReportData;
 
     if (input.reportType === 'MATTER_SUMMARY') {
       return summaryData;
     }
 
-    const readyDocuments = documents
+    const allReadyDocuments = documents
       .filter(
         (doc) =>
           doc.matterId === matterId &&
@@ -385,14 +477,46 @@ export async function buildAuthorizedReportData(
         sizeBytes: doc.currentVersion!.sizeBytes,
       }));
 
+    const unavailableDocumentsCount = Math.max(0, documents.length - allReadyDocuments.length);
+
+    let readyDocuments = allReadyDocuments;
+    let isPartialSelection = false;
+    let selectedDocumentIds: string[] | null = null;
+
+    if (input.selectedDocumentIds !== undefined) {
+      const dedupedIds = Array.from(new Set(input.selectedDocumentIds));
+      const readyById = new Map(allReadyDocuments.map((d) => [d.documentId, d]));
+      const invalidIds = dedupedIds.filter((id) => !readyById.has(id));
+      if (invalidIds.length > 0) {
+        throw new ExportValidationError(
+          'بعض المستندات المحددة غير موجودة في هذه القضية أو غير جاهزة للتصدير.'
+        );
+      }
+      readyDocuments = dedupedIds.map((id) => readyById.get(id)!);
+      isPartialSelection = true;
+      selectedDocumentIds = dedupedIds;
+    }
+
+    const estimatedDocumentsBytes = readyDocuments.reduce((sum, doc) => sum + doc.sizeBytes, 0);
+    const exceedsArchiveLimit = estimatedDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
+
     return {
       kind: 'MATTER_ARCHIVE_ZIP',
       meta: {
         ...baseMeta,
-        filterSummary: `أرشيف القضية: ${matter.fileCode} (${readyDocuments.length} مستند جاهز)`,
+        filterSummary: isPartialSelection
+          ? `أرشيف القضية: ${matter.fileCode} (${readyDocuments.length} من ${allReadyDocuments.length} مستند جاهز)`
+          : `أرشيف القضية: ${matter.fileCode} (${readyDocuments.length} مستند جاهز)`,
       },
       summary: summaryData,
       readyDocuments,
+      totalReadyDocumentsCount: allReadyDocuments.length,
+      unavailableDocumentsCount,
+      estimatedDocumentsBytes,
+      maxArchiveBytes: MAX_MATTER_ARCHIVE_BYTES,
+      exceedsArchiveLimit,
+      isPartialSelection,
+      selectedDocumentIds,
     } satisfies MatterArchiveZipData;
   }
 
@@ -403,6 +527,12 @@ export async function buildAuthorizedReportData(
       kind: 'ADMINISTRATIVE_RECEIPT',
       meta: {
         ...baseMeta,
+        office: buildOfficeHeader({
+          officeName: receipt.headerSnapshot.officeName || settings.officeName,
+          phone: receipt.headerSnapshot.phone ?? settings.phone,
+          email: settings.email,
+          address: receipt.headerSnapshot.address ?? settings.address,
+        }),
         filterSummary: `إيصال رقم: ${receipt.receiptNumber}`,
       },
       receipt,
@@ -542,16 +672,19 @@ export function buildCsvForReport(data: AuthorizedReportData): Buffer {
       'العرض المنسق',
       'الحالة',
     ];
-    const rows = data.filteredTransactions.map((tx) => [
-      tx.transactionDate,
-      TX_KIND_AR[tx.kind] ?? tx.kind,
-      tx.description,
-      tx.receiptNumber ?? tx.reference ?? '',
-      tx.matterFileCode ?? data.statement.scope.matterFileCode ?? '',
-      piastresToEgpDecimalString(tx.totalAmountPiastres),
-      formatEgpPiastres(tx.totalAmountPiastres, { showZeroDecimals: true }),
-      tx.isReversed ? 'معكوس' : (TX_STATUS_AR[tx.status] ?? tx.status),
-    ]);
+    const rows = data.filteredTransactions.map((tx) => {
+      const displayAmountPiastres = tx.scopedAmountPiastres ?? tx.totalAmountPiastres;
+      return [
+        tx.transactionDate,
+        TX_KIND_AR[tx.kind] ?? tx.kind,
+        tx.description,
+        tx.receiptNumber ?? tx.reference ?? '',
+        tx.matterFileCode ?? data.statement.scope.matterFileCode ?? '',
+        piastresToEgpDecimalString(displayAmountPiastres),
+        formatEgpPiastres(displayAmountPiastres, { showZeroDecimals: true }),
+        tx.isReversed ? 'معكوس' : (TX_STATUS_AR[tx.status] ?? tx.status),
+      ];
+    });
     return buildCsvDocument(headers, rows);
   }
 

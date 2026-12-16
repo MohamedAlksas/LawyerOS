@@ -198,7 +198,7 @@ test.describe('T17 E2E: Limited CSV Import, Preview, Replay & Recovery (S15 RTL)
     const retryBtn = page.getByTestId('import-retry-commit');
     await retryBtn.focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByTestId('import-success-alert')).toBeVisible();
+    await expect(page.getByTestId('import-partial-alert')).toBeVisible();
     await expect(page.getByTestId('import-committed-count')).toHaveText('3');
 
     // Check 200% text scaling on desktop

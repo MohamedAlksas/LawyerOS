@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
-import * as AlertDialog from '@radix-ui/react-alert-dialog';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { useAppShellViewLocked } from '@/components/app-shell';
 import {
   isFocusableElement,
   registerModalLayer,
@@ -35,6 +36,12 @@ export function ConfirmModal({
 }: ConfirmModalProps) {
   const cancelButtonRef = useRef<HTMLButtonElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
+  const viewLocked = useAppShellViewLocked();
+
+  useIsomorphicLayoutEffect(() => {
+    setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
+  }, [isOpen]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isOpen) return;
@@ -47,24 +54,27 @@ export function ConfirmModal({
   if (!isOpen) return null;
 
   const portalContainer =
-    typeof document !== 'undefined'
+    mountedRoot ??
+    (typeof document !== 'undefined'
       ? (document.getElementById('app-shell-modal-root') ?? document.body)
-      : undefined;
+      : undefined);
 
   return (
-    <AlertDialog.Root
+    <Dialog.Root
       open={isOpen}
+      modal={!viewLocked}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen && !isSubmitting) {
+        if (!nextOpen && !viewLocked && !isSubmitting) {
           onCancel();
         }
       }}
     >
-      <AlertDialog.Portal container={portalContainer}>
-        <AlertDialog.Overlay
+      <Dialog.Portal container={portalContainer}>
+        <Dialog.Overlay
           className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden lo-animate-fade-in"
         />
-        <AlertDialog.Content
+        <Dialog.Content
+          role="alertdialog"
           data-testid="confirm-modal"
           aria-modal="true"
           dir="rtl"
@@ -81,16 +91,22 @@ export function ConfirmModal({
             }
           }}
           onEscapeKeyDown={(e) => {
-            if (isSubmitting) e.preventDefault();
+            if (viewLocked || isSubmitting) e.preventDefault();
+          }}
+          onPointerDownOutside={(e) => {
+            e.preventDefault();
+          }}
+          onInteractOutside={(e) => {
+            e.preventDefault();
           }}
           className="fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none lo-animate-dialog-in"
         >
-          <AlertDialog.Title className="text-base font-bold text-[#172A35]">
+          <Dialog.Title className="text-base font-bold text-[#172A35]">
             {title}
-          </AlertDialog.Title>
-          <AlertDialog.Description className="text-sm text-[#4D606A] leading-relaxed">
+          </Dialog.Title>
+          <Dialog.Description className="text-sm text-[#4D606A] leading-relaxed">
             {message}
-          </AlertDialog.Description>
+          </Dialog.Description>
           <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
             <button
               ref={cancelButtonRef}
@@ -116,8 +132,8 @@ export function ConfirmModal({
               {confirmLabel}
             </button>
           </div>
-        </AlertDialog.Content>
-      </AlertDialog.Portal>
-    </AlertDialog.Root>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
   );
 }

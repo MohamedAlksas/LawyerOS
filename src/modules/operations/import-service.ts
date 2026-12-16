@@ -10,6 +10,7 @@ import {
   Prisma,
   PrismaClient,
 } from '@prisma/client';
+import { CalendarValidationError } from '@/lib/cairo-date';
 import { getPrismaClient } from '@/lib/auth';
 import { recordAuditEvent } from '@/lib/audit';
 import { getEnv, isWorkerDispatchDisabled, redactErrorMessage } from '@/lib/env';
@@ -21,8 +22,19 @@ import { normalizeArabicDigits, normalizeArabicText, normalizePhone } from '@/li
 import { assertAuthorized } from '@/modules/identity/authorize';
 import { type Actor, AuthenticationError } from '@/modules/identity/types';
 import { addProceeding, openMatter } from '@/modules/matters/matter-service';
-import { MatterValidationError } from '@/modules/matters/matter-types';
-import { findDuplicateWarnings, saveParty } from '@/modules/parties/service';
+import {
+  hasCompleteProceedingRegistration,
+  InactiveReferenceSelectedError,
+  MatterArchivedError,
+  MatterValidationError,
+  NotFoundError as MatterNotFoundError,
+  ProceedingArchivedError,
+} from '@/modules/matters/matter-types';
+import {
+  findDuplicateWarnings,
+  NotFoundError as PartyNotFoundError,
+  saveParty,
+} from '@/modules/parties/service';
 import { isValidPhoneNumber, ValidationError } from '@/modules/parties/validation';
 import { cancelSourceReminderJobsBatch } from '@/modules/reminders/reminder-outbox';
 import { scheduleHearing } from '@/modules/scheduling/hearing-service';
@@ -75,6 +87,15 @@ export interface ImportServiceOptions {
   storageRoot?: string;
   now?: () => Date;
   _faultInjectAfterUnits?: number;
+  _simulateHardStopAfterUnits?: number;
+  _faultInjectUnlink?: (filePath: string) => Promise<void>;
+}
+
+class HardStopSimulationError extends Error {
+  constructor() {
+    super('Simulated hard process stop during import commit');
+    this.name = 'HardStopSimulationError';
+  }
 }
 
 function assertImportActor(actor: Actor | null | undefined): Actor {
@@ -93,19 +114,87 @@ function isRowDomainCommitError(err: unknown): boolean {
     err instanceof ValidationError ||
     err instanceof MatterValidationError ||
     err instanceof SchedulingValidationError ||
-    err instanceof ImportValidationError
+    err instanceof ImportValidationError ||
+    err instanceof CalendarValidationError ||
+    err instanceof InactiveReferenceSelectedError ||
+    err instanceof MatterNotFoundError ||
+    err instanceof PartyNotFoundError ||
+    err instanceof MatterArchivedError ||
+    err instanceof ProceedingArchivedError
   ) {
     return true;
   }
-  const code = (err as { code?: unknown } | null)?.code;
+  const errObj = err as { code?: unknown; name?: unknown } | null;
+  const code = errObj?.code;
+  const name = errObj?.name;
   return (
     code === 'VALIDATION_ERROR' ||
     code === 'NOT_FOUND' ||
     code === 'ARCHIVED' ||
     code === 'MATTER_ARCHIVED' ||
     code === 'PROCEEDING_ARCHIVED' ||
-    code === 'PARTY_ARCHIVED'
+    code === 'PARTY_ARCHIVED' ||
+    code === 'INACTIVE_REFERENCE' ||
+    name === 'InactiveReferenceSelectedError' ||
+    name === 'NotFoundError' ||
+    name === 'MatterArchivedError' ||
+    name === 'ProceedingArchivedError'
   );
+}
+
+function isPrismaUniqueViolation(err: unknown): boolean {
+  return (err as { code?: unknown } | null)?.code === 'P2002';
+}
+
+function redactIssuesForCleanup(raw: Prisma.JsonValue | null | undefined): Prisma.InputJsonValue {
+  if (!Array.isArray(raw)) return [] as unknown as Prisma.InputJsonValue;
+  return raw.map((item) => {
+    const obj = (item ?? {}) as { code?: unknown; field?: unknown };
+    return {
+      code: typeof obj.code === 'string' ? obj.code : 'REDACTED',
+      ...(typeof obj.field === 'string' ? { field: obj.field } : {}),
+      message: 'تم مسح تفاصيل المسودة المؤقتة وفق سياسة الاحتفاظ.',
+    };
+  }) as unknown as Prisma.InputJsonValue;
+}
+
+async function redactImportRowsInTx(
+  tx: Prisma.TransactionClient,
+  batchId: string,
+  rows: Array<{ id: string; errors: Prisma.JsonValue | null; warnings: Prisma.JsonValue | null }>
+): Promise<void> {
+  await tx.importRow.updateMany({
+    where: { batchId },
+    data: {
+      rawPayload: Prisma.DbNull,
+      normalizedPayload: Prisma.DbNull,
+      transformations: Prisma.DbNull,
+      similarPartyCandidates: Prisma.DbNull,
+    },
+  });
+
+  const rowsNeedingIssueRedaction = rows.filter(
+    (r) =>
+      !Array.isArray(r.errors) ||
+      r.errors.length > 0 ||
+      !Array.isArray(r.warnings) ||
+      r.warnings.length > 0
+  );
+  const CHUNK_SIZE = 25;
+  for (let i = 0; i < rowsNeedingIssueRedaction.length; i += CHUNK_SIZE) {
+    const chunk = rowsNeedingIssueRedaction.slice(i, i + CHUNK_SIZE);
+    await Promise.all(
+      chunk.map((r) =>
+        tx.importRow.update({
+          where: { id: r.id },
+          data: {
+            errors: redactIssuesForCleanup(r.errors),
+            warnings: redactIssuesForCleanup(r.warnings),
+          },
+        })
+      )
+    );
+  }
 }
 
 function sanitizeFilename(raw: string): string {
@@ -113,6 +202,21 @@ function sanitizeFilename(raw: string): string {
   if (!base) return 'import.csv';
   return base.slice(0, 160);
 }
+
+const LITIGATION_WORK_TYPES_NORM = new Set(['قضائي', 'دعوى', 'تقاضي'].map(normalizeArabicText));
+const CONSULTATION_WORK_TYPES_NORM = new Set(['استشارة', 'استشاره'].map(normalizeArabicText));
+const CONTRACT_WORK_TYPES_NORM = new Set(['عقد', 'عقود'].map(normalizeArabicText));
+const OTHER_WORK_TYPES_NORM = new Set(['اخرى', 'أخرى'].map(normalizeArabicText));
+
+const UNREVIEWED_STATUSES_NORM = new Set(
+  ['تحتاج مراجعة', 'غير مراجع', 'بانتظار المراجعة'].map(normalizeArabicText)
+);
+const VERIFIED_STATUSES_NORM = new Set(
+  ['تمت المراجعة', 'مراجع', 'معتمد'].map(normalizeArabicText)
+);
+const DISPUTED_STATUSES_NORM = new Set(
+  ['متنازع عليه', 'محل خلاف'].map(normalizeArabicText)
+);
 
 function normalizeWorkType(
   raw: string
@@ -126,16 +230,16 @@ function normalizeWorkType(
     return { ok: true, value: upper, transformed: trimmed !== upper };
   }
   const norm = normalizeArabicText(trimmed);
-  if (norm === 'قضائي' || norm === 'دعوى' || norm === 'تقاضي') {
+  if (LITIGATION_WORK_TYPES_NORM.has(norm)) {
     return { ok: true, value: 'LITIGATION', transformed: true };
   }
-  if (norm === 'استشارة' || norm === 'استشاره') {
+  if (CONSULTATION_WORK_TYPES_NORM.has(norm)) {
     return { ok: true, value: 'CONSULTATION', transformed: true };
   }
-  if (norm === 'عقد' || norm === 'عقود') {
+  if (CONTRACT_WORK_TYPES_NORM.has(norm)) {
     return { ok: true, value: 'CONTRACT', transformed: true };
   }
-  if (norm === 'اخرى' || norm === 'أخرى') {
+  if (OTHER_WORK_TYPES_NORM.has(norm)) {
     return { ok: true, value: 'OTHER', transformed: true };
   }
   return { ok: false };
@@ -153,13 +257,13 @@ function normalizeReviewStatus(
     return { ok: true, value: upper, transformed: trimmed !== upper };
   }
   const norm = normalizeArabicText(trimmed);
-  if (norm === 'تحتاج مراجعة' || norm === 'غير مراجع' || norm === 'بانتظار المراجعة') {
+  if (UNREVIEWED_STATUSES_NORM.has(norm)) {
     return { ok: true, value: 'UNREVIEWED', transformed: true };
   }
-  if (norm === 'تمت المراجعة' || norm === 'مراجع' || norm === 'معتمد') {
+  if (VERIFIED_STATUSES_NORM.has(norm)) {
     return { ok: true, value: 'VERIFIED', transformed: true };
   }
-  if (norm === 'متنازع عليه' || norm === 'محل خلاف') {
+  if (DISPUTED_STATUSES_NORM.has(norm)) {
     return { ok: true, value: 'DISPUTED', transformed: true };
   }
   return { ok: false };
@@ -324,18 +428,9 @@ export async function previewImport(
   const existingLinkMap = new Map(existingLinks.map((l) => [l.sourceRowId, l]));
 
   const seenSourceIds = new Set<string>();
-  const seenBatchClientByName = new Map<string, number>();
-  const seenBatchClientByPhone = new Map<string, number>();
   const batchId = crypto.randomUUID();
   const retentionDays = getEnv().IMPORT_STAGING_RETENTION_DAYS;
   const expiresAt = new Date(now.getTime() + retentionDays * 24 * 60 * 60 * 1000);
-
-  const stagingResult = await writeImportStagingAtomically({
-    batchId,
-    bytes: input.csvBytes,
-    overrideRoot: options.storageRoot,
-    now,
-  });
 
   const preparedRows: Array<{
     rowNumber: number;
@@ -379,7 +474,7 @@ export async function previewImport(
     }
 
     const sourceRowId = rawPayload.source_row_id ?? '';
-    const effectiveSourceRowId = sourceRowId || `__MISSING_ROW_${row.rowNumber}`;
+    const effectiveSourceRowId = sourceRowId || `__MISSING_${batchId}_${row.rowNumber}`;
     if (!sourceRowId) {
       errors.push({
         code: 'MISSING_SOURCE_ROW_ID',
@@ -515,28 +610,39 @@ export async function previewImport(
       });
     }
 
+    let clientPhoneValid = false;
     if (rawPayload.client_phone) {
-      if (!isValidPhoneNumber(rawPayload.client_phone)) {
+      const digitsNorm = normalizeArabicDigits(rawPayload.client_phone);
+      const normalizedCandidate = normalizePhone(digitsNorm) || digitsNorm;
+      if (!isValidPhoneNumber(rawPayload.client_phone) || !isValidPhoneNumber(normalizedCandidate)) {
         errors.push({
           code: 'INVALID_CLIENT_PHONE',
           field: 'client_phone',
-          message: `رقم هاتف الموكل "${rawPayload.client_phone}" غير صالح.`,
+          message: 'رقم هاتف الموكل غير صالح.',
+        });
+      } else {
+        clientPhoneValid = true;
+      }
+      clientPhoneNorm = normalizedCandidate;
+      if (!clientName) {
+        errors.push({
+          code: 'CLIENT_PHONE_WITHOUT_NAME',
+          field: 'client_phone',
+          message: 'لا يمكن إدخال رقم هاتف الموكل بدون اسم الموكل.',
         });
       }
-      const digitsNorm = normalizeArabicDigits(rawPayload.client_phone);
-      clientPhoneNorm = normalizePhone(digitsNorm) || digitsNorm;
-      if (digitsNorm !== rawPayload.client_phone) {
+      if (clientPhoneNorm !== rawPayload.client_phone) {
         transformations.push({
           field: 'client_phone',
           originalValue: rawPayload.client_phone,
-          normalizedValue: digitsNorm,
-          rule: 'ARABIC_DIGITS_NORMALIZED',
+          normalizedValue: clientPhoneNorm,
+          rule: digitsNorm !== rawPayload.client_phone ? 'ARABIC_DIGITS_NORMALIZED' : 'PHONE_NORMALIZED',
         });
       }
     }
 
     if (clientName && !hasMultiValueAmbiguity(clientName, false)) {
-      const dupes = await findDuplicateWarnings(prisma, clientName, clientPhoneNorm);
+      const dupes = await findDuplicateWarnings(prisma, clientName, clientPhoneValid ? clientPhoneNorm : null);
       if (dupes.length > 0) {
         similarPartyCandidates = dupes.map((d) => ({
           partyId: d.id,
@@ -545,7 +651,7 @@ export async function previewImport(
           matchReason:
             normalizeArabicText(d.name) === normalizeArabicText(clientName)
               ? 'EXACT_NAME'
-              : clientPhoneNorm && d.primaryPhone === clientPhoneNorm
+              : d.matchType === 'PHONE' || d.matchType === 'BOTH'
                 ? 'PHONE'
                 : 'SIMILAR_NAME',
         }));
@@ -554,27 +660,6 @@ export async function previewImport(
           field: 'client_name',
           message: 'يوجد طرف مشابه مسجل مسبقاً؛ يلزم اختيار ربطه أو إنشاء سجل جديد يدوياً.',
         });
-      }
-
-      if (!isDuplicateInBatch) {
-        const normClientName = normalizeArabicText(clientName);
-        const dupRowNumByName = normClientName ? seenBatchClientByName.get(normClientName) : undefined;
-        const dupRowNumByPhone = clientPhoneNorm ? seenBatchClientByPhone.get(clientPhoneNorm) : undefined;
-        const dupRowNum = dupRowNumByName ?? dupRowNumByPhone;
-        if (dupRowNum !== undefined && (!similarPartyCandidates || similarPartyCandidates.length === 0)) {
-          errors.push({
-            code: 'SAME_BATCH_DUPLICATE_CLIENT',
-            field: dupRowNumByName !== undefined ? 'client_name' : 'client_phone',
-            message: `بيانات الموكل مطابقة للصف #${dupRowNum} في نفس الملف؛ يجب توحيد بيانات الموكل أو ربطه بطرف قائم لتجنب التكرار.`,
-          });
-        } else {
-          if (normClientName && !seenBatchClientByName.has(normClientName)) {
-            seenBatchClientByName.set(normClientName, row.rowNumber);
-          }
-          if (clientPhoneNorm && !seenBatchClientByPhone.has(clientPhoneNorm)) {
-            seenBatchClientByPhone.set(clientPhoneNorm, row.rowNumber);
-          }
-        }
       }
     }
 
@@ -648,7 +733,14 @@ export async function previewImport(
         });
       } else {
         courtId = matchedCourt.id;
-        if (!registerType || !caseNumber || !caseYearNorm) {
+        if (
+          !hasCompleteProceedingRegistration({
+            courtId,
+            registerType,
+            numberText: caseNumber,
+            yearLabel: caseYearNorm,
+          })
+        ) {
           willCreateDraftProceeding = true;
           warnings.push({
             code: 'INCOMPLETE_PROCEEDING_DRAFT',
@@ -831,6 +923,54 @@ export async function previewImport(
     });
   }
 
+  // Attach SAME_BATCH_SHARED_CLIENT_INFO warning to non-duplicate valid rows sharing client_name or client_phone
+  const sharedByName = new Map<string, number[]>();
+  const sharedByPhone = new Map<string, number[]>();
+  for (let idx = 0; idx < preparedRows.length; idx++) {
+    const pr = preparedRows[idx]!;
+    if (pr.isDuplicateInBatch || pr.status === ImportRowStatus.INVALID) continue;
+    const cName = pr.normalizedPayload.client_name;
+    const cPhone = pr.normalizedPayload.client_phone;
+    if (cName) {
+      const normName = normalizeArabicText(cName);
+      if (normName) {
+        const list = sharedByName.get(normName) ?? [];
+        list.push(idx);
+        sharedByName.set(normName, list);
+      }
+    }
+    if (cPhone) {
+      const list = sharedByPhone.get(cPhone) ?? [];
+      list.push(idx);
+      sharedByPhone.set(cPhone, list);
+    }
+  }
+  const sharedIndices = new Set<number>();
+  for (const indices of sharedByName.values()) {
+    if (indices.length > 1) indices.forEach((i) => sharedIndices.add(i));
+  }
+  for (const indices of sharedByPhone.values()) {
+    if (indices.length > 1) indices.forEach((i) => sharedIndices.add(i));
+  }
+  for (const idx of sharedIndices) {
+    const pr = preparedRows[idx]!;
+    if (!pr.warnings.some((w) => w.code === 'SAME_BATCH_SHARED_CLIENT_INFO')) {
+      pr.warnings.push({
+        code: 'SAME_BATCH_SHARED_CLIENT_INFO',
+        field: 'client_name',
+        message:
+          'يتكرر اسم أو هاتف هذا الموكل في أكثر من صف داخل نفس الملف؛ لن يتم دمج الهوية تلقائياً ويلزم حسم الربط (طرف قائم أو طرف جديد) يدوياً لكل صف.',
+      });
+    }
+  }
+
+  const stagingResult = await writeImportStagingAtomically({
+    batchId,
+    bytes: input.csvBytes,
+    overrideRoot: options.storageRoot,
+    now,
+  });
+
   try {
     const createdBatch = await prisma.$transaction(async (tx) => {
       const batch = await tx.importBatch.create({
@@ -859,31 +999,29 @@ export async function previewImport(
         },
       });
 
-      for (const r of preparedRows) {
-        await tx.importRow.create({
-          data: {
-            batchId: batch.id,
-            rowNumber: r.rowNumber,
-            sourceRowId: r.sourceRowId,
-            entityType: ImportEntityType.MATTER,
-            rowHash: r.rowHash,
-            isDuplicateInBatch: r.isDuplicateInBatch,
-            rawPayload: r.rawPayload as Prisma.InputJsonValue,
-            normalizedPayload: r.normalizedPayload as Prisma.InputJsonValue,
-            transformations: r.transformations as unknown as Prisma.InputJsonValue,
-            errors: r.errors as unknown as Prisma.InputJsonValue,
-            warnings: r.warnings as unknown as Prisma.InputJsonValue,
-            similarPartyCandidates: r.similarPartyCandidates
-              ? (r.similarPartyCandidates as unknown as Prisma.InputJsonValue)
-              : Prisma.DbNull,
-            willCreateDraftMatter: r.willCreateDraftMatter,
-            willCreateDraftProceeding: r.willCreateDraftProceeding,
-            status: r.status,
-            outcomeCode: r.outcomeCode,
-            resultMatterId: r.resultMatterId,
-          },
-        });
-      }
+      await tx.importRow.createMany({
+        data: preparedRows.map((r) => ({
+          batchId: batch.id,
+          rowNumber: r.rowNumber,
+          sourceRowId: r.sourceRowId,
+          entityType: ImportEntityType.MATTER,
+          rowHash: r.rowHash,
+          isDuplicateInBatch: r.isDuplicateInBatch,
+          rawPayload: r.rawPayload as Prisma.InputJsonValue,
+          normalizedPayload: r.normalizedPayload as Prisma.InputJsonValue,
+          transformations: r.transformations as unknown as Prisma.InputJsonValue,
+          errors: r.errors as unknown as Prisma.InputJsonValue,
+          warnings: r.warnings as unknown as Prisma.InputJsonValue,
+          similarPartyCandidates: r.similarPartyCandidates
+            ? (r.similarPartyCandidates as unknown as Prisma.InputJsonValue)
+            : Prisma.DbNull,
+          willCreateDraftMatter: r.willCreateDraftMatter,
+          willCreateDraftProceeding: r.willCreateDraftProceeding,
+          status: r.status,
+          outcomeCode: r.outcomeCode,
+          resultMatterId: r.resultMatterId,
+        })),
+      });
 
       await recordAuditEvent(tx, {
         userId: authorizedActor.id,
@@ -903,13 +1041,159 @@ export async function previewImport(
       });
 
       return batch;
-    });
+    }, { timeout: 30_000 });
 
     return await getImportBatch(authorizedActor, createdBatch.id, options);
   } catch (err) {
-    await deleteImportStagingIfExists(stagingResult.stagingStorageKey, options.storageRoot).catch(() => {});
+    await deleteImportStagingIfExists(
+      stagingResult.stagingStorageKey,
+      options.storageRoot,
+      batchId,
+      options._faultInjectUnlink
+    ).catch(() => {});
     throw err;
   }
+}
+
+function rowRequiresPartyResolution(row: {
+  status: ImportRowStatus;
+  partyResolution: Prisma.JsonValue | null;
+  similarPartyCandidates: Prisma.JsonValue | null;
+  warnings: Prisma.JsonValue | null;
+}): boolean {
+  if (row.status !== ImportRowStatus.PENDING || row.partyResolution) {
+    return false;
+  }
+  const hasSimilar =
+    Array.isArray(row.similarPartyCandidates) && row.similarPartyCandidates.length > 0;
+  const hasSharedBatchClient =
+    Array.isArray(row.warnings) &&
+    (row.warnings as Array<{ code?: unknown }>).some(
+      (w) => w?.code === 'SAME_BATCH_SHARED_CLIENT_INFO'
+    );
+  return hasSimilar || hasSharedBatchClient;
+}
+
+async function reconcileImportBatchStateInTx(
+  tx: Prisma.TransactionClient,
+  batch: {
+    id: string;
+    status: ImportBatchStatus;
+    committedAt: Date | null;
+    closedAt: Date | null;
+    commitIdempotencyKey: string | null;
+    commitLeaseUntil: Date | null;
+  },
+  now: Date,
+  opts: { expiring: boolean }
+): Promise<{
+  status: ImportBatchStatus;
+  committedCount: number;
+  skippedCount: number;
+  invalidCount: number;
+  pendingCount: number;
+  validCount: number;
+  expiredPendingRows: boolean;
+}> {
+  let expiredPendingRows = false;
+  if (opts.expiring) {
+    const expiredRes = await tx.importRow.updateMany({
+      where: { batchId: batch.id, status: ImportRowStatus.PENDING },
+      data: {
+        status: ImportRowStatus.SKIPPED,
+        outcomeCode: 'BATCH_EXPIRED',
+      },
+    });
+    expiredPendingRows = expiredRes.count > 0;
+  }
+
+  const allRows = await tx.importRow.findMany({
+    where: { batchId: batch.id },
+    select: { id: true, status: true, committedAt: true, outcomeCode: true },
+  });
+
+  const committedRowsList = allRows.filter((r) => r.status === ImportRowStatus.COMMITTED);
+  const committedCount = committedRowsList.length;
+  const skippedCount = allRows.filter((r) => r.status === ImportRowStatus.SKIPPED).length;
+  const expiredSkippedCount = allRows.filter(
+    (r) => r.status === ImportRowStatus.SKIPPED && r.outcomeCode === 'BATCH_EXPIRED'
+  ).length;
+  const invalidCount = allRows.filter((r) => r.status === ImportRowStatus.INVALID).length;
+  const pendingCount = allRows.filter((r) => r.status === ImportRowStatus.PENDING).length;
+  const validCount = pendingCount + committedCount;
+
+  let latestCommittedAt: Date | null = null;
+  for (const r of committedRowsList) {
+    if (r.committedAt && (!latestCommittedAt || r.committedAt > latestCommittedAt)) {
+      latestCommittedAt = r.committedAt;
+    }
+  }
+
+  let nextStatus: ImportBatchStatus;
+  if (committedCount > 0 && pendingCount === 0 && invalidCount === 0 && expiredSkippedCount === 0) {
+    nextStatus = ImportBatchStatus.COMMITTED;
+  } else if (committedCount > 0) {
+    nextStatus = ImportBatchStatus.PARTIALLY_COMMITTED;
+  } else if (opts.expiring) {
+    nextStatus = ImportBatchStatus.EXPIRED;
+  } else {
+    nextStatus = batch.status;
+  }
+
+  const nextCommittedAt =
+    committedCount > 0 ? (batch.committedAt ?? latestCommittedAt ?? now) : batch.committedAt;
+  const shouldClose = opts.expiring || (committedCount > 0 && pendingCount === 0);
+  const nextClosedAt = shouldClose ? (batch.closedAt ?? now) : batch.closedAt;
+
+  const leaseExpired = batch.commitLeaseUntil !== null && batch.commitLeaseUntil <= now;
+
+  await tx.importBatch.update({
+    where: { id: batch.id },
+    data: {
+      status: nextStatus,
+      validRows: validCount,
+      committedRows: committedCount,
+      skippedRows: skippedCount,
+      invalidRows: invalidCount,
+      ...(nextCommittedAt ? { committedAt: nextCommittedAt } : {}),
+      ...(nextClosedAt ? { closedAt: nextClosedAt } : {}),
+      ...(leaseExpired ? { commitLeaseUntil: null } : {}),
+      version: { increment: 1 },
+    },
+  });
+
+  if (nextStatus === ImportBatchStatus.COMMITTED && batch.commitIdempotencyKey) {
+    await tx.idempotencyRecord.updateMany({
+      where: {
+        commandType: 'commitImport',
+        key: batch.commitIdempotencyKey,
+        status: 'IN_PROGRESS',
+      },
+      data: {
+        status: 'COMPLETED',
+        resultType: 'ImportBatch',
+        resultId: batch.id,
+        resultPayload: {
+          batchId: batch.id,
+          status: nextStatus,
+          committedRows: committedCount,
+          skippedRows: skippedCount,
+          invalidRows: invalidCount,
+        },
+        completedAt: now,
+      },
+    });
+  }
+
+  return {
+    status: nextStatus,
+    committedCount,
+    skippedCount,
+    invalidCount,
+    pendingCount,
+    validCount,
+    expiredPendingRows,
+  };
 }
 export async function commitImport(
   actor: Actor,
@@ -983,9 +1267,6 @@ export async function commitImport(
       include: { rows: { orderBy: { rowNumber: 'asc' } } },
     });
 
-    if (batch.status === ImportBatchStatus.EXPIRED || batch.expiresAt <= now) {
-      throw new ImportExpiredError();
-    }
     if (batch.rolledBackAt) {
       throw new ImportConflictError('تم التراجع عن هذه الدفعة ولا يمكن اعتمادها.');
     }
@@ -1000,7 +1281,6 @@ export async function commitImport(
       },
     });
 
-    let createdFreshIdemId: string | null = null;
     if (existingIdem) {
       if (existingIdem.payloadHash !== payloadHash) {
         throw new IdempotencyPayloadMismatchError();
@@ -1008,27 +1288,67 @@ export async function commitImport(
       if (existingIdem.status === 'COMPLETED') {
         return { mode: 'REPLAY_COMPLETED' as const };
       }
-      if (batch.commitLeaseUntil && batch.commitLeaseUntil > now) {
-        throw new IdempotencyConcurrentConflictError();
-      }
-    } else {
-      const createdIdem = await tx.idempotencyRecord.create({
-        data: {
-          actorId: authorizedActor.id,
-          commandType: 'commitImport',
-          key: idempotencyKey,
-          payloadHash,
-          status: 'IN_PROGRESS',
-        },
-      });
-      createdFreshIdemId = createdIdem.id;
     }
 
-    if (
+    if (batch.status === ImportBatchStatus.EXPIRED || batch.expiresAt <= now || batch.stagingPayloadRedactedAt || batch.stagingCleanedUpAt) {
+      throw new ImportExpiredError();
+    }
+    if (batch.commitLeaseUntil && batch.commitLeaseUntil > now) {
+      throw new IdempotencyConcurrentConflictError();
+    }
+
+    const wasAlreadyClosed =
       batch.status === ImportBatchStatus.COMMITTED ||
-      (batch.closedAt !== null && !batch.rows.some((r) => r.status === ImportRowStatus.PENDING))
-    ) {
+      (batch.closedAt !== null && !batch.rows.some((r) => r.status === ImportRowStatus.PENDING));
+
+    if (wasAlreadyClosed) {
       throw new ImportConflictError('تم إغلاق هذه الدفعة بالفعل ولا توجد صفوف معلقة للاعتماد.');
+    }
+
+    let createdFreshIdemId: string | null = null;
+    if (!existingIdem) {
+      try {
+        const createdIdem = await tx.idempotencyRecord.create({
+          data: {
+            actorId: authorizedActor.id,
+            commandType: 'commitImport',
+            key: idempotencyKey,
+            payloadHash,
+            status: 'IN_PROGRESS',
+          },
+        });
+        createdFreshIdemId = createdIdem.id;
+      } catch (idemErr) {
+        if (isPrismaUniqueViolation(idemErr)) {
+          throw new IdempotencyConcurrentConflictError();
+        }
+        throw idemErr;
+      }
+    }
+
+    const reconciled = await reconcileImportBatchStateInTx(tx, batch, now, { expiring: false });
+    batch.status = reconciled.status;
+    if (reconciled.status === ImportBatchStatus.COMMITTED && reconciled.pendingCount === 0) {
+      const idemIdToComplete = existingIdem?.id ?? createdFreshIdemId;
+      if (idemIdToComplete) {
+        await tx.idempotencyRecord.updateMany({
+          where: { id: idemIdToComplete, status: 'IN_PROGRESS' },
+          data: {
+            status: 'COMPLETED',
+            resultType: 'ImportBatch',
+            resultId: batch.id,
+            resultPayload: {
+              batchId: batch.id,
+              status: reconciled.status,
+              committedRows: reconciled.committedCount,
+              skippedRows: reconciled.skippedCount,
+              invalidRows: reconciled.invalidCount,
+            },
+            completedAt: now,
+          },
+        });
+      }
+      return { mode: 'REPLAY_COMPLETED' as const };
     }
 
     for (const row of batch.rows) {
@@ -1052,13 +1372,7 @@ export async function commitImport(
       }
     }
 
-    const unresolvedSimilarRows = batch.rows.filter(
-      (r) =>
-        r.status === ImportRowStatus.PENDING &&
-        Array.isArray(r.similarPartyCandidates) &&
-        r.similarPartyCandidates.length > 0 &&
-        !r.partyResolution
-    );
+    const unresolvedSimilarRows = batch.rows.filter((r) => rowRequiresPartyResolution(r));
 
     const invalidRowsInBatch = batch.rows.filter((r) => r.status === ImportRowStatus.INVALID);
 
@@ -1070,7 +1384,7 @@ export async function commitImport(
         await tx.idempotencyRecord.delete({ where: { id: createdFreshIdemId } });
       }
       throw new ImportValidationError(
-        'وضع "تصحيح الدفعة بالكامل" يرفض الاعتماد لوجود صفوف غير صالحة أو أسماء متشابهة تحتاج مراجعة.'
+        'وضع "تصحيح الدفعة بالكامل" يرفض الاعتماد لوجود صفوف غير صالحة أو أسماء متشابهة أو متكررة تحتاج مراجعة.'
       );
     }
 
@@ -1088,7 +1402,7 @@ export async function commitImport(
                 {
                   code: 'SIMILAR_PARTY_REVIEW_REQUIRED',
                   field: 'client_name',
-                  message: 'بانتظار حسم تشابه الاسم يدوياً (ربط بموجود أو إنشاء جديد) قبل اعتماد الصف.',
+                  message: 'بانتظار حسم تشابه أو تكرار الموكل يدوياً (ربط بموجود أو إنشاء جديد) قبل اعتماد الصف.',
                 },
               ] as unknown as Prisma.InputJsonValue,
             },
@@ -1097,6 +1411,7 @@ export async function commitImport(
       }
     }
 
+    const activeIdemId = existingIdem?.id ?? createdFreshIdemId;
     const leaseUntil = new Date(now.getTime() + COMMIT_LEASE_MS);
     await tx.importBatch.update({
       where: { id: batch.id },
@@ -1105,7 +1420,7 @@ export async function commitImport(
         commitIdempotencyKey: idempotencyKey,
         commitPayloadHash: payloadHash,
         commitLeaseUntil: leaseUntil,
-        ...(createdFreshIdemId ? { idempotencyRecordId: createdFreshIdemId } : {}),
+        idempotencyRecordId: activeIdemId,
       },
     });
 
@@ -1113,12 +1428,7 @@ export async function commitImport(
       .filter(
         (r) =>
           r.status === ImportRowStatus.PENDING &&
-          !(
-            input.approvalMode === 'VALID_ONLY' &&
-            Array.isArray(r.similarPartyCandidates) &&
-            r.similarPartyCandidates.length > 0 &&
-            !r.partyResolution
-          )
+          !(input.approvalMode === 'VALID_ONLY' && rowRequiresPartyResolution(r))
       )
       .map((r) => r.id);
 
@@ -1133,7 +1443,7 @@ export async function commitImport(
       sourceNamespace: batch.sourceNamespace,
       pendingRowIds,
     };
-  });
+  }, { timeout: 30_000 });
 
   if (prep.mode === 'REPLAY_COMPLETED') {
     return await getImportBatch(authorizedActor, batchId, options);
@@ -1144,17 +1454,57 @@ export async function commitImport(
   try {
     for (const rowId of prep.pendingRowIds) {
       if (
+        options._simulateHardStopAfterUnits !== undefined &&
+        processedUnits >= options._simulateHardStopAfterUnits
+      ) {
+        throw new HardStopSimulationError();
+      }
+      if (
         options._faultInjectAfterUnits !== undefined &&
         processedUnits >= options._faultInjectAfterUnits
       ) {
         throw new ImportConflictError('توقفت عملية الاعتماد قبل إتمام جميع الوحدات؛ أعد المحاولة لاستئناف المتبقي.');
       }
 
+      if (processedUnits > 0 && processedUnits % 10 === 0) {
+        const leaseClock = options.now ? options.now() : new Date();
+        await prisma.importBatch.updateMany({
+          where: {
+            id: batchId,
+            rolledBackAt: null,
+            commitIdempotencyKey: idempotencyKey,
+          },
+          data: {
+            commitLeaseUntil: new Date(leaseClock.getTime() + COMMIT_LEASE_MS),
+          },
+        });
+      }
+
+      let abortAllOrNothing = false;
       try {
-        await prisma.$transaction(async (tx) => {
+        const rowOutcome = await prisma.$transaction(async (tx) => {
+          const lockedBatch = await tx.$queryRaw<
+            Array<{ rolledBackAt: Date | null; commitIdempotencyKey: string | null }>
+          >`
+            SELECT "rolled_back_at" AS "rolledBackAt", "commit_idempotency_key" AS "commitIdempotencyKey"
+            FROM "import_batch"
+            WHERE "id" = ${batchId}
+            FOR SHARE
+          `;
+          if (
+            lockedBatch.length === 0 ||
+            lockedBatch[0]!.rolledBackAt !== null ||
+            lockedBatch[0]!.commitIdempotencyKey !== idempotencyKey
+          ) {
+            throw new ImportConflictError('توقفت عملية الاعتماد لأن الدفعة تم التراجع عنها أو تجاوزها.');
+          }
+
           const row = await tx.importRow.findUniqueOrThrow({ where: { id: rowId } });
           if (row.status !== ImportRowStatus.PENDING) {
-            return;
+            return 'NOOP' as const;
+          }
+          if (!row.normalizedPayload) {
+            throw new ImportExpiredError();
           }
 
           const existingLink = await tx.importSourceLink.findUnique({
@@ -1177,6 +1527,7 @@ export async function commitImport(
                   resultMatterId: existingLink.targetId,
                 },
               });
+              return 'SKIPPED' as const;
             } else {
               const prevErrors = Array.isArray(row.errors) ? (row.errors as unknown as ImportRowIssueDTO[]) : [];
               await tx.importRow.update({
@@ -1194,8 +1545,8 @@ export async function commitImport(
                   ] as unknown as Prisma.InputJsonValue,
                 },
               });
+              return 'CONFLICT_INVALID' as const;
             }
-            return;
           }
 
           const norm = (row.normalizedPayload ?? {}) as Record<string, string | null>;
@@ -1284,9 +1635,12 @@ export async function commitImport(
           let resultHearingId: string | null = null;
 
           if (norm.court_name) {
-            const isCompleteProceeding = Boolean(
-              norm.register_type && norm.case_number && norm.case_year
-            );
+            const isCompleteProceeding = hasCompleteProceedingRegistration({
+              courtId: norm.court_name,
+              registerType: norm.register_type,
+              numberText: norm.case_number,
+              yearLabel: norm.case_year,
+            });
             const proceedingDto = await addProceeding(
               authorizedActor,
               {
@@ -1361,8 +1715,68 @@ export async function commitImport(
               committedAt: now,
             },
           });
+          return 'COMMITTED' as const;
         });
+
+        if (rowOutcome === 'CONFLICT_INVALID' && input.approvalMode === 'ALL_OR_NOTHING') {
+          abortAllOrNothing = true;
+        }
       } catch (rowErr) {
+        if (isPrismaUniqueViolation(rowErr)) {
+          const existingRow = await prisma.importRow.findUnique({
+            where: { id: rowId },
+            select: { sourceRowId: true, rowHash: true, errors: true },
+          });
+          const concurrentLink = existingRow
+            ? await prisma.importSourceLink.findUnique({
+                where: {
+                  sourceNamespace_entityType_sourceRowId: {
+                    sourceNamespace: prep.sourceNamespace,
+                    entityType: ImportEntityType.MATTER,
+                    sourceRowId: existingRow.sourceRowId,
+                  },
+                },
+              })
+            : null;
+          if (concurrentLink && existingRow) {
+            if (concurrentLink.payloadHash === existingRow.rowHash) {
+              await prisma.importRow.update({
+                where: { id: rowId },
+                data: {
+                  status: ImportRowStatus.SKIPPED,
+                  outcomeCode: 'ALREADY_LINKED_IDENTICAL',
+                  resultMatterId: concurrentLink.targetId,
+                },
+              });
+            } else {
+              const prevErrors = Array.isArray(existingRow.errors)
+                ? (existingRow.errors as unknown as ImportRowIssueDTO[])
+                : [];
+              await prisma.importRow.update({
+                where: { id: rowId },
+                data: {
+                  status: ImportRowStatus.INVALID,
+                  outcomeCode: 'SOURCE_LINK_PAYLOAD_CONFLICT',
+                  errors: [
+                    ...prevErrors,
+                    {
+                      code: 'SOURCE_LINK_PAYLOAD_CONFLICT',
+                      field: 'source_row_id',
+                      message: 'معرّف الصف المصدري مرتبط مسبقاً ببيانات مختلفة.',
+                    },
+                  ] as unknown as Prisma.InputJsonValue,
+                },
+              });
+              if (input.approvalMode === 'ALL_OR_NOTHING') {
+                abortAllOrNothing = true;
+              }
+            }
+            processedUnits++;
+            if (abortAllOrNothing) break;
+            continue;
+          }
+        }
+
         if (!isRowDomainCommitError(rowErr)) {
           throw rowErr;
         }
@@ -1387,23 +1801,41 @@ export async function commitImport(
             ] as unknown as Prisma.InputJsonValue,
           },
         });
+        if (input.approvalMode === 'ALL_OR_NOTHING') {
+          abortAllOrNothing = true;
+        }
       }
 
       processedUnits++;
+      if (abortAllOrNothing) {
+        break;
+      }
     }
   } catch (loopErr) {
+    if (loopErr instanceof HardStopSimulationError) {
+      throw loopErr;
+    }
     await prisma.$transaction(async (tx) => {
       const allRows = await tx.importRow.findMany({ where: { batchId } });
       const committedCount = allRows.filter((r) => r.status === ImportRowStatus.COMMITTED).length;
       const skippedCount = allRows.filter((r) => r.status === ImportRowStatus.SKIPPED).length;
       const invalidCount = allRows.filter((r) => r.status === ImportRowStatus.INVALID).length;
-      await tx.importBatch.update({
-        where: { id: batchId },
+      const validCount = allRows.filter(
+        (r) => r.status === ImportRowStatus.PENDING || r.status === ImportRowStatus.COMMITTED
+      ).length;
+      await tx.importBatch.updateMany({
+        where: {
+          id: batchId,
+          rolledBackAt: null,
+          commitIdempotencyKey: idempotencyKey,
+        },
         data: {
           status: committedCount > 0 ? ImportBatchStatus.PARTIALLY_COMMITTED : ImportBatchStatus.FAILED,
+          validRows: validCount,
           committedRows: committedCount,
           skippedRows: skippedCount,
           invalidRows: invalidCount,
+          ...(committedCount > 0 ? { committedAt: now } : {}),
           commitLeaseUntil: null,
           lastError: redactErrorMessage(loopErr),
           version: { increment: 1 },
@@ -1413,12 +1845,36 @@ export async function commitImport(
     throw loopErr;
   }
 
+  if (
+    options._simulateHardStopAfterUnits !== undefined &&
+    processedUnits >= options._simulateHardStopAfterUnits
+  ) {
+    throw new HardStopSimulationError();
+  }
+
   await prisma.$transaction(async (tx) => {
+    const locked = await tx.$queryRaw<
+      Array<{ id: string; rolledBackAt: Date | null; commitIdempotencyKey: string | null }>
+    >`
+      SELECT "id", "rolled_back_at" AS "rolledBackAt", "commit_idempotency_key" AS "commitIdempotencyKey"
+      FROM "import_batch"
+      WHERE "id" = ${batchId}
+      FOR UPDATE
+    `;
+    if (
+      locked.length === 0 ||
+      locked[0]!.rolledBackAt !== null ||
+      locked[0]!.commitIdempotencyKey !== idempotencyKey
+    ) {
+      throw new ImportConflictError('تعذر إنهاء الاعتماد لأن الدفعة تم التراجع عنها أو تعديلها بالتزامن.');
+    }
+
     const allRows = await tx.importRow.findMany({ where: { batchId } });
     const committedCount = allRows.filter((r) => r.status === ImportRowStatus.COMMITTED).length;
     const skippedCount = allRows.filter((r) => r.status === ImportRowStatus.SKIPPED).length;
     const invalidCount = allRows.filter((r) => r.status === ImportRowStatus.INVALID).length;
     const pendingCount = allRows.filter((r) => r.status === ImportRowStatus.PENDING).length;
+    const validCount = pendingCount + committedCount;
 
     const finalStatus: ImportBatchStatus =
       pendingCount === 0 && invalidCount === 0
@@ -1435,10 +1891,11 @@ export async function commitImport(
       where: { id: batchId },
       data: {
         status: finalStatus,
+        validRows: validCount,
         committedRows: committedCount,
         skippedRows: skippedCount,
         invalidRows: invalidCount,
-        committedAt: now,
+        ...(committedCount > 0 ? { committedAt: now } : {}),
         closedAt: pendingCount === 0 ? now : null,
         ...(pendingCount === 0 ? { expiresAt: refreshedExpiresAt } : {}),
         commitLeaseUntil: null,
@@ -1447,24 +1904,26 @@ export async function commitImport(
       },
     });
 
-    if (batch.idempotencyRecordId) {
-      await tx.idempotencyRecord.update({
-        where: { id: batch.idempotencyRecordId },
-        data: {
-          status: 'COMPLETED',
-          resultType: 'ImportBatch',
-          resultId: batch.id,
-          resultPayload: {
-            batchId: batch.id,
-            status: finalStatus,
-            committedRows: committedCount,
-            skippedRows: skippedCount,
-            invalidRows: invalidCount,
-          },
-          completedAt: now,
+    await tx.idempotencyRecord.updateMany({
+      where: {
+        actorId: authorizedActor.id,
+        commandType: 'commitImport',
+        key: idempotencyKey,
+      },
+      data: {
+        status: 'COMPLETED',
+        resultType: 'ImportBatch',
+        resultId: batch.id,
+        resultPayload: {
+          batchId: batch.id,
+          status: finalStatus,
+          committedRows: committedCount,
+          skippedRows: skippedCount,
+          invalidRows: invalidCount,
         },
-      });
-    }
+        completedAt: now,
+      },
+    });
 
     await recordAuditEvent(tx, {
       userId: authorizedActor.id,
@@ -1491,9 +1950,10 @@ export async function listImportBatches(
 ): Promise<ImportBatchSummaryDTO[]> {
   assertImportActor(actor);
   const prisma = options.prismaOverride ?? getPrismaClient();
+  const safeLimit = Number.isFinite(limit) ? Math.min(Math.max(1, Math.trunc(limit)), 100) : 20;
   const batches = await prisma.importBatch.findMany({
     orderBy: [{ createdAt: 'desc' }],
-    take: Math.min(Math.max(1, limit), 100),
+    take: safeLimit,
   });
   return batches.map(mapBatchSummary);
 }
@@ -1512,19 +1972,46 @@ export async function getImportBatch(
   if (!batch) {
     throw new ImportNotFoundError();
   }
-  const rollbackInspection = await inspectImportBatchRollbackInternal(prisma, batch);
+  const now = options.now ? options.now() : new Date();
+  const rollbackInspection = await inspectImportBatchRollbackInternal(prisma, batch, now);
+  const summary = mapBatchSummary(batch);
+
+  const committedCount = batch.rows.filter((r) => r.status === ImportRowStatus.COMMITTED).length;
+  const skippedCount = batch.rows.filter((r) => r.status === ImportRowStatus.SKIPPED).length;
+  const invalidCount = batch.rows.filter((r) => r.status === ImportRowStatus.INVALID).length;
+  const pendingCount = batch.rows.filter((r) => r.status === ImportRowStatus.PENDING).length;
+  const validCount = pendingCount + committedCount;
+
+  let effectiveStatus = summary.status;
+  if (
+    batch.status === ImportBatchStatus.VALIDATED &&
+    committedCount > 0 &&
+    (!batch.commitLeaseUntil || batch.commitLeaseUntil <= now)
+  ) {
+    effectiveStatus =
+      pendingCount === 0 && invalidCount === 0
+        ? ImportBatchStatus.COMMITTED
+        : ImportBatchStatus.PARTIALLY_COMMITTED;
+  }
+
   return {
-    ...mapBatchSummary(batch),
+    ...summary,
+    status: effectiveStatus,
+    committedRows: committedCount,
+    skippedRows: skippedCount,
+    invalidRows: invalidCount,
+    validRows: validCount,
     columnMapping: (batch.columnMapping as Record<string, string>) ?? {},
     rows: batch.rows.map(mapRowDTO),
-    stagingRedacted: Boolean(batch.stagingCleanedUpAt),
+    stagingRedacted: Boolean(batch.stagingPayloadRedactedAt || batch.stagingCleanedUpAt),
     rollbackInspection,
   };
 }
 
 async function inspectImportBatchRollbackInternal(
   prisma: PrismaClient | Prisma.TransactionClient,
-  batch: Prisma.ImportBatchGetPayload<{ include: { rows: true } }>
+  batch: Prisma.ImportBatchGetPayload<{ include: { rows: true } }>,
+  now: Date = new Date()
 ): Promise<ImportRollbackInspectionDTO> {
   if (batch.rolledBackAt) {
     return {
@@ -1532,6 +2019,24 @@ async function inspectImportBatchRollbackInternal(
       mode: 'ALREADY_ROLLED_BACK',
       blockers: [],
       summaryMessage: 'تم التراجع عن هذه الدفعة مسبقاً.',
+    };
+  }
+
+  if (batch.status === ImportBatchStatus.EXPIRED) {
+    return {
+      canRollback: false,
+      mode: 'BLOCKED_LATER_ACTIVITY',
+      blockers: [],
+      summaryMessage: 'انتهت صلاحية هذه الدفعة ولا يمكن التراجع عنها.',
+    };
+  }
+
+  if (batch.commitLeaseUntil && batch.commitLeaseUntil > now) {
+    return {
+      canRollback: false,
+      mode: 'BLOCKED_LATER_ACTIVITY',
+      blockers: [],
+      summaryMessage: 'توجد عملية اعتماد جارية حالياً على هذه الدفعة؛ انتظر اكتمالها أولاً.',
     };
   }
 
@@ -1553,6 +2058,16 @@ async function inspectImportBatchRollbackInternal(
   );
   const hearingIds = Array.from(
     new Set(committedRows.map((r) => r.resultHearingId).filter((v): v is string => Boolean(v)))
+  );
+  const createdPartyIds = Array.from(
+    new Set(
+      committedRows
+        .filter((r) => {
+          const res = r.partyResolution as { action?: string } | null;
+          return r.resultPartyId && res?.action !== 'LINK_EXISTING';
+        })
+        .map((r) => r.resultPartyId!)
+    )
   );
 
   const blockers: ImportRollbackBlockerDTO[] = [];
@@ -1712,6 +2227,87 @@ async function inspectImportBatchRollbackInternal(
     }
   }
 
+  if (createdPartyIds.length > 0) {
+    const createdPartyIdSet = new Set(createdPartyIds);
+    const [
+      modifiedParties,
+      extraPartyMatters,
+      partyPoaBlocker,
+      partyNoteBlocker,
+      partyDocBlocker,
+      partyUploadBlocker,
+      partyTxBlocker,
+    ] = await Promise.all([
+      prisma.party.findMany({
+        where: { id: { in: createdPartyIds }, version: { gt: 1 } },
+        select: { id: true },
+      }),
+      prisma.matterParty.findFirst({
+        where: {
+          partyId: { in: createdPartyIds },
+          ...(matterIds.length > 0 ? { matterId: { notIn: matterIds } } : {}),
+        },
+        select: { partyId: true },
+      }),
+      prisma.powerOfAttorney.findFirst({
+        where: { partyId: { in: createdPartyIds } },
+        select: { partyId: true },
+      }),
+      prisma.communicationNote.findFirst({
+        where: { partyId: { in: createdPartyIds } },
+        select: { partyId: true },
+      }),
+      prisma.document.findFirst({
+        where: { partyId: { in: createdPartyIds } },
+        select: { partyId: true },
+      }),
+      prisma.uploadAttempt.findFirst({
+        where: { partyId: { in: createdPartyIds } },
+        select: { partyId: true },
+      }),
+      prisma.moneyTransaction.findFirst({
+        where: {
+          OR: [
+            { payerPartyId: { in: createdPartyIds } },
+            { payeePartyId: { in: createdPartyIds } },
+          ],
+        },
+        select: { payerPartyId: true, payeePartyId: true },
+      }),
+    ]);
+
+    for (const p of modifiedParties) {
+      blockers.push({
+        entityType: 'PARTY',
+        entityId: p.id,
+        reasonCode: 'PARTY_MODIFIED_AFTER_IMPORT',
+        message: 'تم تعديل بيانات الطرف المستورد بعد الاستيراد.',
+      });
+    }
+    const txPartyActivityId =
+      partyTxBlocker?.payerPartyId && createdPartyIdSet.has(partyTxBlocker.payerPartyId)
+        ? partyTxBlocker.payerPartyId
+        : partyTxBlocker?.payeePartyId && createdPartyIdSet.has(partyTxBlocker.payeePartyId)
+          ? partyTxBlocker.payeePartyId
+          : null;
+    const partyActivityId =
+      extraPartyMatters?.partyId ??
+      partyPoaBlocker?.partyId ??
+      partyNoteBlocker?.partyId ??
+      partyDocBlocker?.partyId ??
+      partyUploadBlocker?.partyId ??
+      txPartyActivityId ??
+      null;
+    if (partyActivityId) {
+      blockers.push({
+        entityType: 'PARTY',
+        entityId: partyActivityId,
+        reasonCode: 'PARTY_LINKED_TO_OTHER_ACTIVITY',
+        message: 'الطرف المستورد مرتبط بقضايا أو توكيلات أو معاملات أخرى.',
+      });
+    }
+  }
+
   if (blockers.length > 0) {
     return {
       canRollback: false,
@@ -1744,7 +2340,8 @@ export async function inspectImportBatchRollback(
   if (!batch) {
     throw new ImportNotFoundError();
   }
-  return inspectImportBatchRollbackInternal(prisma, batch);
+  const now = options.now ? options.now() : new Date();
+  return inspectImportBatchRollbackInternal(prisma, batch, now);
 }
 
 export async function rollbackImportBatch(
@@ -1782,8 +2379,53 @@ export async function rollbackImportBatch(
     if (batch.rolledBackAt) {
       throw new ImportConflictError('تم التراجع عن هذه الدفعة مسبقاً.');
     }
+    if (batch.commitLeaseUntil && batch.commitLeaseUntil > now) {
+      throw new ImportConflictError('توجد عملية اعتماد جارية حالياً على هذه الدفعة؛ انتظر اكتمالها أولاً.');
+    }
 
-    const inspection = await inspectImportBatchRollbackInternal(tx, batch);
+    const committedRows = batch.rows.filter((r) => r.status === ImportRowStatus.COMMITTED);
+    const matterIds = Array.from(
+      new Set(committedRows.map((r) => r.resultMatterId).filter((v): v is string => Boolean(v)))
+    ).sort();
+    const proceedingIds = Array.from(
+      new Set(committedRows.map((r) => r.resultProceedingId).filter((v): v is string => Boolean(v)))
+    ).sort();
+    const hearingIds = Array.from(
+      new Set(committedRows.map((r) => r.resultHearingId).filter((v): v is string => Boolean(v)))
+    ).sort();
+    const createdPartyIds = Array.from(
+      new Set(
+        committedRows
+          .filter((r) => {
+            const res = r.partyResolution as { action?: string } | null;
+            return r.resultPartyId && res?.action !== 'LINK_EXISTING';
+          })
+          .map((r) => r.resultPartyId!)
+      )
+    ).sort();
+
+    if (matterIds.length > 0) {
+      await tx.$queryRaw`
+        SELECT "id" FROM "matter" WHERE "id" = ANY(${matterIds}) ORDER BY "id" ASC FOR UPDATE
+      `;
+    }
+    if (proceedingIds.length > 0) {
+      await tx.$queryRaw`
+        SELECT "id" FROM "proceeding" WHERE "id" = ANY(${proceedingIds}) ORDER BY "id" ASC FOR UPDATE
+      `;
+    }
+    if (hearingIds.length > 0) {
+      await tx.$queryRaw`
+        SELECT "id" FROM "hearing" WHERE "id" = ANY(${hearingIds}) ORDER BY "id" ASC FOR UPDATE
+      `;
+    }
+    if (createdPartyIds.length > 0) {
+      await tx.$queryRaw`
+        SELECT "id" FROM "party" WHERE "id" = ANY(${createdPartyIds}) ORDER BY "id" ASC FOR UPDATE
+      `;
+    }
+
+    const inspection = await inspectImportBatchRollbackInternal(tx, batch, now);
     if (!inspection.canRollback) {
       await recordAuditEvent(tx, {
         userId: authorizedActor.id,
@@ -1797,17 +2439,6 @@ export async function rollbackImportBatch(
       });
       return { blocked: true as const, inspection };
     }
-
-    const committedRows = batch.rows.filter((r) => r.status === ImportRowStatus.COMMITTED);
-    const matterIds = Array.from(
-      new Set(committedRows.map((r) => r.resultMatterId).filter((v): v is string => Boolean(v)))
-    );
-    const proceedingIds = Array.from(
-      new Set(committedRows.map((r) => r.resultProceedingId).filter((v): v is string => Boolean(v)))
-    );
-    const hearingIds = Array.from(
-      new Set(committedRows.map((r) => r.resultHearingId).filter((v): v is string => Boolean(v)))
-    );
 
     if (hearingIds.length > 0) {
       await cancelSourceReminderJobsBatch(tx, 'Hearing', hearingIds, now);
@@ -1847,6 +2478,21 @@ export async function rollbackImportBatch(
       });
     }
 
+    if (createdPartyIds.length > 0) {
+      await tx.party.updateMany({
+        where: { id: { in: createdPartyIds }, archivedAt: null },
+        data: {
+          archivedAt: now,
+          updatedById: authorizedActor.id,
+          version: { increment: 1 },
+        },
+      });
+    }
+
+    await tx.importSourceLink.deleteMany({
+      where: { importBatchId: batch.id },
+    });
+
     await tx.importRow.updateMany({
       where: { batchId: batch.id, status: ImportRowStatus.PENDING },
       data: {
@@ -1855,15 +2501,13 @@ export async function rollbackImportBatch(
       },
     });
 
-    await tx.importRow.updateMany({
-      where: { batchId: batch.id },
-      data: {
-        rawPayload: Prisma.DbNull,
-        normalizedPayload: Prisma.DbNull,
-        transformations: Prisma.DbNull,
-        similarPartyCandidates: Prisma.DbNull,
-      },
-    });
+    await redactImportRowsInTx(tx, batch.id, batch.rows);
+
+    const finalRows = await tx.importRow.findMany({ where: { batchId: batch.id } });
+    const skippedCount = finalRows.filter((r) => r.status === ImportRowStatus.SKIPPED).length;
+    const validCount = finalRows.filter(
+      (r) => r.status === ImportRowStatus.PENDING || r.status === ImportRowStatus.COMMITTED
+    ).length;
 
     const previousStorageKey = batch.stagingStorageKey;
 
@@ -1872,9 +2516,13 @@ export async function rollbackImportBatch(
       data: {
         rolledBackAt: now,
         rollbackReason: reason,
+        validRows: validCount,
+        skippedRows: skippedCount,
         closedAt: batch.closedAt ?? now,
-        stagingStorageKey: null,
-        stagingCleanedUpAt: batch.stagingCleanedUpAt ?? now,
+        stagingPayloadRedactedAt: batch.stagingPayloadRedactedAt ?? now,
+        ...(previousStorageKey === null
+          ? { stagingCleanedUpAt: batch.stagingCleanedUpAt ?? now }
+          : {}),
         version: { increment: 1 },
       },
     });
@@ -1884,9 +2532,11 @@ export async function rollbackImportBatch(
       action: 'ROLLBACK_IMPORT_BATCH',
       entityType: 'ImportBatch',
       entityId: batch.id,
+      reason,
       changedFields: {
         mode: inspection.mode,
         archivedMatterCount: matterIds.length,
+        archivedPartyCount: createdPartyIds.length,
         cancelledHearingCount: hearingIds.length,
       },
     });
@@ -1897,7 +2547,7 @@ export async function rollbackImportBatch(
       cancelledHearingIds: hearingIds,
       previousStorageKey,
     };
-  });
+  }, { timeout: 30_000 });
 
   if (outcome.blocked) {
     throw new ImportRollbackBlockedError(
@@ -1907,9 +2557,13 @@ export async function rollbackImportBatch(
   }
 
   if (outcome.previousStorageKey) {
-    await deleteImportStagingIfExists(outcome.previousStorageKey, options.storageRoot).catch(
-      () => false
-    );
+    await finalizePendingImportStagingDeletion(
+      prisma,
+      input.batchId,
+      outcome.previousStorageKey,
+      now,
+      options
+    ).catch(() => {});
   }
 
   const updated = await getImportBatch(authorizedActor, input.batchId, options);
@@ -1918,6 +2572,95 @@ export async function rollbackImportBatch(
     archivedMatterIds: outcome.archivedMatterIds,
     cancelledHearingIds: outcome.cancelledHearingIds,
   };
+}
+
+async function finalizePendingImportStagingDeletion(
+  prisma: PrismaClient,
+  batchId: string,
+  expectedStorageKey: string,
+  now: Date,
+  options: ImportServiceOptions
+): Promise<{ converged: boolean; deletedFile: boolean }> {
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT "id" FROM "import_batch" WHERE "id" = ${batchId} FOR UPDATE SKIP LOCKED
+      `;
+      if (locked.length === 0) {
+        return { converged: false, deletedFile: false };
+      }
+
+      const fresh = await tx.importBatch.findUnique({
+        where: { id: batchId },
+        select: {
+          id: true,
+          stagingStorageKey: true,
+          commitLeaseUntil: true,
+          rolledBackAt: true,
+          stagingPayloadRedactedAt: true,
+          expiresAt: true,
+          stagingCleanedUpAt: true,
+        },
+      });
+      if (!fresh) {
+        return { converged: false, deletedFile: false };
+      }
+      if (fresh.stagingStorageKey === null) {
+        if (!fresh.stagingCleanedUpAt) {
+          await tx.importBatch.update({
+            where: { id: fresh.id },
+            data: { stagingCleanedUpAt: now, lastError: null, version: { increment: 1 } },
+          });
+        }
+        return { converged: true, deletedFile: false };
+      }
+      if (fresh.stagingStorageKey !== expectedStorageKey) {
+        return { converged: false, deletedFile: false };
+      }
+      if (fresh.commitLeaseUntil && fresh.commitLeaseUntil > now) {
+        return { converged: false, deletedFile: false };
+      }
+      const isEligible =
+        fresh.rolledBackAt !== null ||
+        fresh.stagingPayloadRedactedAt !== null ||
+        fresh.expiresAt <= now;
+      if (!isEligible) {
+        return { converged: false, deletedFile: false };
+      }
+
+      const outcome = await deleteImportStagingIfExists(
+        fresh.stagingStorageKey,
+        options.storageRoot,
+        fresh.id,
+        options._faultInjectUnlink
+      );
+
+      await tx.importBatch.update({
+        where: { id: fresh.id },
+        data: {
+          stagingStorageKey: null,
+          stagingCleanedUpAt: fresh.stagingCleanedUpAt ?? now,
+          lastError: null,
+          version: { increment: 1 },
+        },
+      });
+
+      return {
+        converged: true,
+        deletedFile: outcome === 'DELETED',
+      };
+    }, { timeout: 15_000 });
+  } catch (err) {
+    await prisma.importBatch
+      .update({
+        where: { id: batchId },
+        data: {
+          lastError: redactErrorMessage(err),
+        },
+      })
+      .catch(() => {});
+    return { converged: false, deletedFile: false };
+  }
 }
 
 export interface ImportCleanupResult {
@@ -1946,10 +2689,26 @@ export async function cleanupExpiredImportStaging(
 
   const candidates = await prisma.importBatch.findMany({
     where: {
-      expiresAt: { lte: now },
       OR: [
-        { stagingCleanedUpAt: null },
-        { status: { in: [ImportBatchStatus.DRAFT, ImportBatchStatus.VALIDATED] } },
+        {
+          expiresAt: { lte: now },
+          OR: [
+            { stagingPayloadRedactedAt: null },
+            { stagingCleanedUpAt: null },
+            { stagingStorageKey: { not: null } },
+            {
+              rolledBackAt: null,
+              status: { in: [ImportBatchStatus.DRAFT, ImportBatchStatus.VALIDATED] },
+            },
+          ],
+        },
+        {
+          rolledBackAt: { not: null },
+          OR: [
+            { stagingStorageKey: { not: null } },
+            { stagingCleanedUpAt: null },
+          ],
+        },
       ],
     },
     take: 50,
@@ -1973,44 +2732,37 @@ export async function cleanupExpiredImportStaging(
         const fresh = await tx.importBatch.findUnique({ where: { id: batch.id } });
         if (
           !fresh ||
-          fresh.expiresAt > now ||
+          (fresh.expiresAt > now && fresh.rolledBackAt === null) ||
           (fresh.commitLeaseUntil && fresh.commitLeaseUntil > now)
         ) {
           return { skipped: true as const };
         }
 
-        const isUnapprovedAbandoned =
-          fresh.status === ImportBatchStatus.DRAFT || fresh.status === ImportBatchStatus.VALIDATED;
-        const storageKeyToDelete = fresh.stagingStorageKey;
+        const isExpiring = fresh.rolledBackAt === null && fresh.expiresAt <= now;
+        const wasUnapprovedAbandoned =
+          isExpiring &&
+          (fresh.status === ImportBatchStatus.DRAFT || fresh.status === ImportBatchStatus.VALIDATED);
 
-        await tx.importRow.updateMany({
-          where: { batchId: fresh.id },
-          data: {
-            rawPayload: Prisma.DbNull,
-            normalizedPayload: Prisma.DbNull,
-            transformations: Prisma.DbNull,
-            similarPartyCandidates: Prisma.DbNull,
-          },
+        const reconciled = await reconcileImportBatchStateInTx(tx, fresh, now, {
+          expiring: isExpiring,
         });
 
-        await tx.importRow.updateMany({
-          where: { batchId: fresh.id, status: ImportRowStatus.PENDING },
-          data: {
-            status: ImportRowStatus.SKIPPED,
-            outcomeCode: 'BATCH_EXPIRED',
-          },
-        });
+        if (fresh.stagingPayloadRedactedAt === null) {
+          const batchRows = await tx.importRow.findMany({
+            where: { batchId: fresh.id },
+            select: { id: true, status: true, errors: true, warnings: true },
+          });
+          await redactImportRowsInTx(tx, fresh.id, batchRows);
+        }
+
+        const pendingStorageKey = fresh.stagingStorageKey;
 
         await tx.importBatch.update({
           where: { id: fresh.id },
           data: {
-            stagingStorageKey: null,
-            stagingCleanedUpAt: fresh.stagingCleanedUpAt ?? now,
-            ...(isUnapprovedAbandoned
-              ? {
-                  status: ImportBatchStatus.EXPIRED,
-                  closedAt: fresh.closedAt ?? now,
-                }
+            stagingPayloadRedactedAt: fresh.stagingPayloadRedactedAt ?? now,
+            ...(pendingStorageKey === null
+              ? { stagingCleanedUpAt: fresh.stagingCleanedUpAt ?? now }
               : {}),
             version: { increment: 1 },
           },
@@ -2018,29 +2770,38 @@ export async function cleanupExpiredImportStaging(
 
         return {
           skipped: false as const,
-          isUnapprovedAbandoned,
-          storageKeyToDelete,
+          isExpiring,
+          wasUnapprovedAbandoned,
+          reconciledStatus: reconciled.status,
+          pendingStorageKey,
         };
-      });
+      }, { timeout: 30_000 });
 
       if (txResult.skipped) {
         continue;
       }
 
-      if (txResult.storageKeyToDelete) {
-        const deleted = await deleteImportStagingIfExists(
-          txResult.storageKeyToDelete,
-          options.storageRoot
-        );
-        if (deleted) {
-          deletedFilesCount++;
-        }
-      }
-
-      if (txResult.isUnapprovedAbandoned) {
+      if (txResult.wasUnapprovedAbandoned && txResult.reconciledStatus === ImportBatchStatus.EXPIRED) {
         expiredBatchesCount++;
       }
-      cleanedBatchesCount++;
+
+      if (txResult.pendingStorageKey) {
+        const deletion = await finalizePendingImportStagingDeletion(
+          prisma,
+          batch.id,
+          txResult.pendingStorageKey,
+          now,
+          options
+        );
+        if (deletion.deletedFile) {
+          deletedFilesCount++;
+        }
+        if (deletion.converged) {
+          cleanedBatchesCount++;
+        }
+      } else {
+        cleanedBatchesCount++;
+      }
     } catch (err) {
       await prisma.importBatch
         .update({

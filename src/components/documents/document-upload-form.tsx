@@ -158,11 +158,11 @@ export function DocumentUploadForm({
   const hasReadyOrCancelled = queue.some(
     (item) => item.status === 'READY' || item.status === 'CANCELLED'
   );
-  // Shared metadata is already bound to an incomplete/live attempt awaiting retry or duplicate confirmation.
+  // Shared metadata is already bound to an incomplete/live attempt (or unresolved beginUpload idempotency key) awaiting retry or duplicate confirmation.
   const metadataLocked = queue.some(
     (item) =>
-      Boolean(item.attemptId) &&
-      (item.status === 'INCOMPLETE' || item.status === 'DUPLICATE_WARNING')
+      (item.status === 'INCOMPLETE' && (Boolean(item.attemptId) || Boolean(item.sentTitle))) ||
+      (item.status === 'DUPLICATE_WARNING' && Boolean(item.attemptId))
   );
   const metadataDisabled = isUploading || metadataLocked;
   const onlyDuplicateWarnings =
@@ -331,7 +331,7 @@ export function DocumentUploadForm({
 
   const resolveEffectiveTitle = (item: QueueItem, pending: QueueItem[]): string => {
     if (item.sentTitle) return item.sentTitle;
-    if (item.itemTitleEdited && pending.length > 1) {
+    if (item.itemTitleEdited && (pending.length > 1 || clampTitle(item.itemTitle))) {
       return clampTitle(item.itemTitle);
     }
     const base = title.trim();
@@ -362,8 +362,11 @@ export function DocumentUploadForm({
     let offendingQueueId: string | null = null;
     for (const item of pending) {
       if (!resolveEffectiveTitle(item, pending)) {
-        nextFieldErrors[`queue-title-${item.queueId}`] = 'عنوان هذا المستند مطلوب.';
-        nextFieldErrors.title = 'عنوان المستند مطلوب.';
+        if (pending.length > 1) {
+          nextFieldErrors[`queue-title-${item.queueId}`] = 'عنوان هذا المستند مطلوب.';
+        } else {
+          nextFieldErrors.title = 'عنوان المستند مطلوب.';
+        }
         if (!offendingQueueId) offendingQueueId = item.queueId;
       }
     }

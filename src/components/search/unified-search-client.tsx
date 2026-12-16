@@ -297,17 +297,17 @@ export function UnifiedSearchClient({
 
   const handleTypeChange = (type: UnifiedSearchType) => {
     clearTimeout(debounceTimer.current);
-    void executeSearch(appliedQuery, { ...filters, type, page: 1 });
+    void executeSearch(query, { ...filters, type, page: 1 });
   };
 
   const handleIncludeArchivedChange = (includeArchived: boolean) => {
     clearTimeout(debounceTimer.current);
-    void executeSearch(appliedQuery, { ...filters, includeArchived, page: 1 });
+    void executeSearch(query, { ...filters, includeArchived, page: 1 });
   };
 
   const handlePageChange = (page: number) => {
     clearTimeout(debounceTimer.current);
-    void executeSearch(appliedQuery, { ...filters, page });
+    void executeSearch(query, { ...filters, page });
   };
 
   const items = searchResult?.items || [];
@@ -505,9 +505,9 @@ export function UnifiedSearchClient({
         <span>
           نتائج البحث: <span className="font-bold text-[#172A35]">{totalCount}</span> نتيجة
         </span>
-        {query.trim() && (
+        {appliedQuery.trim() && (
           <span>
-            البحث عن: &quot;<span className="font-bold text-[#14566B]"><bdi>{query.trim()}</bdi></span>&quot;
+            البحث عن: &quot;<span className="font-bold text-[#14566B]"><bdi>{appliedQuery.trim()}</bdi></span>&quot;
           </span>
         )}
       </div>

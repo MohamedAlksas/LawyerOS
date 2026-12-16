@@ -259,7 +259,8 @@ export function ExpensesAdvancesSection({
     setAtfAllocInputs({});
     setFieldErrors({});
     setConfirmCancelFrozen(false);
-    setExpFundingChoice('CLIENT_ADVANCE');
+    setExpFundingChoice('LAWYER');
+    setExpPaymentMethod('CASH');
     setExpCategory('COURT_FEES');
     setExpDate(todayStr);
     setAdvDate(todayStr);
@@ -367,16 +368,11 @@ export function ExpensesAdvancesSection({
   const switchOrCloseTab = (targetTab: ActiveFormTab) => {
     setStatusError(null);
     setStatusSuccess(null);
-    if (activeTab && activeTab !== targetTab) {
+    const nextTab = activeTab === targetTab ? null : targetTab;
+    if (activeTab !== null && activeTab !== nextTab) {
       clearTabInputs(activeTab);
     }
-    setActiveTab((prev) => {
-      const next = prev === targetTab ? null : targetTab;
-      if (next === null && prev !== null) {
-        clearTabInputs(prev);
-      }
-      return next;
-    });
+    setActiveTab(nextTab);
   };
 
   const focusErrorBanner = () => {
@@ -386,6 +382,13 @@ export function ExpensesAdvancesSection({
         errorBannerRef.current.focus();
       }
     });
+  };
+
+  const failClientValidation = (msg: string) => {
+    setStatusSuccess(null);
+    setFieldErrors({});
+    setStatusError(msg);
+    focusErrorBanner();
   };
 
   const submitFrozenOrNew = async (payload: Record<string, unknown>, successMsg: string) => {
@@ -469,16 +472,16 @@ export function ExpensesAdvancesSection({
       return;
     }
     if (!selectedMatterId || !expClientId) {
-      setStatusError('يجب اختيار ملف القضية والموكل أولاً.');
+      failClientValidation('يجب اختيار ملف القضية والموكل أولاً.');
       return;
     }
     if (!expDescription.trim()) {
-      setStatusError('يجب إدخال بيان المصروف.');
+      failClientValidation('يجب إدخال بيان المصروف.');
       return;
     }
     const total = tryParseEgpSafe(expAmountEgp);
     if (!total) {
-      setStatusError('أدخل مبلغ المصروف الصحيح بالجنيه المصري.');
+      failClientValidation('أدخل مبلغ المصروف الصحيح بالجنيه المصري.');
       return;
     }
     const key = createClientIdempotencyKey();
@@ -507,7 +510,7 @@ export function ExpensesAdvancesSection({
       const advPart = tryParseEgpSafe(expAdvancePartEgp);
       const lawPart = tryParseEgpSafe(expLawyerPartEgp);
       if (!advPart || !lawPart || advPart + lawPart !== total) {
-        setStatusError('في التمويل المختلط يجب أن يساوي مجموع حصة الدفعة المقدمة وحصة المحامي إجمالي المصروف تماماً.');
+        failClientValidation('في التمويل المختلط يجب أن يساوي مجموع حصة الدفعة المقدمة وحصة المحامي إجمالي المصروف تماماً.');
         return;
       }
       await submitFrozenOrNew(
@@ -560,12 +563,12 @@ export function ExpensesAdvancesSection({
       return;
     }
     if (!selectedMatterId || !advClientId) {
-      setStatusError('يجب اختيار ملف القضية والموكل أولاً.');
+      failClientValidation('يجب اختيار ملف القضية والموكل أولاً.');
       return;
     }
     const total = tryParseEgpSafe(advAmountEgp);
     if (!total) {
-      setStatusError('أدخل مبلغ الدفعة المقدمة الصحيح بالجنيه المصري.');
+      failClientValidation('أدخل مبلغ الدفعة المقدمة الصحيح بالجنيه المصري.');
       return;
     }
     await submitFrozenOrNew(
@@ -591,12 +594,12 @@ export function ExpensesAdvancesSection({
       return;
     }
     if (!selectedMatterId || !reimbClientId) {
-      setStatusError('يجب اختيار ملف القضية والموكل أولاً.');
+      failClientValidation('يجب اختيار ملف القضية والموكل أولاً.');
       return;
     }
     const total = tryParseEgpSafe(reimbAmountEgp);
     if (!total) {
-      setStatusError('أدخل مبلغ الاسترداد الصحيح بالجنيه المصري.');
+      failClientValidation('أدخل مبلغ الاسترداد الصحيح بالجنيه المصري.');
       return;
     }
     const allocations: Array<
@@ -609,7 +612,7 @@ export function ExpensesAdvancesSection({
       if (!raw) continue;
       const parsed = tryParseEgpSafe(raw);
       if (!parsed) {
-        setStatusError(`قيمة السداد المدخلة لبند "${exp.description}" غير صالحة.`);
+        failClientValidation(`قيمة السداد المدخلة لبند "${exp.description}" غير صالحة.`);
         return;
       }
       allocSum += parsed;
@@ -620,18 +623,18 @@ export function ExpensesAdvancesSection({
       if (!raw) continue;
       const parsed = tryParseEgpSafe(raw);
       if (!parsed) {
-        setStatusError(`قيمة السداد المدخلة للرصيد الافتتاحي "${ol.description}" غير صالحة.`);
+        failClientValidation(`قيمة السداد المدخلة للرصيد الافتتاحي "${ol.description}" غير صالحة.`);
         return;
       }
       allocSum += parsed;
       allocations.push({ openingReceivableLineId: ol.lineId, amountPiastres: parsed.toString() });
     }
     if (allocations.length === 0) {
-      setStatusError('حدد مبلغ السداد على مصروف مسترد واحد على الأقل.');
+      failClientValidation('حدد مبلغ السداد على مصروف مسترد واحد على الأقل.');
       return;
     }
     if (allocSum !== total) {
-      setStatusError('يجب أن يساوي مجموع مبالغ السداد الموزعة على المصاريف المبلغ الإجمالي للاسترداد.');
+      failClientValidation('يجب أن يساوي مجموع مبالغ السداد الموزعة على المصاريف المبلغ الإجمالي للاسترداد.');
       return;
     }
     await submitFrozenOrNew(
@@ -658,20 +661,20 @@ export function ExpensesAdvancesSection({
       return;
     }
     if (!selectedMatterId || !atfClientId) {
-      setStatusError('يجب اختيار ملف القضية والموكل أولاً.');
+      failClientValidation('يجب اختيار ملف القضية والموكل أولاً.');
       return;
     }
     const total = tryParseEgpSafe(atfAmountEgp);
     if (!total) {
-      setStatusError('أدخل مبلغ التحويل الصحيح بالجنيه المصري.');
+      failClientValidation('أدخل مبلغ التحويل الصحيح بالجنيه المصري.');
       return;
     }
     if (!atfConfirmed) {
-      setStatusError('يجب تأكيد موافقة الموكل الصريحة على التحويل للأتعاب.');
+      failClientValidation('يجب تأكيد موافقة الموكل الصريحة على التحويل للأتعاب.');
       return;
     }
     if (!atfReason.trim()) {
-      setStatusError('يجب إدخال سبب مكتوب للتحويل الصريح.');
+      failClientValidation('يجب إدخال سبب مكتوب للتحويل الصريح.');
       return;
     }
     const allocations: Array<
@@ -684,7 +687,7 @@ export function ExpensesAdvancesSection({
       if (!raw) continue;
       const parsed = tryParseEgpSafe(raw);
       if (!parsed) {
-        setStatusError(`قيمة التحويل المدخلة لقسط "${ch.description}" غير صالحة.`);
+        failClientValidation(`قيمة التحويل المدخلة لقسط "${ch.description}" غير صالحة.`);
         return;
       }
       allocSum += parsed;
@@ -695,18 +698,18 @@ export function ExpensesAdvancesSection({
       if (!raw) continue;
       const parsed = tryParseEgpSafe(raw);
       if (!parsed) {
-        setStatusError(`قيمة التحويل المدخلة للرصيد الافتتاحي "${ol.description}" غير صالحة.`);
+        failClientValidation(`قيمة التحويل المدخلة للرصيد الافتتاحي "${ol.description}" غير صالحة.`);
         return;
       }
       allocSum += parsed;
       allocations.push({ openingReceivableLineId: ol.lineId, amountPiastres: parsed.toString() });
     }
     if (allocations.length === 0) {
-      setStatusError('حدد قسط أتعاب واحد على الأقل لتوجيه التحويل إليه.');
+      failClientValidation('حدد قسط أتعاب واحد على الأقل لتوجيه التحويل إليه.');
       return;
     }
     if (allocSum !== total) {
-      setStatusError('يجب أن يساوي مجموع مبالغ التحويل على الأقساط المبلغ الإجمالي المحوّل.');
+      failClientValidation('يجب أن يساوي مجموع مبالغ التحويل على الأقساط المبلغ الإجمالي المحوّل.');
       return;
     }
     await submitFrozenOrNew(

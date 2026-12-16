@@ -46,6 +46,7 @@ export default async function MattersPage({ searchParams }: MattersPageProps) {
     if (filters.incompleteData) sp.set('incompleteData', 'true');
     if (filters.includeArchived) sp.set('includeArchived', 'true');
     if (filters.page > 1) sp.set('page', String(filters.page));
+    if (filters.limit !== 20) sp.set('limit', String(filters.limit));
     const qs = sp.toString();
     redirect(qs ? `/matters?${qs}` : '/matters');
   }

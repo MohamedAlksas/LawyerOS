@@ -9,13 +9,13 @@ import {
   isTwoFactorLocked,
   recordAccountAuthFailure,
   resetAccountAuthFailure,
+  withUserAuthSerialization,
 } from '@/modules/identity/lockout';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { recordAuditEvent } from '@/lib/audit';
 import { randomUUID, createHmac, timingSafeEqual } from 'crypto';
 import {
   getUserCredentialVersion,
-  getUserCredentialVersionByEmail,
   setSessionCredentialVersion,
   isSessionCredentialVersionMismatched,
   extractRawTokens,
@@ -643,15 +643,13 @@ export async function POST(request: NextRequest) {
     if (typeof email === 'string' && email.trim()) {
       normalizedSignInEmail = email.trim();
       try {
-        signInUserCredentialVersion = await getUserCredentialVersionByEmail(normalizedSignInEmail);
-        if (signInUserCredentialVersion !== null) {
-          const userRow = await getPrismaClient().user.findFirst({
-            where: { email: { equals: normalizedSignInEmail, mode: 'insensitive' } },
-            select: { id: true },
-          });
-          if (userRow) {
-            signInUserId = userRow.id;
-          }
+        const userRow = await getPrismaClient().user.findFirst({
+          where: { email: { equals: normalizedSignInEmail, mode: 'insensitive' } },
+          select: { id: true, credentialVersion: true },
+        });
+        if (userRow) {
+          signInUserId = userRow.id;
+          signInUserCredentialVersion = userRow.credentialVersion;
         }
       } catch {
         return noStoreJson(
@@ -996,7 +994,7 @@ export async function POST(request: NextRequest) {
   }> => {
     if (normalizedPath === '/api/auth/sign-in/email' && signInUserId) {
       try {
-        if (await isAccountLocked(signInUserId)) {
+        if ((await isAccountLocked(signInUserId)) || (await isTwoFactorLocked(signInUserId))) {
           await auditIdentityOutcome(signInUserId, 'SIGN_IN_PASSWORD_FAILED', {
             changedFields: { locked: true },
           });
@@ -1031,6 +1029,35 @@ export async function POST(request: NextRequest) {
           await auditIdentityOutcome(passwordChangeUserId, 'REJECT_PASSWORD_CHANGE', {
             changedFields: { locked: true },
           });
+          return {
+            response: new Response(null, { status: 429 }),
+            earlyReturn: noStoreJson(
+              {
+                error: `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${ACCOUNT_MAX_FAILED_ATTEMPTS} محاولات). تم قفل الحساب مؤقتاً لمدة 15 دقيقة.`,
+                code: 'RATE_LIMITED',
+              },
+              { status: 429 }
+            ),
+          };
+        }
+      } catch {
+        return {
+          response: new Response(null, { status: 500 }),
+          earlyReturn: noStoreJson(
+            { error: 'فشل في قراءة حالة أمان الحساب. يرجى إعادة المحاولة.' },
+            { status: 500 }
+          ),
+        };
+      }
+    }
+
+    if (
+      (normalizedPath === '/api/auth/two-factor/verify-totp' ||
+        normalizedPath === '/api/auth/two-factor/verify-backup-code') &&
+      targetUserId
+    ) {
+      try {
+        if (await isAccountLocked(targetUserId)) {
           return {
             response: new Response(null, { status: 429 }),
             earlyReturn: noStoreJson(
@@ -1149,7 +1176,10 @@ export async function POST(request: NextRequest) {
     return { response: authResponse };
   };
 
-  const { response, earlyReturn } = await executeAuthCriticalSection();
+  const authLockUserId = signInUserId ?? passwordChangeUserId ?? targetUserId;
+  const { response, earlyReturn } = authLockUserId
+    ? await withUserAuthSerialization(authLockUserId, executeAuthCriticalSection)
+    : await executeAuthCriticalSection();
 
   if (earlyReturn) {
     return earlyReturn;

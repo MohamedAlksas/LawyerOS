@@ -46,6 +46,7 @@ export default async function SearchPage({ searchParams }: SearchPageProps) {
     if (filters.type !== 'ALL') sp.set('type', filters.type);
     if (filters.includeArchived) sp.set('includeArchived', 'true');
     if (filters.page > 1) sp.set('page', String(filters.page));
+    if (filters.limit !== 20) sp.set('limit', String(filters.limit));
     const qs = sp.toString();
     redirect(qs ? `/search?${qs}` : '/search');
   }

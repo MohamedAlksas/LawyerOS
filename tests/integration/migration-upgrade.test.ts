@@ -2028,7 +2028,6 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const sideSwapBasisLineId = crypto.randomUUID();
       const sideSwapAgId = crypto.randomUUID();
       const sideSwapClient = await db.pool.connect();
-      let sideSwapCommitAttempted = false;
       try {
         await sideSwapClient.query('BEGIN');
         await sideSwapClient.query(
@@ -2056,24 +2055,16 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
            VALUES ($1, $2, $3, $4, 1, 'قسط قبل تبديل الجانب', 60000, 'EGP', $5, $6)`,
           [crypto.randomUUID(), sideSwapAgId, matterId, mpId, sideSwapRecvLineId, userId]
         );
-        await sideSwapClient.query(
-          `UPDATE public."money_line"
-           SET "side" = CASE WHEN "id" = $1 THEN 'CREDIT'::"MoneyLineSide" ELSE 'DEBIT'::"MoneyLineSide" END
-           WHERE "id" IN ($1, $2)`,
-          [sideSwapRecvLineId, sideSwapBasisLineId]
-        );
-        await sideSwapClient.query(
-          `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
-          [sideSwapTxId, userId]
-        );
-        sideSwapCommitAttempted = true;
-        await expect(sideSwapClient.query('COMMIT')).rejects.toThrow(
-          /fee_charge rows for fee_agreement .* parity checks:.*DEBIT\/FEE_RECEIVABLE/i
-        );
+        await expect(
+          sideSwapClient.query(
+            `UPDATE public."money_line"
+             SET "side" = CASE WHEN "id" = $1 THEN 'CREDIT'::"MoneyLineSide" ELSE 'DEBIT'::"MoneyLineSide" END
+             WHERE "id" IN ($1, $2)`,
+            [sideSwapRecvLineId, sideSwapBasisLineId]
+          )
+        ).rejects.toThrow(/FEE_CHARGE money_line has invalid account type|invalid account type/i);
       } finally {
-        if (!sideSwapCommitAttempted) {
-          await sideSwapClient.query('ROLLBACK').catch(() => {});
-        }
+        await sideSwapClient.query('ROLLBACK').catch(() => {});
         sideSwapClient.release();
       }
 
@@ -3060,6 +3051,23 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const c = await db.pool.connect();
       try {
         // FEE_REDUCTION (no CLIENT_ADVANCE CREDIT line) -> REFUND must be blocked
+        const redOpenChargeTxId = crypto.randomUUID();
+        const redOpenChargeRecvLineId = crypto.randomUUID();
+        const redAdjCreditLineId = crypto.randomUUID();
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'POSTED', CURRENT_DATE, 'EGP', 10000, 'رسوم للتخفيض', $2, $3, NOW(), $3)`,
+          [redOpenChargeTxId, matterId, userId]
+        );
+        await c.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5),
+                  ($6, $2, $7, 'CREDIT', 10000, 'EGP', $4, $5)`,
+          [redOpenChargeRecvLineId, redOpenChargeTxId, feeRecvAcctId, matterId, mpId, crypto.randomUUID(), feeBasisAcctId]
+        );
+        await c.query('COMMIT');
+
         await c.query('BEGIN');
         await c.query(
           `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, description, reason, matter_id, posted_by_id, posted_at, created_by_id)
@@ -3070,7 +3078,12 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
           `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
            VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5),
                   ($6, $2, $7, 'CREDIT', 10000, 'EGP', $4, $5)`,
-          [crypto.randomUUID(), redAdjId, feeBasisAcctId, matterId, mpId, crypto.randomUUID(), feeRecvAcctId]
+          [crypto.randomUUID(), redAdjId, feeBasisAcctId, matterId, mpId, redAdjCreditLineId, feeRecvAcctId]
+        );
+        await c.query(
+          `INSERT INTO public."money_allocation" (id, action, amount_piastres, receivable_line_id, settlement_line_id, created_by_id)
+           VALUES ($1, 'APPLY', 10000, $2, $3, $4)`,
+          [crypto.randomUUID(), redOpenChargeRecvLineId, redAdjCreditLineId, userId]
         );
         await c.query('COMMIT');
 

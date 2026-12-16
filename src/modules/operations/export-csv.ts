@@ -1,7 +1,8 @@
 export const UTF8_BOM = '\uFEFF';
 
 const DANGEROUS_FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
-const LEADING_CONTROL_OR_WS_RE = /^[\u0000-\u0020\u00A0\uFEFF]+/;
+const LEADING_CONTROL_OR_WS_RE =
+  /^[\s\u0000-\u0020\u00A0\uFEFF\u200B-\u200F\u061C\u202A-\u202E\u2066-\u2069]+/;
 
 /**
  * Neutralizes spreadsheet formula injection (OWASP CSV Injection defense).

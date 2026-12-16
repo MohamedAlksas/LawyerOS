@@ -196,6 +196,10 @@ export function DocumentDetailView({
     useState<FrozenMetadataRequest | null>(null);
   const [isRefreshingDetail, setIsRefreshingDetail] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
+  const lastRefreshOptionsRef = useRef<{
+    resetVersionConflict?: boolean;
+    syncDraft?: boolean;
+  } | undefined>(undefined);
 
   const isMountedRef = useRef(false);
   const metadataSubmittingRef = useRef(false);
@@ -300,9 +304,9 @@ export function DocumentDetailView({
     previewVersion?.detectedMime === 'image/jpeg' || previewVersion?.detectedMime === 'image/png';
   const isPdf = previewVersion?.detectedMime === 'application/pdf';
   const currentScanBadgeClass = currentVersion
-    ? SCAN_STATUS_BADGE_CLASSES[currentVersion.scanStatus]
+    ? (SCAN_STATUS_BADGE_CLASSES[currentVersion.scanStatus] ?? SCAN_STATUS_BADGE_CLASSES.INFECTED)
     : SCAN_STATUS_BADGE_CLASSES.PENDING;
-  const currentScanLabel = currentVersion?.scanStatusLabel ?? UNSCANNED_POLICY_NOTICE_AR;
+  const currentScanLabel = currentVersion?.scanStatusLabel ?? 'غير جاهز';
   const downloadNotice = docState.downloadDeviceNotice || DOWNLOAD_DEVICE_RETENTION_NOTICE_AR;
 
   const inlineUrl = previewVersion
@@ -341,6 +345,7 @@ export function DocumentDetailView({
     resetVersionConflict?: boolean;
     syncDraft?: boolean;
   }) => {
+    lastRefreshOptionsRef.current = options;
     refreshAbortRef.current?.abort();
     const controller = new AbortController();
     refreshAbortRef.current = controller;
@@ -394,6 +399,7 @@ export function DocumentDetailView({
         setMetadataError(null);
         setMetadataFieldErrors({});
       }
+      lastRefreshOptionsRef.current = undefined;
       router.refresh();
     } catch {
       if (controller.signal.aborted || !isMountedRef.current || seq !== refreshSeqRef.current) return;
@@ -1114,7 +1120,7 @@ export function DocumentDetailView({
                 type="button"
                 data-testid="detail-refresh-retry"
                 disabled={isRefreshingDetail}
-                onClick={() => void refreshDocumentDetail()}
+                onClick={() => void refreshDocumentDetail(lastRefreshOptionsRef.current)}
                 className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
               >
                 <IconRefresh className="w-4 h-4" />
@@ -1122,7 +1128,10 @@ export function DocumentDetailView({
               </button>
               <button
                 type="button"
-                onClick={() => setRefreshError(null)}
+                onClick={() => {
+                  lastRefreshOptionsRef.current = undefined;
+                  setRefreshError(null);
+                }}
                 className="text-xs font-semibold underline min-h-[44px] px-2 rounded-[4px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
               >
                 إغلاق
@@ -1439,7 +1448,7 @@ export function DocumentDetailView({
             </div>
           )
         ) : isPdf ? (
-          previewVersion.inlinePreviewSafe !== false ? (
+          previewVersion.inlinePreviewSafe === true ? (
             <div className="space-y-2">
               <iframe
                 key={inlineUrl}
@@ -1611,7 +1620,7 @@ export function DocumentDetailView({
                           >
                             معاينة هذا الإصدار
                           </button>
-                          {(ver.detectedMime !== 'application/pdf' || ver.inlinePreviewSafe === true) && (
+                          {ver.inlinePreviewSafe === true && (
                             <a
                               href={verInlineUrl}
                               target="_blank"

@@ -1,6 +1,15 @@
 ﻿'use server';
 
+import { revalidatePath } from 'next/cache';
 import { verifyActionSecurity } from '@/modules/identity/action-security';
+
+function safeRevalidatePath(path: string): void {
+  try {
+    revalidatePath(path);
+  } catch {
+    // Ignore outside Next.js request context
+  }
+}
 import { hearingError } from './hearing-errors';
 import {
   createDeadline,
@@ -11,10 +20,12 @@ import {
   cancelDeadline,
   getDeadline,
   listDeadlines,
+  listDeadlinesPage,
 } from './deadline-service';
 import type {
   ActionResult,
   DeadlineDTO,
+  DeadlineListPageDTO,
   CreateDeadlineInput,
   UpdateDeadlineDraftInput,
   ConfirmDeadlineInput,
@@ -37,7 +48,12 @@ export async function createDeadlineAction(
 ): Promise<ActionResult<DeadlineDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await createDeadline(actor, input) };
+    const data = await createDeadline(actor, input);
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
   } catch (error) {
     return deadlineError(error);
   }
@@ -48,7 +64,12 @@ export async function updateDeadlineDraftAction(
 ): Promise<ActionResult<DeadlineDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await updateDeadlineDraft(actor, input) };
+    const data = await updateDeadlineDraft(actor, input);
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
   } catch (error) {
     return deadlineError(error);
   }
@@ -59,7 +80,12 @@ export async function confirmDeadlineAction(
 ): Promise<ActionResult<DeadlineDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await confirmDeadline(actor, input) };
+    const data = await confirmDeadline(actor, input);
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
   } catch (error) {
     return deadlineError(error);
   }
@@ -70,7 +96,12 @@ export async function changeDeadlineDateAction(
 ): Promise<ActionResult<DeadlineDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await changeDeadlineDate(actor, input) };
+    const data = await changeDeadlineDate(actor, input);
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
   } catch (error) {
     return deadlineError(error);
   }
@@ -81,7 +112,12 @@ export async function completeDeadlineAction(
 ): Promise<ActionResult<DeadlineDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await completeDeadline(actor, input) };
+    const data = await completeDeadline(actor, input);
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
   } catch (error) {
     return deadlineError(error);
   }
@@ -92,7 +128,12 @@ export async function cancelDeadlineAction(
 ): Promise<ActionResult<DeadlineDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await cancelDeadline(actor, input) };
+    const data = await cancelDeadline(actor, input);
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
   } catch (error) {
     return deadlineError(error);
   }
@@ -113,6 +154,17 @@ export async function listDeadlinesAction(
   try {
     const actor = await verifyActionSecurity('READ_CLIENT_DATA');
     return { success: true, data: await listDeadlines(actor, params) };
+  } catch (error) {
+    return deadlineError(error);
+  }
+}
+
+export async function listDeadlinesPageAction(
+  params?: ListDeadlinesParams
+): Promise<ActionResult<DeadlineListPageDTO>> {
+  try {
+    const actor = await verifyActionSecurity('READ_CLIENT_DATA');
+    return { success: true, data: await listDeadlinesPage(actor, params) };
   } catch (error) {
     return deadlineError(error);
   }

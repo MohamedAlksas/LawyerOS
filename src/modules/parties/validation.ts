@@ -167,7 +167,7 @@ export const identityInputSchema = z
   .strict()
   .superRefine((val, ctx) => {
     if (val.identificationType === 'NATIONAL_ID') {
-      const normalized = normalizeArabicDigits(val.number).replace(/[\s-]+/g, '');
+      const normalized = normalizeArabicDigits(stripBidiMarks(val.number)).replace(/[\s-]+/g, '');
       if (!/^\d{14}$/.test(normalized)) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,

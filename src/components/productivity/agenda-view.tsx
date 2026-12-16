@@ -1,5 +1,7 @@
 'use client';
 
+import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
+
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import type {
@@ -135,7 +137,7 @@ export function AgendaView({
         if (seq !== requestSeqRef.current) return;
 
         if (!res.ok || !body || !body.success) {
-          throw new Error(body && !body.success ? body.error : 'تعذر تحميل الأجندة من الخادم.');
+          throw new LocalizedApiError(body && !body.success ? body.error : 'تعذر تحميل الأجندة من الخادم.');
         }
 
         setAgenda(body.data);
@@ -143,7 +145,7 @@ export function AgendaView({
         setGeneratedAtIso(new Date().toISOString());
       } catch (err) {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
-        setLoadError(err instanceof Error ? err.message : 'تعذر تحميل الأجندة من الخادم.');
+        setLoadError(toLocalizedErrorMessage(err, 'تعذر تحميل الأجندة من الخادم.'));
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;

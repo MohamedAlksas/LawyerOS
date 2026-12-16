@@ -57,6 +57,13 @@ const baseReportScopeSchema = z.object({
   receiptId: optionalUuidSchema,
   includeFinancialDetails: z.boolean().optional().default(true),
   includeDocuments: z.boolean().optional().default(true),
+  selectedDocumentIds: z.preprocess(
+    (v) => (v === null || v === undefined ? undefined : v),
+    z
+      .array(z.string().uuid('معرف المستند غير صالح.'))
+      .max(1000, 'الحد الأقصى للمستندات المختارة هو 1000 مستند.')
+      .optional()
+  ),
 });
 
 function validateReportScopeRefinements(
@@ -206,6 +213,8 @@ export interface HearingListReportData {
   courtName: string | null;
   matterFileCode: string | null;
   rows: HearingListRowDTO[];
+  truncated?: boolean;
+  totalRowCount?: number;
 }
 
 export interface MatterSummaryHearingRow {
@@ -277,6 +286,13 @@ export interface MatterArchiveZipData {
     mimeType: string;
     sizeBytes: number;
   }>;
+  totalReadyDocumentsCount: number;
+  unavailableDocumentsCount: number;
+  estimatedDocumentsBytes: number;
+  maxArchiveBytes: number;
+  exceedsArchiveLimit: boolean;
+  isPartialSelection: boolean;
+  selectedDocumentIds: string[] | null;
 }
 
 export type AuthorizedReportData =

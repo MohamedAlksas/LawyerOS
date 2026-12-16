@@ -56,18 +56,22 @@ function sanitizeAuditValue(value: unknown, seen: WeakSet<object>): unknown {
           if (isSensitiveAuditKey(normalizedKey)) {
             return [sanitizeAuditValue(k, seen), '[REDACTED_SECRET]'];
           }
-          if (normalizedKey === 'identity' && typeof v === 'object' && v !== null && !Array.isArray(v)) {
-            const idObj = v instanceof Map ? Object.fromEntries(v.entries()) : (v as Record<string, unknown>);
-            return [
-              sanitizeAuditValue(k, seen),
-              {
-                identificationType: sanitizeAuditValue(idObj.identificationType, seen),
-                ...(typeof idObj.deleted === 'boolean' ? { deleted: idObj.deleted } : {}),
-              },
-            ];
+          if (normalizedKey === 'identity') {
+            if (typeof v === 'object' && v !== null && !Array.isArray(v)) {
+              const idObj =
+                v instanceof Map ? Object.fromEntries(v.entries()) : (v as Record<string, unknown>);
+              return [
+                sanitizeAuditValue(k, seen),
+                {
+                  identificationType: sanitizeAuditValue(idObj.identificationType, seen),
+                  ...(typeof idObj.deleted === 'boolean' ? { deleted: idObj.deleted } : {}),
+                },
+              ];
+            }
+            return [sanitizeAuditValue(k, seen), '[REDACTED_SECRET]'];
           }
-          if (normalizedKey === 'number' && typeof v === 'string') {
-            return [sanitizeAuditValue(k, seen), maskShortOrLongNumber(v)];
+          if (normalizedKey === 'number') {
+            return [sanitizeAuditValue(k, seen), maskAuditNumberValue(v, seen)];
           }
         }
         return [sanitizeAuditValue(k, seen), sanitizeAuditValue(v, seen)];
@@ -129,6 +133,39 @@ function maskShortOrLongNumber(value: string): string {
   return chars.length < 8 ? '****' : `****${chars.slice(-4).join('')}`;
 }
 
+function maskAuditNumberValue(value: unknown, seen: WeakSet<object>): unknown {
+  if (typeof value === 'string') {
+    return maskShortOrLongNumber(value);
+  }
+  if (typeof value === 'number' || typeof value === 'bigint') {
+    return maskShortOrLongNumber(String(value));
+  }
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return '[CIRCULAR]';
+    seen.add(value);
+    try {
+      return value.map((item) => maskAuditNumberValue(item, seen));
+    } finally {
+      seen.delete(value);
+    }
+  }
+  if (typeof value === 'object' && value !== null) {
+    if (seen.has(value)) return { circular: '[CIRCULAR]' };
+    seen.add(value);
+    try {
+      const entries = value instanceof Map ? Array.from(value.entries()) : Object.entries(value);
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of entries) {
+        out[String(k)] = maskAuditNumberValue(v, seen);
+      }
+      return out;
+    } finally {
+      seen.delete(value);
+    }
+  }
+  return value;
+}
+
 function sanitizeAuditRecord(
   payload: Record<string, unknown>,
   seen: WeakSet<object>
@@ -155,18 +192,22 @@ function sanitizeAuditRecord(
       }
 
       // Keep only the identity document type (and deletion flag when deleting) in audit history.
-      if (normalizedKey === 'identity' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
-        const idObj =
-          value instanceof Map ? Object.fromEntries(value.entries()) : (value as Record<string, unknown>);
-        sanitized[key] = {
-          identificationType: sanitizeAuditValue(idObj.identificationType, seen),
-          ...(typeof idObj.deleted === 'boolean' ? { deleted: idObj.deleted } : {}),
-        };
+      if (normalizedKey === 'identity') {
+        if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+          const idObj =
+            value instanceof Map ? Object.fromEntries(value.entries()) : (value as Record<string, unknown>);
+          sanitized[key] = {
+            identificationType: sanitizeAuditValue(idObj.identificationType, seen),
+            ...(typeof idObj.deleted === 'boolean' ? { deleted: idObj.deleted } : {}),
+          };
+        } else {
+          sanitized[key] = '[REDACTED_SECRET]';
+        }
         continue;
       }
 
-      if (normalizedKey === 'number' && typeof value === 'string') {
-        sanitized[key] = maskShortOrLongNumber(value);
+      if (normalizedKey === 'number') {
+        sanitized[key] = maskAuditNumberValue(value, seen);
         continue;
       }
 

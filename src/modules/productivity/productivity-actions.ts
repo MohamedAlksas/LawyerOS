@@ -1,14 +1,25 @@
 ﻿'use server';
 
+import { revalidatePath } from 'next/cache';
 import { verifyActionSecurity } from '@/modules/identity/action-security';
+
+function safeRevalidatePath(path: string): void {
+  try {
+    revalidatePath(path);
+  } catch {
+    // Ignore outside Next.js request context
+  }
+}
 import { productivityError } from './productivity-errors';
 import {
   createTask,
   updateTask,
+  reopenTask,
   completeTask,
   cancelTask,
   getTask,
   listTasks,
+  listTasksPage,
   listAgenda,
   getTodayOverview,
   listSelectableMatters,
@@ -16,6 +27,7 @@ import {
 import type {
   ActionResult,
   TaskItemDTO,
+  TaskListPageDTO,
   AgendaDTO,
   TodayOverviewDTO,
   SelectableMatterOptionDTO,
@@ -30,7 +42,12 @@ import type {
 export async function createTaskAction(input: CreateTaskInput): Promise<ActionResult<TaskItemDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await createTask(actor, input) };
+    const data = await createTask(actor, input);
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
   } catch (error) {
     return productivityError(error);
   }
@@ -39,7 +56,28 @@ export async function createTaskAction(input: CreateTaskInput): Promise<ActionRe
 export async function updateTaskAction(input: UpdateTaskInput): Promise<ActionResult<TaskItemDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await updateTask(actor, input) };
+    const data = await updateTask(actor, input);
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
+  } catch (error) {
+    return productivityError(error);
+  }
+}
+
+export async function reopenTaskAction(
+  input: CompleteTaskInput
+): Promise<ActionResult<TaskItemDTO>> {
+  try {
+    const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
+    const data = await reopenTask(actor, input);
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
   } catch (error) {
     return productivityError(error);
   }
@@ -50,7 +88,12 @@ export async function completeTaskAction(
 ): Promise<ActionResult<TaskItemDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await completeTask(actor, input) };
+    const data = await completeTask(actor, input);
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
   } catch (error) {
     return productivityError(error);
   }
@@ -59,7 +102,12 @@ export async function completeTaskAction(
 export async function cancelTaskAction(input: CancelTaskInput): Promise<ActionResult<TaskItemDTO>> {
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
-    return { success: true, data: await cancelTask(actor, input) };
+    const data = await cancelTask(actor, input);
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    return { success: true, data };
   } catch (error) {
     return productivityError(error);
   }
@@ -80,6 +128,17 @@ export async function listTasksAction(
   try {
     const actor = await verifyActionSecurity('READ_CLIENT_DATA');
     return { success: true, data: await listTasks(actor, params) };
+  } catch (error) {
+    return productivityError(error);
+  }
+}
+
+export async function listTasksPageAction(
+  params?: ListTasksParams
+): Promise<ActionResult<TaskListPageDTO>> {
+  try {
+    const actor = await verifyActionSecurity('READ_CLIENT_DATA');
+    return { success: true, data: await listTasksPage(actor, params) };
   } catch (error) {
     return productivityError(error);
   }

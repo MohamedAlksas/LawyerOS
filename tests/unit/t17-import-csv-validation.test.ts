@@ -114,4 +114,58 @@ describe('T17 CSV validation & strict parser (unit)', () => {
     expect(hasMultiValueAmbiguity('أحمد + محمود')).toBe(true);
     expect(hasMultiValueAmbiguity('أحمد علي')).toBe(false);
   });
+
+  it('rejects snake_case forbidden financial columns and out-of-range years', () => {
+    expect(() =>
+      resolveImportColumnMapping(['source_row_id', 'matter_title', 'client_balance'])
+    ).toThrowError(ImportValidationError);
+    expect(() =>
+      resolveImportColumnMapping(['source_row_id', 'matter_title', 'amount_paid'])
+    ).toThrowError(ImportValidationError);
+    expect(() =>
+      resolveImportColumnMapping(['source_row_id', 'matter_title', 'legal_fees'])
+    ).toThrowError(ImportValidationError);
+
+    expect(parseStrictImportDate('1899-12-31').ok).toBe(false);
+    expect(parseStrictImportDate('2101-01-01').ok).toBe(false);
+  });
+
+  it('prefers Pass-1 explicit headers over aliases, normalizes Arabic/BiDi aliases, and rejects unknown mapping keys', () => {
+    const mapping = resolveImportColumnMapping(
+      ['source_row_id', 'كود الملف الورقي', 'موضوع الملف', '\u200Fإسم الموكل\u200E', 'عنوان_مخصص'],
+      { matter_title: 'عنوان_مخصص' }
+    );
+    expect(mapping.matter_title).toBe('عنوان_مخصص');
+    expect(mapping.paper_file_code).toBe('كود الملف الورقي');
+    expect(mapping.client_name).toBe('\u200Fإسم الموكل\u200E');
+
+    expect(() =>
+      resolveImportColumnMapping(['source_row_id', 'matter_title'], {
+        unknown_col: 'matter_title',
+      } as Record<string, string>)
+    ).toThrowError(ImportValidationError);
+  });
+
+  it('rejects BiDi-obfuscated, tatweel, and normalized Arabic financial headers (#35)', () => {
+    for (const forbidden of ['امانه', 'أتعـاب', '\u200Fbalance', 'أَمانَـة']) {
+      expect(() =>
+        resolveImportColumnMapping(['source_row_id', 'matter_title', forbidden])
+      ).toThrowError(ImportValidationError);
+    }
+  });
+
+  it('strips invisible BiDi marks in strict import date and time parsing (#64)', () => {
+    expect(parseStrictImportDate('\u200F2026-12-25\u200E')).toEqual({
+      ok: true,
+      value: '2026-12-25',
+      transformed: true,
+      originalValue: '\u200F2026-12-25\u200E',
+    });
+    expect(parseStrictImportTime('\u200E09:30\u200F')).toEqual({
+      ok: true,
+      value: '09:30',
+      transformed: true,
+      originalValue: '\u200E09:30\u200F',
+    });
+  });
 });

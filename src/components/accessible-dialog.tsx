@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
+import { useAppShellViewLocked } from '@/components/app-shell';
 import {
   isFocusableElement,
   registerModalLayer,
@@ -54,8 +55,31 @@ export function AccessibleDialog({
   contentClassName,
   children,
 }: AccessibleDialogProps) {
+  const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const contentRef = useRef<HTMLDivElement>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const viewLocked = useAppShellViewLocked();
+  const prevViewLockedRef = useRef(viewLocked);
+
+  useEffect(() => {
+    const wasLocked = prevViewLockedRef.current;
+    prevViewLockedRef.current = viewLocked;
+    if (wasLocked && !viewLocked && isOpen) {
+      const frameId = requestAnimationFrame(() => {
+        const target = initialFocusRef?.current ?? contentRef.current;
+        if (isFocusableElement(target)) {
+          target.focus();
+        } else {
+          contentRef.current?.focus();
+        }
+      });
+      return () => cancelAnimationFrame(frameId);
+    }
+  }, [viewLocked, isOpen, initialFocusRef]);
+
+  useIsomorphicLayoutEffect(() => {
+    setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
+  }, [isOpen]);
 
   useIsomorphicLayoutEffect(() => {
     if (!isOpen) return;
@@ -81,15 +105,17 @@ export function AccessibleDialog({
   if (!isOpen) return null;
 
   const portalContainer =
-    typeof document !== 'undefined'
+    mountedRoot ??
+    (typeof document !== 'undefined'
       ? (document.getElementById('app-shell-modal-root') ?? document.body)
-      : undefined;
+      : undefined);
 
   return (
     <Dialog.Root
       open={isOpen}
+      modal={!viewLocked}
       onOpenChange={(nextOpen) => {
-        if (!nextOpen && (!isSubmitting || allowEscapeWhileSubmitting)) {
+        if (!nextOpen && !viewLocked && (!isSubmitting || allowEscapeWhileSubmitting)) {
           onClose();
         }
       }}
@@ -109,9 +135,9 @@ export function AccessibleDialog({
           aria-modal="true"
           dir="rtl"
           lang="ar-EG"
-          aria-label={ariaLabel}
-          aria-labelledby={ariaLabelledBy}
-          aria-describedby={ariaDescribedBy}
+          {...(ariaLabel !== undefined ? { 'aria-label': ariaLabel } : {})}
+          {...(ariaLabelledBy !== undefined ? { 'aria-labelledby': ariaLabelledBy } : {})}
+          {...(ariaDescribedBy !== undefined ? { 'aria-describedby': ariaDescribedBy } : {})}
           onOpenAutoFocus={(e) => {
             const target = initialFocusRef?.current ?? null;
             if (isFocusableElement(target)) {
@@ -137,17 +163,17 @@ export function AccessibleDialog({
             }
           }}
           onEscapeKeyDown={(e) => {
-            if (isSubmitting && !allowEscapeWhileSubmitting) {
+            if (viewLocked || (isSubmitting && !allowEscapeWhileSubmitting)) {
               e.preventDefault();
             }
           }}
           onPointerDownOutside={(e) => {
-            if (!allowBackdropDismiss || isSubmitting) {
+            if (viewLocked || !allowBackdropDismiss || isSubmitting) {
               e.preventDefault();
             }
           }}
           onInteractOutside={(e) => {
-            if (!allowBackdropDismiss || isSubmitting) {
+            if (viewLocked || !allowBackdropDismiss || isSubmitting) {
               e.preventDefault();
             }
           }}

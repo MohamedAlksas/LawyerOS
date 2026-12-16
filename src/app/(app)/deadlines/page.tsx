@@ -4,8 +4,14 @@ import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { authorize } from '@/modules/identity/authorize';
 import { listDocuments } from '@/modules/documents/document-service';
-import { listDeadlines } from '@/modules/scheduling';
-import type { DeadlineDTO, LinkableDocumentSummary } from '@/modules/scheduling/deadline-types';
+import { listDeadlinesPage } from '@/modules/scheduling';
+import { getDeadline } from '@/modules/scheduling/deadline-service';
+import type {
+  DeadlineDTO,
+  DeadlineListPageDTO,
+  DeadlineTab,
+  LinkableDocumentSummary,
+} from '@/modules/scheduling/deadline-types';
 import { listSelectableMatters } from '@/modules/productivity';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { readParam } from '@/lib/search-params';
@@ -41,26 +47,52 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
   }
 
   const reviewId = readParam(params, 'review') || undefined;
+  const rawTab = readParam(params, 'tab')?.toUpperCase();
+  const initialTab: DeadlineTab =
+    rawTab === 'DRAFT' || rawTab === 'CONFIRMED' || rawTab === 'OVERDUE' || rawTab === 'CLOSED'
+      ? rawTab
+      : 'ALL';
+  const rawPage = Number.parseInt(readParam(params, 'page') ?? '1', 10);
+  const initialPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   const canWriteClientData = authorize(actor, 'WRITE_CLIENT_DATA');
 
   let initialDeadlines: DeadlineDTO[] = [];
+  let initialDeadlinesMeta: Omit<DeadlineListPageDTO, 'items'> | undefined;
+  let initialReviewDeadline: DeadlineDTO | null = null;
   let selectableMatters: SelectableMatterOptionDTO[] = [];
   let initialDocumentsByMatter: Record<string, LinkableDocumentSummary[]> | undefined;
   let documentsLoadError: string | undefined;
   let initialError: string | undefined;
 
   try {
-    const [deadlines, matters] = await Promise.all([
-      listDeadlines(actor, { includeClosed: true, limit: 200 }),
+    const [deadlinesPage, matters] = await Promise.all([
+      listDeadlinesPage(actor, { tab: initialTab, page: initialPage, limit: 50 }),
       listSelectableMatters(actor),
     ]);
-    initialDeadlines = deadlines;
+    initialDeadlines = deadlinesPage.items;
+    initialDeadlinesMeta = {
+      total: deadlinesPage.total,
+      page: deadlinesPage.page,
+      limit: deadlinesPage.limit,
+      totalPages: deadlinesPage.totalPages,
+      counts: deadlinesPage.counts,
+    };
     selectableMatters = matters;
 
-    const reviewTarget = reviewId
-      ? deadlines.find((d) => d.id === reviewId && d.status === 'DRAFT')
-      : undefined;
+    if (reviewId) {
+      const fromPage = deadlinesPage.items.find((d) => d.id === reviewId) ?? null;
+      if (fromPage) {
+        initialReviewDeadline = fromPage;
+      } else {
+        initialReviewDeadline = await getDeadline(actor, reviewId).catch(() => null);
+      }
+    }
+
+    const reviewTarget =
+      initialReviewDeadline && initialReviewDeadline.status === 'DRAFT'
+        ? initialReviewDeadline
+        : undefined;
     if (reviewTarget && canReadDocuments) {
       try {
         const docsRes = await listDocuments(actor, { matterId: reviewTarget.matterId, limit: 100 });
@@ -94,6 +126,9 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
         key={`${actor.id}:${reviewId ?? ''}`}
         actorId={actor.id}
         initialDeadlines={initialDeadlines}
+        initialDeadlinesMeta={initialDeadlinesMeta}
+        initialTab={initialTab}
+        initialReviewDeadline={initialReviewDeadline}
         initialTodayDate={getCairoTodayDateString()}
         selectableMatters={selectableMatters}
         canReadDocuments={canReadDocuments}

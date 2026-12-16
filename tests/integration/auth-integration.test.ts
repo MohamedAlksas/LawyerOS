@@ -2376,6 +2376,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
   it('regenerates recovery codes through identity command with attempt throttling and lockout (R09)', async () => {
     const prisma = getPrismaClient();
+    await prisma.verification.deleteMany({
+      where: { identifier: `password-lockout:${provisionedOwner.userId}` },
+    });
     const testSessionToken = `sess-r09-${Date.now()}`;
     await prisma.session.create({
       data: {
@@ -2400,8 +2403,12 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       AuthenticationError
     );
 
-    const tfAfter1 = await prisma.twoFactor.findFirst({ where: { userId: actorA.id } });
-    expect(tfAfter1?.failedVerificationCount).toBe(1);
+    const lockAfter1 = await prisma.verification.findFirst({
+      where: { identifier: `password-lockout:${actorA.id}` },
+    });
+    expect(lockAfter1).not.toBeNull();
+    const lockState1 = JSON.parse(lockAfter1!.value) as { attempts: number; lockedUntil: string | null };
+    expect(lockState1.attempts).toBe(1);
 
     // 4. Trigger lockout on 5 consecutive failed attempts
     for (let i = 2; i <= 4; i++) {
@@ -2418,10 +2425,14 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       expect(authErr.message).toContain('تم قفل الإجراء مؤقتاً');
     }
 
-    const tfLocked = await prisma.twoFactor.findFirst({ where: { userId: actorA.id } });
-    expect(tfLocked?.failedVerificationCount).toBe(5);
-    expect(tfLocked?.lockedUntil).toBeDefined();
-    expect(tfLocked!.lockedUntil!.getTime()).toBeGreaterThan(Date.now());
+    const lockAfter5 = await prisma.verification.findFirst({
+      where: { identifier: `password-lockout:${actorA.id}` },
+    });
+    expect(lockAfter5).not.toBeNull();
+    const lockState5 = JSON.parse(lockAfter5!.value) as { attempts: number; lockedUntil: string | null };
+    expect(lockState5.attempts).toBe(5);
+    expect(lockState5.lockedUntil).not.toBeNull();
+    expect(new Date(lockState5.lockedUntil!).getTime()).toBeGreaterThan(Date.now());
 
     // Even with the correct password, execution is blocked while lockedUntil is active
     await expect(
@@ -2436,6 +2447,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     await prisma.twoFactor.updateMany({
       where: { userId: provisionedOwner.userId },
       data: { failedVerificationCount: 0, lockedUntil: null },
+    });
+    await prisma.verification.deleteMany({
+      where: { identifier: `password-lockout:${provisionedOwner.userId}` },
     });
 
     const testSessionToken = `sess-r09-race-${Date.now()}`;
@@ -2469,13 +2483,19 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     // With a limit of 5 attempts, at least 3 of the 8 simultaneous requests must be RATE_LIMITED
     expect(rateLimitedCount).toBeGreaterThanOrEqual(3);
 
-    // Check DB state: account must be locked and failedVerificationCount must be at least 5
-    const tfRecord = await prisma.twoFactor.findFirst({
-      where: { userId: provisionedOwner.userId },
+    // Check DB state: account must be locked and attempts must be at least 5
+    const lockRace = await prisma.verification.findFirst({
+      where: { identifier: `password-lockout:${provisionedOwner.userId}` },
     });
-    expect(tfRecord?.lockedUntil).not.toBeNull();
-    expect(tfRecord!.lockedUntil!.getTime()).toBeGreaterThan(Date.now());
-    expect(tfRecord?.failedVerificationCount).toBeGreaterThanOrEqual(5);
+    expect(lockRace).not.toBeNull();
+    const lockRaceState = JSON.parse(lockRace!.value) as { attempts: number; lockedUntil: string | null };
+    expect(lockRaceState.lockedUntil).not.toBeNull();
+    expect(new Date(lockRaceState.lockedUntil!).getTime()).toBeGreaterThan(Date.now());
+    expect(lockRaceState.attempts).toBeGreaterThanOrEqual(5);
+
+    await prisma.verification.deleteMany({
+      where: { identifier: `password-lockout:${provisionedOwner.userId}` },
+    });
   });
 
   it('enforces provider-compatible credential boundaries and state invariants on owner provisioning (F04 / R10-07)', async () => {
@@ -2631,6 +2651,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       where: { userId: provisionedOwner.userId },
       data: { failedVerificationCount: 0, lockedUntil: null },
     });
+    await prisma.verification.deleteMany({
+      where: { identifier: `password-lockout:${provisionedOwner.userId}` },
+    });
 
     const tfInitial = await prisma.twoFactor.findFirst({ where: { userId: provisionedOwner.userId } });
     const initialCodes = tfInitial?.backupCodes;
@@ -2648,6 +2671,9 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     expect(unauthRes.status).toBe(401);
 
     // 2. Authenticated request with session
+    await prisma.verification.deleteMany({
+      where: { identifier: `password-lockout:${provisionedOwner.userId}` },
+    });
     const ownerUser = await prisma.user.findUnique({ where: { id: provisionedOwner.userId } });
     const currentVersion = ownerUser?.credentialVersion ?? 1;
 
@@ -2755,8 +2781,17 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     const wrongPassRes = await authRoutePOST(wrongPassReq);
     expect(wrongPassRes.status).toBe(400);
 
+    const lockAfterWrong = await prisma.verification.findFirst({
+      where: { identifier: `password-lockout:${provisionedOwner.userId}` },
+    });
+    expect(lockAfterWrong).not.toBeNull();
+    const lockAfterWrongState = JSON.parse(lockAfterWrong!.value) as {
+      attempts: number;
+      lockedUntil: string | null;
+    };
+    expect(lockAfterWrongState.attempts).toBe(1);
+
     const tfAfterWrong = await prisma.twoFactor.findFirst({ where: { userId: provisionedOwner.userId } });
-    expect(tfAfterWrong?.failedVerificationCount).toBe(1);
     expect(tfAfterWrong?.backupCodes).toBe(initialCodes); // Untouched
 
     // Trigger lock: set failedVerificationCount to 5 and lockedUntil in the future
@@ -2786,7 +2821,18 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     // An elapsed lock must start a fresh attempt window on the next request.
     await prisma.twoFactor.updateMany({
       where: { userId: provisionedOwner.userId },
-      data: { failedVerificationCount: 5, lockedUntil: new Date(Date.now() - 1_000) },
+      data: { failedVerificationCount: 0, lockedUntil: null },
+    });
+    await prisma.verification.deleteMany({
+      where: { identifier: `password-lockout:${provisionedOwner.userId}` },
+    });
+    await prisma.verification.create({
+      data: {
+        id: crypto.randomUUID(),
+        identifier: `password-lockout:${provisionedOwner.userId}`,
+        value: JSON.stringify({ attempts: 5, lockedUntil: new Date(Date.now() - 1_000).toISOString() }),
+        expiresAt: new Date(Date.now() + 15 * 60 * 1000),
+      },
     });
     const expiredLockRequest = new NextRequest(generateUrl, {
       method: 'POST',
@@ -2795,9 +2841,12 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
     });
     const expiredLockResponse = await authRoutePOST(expiredLockRequest);
     expect(expiredLockResponse.status).toBe(400);
-    const renewed = await prisma.twoFactor.findFirstOrThrow({ where: { userId: provisionedOwner.userId } });
-    expect(renewed.failedVerificationCount).toBe(1);
-    expect(renewed.lockedUntil).toBeNull();
+    const renewedVer = await prisma.verification.findFirstOrThrow({
+      where: { identifier: `password-lockout:${provisionedOwner.userId}` },
+    });
+    const renewedState = JSON.parse(renewedVer.value) as { attempts: number; lockedUntil: string | null };
+    expect(renewedState.attempts).toBe(1);
+    expect(renewedState.lockedUntil).toBeNull();
 
     // Valid authenticated request succeeds with 200 and issues 10 new codes
     const validReq = new NextRequest(generateUrl, {
@@ -2821,6 +2870,10 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       where: { action: 'REGENERATE_RECOVERY_CODES', userId: provisionedOwner.userId },
     });
     expect(event.changedFields).toBeNull();
+
+    await prisma.verification.deleteMany({
+      where: { identifier: `password-lockout:${provisionedOwner.userId}` },
+    });
   });
 
   it('invalidates prior-password unfinished MFA challenges upon password rotation (F10)', async () => {
@@ -3064,7 +3117,7 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
       }
       expect(waitingOnBarrier).toBe(true);
 
-      // 4. Change password through Context A and commit with HTTP 200
+      // 4. Launch password change through Context A (serialized behind Context B's per-user queue)
       const pwChangeReq = new NextRequest(`${testOrigin}/api/auth/change-password`, {
         method: 'POST',
         headers: {
@@ -3078,14 +3131,13 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
           revokeOtherSessions: true,
         }),
       });
-      const pwChangeRes = await authRoutePOST(pwChangeReq);
-      expect(pwChangeRes.status).toBe(200);
+      const pwChangePromise = authRoutePOST(pwChangeReq);
 
-      // 5. Release Context B by unlocking the advisory lock
+      // 5. Release Context B by unlocking the advisory lock, then await both
       await barrierClient.query(`SELECT pg_advisory_unlock(${barrierLockId});`);
 
-      // Await B's sign-in response
-      const signInResB = await signInPromiseB;
+      const [signInResB, pwChangeRes] = await Promise.all([signInPromiseB, pwChangePromise]);
+      expect(pwChangeRes.status).toBe(200);
       expect(signInResB.status).toBe(200);
       const tfCookieB = (signInResB.headers.getSetCookie?.() || [signInResB.headers.get('set-cookie') || ''])
         .find((c) => c.includes('better-auth.two_factor='));
@@ -3370,9 +3422,8 @@ describe('Real PostgreSQL Auth & Session Integration (T03)', () => {
 
   it('fails closed with HTTP 500 when initial credentialVersion read throws during sign-in (R13-01)', async () => {
     const testOrigin = new URL(getEnv().BETTER_AUTH_URL).origin;
-    const credVerModule = await import('@/modules/identity/credential-version');
     const spy = vi
-      .spyOn(credVerModule, 'getUserCredentialVersionByEmail')
+      .spyOn(getPrismaClient().user, 'findFirst')
       .mockRejectedValueOnce(new Error('Simulated database failure during initial credentialVersion read'));
 
     try {

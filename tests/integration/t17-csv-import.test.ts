@@ -442,11 +442,15 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
       )
     ).rejects.toThrow(AuthorizationError);
 
-    const unauthReq = new Request('http://127.0.0.1:3000/api/imports/preview', {
+    const authBaseUrl = new URL(getEnv().BETTER_AUTH_URL);
+    const appOrigin = authBaseUrl.origin;
+    const appHost = authBaseUrl.host;
+
+    const unauthReq = new Request(`${appOrigin}/api/imports/preview`, {
       method: 'POST',
       headers: {
-        host: '127.0.0.1:3000',
-        origin: 'http://127.0.0.1:3000',
+        host: appHost,
+        origin: appOrigin,
         'content-type': 'application/json',
       },
       body: JSON.stringify({
@@ -489,11 +493,11 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
     );
     expect(committed.rows[0]!.resultPartyId).toBe(existingParty.party.id);
 
-    const unauthCommitReq = new Request(`http://127.0.0.1:3000/api/imports/${preview.id}/commit`, {
+    const unauthCommitReq = new Request(`${appOrigin}/api/imports/${preview.id}/commit`, {
       method: 'POST',
       headers: {
-        host: '127.0.0.1:3000',
-        origin: 'http://127.0.0.1:3000',
+        host: appHost,
+        origin: appOrigin,
         'content-type': 'application/json',
       },
       body: JSON.stringify({ approvalMode: 'ALL_OR_NOTHING', idempotencyKey: 'unauth-commit' }),
@@ -516,11 +520,11 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
     const maintCookie = `better-auth.session_token=${encodeURIComponent(`${maintToken}.${sig}`)}`;
 
     const maintPreviewRes = await previewApiPOST(
-      new Request('http://127.0.0.1:3000/api/imports/preview', {
+      new Request(`${appOrigin}/api/imports/preview`, {
         method: 'POST',
         headers: {
-          host: '127.0.0.1:3000',
-          origin: 'http://127.0.0.1:3000',
+          host: appHost,
+          origin: appOrigin,
           cookie: maintCookie,
           'content-type': 'application/json',
         },
@@ -534,11 +538,11 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
     expect(maintPreviewRes.status).toBe(403);
 
     const maintCommitRes = await commitApiPOST(
-      new Request(`http://127.0.0.1:3000/api/imports/${preview.id}/commit`, {
+      new Request(`${appOrigin}/api/imports/${preview.id}/commit`, {
         method: 'POST',
         headers: {
-          host: '127.0.0.1:3000',
-          origin: 'http://127.0.0.1:3000',
+          host: appHost,
+          origin: appOrigin,
           cookie: maintCookie,
           'content-type': 'application/json',
         },
@@ -549,10 +553,10 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
     expect(maintCommitRes.status).toBe(403);
 
     const maintGetRes = await getImportApiGET(
-      new Request(`http://127.0.0.1:3000/api/imports/${preview.id}`, {
+      new Request(`${appOrigin}/api/imports/${preview.id}`, {
         method: 'GET',
         headers: {
-          host: '127.0.0.1:3000',
+          host: appHost,
           cookie: maintCookie,
         },
       }),
@@ -707,7 +711,8 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
       { sourceNamespace: 'tc07-val', filename: 'tc07-val.csv', csvBytes: csvValidation },
       { storageRoot }
     );
-    expect(valBatch.rows[1]!.errors.some((e) => e.code === 'SAME_BATCH_DUPLICATE_CLIENT')).toBe(true);
+    expect(valBatch.rows[1]!.warnings.some((w) => w.code === 'SAME_BATCH_SHARED_CLIENT_INFO')).toBe(true);
+    expect(valBatch.rows[1]!.status).toBe('PENDING');
     expect(valBatch.rows[2]!.errors.some((e) => e.code === 'INVALID_CLIENT_PHONE')).toBe(true);
     expect(
       valBatch.rows[2]!.errors.filter((e) => e.code === 'INVALID_FIELD_LENGTH').length
@@ -861,9 +866,9 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
       where: { matterId: mlMatterId, role: 'CLIENT' },
       select: { id: true },
     });
-    const matterReceivableAccount = await prisma.moneyAccount.create({
+    const matterAdvanceAccount = await prisma.moneyAccount.create({
       data: {
-        type: 'FEE_RECEIVABLE',
+        type: 'CLIENT_ADVANCE',
         matterId: mlMatterId,
         clientMatterPartyId: mlMatterParty.id,
       },
@@ -887,7 +892,7 @@ describe('T17 Integration: Limited CSV Import, Preview, Replay & Rollback (AC-16
               matterId: null,
             },
             {
-              accountId: matterReceivableAccount.id,
+              accountId: matterAdvanceAccount.id,
               side: 'CREDIT',
               amountPiastres: 10000n,
               matterId: mlMatterId,

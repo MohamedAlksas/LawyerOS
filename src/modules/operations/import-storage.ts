@@ -81,6 +81,11 @@ export async function writeImportStagingAtomically(params: {
 
   await fsp.mkdir(zones.tmpDir, { recursive: true, mode: 0o700 });
   await fsp.mkdir(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    await fsp.chmod(zones.storageRoot, 0o700).catch(() => {});
+    await fsp.chmod(zones.tmpDir, 0o700).catch(() => {});
+    await fsp.chmod(path.dirname(targetPath), 0o700).catch(() => {});
+  }
 
   const partName = `${params.batchId.replace(/[^a-zA-Z0-9_-]/g, '')}-${crypto.randomUUID()}.part`;
   const partPath = resolveSafeKeyPath(zones.tmpDir, partName, zones.storageRoot);
@@ -126,7 +131,7 @@ export async function writeImportStagingAtomically(params: {
       sha256,
     };
   } catch (err) {
-    if (!promoted) {
+    if (!promoted && (err as NodeJS.ErrnoException | null)?.code !== 'EEXIST') {
       await fsp.unlink(targetPath).catch(() => {});
     }
     if (err instanceof ImportStorageError) {
@@ -146,7 +151,14 @@ export async function verifyImportStagingExists(
   overrideRoot?: string
 ): Promise<boolean> {
   const zones = resolveImportStorageZones(overrideRoot);
-  const targetPath = resolveSafeKeyPath(zones.stagedDir, stagingStorageKey, zones.storageRoot);
+  let targetPath: string;
+  try {
+    targetPath = resolveSafeKeyPath(zones.stagedDir, stagingStorageKey, zones.storageRoot);
+  } catch (err) {
+    throw new ImportStorageError(
+      err instanceof Error ? err.message : 'مفتاح تخزين ملف الاستيراد غير آمن.'
+    );
+  }
   let fd: number | null = null;
   try {
     fd = fs.openSync(targetPath, READ_OPEN_FLAGS);
@@ -169,21 +181,33 @@ export async function verifyImportStagingExists(
 
 export async function deleteImportStagingIfExists(
   stagingStorageKey: string,
-  overrideRoot?: string
-): Promise<boolean> {
+  overrideRoot?: string,
+  expectedBatchId?: string,
+  unlinkImpl?: (filePath: string) => Promise<void>
+): Promise<'DELETED' | 'NOT_FOUND'> {
   const zones = resolveImportStorageZones(overrideRoot);
   let targetPath: string;
   try {
     targetPath = resolveSafeKeyPath(zones.stagedDir, stagingStorageKey, zones.storageRoot);
   } catch {
-    return false;
+    throw new ImportStorageError('مفتاح تخزين ملف الاستيراد غير آمن.');
   }
+
+  if (expectedBatchId !== undefined) {
+    const safeBatchId = expectedBatchId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const baseName = path.basename(targetPath);
+    if (!safeBatchId || !baseName.startsWith(`${safeBatchId}-`)) {
+      throw new ImportStorageError('مفتاح تخزين ملف الاستيراد لا يطابق معرف الدفعة.');
+    }
+  }
+
+  const doUnlink = unlinkImpl ?? ((p: string) => fsp.unlink(p));
   try {
-    await fsp.unlink(targetPath);
-    return true;
+    await doUnlink(targetPath);
+    return 'DELETED';
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return false;
+      return 'NOT_FOUND';
     }
     throw new ImportStorageError('تعذر حذف ملف الاستيراد المنتهي.');
   }
@@ -208,8 +232,8 @@ export async function sweepStaleImportTempFiles(
   let deleted = 0;
   for (const name of entries) {
     if (!name.endsWith('.part')) continue;
-    const filePath = resolveSafeKeyPath(zones.tmpDir, name, zones.storageRoot);
     try {
+      const filePath = resolveSafeKeyPath(zones.tmpDir, name, zones.storageRoot);
       const stat = await fsp.lstat(filePath);
       if (stat.isSymbolicLink() || !stat.isFile()) continue;
       if (nowMs - stat.mtimeMs >= maxAgeMs) {

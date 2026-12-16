@@ -134,10 +134,30 @@ export interface CancelDeadlineInput {
   idempotencyKey: string;
 }
 
+export type DeadlineTab = 'ALL' | 'DRAFT' | 'CONFIRMED' | 'OVERDUE' | 'CLOSED';
+
+export interface DeadlineTabCountsDTO {
+  all: number;
+  draft: number;
+  confirmed: number;
+  overdue: number;
+  closed: number;
+}
+
+export interface DeadlineListPageDTO {
+  items: DeadlineDTO[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  counts: DeadlineTabCountsDTO;
+}
+
 export interface ListDeadlinesParams {
   matterId?: string;
   proceedingId?: string;
   status?: DeadlineStatus;
+  tab?: DeadlineTab;
   needsReviewOnly?: boolean;
   overdueOnly?: boolean;
   includeClosed?: boolean;
@@ -248,10 +268,11 @@ export const listDeadlinesSchema = z
     matterId: z.string().uuid().optional(),
     proceedingId: z.string().uuid().optional(),
     status: z.nativeEnum(DeadlineStatus).optional(),
+    tab: z.enum(['ALL', 'DRAFT', 'CONFIRMED', 'OVERDUE', 'CLOSED']).optional(),
     needsReviewOnly: z.boolean().optional(),
     overdueOnly: z.boolean().optional(),
     includeClosed: z.boolean().optional(),
-    page: z.number().int().min(1).max(1000).optional(),
+    page: z.number().int().min(1).max(10000).optional(),
     limit: z.number().int().min(1).max(200).optional(),
   })
   .strict();

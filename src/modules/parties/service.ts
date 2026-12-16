@@ -143,10 +143,17 @@ export async function findDuplicateWarnings(
   prisma: PrismaClient | Prisma.TransactionClient,
   name: string,
   primaryPhone?: string | null,
-  excludePartyId?: string
+  excludePartyId?: string,
+  additionalPhones?: string[]
 ): Promise<DuplicateWarningDTO[]> {
   const normalizedName = normalizeArabicText(name);
-  const normalizedPhone = normalizePhone(primaryPhone);
+  const inputPhones = Array.from(
+    new Set(
+      [primaryPhone, ...(additionalPhones ?? [])]
+        .map((p) => normalizePhone(p))
+        .filter((p): p is string => Boolean(p))
+    )
+  );
 
   const orConditions: Prisma.PartyWhereInput[] = [];
 
@@ -154,9 +161,9 @@ export async function findDuplicateWarnings(
     orConditions.push({ nameNormalized: normalizedName });
   }
 
-  if (normalizedPhone) {
-    orConditions.push({ primaryPhoneNormalized: normalizedPhone });
-    orConditions.push({ additionalPhonesNormalized: { has: normalizedPhone } });
+  for (const phone of inputPhones) {
+    orConditions.push({ primaryPhoneNormalized: phone });
+    orConditions.push({ additionalPhonesNormalized: { has: phone } });
   }
 
   if (orConditions.length === 0) {
@@ -173,12 +180,13 @@ export async function findDuplicateWarnings(
     take: 10,
   });
 
+  const phoneSet = new Set(inputPhones);
   return matches.map((match) => {
     const nameMatches = match.nameNormalized === normalizedName;
     const phoneMatches = Boolean(
-      normalizedPhone &&
-        (match.primaryPhoneNormalized === normalizedPhone ||
-          match.additionalPhonesNormalized.includes(normalizedPhone))
+      phoneSet.size > 0 &&
+        ((match.primaryPhoneNormalized && phoneSet.has(match.primaryPhoneNormalized)) ||
+          match.additionalPhonesNormalized.some((ap) => phoneSet.has(ap)))
     );
 
     let matchType: 'NAME' | 'PHONE' | 'BOTH' = 'NAME';
@@ -314,14 +322,6 @@ export async function saveParty(
   const input = validateInput(savePartySchema, rawInput);
   const prisma = options.prismaOverride ?? getPrismaClient();
 
-  // Find duplicate advisory warnings upfront
-  const duplicateWarnings = await findDuplicateWarnings(
-    options.tx ?? prisma,
-    input.name,
-    input.primaryPhone,
-    input.id
-  );
-
   const nameNormalized = normalizeArabicText(input.name);
   if (!nameNormalized) {
     throw new ValidationError('اسم الطرف غير صالح ولا يمكن أن يحتوي فقط على علامات تشكيل أو تطويل.', {
@@ -344,6 +344,14 @@ export async function saveParty(
         if (claim.isReplay) {
           return await buildReplaySavePartyResult(tx, claim);
         }
+
+        const duplicateWarnings = await findDuplicateWarnings(
+          tx,
+          input.name,
+          input.primaryPhone,
+          input.id,
+          input.additionalPhones
+        );
 
         const primaryPhoneNormalized = normalizePhone(input.primaryPhone) || null;
         const additionalPhonesNormalized =
@@ -676,6 +684,7 @@ export async function searchParties(
           )
           ${!params.includeArchived ? Prisma.sql`AND p."archivedAt" IS NULL` : Prisma.empty}
           ${params.kind ? Prisma.sql`AND p."kind" = ${params.kind}::"PartyKind"` : Prisma.empty}
+          ORDER BY p."id" ASC
           LIMIT 5000
         `;
         if (additionalMatches.length > 0) {
@@ -820,11 +829,9 @@ export async function addCommunicationNote(
   const input = validateInput(addCommunicationNoteSchema, rawInput);
   const prisma = options.prismaOverride ?? getPrismaClient();
 
-  let attempts = 0;
-  while (attempts < 3) {
-    attempts++;
-    try {
-      return await prisma.$transaction(async (tx) => {
+  const executeAddCommunicationNote = async (
+    tx: Prisma.TransactionClient
+  ): Promise<CommunicationNoteSummaryDTO> => {
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
           commandType: 'addCommunicationNote',
@@ -907,7 +914,17 @@ export async function addCommunicationNote(
         });
 
         return result;
-      });
+  };
+
+  if (options.tx) {
+    return await executeAddCommunicationNote(options.tx);
+  }
+
+  let attempts = 0;
+  while (attempts < 3) {
+    attempts++;
+    try {
+      return await prisma.$transaction(executeAddCommunicationNote);
     } catch (error) {
       if (isIdempotencyUniqueConflict(error)) {
         const concurrent = await resolveConcurrentIdempotency(prisma, {
@@ -947,11 +964,9 @@ export async function savePowerOfAttorney(
 
   const payloadForIdempotency = input;
 
-  let attempts = 0;
-  while (attempts < 3) {
-    attempts++;
-    try {
-      return await prisma.$transaction(async (tx) => {
+  const executeSavePowerOfAttorney = async (
+    tx: Prisma.TransactionClient
+  ): Promise<PoASummaryDTO> => {
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
           commandType: 'savePowerOfAttorney',
@@ -1214,7 +1229,17 @@ export async function savePowerOfAttorney(
         });
 
         return result;
-      });
+  };
+
+  if (options.tx) {
+    return await executeSavePowerOfAttorney(options.tx);
+  }
+
+  let attempts = 0;
+  while (attempts < 3) {
+    attempts++;
+    try {
+      return await prisma.$transaction(executeSavePowerOfAttorney);
     } catch (error) {
       if (isIdempotencyUniqueConflict(error)) {
         const concurrent = await resolveConcurrentIdempotency(prisma, {

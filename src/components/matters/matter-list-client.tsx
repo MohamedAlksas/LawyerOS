@@ -859,9 +859,15 @@ export function MatterListClient({
                               matter.verificationStatus === 'DISPUTED') && (
                               <span
                                 data-testid="matter-verification-badge"
-                                className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold border bg-amber-50 text-amber-800 border-amber-200"
+                                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold border ${
+                                  matter.verificationStatus === 'DISPUTED'
+                                    ? 'bg-red-50 text-red-800 border-red-200'
+                                    : 'bg-amber-50 text-amber-800 border-amber-200'
+                                }`}
                               >
-                                البيانات لسه محتاجة مراجعة
+                                {matter.verificationStatus === 'DISPUTED'
+                                  ? 'بيانات محل خلاف'
+                                  : 'البيانات لسه محتاجة مراجعة'}
                               </span>
                             )}
                           </div>
@@ -969,9 +975,15 @@ export function MatterListClient({
                         matter.verificationStatus === 'DISPUTED') && (
                         <span
                           data-testid="matter-verification-badge"
-                          className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold border bg-amber-50 text-amber-800 border-amber-200"
+                          className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-semibold border ${
+                            matter.verificationStatus === 'DISPUTED'
+                              ? 'bg-red-50 text-red-800 border-red-200'
+                              : 'bg-amber-50 text-amber-800 border-amber-200'
+                          }`}
                         >
-                          البيانات لسه محتاجة مراجعة
+                          {matter.verificationStatus === 'DISPUTED'
+                            ? 'بيانات محل خلاف'
+                            : 'البيانات لسه محتاجة مراجعة'}
                         </span>
                       )}
                     </div>

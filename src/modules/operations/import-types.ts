@@ -68,17 +68,17 @@ export const IMPORT_HEADER_ALIASES: Record<ImportTemplateColumn, readonly string
 };
 
 export const FORBIDDEN_BALANCE_COLUMN_PATTERNS: readonly RegExp[] = [
-  /\b(opening_?)?balance\b/i,
-  /\bfees?(_?(due|amount|paid))?\b/i,
-  /\b(paid|collected|expense|total)_?(amount|due|fees?)?\b/i,
-  /\bpaid\b/i,
-  /\bdue\b/i,
-  /\badvance(_?balance)?\b/i,
-  /\bclient_?advance\b/i,
-  /\bexpenses?\b/i,
-  /\bamount\b/i,
-  /\bdebit\b/i,
-  /\bcredit\b/i,
+  /(?:^|[\s_-])(opening_?)?balance(?:$|[\s_-])/i,
+  /(?:^|[\s_-])fees?(_?(due|amount|paid))?(?:$|[\s_-])/i,
+  /(?:^|[\s_-])(paid|collected|expense|total)_?(amount|due|fees?)?(?:$|[\s_-])/i,
+  /(?:^|[\s_-])paid(?:$|[\s_-])/i,
+  /(?:^|[\s_-])due(?:$|[\s_-])/i,
+  /(?:^|[\s_-])advance(_?balance)?(?:$|[\s_-])/i,
+  /(?:^|[\s_-])client_?advance(?:$|[\s_-])/i,
+  /(?:^|[\s_-])expenses?(?:$|[\s_-])/i,
+  /(?:^|[\s_-])amount(?:$|[\s_-])/i,
+  /(?:^|[\s_-])debit(?:$|[\s_-])/i,
+  /(?:^|[\s_-])credit(?:$|[\s_-])/i,
   /الرصيد/u,
   /رصيد/u,
   /أتعاب/u,
@@ -89,6 +89,7 @@ export const FORBIDDEN_BALANCE_COLUMN_PATTERNS: readonly RegExp[] = [
   /مصاريف/u,
   /أمانة/u,
   /امانة/u,
+  /امانه/u,
   /مستحق/u,
 ];
 
