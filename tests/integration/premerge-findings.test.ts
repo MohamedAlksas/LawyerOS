@@ -2932,6 +2932,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         { deferExecution: true, documentsStorageRoot: storageRoot }
       )
     ).rejects.toThrow(IdempotencyPayloadMismatchError);
+    await prisma.exportJob.updateMany({ where: { id: jobSelA.id, status: 'QUEUED' }, data: { status: 'CANCELLED' } });
 
     // Stale inventory revalidation:
     const mutPreview = await previewReport(ownerActor, {

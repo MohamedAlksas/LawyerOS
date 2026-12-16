@@ -24,11 +24,27 @@ import {
 
 const EVIDENCE_DIR = path.resolve(process.cwd(), 'test-results/t17/evidence');
 
-function waitForRequestSettled(page: Page, req: import('@playwright/test').Request): Promise<unknown> {
-  return Promise.race([
-    page.waitForEvent('requestfinished', (r) => r === req),
-    page.waitForEvent('requestfailed', (r) => r === req),
-  ]);
+function trackRequestSettled(page: Page, req: import('@playwright/test').Request): Promise<'finished' | 'failed'> {
+  return new Promise<'finished' | 'failed'>((resolve) => {
+    const cleanup = () => {
+      page.off('requestfinished', onFinished);
+      page.off('requestfailed', onFailed);
+    };
+    const onFinished = (r: import('@playwright/test').Request) => {
+      if (r === req) {
+        cleanup();
+        resolve('finished');
+      }
+    };
+    const onFailed = (r: import('@playwright/test').Request) => {
+      if (r === req) {
+        cleanup();
+        resolve('failed');
+      }
+    };
+    page.on('requestfinished', onFinished);
+    page.on('requestfailed', onFailed);
+  });
 }
 
 function makeCsv(rows: Array<Partial<Record<(typeof IMPORT_TEMPLATE_COLUMNS)[number], string>>>): Buffer {
@@ -882,8 +898,8 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
     const staleAGate = new Promise<void>((r) => {
       releaseStaleA = r;
     });
-    let resolveStaleAReq!: (req: import('@playwright/test').Request) => void;
-    const staleAIntercepted = new Promise<import('@playwright/test').Request>((r) => {
+    let resolveStaleAReq!: (entry: { req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }) => void;
+    const staleAIntercepted = new Promise<{ req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }>((r) => {
       resolveStaleAReq = r;
     });
     let holdNextA = true;
@@ -891,24 +907,27 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       const body = route.request().postDataJSON() as { matterId?: string };
       if (holdNextA && body.matterId === matterAId) {
         holdNextA = false;
-        resolveStaleAReq(route.request());
+        const settled = trackRequestSettled(page, route.request());
+        resolveStaleAReq({ req: route.request(), settled });
         await staleAGate;
+        await route.continue().catch(() => {});
+        return;
       }
-      await route.continue();
+      await route.continue().catch(() => {});
     });
     try {
       await page.getByTestId('filter-matter-id').selectOption(matterAId);
       await page.getByTestId('preview-report-button').click();
-      const staleAReq = await staleAIntercepted;
+      const { settled: settledStaleA } = await staleAIntercepted;
 
       await page.getByTestId('filter-matter-id').selectOption(matterBId);
       await page.getByTestId('preview-report-button').click();
       await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
       await expect(page.getByTestId('report-preview-panel')).toContainText('1 من 1');
 
-      const settledStaleA = waitForRequestSettled(page, staleAReq);
       releaseStaleA();
       await settledStaleA;
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
       await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
       await expect(page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`)).toHaveCount(0);
@@ -925,8 +944,8 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
     const failAGate = new Promise<void>((r) => {
       releaseFailA = r;
     });
-    let resolveFailAReq!: (req: import('@playwright/test').Request) => void;
-    const failAIntercepted = new Promise<import('@playwright/test').Request>((r) => {
+    let resolveFailAReq!: (entry: { req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }) => void;
+    const failAIntercepted = new Promise<{ req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }>((r) => {
       resolveFailAReq = r;
     });
     let failNextA = true;
@@ -934,25 +953,28 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       const body = route.request().postDataJSON() as { matterId?: string };
       if (failNextA && body.matterId === matterAId) {
         failNextA = false;
-        resolveFailAReq(route.request());
+        const settled = trackRequestSettled(page, route.request());
+        resolveFailAReq({ req: route.request(), settled });
         await failAGate;
-        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'فشل قديم' }) });
+        await route
+          .fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'فشل قديم' }) })
+          .catch(() => {});
         return;
       }
-      await route.continue();
+      await route.continue().catch(() => {});
     });
     try {
       await page.getByTestId('filter-matter-id').selectOption(matterAId);
       await page.getByTestId('preview-report-button').click();
-      const failAReq = await failAIntercepted;
+      const { settled: settledFailA } = await failAIntercepted;
 
       await page.getByTestId('filter-matter-id').selectOption(matterBId);
       await page.getByTestId('preview-report-button').click();
       await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
 
-      const settledFailA = waitForRequestSettled(page, failAReq);
       releaseFailA();
       await settledFailA;
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
       await expect(page.getByTestId('reports-error-banner')).toHaveCount(0);
       await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
@@ -968,8 +990,8 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
     const firstAGate = new Promise<void>((r) => {
       releaseFirstA = r;
     });
-    let resolveFirstAReq!: (req: import('@playwright/test').Request) => void;
-    const firstAIntercepted = new Promise<import('@playwright/test').Request>((r) => {
+    let resolveFirstAReq!: (entry: { req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }) => void;
+    const firstAIntercepted = new Promise<{ req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }>((r) => {
       resolveFirstAReq = r;
     });
     let aCalls = 0;
@@ -978,17 +1000,20 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       if (body.matterId === matterAId) {
         aCalls++;
         if (aCalls === 1) {
-          resolveFirstAReq(route.request());
+          const settled = trackRequestSettled(page, route.request());
+          resolveFirstAReq({ req: route.request(), settled });
           await firstAGate;
+          await route.continue().catch(() => {});
+          return;
         }
       }
-      await route.continue();
+      await route.continue().catch(() => {});
     });
     let docA3Id = '';
     try {
       await page.getByTestId('filter-matter-id').selectOption(matterAId);
       await page.getByTestId('preview-report-button').click();
-      const firstAReq = await firstAIntercepted;
+      const { settled: settledFirstA } = await firstAIntercepted;
 
       await page.getByTestId('filter-matter-id').selectOption(matterBId);
       await page.getByTestId('filter-matter-id').selectOption(matterAId);
@@ -1009,9 +1034,9 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       await expect(page.getByTestId(`archive-doc-checkbox-${docA3Id}`)).toBeVisible();
       await expect(page.getByTestId('report-preview-panel')).toContainText('3 من 3');
 
-      const settledFirstA = waitForRequestSettled(page, firstAReq);
       releaseFirstA();
       await settledFirstA;
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
       await expect(page.getByTestId(`archive-doc-checkbox-${docA3Id}`)).toBeVisible();
       await expect(page.getByTestId('report-preview-panel')).toContainText('3 من 3');
@@ -1040,8 +1065,8 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
     const page2AGate = new Promise<void>((r) => {
       releasePage2A = r;
     });
-    let resolvePage2AReq!: (req: import('@playwright/test').Request) => void;
-    const page2AIntercepted = new Promise<import('@playwright/test').Request>((r) => {
+    let resolvePage2AReq!: (entry: { req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }) => void;
+    const page2AIntercepted = new Promise<{ req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }>((r) => {
       resolvePage2AReq = r;
     });
     let holdPage2A = true;
@@ -1049,22 +1074,25 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       const body = route.request().postDataJSON() as { matterId?: string; documentsPage?: number };
       if (holdPage2A && body.matterId === matterAId && body.documentsPage === 2) {
         holdPage2A = false;
-        resolvePage2AReq(route.request());
+        const settled = trackRequestSettled(page, route.request());
+        resolvePage2AReq({ req: route.request(), settled });
         await page2AGate;
+        await route.continue().catch(() => {});
+        return;
       }
-      await route.continue();
+      await route.continue().catch(() => {});
     });
     try {
       await page.getByTestId('archive-docs-next-page').click();
-      const page2AReq = await page2AIntercepted;
+      const { settled: settledPage2A } = await page2AIntercepted;
 
       await page.getByTestId('filter-matter-id').selectOption(matterBId);
       await page.getByTestId('preview-report-button').click();
       await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
 
-      const settledPage2A = waitForRequestSettled(page, page2AReq);
       releasePage2A();
       await settledPage2A;
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
       await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
       await expect(page.getByTestId(`archive-doc-checkbox-${docA3Id}`)).toHaveCount(0);
@@ -1213,8 +1241,8 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
     const delayedGate = new Promise<void>((resolve) => {
       releaseDelayedDraft = resolve;
     });
-    let resolveDraftReq!: (req: import('@playwright/test').Request) => void;
-    const draftIntercepted = new Promise<import('@playwright/test').Request>((resolve) => {
+    let resolveDraftReq!: (entry: { req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }) => void;
+    const draftIntercepted = new Promise<{ req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }>((resolve) => {
       resolveDraftReq = resolve;
     });
     let interceptedOnce = false;
@@ -1222,21 +1250,24 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       const url = route.request().url();
       if (!interceptedOnce && url.includes('DRAFT')) {
         interceptedOnce = true;
-        resolveDraftReq(route.request());
+        const settled = trackRequestSettled(page, route.request());
+        resolveDraftReq({ req: route.request(), settled });
         await delayedGate;
+        await route.continue().catch(() => {});
+        return;
       }
-      await route.continue();
+      await route.continue().catch(() => {});
     });
     try {
       await page.getByTestId('deadlines-filter-draft').click();
-      const draftReq = await draftIntercepted;
+      const { settled: settledDraft } = await draftIntercepted;
       await page.getByTestId('deadlines-filter-confirmed').click();
       await expect(page).toHaveURL(/[?&]tab=CONFIRMED\b/);
       await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toBeVisible();
 
-      const settledDraft = waitForRequestSettled(page, draftReq);
       releaseDelayedDraft();
       await settledDraft;
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
       // Stale delayed DRAFT response must NOT overwrite active CONFIRMED view
       await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toBeVisible();
@@ -1417,29 +1448,32 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
     const delayedTaskGate = new Promise<void>((resolve) => {
       releaseDelayedTasks = resolve;
     });
-    let resolveTasksReq!: (req: import('@playwright/test').Request) => void;
-    const tasksIntercepted = new Promise<import('@playwright/test').Request>((resolve) => {
+    let resolveTasksReq!: (entry: { req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }) => void;
+    const tasksIntercepted = new Promise<{ req: import('@playwright/test').Request; settled: Promise<'finished' | 'failed'> }>((resolve) => {
       resolveTasksReq = resolve;
     });
     let delayedOnce = false;
     await page.route('**/api/tasks?*', async (route) => {
       if (!delayedOnce && route.request().url().includes('DONE')) {
         delayedOnce = true;
-        resolveTasksReq(route.request());
+        const settled = trackRequestSettled(page, route.request());
+        resolveTasksReq({ req: route.request(), settled });
         await delayedTaskGate;
+        await route.continue().catch(() => {});
+        return;
       }
-      await route.continue();
+      await route.continue().catch(() => {});
     });
     try {
       await page.getByTestId('tasks-filter-done').click();
-      const tasksReq = await tasksIntercepted;
+      const { settled: settledTasks } = await tasksIntercepted;
       await page.getByTestId('tasks-filter-active').click();
       await expect(page).toHaveURL(/[?&]filter=ACTIVE\b/);
       await expect(page.getByTestId(`task-card-${editTargetId}`)).toBeVisible();
 
-      const settledTasks = waitForRequestSettled(page, tasksReq);
       releaseDelayedTasks();
       await settledTasks;
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
 
       await expect(page.getByTestId(`task-card-${editTargetId}`)).toBeVisible();
       await expect(page.getByTestId('error-container')).toHaveCount(0);
@@ -1565,6 +1599,8 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       const previewBtn = page.getByTestId('preview-report-button');
       await expectTouchTarget(previewBtn);
       await previewBtn.focus();
+      await page.keyboard.press('Shift+Tab');
+      await page.keyboard.press('Tab');
       await expectVisibleFocus(page, previewBtn);
       await previewBtn.click();
 
