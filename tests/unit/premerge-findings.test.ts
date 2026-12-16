@@ -1,18 +1,28 @@
-﻿import fs from 'node:fs/promises';
+﻿import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { unzipSync, strFromU8 } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import type { Actor } from '@/modules/identity/types';
+import {
+  clearArchiveSelection,
+  computeArchiveSelectionStats,
+  createInitialArchiveSelectionState,
+  isArchiveDocumentChecked,
+  selectArchivePage,
+  toggleArchiveDocument,
+  buildArchiveExportSelectionPayload,
+  type ArchiveDocMeta,
+} from '@/components/reports/archive-selection-state';
 import {
   deleteImportStagingIfExists,
   writeImportStagingAtomically,
 } from '@/modules/operations/import-storage';
 import { ImportStorageError } from '@/modules/operations/import-types';
-import {
-  MAX_MATTER_ARCHIVE_BYTES,
-  buildMatterArchiveZipBuffer,
-} from '@/modules/operations/export-zip';
+import { MAX_MATTER_ARCHIVE_BYTES } from '@/modules/operations/export-zip';
+import type { MatterArchiveZipData } from '@/modules/operations/export-types';
+import { verifyExtractedArchiveZip } from '../helpers/zip-integrity';
 
 const ACTOR: Actor = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -701,6 +711,304 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
         });
         expect(res.byteLength).toBeGreaterThan(0);
       }
+    });
+  });
+
+  describe('R07: Archive cross-page selection state (50, 51, 80, 100 docs)', () => {
+    const makeArchiveData = (total: number, page = 1, pageSize = 50, sizeEach = 1000): MatterArchiveZipData => {
+      const start = (page - 1) * pageSize;
+      const end = Math.min(start + pageSize, total);
+      const readyDocuments = Array.from({ length: Math.max(0, end - start) }, (_, i) => {
+        const idx = start + i + 1;
+        return {
+          documentId: `doc-${idx}`,
+          versionId: `ver-${idx}`,
+          title: `مستند ${idx}`,
+          originalFileName: `doc-${idx}.pdf`,
+          mimeType: 'application/pdf',
+          sizeBytes: sizeEach,
+        };
+      });
+      return {
+        kind: 'MATTER_ARCHIVE_ZIP',
+        meta: {
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          titleAr: 'أرشيف القضية',
+          office: { officeName: 'مكتب', address: null, contactLine: null },
+          generatedById: ACTOR.id,
+          generatedByName: ACTOR.name,
+          generatedAtIso: '2026-12-15T10:00:00.000Z',
+          generatedAtArabic: '2026-12-15 12:00',
+          filterSummary: 'بدون تصفية',
+        },
+        summary: {
+          kind: 'MATTER_SUMMARY',
+          meta: {
+            reportType: 'MATTER_SUMMARY',
+            titleAr: 'ملخص قضية',
+            office: { officeName: 'مكتب', address: null, contactLine: null },
+            generatedById: ACTOR.id,
+            generatedByName: ACTOR.name,
+            generatedAtIso: '2026-12-15T10:00:00.000Z',
+            generatedAtArabic: '2026-12-15 12:00',
+            filterSummary: '',
+          },
+          matter: { id: 'm-1', fileCode: 'M-1', title: 'قضية' } as never,
+          hearings: [],
+          deadlines: [],
+          tasks: [],
+          financeSummary: null,
+        } as never,
+        readyDocuments,
+        totalReadyDocumentsCount: total,
+        totalReadyDocumentsBytes: total * sizeEach,
+        unavailableDocumentsCount: 0,
+        documentsIntentionallyExcluded: false,
+        documentsAccessRestricted: false,
+        documentsPage: page,
+        documentsPageSize: pageSize,
+        documentsTotalPages: Math.max(1, Math.ceil(total / pageSize)),
+        estimatedDocumentsBytes: total * sizeEach,
+        maxArchiveDocuments: 1000,
+        maxArchiveBytes: MAX_MATTER_ARCHIVE_BYTES,
+        exceedsDocumentCountLimit: total > 1000,
+        exceedsByteLimit: total * sizeEach > MAX_MATTER_ARCHIVE_BYTES,
+        exceedsArchiveLimit: total > 1000 || total * sizeEach > MAX_MATTER_ARCHIVE_BYTES,
+        isPartialSelection: false,
+        selectedDocumentIds: null,
+        inventorySnapshotHash: 'a'.repeat(64),
+      };
+    };
+
+    const toMeta = (d: MatterArchiveZipData['readyDocuments'][number]): ArchiveDocMeta => ({
+      documentId: d.documentId,
+      versionId: d.versionId,
+      sizeBytes: d.sizeBytes,
+      title: d.title,
+      originalFileName: d.originalFileName,
+    });
+
+    it('preserves cross-page selections from default full-selection mode across 50, 51, 80, and 100 docs', () => {
+      for (const n of [50, 51, 80, 100]) {
+        const page1Data = makeArchiveData(n, 1, 50);
+        const page1Docs = page1Data.readyDocuments.map(toMeta);
+        let state = createInitialArchiveSelectionState();
+        expect(computeArchiveSelectionStats(state, page1Data, true).selectedCount).toBe(n);
+
+        // Uncheck 1 doc on page 1 without clearing first
+        state = toggleArchiveDocument(state, page1Docs[0]!, false);
+        expect(computeArchiveSelectionStats(state, page1Data, true).selectedCount).toBe(n - 1);
+        expect(isArchiveDocumentChecked(state, page1Docs[0]!.documentId)).toBe(false);
+
+        // Recheck restores N without duplicates
+        state = toggleArchiveDocument(state, page1Docs[0]!, true);
+        expect(computeArchiveSelectionStats(state, page1Data, true).selectedCount).toBe(n);
+        expect(buildArchiveExportSelectionPayload(state, page1Data).excludedDocumentIds).toBeUndefined();
+
+        if (n > 50) {
+          const page2Data = makeArchiveData(n, 2, 50);
+          const page2Docs = page2Data.readyDocuments.map(toMeta);
+          // Uncheck 1 doc on page 2 directly from initial state
+          const p2State = toggleArchiveDocument(createInitialArchiveSelectionState(), page2Docs[0]!, false);
+          expect(computeArchiveSelectionStats(p2State, page2Data, true).selectedCount).toBe(n - 1);
+          expect(buildArchiveExportSelectionPayload(p2State, page2Data)).toEqual({
+            excludedDocumentIds: [page2Docs[0]!.documentId],
+            expectedInventoryHash: 'a'.repeat(64),
+          });
+        }
+      }
+
+      // selectArchivePage preserves selections from other pages
+      const data100P1 = makeArchiveData(100, 1, 50);
+      const data100P2 = makeArchiveData(100, 2, 50);
+      let subsetState = clearArchiveSelection();
+      expect(buildArchiveExportSelectionPayload(subsetState, data100P1).selectedDocumentIds).toEqual([]);
+      expect(computeArchiveSelectionStats(subsetState, data100P1, true).isEmptySubset).toBe(true);
+
+      subsetState = toggleArchiveDocument(subsetState, toMeta(data100P1.readyDocuments[0]!), true);
+      subsetState = selectArchivePage(subsetState, data100P2.readyDocuments.map(toMeta), false);
+      expect(computeArchiveSelectionStats(subsetState, data100P2, true).selectedCount).toBe(51);
+      expect(isArchiveDocumentChecked(subsetState, data100P1.readyDocuments[0]!.documentId)).toBe(true);
+
+      // Oversized transition (>200 MiB or 1001 docs)
+      const oversized1001 = makeArchiveData(1001, 1, 50, 1000);
+      const oversizedStats = computeArchiveSelectionStats(createInitialArchiveSelectionState(), oversized1001, true);
+      expect(oversizedStats.exceedsCount).toBe(true);
+      expect(oversizedStats.isOversized).toBe(true);
+
+      // Single-doc final page (51 docs -> page 2 has 1 doc)
+      const data51P2 = makeArchiveData(51, 2, 50);
+      expect(data51P2.readyDocuments).toHaveLength(1);
+      const singleFinalState = toggleArchiveDocument(
+        createInitialArchiveSelectionState(),
+        toMeta(data51P2.readyDocuments[0]!),
+        false
+      );
+      expect(computeArchiveSelectionStats(singleFinalState, data51P2, true).selectedCount).toBe(50);
+    });
+  });
+
+  describe('R10: verifyExtractedArchiveZip negative tamper detection', () => {
+    it('passes on untampered ZIP and throws on tampered bytes, missing doc, swapped same-name contents, or extra file', () => {
+      const buf1 = Buffer.from('%PDF-1.4 content-one-111', 'utf-8');
+      const buf2 = Buffer.from('%PDF-1.4 content-two-222', 'utf-8');
+      const sha1 = crypto.createHash('sha256').update(buf1).digest('hex');
+      const sha2 = crypto.createHash('sha256').update(buf2).digest('hex');
+      const expectedDocs = [
+        { id: 'doc-1', originalFilename: 'doc.pdf', sha256: sha1, sizeBytes: buf1.byteLength },
+        { id: 'doc-2', originalFilename: 'doc.pdf', sha256: sha2, sizeBytes: buf2.byteLength },
+      ];
+      const expectedCoverage = {
+        coverageStatus: 'COMPLETE',
+        isCompleteArchive: true,
+        includedDocumentCount: 2,
+        totalReadyDocumentCount: 2,
+        omittedReadyDocumentCount: 0,
+      };
+      const baseManifest = {
+        archiveType: 'PRIVATE_MATTER_EXPORT',
+        matterId: 'm-1',
+        coverage: expectedCoverage,
+        entries: [
+          { path: 'matter-summary.pdf', sizeBytes: 8, sha256: '0'.repeat(64) },
+          { path: 'documents/001-doc.pdf', sizeBytes: buf1.byteLength, sha256: sha1, documentId: 'doc-1' },
+          { path: 'documents/002-doc.pdf', sizeBytes: buf2.byteLength, sha256: sha2, documentId: 'doc-2' },
+        ],
+      };
+
+      const validZip = zipSync({
+        'matter-summary.pdf': strToU8('%PDF-1.4'),
+        'documents/001-doc.pdf': buf1,
+        'documents/002-doc.pdf': buf2,
+        'manifest.json': strToU8(JSON.stringify(baseManifest)),
+      });
+      expect(
+        verifyExtractedArchiveZip({ zipBytes: validZip, expectedDocs, expectedCoverage, expectedMatterId: 'm-1' })
+          .extractedDocIds
+      ).toEqual(['doc-1', 'doc-2']);
+
+      // (a) 1 byte altered
+      const alteredBuf1 = Buffer.from(buf1);
+      alteredBuf1[alteredBuf1.length - 1] = 0x58;
+      const alteredZip = zipSync({
+        'matter-summary.pdf': strToU8('%PDF-1.4'),
+        'documents/001-doc.pdf': alteredBuf1,
+        'documents/002-doc.pdf': buf2,
+        'manifest.json': strToU8(JSON.stringify(baseManifest)),
+      });
+      expect(() => verifyExtractedArchiveZip({ zipBytes: alteredZip, expectedDocs, expectedCoverage })).toThrow();
+
+      // (b) 1 document entry missing
+      const missingZip = zipSync({
+        'matter-summary.pdf': strToU8('%PDF-1.4'),
+        'documents/001-doc.pdf': buf1,
+        'manifest.json': strToU8(JSON.stringify(baseManifest)),
+      });
+      expect(() => verifyExtractedArchiveZip({ zipBytes: missingZip, expectedDocs, expectedCoverage })).toThrow();
+
+      // (c) swapped contents of the 2 same-named documents
+      const swappedZip = zipSync({
+        'matter-summary.pdf': strToU8('%PDF-1.4'),
+        'documents/001-doc.pdf': buf2,
+        'documents/002-doc.pdf': buf1,
+        'manifest.json': strToU8(JSON.stringify(baseManifest)),
+      });
+      expect(() => verifyExtractedArchiveZip({ zipBytes: swappedZip, expectedDocs, expectedCoverage })).toThrow();
+
+      // (d) unexpected extra file
+      const extraFileZip = zipSync({
+        'matter-summary.pdf': strToU8('%PDF-1.4'),
+        'documents/001-doc.pdf': buf1,
+        'documents/002-doc.pdf': buf2,
+        'unexpected-secret.txt': strToU8('oops'),
+        'manifest.json': strToU8(JSON.stringify(baseManifest)),
+      });
+      expect(() => verifyExtractedArchiveZip({ zipBytes: extraFileZip, expectedDocs, expectedCoverage })).toThrow();
+    });
+  });
+
+  describe('R09: buildAuthorizedReportData default 25,000 CSV ceiling (mock-Prisma)', () => {
+    it('allows 25,000 rows without maxCsvRows and rejects 25,001 with ExportValidationError', async () => {
+      vi.doUnmock('@/modules/operations/export-data');
+      vi.resetModules();
+      const { buildAuthorizedReportData } = await import('@/modules/operations/export-data');
+
+      const makeRow = (idx: number) => ({
+        id: `h-${idx}`,
+        hearingDate: new Date('2026-12-10T00:00:00.000Z'),
+        hearingTime: '10:00',
+        status: 'SCHEDULED',
+        purpose: `جلسة ${idx}`,
+        results: [],
+        proceeding: {
+          court: { id: 'c1', name: 'محكمة القاهرة' },
+          circuit: null,
+          numberText: String(idx),
+          yearLabel: '2026',
+          matter: { id: `m-${idx}`, fileCode: `M-${idx}`, title: `قضية ${idx}`, paperLocation: null, parties: [] },
+        },
+      });
+
+      let mockTotal = 25_000;
+      const prismaMock = {
+        officeSettings: {
+          findUnique: vi.fn().mockResolvedValue({
+            id: 'singleton',
+            officeName: 'مكتب اختبار',
+            phone: null,
+            email: null,
+            address: null,
+            timeZone: 'Africa/Cairo',
+            version: 1,
+            updatedAt: new Date('2026-12-01T00:00:00.000Z'),
+          }),
+        },
+        $transaction: vi.fn().mockImplementation(async (fn: (tx: unknown) => Promise<unknown>) =>
+          fn({
+            hearing: {
+              count: vi.fn().mockImplementation(async () => mockTotal),
+              findMany: vi.fn().mockImplementation(async ({ skip = 0, take = 500 }) => {
+                const end = Math.min(skip + take, mockTotal);
+                const rows = [];
+                for (let i = skip; i < end; i++) rows.push(makeRow(i));
+                return rows;
+              }),
+            },
+          })
+        ),
+      } as never;
+
+      const okReport = await buildAuthorizedReportData(
+        ACTOR,
+        {
+          reportType: 'HEARING_LIST',
+          dateFrom: '2026-12-01',
+          dateTo: '2026-12-31',
+          includeFinancialDetails: false,
+          includeDocuments: false,
+        },
+        { prisma: prismaMock, outputMode: 'CSV' }
+      );
+      expect(okReport.kind).toBe('HEARING_LIST');
+      if (okReport.kind === 'HEARING_LIST') {
+        expect(okReport.rows).toHaveLength(25_000);
+        expect(okReport.truncated).toBe(false);
+      }
+
+      mockTotal = 25_001;
+      await expect(
+        buildAuthorizedReportData(
+          ACTOR,
+          {
+            reportType: 'HEARING_LIST',
+            dateFrom: '2026-12-01',
+            dateTo: '2026-12-31',
+            includeFinancialDetails: false,
+            includeDocuments: false,
+          },
+          { prisma: prismaMock, outputMode: 'CSV' }
+        )
+      ).rejects.toMatchObject({ name: 'ExportValidationError' });
     });
   });
 });

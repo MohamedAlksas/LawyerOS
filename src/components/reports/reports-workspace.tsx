@@ -12,6 +12,17 @@ import type {
   ReportPreviewDTO,
 } from '@/modules/operations/export-types';
 import {
+  buildArchiveExportSelectionPayload,
+  clearArchiveSelection,
+  computeArchiveSelectionStats,
+  createInitialArchiveSelectionState,
+  isArchiveDocumentChecked,
+  selectAllArchiveDocuments,
+  selectArchivePage,
+  toggleArchiveDocument,
+  type ArchiveSelectionState,
+} from './archive-selection-state';
+import {
   IconCheck,
   IconClock,
   IconDocument,
@@ -144,13 +155,6 @@ function generateClientIdempotencyKey(): string {
 
 const ARCHIVE_DOCS_PAGE_SIZE = 50;
 
-type SelectedArchiveDocEntry = {
-  documentId: string;
-  sizeBytes: number;
-  title: string;
-  originalFileName: string;
-};
-
 export function ReportsWorkspace({
   actorName,
   defaultWeekStart,
@@ -200,11 +204,11 @@ export function ReportsWorkspace({
   };
 
   const [preview, setPreview] = useState<ReportPreviewDTO | null>(null);
+  const [previewedScopeSignature, setPreviewedScopeSignature] = useState<string | null>(null);
   const [archiveDocPage, setArchiveDocPage] = useState<number>(1);
-  const [selectedArchiveDocsMap, setSelectedArchiveDocsMap] = useState<
-    Record<string, SelectedArchiveDocEntry>
-  >({});
-  const [isSubsetSelectionMode, setIsSubsetSelectionMode] = useState<boolean>(false);
+  const [archiveSelection, setArchiveSelection] = useState<ArchiveSelectionState>(() =>
+    createInitialArchiveSelectionState()
+  );
   const [isPreviewLoading, setIsPreviewLoading] = useState<boolean>(false);
   const [isRequestingExport, setIsRequestingExport] = useState<boolean>(false);
   const [retryingJobIds, setRetryingJobIds] = useState<Set<string>>(() => new Set());
@@ -222,59 +226,8 @@ export function ReportsWorkspace({
 
   const resetArchiveSelection = useCallback(() => {
     setArchiveDocPage(1);
-    setSelectedArchiveDocsMap({});
-    setIsSubsetSelectionMode(false);
+    setArchiveSelection(createInitialArchiveSelectionState());
   }, []);
-
-  const archiveSelectionStats = useMemo(() => {
-    if (reportType !== 'MATTER_ARCHIVE_ZIP' || preview?.data.kind !== 'MATTER_ARCHIVE_ZIP') {
-      return null;
-    }
-    const data = preview.data;
-    const maxArchiveBytes = data.maxArchiveBytes;
-    const maxArchiveDocuments = data.maxArchiveDocuments;
-    const selectedEntries = Object.values(selectedArchiveDocsMap);
-    const activeIds = isSubsetSelectionMode
-      ? selectedEntries.map((d) => d.documentId)
-      : data.readyDocuments.map((d) => d.documentId);
-    const selectedCount = isSubsetSelectionMode
-      ? selectedEntries.length
-      : data.totalReadyDocumentsCount;
-    const selectedBytes = isSubsetSelectionMode
-      ? selectedEntries.reduce((sum, d) => sum + d.sizeBytes, 0)
-      : data.totalReadyDocumentsBytes;
-    const exceedsBytes = isSubsetSelectionMode
-      ? selectedBytes > maxArchiveBytes
-      : data.exceedsByteLimit || selectedBytes > maxArchiveBytes;
-    const exceedsCount = isSubsetSelectionMode
-      ? selectedCount > maxArchiveDocuments
-      : data.exceedsDocumentCountLimit || selectedCount > maxArchiveDocuments;
-    const isOversized = includeDocuments && (exceedsBytes || exceedsCount);
-    const isEmptySubset =
-      includeDocuments &&
-      data.totalReadyDocumentsCount > 0 &&
-      isSubsetSelectionMode &&
-      selectedCount === 0;
-    const isPartialSubset =
-      includeDocuments &&
-      isSubsetSelectionMode &&
-      selectedCount > 0 &&
-      selectedCount < data.totalReadyDocumentsCount;
-
-    return {
-      readyDocs: data.readyDocuments,
-      activeIds,
-      selectedCount,
-      selectedBytes,
-      maxArchiveBytes,
-      maxArchiveDocuments,
-      exceedsBytes,
-      exceedsCount,
-      isPartialSubset,
-      isOversized,
-      isEmptySubset,
-    };
-  }, [reportType, preview, selectedArchiveDocsMap, isSubsetSelectionMode, includeDocuments]);
 
   const previewBaseScopePayload = useMemo(() => {
     switch (reportType) {
@@ -328,23 +281,53 @@ export function ReportsWorkspace({
     includeDocuments,
   ]);
 
+  const baseScopeSignature = useMemo(
+    () => JSON.stringify(previewBaseScopePayload),
+    [previewBaseScopePayload]
+  );
+
+  const activePreview = useMemo(
+    () => (preview && previewedScopeSignature === baseScopeSignature ? preview : null),
+    [preview, previewedScopeSignature, baseScopeSignature]
+  );
+
+  const archiveSelectionStats = useMemo(() => {
+    if (reportType !== 'MATTER_ARCHIVE_ZIP' || activePreview?.data.kind !== 'MATTER_ARCHIVE_ZIP') {
+      return null;
+    }
+    return computeArchiveSelectionStats(archiveSelection, activePreview.data, includeDocuments);
+  }, [reportType, activePreview, archiveSelection, includeDocuments]);
+
   const scopePayload = useMemo(() => {
     if (reportType !== 'MATTER_ARCHIVE_ZIP') {
       return previewBaseScopePayload;
     }
+    const archivePreviewData =
+      activePreview?.data.kind === 'MATTER_ARCHIVE_ZIP' ? activePreview.data : null;
     return {
       ...previewBaseScopePayload,
-      ...(isSubsetSelectionMode
-        ? { selectedDocumentIds: Object.keys(selectedArchiveDocsMap) }
-        : {}),
+      ...buildArchiveExportSelectionPayload(archiveSelection, archivePreviewData),
     };
-  }, [reportType, previewBaseScopePayload, isSubsetSelectionMode, selectedArchiveDocsMap]);
+  }, [reportType, previewBaseScopePayload, archiveSelection, activePreview]);
 
   const scopeSignature = useMemo(() => JSON.stringify(scopePayload), [scopePayload]);
 
   const previewAbortRef = useRef<AbortController | null>(null);
+  const previewRequestGenRef = useRef<number>(0);
   const refreshGenRef = useRef<number>(0);
   const [pollStoppedAuth, setPollStoppedAuth] = useState(false);
+
+  const invalidatePreviewScope = useCallback(() => {
+    previewAbortRef.current?.abort();
+    previewAbortRef.current = null;
+    previewRequestGenRef.current += 1;
+    setPreview(null);
+    setPreviewedScopeSignature(null);
+    setIsPreviewLoading(false);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    resetArchiveSelection();
+  }, [resetArchiveSelection]);
 
   const refreshJobs = useCallback(async () => {
     const gen = ++refreshGenRef.current;
@@ -385,15 +368,24 @@ export function ReportsWorkspace({
     };
   }, []);
 
-  const handlePreview = async (e?: React.FormEvent) => {
+  const handlePreview = async (
+    e?: React.FormEvent,
+    options?: { preserveError?: boolean; keepSelection?: boolean }
+  ) => {
     if (e) e.preventDefault();
     previewAbortRef.current?.abort();
     const controller = new AbortController();
     previewAbortRef.current = controller;
-    setErrorMessage(null);
-    setStatusMessage(null);
+    const reqGen = ++previewRequestGenRef.current;
+    const reqScopeSig = baseScopeSignature;
+    if (!options?.preserveError) {
+      setErrorMessage(null);
+      setStatusMessage(null);
+    }
     setIsPreviewLoading(true);
-    resetArchiveSelection();
+    if (!options?.keepSelection) {
+      resetArchiveSelection();
+    }
     try {
       const requestBody =
         reportType === 'MATTER_ARCHIVE_ZIP'
@@ -410,27 +402,36 @@ export function ReportsWorkspace({
         signal: controller.signal,
       });
       const json = await res.json().catch(() => null);
+      if (reqGen !== previewRequestGenRef.current || controller.signal.aborted) return;
       if (isAuthFailureResponse(res, json?.code)) {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         return;
       }
       if (!res.ok || !json?.success) {
         setPreview(null);
+        setPreviewedScopeSignature(null);
         setErrorMessage(json?.error || 'تعذر تحميل معاينة التقرير.');
         return;
       }
       setPreview(json.preview);
+      setPreviewedScopeSignature(reqScopeSig);
       if (json.preview?.data?.kind === 'MATTER_ARCHIVE_ZIP') {
         setArchiveDocPage(json.preview.data.documentsPage);
       }
-      setStatusMessage('تم تحديث المعاينة بنجاح.');
+      if (!options?.preserveError) {
+        setStatusMessage('تم تحديث المعاينة بنجاح.');
+      }
     } catch (err) {
+      if (reqGen !== previewRequestGenRef.current || controller.signal.aborted) return;
       if ((err as { name?: string } | null)?.name === 'AbortError') {
         return;
       }
       setErrorMessage('تعذر الاتصال بالخادم أثناء تحميل المعاينة.');
     } finally {
-      if (previewAbortRef.current === controller) {
+      if (reqGen === previewRequestGenRef.current && !controller.signal.aborted) {
+        if (previewAbortRef.current === controller) {
+          previewAbortRef.current = null;
+        }
         setIsPreviewLoading(false);
       }
     }
@@ -441,6 +442,8 @@ export function ReportsWorkspace({
     previewAbortRef.current?.abort();
     const controller = new AbortController();
     previewAbortRef.current = controller;
+    const reqGen = ++previewRequestGenRef.current;
+    const reqScopeSig = baseScopeSignature;
     setErrorMessage(null);
     setIsPreviewLoading(true);
     try {
@@ -455,6 +458,7 @@ export function ReportsWorkspace({
         signal: controller.signal,
       });
       const json = await res.json().catch(() => null);
+      if (reqGen !== previewRequestGenRef.current || controller.signal.aborted) return;
       if (isAuthFailureResponse(res, json?.code)) {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         return;
@@ -464,16 +468,21 @@ export function ReportsWorkspace({
         return;
       }
       setPreview(json.preview);
+      setPreviewedScopeSignature(reqScopeSig);
       if (json.preview?.data?.kind === 'MATTER_ARCHIVE_ZIP') {
         setArchiveDocPage(json.preview.data.documentsPage);
       }
     } catch (err) {
+      if (reqGen !== previewRequestGenRef.current || controller.signal.aborted) return;
       if ((err as { name?: string } | null)?.name === 'AbortError') {
         return;
       }
       setErrorMessage('تعذر الاتصال بالخادم أثناء تحميل صفحة المستندات.');
     } finally {
-      if (previewAbortRef.current === controller) {
+      if (reqGen === previewRequestGenRef.current && !controller.signal.aborted) {
+        if (previewAbortRef.current === controller) {
+          previewAbortRef.current = null;
+        }
         setIsPreviewLoading(false);
       }
     }
@@ -511,6 +520,9 @@ export function ReportsWorkspace({
           pendingKeysRef.current.delete(cacheKey);
         }
         setErrorMessage(json?.error || 'تعذر إنشاء طلب التصدير.');
+        if (res.status === 400 && json?.fieldErrors?.inventory === 'STALE_INVENTORY') {
+          void handlePreview(undefined, { preserveError: true });
+        }
         return;
       }
 
@@ -650,11 +662,8 @@ export function ReportsWorkspace({
                 data-testid={`report-type-${opt.value}`}
                 aria-pressed={active}
                 onClick={() => {
-                  previewAbortRef.current?.abort();
+                  invalidatePreviewScope();
                   setReportType(opt.value);
-                  resetArchiveSelection();
-                  setPreview(null);
-                  setErrorMessage(null);
                 }}
                 className={`text-right p-3 rounded-[6px] border transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
                   active
@@ -679,7 +688,10 @@ export function ReportsWorkspace({
                     type="date"
                     data-testid="filter-date-from"
                     value={dateFrom}
-                    onChange={(e) => setDateFrom(e.target.value)}
+                    onChange={(e) => {
+                      invalidatePreviewScope();
+                      setDateFrom(e.target.value);
+                    }}
                     className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   />
                 </label>
@@ -689,7 +701,10 @@ export function ReportsWorkspace({
                     type="date"
                     data-testid="filter-date-to"
                     value={dateTo}
-                    onChange={(e) => setDateTo(e.target.value)}
+                    onChange={(e) => {
+                      invalidatePreviewScope();
+                      setDateTo(e.target.value);
+                    }}
                     className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                   />
                 </label>
@@ -708,8 +723,8 @@ export function ReportsWorkspace({
                   data-testid="filter-matter-id"
                   value={matterId}
                   onChange={(e) => {
+                    invalidatePreviewScope();
                     setMatterId(e.target.value);
-                    resetArchiveSelection();
                   }}
                   className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
@@ -729,7 +744,10 @@ export function ReportsWorkspace({
                 <select
                   data-testid="filter-court-id"
                   value={courtId}
-                  onChange={(e) => setCourtId(e.target.value)}
+                  onChange={(e) => {
+                    invalidatePreviewScope();
+                    setCourtId(e.target.value);
+                  }}
                   className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
                   <option value="">كل المحاكم</option>
@@ -748,7 +766,10 @@ export function ReportsWorkspace({
                 <select
                   data-testid="filter-party-id"
                   value={partyId}
-                  onChange={(e) => setPartyId(e.target.value)}
+                  onChange={(e) => {
+                    invalidatePreviewScope();
+                    setPartyId(e.target.value);
+                  }}
                   className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
                   <option value="">— اختر الموكل —</option>
@@ -767,7 +788,10 @@ export function ReportsWorkspace({
                 <select
                   data-testid="filter-receipt-id"
                   value={receiptId}
-                  onChange={(e) => setReceiptId(e.target.value)}
+                  onChange={(e) => {
+                    invalidatePreviewScope();
+                    setReceiptId(e.target.value);
+                  }}
                   className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
                   <option value="">— اختر الإيصال —</option>
@@ -788,7 +812,10 @@ export function ReportsWorkspace({
                 <input
                   type="checkbox"
                   checked={includeFinancialDetails}
-                  onChange={(e) => setIncludeFinancialDetails(e.target.checked)}
+                  onChange={(e) => {
+                    invalidatePreviewScope();
+                    setIncludeFinancialDetails(e.target.checked);
+                  }}
                   className="w-4 h-4 accent-[#14566B]"
                 />
                 <span>تضمين الملخص المالي</span>
@@ -798,8 +825,8 @@ export function ReportsWorkspace({
                   type="checkbox"
                   checked={includeDocuments}
                   onChange={(e) => {
+                    invalidatePreviewScope();
                     setIncludeDocuments(e.target.checked);
-                    resetArchiveSelection();
                   }}
                   className="w-4 h-4 accent-[#14566B]"
                 />
@@ -840,7 +867,7 @@ export function ReportsWorkspace({
           </div>
         </form>
       </section>
-      {preview && (
+      {activePreview && (
         <section
           aria-label="معاينة التقرير"
           data-testid="report-preview-panel"
@@ -848,30 +875,30 @@ export function ReportsWorkspace({
         >
           <div className="border-b border-[#D5DFE3] pb-3 flex flex-wrap justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold text-[#172A35]">{preview.meta.titleAr}</h2>
-              <p className="text-xs text-[#4D606A]">{preview.meta.office.officeName}</p>
+              <h2 className="text-lg font-bold text-[#172A35]">{activePreview.meta.titleAr}</h2>
+              <p className="text-xs text-[#4D606A]">{activePreview.meta.office.officeName}</p>
             </div>
             <div className="text-xs text-[#4D606A] space-y-0.5">
-              <div>مُعد التقرير: {preview.meta.generatedByName}</div>
-              <div>وقت الإنشاء: {preview.meta.generatedAtArabic}</div>
-              <div>النطاق: {preview.meta.filterSummary}</div>
+              <div>مُعد التقرير: {activePreview.meta.generatedByName}</div>
+              <div>وقت الإنشاء: {activePreview.meta.generatedAtArabic}</div>
+              <div>النطاق: {activePreview.meta.filterSummary}</div>
             </div>
           </div>
 
           <div className="p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-[6px] text-xs font-semibold">
-            {preview.privacyNotice}
+            {activePreview.privacyNotice}
           </div>
 
-          {preview.data.kind === 'HEARING_LIST' && (
+          {activePreview.data.kind === 'HEARING_LIST' && (
             <div className="space-y-3">
-              {preview.data.truncated && (
+              {activePreview.data.truncated && (
                 <div
                   role="status"
                   data-testid="hearing-list-truncated-notice"
                   className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
                 >
                   تنبيه: تعرض المعاينة وتصدير PDF أول 1,000 جلسة فقط من أصل{' '}
-                  {(preview.data.totalRowCount ?? preview.data.rows.length).toLocaleString('ar-EG')} جلسة مطابقة،
+                  {(activePreview.data.totalRowCount ?? activePreview.data.rows.length).toLocaleString('ar-EG')} جلسة مطابقة،
                   بينما يشمل تصدير CSV كامل الجلسات المصفاة دون اقتطاع.
                 </div>
               )}
@@ -888,14 +915,14 @@ export function ReportsWorkspace({
                   </tr>
                 </thead>
                 <tbody>
-                  {preview.data.rows.length === 0 ? (
+                  {activePreview.data.rows.length === 0 ? (
                     <tr>
                       <td colSpan={6} className="p-4 text-center text-[#4D606A] border border-[#D5DFE3]">
                         لا توجد جلسات مطابقة للفلاتر المحددة.
                       </td>
                     </tr>
                   ) : (
-                    preview.data.rows.map((r) => (
+                    activePreview.data.rows.map((r) => (
                       <tr key={r.hearingId}>
                         <td className="p-2 border border-[#D5DFE3]">{r.hearingDateArabic}</td>
                         <td className="p-2 border border-[#D5DFE3]">{r.hearingTimeDisplay}</td>
@@ -918,43 +945,43 @@ export function ReportsWorkspace({
             </div>
           )}
 
-          {preview.data.kind === 'ADMINISTRATIVE_RECEIPT' && (
+          {activePreview.data.kind === 'ADMINISTRATIVE_RECEIPT' && (
             <div className="space-y-3">
               <div className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-sm font-bold">
-                {preview.data.receipt.administrativeNotice}
+                {activePreview.data.receipt.administrativeNotice}
               </div>
-              {preview.data.receipt.isReversed && (
+              {activePreview.data.receipt.isReversed && (
                 <div className="p-3 bg-red-50 border border-red-300 text-red-900 rounded-[6px] text-sm font-bold">
-                  تنبيه: تم عكس هذا القيد محاسبياً بتاريخ {preview.data.receipt.reversalTransactionDate ?? '—'} — السبب:{' '}
-                  {preview.data.receipt.reversalReason ?? '—'}
+                  تنبيه: تم عكس هذا القيد محاسبياً بتاريخ {activePreview.data.receipt.reversalTransactionDate ?? '—'} — السبب:{' '}
+                  {activePreview.data.receipt.reversalReason ?? '—'}
                 </div>
               )}
-              {preview.data.receipt.refundCount > 0 &&
-                BigInt(preview.data.receipt.refundedTotalPiastres || '0') > 0n && (
+              {activePreview.data.receipt.refundCount > 0 &&
+                BigInt(activePreview.data.receipt.refundedTotalPiastres || '0') > 0n && (
                 <div className="p-3 bg-amber-50 border border-amber-300 text-amber-950 rounded-[6px] text-sm font-bold">
                   تنبيه استرداد: تم رد مبلغ{' '}
                   <bdi dir="ltr">
-                    {formatEgpPiastres(preview.data.receipt.refundedTotalPiastres, { showZeroDecimals: true })}
+                    {formatEgpPiastres(activePreview.data.receipt.refundedTotalPiastres, { showZeroDecimals: true })}
                   </bdi>{' '}
-                  من هذا الإيصال ({preview.data.receipt.refundCount} حركة رد).
+                  من هذا الإيصال ({activePreview.data.receipt.refundCount} حركة رد).
                 </div>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
                 <div className="p-3 bg-[#F4F6F7] rounded-[6px]">
                   <div className="text-xs text-[#4D606A]">رقم الإيصال</div>
                   <div className="font-bold">
-                    <bdi dir="ltr">{preview.data.receipt.receiptNumber}</bdi>
+                    <bdi dir="ltr">{activePreview.data.receipt.receiptNumber}</bdi>
                   </div>
                 </div>
                 <div className="p-3 bg-[#F4F6F7] rounded-[6px]">
                   <div className="text-xs text-[#4D606A]">الدافع</div>
-                  <div className="font-bold">{preview.data.receipt.payerName}</div>
+                  <div className="font-bold">{activePreview.data.receipt.payerName}</div>
                 </div>
                 <div className="p-3 bg-[#F4F6F7] rounded-[6px]">
                   <div className="text-xs text-[#4D606A]">المبلغ</div>
                   <div className="font-bold">
                     <bdi dir="ltr">
-                      {formatEgpPiastres(preview.data.receipt.amountPiastres, {
+                      {formatEgpPiastres(activePreview.data.receipt.amountPiastres, {
                         showZeroDecimals: true,
                       })}
                     </bdi>
@@ -964,13 +991,13 @@ export function ReportsWorkspace({
             </div>
           )}
 
-          {preview.data.kind === 'CLIENT_STATEMENT' && (
+          {activePreview.data.kind === 'CLIENT_STATEMENT' && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
               <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px]">
                 <div className="text-xs text-[#4D606A]">الأتعاب المستحقة</div>
                 <div className="font-bold text-base">
                   <bdi dir="ltr">
-                    {formatEgpPiastres(preview.data.statement.feesDuePiastres, {
+                    {formatEgpPiastres(activePreview.data.statement.feesDuePiastres, {
                       showZeroDecimals: true,
                     })}
                   </bdi>
@@ -980,7 +1007,7 @@ export function ReportsWorkspace({
                 <div className="text-xs text-[#4D606A]">مصاريف القضايا المستحقة</div>
                 <div className="font-bold text-base">
                   <bdi dir="ltr">
-                    {formatEgpPiastres(preview.data.statement.expensesDuePiastres, {
+                    {formatEgpPiastres(activePreview.data.statement.expensesDuePiastres, {
                       showZeroDecimals: true,
                     })}
                   </bdi>
@@ -990,7 +1017,7 @@ export function ReportsWorkspace({
                 <div className="text-xs text-[#4D606A]">رصيد أمانات الموكل المتاح</div>
                 <div className="font-bold text-base">
                   <bdi dir="ltr">
-                    {formatEgpPiastres(preview.data.statement.advanceAvailablePiastres, {
+                    {formatEgpPiastres(activePreview.data.statement.advanceAvailablePiastres, {
                       showZeroDecimals: true,
                     })}
                   </bdi>
@@ -999,22 +1026,22 @@ export function ReportsWorkspace({
             </div>
           )}
 
-          {preview.data.kind === 'MATTER_SUMMARY' && (
+          {activePreview.data.kind === 'MATTER_SUMMARY' && (
             <div className="text-sm space-y-2">
               <div className="font-bold">
-                <bdi dir="ltr">{preview.data.matter.fileCode}</bdi> — {preview.data.matter.title}
+                <bdi dir="ltr">{activePreview.data.matter.fileCode}</bdi> — {activePreview.data.matter.title}
               </div>
               <div className="text-xs text-[#4D606A]">
-                الجلسات: {preview.data.hearings.length} | المواعيد: {preview.data.deadlines.length} |
-                المهام: {preview.data.tasks.length} | المستندات: {preview.data.documents.length}
+                الجلسات: {activePreview.data.hearings.length} | المواعيد: {activePreview.data.deadlines.length} |
+                المهام: {activePreview.data.tasks.length} | المستندات: {activePreview.data.documents.length}
               </div>
             </div>
           )}
 
-          {preview.data.kind === 'MATTER_ARCHIVE_ZIP' && (
+          {activePreview.data.kind === 'MATTER_ARCHIVE_ZIP' && (
             <div className="text-sm space-y-4">
               {(() => {
-                const archiveData = preview.data;
+                const archiveData = activePreview.data;
                 const formatMb = (bytes: number) =>
                   `${(bytes / (1024 * 1024)).toFixed(2)} ميجابايت`;
                 const selectedCount =
@@ -1087,10 +1114,7 @@ export function ReportsWorkspace({
                               type="button"
                               data-testid="archive-select-all-button"
                               disabled={!canSelectAllFullMode}
-                              onClick={() => {
-                                setIsSubsetSelectionMode(false);
-                                setSelectedArchiveDocsMap({});
-                              }}
+                              onClick={() => setArchiveSelection(selectAllArchiveDocuments())}
                               className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                             >
                               تحديد الكل ({archiveData.totalReadyDocumentsCount})
@@ -1098,32 +1122,21 @@ export function ReportsWorkspace({
                             <button
                               type="button"
                               data-testid="archive-select-page-button"
-                              onClick={() => {
-                                setIsSubsetSelectionMode(true);
-                                setSelectedArchiveDocsMap((prev) => {
-                                  const next = { ...prev };
-                                  for (const doc of archiveData.readyDocuments) {
-                                    next[doc.documentId] = {
-                                      documentId: doc.documentId,
-                                      sizeBytes: doc.sizeBytes,
-                                      title: doc.title,
-                                      originalFileName: doc.originalFileName,
-                                    };
-                                  }
-                                  return next;
-                                });
-                              }}
+                              onClick={() =>
+                                setArchiveSelection((prev) =>
+                                  selectArchivePage(prev, archiveData.readyDocuments, isOversized)
+                                )
+                              }
                               className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                             >
-                              تحديد مستندات هذه الصفحة ({archiveData.readyDocuments.length})
+                              {archiveSelection.mode === 'ALL_MINUS_EXCLUDED' && isOversized
+                                ? `تحديد هذه الصفحة فقط (${archiveData.readyDocuments.length})`
+                                : `تحديد مستندات هذه الصفحة (${archiveData.readyDocuments.length})`}
                             </button>
                             <button
                               type="button"
                               data-testid="archive-deselect-all-button"
-                              onClick={() => {
-                                setIsSubsetSelectionMode(true);
-                                setSelectedArchiveDocsMap({});
-                              }}
+                              onClick={() => setArchiveSelection(clearArchiveSelection())}
                               className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                             >
                               إلغاء التحديد — اختيار يدوي
@@ -1165,6 +1178,7 @@ export function ReportsWorkspace({
                       {archiveSelectionStats?.isEmptySubset && (
                         <div
                           role="alert"
+                          data-testid="archive-empty-selection-alert"
                           className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
                         >
                           لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو
@@ -1185,9 +1199,10 @@ export function ReportsWorkspace({
                             aria-label="قائمة المستندات الجاهزة في الأرشيف"
                           >
                             {archiveData.readyDocuments.map((doc) => {
-                              const isChecked = isSubsetSelectionMode
-                                ? Boolean(selectedArchiveDocsMap[doc.documentId])
-                                : true;
+                              const isChecked = isArchiveDocumentChecked(
+                                archiveSelection,
+                                doc.documentId
+                              );
                               const downloadHref = `/api/documents/${encodeURIComponent(
                                 doc.documentId
                               )}/content?versionId=${encodeURIComponent(doc.versionId)}&disposition=attachment`;
@@ -1204,37 +1219,9 @@ export function ReportsWorkspace({
                                       checked={isChecked}
                                       onChange={(e) => {
                                         const checked = e.target.checked;
-                                        if (!isSubsetSelectionMode) {
-                                          setIsSubsetSelectionMode(true);
-                                          const next: Record<string, SelectedArchiveDocEntry> = {};
-                                          for (const item of archiveData.readyDocuments) {
-                                            if (item.documentId === doc.documentId && !checked) {
-                                              continue;
-                                            }
-                                            next[item.documentId] = {
-                                              documentId: item.documentId,
-                                              sizeBytes: item.sizeBytes,
-                                              title: item.title,
-                                              originalFileName: item.originalFileName,
-                                            };
-                                          }
-                                          setSelectedArchiveDocsMap(next);
-                                          return;
-                                        }
-                                        setSelectedArchiveDocsMap((prev) => {
-                                          const next = { ...prev };
-                                          if (checked) {
-                                            next[doc.documentId] = {
-                                              documentId: doc.documentId,
-                                              sizeBytes: doc.sizeBytes,
-                                              title: doc.title,
-                                              originalFileName: doc.originalFileName,
-                                            };
-                                          } else {
-                                            delete next[doc.documentId];
-                                          }
-                                          return next;
-                                        });
+                                        setArchiveSelection((prev) =>
+                                          toggleArchiveDocument(prev, doc, checked)
+                                        );
                                       }}
                                       className="w-4 h-4 accent-[#14566B] shrink-0"
                                     />

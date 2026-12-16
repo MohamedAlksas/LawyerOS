@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
 import {
@@ -528,6 +529,7 @@ export async function buildAuthorizedReportData(
         exceedsArchiveLimit: false,
         isPartialSelection: false,
         selectedDocumentIds: null,
+        inventorySnapshotHash: crypto.createHash('sha256').update('').digest('hex'),
       } satisfies MatterArchiveZipData;
     }
 
@@ -598,7 +600,25 @@ export async function buildAuthorizedReportData(
         exceedsArchiveLimit: false,
         isPartialSelection: false,
         selectedDocumentIds: null,
+        inventorySnapshotHash: crypto.createHash('sha256').update('').digest('hex'),
       } satisfies MatterArchiveZipData;
+    }
+
+    const inventoryRows = await prisma.document.findMany({
+      where: readyDocWhere,
+      orderBy: [{ id: 'asc' }],
+      select: { id: true, currentVersionId: true },
+    });
+    const inventorySnapshotHash = crypto
+      .createHash('sha256')
+      .update(inventoryRows.map((r) => `${r.id}:${r.currentVersionId ?? ''}`).join('\n'))
+      .digest('hex');
+
+    if (input.expectedInventoryHash && input.expectedInventoryHash !== inventorySnapshotHash) {
+      throw new ExportValidationError(
+        'تغيرت قائمة المستندات الجاهزة أو إصداراتها في هذه القضية منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+        { inventory: 'STALE_INVENTORY' }
+      );
     }
 
     const archiveDocSelect = {
@@ -641,6 +661,12 @@ export async function buildAuthorizedReportData(
 
     if (input.selectedDocumentIds !== undefined) {
       const dedupedIds = Array.from(new Set(input.selectedDocumentIds));
+      if (dedupedIds.length === 0 && totalReadyDocumentsCount > 0) {
+        throw new ExportValidationError(
+          'لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو ألغِ خيار «تضمين قائمة المستندات».',
+          { selectedDocumentIds: 'EMPTY_SELECTION' }
+        );
+      }
       if (dedupedIds.length > MAX_MATTER_ARCHIVE_DOCUMENTS) {
         throw new ExportValidationError(
           `الحد الأقصى للمستندات المختارة هو ${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند.`
@@ -661,8 +687,92 @@ export async function buildAuthorizedReportData(
 
       if (matchedDocsRaw.length !== dedupedIds.length) {
         throw new ExportValidationError(
-          'بعض المستندات المحددة غير موجودة في هذه القضية أو غير جاهزة للتصدير.'
+          'بعض المستندات المحددة غير موجودة في هذه القضية أو غير جاهزة للتصدير. يرجى تحديث المعاينة.',
+          { inventory: 'STALE_INVENTORY' }
         );
+      }
+
+      if (input.expectedDocumentVersions) {
+        const expectedKeys = Object.keys(input.expectedDocumentVersions);
+        if (
+          expectedKeys.length !== dedupedIds.length ||
+          matchedDocsRaw.some(
+            (doc) => doc.currentVersion?.id !== input.expectedDocumentVersions![doc.id]
+          )
+        ) {
+          throw new ExportValidationError(
+            'تغير إصدار أحد المستندات المحددة منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+            { inventory: 'STALE_INVENTORY' }
+          );
+        }
+      }
+
+      readyDocuments = matchedDocsRaw.map(mapArchiveDoc);
+      selectedDocumentIds = readyDocuments.map((d) => d.documentId);
+      isPartialSelection = readyDocuments.length < totalReadyDocumentsCount;
+      estimatedDocumentsBytes = readyDocuments.reduce((sum, doc) => sum + doc.sizeBytes, 0);
+      exceedsDocumentCountLimit = readyDocuments.length > MAX_MATTER_ARCHIVE_DOCUMENTS;
+      exceedsByteLimit = estimatedDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
+    } else if (input.excludedDocumentIds !== undefined && input.excludedDocumentIds.length > 0) {
+      const dedupedExcluded = Array.from(new Set(input.excludedDocumentIds));
+      const validExcludedCount = await prisma.document.count({
+        where: {
+          ...readyDocWhere,
+          id: { in: dedupedExcluded },
+        },
+      });
+      if (validExcludedCount !== dedupedExcluded.length) {
+        throw new ExportValidationError(
+          'تغيرت قائمة المستندات الجاهزة في هذه القضية منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+          { inventory: 'STALE_INVENTORY' }
+        );
+      }
+
+      const remainingCount = totalReadyDocumentsCount - dedupedExcluded.length;
+      if (remainingCount <= 0 && totalReadyDocumentsCount > 0) {
+        throw new ExportValidationError(
+          'لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو ألغِ خيار «تضمين قائمة المستندات».',
+          { selectedDocumentIds: 'EMPTY_SELECTION' }
+        );
+      }
+      if (remainingCount > MAX_MATTER_ARCHIVE_DOCUMENTS) {
+        throw new ExportValidationError(
+          `تجاوز عدد المستندات الجاهزة المتبقية (${remainingCount}) الحد الأقصى لأرشيف ZIP (${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند). يرجى استبعاد مستندات إضافية أو اختيار مجموعة جزئية ضمن الحد المسموح.`
+        );
+      }
+
+      const matchedDocsRaw =
+        remainingCount > 0
+          ? await prisma.document.findMany({
+              where: {
+                ...readyDocWhere,
+                id: { notIn: dedupedExcluded },
+              },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              select: archiveDocSelect,
+            })
+          : [];
+
+      if (matchedDocsRaw.length !== remainingCount) {
+        throw new ExportValidationError(
+          'تغيرت قائمة المستندات الجاهزة في هذه القضية منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+          { inventory: 'STALE_INVENTORY' }
+        );
+      }
+
+      if (input.expectedDocumentVersions) {
+        const expectedKeys = Object.keys(input.expectedDocumentVersions);
+        if (
+          expectedKeys.length !== matchedDocsRaw.length ||
+          matchedDocsRaw.some(
+            (doc) => doc.currentVersion?.id !== input.expectedDocumentVersions![doc.id]
+          )
+        ) {
+          throw new ExportValidationError(
+            'تغير إصدار أحد المستندات منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+            { inventory: 'STALE_INVENTORY' }
+          );
+        }
       }
 
       readyDocuments = matchedDocsRaw.map(mapArchiveDoc);
@@ -692,6 +802,20 @@ export async function buildAuthorizedReportData(
             })
           : [];
       readyDocuments = allDocsRaw.map(mapArchiveDoc);
+      if (input.expectedDocumentVersions) {
+        const expectedKeys = Object.keys(input.expectedDocumentVersions);
+        if (
+          expectedKeys.length !== readyDocuments.length ||
+          readyDocuments.some(
+            (doc) => doc.versionId !== input.expectedDocumentVersions![doc.documentId]
+          )
+        ) {
+          throw new ExportValidationError(
+            'تغير إصدار أحد المستندات منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+            { inventory: 'STALE_INVENTORY' }
+          );
+        }
+      }
       estimatedDocumentsBytes = totalReadyDocumentsBytes;
       exceedsDocumentCountLimit = false;
       exceedsByteLimit = false;
@@ -740,6 +864,7 @@ export async function buildAuthorizedReportData(
       exceedsArchiveLimit,
       isPartialSelection,
       selectedDocumentIds,
+      inventorySnapshotHash,
     } satisfies MatterArchiveZipData;
   }
 

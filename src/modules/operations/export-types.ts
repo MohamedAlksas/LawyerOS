@@ -68,6 +68,18 @@ const baseReportScopeSchema = z.object({
       .max(MAX_MATTER_ARCHIVE_DOCUMENTS, 'الحد الأقصى للمستندات المختارة هو 1000 مستند.')
       .optional()
   ),
+  excludedDocumentIds: z.preprocess(
+    (v) => (v === null || v === undefined ? undefined : v),
+    z
+      .array(z.string().uuid('معرف المستند غير صالح.'))
+      .max(5000, 'تجاوز عدد المستندات المستبعدة الحد المسموح.')
+      .optional()
+  ),
+  expectedInventoryHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/, 'بصمة جرد المستندات غير صالحة.')
+    .optional(),
+  expectedDocumentVersions: z.record(z.string().uuid(), z.string().uuid()).optional(),
 });
 
 function validateReportScopeRefinements(
@@ -79,6 +91,30 @@ function validateReportScopeRefinements(
       code: z.ZodIssueCode.custom,
       path: ['dateTo'],
       message: 'تاريخ النهاية يجب أن يكون مساوياً أو لاحقاً لتاريخ البداية.',
+    });
+  }
+
+  if (
+    data.selectedDocumentIds !== undefined &&
+    data.excludedDocumentIds !== undefined &&
+    data.excludedDocumentIds.length > 0
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['excludedDocumentIds'],
+      message: 'لا يمكن الجمع بين التحديد الصريح والاستبعاد الجزئي للمستندات.',
+    });
+  }
+
+  if (
+    data.includeDocuments === false &&
+    ((data.selectedDocumentIds && data.selectedDocumentIds.length > 0) ||
+      (data.excludedDocumentIds && data.excludedDocumentIds.length > 0))
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['includeDocuments'],
+      message: 'لا يمكن تحديد أو استبعاد مستندات مع تفعيل خيار استبعاد المستندات.',
     });
   }
 
@@ -306,6 +342,7 @@ export interface MatterArchiveZipData {
   exceedsArchiveLimit: boolean;
   isPartialSelection: boolean;
   selectedDocumentIds: string[] | null;
+  inventorySnapshotHash?: string;
 }
 
 export type AuthorizedReportData =

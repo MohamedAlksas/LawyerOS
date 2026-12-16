@@ -256,6 +256,12 @@ export async function requestExport(
   const prisma = options?.prisma ?? getPrismaClient();
   const now = options?.now ?? new Date();
 
+  const normalizedExpectedDocVersions = input.expectedDocumentVersions
+    ? Object.fromEntries(
+        Object.entries(input.expectedDocumentVersions).sort(([a], [b]) => a.localeCompare(b))
+      )
+    : undefined;
+
   const scopePayload = {
     reportType: input.reportType,
     format: input.format,
@@ -270,6 +276,15 @@ export async function requestExport(
     includeDocuments: input.includeDocuments,
     ...(input.selectedDocumentIds !== undefined
       ? { selectedDocumentIds: Array.from(new Set(input.selectedDocumentIds)).sort() }
+      : {}),
+    ...(input.excludedDocumentIds && input.excludedDocumentIds.length > 0
+      ? { excludedDocumentIds: Array.from(new Set(input.excludedDocumentIds)).sort() }
+      : {}),
+    ...(input.expectedInventoryHash
+      ? { expectedInventoryHash: input.expectedInventoryHash }
+      : {}),
+    ...(normalizedExpectedDocVersions
+      ? { expectedDocumentVersions: normalizedExpectedDocVersions }
       : {}),
   };
   const payloadHash = hashExportPayload(scopePayload);
@@ -310,6 +325,19 @@ export async function requestExport(
         : 'تجاوز الحجم الإجمالي للمستندات المختارة الحد الأقصى لأرشيف ZIP (200 ميجابايت). يرجى تحميل المستندات الكبيرة بشكل فردي أو تحديد مجموعة جزئية من المستندات ضمن الحد المسموح.'
     );
   }
+
+  const persistedScope =
+    previewData.kind === 'MATTER_ARCHIVE_ZIP' && input.includeDocuments !== false
+      ? {
+          ...scopePayload,
+          expectedDocumentVersions: Object.fromEntries(
+            previewData.readyDocuments.map((d) => [d.documentId, d.versionId])
+          ),
+          ...(input.selectedDocumentIds === undefined && previewData.inventorySnapshotHash
+            ? { expectedInventoryHash: previewData.inventorySnapshotHash }
+            : {}),
+        }
+      : scopePayload;
 
   let createdJob: ExportJobDTO;
   try {
@@ -370,7 +398,7 @@ export async function requestExport(
           requestedById: actor.id,
           requestedByName: actor.name,
           requestedSessionId: actor.sessionId || null,
-          scope: scopePayload as Prisma.InputJsonValue,
+          scope: persistedScope as Prisma.InputJsonValue,
           filterSummary: previewData.meta.filterSummary,
           idempotencyRecordId: idempRecord.id,
           jobRunId: jobRun.id,

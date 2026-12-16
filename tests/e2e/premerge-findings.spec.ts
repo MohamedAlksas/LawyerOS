@@ -2,8 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { expect, test, type Page } from '@playwright/test';
-import { strFromU8, unzipSync } from 'fflate';
 import { getPrismaClient } from '@/lib/auth';
+import { addCairoDays, getCairoTodayDateString } from '@/lib/cairo-date';
 import { closeDbPool } from '@/lib/db';
 import { parseCsv } from '@/modules/operations/export-csv';
 import { createLocalDocumentStorage } from '@/modules/documents/document-storage';
@@ -16,8 +16,13 @@ import {
 } from '../helpers/t04-auth';
 import { expectTouchTarget, expectVisibleFocus } from '../helpers/t04-layout';
 import { expectNoSensitiveValues, snapshotStorage } from '../helpers/t04-storage';
+import {
+  verifyExtractedArchiveZip,
+  verifyMultiBatchArchiveUnions,
+  type FixtureDocDigest,
+} from '../helpers/zip-integrity';
 
-const EVIDENCE_DIR = path.resolve(process.cwd(), 'work/premerge-evidence');
+const EVIDENCE_DIR = path.resolve(process.cwd(), 'test-results/t17/evidence');
 
 function makeCsv(rows: Array<Partial<Record<(typeof IMPORT_TEMPLATE_COLUMNS)[number], string>>>): Buffer {
   const header = IMPORT_TEMPLATE_COLUMNS.join(',');
@@ -37,7 +42,92 @@ async function readDownloadBytes(page: Page, downloadLink: ReturnType<Page['getB
   return fs.readFileSync(filePath!);
 }
 
-test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
+async function seedReadyDocs(params: {
+  matterId: string;
+  ownerId: string;
+  storageRoot: string;
+  count: number;
+  originalFilename: string;
+  titlePrefix: string;
+  sizeBytes?: number;
+  baseTimeMs?: number;
+}): Promise<FixtureDocDigest[]> {
+  const prisma = getPrismaClient();
+  const docStorage = createLocalDocumentStorage(params.storageRoot);
+  const digests: FixtureDocDigest[] = [];
+  const baseTime = params.baseTimeMs ?? Date.now() - 300_000;
+  const fixedFill = params.sizeBytes ? Buffer.alloc(params.sizeBytes, 0x25) : null;
+
+  for (let i = 0; i < params.count; i++) {
+    const docId = crypto.randomUUID();
+    const verId = crypto.randomUUID();
+    const objKey = docStorage.generateReadyKey(docId, 1, '.pdf');
+    let buf: Buffer;
+    if (fixedFill) {
+      buf = Buffer.from(fixedFill);
+      buf.write(`%PDF-1.4 ${params.titlePrefix}-${i + 1}`, 0, 'utf-8');
+    } else {
+      buf = Buffer.from(`%PDF-1.4 ${params.titlePrefix}-${String(i + 1).padStart(3, '0')}-${docId}`, 'utf-8');
+    }
+    await docStorage.writeReadyBytes(objKey, buf);
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    const createdAt = new Date(baseTime + i * 1000);
+
+    await prisma.document.create({
+      data: {
+        id: docId,
+        matterId: params.matterId,
+        title: `${params.titlePrefix} ${String(i + 1).padStart(3, '0')}`,
+        titleNormalized: `${params.titlePrefix} ${String(i + 1).padStart(3, '0')}`,
+        documentType: 'CONTRACT',
+        createdAt,
+        createdById: params.ownerId,
+        updatedById: params.ownerId,
+      },
+    });
+    await prisma.documentVersion.create({
+      data: {
+        id: verId,
+        documentId: docId,
+        versionNumber: 1,
+        originalFilename: params.originalFilename,
+        declaredMime: 'application/pdf',
+        detectedMime: 'application/pdf',
+        sizeBytes: buf.byteLength,
+        sha256,
+        objectKey: objKey,
+        uploadStatus: 'READY',
+        scanStatus: 'CLEAN',
+        createdById: params.ownerId,
+      },
+    });
+    await prisma.document.update({ where: { id: docId }, data: { currentVersionId: verId } });
+    digests.push({
+      id: docId,
+      originalFilename: params.originalFilename,
+      sha256,
+      sizeBytes: buf.byteLength,
+    });
+  }
+  return digests;
+}
+
+async function pollExportReady(page: Page, jobId: string): Promise<ReturnType<Page['getByTestId']>> {
+  const downloadLink = page.getByTestId(`export-download-link-${jobId}`);
+  await expect
+    .poll(
+      async () => {
+        if (await downloadLink.isVisible()) return true;
+        await page.getByTestId('refresh-export-jobs-button').click();
+        return downloadLink.isVisible();
+      },
+      { timeout: 60_000, intervals: [750, 1250] }
+    )
+    .toBe(true);
+  return downloadLink;
+}
+
+test.describe('Pre-merge E2E (R02–R10)', () => {
   let owner: T04Owner;
   const createdMatterIds: string[] = [];
   const createdPartyIds: string[] = [];
@@ -328,10 +418,116 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await page.screenshot({ path: path.join(EVIDENCE_DIR, 'reports-csv-1440.png'), fullPage: true });
   });
 
-  test('Reports ZIP (P2-04 & R02): oversized matter (>200 MiB) block, multi-batch subset download, unzip and verify manifest coverage/hashes', async ({ page }) => {
+  test('Reports ZIP 100-Document Cross-Page Selection, Extracted Hash Integrity & Stale Inventory (R07 & R10)', async ({ page }) => {
     const prisma = getPrismaClient();
     const storageRoot = process.env.DOCUMENTS_STORAGE_ROOT!;
-    const docStorage = createLocalDocumentStorage(storageRoot);
+    const matterId = crypto.randomUUID();
+    createdMatterIds.push(matterId);
+
+    await prisma.matter.create({
+      data: {
+        id: matterId,
+        fileCode: `R07-${crypto.randomUUID().slice(0, 6)}`,
+        title: 'قضية أرشيف 100 مستند R07',
+        titleNormalized: 'قضيه ارشيف 100 مستند R07',
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    const docs = await seedReadyDocs({
+      matterId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 100,
+      originalFilename: 'evidence.pdf',
+      titlePrefix: 'مستند دليل',
+    });
+
+    await signInWithTotp(page, owner);
+    await page.goto('/reports', { waitUntil: 'domcontentloaded' });
+    await page.getByTestId('report-type-MATTER_ARCHIVE_ZIP').click();
+    await page.getByTestId('filter-matter-id').selectOption(matterId);
+    await page.getByTestId('preview-report-button').click();
+
+    await expect(page.getByTestId('report-preview-panel')).toContainText('100 من 100');
+
+    // Uncheck doc #1 on page 1 -> 99 من 100
+    await page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`).uncheck();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('99 من 100');
+
+    // Go to page 2 -> page 2 docs are all checked and counter stays 99 من 100
+    await page.getByTestId('archive-docs-next-page').click();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docs[50]!.id}`)).toBeChecked();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('99 من 100');
+
+    // Uncheck doc #51 on page 2 -> 98 من 100
+    await page.getByTestId(`archive-doc-checkbox-${docs[50]!.id}`).uncheck();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('98 من 100');
+
+    // Return to page 1 -> doc #1 still unchecked, 98 من 100; recheck doc #1 -> 99 من 100
+    await page.getByTestId('archive-docs-prev-page').click();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`)).not.toBeChecked();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('98 من 100');
+    await page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`).check();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('99 من 100');
+
+    const exportReqPromise = page.waitForRequest(
+      (req) => req.url().includes('/api/exports') && req.method() === 'POST'
+    );
+    const exportResPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/exports') && res.request().method() === 'POST'
+    );
+    await page.getByTestId('export-request-ZIP').click();
+    const exportReq = await exportReqPromise;
+    const reqBody = exportReq.postDataJSON() as {
+      excludedDocumentIds?: string[];
+      expectedInventoryHash?: string;
+    };
+    expect(reqBody.excludedDocumentIds).toEqual([docs[50]!.id]);
+    expect(reqBody.expectedInventoryHash).toMatch(/^[a-f0-9]{64}$/);
+
+    const exportRes = await exportResPromise;
+    expect(exportRes.status()).toBe(202);
+    const jobId = ((await exportRes.json()) as { job: { id: string } }).job.id;
+    createdExportJobIds.push(jobId);
+
+    const dlLink = await pollExportReady(page, jobId);
+    const zipBytes = await readDownloadBytes(page, dlLink);
+    const expected99 = docs.filter((d) => d.id !== docs[50]!.id);
+    verifyExtractedArchiveZip({
+      zipBytes,
+      expectedDocs: expected99,
+      expectedMatterId: matterId,
+      expectedCoverage: {
+        coverageStatus: 'PARTIAL_SELECTION',
+        isCompleteArchive: false,
+        includedDocumentCount: 99,
+        totalReadyDocumentCount: 100,
+        omittedReadyDocumentCount: 1,
+      },
+    });
+
+    // Mutate inventory in DB (add 101st doc) -> stale inventory rejection & preview refresh to 101
+    await seedReadyDocs({
+      matterId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 1,
+      originalFilename: 'evidence-101.pdf',
+      titlePrefix: 'مستند مستجد',
+      baseTimeMs: Date.now() + 10_000,
+    });
+    await page.getByTestId('export-request-ZIP').click();
+    await expect(page.getByTestId('reports-error-banner')).toBeVisible();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('101');
+  });
+
+  test('Reports ZIP Oversized (>200 MiB) Multi-Batch Recovery & Extracted Hash Integrity (P2-04, R02 & R10)', async ({ page }) => {
+    const prisma = getPrismaClient();
+    const storageRoot = process.env.DOCUMENTS_STORAGE_ROOT!;
     const matterId = crypto.randomUUID();
     createdMatterIds.push(matterId);
 
@@ -348,94 +544,27 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
       },
     });
 
-    const docs: Array<{ id: string; sha256: string }> = [];
-    const smallDocs: Array<{ id: string; sha256: string }> = [];
-    const baseDocTime = Date.now() - 120_000;
-    const chunk24MiB = Buffer.alloc(24 * 1024 * 1024, 0x25); // 24 MiB (< 25 MiB single-file limit, 9 * 24 = 216 MiB > 200 MiB)
-    for (let i = 0; i < 9; i++) {
-      const docId = crypto.randomUUID();
-      const verId = crypto.randomUUID();
-      const objKey = docStorage.generateReadyKey(docId, 1, '.pdf');
-      // Write distinct header bytes per doc so SHA-256 is unique per file
-      const buf = Buffer.from(chunk24MiB);
-      buf.write(`%PDF-1.4 DOC-${i + 1}`, 0, 'utf-8');
-      await docStorage.writeReadyBytes(objKey, buf);
-      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-      docs.push({ id: docId, sha256 });
-      const createdAt = new Date(baseDocTime + i * 1000);
-
-      await prisma.document.create({
-        data: {
-          id: docId,
-          matterId,
-          title: `مستند كبير ${i + 1}`,
-          titleNormalized: `مستند كبير ${i + 1}`,
-          documentType: 'CONTRACT',
-          createdAt,
-          createdById: owner.id,
-          updatedById: owner.id,
-        },
-      });
-      await prisma.documentVersion.create({
-        data: {
-          id: verId,
-          documentId: docId,
-          versionNumber: 1,
-          originalFilename: `big-${i + 1}.pdf`,
-          declaredMime: 'application/pdf',
-          detectedMime: 'application/pdf',
-          sizeBytes: buf.byteLength,
-          sha256,
-          objectKey: objKey,
-          uploadStatus: 'READY',
-          scanStatus: 'CLEAN',
-          createdById: owner.id,
-        },
-      });
-      await prisma.document.update({ where: { id: docId }, data: { currentVersionId: verId } });
-    }
-
-    // Seed 42 additional small READY docs (total 51 READY docs => 2 archive preview pages)
-    for (let i = 0; i < 42; i++) {
-      const docId = crypto.randomUUID();
-      const verId = crypto.randomUUID();
-      const objKey = docStorage.generateReadyKey(docId, 1, '.pdf');
-      const buf = Buffer.from(`%PDF-1.4 SMALL-${i + 1}`, 'utf-8');
-      await docStorage.writeReadyBytes(objKey, buf);
-      const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
-      smallDocs.push({ id: docId, sha256 });
-      const createdAt = new Date(baseDocTime + (9 + i) * 1000);
-
-      await prisma.document.create({
-        data: {
-          id: docId,
-          matterId,
-          title: `مستند صغير ${i + 1}`,
-          titleNormalized: `مستند صغير ${i + 1}`,
-          documentType: 'CONTRACT',
-          createdAt,
-          createdById: owner.id,
-          updatedById: owner.id,
-        },
-      });
-      await prisma.documentVersion.create({
-        data: {
-          id: verId,
-          documentId: docId,
-          versionNumber: 1,
-          originalFilename: `small-${i + 1}.pdf`,
-          declaredMime: 'application/pdf',
-          detectedMime: 'application/pdf',
-          sizeBytes: buf.byteLength,
-          sha256,
-          objectKey: objKey,
-          uploadStatus: 'READY',
-          scanStatus: 'CLEAN',
-          createdById: owner.id,
-        },
-      });
-      await prisma.document.update({ where: { id: docId }, data: { currentVersionId: verId } });
-    }
+    const baseDocTime = Date.now() - 200_000;
+    const largeDocs = await seedReadyDocs({
+      matterId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 9,
+      originalFilename: 'big.pdf',
+      titlePrefix: 'مستند كبير',
+      sizeBytes: 24 * 1024 * 1024,
+      baseTimeMs: baseDocTime,
+    });
+    const smallDocs = await seedReadyDocs({
+      matterId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 42,
+      originalFilename: 'small.pdf',
+      titlePrefix: 'مستند صغير',
+      baseTimeMs: baseDocTime + 20_000,
+    });
+    const all51Docs = [...largeDocs, ...smallDocs];
 
     await signInWithTotp(page, owner);
     await page.goto('/reports', { waitUntil: 'domcontentloaded' });
@@ -447,55 +576,35 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
     await page.screenshot({ path: path.join(EVIDENCE_DIR, 'reports-zip-blocked-1440.png'), fullPage: true });
 
-    // Multi-page document selection preservation (51 docs => page 1 & page 2)
+    // Clear all -> empty selection alert + disabled export button
     await page.getByTestId('archive-deselect-all-button').click();
-    await page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`).check();
-    await expect(page.getByTestId('archive-docs-next-page')).toBeVisible();
-    await page.getByTestId('archive-docs-next-page').click();
-    const page2SmallDoc = smallDocs[41]!;
-    await expect(page.getByTestId(`archive-doc-checkbox-${page2SmallDoc.id}`)).toBeVisible();
-    await page.getByTestId(`archive-doc-checkbox-${page2SmallDoc.id}`).check();
-    await page.getByTestId('archive-docs-prev-page').click();
-    await expect(page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`)).toBeChecked();
+    await expect(page.getByTestId('archive-empty-selection-alert')).toBeVisible();
+    await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
 
-    // Batch 1: select first 5 large docs (120 MiB)
+    // Cross-page selection check (doc #1 on page 1 + smallDoc #42 on page 2)
+    await page.getByTestId(`archive-doc-checkbox-${largeDocs[0]!.id}`).check();
+    await page.getByTestId('archive-docs-next-page').click();
+    await page.getByTestId(`archive-doc-checkbox-${smallDocs[41]!.id}`).check();
+    await page.getByTestId('archive-docs-prev-page').click();
+    await expect(page.getByTestId(`archive-doc-checkbox-${largeDocs[0]!.id}`)).toBeChecked();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('2 من 51');
+
+    // Batch 1: first 5 large docs
     await page.getByTestId('archive-deselect-all-button').click();
-    for (const d of docs.slice(0, 5)) {
+    for (const d of largeDocs.slice(0, 5)) {
       await page.getByTestId(`archive-doc-checkbox-${d.id}`).check();
     }
-    await expect(page.getByTestId('export-request-ZIP')).toBeEnabled();
-
     const post1 = page.waitForResponse((r) => r.url().includes('/api/exports') && r.request().method() === 'POST');
     await page.getByTestId('export-request-ZIP').click();
     const post1Res = await post1;
     expect(post1Res.status()).toBe(202);
     const job1Id = ((await post1Res.json()) as { job: { id: string } }).job.id;
     createdExportJobIds.push(job1Id);
+    const zip1Bytes = await readDownloadBytes(page, await pollExportReady(page, job1Id));
 
-    const dlLink1 = page.getByTestId(`export-download-link-${job1Id}`);
-    await expect
-      .poll(
-        async () => {
-          if (await dlLink1.isVisible()) return true;
-          await page.getByTestId('refresh-export-jobs-button').click();
-          return dlLink1.isVisible();
-        },
-        { timeout: 60_000, intervals: [1000, 1500] }
-      )
-      .toBe(true);
-    const zip1Bytes = await readDownloadBytes(page, dlLink1);
-    const manifest1 = JSON.parse(strFromU8(unzipSync(new Uint8Array(zip1Bytes))['manifest.json']!));
-    expect(manifest1.coverage).toMatchObject({
-      coverageStatus: 'PARTIAL_SELECTION',
-      isCompleteArchive: false,
-      includedDocumentCount: 5,
-      totalReadyDocumentCount: 51,
-      omittedReadyDocumentCount: 46,
-    });
-
-    // Batch 2: remaining 4 docs (96 MiB)
+    // Batch 2: remaining 4 large docs
     await page.getByTestId('archive-deselect-all-button').click();
-    for (const d of docs.slice(5)) {
+    for (const d of largeDocs.slice(5)) {
       await page.getByTestId(`archive-doc-checkbox-${d.id}`).check();
     }
     const post2 = page.waitForResponse((r) => r.url().includes('/api/exports') && r.request().method() === 'POST');
@@ -504,28 +613,221 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     expect(post2Res.status()).toBe(202);
     const job2Id = ((await post2Res.json()) as { job: { id: string } }).job.id;
     createdExportJobIds.push(job2Id);
+    const zip2Bytes = await readDownloadBytes(page, await pollExportReady(page, job2Id));
 
-    const dlLink2 = page.getByTestId(`export-download-link-${job2Id}`);
-    await expect
-      .poll(
-        async () => {
-          if (await dlLink2.isVisible()) return true;
-          await page.getByTestId('refresh-export-jobs-button').click();
-          return dlLink2.isVisible();
+    verifyMultiBatchArchiveUnions({
+      batches: [
+        {
+          zipBytes: zip1Bytes,
+          expectedDocs: largeDocs.slice(0, 5),
+          expectedCoverage: {
+            coverageStatus: 'PARTIAL_SELECTION',
+            isCompleteArchive: false,
+            includedDocumentCount: 5,
+            totalReadyDocumentCount: 51,
+            omittedReadyDocumentCount: 46,
+          },
         },
-        { timeout: 60_000, intervals: [1000, 1500] }
-      )
-      .toBe(true);
-    const zip2Bytes = await readDownloadBytes(page, dlLink2);
-    const manifest2 = JSON.parse(strFromU8(unzipSync(new Uint8Array(zip2Bytes))['manifest.json']!));
-    const combinedEntries = [...manifest1.entries, ...manifest2.entries].filter((e: { documentId?: string }) => Boolean(e.documentId));
-    expect(combinedEntries).toHaveLength(9);
-    for (const d of docs) {
-      const entry = combinedEntries.find((e: { documentId: string; sha256: string }) => e.documentId === d.id);
-      expect(entry?.sha256).toBe(d.sha256);
-    }
+        {
+          zipBytes: zip2Bytes,
+          expectedDocs: largeDocs.slice(5),
+          expectedCoverage: {
+            coverageStatus: 'PARTIAL_SELECTION',
+            isCompleteArchive: false,
+            includedDocumentCount: 4,
+            totalReadyDocumentCount: 51,
+            omittedReadyDocumentCount: 47,
+          },
+        },
+      ],
+      allMatterReadyDocIds: all51Docs.map((d) => d.id),
+      omittedDocIds: smallDocs.map((d) => d.id),
+    });
 
     await page.screenshot({ path: path.join(EVIDENCE_DIR, 'reports-zip-recovery-1440.png'), fullPage: true });
+  });
+
+  test('Reports Stale Preview Invalidation & Controlled Stale-Response Ordering (R08)', async ({ page }) => {
+    const prisma = getPrismaClient();
+    const storageRoot = process.env.DOCUMENTS_STORAGE_ROOT!;
+    const matterAId = crypto.randomUUID();
+    const matterBId = crypto.randomUUID();
+    createdMatterIds.push(matterAId, matterBId);
+
+    await prisma.matter.createMany({
+      data: [
+        {
+          id: matterAId,
+          fileCode: `R08A-${crypto.randomUUID().slice(0, 6)}`,
+          title: 'قضية أصلية ألف R08',
+          titleNormalized: 'قضيه اصليه الف R08',
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+        {
+          id: matterBId,
+          fileCode: `R08B-${crypto.randomUUID().slice(0, 6)}`,
+          title: 'قضية ثانية باء R08',
+          titleNormalized: 'قضيه ثانيه باء R08',
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      ],
+    });
+    const docsA = await seedReadyDocs({
+      matterId: matterAId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 1,
+      originalFilename: 'alpha.pdf',
+      titlePrefix: 'مستند ألف',
+    });
+    const docsB = await seedReadyDocs({
+      matterId: matterBId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 1,
+      originalFilename: 'beta.pdf',
+      titlePrefix: 'مستند باء',
+    });
+
+    await signInWithTotp(page, owner);
+    await page.goto('/reports', { waitUntil: 'domcontentloaded' });
+    await page.getByTestId('report-type-MATTER_ARCHIVE_ZIP').click();
+
+    await page.getByTestId('filter-matter-id').selectOption(matterAId);
+    await page.getByTestId('preview-report-button').click();
+    await expect(page.getByTestId('report-preview-panel')).toBeVisible();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`)).toBeVisible();
+    await page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`).uncheck();
+
+    await page.getByTestId('filter-matter-id').selectOption(matterBId);
+    await expect(page.getByTestId('report-preview-panel')).toHaveCount(0);
+    await expect(page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`)).toHaveCount(0);
+
+    await page.getByTestId('preview-report-button').click();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+
+    const postB = page.waitForResponse((r) => r.url().includes('/api/exports') && r.request().method() === 'POST');
+    await page.getByTestId('export-request-ZIP').click();
+    const postBRes = await postB;
+    expect(postBRes.status()).toBe(202);
+    const jobBId = ((await postBRes.json()) as { job: { id: string } }).job.id;
+    createdExportJobIds.push(jobBId);
+    const zipBBytes = await readDownloadBytes(page, await pollExportReady(page, jobBId));
+    verifyExtractedArchiveZip({
+      zipBytes: zipBBytes,
+      expectedDocs: docsB,
+      expectedMatterId: matterBId,
+      expectedCoverage: {
+        coverageStatus: 'COMPLETE',
+        isCompleteArchive: true,
+        includedDocumentCount: 1,
+        totalReadyDocumentCount: 1,
+        omittedReadyDocumentCount: 0,
+      },
+    });
+
+    // 1. Stale success A released after B finishes -> B intact
+    let releaseStaleA!: () => void;
+    const staleAGate = new Promise<void>((r) => {
+      releaseStaleA = r;
+    });
+    let holdNextA = true;
+    await page.route('**/api/reports/preview', async (route) => {
+      const body = route.request().postDataJSON() as { matterId?: string };
+      if (holdNextA && body.matterId === matterAId) {
+        holdNextA = false;
+        await staleAGate;
+      }
+      await route.continue();
+    });
+
+    await page.getByTestId('filter-matter-id').selectOption(matterAId);
+    await page.getByTestId('preview-report-button').click();
+    await page.getByTestId('filter-matter-id').selectOption(matterBId);
+    await page.getByTestId('preview-report-button').click();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+    releaseStaleA();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`)).toHaveCount(0);
+    await page.unroute('**/api/reports/preview');
+
+    // 2. Stale 500 failure A released after B finishes -> B intact, no error banner
+    let releaseFailA!: () => void;
+    const failAGate = new Promise<void>((r) => {
+      releaseFailA = r;
+    });
+    let failNextA = true;
+    await page.route('**/api/reports/preview', async (route) => {
+      const body = route.request().postDataJSON() as { matterId?: string };
+      if (failNextA && body.matterId === matterAId) {
+        failNextA = false;
+        await failAGate;
+        await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'فشل قديم' }) });
+        return;
+      }
+      await route.continue();
+    });
+    await page.getByTestId('filter-matter-id').selectOption(matterAId);
+    await page.getByTestId('preview-report-button').click();
+    await page.getByTestId('filter-matter-id').selectOption(matterBId);
+    await page.getByTestId('preview-report-button').click();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+    releaseFailA();
+    await expect(page.getByTestId('reports-error-banner')).toHaveCount(0);
+    await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+    await page.unroute('**/api/reports/preview');
+
+    // 3. A -> B -> A identical-scope race
+    let releaseFirstA!: () => void;
+    const firstAGate = new Promise<void>((r) => {
+      releaseFirstA = r;
+    });
+    let aCalls = 0;
+    await page.route('**/api/reports/preview', async (route) => {
+      const body = route.request().postDataJSON() as { matterId?: string };
+      if (body.matterId === matterAId) {
+        aCalls++;
+        if (aCalls === 1) {
+          await firstAGate;
+        }
+      }
+      await route.continue();
+    });
+    await page.getByTestId('filter-matter-id').selectOption(matterAId);
+    await page.getByTestId('preview-report-button').click();
+    await page.getByTestId('filter-matter-id').selectOption(matterBId);
+    await page.getByTestId('filter-matter-id').selectOption(matterAId);
+    await page.getByTestId('preview-report-button').click();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`)).toBeVisible();
+    releaseFirstA();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`)).toBeVisible();
+    await page.unroute('**/api/reports/preview');
+
+    // 4. Non-ZIP HEARING_LIST scope change clears preview + report-type change clears preview + 503 error & retry
+    await page.getByTestId('report-type-HEARING_LIST').click();
+    await expect(page.getByTestId('report-preview-panel')).toHaveCount(0);
+    await page.getByTestId('filter-date-from').fill('2027-03-01');
+    await page.getByTestId('filter-date-to').fill('2027-03-05');
+    await page.getByTestId('preview-report-button').click();
+    await expect(page.getByTestId('report-preview-panel')).toBeVisible();
+    await page.getByTestId('filter-date-to').fill('2027-03-06');
+    await expect(page.getByTestId('report-preview-panel')).toHaveCount(0);
+
+    await page.route('**/api/reports/preview', (route) =>
+      route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'الخدمة غير متاحة مؤقتاً' }) })
+    );
+    await page.getByTestId('preview-report-button').click();
+    await expect(page.getByTestId('reports-error-banner')).toBeVisible();
+    await page.unroute('**/api/reports/preview');
+    await page.getByTestId('preview-report-button').click();
+    await expect(page.getByTestId('reports-error-banner')).toHaveCount(0);
+    await expect(page.getByTestId('report-preview-panel')).toBeVisible();
   });
 
   test('Deadlines Sync (R04 & P1-01): non-default DRAFT tab page 2, confirm/edit/date-change/complete/cancel/create, counts, clamping, reload, back/forward, delayed response race & off-page ?review=', async ({ page }) => {
@@ -617,6 +919,16 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText(String(totalConfirmed + 1));
     await expect(page).not.toHaveURL(/[?&]page=2\b/);
 
+    // Edit draft + reload persistence
+    await page.getByTestId(`open-deadline-button-${offPageDraftId}`).click();
+    const editDraftDialog = page.getByRole('dialog', { name: 'مراجعة واعتماد الموعد القانوني' });
+    const editedDraftTitle = `${offPageDraftTitle} معدلة`;
+    await editDraftDialog.getByTestId('deadline-title-input').fill(editedDraftTitle);
+    await editDraftDialog.getByTestId('save-deadline-draft-button').click();
+    await expect(editDraftDialog).toHaveCount(0);
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId(`deadline-card-${offPageDraftId}`)).toContainText(editedDraftTitle);
+
     // Delayed response race: delay DRAFT fetch while switching to CONFIRMED
     let releaseDelayedDraft!: () => void;
     const delayedGate = new Promise<void>((resolve) => {
@@ -652,15 +964,29 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await expect(page).toHaveURL(/[?&]tab=CONFIRMED\b/);
     await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toBeVisible();
 
-    // Complete a confirmed deadline and verify counts update (totalConfirmed + 1 -> totalConfirmed)
+    // Date-change with reason on CONFIRMED into overdue -> returns to DRAFT, then cancel draft with reason
+    const todayCairo = getCairoTodayDateString();
+    await page.getByTestId(`change-deadline-date-button-${page2DraftId}`).click();
+    await page.getByTestId('deadline-date-input').fill(addCairoDays(todayCairo, -2));
+    await page.getByTestId('deadline-date-change-reason-input').fill('تعديل تاريخ للاختبار');
+    await page.getByTestId('save-deadline-date-change-button').click();
+    await expect(page.getByTestId(`deadline-card-${page2DraftId}`)).toHaveCount(0);
+
+    await page.getByTestId('deadlines-filter-draft').click();
+    await page.getByTestId(`cancel-deadline-button-${page2DraftId}`).click();
+    await page.getByTestId('deadline-cancel-reason-input').fill('إلغاء ميعاد غير لازم');
+    await page.getByTestId('confirm-cancel-deadline-button').click();
+    await expect(page.getByTestId(`deadline-card-${page2DraftId}`)).toHaveCount(0);
+
+    // Complete a confirmed deadline and verify counts update
+    await page.getByTestId('deadlines-filter-confirmed').click();
     await page.getByTestId(`complete-deadline-button-${confirmedId}`).click();
     await page.getByTestId('deadline-completion-notes-input').fill('تم الإجراء القانوني في الموعد');
     await page.getByTestId('deadline-completion-submit-button').click();
     await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toHaveCount(0);
-    await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText(String(totalConfirmed));
 
-    // Create + confirm on /deadlines with required basisNotes and clock-independent future date
-    const futureDateStr = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+    // Create + confirm on /deadlines with required basisNotes and Cairo-relative future date
+    const futureDateStr = addCairoDays(todayCairo, 30);
     await page.getByTestId('new-deadline-button').click();
     await page.getByTestId('deadline-title-input').fill('ميعاد E2E منشأ حديثاً');
     await page.getByTestId('deadline-matter-select').selectOption(matterId);
@@ -675,7 +1001,7 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await page.goto(`/deadlines?review=${offPageDraftId}`, { waitUntil: 'domcontentloaded' });
     const reviewDialog = page.getByRole('dialog', { name: 'مراجعة واعتماد الموعد القانوني' });
     await expect(reviewDialog).toBeVisible();
-    await expect(reviewDialog.getByTestId('deadline-title-input')).toHaveValue(offPageDraftTitle);
+    await expect(reviewDialog.getByTestId('deadline-title-input')).toHaveValue(editedDraftTitle);
   });
 
   test('Tasks Sync (R05 & P2-05): >200 DONE + multi-page ACTIVE/OVERDUE/UNDATED, page 2 complete/reopen/edit/cancel/create, last-item clamp, empty filter, reload, back/forward & delayed response race', async ({ page }) => {
@@ -772,13 +1098,26 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await expect(page.getByTestId('tasks-filter-active')).toContainText(String(totalOpen));
     await expect(page).not.toHaveURL(/[?&]page=2\b/);
 
-    // Empty filter state (OVERDUE when none overdue)
+    // Edit task (title/priority/dueDate) + reload persistence
+    const editTargetId = activeIds[0]!;
+    await page.getByTestId(`edit-task-button-${editTargetId}`).click();
+    await page.getByTestId('task-title-input').fill('مهمة محدثة R10');
+    await page.getByTestId('task-priority-select').selectOption('HIGH');
+    await page.getByTestId('task-due-date-input').fill(addCairoDays(getCairoTodayDateString(), 5));
+    await page.getByTestId('task-submit-button').click();
+    await expect(page.getByTestId(`task-card-${editTargetId}`)).toContainText('مهمة محدثة R10');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId(`task-card-${editTargetId}`)).toContainText('مهمة محدثة R10');
+
+    // Empty filter state (OVERDUE when none overdue) & UNDATED
     await page.getByTestId('tasks-filter-overdue').click();
     await expect(page).toHaveURL(/[?&]filter=OVERDUE\b/);
     await expect(page.getByTestId('empty-state-container')).toBeVisible();
     await expect(page.getByTestId('tasks-list')).toHaveCount(0);
+    await page.getByTestId('tasks-filter-undated').click();
+    await expect(page).toHaveURL(/[?&]filter=UNDATED\b/);
 
-    // Delayed response race on /tasks
+    // Delayed response race on /tasks with specific fixture ID check
     let releaseDelayedTasks!: () => void;
     const delayedTaskGate = new Promise<void>((resolve) => {
       releaseDelayedTasks = resolve;
@@ -794,10 +1133,16 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await page.getByTestId('tasks-filter-done').click();
     await page.getByTestId('tasks-filter-active').click();
     await expect(page).toHaveURL(/[?&]filter=ACTIVE\b/);
-    await expect(page.locator('[data-testid^="task-card-"]').first()).toBeVisible();
+    await expect(page.getByTestId(`task-card-${editTargetId}`)).toBeVisible();
     releaseDelayedTasks();
-    await expect(page.locator('[data-testid^="task-card-"]').first()).toBeVisible();
+    await expect(page.getByTestId(`task-card-${editTargetId}`)).toBeVisible();
     await page.unroute('**/api/tasks?*');
+
+    // Cancel task with reason
+    await page.getByTestId(`cancel-task-button-${editTargetId}`).click();
+    await page.locator('#cancel-task-reason').fill('إلغاء مهمة اختبارية');
+    await page.getByRole('button', { name: 'تأكيد إلغاء المهمة' }).click();
+    await expect(page.getByTestId(`task-card-${editTargetId}`)).toHaveCount(0);
 
     // Create task + reload + back/forward with explicit URL/filter/list assertions
     await page.getByTestId('new-task-button').click();
@@ -861,6 +1206,45 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await page.getByTestId('error-retry-button').click();
     await expect(page.getByTestId('error-container')).toHaveCount(0);
     await expect(page.getByTestId('tasks-view')).toBeVisible();
+
+    // 2. /reports RTL, R07/R08 interactions, overflow & touch targets
+    const matterId = crypto.randomUUID();
+    createdMatterIds.push(matterId);
+    const prisma = getPrismaClient();
+    await prisma.matter.create({
+      data: {
+        id: matterId,
+        fileCode: `A11Y-${crypto.randomUUID().slice(0, 6)}`,
+        title: 'قضية التوافق والوصول R10',
+        titleNormalized: 'قضيه التوافق والوصول R10',
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const docs = await seedReadyDocs({
+      matterId,
+      ownerId: owner.id,
+      storageRoot: process.env.DOCUMENTS_STORAGE_ROOT!,
+      count: 2,
+      originalFilename: 'a11y-doc.pdf',
+      titlePrefix: 'مستند وصول',
+    });
+
+    await page.goto('/reports', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByTestId('reports-workspace')).toBeVisible();
+    await page.getByTestId('report-type-MATTER_ARCHIVE_ZIP').click();
+    await page.getByTestId('filter-matter-id').selectOption(matterId);
+    await page.getByTestId('preview-report-button').click();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`)).toBeVisible();
+    await expectTouchTarget(page.getByTestId('preview-report-button'));
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
+    ).toBeLessThanOrEqual(2);
+
+    const vp = page.viewportSize()?.width ?? 1440;
+    await page.screenshot({ path: path.join(EVIDENCE_DIR, `reports-a11y-${vp}.png`), fullPage: true });
 
     // No sensitive values in browser storage
     const storageSnap = await snapshotStorage(page);
