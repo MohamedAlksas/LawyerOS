@@ -529,12 +529,21 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
             },
           ],
           totalReadyDocumentsCount: 3,
+          totalReadyDocumentsBytes: 36,
           unavailableDocumentsCount: 1,
-          selectedDocumentIds: ['d1', 'd2'],
-          isPartialSelection: true,
+          documentsIntentionallyExcluded: false,
+          documentsAccessRestricted: false,
+          documentsPage: 1,
+          documentsPageSize: 50,
+          documentsTotalPages: 1,
           estimatedDocumentsBytes: 24,
+          maxArchiveDocuments: 1000,
           maxArchiveBytes: LIMIT,
+          exceedsDocumentCountLimit: false,
+          exceedsByteLimit: false,
           exceedsArchiveLimit: false,
+          isPartialSelection: true,
+          selectedDocumentIds: ['d1', 'd2'],
         },
       });
 
@@ -549,16 +558,73 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
       );
       const manifest = JSON.parse(strFromU8(entries['manifest.json']!));
       expect(manifest.coverage).toEqual({
+        coverageStatus: 'PARTIAL_SELECTION',
         isCompleteArchive: false,
         includedDocumentCount: 2,
         totalReadyDocumentCount: 3,
+        omittedReadyDocumentCount: 1,
         unavailableDocumentsCount: 1,
+        documentsIntentionallyExcluded: false,
+        documentsAccessRestricted: false,
+        isPartialSelection: true,
         selectedDocumentIds: ['d1', 'd2'],
       });
 
       expect(LIMIT).toBe(MAX_MATTER_ARCHIVE_BYTES);
       const pdfLen = Buffer.from('%PDF-1.4\nstub\n', 'utf8').byteLength;
-      const remainingAtLimit = LIMIT - pdfLen;
+
+      // Note: authorizeDownload mock returns `bytes-for-${docId}` (tiny), while doc.sizeBytes is checked pre-download,
+      // so mock authorizeDownload to return exact target byte length for true limit - 1 / limit / limit + 1 verification.
+      const { authorizeDownload } = await import('@/modules/documents/document-service');
+      const mockedAuthDownload = vi.mocked(authorizeDownload);
+      mockedAuthDownload.mockImplementation(async (_actor, docId: string) => {
+        const lenMatch = docId.match(/^d-exact-(\d+)$/);
+        const buf = lenMatch ? Buffer.alloc(Number(lenMatch[1]), 0x41) : Buffer.from(`bytes-for-${docId}`, 'utf8');
+        return {
+          document: { id: docId, matterId: 'matter-1' } as never,
+          readBytes: async () => buf,
+          close: async () => {},
+        } as never;
+      });
+
+      // Measure exact manifest.json byte length with a 9-digit sizeBytes (same digit width as ~209MB)
+      const probeZip = await buildZip({
+        actor: ACTOR,
+        data: {
+          kind: 'MATTER_ARCHIVE_ZIP',
+          summary: baseSummary as never,
+          meta: zipMeta,
+          readyDocuments: [
+            {
+              documentId: 'd-exact-100000000',
+              versionId: 'v-limit',
+              title: 'حد أقصى',
+              originalFileName: 'edge.pdf',
+              mimeType: 'application/pdf',
+              sizeBytes: 100_000_000,
+            },
+          ],
+          totalReadyDocumentsCount: 1,
+          totalReadyDocumentsBytes: 100_000_000,
+          unavailableDocumentsCount: 0,
+          documentsIntentionallyExcluded: false,
+          documentsAccessRestricted: false,
+          documentsPage: 1,
+          documentsPageSize: 50,
+          documentsTotalPages: 1,
+          estimatedDocumentsBytes: 100_000_000,
+          maxArchiveDocuments: 1000,
+          maxArchiveBytes: LIMIT,
+          exceedsDocumentCountLimit: false,
+          exceedsByteLimit: false,
+          exceedsArchiveLimit: false,
+          isPartialSelection: false,
+          selectedDocumentIds: null,
+        },
+      });
+      const probeEntries = unzipSync(new Uint8Array(probeZip));
+      const manifestLen = probeEntries['manifest.json']!.byteLength;
+      const remainingAtLimit = LIMIT - pdfLen - manifestLen;
 
       await expect(
         buildZip({
@@ -569,26 +635,36 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
             meta: zipMeta,
             readyDocuments: [
               {
-                documentId: 'd-over',
+                documentId: `d-exact-${remainingAtLimit + 1}`,
                 versionId: 'v-over',
-                title: 'ضخم',
-                originalFileName: 'huge.pdf',
+                title: 'حد أقصى',
+                originalFileName: 'edge.pdf',
                 mimeType: 'application/pdf',
                 sizeBytes: remainingAtLimit + 1,
               },
             ],
             totalReadyDocumentsCount: 1,
+            totalReadyDocumentsBytes: remainingAtLimit + 1,
             unavailableDocumentsCount: 0,
-            selectedDocumentIds: null,
-            isPartialSelection: false,
+            documentsIntentionallyExcluded: false,
+            documentsAccessRestricted: false,
+            documentsPage: 1,
+            documentsPageSize: 50,
+            documentsTotalPages: 1,
             estimatedDocumentsBytes: remainingAtLimit + 1,
+            maxArchiveDocuments: 1000,
             maxArchiveBytes: LIMIT,
+            exceedsDocumentCountLimit: false,
+            exceedsByteLimit: true,
             exceedsArchiveLimit: true,
+            isPartialSelection: false,
+            selectedDocumentIds: null,
           },
         })
       ).rejects.toMatchObject({ name: 'ExportValidationError' });
 
       for (const delta of [-1, 0]) {
+        const exactSize = remainingAtLimit + delta;
         const res = await buildZip({
           actor: ACTOR,
           data: {
@@ -597,21 +673,30 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
             meta: zipMeta,
             readyDocuments: [
               {
-                documentId: `d-${delta}`,
+                documentId: `d-exact-${exactSize}`,
                 versionId: `v-${delta}`,
                 title: 'حد أقصى',
                 originalFileName: 'edge.pdf',
                 mimeType: 'application/pdf',
-                sizeBytes: remainingAtLimit + delta,
+                sizeBytes: exactSize,
               },
             ],
             totalReadyDocumentsCount: 1,
+            totalReadyDocumentsBytes: exactSize,
             unavailableDocumentsCount: 0,
-            selectedDocumentIds: null,
-            isPartialSelection: false,
-            estimatedDocumentsBytes: remainingAtLimit + delta,
+            documentsIntentionallyExcluded: false,
+            documentsAccessRestricted: false,
+            documentsPage: 1,
+            documentsPageSize: 50,
+            documentsTotalPages: 1,
+            estimatedDocumentsBytes: exactSize,
+            maxArchiveDocuments: 1000,
             maxArchiveBytes: LIMIT,
+            exceedsDocumentCountLimit: false,
+            exceedsByteLimit: false,
             exceedsArchiveLimit: false,
+            isPartialSelection: false,
+            selectedDocumentIds: null,
           },
         });
         expect(res.byteLength).toBeGreaterThan(0);

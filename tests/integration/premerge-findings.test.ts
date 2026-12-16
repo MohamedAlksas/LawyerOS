@@ -14,15 +14,19 @@ import { ReferenceValidationError } from '@/modules/settings/reference-types';
 import { saveParty } from '@/modules/parties/service';
 import { createDeadline, confirmDeadline, listDeadlinesPage, getDeadline } from '@/modules/scheduling/deadline-service';
 import { createTask, completeTask, reopenTask, listTasksPage } from '@/modules/productivity/productivity-service';
-import { saveFeeAgreementDraft, approveFeeAgreement } from '@/modules/finance/finance-service';
+import { saveFeeAgreementDraft, approveFeeAgreement, postTransaction, postMixedReceipt, recordMatterExpense, reimburseMatterExpense, receiveClientAdvance, transferAdvanceToFee, postRefund, reverseTransaction, postFeeAdjustment, getMatterFinanceSummary } from '@/modules/finance/finance-service';
+import { normalizeArabicText } from '@/lib/normalization';
 import { createLocalDocumentStorage } from '@/modules/documents/document-storage';
+import { parseCsv } from '@/modules/operations/export-csv';
 import { buildAuthorizedReportData } from '@/modules/operations/export-data';
 import {
   authorizeExportDownload,
   cleanupExpiredExports,
+  previewReport,
   requestExport,
   runExportWorkerTick,
 } from '@/modules/operations/export-service';
+import { MAX_MATTER_ARCHIVE_BYTES } from '@/modules/operations/export-zip';
 import { ExportValidationError } from '@/modules/operations/export-types';
 import {
   cleanupExpiredImportStaging,
@@ -38,6 +42,7 @@ import {
 } from '@/modules/operations';
 import { deleteImportStagingIfExists } from '@/modules/operations/import-storage';
 import { createSyntheticActor, setupTestEncryptionKeys } from '../helpers/party-test-helper';
+import { runTsxScript } from '../helpers/run-tsx-script';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
 
 async function clearGlobalSingletons(): Promise<void> {
@@ -492,15 +497,34 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     expect(tick.succeededCount).toBe(1);
 
     const dl = await authorizeExportDownload(ownerActor, job.id, { prisma, storageRoot });
+    const parsedRows = parseCsv(dl.bytes);
+    expect(parsedRows).toHaveLength(1251);
     const csvText = dl.bytes.toString('utf-8').replace(/^\uFEFF/, '');
-    const lines = csvText.trim().split(/\r?\n/);
-    expect(lines).toHaveLength(1251);
     expect(csvText).not.toContain('H-OUT-BEFORE');
     expect(csvText).not.toContain('H-OUT-AFTER');
     expect(csvText).not.toContain('H-ARCHIVED-EXCLUDED');
-    expect(lines[lines.length - 1]).toContain('H-TIE-1250');
+    const dataRows = parsedRows.slice(1);
+    expect(dataRows[dataRows.length - 1]!.join('|')).toContain('H-TIE-1250');
 
-    // Verify 999, 1000, 1001 counts
+    // Verify 999, 1000, 1001, 1250 counts and maxCsvRows boundaries + default 25_000 ceiling
+    const csvDefaultCeiling = await buildAuthorizedReportData(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        dateFrom: '2026-12-20',
+        dateTo: '2026-12-20',
+        matterId: matter.id,
+        includeFinancialDetails: false,
+        includeDocuments: false,
+      },
+      { prisma, outputMode: 'CSV' }
+    );
+    expect(csvDefaultCeiling.kind).toBe('HEARING_LIST');
+    if (csvDefaultCeiling.kind === 'HEARING_LIST') {
+      expect(csvDefaultCeiling.rows).toHaveLength(1250);
+      expect(csvDefaultCeiling.truncated).toBe(false);
+    }
+
     const csv1250 = await buildAuthorizedReportData(
       ownerActor,
       {
@@ -531,9 +555,176 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
           includeFinancialDetails: false,
           includeDocuments: false,
         },
-        { prisma, outputMode: 'CSV', maxCsvRows: 1000 }
+        { prisma, outputMode: 'CSV', maxCsvRows: 1249 }
       )
     ).rejects.toThrow(ExportValidationError);
+
+    // Separate special-character CSV parsing test (Arabic, "quotes", commas, =SUM(A1), multiline \n)
+    const specialDate = new Date(Date.UTC(2026, 11, 23));
+    const specialHearingId = crypto.randomUUID();
+    await prisma.hearing.create({
+      data: {
+        id: specialHearingId,
+        proceedingId: proc.id,
+        hearingDate: specialDate,
+        hearingTime: '09:30',
+        status: 'SCHEDULED',
+        purpose: '=SUM(A1), "جلسة خاصة"\nسطر ثاني بالعربية',
+        createdById: ownerId,
+        updatedById: ownerId,
+      },
+    });
+    const specialJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        format: 'CSV',
+        dateFrom: '2026-12-23',
+        dateTo: '2026-12-23',
+        matterId: matter.id,
+        includeFinancialDetails: false,
+        includeDocuments: false,
+        idempotencyKey: `p103-special-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true }
+    );
+    const specialTick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
+    expect(specialTick.succeededCount).toBe(1);
+    const specialDl = await authorizeExportDownload(ownerActor, specialJob.id, { prisma, storageRoot });
+    const specialParsed = parseCsv(specialDl.bytes);
+    expect(specialParsed).toHaveLength(2);
+    const specialPurposeCell = specialParsed[1]![specialParsed[1]!.length - 2] ?? specialParsed[1]!.join(' ');
+    expect(specialPurposeCell).toContain('=SUM(A1)');
+    expect(specialPurposeCell).toContain('"جلسة خاصة"');
+    expect(specialPurposeCell).toContain('\nسطر ثاني بالعربية');
+
+    // Concurrent real PostgreSQL writer test: mutate a hearing in chunk 1/2 after chunk 0 is read inside RepeatableRead
+    const targetToMutate = await prisma.hearing.findFirstOrThrow({
+      where: { proceedingId: proc.id, purpose: 'H-TIE-0701' },
+    });
+    const targetToMutateId = targetToMutate.id;
+    const concurrentJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        format: 'CSV',
+        dateFrom: '2026-12-20',
+        dateTo: '2026-12-20',
+        matterId: matter.id,
+        includeFinancialDetails: false,
+        includeDocuments: false,
+        idempotencyKey: `p103-conc-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true }
+    );
+    let mutatedOnSecondConn = false;
+    const concTick = await runExportWorkerTick({
+      prisma,
+      storageRoot,
+      maxJobs: 1,
+      _onCsvChunkRead: async (chunkIndex) => {
+        if (chunkIndex === 0 && !mutatedOnSecondConn) {
+          mutatedOnSecondConn = true;
+          const pool2 = new Pool({ connectionString: db.url });
+          try {
+            await pool2.query(
+              `UPDATE "hearing" SET "hearingDate" = '2026-12-25', "purpose" = 'H-MUTATED-OUT' WHERE "id" = $1`,
+              [targetToMutateId]
+            );
+          } finally {
+            await pool2.end();
+          }
+        }
+      },
+    });
+    expect(mutatedOnSecondConn).toBe(true);
+    expect(concTick.succeededCount).toBe(1);
+    const concDl = await authorizeExportDownload(ownerActor, concurrentJob.id, { prisma, storageRoot });
+    const concParsed = parseCsv(concDl.bytes);
+    expect(concParsed).toHaveLength(1251);
+    expect(concDl.bytes.toString('utf-8')).toContain('H-TIE-0701');
+    expect(concDl.bytes.toString('utf-8')).not.toContain('H-MUTATED-OUT');
+
+    // Transaction failure injection tests:
+    // 1) Non-retryable DB error inside RepeatableRead fails cleanly (no fallback outside RepeatableRead, storageKey = null)
+    const nonRetryJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        format: 'CSV',
+        dateFrom: '2026-12-20',
+        dateTo: '2026-12-20',
+        matterId: matter.id,
+        includeFinancialDetails: false,
+        includeDocuments: false,
+        idempotencyKey: `p103-nonretry-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true }
+    );
+    const nonRetryTick = await runExportWorkerTick({
+      prisma,
+      storageRoot,
+      maxJobs: 1,
+      _injectCsvTransactionError: () => new Error('Simulated non-retryable DB error'),
+    });
+    expect(nonRetryTick.failedCount).toBe(1);
+    const nonRetryRow = await prisma.exportJob.findUnique({ where: { id: nonRetryJob.id } });
+    expect(nonRetryRow?.status).toBe('FAILED');
+    expect(nonRetryRow?.storageKey).toBeNull();
+    await expect(authorizeExportDownload(ownerActor, nonRetryJob.id, { prisma, storageRoot })).rejects.toThrow();
+
+    // 2) Transient 40001 on attempt 1 retries entire RepeatableRead transaction and succeeds on attempt 2
+    const retryOkJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        format: 'CSV',
+        dateFrom: '2026-12-20',
+        dateTo: '2026-12-20',
+        matterId: matter.id,
+        includeFinancialDetails: false,
+        includeDocuments: false,
+        idempotencyKey: `p103-retryok-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true }
+    );
+    const retryOkTick = await runExportWorkerTick({
+      prisma,
+      storageRoot,
+      maxJobs: 1,
+      _injectCsvTransactionError: (attempt) =>
+        attempt === 1 ? Object.assign(new Error('could not serialize access'), { code: '40001' }) : null,
+    });
+    expect(retryOkTick.succeededCount).toBe(1);
+    const retryOkDl = await authorizeExportDownload(ownerActor, retryOkJob.id, { prisma, storageRoot });
+    expect(parseCsv(retryOkDl.bytes)).toHaveLength(1250); // 1249 remaining after targetToMutateId moved + 1 header
+
+    // 3) Persistent 40001 exhausting bounded retries fails cleanly with no downloadable artifact
+    const retryExhaustJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        format: 'CSV',
+        dateFrom: '2026-12-20',
+        dateTo: '2026-12-20',
+        matterId: matter.id,
+        includeFinancialDetails: false,
+        includeDocuments: false,
+        idempotencyKey: `p103-retryexhaust-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true }
+    );
+    const retryExhaustTick = await runExportWorkerTick({
+      prisma,
+      storageRoot,
+      maxJobs: 1,
+      _injectCsvTransactionError: () => Object.assign(new Error('could not serialize access'), { code: '40001' }),
+    });
+    expect(retryExhaustTick.failedCount).toBe(1);
+    const retryExhaustRow = await prisma.exportJob.findUnique({ where: { id: retryExhaustJob.id } });
+    expect(retryExhaustRow?.status).toBe('FAILED');
+    expect(retryExhaustRow?.storageKey).toBeNull();
+    await expect(authorizeExportDownload(ownerActor, retryExhaustJob.id, { prisma, storageRoot })).rejects.toThrow();
 
     const pdfData = await buildAuthorizedReportData(
       ownerActor,
@@ -814,7 +1005,23 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     expect(new Set(createNewRes.rows.map((r) => r.resultMatterId)).size).toBe(2);
   });
 
-  it('P2-02: Fresh install, upgrade from T17 (clean + duplicate failure & remediation), and concurrent create/update', async () => {
+  it('P2-02: Fresh install, upgrade from T17 (clean + duplicate/blank/Arabic collision failure & remediation), and concurrent create/update', async () => {
+    // 0. Prove portable tsx runner actually executes and fails loudly with ERROR: on invalid DB target (not conflict markers)
+    const invalidDbCheck = runTsxScript('scripts/Check-ReferenceNameDuplicates.ts', {
+      databaseUrl: 'postgresql://bad_user:bad_secret_pass@127.0.0.1:1/nonexistent_db?connect_timeout=1',
+      timeoutMs: 15_000,
+    });
+    expect(invalidDbCheck.error).toBeUndefined();
+    expect(invalidDbCheck.signal).toBeNull();
+    expect(invalidDbCheck.status).toBe(1);
+    expect(invalidDbCheck.stderr).toContain('ERROR:');
+    expect(invalidDbCheck.redactedDiagnostics).not.toContain('bad_secret_pass');
+    expect(invalidDbCheck.stdout + invalidDbCheck.stderr).not.toContain('DUPLICATE_NAME_NORMALIZED');
+    expect(invalidDbCheck.stdout + invalidDbCheck.stderr).not.toContain('NULL_OR_BLANK_NAME_NORMALIZED');
+    expect(invalidDbCheck.stdout + invalidDbCheck.stderr).not.toContain('ARABIC_NORMALIZATION_COLLISION');
+    expect(invalidDbCheck.stdout + invalidDbCheck.stderr).not.toContain('FAILED: Reference table conflicts');
+
+    // 1. Fresh install verification
     const freshDb = await createDedicatedTestDatabase();
     try {
       expect(runPrismaDeploy(freshDb.url).status).toBe(0);
@@ -834,72 +1041,214 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       await freshDb.drop();
     }
 
+    // 2. Clean upgrade from T17 (20261210010000_t17_csv_import) with active + inactive rows + linked matters/proceedings
     const tempPrismaRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-p202-mig-'));
     const preSchema = copyPrismaWithoutLatestMigration(tempPrismaRoot);
     const upgradeCleanDb = await createDedicatedTestDatabase();
     try {
       expect(runPrismaDeploy(upgradeCleanDb.url, preSchema).status).toBe(0);
       const pool = new Pool({ connectionString: upgradeCleanDb.url });
+      const cleanCourtActiveId = crypto.randomUUID();
+      const cleanCourtInactiveId = crypto.randomUUID();
+      const cleanPaActiveId = crypto.randomUUID();
+      const cleanPaInactiveId = crypto.randomUUID();
+      const cleanSlActiveId = crypto.randomUUID();
+      const cleanSlInactiveId = crypto.randomUUID();
+      const cleanMatterId = crypto.randomUUID();
+      const cleanProceedingId = crypto.randomUUID();
       try {
         await pool.query(
-          `INSERT INTO "court" ("id","name","nameNormalized","isActive","createdById","updatedById","createdAt","updatedAt") VALUES ($1,$2,$3,true,$4,$4,NOW(),NOW())`,
-          [crypto.randomUUID(), 'محكمة ترقية نظيفة', 'محكمة ترقية نظيفة', ownerId]
+          `INSERT INTO "court" ("id","name","nameNormalized","isActive","createdById","updatedById","createdAt","updatedAt") VALUES
+           ($1, 'محكمة ترقية نظيفة', 'محكمه ترقيه نظيفه', true, $3, $3, NOW(), NOW()),
+           ($2, 'محكمة ترقية معطلة', 'محكمه ترقيه معطله', false, $3, $3, NOW(), NOW())`,
+          [cleanCourtActiveId, cleanCourtInactiveId, ownerId]
+        );
+        await pool.query(
+          `INSERT INTO "practice_area" ("id","name","nameNormalized","isActive","createdById","updatedById","createdAt","updatedAt") VALUES
+           ($1, 'تجاري ترقية', 'تجاري ترقيه', true, $3, $3, NOW(), NOW()),
+           ($2, 'مدني معطل', 'مدني معطل', false, $3, $3, NOW(), NOW())`,
+          [cleanPaActiveId, cleanPaInactiveId, ownerId]
+        );
+        await pool.query(
+          `INSERT INTO "storage_location" ("id","name","nameNormalized","isActive","createdById","updatedById","createdAt","updatedAt") VALUES
+           ($1, 'خزانة أ1', 'خزانه ا1', true, $3, $3, NOW(), NOW()),
+           ($2, 'خزانة قديمة', 'خزانه قديمه', false, $3, $3, NOW(), NOW())`,
+          [cleanSlActiveId, cleanSlInactiveId, ownerId]
+        );
+        await pool.query(
+          `INSERT INTO "matter" ("id","fileCode","title","kind","practiceAreaId","paperLocationId","createdById","updatedById","createdAt","updatedAt") VALUES
+           ($1, '2026-CLN-001', 'قضية ترقية نظيفة', 'LITIGATION', $2, $3, $4, $4, NOW(), NOW())`,
+          [cleanMatterId, cleanPaActiveId, cleanSlActiveId, ownerId]
+        );
+        await pool.query(
+          `INSERT INTO "proceeding" ("id","matterId","courtId","instance","createdById","updatedById","createdAt","updatedAt") VALUES
+           ($1, $2, $3, 'FIRST_INSTANCE', $4, $4, NOW(), NOW())`,
+          [cleanProceedingId, cleanMatterId, cleanCourtActiveId, ownerId]
         );
       } finally {
         await pool.end();
       }
+
+      const cleanCheck = runTsxScript('scripts/Check-ReferenceNameDuplicates.ts', {
+        databaseUrl: upgradeCleanDb.url,
+      });
+      expect(cleanCheck.error).toBeUndefined();
+      expect(cleanCheck.signal).toBeNull();
+      expect(cleanCheck.status).toBe(0);
+      expect(cleanCheck.stdout).toContain('PASS: All reference tables are clean');
       expect(runPrismaDeploy(upgradeCleanDb.url).status).toBe(0);
+
+      const poolAfter = new Pool({ connectionString: upgradeCleanDb.url });
+      try {
+        const idxRes = await poolAfter.query<{ indexname: string }>(
+          `SELECT indexname FROM pg_indexes WHERE tablename IN ('court', 'practice_area', 'storage_location')`
+        );
+        const names = idxRes.rows.map((r) => r.indexname);
+        expect(names).toContain('court_nameNormalized_key');
+        expect(names).toContain('practice_area_nameNormalized_key');
+        expect(names).toContain('storage_location_nameNormalized_key');
+      } finally {
+        await poolAfter.end();
+      }
     } finally {
       await upgradeCleanDb.drop();
     }
 
+    // 3. Upgrade failure with active/inactive duplicates in EACH of court, practice_area, storage_location + linked matters/proceedings + blank/whitespace nameNormalized + documented recovery
     const upgradeDupDb = await createDedicatedTestDatabase();
     try {
       expect(runPrismaDeploy(upgradeDupDb.url, preSchema).status).toBe(0);
       const pool = new Pool({ connectionString: upgradeDupDb.url });
       const dupCourtId1 = crypto.randomUUID();
       const dupCourtId2 = crypto.randomUUID();
+      const blankCourtId = crypto.randomUUID();
+      const dupPaId1 = crypto.randomUUID();
+      const dupPaId2 = crypto.randomUUID();
+      const emptyPaId = crypto.randomUUID();
+      const dupSlId1 = crypto.randomUUID();
+      const dupSlId2 = crypto.randomUUID();
+      const linkedMatterId = crypto.randomUUID();
+      const linkedProceedingId = crypto.randomUUID();
       try {
         await pool.query(
           `INSERT INTO "court" ("id","name","nameNormalized","isActive","createdById","updatedById","createdAt","updatedAt") VALUES
-           ($1, 'محكمة القاهرة', 'محكمة القاهرة', true, $3, $3, NOW(), NOW()),
-           ($2, 'محكمه القاهره', 'محكمة القاهرة', false, $3, $3, NOW(), NOW())`,
-          [dupCourtId1, dupCourtId2, ownerId]
+           ($1, 'محكمة القاهرة', 'محكمه القاهره', true, $4, $4, NOW(), NOW()),
+           ($2, 'محكمه القاهره', 'محكمه القاهره', false, $4, $4, NOW(), NOW()),
+           ($3, 'محكمة بدون تطبيع', '   ', true, $4, $4, NOW(), NOW())`,
+          [dupCourtId1, dupCourtId2, blankCourtId, ownerId]
+        );
+        await pool.query(
+          `INSERT INTO "practice_area" ("id","name","nameNormalized","isActive","createdById","updatedById","createdAt","updatedAt") VALUES
+           ($1, 'قانون العمل', 'قانون العمل', true, $4, $4, NOW(), NOW()),
+           ($2, 'قانون العمل مكرر', 'قانون العمل', false, $4, $4, NOW(), NOW()),
+           ($3, 'تخصص فارغ', '', true, $4, $4, NOW(), NOW())`,
+          [dupPaId1, dupPaId2, emptyPaId, ownerId]
+        );
+        await pool.query(
+          `INSERT INTO "storage_location" ("id","name","nameNormalized","isActive","createdById","updatedById","createdAt","updatedAt") VALUES
+           ($1, 'دولاب ١', 'دولاب ١', true, $3, $3, NOW(), NOW()),
+           ($2, 'دولاب 1', 'دولاب ١', false, $3, $3, NOW(), NOW())`,
+          [dupSlId1, dupSlId2, ownerId]
+        );
+        await pool.query(
+          `INSERT INTO "matter" ("id","fileCode","title","kind","practiceAreaId","paperLocationId","createdById","updatedById","createdAt","updatedAt") VALUES
+           ($1, '2026-DUP-001', 'قضية مرتبطة بتكرار', 'LITIGATION', $2, $3, $4, $4, NOW(), NOW())`,
+          [linkedMatterId, dupPaId2, dupSlId2, ownerId]
+        );
+        await pool.query(
+          `INSERT INTO "proceeding" ("id","matterId","courtId","instance","createdById","updatedById","createdAt","updatedAt") VALUES
+           ($1, $2, $3, 'FIRST_INSTANCE', $4, $4, NOW(), NOW())`,
+          [linkedProceedingId, linkedMatterId, dupCourtId2, ownerId]
         );
       } finally {
         await pool.end();
       }
 
-      const dupCheckFail = spawnSync('npx.cmd', ['tsx', 'scripts/Check-ReferenceNameDuplicates.ts'], {
-        env: { ...process.env, DATABASE_URL: upgradeDupDb.url },
-        encoding: 'utf-8',
-        shell: true,
+      const dupCheckFail = runTsxScript('scripts/Check-ReferenceNameDuplicates.ts', {
+        databaseUrl: upgradeDupDb.url,
       });
+      expect(dupCheckFail.error).toBeUndefined();
+      expect(dupCheckFail.signal).toBeNull();
       expect(dupCheckFail.status).toBe(1);
+      expect(dupCheckFail.stderr).toContain('FAILED: Reference table conflicts');
+      expect(dupCheckFail.stderr).not.toContain('ERROR:');
+      expect(dupCheckFail.stdout).toContain('DUPLICATE_NAME_NORMALIZED');
+      expect(dupCheckFail.stdout).toContain('NULL_OR_BLANK_NAME_NORMALIZED');
+      expect(dupCheckFail.stdout).toContain('proceedings=1');
+      expect(dupCheckFail.stdout).toContain('matters=1');
 
-      expect(runPrismaDeploy(upgradeDupDb.url).status).not.toBe(0);
+      const deployFail = runPrismaDeploy(upgradeDupDb.url);
+      expect(deployFail.status).not.toBe(0);
+      const deployOutput = `${deployFail.stdout ?? ''}\n${deployFail.stderr ?? ''}`;
+      expect(deployOutput).toContain('kind=NULL_OR_BLANK');
+      expect(deployOutput).toContain('kind=DUPLICATE');
+      expect(deployOutput).toContain('table=court');
+      expect(deployOutput).toContain('table=practice_area');
+      expect(deployOutput).toContain('table=storage_location');
 
       const poolCheck = new Pool({ connectionString: upgradeDupDb.url });
       try {
         const oldIdx = await poolCheck.query<{ indexname: string }>(
-          `SELECT indexname FROM pg_indexes WHERE tablename = 'court'`
+          `SELECT indexname FROM pg_indexes WHERE tablename IN ('court', 'practice_area', 'storage_location')`
         );
-        expect(oldIdx.rows.map((r) => r.indexname)).toContain('court_nameNormalized_idx');
+        const oldIdxNames = oldIdx.rows.map((r) => r.indexname);
+        expect(oldIdxNames).toContain('court_nameNormalized_idx');
+        expect(oldIdxNames).toContain('practice_area_nameNormalized_idx');
+        expect(oldIdxNames).toContain('storage_location_nameNormalized_idx');
 
+        // Verify all rows and FK links remain intact after failed migration
+        const counts = await poolCheck.query<{ c: number; pa: number; sl: number; m_pa: string | null; m_sl: string | null; p_c: string }>(
+          `SELECT
+             (SELECT COUNT(*)::INT FROM "court") AS c,
+             (SELECT COUNT(*)::INT FROM "practice_area") AS pa,
+             (SELECT COUNT(*)::INT FROM "storage_location") AS sl,
+             (SELECT "practiceAreaId" FROM "matter" WHERE "id" = $1) AS m_pa,
+             (SELECT "paperLocationId" FROM "matter" WHERE "id" = $1) AS m_sl,
+             (SELECT "courtId" FROM "proceeding" WHERE "id" = $2) AS p_c`,
+          [linkedMatterId, linkedProceedingId]
+        );
+        expect(counts.rows[0]).toEqual({
+          c: 3,
+          pa: 3,
+          sl: 2,
+          m_pa: dupPaId2,
+          m_sl: dupSlId2,
+          p_c: dupCourtId2,
+        });
+
+        // Documented recovery: disambiguate conflicting rows and backfill blank nameNormalized
         await poolCheck.query(
-          `UPDATE "court" SET "name" = 'محكمة القاهرة 2', "nameNormalized" = 'محكمة القاهرة 2' WHERE "id" = $1`,
-          [dupCourtId2]
+          `UPDATE "court" SET "name" = 'محكمة القاهرة ٢', "nameNormalized" = $2 WHERE "id" = $1`,
+          [dupCourtId2, normalizeArabicText('محكمة القاهرة ٢')]
+        );
+        await poolCheck.query(
+          `UPDATE "court" SET "nameNormalized" = $2 WHERE "id" = $1`,
+          [blankCourtId, normalizeArabicText('محكمة بدون تطبيع')]
+        );
+        await poolCheck.query(
+          `UPDATE "practice_area" SET "name" = 'قانون العمل التجاري', "nameNormalized" = $2 WHERE "id" = $1`,
+          [dupPaId2, normalizeArabicText('قانون العمل التجاري')]
+        );
+        await poolCheck.query(
+          `UPDATE "practice_area" SET "nameNormalized" = $2 WHERE "id" = $1`,
+          [emptyPaId, normalizeArabicText('تخصص فارغ')]
+        );
+        await poolCheck.query(
+          `UPDATE "storage_location" SET "name" = 'دولاب ٢', "nameNormalized" = $2 WHERE "id" = $1`,
+          [dupSlId2, normalizeArabicText('دولاب ٢')]
         );
       } finally {
         await poolCheck.end();
       }
 
-      const dupCheckPass = spawnSync('npx.cmd', ['tsx', 'scripts/Check-ReferenceNameDuplicates.ts'], {
-        env: { ...process.env, DATABASE_URL: upgradeDupDb.url },
-        encoding: 'utf-8',
-        shell: true,
+      const dupCheckPass = runTsxScript('scripts/Check-ReferenceNameDuplicates.ts', {
+        databaseUrl: upgradeDupDb.url,
       });
+      expect(dupCheckPass.error).toBeUndefined();
+      expect(dupCheckPass.signal).toBeNull();
       expect(dupCheckPass.status).toBe(0);
+      expect(dupCheckPass.stdout).toContain('PASS: All reference tables are clean');
+
       const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
       const resolveRes = spawnSync(
         process.execPath,
@@ -911,62 +1260,121 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       );
       expect(resolveRes.status).toBe(0);
       expect(runPrismaDeploy(upgradeDupDb.url).status).toBe(0);
+
+      const poolPostRecovery = new Pool({ connectionString: upgradeDupDb.url });
+      try {
+        const newIdx = await poolPostRecovery.query<{ indexname: string }>(
+          `SELECT indexname FROM pg_indexes WHERE tablename IN ('court', 'practice_area', 'storage_location')`
+        );
+        const newIdxNames = newIdx.rows.map((r) => r.indexname);
+        expect(newIdxNames).toContain('court_nameNormalized_key');
+        expect(newIdxNames).toContain('practice_area_nameNormalized_key');
+        expect(newIdxNames).toContain('storage_location_nameNormalized_key');
+
+        const fkAfter = await poolPostRecovery.query<{ m_pa: string | null; m_sl: string | null; p_c: string }>(
+          `SELECT
+             (SELECT "practiceAreaId" FROM "matter" WHERE "id" = $1) AS m_pa,
+             (SELECT "paperLocationId" FROM "matter" WHERE "id" = $1) AS m_sl,
+             (SELECT "courtId" FROM "proceeding" WHERE "id" = $2) AS p_c`,
+          [linkedMatterId, linkedProceedingId]
+        );
+        expect(fkAfter.rows[0]).toEqual({
+          m_pa: dupPaId2,
+          m_sl: dupSlId2,
+          p_c: dupCourtId2,
+        });
+      } finally {
+        await poolPostRecovery.end();
+      }
     } finally {
       await upgradeDupDb.drop();
+    }
+
+    // 4. Arabic normalization collision (distinct stored nameNormalized strings whose normalizeArabicText(name) matches)
+    const upgradeArabicDb = await createDedicatedTestDatabase();
+    try {
+      expect(runPrismaDeploy(upgradeArabicDb.url, preSchema).status).toBe(0);
+      const pool = new Pool({ connectionString: upgradeArabicDb.url });
+      try {
+        await pool.query(
+          `INSERT INTO "court" ("id","name","nameNormalized","isActive","createdById","updatedById","createdAt","updatedAt") VALUES
+           ($1, 'محكمة الإسكندرية', 'distinct_key_1', true, $3, $3, NOW(), NOW()),
+           ($2, 'محكمه الاسكندريه', 'distinct_key_2', true, $3, $3, NOW(), NOW())`,
+          [crypto.randomUUID(), crypto.randomUUID(), ownerId]
+        );
+      } finally {
+        await pool.end();
+      }
+
+      const arabicCheck = runTsxScript('scripts/Check-ReferenceNameDuplicates.ts', {
+        databaseUrl: upgradeArabicDb.url,
+      });
+      expect(arabicCheck.error).toBeUndefined();
+      expect(arabicCheck.signal).toBeNull();
+      expect(arabicCheck.status).toBe(1);
+      expect(arabicCheck.stderr).toContain('FAILED: Reference table conflicts');
+      expect(arabicCheck.stderr).not.toContain('ERROR:');
+      expect(arabicCheck.stdout).toContain('ARABIC_NORMALIZATION_COLLISION');
+      expect(arabicCheck.stdout).not.toContain('DUPLICATE_NAME_NORMALIZED');
+    } finally {
+      await upgradeArabicDb.drop();
       fs.rmSync(tempPrismaRoot, { recursive: true, force: true });
     }
 
-    const uniqueCourtName = `محكمة التزامن ${crypto.randomUUID().slice(0, 8)}`;
-    const [r1, r2] = await Promise.allSettled([
-      createReferenceItem(ownerActor, {
-        type: 'COURT',
-        name: uniqueCourtName,
-        idempotencyKey: `p202-c1-${crypto.randomUUID()}`,
-      }),
-      createReferenceItem(ownerActor, {
-        type: 'COURT',
-        name: uniqueCourtName,
-        idempotencyKey: `p202-c2-${crypto.randomUUID()}`,
-      }),
-    ]);
-    expect([r1, r2].filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-    const rejected = [r1, r2].filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
-    expect(rejected).toHaveLength(1);
-    expect(rejected[0]!.reason).toBeInstanceOf(ReferenceValidationError);
+    // 5. Concurrent createReferenceItem and updateReferenceItem uniqueness across COURT, PRACTICE_AREA, STORAGE_LOCATION
+    for (const refType of ['COURT', 'PRACTICE_AREA', 'STORAGE_LOCATION'] as const) {
+      const uniqueName = `مرجع تزامن ${refType} ${crypto.randomUUID().slice(0, 8)}`;
+      const [r1, r2] = await Promise.allSettled([
+        createReferenceItem(ownerActor, {
+          type: refType,
+          name: uniqueName,
+          idempotencyKey: `p202-${refType}-c1-${crypto.randomUUID()}`,
+        }),
+        createReferenceItem(ownerActor, {
+          type: refType,
+          name: uniqueName,
+          idempotencyKey: `p202-${refType}-c2-${crypto.randomUUID()}`,
+        }),
+      ]);
+      expect([r1, r2].filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const rejected = [r1, r2].filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+      expect(rejected).toHaveLength(1);
+      expect(rejected[0]!.reason).toBeInstanceOf(ReferenceValidationError);
 
-    const itemA = await createReferenceItem(ownerActor, {
-      type: 'COURT',
-      name: `محكمة أ ${crypto.randomUUID().slice(0, 6)}`,
-      idempotencyKey: `p202-ua-${crypto.randomUUID()}`,
-    });
-    const itemB = await createReferenceItem(ownerActor, {
-      type: 'COURT',
-      name: `محكمة ب ${crypto.randomUUID().slice(0, 6)}`,
-      idempotencyKey: `p202-ub-${crypto.randomUUID()}`,
-    });
-    const targetRename = `محكمة موحدة ${crypto.randomUUID().slice(0, 6)}`;
-    const [u1, u2] = await Promise.allSettled([
-      updateReferenceItem(ownerActor, {
-        type: 'COURT',
-        id: itemA.id,
-        expectedVersion: itemA.version,
-        name: targetRename,
-        isActive: true,
-        idempotencyKey: `p202-u1-${crypto.randomUUID()}`,
-      }),
-      updateReferenceItem(ownerActor, {
-        type: 'COURT',
-        id: itemB.id,
-        expectedVersion: itemB.version,
-        name: targetRename,
-        isActive: true,
-        idempotencyKey: `p202-u2-${crypto.randomUUID()}`,
-      }),
-    ]);
-    expect([u1, u2].filter((r) => r.status === 'fulfilled')).toHaveLength(1);
-    const uRej = [u1, u2].find((r) => r.status === 'rejected') as PromiseRejectedResult;
-    expect(uRej.reason).toBeInstanceOf(ReferenceValidationError);
-  }, 120_000);
+      const itemA = await createReferenceItem(ownerActor, {
+        type: refType,
+        name: `مرجع أ ${refType} ${crypto.randomUUID().slice(0, 6)}`,
+        idempotencyKey: `p202-${refType}-ua-${crypto.randomUUID()}`,
+      });
+      const itemB = await createReferenceItem(ownerActor, {
+        type: refType,
+        name: `مرجع ب ${refType} ${crypto.randomUUID().slice(0, 6)}`,
+        idempotencyKey: `p202-${refType}-ub-${crypto.randomUUID()}`,
+      });
+      const targetRename = `مرجع موحد ${refType} ${crypto.randomUUID().slice(0, 6)}`;
+      const [u1, u2] = await Promise.allSettled([
+        updateReferenceItem(ownerActor, {
+          type: refType,
+          id: itemA.id,
+          expectedVersion: itemA.version,
+          name: targetRename,
+          isActive: true,
+          idempotencyKey: `p202-${refType}-u1-${crypto.randomUUID()}`,
+        }),
+        updateReferenceItem(ownerActor, {
+          type: refType,
+          id: itemB.id,
+          expectedVersion: itemB.version,
+          name: targetRename,
+          isActive: true,
+          idempotencyKey: `p202-${refType}-u2-${crypto.randomUUID()}`,
+        }),
+      ]);
+      expect([u1, u2].filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+      const uRej = [u1, u2].find((r) => r.status === 'rejected') as PromiseRejectedResult;
+      expect(uRej.reason).toBeInstanceOf(ReferenceValidationError);
+    }
+  }, 180_000);
 
   it('P2-03 & P2-04: Export 3-way commit verification, orphan cleanup, and MATTER_ARCHIVE_ZIP coverage/limits', async () => {
     const prisma = getPrismaClient();
@@ -1146,13 +1554,391 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     const entries = unzipSync(new Uint8Array(zipDl.bytes));
     const manifest = JSON.parse(strFromU8(entries['manifest.json']!));
     expect(manifest.coverage).toMatchObject({
+      coverageStatus: 'PARTIAL_SELECTION',
       isCompleteArchive: false,
       includedDocumentCount: 1,
       totalReadyDocumentCount: 2,
+      omittedReadyDocumentCount: 1,
       unavailableDocumentsCount: 1,
+      documentsIntentionallyExcluded: false,
+      documentsAccessRestricted: false,
+      isPartialSelection: true,
       selectedDocumentIds: [d1],
     });
-  });
+
+    // R02: Archived doc is excluded from preview & rejected if explicitly selected
+    const dArchived = crypto.randomUUID();
+    await writeDocFile(dArchived, crypto.randomUUID(), '%PDF-1.4 archived', true, zipMatter.id);
+    await prisma.document.update({ where: { id: dArchived }, data: { archivedAt: new Date() } });
+    await expect(
+      requestExport(ownerActor, {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: zipMatter.id,
+        selectedDocumentIds: [dArchived],
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `p204-arch-sel-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(ExportValidationError);
+
+    // R02: includeDocuments: false on a matter WITH ready docs -> DOCUMENTS_EXCLUDED
+    const exclJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: zipMatter.id,
+        includeFinancialDetails: false,
+        includeDocuments: false,
+        idempotencyKey: `p204-excl-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true, documentsStorageRoot: storageRoot }
+    );
+    const exclTick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
+    expect(exclTick.succeededCount).toBe(1);
+    const exclDl = await authorizeExportDownload(ownerActor, exclJob.id, { prisma, storageRoot });
+    const exclEntries = unzipSync(new Uint8Array(exclDl.bytes));
+    const exclManifest = JSON.parse(strFromU8(exclEntries['manifest.json']!));
+    expect(exclManifest.coverage).toMatchObject({
+      coverageStatus: 'DOCUMENTS_EXCLUDED',
+      isCompleteArchive: false,
+      documentsIntentionallyExcluded: true,
+      totalReadyDocumentCount: 2,
+      includedDocumentCount: 0,
+      omittedReadyDocumentCount: 2,
+    });
+
+    // R02: 0 ready docs -> isCompleteArchive: true, coverageStatus: COMPLETE
+    const { matter: emptyMatter } = await openMatter(ownerActor, {
+      title: 'قضية بدون مستندات R02',
+      kind: 'LITIGATION',
+      idempotencyKey: `r02-empty-${crypto.randomUUID()}`,
+    });
+    const emptyPreview = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: emptyMatter.id,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    expect(emptyPreview.data.kind).toBe('MATTER_ARCHIVE_ZIP');
+    if (emptyPreview.data.kind === 'MATTER_ARCHIVE_ZIP') {
+      expect(emptyPreview.data.totalReadyDocumentsCount).toBe(0);
+      expect(emptyPreview.data.exceedsArchiveLimit).toBe(false);
+    }
+    const emptyJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: emptyMatter.id,
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r02-empty-job-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true, documentsStorageRoot: storageRoot }
+    );
+    expect((await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 })).succeededCount).toBe(1);
+    const emptyDl = await authorizeExportDownload(ownerActor, emptyJob.id, { prisma, storageRoot });
+    const emptyManifest = JSON.parse(strFromU8(unzipSync(new Uint8Array(emptyDl.bytes))['manifest.json']!));
+    expect(emptyManifest.coverage).toMatchObject({
+      coverageStatus: 'COMPLETE',
+      isCompleteArchive: true,
+      includedDocumentCount: 0,
+      totalReadyDocumentCount: 0,
+      omittedReadyDocumentCount: 0,
+    });
+
+    // R02: Multi-batch coverage (4 docs across 2 batches of 2) + duplicate filenames
+    const { matter: multiBatchMatter } = await openMatter(ownerActor, {
+      title: 'قضية دفعات متعددة R02',
+      kind: 'LITIGATION',
+      idempotencyKey: `r02-multi-${crypto.randomUUID()}`,
+    });
+    const mbDocs: Array<{ id: string; sha256: string }> = [];
+    for (let i = 0; i < 4; i++) {
+      const id = crypto.randomUUID();
+      const content = `%PDF-1.4 multibatch-${i}-${crypto.randomUUID()}`;
+      await writeDocFile(id, crypto.randomUUID(), content, true, multiBatchMatter.id);
+      mbDocs.push({ id, sha256: crypto.createHash('sha256').update(Buffer.from(content, 'utf-8')).digest('hex') });
+    }
+    const b1Job = await requestExport(
+      ownerActor,
+      {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: multiBatchMatter.id,
+        selectedDocumentIds: [mbDocs[0]!.id, mbDocs[1]!.id],
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r02-mb1-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true, documentsStorageRoot: storageRoot }
+    );
+    const b2Job = await requestExport(
+      ownerActor,
+      {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: multiBatchMatter.id,
+        selectedDocumentIds: [mbDocs[2]!.id, mbDocs[3]!.id],
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r02-mb2-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true, documentsStorageRoot: storageRoot }
+    );
+    expect((await runExportWorkerTick({ prisma, storageRoot, maxJobs: 2 })).succeededCount).toBe(2);
+    const b1Manifest = JSON.parse(strFromU8(unzipSync(new Uint8Array((await authorizeExportDownload(ownerActor, b1Job.id, { prisma, storageRoot })).bytes))['manifest.json']!));
+    const b2Manifest = JSON.parse(strFromU8(unzipSync(new Uint8Array((await authorizeExportDownload(ownerActor, b2Job.id, { prisma, storageRoot })).bytes))['manifest.json']!));
+    const combinedDocEntries = [...b1Manifest.entries, ...b2Manifest.entries].filter((e: { documentId?: string }) => Boolean(e.documentId));
+    expect(combinedDocEntries).toHaveLength(4);
+    expect(new Set(combinedDocEntries.map((e: { documentId: string }) => e.documentId))).toEqual(new Set(mbDocs.map((d) => d.id)));
+    for (const expectedDoc of mbDocs) {
+      const found = combinedDocEntries.find((e: { documentId: string; sha256: string }) => e.documentId === expectedDoc.id);
+      expect(found?.sha256).toBe(expectedDoc.sha256);
+    }
+
+    // R02: Inventory mutation between requestExport and worker execution -> worker marks job FAILED, storageKey = null
+    const mutJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: multiBatchMatter.id,
+        selectedDocumentIds: [mbDocs[0]!.id],
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r02-mut-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true, documentsStorageRoot: storageRoot }
+    );
+    await prisma.document.update({ where: { id: mbDocs[0]!.id }, data: { archivedAt: new Date() } });
+    const mutTick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
+    expect(mutTick.failedCount).toBe(1);
+    const mutRow = await prisma.exportJob.findUnique({ where: { id: mutJob.id } });
+    expect(mutRow?.status).toBe('FAILED');
+    expect(mutRow?.storageKey).toBeNull();
+
+    // R02: 999, 1000, and 1001 ready documents via fast bulk seeding
+    const { matter: scaleMatter } = await openMatter(ownerActor, {
+      title: 'قضية 1001 مستند R02',
+      kind: 'LITIGATION',
+      idempotencyKey: `r02-1001-${crypto.randomUUID()}`,
+    });
+    const seedBulkDocs = async (count: number, startIdx: number) => {
+      const docs: Array<{ id: string; verId: string; objKey: string; sha256: string; sizeBytes: number; idx: number }> = [];
+      const docRows = [];
+      const verRows = [];
+      for (let i = 0; i < count; i++) {
+        const idx = startIdx + i;
+        const docId = crypto.randomUUID();
+        const verId = crypto.randomUUID();
+        const objKey = docStorage.generateReadyKey(docId, 1, '.pdf');
+        const contentBuf = Buffer.from(`%PDF-1.4 bulk-${idx}`, 'utf-8');
+        // Write physical file for doc #1 and doc #1001 (and sample) so real worker download succeeds
+        if (idx === 1 || idx === 1001) {
+          await docStorage.writeReadyBytes(objKey, contentBuf);
+        }
+        const sha256 = crypto.createHash('sha256').update(contentBuf).digest('hex');
+        docs.push({ id: docId, verId, objKey, sha256, sizeBytes: contentBuf.byteLength, idx });
+        docRows.push({
+          id: docId,
+          matterId: scaleMatter.id,
+          title: `مستند ضخم ${String(idx).padStart(4, '0')}`,
+          titleNormalized: `مستند ضخم ${String(idx).padStart(4, '0')}`,
+          documentType: 'CONTRACT' as const,
+          createdById: ownerId,
+          updatedById: ownerId,
+          currentVersionId: null,
+        });
+        verRows.push({
+          id: verId,
+          documentId: docId,
+          versionNumber: 1,
+          originalFilename: `doc-${String(idx).padStart(4, '0')}.pdf`,
+          declaredMime: 'application/pdf',
+          detectedMime: 'application/pdf',
+          sizeBytes: contentBuf.byteLength,
+          sha256,
+          objectKey: objKey,
+          uploadStatus: 'READY' as const,
+          scanStatus: 'CLEAN' as const,
+          createdById: ownerId,
+        });
+      }
+      await prisma.document.createMany({ data: docRows });
+      await prisma.documentVersion.createMany({ data: verRows });
+      await prisma.$executeRawUnsafe(
+        `UPDATE "document" d SET "current_version_id" = dv."id" FROM "document_version" dv WHERE dv."document_id" = d."id" AND d."matter_id" = $1 AND d."current_version_id" IS NULL`,
+        scaleMatter.id
+      );
+      return docs;
+    };
+
+    const batch999 = await seedBulkDocs(999, 1);
+    const prev999 = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: scaleMatter.id,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    expect(prev999.data.kind).toBe('MATTER_ARCHIVE_ZIP');
+    if (prev999.data.kind === 'MATTER_ARCHIVE_ZIP') {
+      expect(prev999.data.totalReadyDocumentsCount).toBe(999);
+      expect(prev999.data.exceedsDocumentCountLimit).toBe(false);
+      expect(prev999.data.exceedsArchiveLimit).toBe(false);
+    }
+
+    const batch1000 = await seedBulkDocs(1, 1000);
+    const prev1000 = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: scaleMatter.id,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    if (prev1000.data.kind === 'MATTER_ARCHIVE_ZIP') {
+      expect(prev1000.data.totalReadyDocumentsCount).toBe(1000);
+      expect(prev1000.data.exceedsDocumentCountLimit).toBe(false);
+      expect(prev1000.data.exceedsArchiveLimit).toBe(false);
+    }
+
+    const batch1001 = await seedBulkDocs(1, 1001);
+    const doc1 = batch999[0]!;
+    const doc1001 = batch1001[0]!;
+
+    const prev1001P1 = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: scaleMatter.id,
+      documentsPage: 1,
+      documentsPageSize: 50,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    if (prev1001P1.data.kind === 'MATTER_ARCHIVE_ZIP') {
+      expect(prev1001P1.data.totalReadyDocumentsCount).toBe(1001);
+      expect(prev1001P1.data.exceedsDocumentCountLimit).toBe(true);
+      expect(prev1001P1.data.exceedsArchiveLimit).toBe(true);
+      expect(prev1001P1.data.readyDocuments).toHaveLength(50);
+      expect(prev1001P1.data.documentsTotalPages).toBe(21);
+    }
+
+    const prev1001Last = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: scaleMatter.id,
+      documentsPage: 21,
+      documentsPageSize: 50,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    if (prev1001Last.data.kind === 'MATTER_ARCHIVE_ZIP') {
+      expect(prev1001Last.data.readyDocuments.some((d) => d.documentId === doc1001.id)).toBe(true);
+    }
+
+    // Full requestExport rejected with ExportValidationError on 1001 docs
+    await expect(
+      requestExport(ownerActor, {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: scaleMatter.id,
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r02-1001-full-rej-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(ExportValidationError);
+
+    // Selecting doc #1001 + doc #1 succeeds through real worker tick & verifies manifest + SHA-256
+    const sel1001Job = await requestExport(
+      ownerActor,
+      {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: scaleMatter.id,
+        selectedDocumentIds: [doc1.id, doc1001.id],
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r02-1001-sel-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true, documentsStorageRoot: storageRoot }
+    );
+    expect((await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 })).succeededCount).toBe(1);
+    const sel1001Dl = await authorizeExportDownload(ownerActor, sel1001Job.id, { prisma, storageRoot });
+    const sel1001Manifest = JSON.parse(strFromU8(unzipSync(new Uint8Array(sel1001Dl.bytes))['manifest.json']!));
+    expect(sel1001Manifest.coverage).toMatchObject({
+      coverageStatus: 'PARTIAL_SELECTION',
+      isCompleteArchive: false,
+      totalReadyDocumentCount: 1001,
+      includedDocumentCount: 2,
+      omittedReadyDocumentCount: 999,
+    });
+    const selDocEntries = sel1001Manifest.entries.filter((e: { documentId?: string }) => Boolean(e.documentId));
+    expect(selDocEntries).toHaveLength(2);
+    expect(selDocEntries.find((e: { documentId: string }) => e.documentId === doc1.id)?.sha256).toBe(doc1.sha256);
+    expect(selDocEntries.find((e: { documentId: string }) => e.documentId === doc1001.id)?.sha256).toBe(doc1001.sha256);
+    expect(batch1000).toHaveLength(1);
+
+    // R02: Below/above 200 MiB byte budget
+    const { matter: byteMatter } = await openMatter(ownerActor, {
+      title: 'قضية حد 200 ميجا R02',
+      kind: 'LITIGATION',
+      idempotencyKey: `r02-bytes-${crypto.randomUUID()}`,
+    });
+    const byteDocIds: string[] = [];
+    for (let i = 0; i < 9; i++) {
+      const id = crypto.randomUUID();
+      const verId = crypto.randomUUID();
+      byteDocIds.push(id);
+      await prisma.document.create({
+        data: {
+          id,
+          matterId: byteMatter.id,
+          title: `ملف كبير ${i + 1}`,
+          titleNormalized: `ملف كبير ${i + 1}`,
+          documentType: 'CONTRACT',
+          createdById: ownerId,
+          updatedById: ownerId,
+        },
+      });
+      await prisma.documentVersion.create({
+        data: {
+          id: verId,
+          documentId: id,
+          versionNumber: 1,
+          originalFilename: `big-${i + 1}.pdf`,
+          declaredMime: 'application/pdf',
+          detectedMime: 'application/pdf',
+          sizeBytes: 24 * 1024 * 1024, // 24 MiB each -> 9 * 24 = 216 MiB > 200 MiB
+          sha256: crypto.createHash('sha256').update(`big-${i}`).digest('hex'),
+          objectKey: docStorage.generateReadyKey(id, 1, '.pdf'),
+          uploadStatus: 'READY',
+          scanStatus: 'CLEAN',
+          createdById: ownerId,
+        },
+      });
+      await prisma.document.update({ where: { id }, data: { currentVersionId: verId } });
+    }
+    const bytePreview = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: byteMatter.id,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    if (bytePreview.data.kind === 'MATTER_ARCHIVE_ZIP') {
+      expect(bytePreview.data.exceedsByteLimit).toBe(true);
+      expect(bytePreview.data.exceedsArchiveLimit).toBe(true);
+      expect(bytePreview.data.maxArchiveBytes).toBe(MAX_MATTER_ARCHIVE_BYTES);
+    }
+    await expect(
+      requestExport(ownerActor, {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: byteMatter.id,
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r02-bytes-over-${crypto.randomUUID()}`,
+      })
+    ).rejects.toThrow(ExportValidationError);
+  }, 180_000);
 
   it('P2-05: 205 earlier-dated completed tasks + open/overdue/undated, 5 tab counts, 0 duplicates, and empty last page clamp', async () => {
     const prisma = getPrismaClient();
@@ -1231,6 +2017,23 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
   });
 
   it('Section 4.4 SQL Triggers: valid workflows + deliberately invalid SQL transactions on Real PostgreSQL', async () => {
+    async function expectPgError(
+      promise: Promise<unknown>,
+      expectedCode: string,
+      expectedMessageSubstring: string
+    ): Promise<void> {
+      let caught: unknown;
+      try {
+        await promise;
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeDefined();
+      const pgErr = caught as { code?: string; message?: string };
+      expect(pgErr.code).toBe(expectedCode);
+      expect(pgErr.message ?? '').toContain(expectedMessageSubstring);
+    }
+
     const pool = new Pool({ connectionString: db.url });
     try {
       const trigRes = await pool.query<{ tgname: string }>(
@@ -1266,6 +2069,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       const { matter: otherMatter } = await openMatter(ownerActor, {
         title: 'قضية أخرى للتريجرز',
         kind: 'LITIGATION',
+        initialClientId: client.party.id,
         idempotencyKey: `trig-matter2-${crypto.randomUUID()}`,
       });
 
@@ -1274,6 +2078,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         where: { matterId: matter.id, partyId: client.party.id },
       });
 
+      // Valid control: Fee agreement + approve (FEE_CHARGE = 100,000 piastres)
       const draft = await saveFeeAgreementDraft(ownerActor, {
         matterId: matter.id,
         clientMatterPartyId: matterParty.id,
@@ -1283,60 +2088,509 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         chargingMethod: 'FIXED',
         idempotencyKey: `trig-fa-${crypto.randomUUID()}`,
       });
-      await approveFeeAgreement(ownerActor, {
+      const approvedAgreement = await approveFeeAgreement(ownerActor, {
         feeAgreementId: draft.id,
         expectedVersion: draft.version,
+        transactionDate: '2026-12-15',
         idempotencyKey: `trig-fa-app-${crypto.randomUUID()}`,
       });
+      const chargeId = approvedAgreement.charges[0]!.id;
+      let summary = await getMatterFinanceSummary(ownerActor, matter.id);
+      expect(BigInt(summary.feesDuePiastres)).toBe(100_000n);
+      expect(BigInt(summary.feesCashCollectedPiastres)).toBe(0n);
 
-      await expect(
-        pool.query(`UPDATE "matter_party" SET "role" = 'OPPONENT' WHERE "id" = $1`, [matterParty.id])
-      ).rejects.toThrow();
-      await expect(
-        pool.query(`DELETE FROM "matter_party" WHERE "id" = $1`, [matterParty.id])
-      ).rejects.toThrow();
+      // 1. trg_fee_agreement_integrity: agreement/document matter parity on UPDATE
+      const readyDocId = crypto.randomUUID();
+      const readyDocVerId = crypto.randomUUID();
+      const otherMatterDocId = crypto.randomUUID();
+      const otherMatterDocVerId = crypto.randomUUID();
+      const archivedDocId = crypto.randomUUID();
+      const archivedDocVerId = crypto.randomUUID();
+      const nonReadyDocId = crypto.randomUUID();
+      const nonReadyDocVerId = crypto.randomUUID();
 
-      const c = await pool.connect();
-      try {
-        await c.query('BEGIN');
-        const txId = crypto.randomUUID();
-        await c.query(
-          `INSERT INTO "money_transaction" ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","matter_id","posted_by_id","posted_at","created_by_id","created_at")
-           VALUES ($1,'FEE_ADJUSTMENT','POSTED','2026-12-15','EGP',1000,'تخفيض بدون تخصيص','اختبار محفز التوازن',$2,$3,CURRENT_TIMESTAMP,$3,NOW())`,
-          [txId, matter.id, ownerId]
-        );
-        await expect(c.query('COMMIT')).rejects.toThrow();
-        await c.query('ROLLBACK').catch(() => {});
-      } finally {
-        c.release();
-      }
+      await pool.query(
+        `INSERT INTO "document" ("id","matter_id","title","title_normalized","document_type","created_by_id","updated_by_id","created_at","updated_at") VALUES
+         ($1,$2,'عقد أتعاب سليم','عقد اتعاب سليم','CONTRACT',$5,$5,NOW(),NOW()),
+         ($3,$4,'مستند قضية أخرى','مستند قضيه اخري','CONTRACT',$5,$5,NOW(),NOW()),
+         ($6,$2,'مستند مؤرشف','مستند مؤرشف','CONTRACT',$5,$5,NOW(),NOW()),
+         ($7,$2,'مستند غير جاهز','مستند غير جاهز','CONTRACT',$5,$5,NOW(),NOW())`,
+        [readyDocId, matter.id, otherMatterDocId, otherMatter.id, ownerId, archivedDocId, nonReadyDocId]
+      );
+      await pool.query(
+        `INSERT INTO "document_version" ("id","document_id","version_number","object_key","original_filename","size_bytes","upload_status","scan_status","created_by_id","created_at") VALUES
+         ($1,$2,1,$3,'ready.pdf',100,'READY','CLEAN',$9,NOW()),
+         ($4,$5,1,$6,'other.pdf',100,'READY','CLEAN',$9,NOW()),
+         ($7,$8,1,$10,'archived.pdf',100,'READY','CLEAN',$9,NOW()),
+         ($11,$12,1,$13,'pending.pdf',100,'PENDING','PENDING',$9,NOW())`,
+        [
+          readyDocVerId, readyDocId, `test/${readyDocVerId}.pdf`,
+          otherMatterDocVerId, otherMatterDocId, `test/${otherMatterDocVerId}.pdf`,
+          archivedDocVerId, archivedDocId, ownerId, `test/${archivedDocVerId}.pdf`,
+          nonReadyDocVerId, nonReadyDocId, `test/${nonReadyDocVerId}.pdf`,
+        ]
+      );
+      await pool.query(`UPDATE "document" SET "current_version_id" = $1 WHERE "id" = $2`, [readyDocVerId, readyDocId]);
+      await pool.query(`UPDATE "document" SET "current_version_id" = $1 WHERE "id" = $2`, [otherMatterDocVerId, otherMatterDocId]);
+      await pool.query(`UPDATE "document" SET "current_version_id" = $1, "archived_at" = NOW() WHERE "id" = $2`, [archivedDocVerId, archivedDocId]);
+      await pool.query(`UPDATE "document" SET "current_version_id" = $1 WHERE "id" = $2`, [nonReadyDocVerId, nonReadyDocId]);
 
-      const acctRes = await pool.query<{ id: string }>(`SELECT "id" FROM "money_account" LIMIT 1`);
-      if (acctRes.rows[0]) {
-        const accountId = acctRes.rows[0].id;
-        const c3 = await pool.connect();
+      const draftForDoc = await saveFeeAgreementDraft(ownerActor, {
+        matterId: matter.id,
+        clientMatterPartyId: matterParty.id,
+        description: 'اتفاق لاختبار مستند الأتعاب',
+        totalAmountPiastres: 10_000n,
+        agreementDate: '2026-12-15',
+        chargingMethod: 'FIXED',
+        idempotencyKey: `trig-fa-doc-${crypto.randomUUID()}`,
+      });
+      // Valid control: attach READY+CLEAN same-matter document on UPDATE
+      await pool.query(`UPDATE "fee_agreement" SET "agreement_document_id" = $1 WHERE "id" = $2`, [readyDocId, draftForDoc.id]);
+
+      // Cross-matter document violation on UPDATE
+      await expectPgError(
+        pool.query(`UPDATE "fee_agreement" SET "agreement_document_id" = $1 WHERE "id" = $2`, [otherMatterDocId, draftForDoc.id]),
+        'P0001',
+        'must belong to matter'
+      );
+      // Archived document violation on UPDATE
+      await expectPgError(
+        pool.query(`UPDATE "fee_agreement" SET "agreement_document_id" = $1 WHERE "id" = $2`, [archivedDocId, draftForDoc.id]),
+        'P0001',
+        'cannot be archived'
+      );
+      // Non-READY document violation on UPDATE
+      await expectPgError(
+        pool.query(`UPDATE "fee_agreement" SET "agreement_document_id" = $1 WHERE "id" = $2`, [nonReadyDocId, draftForDoc.id]),
+        'P0001',
+        'current version must be READY and clean'
+      );
+
+      // 2. Valid controls for FEE_PAYMENT, REIMBURSABLE_EXPENSE, EXPENSE_REIMBURSEMENT, ADVANCE_RECEIPT, ADVANCE_SPEND, ADVANCE_TO_FEE, MIXED_RECEIPT, FEE_REDUCTION
+      // 2a. FEE_PAYMENT: 30,000 piastres
+      const feePay1 = await postTransaction(ownerActor, {
+        kind: 'FEE_PAYMENT',
+        matterId: matter.id,
+        clientMatterPartyId: matterParty.id,
+        transactionDate: '2026-12-15',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '30000',
+        allocations: [{ feeChargeId: chargeId, amountPiastres: '30000' }],
+        idempotencyKey: `trig-feepay-${crypto.randomUUID()}`,
+      });
+      summary = await getMatterFinanceSummary(ownerActor, matter.id);
+      expect(BigInt(summary.feesDuePiastres)).toBe(70_000n);
+      expect(BigInt(summary.feesCashCollectedPiastres)).toBe(30_000n);
+
+      // 2b. REIMBURSABLE_EXPENSE: 12,000 piastres (LAWYER funded)
+      const expRes = await recordMatterExpense(ownerActor, {
+        kind: 'REIMBURSABLE_EXPENSE',
+        matterId: matter.id,
+        clientMatterPartyId: matterParty.id,
+        expenseDate: '2026-12-15',
+        paymentMethod: 'CASH',
+        category: 'COURT_FEES',
+        description: 'رسوم دعوى تريجرز',
+        totalAmountPiastres: '12000',
+        fundingMode: 'LAWYER',
+        idempotencyKey: `trig-exp-${crypto.randomUUID()}`,
+      });
+      const expenseId1 = expRes.matterSummary.openReimbursableExpenses[0]!.id;
+      expect(BigInt(expRes.matterSummary.expensesDuePiastres)).toBe(12_000n);
+
+      // 2c. EXPENSE_REIMBURSEMENT: 5,000 piastres (partial)
+      await reimburseMatterExpense(ownerActor, {
+        kind: 'EXPENSE_REIMBURSEMENT',
+        matterId: matter.id,
+        clientMatterPartyId: matterParty.id,
+        transactionDate: '2026-12-15',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '5000',
+        allocations: [{ expenseId: expenseId1, amountPiastres: '5000' }],
+        idempotencyKey: `trig-reimb-${crypto.randomUUID()}`,
+      });
+      summary = await getMatterFinanceSummary(ownerActor, matter.id);
+      expect(BigInt(summary.expensesDuePiastres)).toBe(7_000n);
+      expect(BigInt(summary.expensesReimbursedPiastres)).toBe(5_000n);
+
+      // 2d. ADVANCE_RECEIPT: 50,000 piastres, then ADVANCE_SPEND: 10,000 piastres, then ADVANCE_TO_FEE: 15,000 piastres
+      const advRec = await receiveClientAdvance(ownerActor, {
+        kind: 'ADVANCE_RECEIPT',
+        matterId: matter.id,
+        clientMatterPartyId: matterParty.id,
+        transactionDate: '2026-12-15',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '50000',
+        idempotencyKey: `trig-advrec-${crypto.randomUUID()}`,
+      });
+      await recordMatterExpense(ownerActor, {
+        kind: 'ADVANCE_SPEND',
+        matterId: matter.id,
+        clientMatterPartyId: matterParty.id,
+        expenseDate: '2026-12-15',
+        paymentMethod: 'CASH',
+        category: 'EXPERT_FEES',
+        description: 'صرف من الدفعة',
+        totalAmountPiastres: '10000',
+        idempotencyKey: `trig-advspend-${crypto.randomUUID()}`,
+      });
+      await transferAdvanceToFee(ownerActor, {
+        kind: 'ADVANCE_TO_FEE',
+        matterId: matter.id,
+        clientMatterPartyId: matterParty.id,
+        transactionDate: '2026-12-15',
+        totalAmountPiastres: '15000',
+        reason: 'تسوية أتعاب بموافقة الموكل',
+        explicitClientApprovalConfirmed: true,
+        allocations: [{ feeChargeId: chargeId, amountPiastres: '15000' }],
+        idempotencyKey: `trig-adv2fee-${crypto.randomUUID()}`,
+      });
+      summary = await getMatterFinanceSummary(ownerActor, matter.id);
+      expect(BigInt(summary.advanceAvailablePiastres)).toBe(25_000n);
+      expect(BigInt(summary.feesDuePiastres)).toBe(55_000n);
+
+      // 2e. MIXED_RECEIPT: 10,000 fees + 7,000 expense reimbursement = 17,000 piastres
+      await postMixedReceipt(ownerActor, {
+        kind: 'MIXED_RECEIPT',
+        payerPartyId: client.party.id,
+        transactionDate: '2026-12-15',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '17000',
+        distributions: [
+          {
+            targetKind: 'FEE_CHARGE',
+            matterId: matter.id,
+            clientMatterPartyId: matterParty.id,
+            feeChargeId: chargeId,
+            amountPiastres: '10000',
+          },
+          {
+            targetKind: 'EXPENSE',
+            matterId: matter.id,
+            clientMatterPartyId: matterParty.id,
+            expenseId: expenseId1,
+            amountPiastres: '7000',
+          },
+        ],
+        idempotencyKey: `trig-mixed-${crypto.randomUUID()}`,
+      });
+      summary = await getMatterFinanceSummary(ownerActor, matter.id);
+      expect(BigInt(summary.feesDuePiastres)).toBe(45_000n);
+      expect(BigInt(summary.expensesDuePiastres)).toBe(0n);
+
+      // 2f. FEE_REDUCTION: 5,000 piastres
+      await postFeeAdjustment(ownerActor, {
+        kind: 'FEE_ADJUSTMENT',
+        adjustmentType: 'FEE_REDUCTION',
+        matterId: matter.id,
+        clientMatterPartyId: matterParty.id,
+        feeChargeId: chargeId,
+        transactionDate: '2026-12-15',
+        totalAmountPiastres: '5000',
+        reason: 'تخفيض أتعاب سليم',
+        idempotencyKey: `trig-red-${crypto.randomUUID()}`,
+      });
+      summary = await getMatterFinanceSummary(ownerActor, matter.id);
+      expect(BigInt(summary.feesDuePiastres)).toBe(40_000n);
+
+      // Look up account IDs created for this matter + cash clearing
+      const acctsRes = await pool.query<{ id: string; type: string }>(
+        `SELECT "id", "type" FROM "money_account"
+         WHERE ("matter_id" = $1 AND "client_matter_party_id" = $2) OR "type" = 'CASH_CLEARING'`,
+        [matter.id, matterParty.id]
+      );
+      const acctByType = new Map(acctsRes.rows.map((r) => [r.type, r.id]));
+      const cashAcct = acctByType.get('CASH_CLEARING')!;
+      const feeRecAcct = acctByType.get('FEE_RECEIVABLE')!;
+      const feeBasisAcct = acctByType.get('FEE_BASIS')!;
+      const expRecAcct = acctByType.get('EXPENSE_RECEIVABLE')!;
+      const advAcct = acctByType.get('CLIENT_ADVANCE')!;
+
+      // 2g. trg_money_line_integrity: invalid account_type / side for FEE_CHARGE, FEE_PAYMENT, REIMBURSABLE_EXPENSE, ADVANCE_SPEND + matter parity
+      const invalidLineCases: Array<{
+        kind: string;
+        accountId: string;
+        side: 'DEBIT' | 'CREDIT';
+        expectedMsg: string;
+      }> = [
+        { kind: 'FEE_CHARGE', accountId: cashAcct, side: 'DEBIT', expectedMsg: 'FEE_CHARGE money_line has invalid account type' },
+        { kind: 'FEE_PAYMENT', accountId: feeBasisAcct, side: 'CREDIT', expectedMsg: 'FEE_PAYMENT money_line has invalid account type' },
+        { kind: 'REIMBURSABLE_EXPENSE', accountId: feeRecAcct, side: 'DEBIT', expectedMsg: 'REIMBURSABLE_EXPENSE money_line has invalid account type' },
+        { kind: 'ADVANCE_SPEND', accountId: expRecAcct, side: 'DEBIT', expectedMsg: 'ADVANCE_SPEND money_line has invalid account type' },
+      ];
+      for (const tc of invalidLineCases) {
+        const c = await pool.connect();
         try {
-          await c3.query('BEGIN');
+          await c.query('BEGIN');
           const txId = crypto.randomUUID();
-          await c3.query(
+          await c.query(
             `INSERT INTO "money_transaction" ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","posted_by_id","posted_at","created_by_id","created_at")
-             VALUES ($1,'FEE_CHARGE','DRAFT','2026-12-15','EGP',1000,'سطر بقضية مخالفة',$2,NULL,NULL,$3,NOW())`,
-            [txId, matter.id, ownerId]
+             VALUES ($1,$2::"MoneyTransactionKind",'DRAFT','2026-12-15','EGP',1000,'اختبار نوع الحساب',$3,NULL,NULL,$4,NOW())`,
+            [txId, tc.kind, matter.id, ownerId]
           );
-          await expect(
-            c3.query(
+          await expectPgError(
+            c.query(
               `INSERT INTO "money_line" ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id","created_at")
-               VALUES ($1,$2,$3,'DEBIT',1000,'EGP',$4,$5,NOW())`,
-              [crypto.randomUUID(), txId, accountId, otherMatter.id, matterParty.id]
-            )
-          ).rejects.toThrow();
-          await c3.query('ROLLBACK').catch(() => {});
+               VALUES ($1,$2,$3,$4::"MoneyLineSide",1000,'EGP',$5,$6,NOW())`,
+              [
+                crypto.randomUUID(),
+                txId,
+                tc.accountId,
+                tc.side,
+                tc.accountId === cashAcct ? null : matter.id,
+                tc.accountId === cashAcct ? null : matterParty.id,
+              ]
+            ),
+            'P0001',
+            tc.expectedMsg
+          );
+          await c.query('ROLLBACK').catch(() => {});
         } finally {
-          c3.release();
+          c.release();
         }
       }
+
+      // Matter parity violation
+      const cParity = await pool.connect();
+      try {
+        await cParity.query('BEGIN');
+        const txId = crypto.randomUUID();
+        await cParity.query(
+          `INSERT INTO "money_transaction" ("id","kind","status","transaction_date","currency","total_amount_piastres","description","matter_id","posted_by_id","posted_at","created_by_id","created_at")
+           VALUES ($1,'FEE_CHARGE','DRAFT','2026-12-15','EGP',1000,'سطر بقضية مخالفة',$2,NULL,NULL,$3,NOW())`,
+          [txId, otherMatter.id, ownerId]
+        );
+        await expectPgError(
+          cParity.query(
+            `INSERT INTO "money_line" ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id","created_at")
+             VALUES ($1,$2,$3,'DEBIT',1000,'EGP',$4,$5,NOW())`,
+            [crypto.randomUUID(), txId, feeRecAcct, matter.id, matterParty.id]
+          ),
+          'P0001',
+          'does not match money_transaction matter_id'
+        );
+        await cParity.query('ROLLBACK').catch(() => {});
+      } finally {
+        cParity.release();
+      }
+
+      // 3. trg_assert_posted_transaction_balanced: deferred COMMIT failures for FEE_REDUCTION, FEE_PAYMENT, EXPENSE_REIMBURSEMENT, ADVANCE_TO_FEE, MIXED_RECEIPT
+      const deferredCases: Array<{
+        kind: string;
+        matterIdForTx: string | null;
+        debitAcct: string;
+        creditAcct: string;
+        expectedMsg: string;
+      }> = [
+        {
+          kind: 'FEE_ADJUSTMENT',
+          matterIdForTx: matter.id,
+          debitAcct: feeBasisAcct,
+          creditAcct: feeRecAcct,
+          expectedMsg: 'must apply allocations equal to total_amount_piastres',
+        },
+        {
+          kind: 'FEE_PAYMENT',
+          matterIdForTx: matter.id,
+          debitAcct: cashAcct,
+          creditAcct: feeRecAcct,
+          expectedMsg: 'must be fully matched by APPLY money_allocation rows',
+        },
+        {
+          kind: 'EXPENSE_REIMBURSEMENT',
+          matterIdForTx: matter.id,
+          debitAcct: cashAcct,
+          creditAcct: expRecAcct,
+          expectedMsg: 'must be fully matched by APPLY money_allocation rows',
+        },
+        {
+          kind: 'ADVANCE_TO_FEE',
+          matterIdForTx: matter.id,
+          debitAcct: advAcct,
+          creditAcct: feeRecAcct,
+          expectedMsg: 'must be fully matched by APPLY money_allocation rows',
+        },
+        {
+          kind: 'MIXED_RECEIPT',
+          matterIdForTx: null,
+          debitAcct: cashAcct,
+          creditAcct: feeRecAcct,
+          expectedMsg: 'must be fully matched by APPLY money_allocation rows',
+        },
+      ];
+
+      for (const dc of deferredCases) {
+        const txId = crypto.randomUUID();
+        const debitLineId = crypto.randomUUID();
+        const creditLineId = crypto.randomUUID();
+        const c = await pool.connect();
+        try {
+          await c.query('BEGIN');
+          await c.query(
+            `INSERT INTO "money_transaction" ("id","kind","status","transaction_date","currency","total_amount_piastres","description","reason","matter_id","posted_by_id","posted_at","created_by_id","created_at")
+             VALUES ($1,$2::"MoneyTransactionKind",'POSTED','2026-12-15','EGP',1000,'اختبار التخصيص المؤجل','سبب اختباري',$3,$4,CURRENT_TIMESTAMP,$4,NOW())`,
+            [txId, dc.kind, dc.matterIdForTx, ownerId]
+          );
+          await c.query(
+            `INSERT INTO "money_line" ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id","created_at")
+             VALUES ($1,$2,$3,'DEBIT',1000,'EGP',$4,$5,NOW())`,
+            [
+              debitLineId,
+              txId,
+              dc.debitAcct,
+              dc.debitAcct === cashAcct ? null : matter.id,
+              dc.debitAcct === cashAcct ? null : matterParty.id,
+            ]
+          );
+          await c.query(
+            `INSERT INTO "money_line" ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id","created_at")
+             VALUES ($1,$2,$3,'CREDIT',1000,'EGP',$4,$5,NOW())`,
+            [creditLineId, txId, dc.creditAcct, matter.id, matterParty.id]
+          );
+
+          // Failure must occur at COMMIT (deferred constraint trigger)
+          await expectPgError(c.query('COMMIT'), 'P0001', dc.expectedMsg);
+          await c.query('ROLLBACK').catch(() => {});
+        } finally {
+          c.release();
+        }
+
+        // Verify zero partial writes from a separate connection
+        const persistedTx = await pool.query<{ cnt: number }>(
+          `SELECT COUNT(*)::INT AS cnt FROM "money_transaction" WHERE "id" = $1`,
+          [txId]
+        );
+        expect(persistedTx.rows[0]!.cnt).toBe(0);
+        const persistedLines = await pool.query<{ cnt: number }>(
+          `SELECT COUNT(*)::INT AS cnt FROM "money_line" WHERE "transaction_id" = $1`,
+          [txId]
+        );
+        expect(persistedLines.rows[0]!.cnt).toBe(0);
+      }
+
+      const summaryAfterRollbacks = await getMatterFinanceSummary(ownerActor, matter.id);
+      expect(BigInt(summaryAfterRollbacks.feesDuePiastres)).toBe(40_000n);
+      expect(BigInt(summaryAfterRollbacks.expensesDuePiastres)).toBe(0n);
+      expect(BigInt(summaryAfterRollbacks.advanceAvailablePiastres)).toBe(25_000n);
+
+      // 4. trg_matter_party_finance_immutable: valid control + UPDATE/DELETE (finance) + DELETE (matter_authorization)
+      const opponent = await saveParty(ownerActor, {
+        kind: 'PERSON',
+        name: 'خصم قابل للحذف',
+        primaryPhone: '01099887766',
+        idempotencyKey: `trig-opp-${crypto.randomUUID()}`,
+      });
+      const unreferencedMpId = crypto.randomUUID();
+      await pool.query(
+        `INSERT INTO "matter_party" ("id","matterId","partyId","role","createdById","updatedById","createdAt","updatedAt")
+         VALUES ($1,$2,$3,'OPPONENT',$4,$4,NOW(),NOW())`,
+        [unreferencedMpId, matter.id, opponent.party.id, ownerId]
+      );
+      await pool.query(`DELETE FROM "matter_party" WHERE "id" = $1`, [unreferencedMpId]);
+
+      await expectPgError(
+        pool.query(`UPDATE "matter_party" SET "role" = 'OPPONENT' WHERE "id" = $1`, [matterParty.id]),
+        'P0001',
+        'while referenced by financial records'
+      );
+      await expectPgError(
+        pool.query(`DELETE FROM "matter_party" WHERE "id" = $1`, [matterParty.id]),
+        'P0001',
+        'while referenced by financial records'
+      );
+
+      // matter_authorization DELETE guard (without financial records)
+      const { matter: authMatter } = await openMatter(ownerActor, {
+        title: 'قضية توكيل بدون مالية',
+        kind: 'LITIGATION',
+        initialClientId: client.party.id,
+        idempotencyKey: `trig-auth-matter-${crypto.randomUUID()}`,
+      });
+      const authMp = await prisma.matterParty.findFirstOrThrow({
+        where: { matterId: authMatter.id, partyId: client.party.id },
+      });
+      const poaId = crypto.randomUUID();
+      await pool.query(
+        `INSERT INTO "power_of_attorney" ("id","partyId","poaNumberText","poaYearLabel","notarizationOffice","poaType","createdById","updatedById","createdAt","updatedAt")
+         VALUES ($1,$2,'00123','2026','مكتب توثيق القاهرة','GENERAL',$3,$3,NOW(),NOW())`,
+        [poaId, client.party.id, ownerId]
+      );
+      await pool.query(
+        `INSERT INTO "matter_authorization" ("id","matterId","powerOfAttorneyId","createdById","createdAt")
+         VALUES ($1,$2,$3,$4,NOW())`,
+        [crypto.randomUUID(), authMatter.id, poaId, ownerId]
+      );
+      await expectPgError(
+        pool.query(`DELETE FROM "matter_party" WHERE "id" = $1`, [authMp.id]),
+        'P0001',
+        'while referenced by matter_authorization'
+      );
+
+      // 5. Posted immutability (UPDATE/DELETE on POSTED money_transaction and money_line) + valid refund & reversal with exact bigint balances
+      await expectPgError(
+        pool.query(`UPDATE "money_transaction" SET "description" = 'تعديل مرفوض' WHERE "id" = $1`, [feePay1.transaction.id]),
+        'P0001',
+        'Posted money_transaction records are immutable'
+      );
+      await expectPgError(
+        pool.query(`DELETE FROM "money_transaction" WHERE "id" = $1`, [feePay1.transaction.id]),
+        'P0001',
+        'Posted money_transaction records are immutable'
+      );
+
+      const feePayLine = await pool.query<{ id: string }>(
+        `SELECT "id" FROM "money_line" WHERE "transaction_id" = $1 LIMIT 1`,
+        [feePay1.transaction.id]
+      );
+      await expectPgError(
+        pool.query(`UPDATE "money_line" SET "amount_piastres" = 999 WHERE "id" = $1`, [feePayLine.rows[0]!.id]),
+        'P0001',
+        'is append-only and immutable'
+      );
+      await expectPgError(
+        pool.query(`DELETE FROM "money_line" WHERE "id" = $1`, [feePayLine.rows[0]!.id]),
+        'P0001',
+        'is append-only and immutable'
+      );
+
+      // Valid partial refund on ADVANCE_RECEIPT (5,000 of 25,000 available)
+      await postRefund(ownerActor, {
+        kind: 'REFUND',
+        refundOfId: advRec.transaction.id,
+        transactionDate: '2026-12-15',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '5000',
+        reason: 'رد جزء من الدفعة المقدمة',
+        idempotencyKey: `trig-refund-${crypto.randomUUID()}`,
+      });
+      summary = await getMatterFinanceSummary(ownerActor, matter.id);
+      expect(BigInt(summary.advanceAvailablePiastres)).toBe(20_000n);
+
+      // Valid reversal on unallocated ADVANCE_RECEIPT (10,000 piastres)
+      const extraAdv = await receiveClientAdvance(ownerActor, {
+        kind: 'ADVANCE_RECEIPT',
+        matterId: matter.id,
+        clientMatterPartyId: matterParty.id,
+        transactionDate: '2026-12-15',
+        paymentMethod: 'CASH',
+        totalAmountPiastres: '10000',
+        idempotencyKey: `trig-adv-rev-src-${crypto.randomUUID()}`,
+      });
+      summary = await getMatterFinanceSummary(ownerActor, matter.id);
+      expect(BigInt(summary.advanceAvailablePiastres)).toBe(30_000n);
+
+      await reverseTransaction(ownerActor, {
+        transactionId: extraAdv.transaction.id,
+        transactionDate: '2026-12-15',
+        reason: 'عكس دفعة مقدمة مكررة',
+        idempotencyKey: `trig-adv-rev-${crypto.randomUUID()}`,
+      });
+      summary = await getMatterFinanceSummary(ownerActor, matter.id);
+      expect(BigInt(summary.advanceAvailablePiastres)).toBe(20_000n);
+      expect(BigInt(summary.feesDuePiastres)).toBe(40_000n);
+      expect(BigInt(summary.expensesDuePiastres)).toBe(0n);
     } finally {
       await pool.end();
     }
-  });
+  }, 120_000);
 });

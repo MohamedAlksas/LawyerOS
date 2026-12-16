@@ -63,6 +63,18 @@ function computeFallbackTaskCounts(list: TaskItemDTO[]): TaskTabCountsDTO {
   };
 }
 
+function parseTasksQueryFromSearch(search: string): { filterMode: TaskFilterMode; page: number } {
+  const sp = new URLSearchParams(search);
+  const rawFilter = sp.get('filter')?.toUpperCase();
+  const filterMode: TaskFilterMode =
+    rawFilter === 'ACTIVE' || rawFilter === 'OVERDUE' || rawFilter === 'UNDATED' || rawFilter === 'DONE'
+      ? rawFilter
+      : 'ALL';
+  const rawPage = Number.parseInt(sp.get('page') ?? '1', 10);
+  const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+  return { filterMode, page };
+}
+
 export function TasksView({
   actorId,
   initialTasks,
@@ -82,18 +94,17 @@ export function TasksView({
   const [tasks, setTasks] = useState<TaskItemDTO[]>(initialTasks);
   const [filterMode, setFilterMode] = useState<TaskFilterMode>(initialFilterMode);
   const [page, setPage] = useState<number>(initialTasksMeta?.page ?? 1);
+  const filterModeRef = useRef<TaskFilterMode>(filterMode);
+  const pageRef = useRef<number>(page);
+  useEffect(() => {
+    filterModeRef.current = filterMode;
+    pageRef.current = page;
+  }, [filterMode, page]);
   const [total, setTotal] = useState<number>(initialTasksMeta?.total ?? initialTasks.length);
   const [totalPages, setTotalPages] = useState<number>(initialTasksMeta?.totalPages ?? 1);
   const [counts, setCounts] = useState<TaskTabCountsDTO>(
     () => initialTasksMeta?.counts ?? computeFallbackTaskCounts(initialTasks)
   );
-  const prevInitialTasksRef = useRef(initialTasks);
-  useEffect(() => {
-    if (prevInitialTasksRef.current !== initialTasks) {
-      prevInitialTasksRef.current = initialTasks;
-      setTasks(initialTasks);
-    }
-  }, [initialTasks]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -245,10 +256,41 @@ export function TasksView({
     };
   }, []);
 
+  const syncTasksUrl = useCallback(
+    (nextFilter: TaskFilterMode, nextPage: number, mode: 'push' | 'replace') => {
+      if (lockedMatterId || typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      if (nextFilter === 'ALL') {
+        url.searchParams.delete('filter');
+      } else {
+        url.searchParams.set('filter', nextFilter);
+      }
+      if (nextPage <= 1) {
+        url.searchParams.delete('page');
+      } else {
+        url.searchParams.set('page', String(nextPage));
+      }
+      const nextRelativeUrl = `${url.pathname}${url.search}${url.hash}`;
+      const currentRelativeUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextRelativeUrl === currentRelativeUrl) return;
+      if (mode === 'push') {
+        window.history.pushState(null, '', nextRelativeUrl);
+      } else {
+        window.history.replaceState(null, '', nextRelativeUrl);
+      }
+    },
+    [lockedMatterId]
+  );
+
   const refreshTasks = useCallback(
-    async (opts?: { filterMode?: TaskFilterMode; page?: number; clampPage?: boolean }) => {
-      const targetFilter = opts?.filterMode ?? filterMode;
-      const targetPage = opts?.page ?? page;
+    async (opts?: {
+      filterMode?: TaskFilterMode;
+      page?: number;
+      clampPage?: boolean;
+      syncUrl?: boolean;
+    }) => {
+      const targetFilter = opts?.filterMode ?? filterModeRef.current;
+      const targetPage = opts?.page ?? pageRef.current;
       refreshAbortRef.current?.abort();
       const controller = new AbortController();
       refreshAbortRef.current = controller;
@@ -313,11 +355,17 @@ export function TasksView({
           }
         }
 
+        filterModeRef.current = targetFilter;
+        pageRef.current = pageData.page;
         setTasks(pageData.items);
         setCounts(pageData.counts);
         setTotal(pageData.total);
         setPage(pageData.page);
         setTotalPages(pageData.totalPages);
+        setFilterMode(targetFilter);
+        if (opts?.syncUrl !== false && pageData.page !== targetPage) {
+          syncTasksUrl(targetFilter, pageData.page, 'replace');
+        }
         setConflictNotice(null);
       } catch (err) {
         if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
@@ -331,19 +379,38 @@ export function TasksView({
         }
       }
     },
-    [filterMode, lockedMatterId, page]
+    [lockedMatterId, syncTasksUrl]
   );
 
+  useEffect(() => {
+    if (lockedMatterId || typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const next = parseTasksQueryFromSearch(window.location.search);
+      filterModeRef.current = next.filterMode;
+      pageRef.current = next.page;
+      setFilterMode(next.filterMode);
+      setPage(next.page);
+      void refreshTasks({ filterMode: next.filterMode, page: next.page, syncUrl: false });
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [lockedMatterId, refreshTasks]);
+
   const handleFilterChange = (nextFilter: TaskFilterMode) => {
+    filterModeRef.current = nextFilter;
+    pageRef.current = 1;
     setFilterMode(nextFilter);
     setPage(1);
+    syncTasksUrl(nextFilter, 1, 'push');
     void refreshTasks({ filterMode: nextFilter, page: 1 });
   };
 
   const handlePageChange = (nextPage: number) => {
     const bounded = Math.max(1, Math.min(totalPages, nextPage));
+    pageRef.current = bounded;
     setPage(bounded);
-    void refreshTasks({ filterMode, page: bounded });
+    syncTasksUrl(filterModeRef.current, bounded, 'push');
+    void refreshTasks({ filterMode: filterModeRef.current, page: bounded });
   };
 
   const openNewTaskModal = () => {
@@ -514,13 +581,14 @@ export function TasksView({
         setFrozenUpdateTaskId(null);
         setUpdateSessionExpired(false);
         setUpdateError(null);
-        setTasks((prev) => prev.map((t) => (t.id === res.data.id ? res.data : t)));
         setIsCreateOpen(false);
         setEditingTask(null);
         setStatusNotice('تم تحديث بيانات المهمة بنجاح.');
-        await refreshTasks();
+        await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
         onDataChanged?.();
-        router.refresh();
+        if (lockedMatterId) {
+          router.refresh();
+        }
       } catch {
         setFrozenUpdateTaskId(editingTask.id);
         setUpdateError('تعذر استلام تأكيد التعديل من الخادم. يمكنك إعادة المحاولة بنفس المفتاح دون تكرار.');
@@ -619,12 +687,13 @@ export function TasksView({
       createDraft.clear();
       setIsFrozenCreateRetry(false);
       setCreateSessionExpired(false);
-      setTasks((prev) => [res.data, ...prev.filter((t) => t.id !== res.data.id)]);
       setIsCreateOpen(false);
       setStatusNotice('تم حفظ المهمة بنجاح.');
-      await refreshTasks();
+      await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
-      router.refresh();
+      if (lockedMatterId) {
+        router.refresh();
+      }
     } catch {
       if (!createDraft.isCurrent()) return;
       setIsFrozenCreateRetry(true);
@@ -673,11 +742,12 @@ export function TasksView({
 
       pendingTaskKeysRef.current.delete(opKeyId);
       setUncertainCompleteTaskIds((prev) => prev.filter((id) => id !== task.id));
-      setTasks((prev) => prev.map((t) => (t.id === res.data.id ? res.data : t)));
       setStatusNotice('تم تسجيل إتمام المهمة (دون تغيير حالة أي موعد قانوني مرتبط).');
-      await refreshTasks();
+      await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
-      router.refresh();
+      if (lockedMatterId) {
+        router.refresh();
+      }
     } catch {
       setUncertainCompleteTaskIds((prev) => (prev.includes(task.id) ? prev : [...prev, task.id]));
       setActionError('تعذر الاتصال بالخادم لتأكيد إتمام المهمة. يمكنك إعادة المحاولة بأمان.');
@@ -725,11 +795,12 @@ export function TasksView({
       }
 
       pendingTaskKeysRef.current.delete(opKeyId);
-      setTasks((prev) => prev.map((t) => (t.id === res.data.id ? res.data : t)));
       setStatusNotice('تمت إعادة فتح المهمة بنجاح.');
-      await refreshTasks();
+      await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
-      router.refresh();
+      if (lockedMatterId) {
+        router.refresh();
+      }
     } catch {
       setActionError('تعذر الاتصال بالخادم لإعادة فتح المهمة. يمكنك إعادة المحاولة.');
     } finally {
@@ -789,13 +860,14 @@ export function TasksView({
       pendingTaskKeysRef.current.delete(opKeyId);
       setFrozenCancelRequest(null);
       setCancelSessionExpired(false);
-      setTasks((prev) => prev.map((t) => (t.id === res.data.id ? res.data : t)));
       setCancelTarget(null);
       setCancelReason('');
       setStatusNotice('تم إلغاء المهمة بنجاح.');
-      await refreshTasks();
+      await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
-      router.refresh();
+      if (lockedMatterId) {
+        router.refresh();
+      }
     } catch {
       setFrozenCancelRequest(requestPayload);
       setCancelError('تعذر تأكيد إلغاء المهمة بسبب انقطاع الاتصال. يمكنك إعادة المحاولة بنفس الطلب.');

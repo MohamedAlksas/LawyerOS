@@ -305,7 +305,9 @@ export async function requestExport(
 
   if (previewData.kind === 'MATTER_ARCHIVE_ZIP' && previewData.exceedsArchiveLimit) {
     throw new ExportValidationError(
-      'تجاوز الحجم الإجمالي للمستندات المختارة الحد الأقصى لأرشيف ZIP (200 ميجابايت). يرجى تحميل المستندات الكبيرة بشكل فردي أو تحديد مجموعة جزئية من المستندات ضمن الحد المسموح.'
+      previewData.exceedsDocumentCountLimit && !previewData.exceedsByteLimit
+        ? `تجاوز عدد المستندات المختارة الحد الأقصى لأرشيف ZIP (${previewData.maxArchiveDocuments} مستند). يرجى تحديد مجموعة جزئية من المستندات ضمن الحد المسموح أو استبعاد المستندات.`
+        : 'تجاوز الحجم الإجمالي للمستندات المختارة الحد الأقصى لأرشيف ZIP (200 ميجابايت). يرجى تحميل المستندات الكبيرة بشكل فردي أو تحديد مجموعة جزئية من المستندات ضمن الحد المسموح.'
     );
   }
 
@@ -725,6 +727,8 @@ export async function runExportWorkerTick(options?: {
     | 'beforeCommit'
     | 'afterCommitLostAck'
     | 'afterCommitLostAckAndVerifyFail';
+  _onCsvChunkRead?: (chunkIndex: number, rowsSoFar: number) => Promise<void> | void;
+  _injectCsvTransactionError?: (attempt: number) => Error | null;
 }): Promise<ExportWorkerTickResult> {
   if (isWorkerDispatchDisabled()) {
     return {
@@ -901,8 +905,18 @@ export async function runExportWorkerTick(options?: {
             now,
             documentsStorageRoot: options?.storageRoot,
             outputMode: claimedJob.format,
+            _onCsvChunkRead: options?._onCsvChunkRead,
+            _injectCsvTransactionError: options?._injectCsvTransactionError,
           }
         );
+
+        if (reportData.kind === 'MATTER_ARCHIVE_ZIP' && reportData.exceedsArchiveLimit) {
+          throw new ExportValidationError(
+            reportData.exceedsDocumentCountLimit && !reportData.exceedsByteLimit
+              ? `تجاوز عدد المستندات المختارة الحد الأقصى لأرشيف ZIP (${reportData.maxArchiveDocuments} مستند) عند إعادة التحقق.`
+              : 'تجاوز الحجم الإجمالي لأرشيف القضية الحد الأقصى المسموح به (200 ميجابايت) عند إعادة التحقق.'
+          );
+        }
 
         let bytes: Buffer;
         if (claimedJob.format === 'PDF') {

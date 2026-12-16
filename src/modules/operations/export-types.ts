@@ -46,6 +46,8 @@ const optionalCalendarDateSchema = z.preprocess(
     .optional()
 );
 
+export const MAX_MATTER_ARCHIVE_DOCUMENTS = 1000;
+
 const baseReportScopeSchema = z.object({
   reportType: z.enum(EXPORT_REPORT_TYPES),
   dateFrom: optionalCalendarDateSchema,
@@ -57,11 +59,13 @@ const baseReportScopeSchema = z.object({
   receiptId: optionalUuidSchema,
   includeFinancialDetails: z.boolean().optional().default(true),
   includeDocuments: z.boolean().optional().default(true),
+  documentsPage: z.coerce.number().int().min(1).optional(),
+  documentsPageSize: z.coerce.number().int().min(1).max(100).optional(),
   selectedDocumentIds: z.preprocess(
     (v) => (v === null || v === undefined ? undefined : v),
     z
       .array(z.string().uuid('معرف المستند غير صالح.'))
-      .max(1000, 'الحد الأقصى للمستندات المختارة هو 1000 مستند.')
+      .max(MAX_MATTER_ARCHIVE_DOCUMENTS, 'الحد الأقصى للمستندات المختارة هو 1000 مستند.')
       .optional()
   ),
 });
@@ -287,9 +291,18 @@ export interface MatterArchiveZipData {
     sizeBytes: number;
   }>;
   totalReadyDocumentsCount: number;
+  totalReadyDocumentsBytes: number;
   unavailableDocumentsCount: number;
+  documentsIntentionallyExcluded: boolean;
+  documentsAccessRestricted: boolean;
+  documentsPage: number;
+  documentsPageSize: number;
+  documentsTotalPages: number;
   estimatedDocumentsBytes: number;
+  maxArchiveDocuments: number;
   maxArchiveBytes: number;
+  exceedsDocumentCountLimit: boolean;
+  exceedsByteLimit: boolean;
   exceedsArchiveLimit: boolean;
   isPartialSelection: boolean;
   selectedDocumentIds: string[] | null;

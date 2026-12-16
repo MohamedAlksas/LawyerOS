@@ -6,7 +6,11 @@ import { authorizeDownload } from '@/modules/documents/document-service';
 import { createLocalDocumentStorage } from '@/modules/documents/document-storage';
 import type { Actor } from '@/modules/identity/types';
 import { buildCsvDocument } from './export-csv';
-import { ExportValidationError, type MatterArchiveZipData } from './export-types';
+import {
+  ExportValidationError,
+  MAX_MATTER_ARCHIVE_DOCUMENTS,
+  type MatterArchiveZipData,
+} from './export-types';
 import { renderHtmlToPdfBuffer } from './pdf-renderer';
 import { renderPrintHtmlDocument } from './print-templates';
 
@@ -75,10 +79,20 @@ export interface ZipManifest {
   generatedAtIso: string;
   nonBackupDisclaimer: string;
   coverage: {
+    coverageStatus:
+      | 'COMPLETE'
+      | 'PARTIAL_SELECTION'
+      | 'DOCUMENTS_EXCLUDED'
+      | 'INCOMPLETE_UNAVAILABLE'
+      | 'INCOMPLETE_RESTRICTED';
     isCompleteArchive: boolean;
     includedDocumentCount: number;
     totalReadyDocumentCount: number;
+    omittedReadyDocumentCount: number;
     unavailableDocumentsCount: number;
+    documentsIntentionallyExcluded: boolean;
+    documentsAccessRestricted: boolean;
+    isPartialSelection: boolean;
     selectedDocumentIds: string[] | null;
   };
   truncationWarnings?: string[];
@@ -198,6 +212,11 @@ export async function buildMatterArchiveZipBuffer(params: {
   // 4. Authorized READY documents belonging ONLY to this matter
   let docIndex = 1;
   for (const doc of data.readyDocuments) {
+    if (docIndex > MAX_MATTER_ARCHIVE_DOCUMENTS) {
+      throw new ExportValidationError(
+        `تجاوز عدد المستندات في الأرشيف الحد الأقصى المسموح به (${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند).`
+      );
+    }
     if (cumulativeBytes + doc.sizeBytes > MAX_MATTER_ARCHIVE_BYTES) {
       throw new ExportValidationError(OVERSIZED_ARCHIVE_MESSAGE_AR);
     }
@@ -210,7 +229,9 @@ export async function buildMatterArchiveZipBuffer(params: {
     try {
       // Double-verify matter scope
       if (downloaded.document.matterId !== data.summary.matter.id) {
-        continue;
+        throw new ExportValidationError(
+          'أحد المستندات لا ينتمي إلى هذه القضية ولا يمكن تضمينه في الأرشيف.'
+        );
       }
       const bytes = await downloaded.readBytes();
       const prefix = String(docIndex).padStart(3, '0');
@@ -228,6 +249,25 @@ export async function buildMatterArchiveZipBuffer(params: {
   }
 
   // 5. Manifest (strictly free of objectKeys, filesystem paths, secrets, or other matters)
+  const includedCount = docIndex - 1;
+  const omittedReadyDocumentCount = Math.max(0, data.totalReadyDocumentsCount - includedCount);
+  const isCompleteArchive =
+    !data.documentsAccessRestricted &&
+    !data.documentsIntentionallyExcluded &&
+    !data.isPartialSelection &&
+    data.unavailableDocumentsCount === 0 &&
+    omittedReadyDocumentCount === 0 &&
+    includedCount === data.totalReadyDocumentsCount;
+  const coverageStatus: ZipManifest['coverage']['coverageStatus'] = data.documentsAccessRestricted
+    ? 'INCOMPLETE_RESTRICTED'
+    : data.documentsIntentionallyExcluded
+      ? 'DOCUMENTS_EXCLUDED'
+      : data.isPartialSelection || omittedReadyDocumentCount > 0
+        ? 'PARTIAL_SELECTION'
+        : data.unavailableDocumentsCount > 0
+          ? 'INCOMPLETE_UNAVAILABLE'
+          : 'COMPLETE';
+
   const manifest: ZipManifest = {
     archiveType: 'PRIVATE_MATTER_EXPORT',
     matterId: data.summary.matter.id,
@@ -239,13 +279,15 @@ export async function buildMatterArchiveZipBuffer(params: {
     nonBackupDisclaimer:
       'أرشيف تصدير خاص للقضية — لا يُعد نسخة احتياطية كاملة للنظام.',
     coverage: {
-      isCompleteArchive:
-        !data.isPartialSelection &&
-        data.unavailableDocumentsCount === 0 &&
-        docIndex - 1 === data.totalReadyDocumentsCount,
-      includedDocumentCount: docIndex - 1,
+      coverageStatus,
+      isCompleteArchive,
+      includedDocumentCount: includedCount,
       totalReadyDocumentCount: data.totalReadyDocumentsCount,
+      omittedReadyDocumentCount,
       unavailableDocumentsCount: data.unavailableDocumentsCount,
+      documentsIntentionallyExcluded: data.documentsIntentionallyExcluded,
+      documentsAccessRestricted: data.documentsAccessRestricted,
+      isPartialSelection: data.isPartialSelection,
       selectedDocumentIds: data.selectedDocumentIds,
     },
     ...(data.summary.truncationWarnings?.length
@@ -265,5 +307,8 @@ export async function buildMatterArchiveZipBuffer(params: {
       else resolve(data);
     });
   });
+  if (zipped.byteLength > MAX_MATTER_ARCHIVE_BYTES) {
+    throw new ExportValidationError(OVERSIZED_ARCHIVE_MESSAGE_AR);
+  }
   return Buffer.from(zipped.buffer, zipped.byteOffset, zipped.byteLength);
 }

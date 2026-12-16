@@ -142,6 +142,15 @@ function generateClientIdempotencyKey(): string {
   return `exp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+const ARCHIVE_DOCS_PAGE_SIZE = 50;
+
+type SelectedArchiveDocEntry = {
+  documentId: string;
+  sizeBytes: number;
+  title: string;
+  originalFileName: string;
+};
+
 export function ReportsWorkspace({
   actorName,
   defaultWeekStart,
@@ -191,7 +200,11 @@ export function ReportsWorkspace({
   };
 
   const [preview, setPreview] = useState<ReportPreviewDTO | null>(null);
-  const [selectedArchiveDocIds, setSelectedArchiveDocIds] = useState<string[] | null>(null);
+  const [archiveDocPage, setArchiveDocPage] = useState<number>(1);
+  const [selectedArchiveDocsMap, setSelectedArchiveDocsMap] = useState<
+    Record<string, SelectedArchiveDocEntry>
+  >({});
+  const [isSubsetSelectionMode, setIsSubsetSelectionMode] = useState<boolean>(false);
   const [isPreviewLoading, setIsPreviewLoading] = useState<boolean>(false);
   const [isRequestingExport, setIsRequestingExport] = useState<boolean>(false);
   const [retryingJobIds, setRetryingJobIds] = useState<Set<string>>(() => new Set());
@@ -207,42 +220,63 @@ export function ReportsWorkspace({
     [reportType]
   );
 
+  const resetArchiveSelection = useCallback(() => {
+    setArchiveDocPage(1);
+    setSelectedArchiveDocsMap({});
+    setIsSubsetSelectionMode(false);
+  }, []);
+
   const archiveSelectionStats = useMemo(() => {
     if (reportType !== 'MATTER_ARCHIVE_ZIP' || preview?.data.kind !== 'MATTER_ARCHIVE_ZIP') {
       return null;
     }
-    const readyDocs = preview.data.readyDocuments;
-    const maxArchiveBytes = preview.data.maxArchiveBytes;
-    const activeIds =
-      selectedArchiveDocIds !== null
-        ? selectedArchiveDocIds
-        : readyDocs.map((d) => d.documentId);
-    const activeSet = new Set(activeIds);
-    const selectedBytes = readyDocs
-      .filter((d) => activeSet.has(d.documentId))
-      .reduce((sum, d) => sum + d.sizeBytes, 0);
-    const isPartialSubset =
-      selectedArchiveDocIds !== null && activeIds.length < readyDocs.length;
-    const isOversized = selectedBytes > maxArchiveBytes;
+    const data = preview.data;
+    const maxArchiveBytes = data.maxArchiveBytes;
+    const maxArchiveDocuments = data.maxArchiveDocuments;
+    const selectedEntries = Object.values(selectedArchiveDocsMap);
+    const activeIds = isSubsetSelectionMode
+      ? selectedEntries.map((d) => d.documentId)
+      : data.readyDocuments.map((d) => d.documentId);
+    const selectedCount = isSubsetSelectionMode
+      ? selectedEntries.length
+      : data.totalReadyDocumentsCount;
+    const selectedBytes = isSubsetSelectionMode
+      ? selectedEntries.reduce((sum, d) => sum + d.sizeBytes, 0)
+      : data.totalReadyDocumentsBytes;
+    const exceedsBytes = isSubsetSelectionMode
+      ? selectedBytes > maxArchiveBytes
+      : data.exceedsByteLimit || selectedBytes > maxArchiveBytes;
+    const exceedsCount = isSubsetSelectionMode
+      ? selectedCount > maxArchiveDocuments
+      : data.exceedsDocumentCountLimit || selectedCount > maxArchiveDocuments;
+    const isOversized = includeDocuments && (exceedsBytes || exceedsCount);
     const isEmptySubset =
       includeDocuments &&
-      readyDocs.length > 0 &&
-      selectedArchiveDocIds !== null &&
-      activeIds.length === 0;
+      data.totalReadyDocumentsCount > 0 &&
+      isSubsetSelectionMode &&
+      selectedCount === 0;
+    const isPartialSubset =
+      includeDocuments &&
+      isSubsetSelectionMode &&
+      selectedCount > 0 &&
+      selectedCount < data.totalReadyDocumentsCount;
 
     return {
-      readyDocs,
+      readyDocs: data.readyDocuments,
       activeIds,
-      activeSet,
+      selectedCount,
       selectedBytes,
       maxArchiveBytes,
+      maxArchiveDocuments,
+      exceedsBytes,
+      exceedsCount,
       isPartialSubset,
       isOversized,
       isEmptySubset,
     };
-  }, [reportType, preview, selectedArchiveDocIds, includeDocuments]);
+  }, [reportType, preview, selectedArchiveDocsMap, isSubsetSelectionMode, includeDocuments]);
 
-  const scopePayload = useMemo(() => {
+  const previewBaseScopePayload = useMemo(() => {
     switch (reportType) {
       case 'HEARING_LIST':
         return {
@@ -265,9 +299,6 @@ export function ReportsWorkspace({
           ...(matterId ? { matterId } : {}),
           includeFinancialDetails,
           includeDocuments,
-          ...(archiveSelectionStats?.isPartialSubset && archiveSelectionStats.activeIds.length > 0
-            ? { selectedDocumentIds: archiveSelectionStats.activeIds }
-            : {}),
         };
       case 'ADMINISTRATIVE_RECEIPT':
         return {
@@ -295,8 +326,19 @@ export function ReportsWorkspace({
     receiptId,
     includeFinancialDetails,
     includeDocuments,
-    archiveSelectionStats,
   ]);
+
+  const scopePayload = useMemo(() => {
+    if (reportType !== 'MATTER_ARCHIVE_ZIP') {
+      return previewBaseScopePayload;
+    }
+    return {
+      ...previewBaseScopePayload,
+      ...(isSubsetSelectionMode
+        ? { selectedDocumentIds: Object.keys(selectedArchiveDocsMap) }
+        : {}),
+    };
+  }, [reportType, previewBaseScopePayload, isSubsetSelectionMode, selectedArchiveDocsMap]);
 
   const scopeSignature = useMemo(() => JSON.stringify(scopePayload), [scopePayload]);
 
@@ -351,11 +393,20 @@ export function ReportsWorkspace({
     setErrorMessage(null);
     setStatusMessage(null);
     setIsPreviewLoading(true);
+    resetArchiveSelection();
     try {
+      const requestBody =
+        reportType === 'MATTER_ARCHIVE_ZIP'
+          ? {
+              ...previewBaseScopePayload,
+              documentsPage: 1,
+              documentsPageSize: ARCHIVE_DOCS_PAGE_SIZE,
+            }
+          : previewBaseScopePayload;
       const res = await fetch('/api/reports/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(scopePayload),
+        body: JSON.stringify(requestBody),
         signal: controller.signal,
       });
       const json = await res.json().catch(() => null);
@@ -369,13 +420,58 @@ export function ReportsWorkspace({
         return;
       }
       setPreview(json.preview);
-      setSelectedArchiveDocIds(null);
+      if (json.preview?.data?.kind === 'MATTER_ARCHIVE_ZIP') {
+        setArchiveDocPage(json.preview.data.documentsPage);
+      }
       setStatusMessage('تم تحديث المعاينة بنجاح.');
     } catch (err) {
       if ((err as { name?: string } | null)?.name === 'AbortError') {
         return;
       }
       setErrorMessage('تعذر الاتصال بالخادم أثناء تحميل المعاينة.');
+    } finally {
+      if (previewAbortRef.current === controller) {
+        setIsPreviewLoading(false);
+      }
+    }
+  };
+
+  const handleArchivePageChange = async (nextPage: number) => {
+    if (reportType !== 'MATTER_ARCHIVE_ZIP' || isPreviewLoading) return;
+    previewAbortRef.current?.abort();
+    const controller = new AbortController();
+    previewAbortRef.current = controller;
+    setErrorMessage(null);
+    setIsPreviewLoading(true);
+    try {
+      const res = await fetch('/api/reports/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...previewBaseScopePayload,
+          documentsPage: nextPage,
+          documentsPageSize: ARCHIVE_DOCS_PAGE_SIZE,
+        }),
+        signal: controller.signal,
+      });
+      const json = await res.json().catch(() => null);
+      if (isAuthFailureResponse(res, json?.code)) {
+        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        return;
+      }
+      if (!res.ok || !json?.success) {
+        setErrorMessage(json?.error || 'تعذر تحميل صفحة المستندات.');
+        return;
+      }
+      setPreview(json.preview);
+      if (json.preview?.data?.kind === 'MATTER_ARCHIVE_ZIP') {
+        setArchiveDocPage(json.preview.data.documentsPage);
+      }
+    } catch (err) {
+      if ((err as { name?: string } | null)?.name === 'AbortError') {
+        return;
+      }
+      setErrorMessage('تعذر الاتصال بالخادم أثناء تحميل صفحة المستندات.');
     } finally {
       if (previewAbortRef.current === controller) {
         setIsPreviewLoading(false);
@@ -556,7 +652,7 @@ export function ReportsWorkspace({
                 onClick={() => {
                   previewAbortRef.current?.abort();
                   setReportType(opt.value);
-                  setSelectedArchiveDocIds(null);
+                  resetArchiveSelection();
                   setPreview(null);
                   setErrorMessage(null);
                 }}
@@ -613,7 +709,7 @@ export function ReportsWorkspace({
                   value={matterId}
                   onChange={(e) => {
                     setMatterId(e.target.value);
-                    setSelectedArchiveDocIds(null);
+                    resetArchiveSelection();
                   }}
                   className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                 >
@@ -703,7 +799,7 @@ export function ReportsWorkspace({
                   checked={includeDocuments}
                   onChange={(e) => {
                     setIncludeDocuments(e.target.checked);
-                    setSelectedArchiveDocIds(null);
+                    resetArchiveSelection();
                   }}
                   className="w-4 h-4 accent-[#14566B]"
                 />
@@ -917,158 +1013,292 @@ export function ReportsWorkspace({
 
           {preview.data.kind === 'MATTER_ARCHIVE_ZIP' && (
             <div className="text-sm space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="font-bold text-[#172A35]">
-                  أرشيف القضية <bdi dir="ltr">{preview.data.summary.matter.fileCode}</bdi>
-                </div>
-                <div className="text-xs text-[#4D606A]">
-                  إجمالي المستندات الجاهزة: {preview.data.totalReadyDocumentsCount}
-                  {preview.data.unavailableDocumentsCount > 0 && (
-                    <span className="mr-2 text-[#7A4A00] font-semibold">
-                      • مستندات غير جاهزة أو مستبعدة: {preview.data.unavailableDocumentsCount}
-                    </span>
-                  )}
-                </div>
-              </div>
-
               {(() => {
                 const archiveData = preview.data;
                 const formatMb = (bytes: number) =>
                   `${(bytes / (1024 * 1024)).toFixed(2)} ميجابايت`;
+                const selectedCount =
+                  archiveSelectionStats?.selectedCount ?? archiveData.totalReadyDocumentsCount;
                 const selectedBytes =
-                  archiveSelectionStats?.selectedBytes ?? archiveData.estimatedDocumentsBytes;
-                const activeSet =
-                  archiveSelectionStats?.activeSet ??
-                  new Set(archiveData.readyDocuments.map((d) => d.documentId));
-                const isOversized = selectedBytes > archiveData.maxArchiveBytes;
+                  archiveSelectionStats?.selectedBytes ?? archiveData.totalReadyDocumentsBytes;
+                const isOversized = archiveSelectionStats?.isOversized ?? archiveData.exceedsArchiveLimit;
                 const isPartial = archiveSelectionStats?.isPartialSubset ?? false;
+                const canSelectAllFullMode =
+                  archiveData.totalReadyDocumentsCount <= archiveData.maxArchiveDocuments;
 
                 return (
-                  <div className="space-y-3">
-                    <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px] flex flex-wrap items-center justify-between gap-3 text-xs">
-                      <div>
-                        <span className="font-semibold text-[#172A35]">الحجم المقدر للمستندات المحددة: </span>
-                        <strong className={isOversized ? 'text-[#A4262C]' : 'text-[#14566B]'}>
-                          {formatMb(selectedBytes)}
-                        </strong>
-                        <span className="text-[#4D606A]"> (الحد الأقصى لحزمة ZIP: 200 ميجابايت)</span>
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="font-bold text-[#172A35]">
+                        أرشيف القضية <bdi dir="ltr">{archiveData.summary.matter.fileCode}</bdi>
                       </div>
-
-                      {archiveData.readyDocuments.length > 0 && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            data-testid="archive-select-all-button"
-                            onClick={() => setSelectedArchiveDocIds(null)}
-                            className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
-                          >
-                            تحديد الكل ({archiveData.readyDocuments.length})
-                          </button>
-                          <button
-                            type="button"
-                            data-testid="archive-deselect-all-button"
-                            onClick={() => setSelectedArchiveDocIds([])}
-                            className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
-                          >
-                            إلغاء التحديد
-                          </button>
-                        </div>
-                      )}
+                      <div className="text-xs text-[#4D606A] flex flex-wrap items-center gap-x-3 gap-y-1">
+                        <span>
+                          إجمالي المستندات الجاهزة: {archiveData.totalReadyDocumentsCount} (
+                          {formatMb(archiveData.totalReadyDocumentsBytes)})
+                        </span>
+                        {archiveData.unavailableDocumentsCount > 0 && (
+                          <span className="text-[#7A4A00] font-semibold">
+                            • مستندات غير جاهزة أو مستبعدة: {archiveData.unavailableDocumentsCount}
+                          </span>
+                        )}
+                        {archiveData.documentsTotalPages > 1 && (
+                          <span>
+                            • صفحة {archiveData.documentsPage} من {archiveData.documentsTotalPages}
+                          </span>
+                        )}
+                      </div>
                     </div>
 
-                    {isOversized && (
-                      <div
-                        role="alert"
-                        data-testid="archive-size-limit-alert"
-                        className="p-3 bg-red-50 border border-red-300 text-[#A4262C] rounded-[6px] text-xs font-semibold space-y-1"
-                      >
-                        <p>
-                          يتجاوز الحجم المحدد ({formatMb(selectedBytes)}) الحد الأقصى المسموح به لحزمة ZIP وهو 200 ميجابايت.
-                        </p>
-                        <p>
-                          يرجى تقليص عدد المستندات المحددة لتكون دون 200 ميجابايت، أو تحميل الملفات الكبيرة بشكل فردي من الروابط أدناه.
-                        </p>
-                      </div>
-                    )}
+                    {archiveData.documentsIntentionallyExcluded &&
+                      archiveData.totalReadyDocumentsCount > 0 && (
+                        <div
+                          role="status"
+                          data-testid="archive-documents-excluded-notice"
+                          className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
+                        >
+                          تم استبعاد قائمة المستندات عمداً (0 من أصل{' '}
+                          {archiveData.totalReadyDocumentsCount} مستندات جاهزة). حزمة ZIP الناتجة
+                          ليست أرشيفاً كاملاً للمستندات.
+                        </div>
+                      )}
 
-                    {isPartial && !isOversized && (
-                      <div
-                        role="status"
-                        data-testid="archive-partial-coverage-notice"
-                        className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
-                      >
-                        تغطية جزئية: سيتم تضمين {activeSet.size} مستنداً فقط من أصل {archiveData.totalReadyDocumentsCount} مستندات جاهزة داخل حزمة ZIP.
-                      </div>
-                    )}
+                    <div className="space-y-3">
+                      <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px] flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="space-y-1">
+                          <div>
+                            <span className="font-semibold text-[#172A35]">
+                              المحدد للتصدير:{' '}
+                            </span>
+                            <strong className={isOversized ? 'text-[#A4262C]' : 'text-[#14566B]'}>
+                              {selectedCount} من {archiveData.totalReadyDocumentsCount} مستند —{' '}
+                              {formatMb(selectedBytes)}
+                            </strong>
+                          </div>
+                          <div className="text-[#4D606A]">
+                            الحد الأقصى لحزمة ZIP: 200 ميجابايت و{archiveData.maxArchiveDocuments}{' '}
+                            مستند
+                          </div>
+                        </div>
 
-                    {archiveSelectionStats?.isEmptySubset && (
-                      <div
-                        role="alert"
-                        className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
-                      >
-                        لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو ألغِ خيار «تضمين قائمة المستندات».
-                      </div>
-                    )}
-
-                    {archiveData.readyDocuments.length === 0 ? (
-                      <p className="text-xs text-[#4D606A]">لا توجد مستندات جاهزة للتضمين في الحزمة.</p>
-                    ) : (
-                      <ul className="space-y-2" aria-label="قائمة المستندات الجاهزة في الأرشيف">
-                        {archiveData.readyDocuments.map((doc) => {
-                          const isChecked = activeSet.has(doc.documentId);
-                          const downloadHref = `/api/documents/${encodeURIComponent(
-                            doc.documentId
-                          )}/content?versionId=${encodeURIComponent(doc.versionId)}&disposition=attachment`;
-                          return (
-                            <li
-                              key={doc.documentId}
-                              data-testid={`archive-doc-row-${doc.documentId}`}
-                              className="p-3 border border-[#D5DFE3] rounded-[6px] flex flex-wrap items-center justify-between gap-3 bg-[#FAFBFB]"
+                        {archiveData.readyDocuments.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              data-testid="archive-select-all-button"
+                              disabled={!canSelectAllFullMode}
+                              onClick={() => {
+                                setIsSubsetSelectionMode(false);
+                                setSelectedArchiveDocsMap({});
+                              }}
+                              className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                             >
-                              <label className="inline-flex items-center gap-2.5 min-h-[44px] cursor-pointer min-w-0 flex-1">
-                                <input
-                                  type="checkbox"
-                                  data-testid={`archive-doc-checkbox-${doc.documentId}`}
-                                  checked={isChecked}
-                                  onChange={(e) => {
-                                    const checked = e.target.checked;
-                                    setSelectedArchiveDocIds((prev) => {
-                                      const base =
-                                        prev ?? archiveData.readyDocuments.map((d) => d.documentId);
-                                      const nextSet = new Set(base);
-                                      if (checked) {
-                                        nextSet.add(doc.documentId);
-                                      } else {
-                                        nextSet.delete(doc.documentId);
-                                      }
-                                      return Array.from(nextSet);
-                                    });
-                                  }}
-                                  className="w-4 h-4 accent-[#14566B] shrink-0"
-                                />
-                                <div className="min-w-0">
-                                  <div className="font-semibold text-[#172A35] text-sm [overflow-wrap:anywhere]">
-                                    {doc.title}
-                                  </div>
-                                  <div className="text-xs text-[#4D606A]">
-                                    <bdi dir="ltr">{doc.originalFileName}</bdi> • {formatMb(doc.sizeBytes)}
-                                  </div>
-                                </div>
-                              </label>
+                              تحديد الكل ({archiveData.totalReadyDocumentsCount})
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="archive-select-page-button"
+                              onClick={() => {
+                                setIsSubsetSelectionMode(true);
+                                setSelectedArchiveDocsMap((prev) => {
+                                  const next = { ...prev };
+                                  for (const doc of archiveData.readyDocuments) {
+                                    next[doc.documentId] = {
+                                      documentId: doc.documentId,
+                                      sizeBytes: doc.sizeBytes,
+                                      title: doc.title,
+                                      originalFileName: doc.originalFileName,
+                                    };
+                                  }
+                                  return next;
+                                });
+                              }}
+                              className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                            >
+                              تحديد مستندات هذه الصفحة ({archiveData.readyDocuments.length})
+                            </button>
+                            <button
+                              type="button"
+                              data-testid="archive-deselect-all-button"
+                              onClick={() => {
+                                setIsSubsetSelectionMode(true);
+                                setSelectedArchiveDocsMap({});
+                              }}
+                              className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                            >
+                              إلغاء التحديد — اختيار يدوي
+                            </button>
+                          </div>
+                        )}
+                      </div>
 
-                              <a
-                                href={downloadHref}
-                                data-testid={`archive-doc-download-${doc.documentId}`}
-                                className="px-3 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#14566B] min-h-[44px] inline-flex items-center justify-center shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
-                              >
-                                تحميل فردي
-                              </a>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    )}
-                  </div>
+                      {isOversized && (
+                        <div
+                          role="alert"
+                          data-testid="archive-size-limit-alert"
+                          className="p-3 bg-red-50 border border-red-300 text-[#A4262C] rounded-[6px] text-xs font-semibold space-y-1"
+                        >
+                          <p>
+                            يتجاوز النطاق المحدد ({selectedCount} مستنداً —{' '}
+                            {formatMb(selectedBytes)}) الحد الأقصى المسموح به لحزمة ZIP (200
+                            ميجابايت أو {archiveData.maxArchiveDocuments} مستند).
+                          </p>
+                          <p>
+                            للمتابعة، استخدم «إلغاء التحديد — اختيار يدوي» أو «تحديد مستندات هذه
+                            الصفحة» لاختيار مجموعة فرعية عبر الصفحات ضمن الحدود، أو حمّل الملفات
+                            الكبيرة بشكل فردي من الروابط أدناه.
+                          </p>
+                        </div>
+                      )}
+
+                      {isPartial && !isOversized && (
+                        <div
+                          role="status"
+                          data-testid="archive-partial-coverage-notice"
+                          className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
+                        >
+                          تغطية جزئية: سيتم تضمين {selectedCount} مستنداً فقط من أصل{' '}
+                          {archiveData.totalReadyDocumentsCount} مستندات جاهزة داخل حزمة ZIP.
+                        </div>
+                      )}
+
+                      {archiveSelectionStats?.isEmptySubset && (
+                        <div
+                          role="alert"
+                          className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
+                        >
+                          لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو
+                          ألغِ خيار «تضمين قائمة المستندات».
+                        </div>
+                      )}
+
+                      {archiveData.readyDocuments.length === 0 ? (
+                        <p className="text-xs text-[#4D606A]">
+                          {archiveData.documentsIntentionallyExcluded
+                            ? 'تم استبعاد المستندات من المعاينة.'
+                            : 'لا توجد مستندات جاهزة للتضمين في الحزمة.'}
+                        </p>
+                      ) : (
+                        <>
+                          <ul
+                            className="space-y-2"
+                            aria-label="قائمة المستندات الجاهزة في الأرشيف"
+                          >
+                            {archiveData.readyDocuments.map((doc) => {
+                              const isChecked = isSubsetSelectionMode
+                                ? Boolean(selectedArchiveDocsMap[doc.documentId])
+                                : true;
+                              const downloadHref = `/api/documents/${encodeURIComponent(
+                                doc.documentId
+                              )}/content?versionId=${encodeURIComponent(doc.versionId)}&disposition=attachment`;
+                              return (
+                                <li
+                                  key={doc.documentId}
+                                  data-testid={`archive-doc-row-${doc.documentId}`}
+                                  className="p-3 border border-[#D5DFE3] rounded-[6px] flex flex-wrap items-center justify-between gap-3 bg-[#FAFBFB]"
+                                >
+                                  <label className="inline-flex items-center gap-2.5 min-h-[44px] cursor-pointer min-w-0 flex-1">
+                                    <input
+                                      type="checkbox"
+                                      data-testid={`archive-doc-checkbox-${doc.documentId}`}
+                                      checked={isChecked}
+                                      onChange={(e) => {
+                                        const checked = e.target.checked;
+                                        if (!isSubsetSelectionMode) {
+                                          setIsSubsetSelectionMode(true);
+                                          const next: Record<string, SelectedArchiveDocEntry> = {};
+                                          for (const item of archiveData.readyDocuments) {
+                                            if (item.documentId === doc.documentId && !checked) {
+                                              continue;
+                                            }
+                                            next[item.documentId] = {
+                                              documentId: item.documentId,
+                                              sizeBytes: item.sizeBytes,
+                                              title: item.title,
+                                              originalFileName: item.originalFileName,
+                                            };
+                                          }
+                                          setSelectedArchiveDocsMap(next);
+                                          return;
+                                        }
+                                        setSelectedArchiveDocsMap((prev) => {
+                                          const next = { ...prev };
+                                          if (checked) {
+                                            next[doc.documentId] = {
+                                              documentId: doc.documentId,
+                                              sizeBytes: doc.sizeBytes,
+                                              title: doc.title,
+                                              originalFileName: doc.originalFileName,
+                                            };
+                                          } else {
+                                            delete next[doc.documentId];
+                                          }
+                                          return next;
+                                        });
+                                      }}
+                                      className="w-4 h-4 accent-[#14566B] shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="font-semibold text-[#172A35] text-sm [overflow-wrap:anywhere]">
+                                        {doc.title}
+                                      </div>
+                                      <div className="text-xs text-[#4D606A]">
+                                        <bdi dir="ltr">{doc.originalFileName}</bdi> •{' '}
+                                        {formatMb(doc.sizeBytes)}
+                                      </div>
+                                    </div>
+                                  </label>
+
+                                  <a
+                                    href={downloadHref}
+                                    data-testid={`archive-doc-download-${doc.documentId}`}
+                                    className="px-3 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#14566B] min-h-[44px] inline-flex items-center justify-center shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                                  >
+                                    تحميل فردي
+                                  </a>
+                                </li>
+                              );
+                            })}
+                          </ul>
+
+                          {archiveData.documentsTotalPages > 1 && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#D5DFE3] text-xs">
+                              <span className="text-[#4D606A]">
+                                صفحة {archiveDocPage} من {archiveData.documentsTotalPages}
+                              </span>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  data-testid="archive-docs-prev-page"
+                                  disabled={archiveData.documentsPage <= 1 || isPreviewLoading}
+                                  onClick={() =>
+                                    void handleArchivePageChange(archiveData.documentsPage - 1)
+                                  }
+                                  className="px-3 py-1.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                                >
+                                  السابق
+                                </button>
+                                <button
+                                  type="button"
+                                  data-testid="archive-docs-next-page"
+                                  disabled={
+                                    archiveData.documentsPage >= archiveData.documentsTotalPages ||
+                                    isPreviewLoading
+                                  }
+                                  onClick={() =>
+                                    void handleArchivePageChange(archiveData.documentsPage + 1)
+                                  }
+                                  className="px-3 py-1.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                                >
+                                  التالي
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  </>
                 );
               })()}
             </div>

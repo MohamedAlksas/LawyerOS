@@ -93,6 +93,18 @@ function computeFallbackDeadlineCounts(list: DeadlineDTO[]): DeadlineTabCountsDT
   };
 }
 
+function parseDeadlinesQueryFromSearch(search: string): { tab: DeadlineTab; page: number } {
+  const sp = new URLSearchParams(search);
+  const rawTab = sp.get('tab')?.toUpperCase();
+  const tab: DeadlineTab =
+    rawTab === 'DRAFT' || rawTab === 'CONFIRMED' || rawTab === 'OVERDUE' || rawTab === 'CLOSED'
+      ? rawTab
+      : 'ALL';
+  const rawPage = Number.parseInt(sp.get('page') ?? '1', 10);
+  const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+  return { tab, page };
+}
+
 export function DeadlinesView({
   actorId,
   initialDeadlines,
@@ -131,18 +143,17 @@ export function DeadlinesView({
   const [deadlines, setDeadlines] = useState<DeadlineDTO[]>(initialDeadlines);
   const [activeTab, setActiveTab] = useState<DeadlineTab>(initialTab);
   const [page, setPage] = useState<number>(initialDeadlinesMeta?.page ?? 1);
+  const activeTabRef = useRef<DeadlineTab>(activeTab);
+  const pageRef = useRef<number>(page);
+  useEffect(() => {
+    activeTabRef.current = activeTab;
+    pageRef.current = page;
+  }, [activeTab, page]);
   const [total, setTotal] = useState<number>(initialDeadlinesMeta?.total ?? initialDeadlines.length);
   const [totalPages, setTotalPages] = useState<number>(initialDeadlinesMeta?.totalPages ?? 1);
   const [counts, setCounts] = useState<DeadlineTabCountsDTO>(
     () => initialDeadlinesMeta?.counts ?? computeFallbackDeadlineCounts(initialDeadlines)
   );
-  const prevInitialDeadlinesRef = useRef(initialDeadlines);
-  useEffect(() => {
-    if (prevInitialDeadlinesRef.current !== initialDeadlines) {
-      prevInitialDeadlinesRef.current = initialDeadlines;
-      setDeadlines(initialDeadlines);
-    }
-  }, [initialDeadlines]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -444,6 +455,40 @@ export function DeadlinesView({
 
   useLeaveGuard(anyDirty, anyBusy);
 
+  const syncDeadlinesUrl = useCallback(
+    (
+      nextTab: DeadlineTab,
+      nextPage: number,
+      mode: 'push' | 'replace',
+      opts?: { keepReview?: boolean }
+    ) => {
+      if (lockedMatterId || typeof window === 'undefined') return;
+      const url = new URL(window.location.href);
+      if (nextTab === 'ALL') {
+        url.searchParams.delete('tab');
+      } else {
+        url.searchParams.set('tab', nextTab);
+      }
+      if (nextPage <= 1) {
+        url.searchParams.delete('page');
+      } else {
+        url.searchParams.set('page', String(nextPage));
+      }
+      if (!opts?.keepReview) {
+        url.searchParams.delete('review');
+      }
+      const nextRelativeUrl = `${url.pathname}${url.search}${url.hash}`;
+      const currentRelativeUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
+      if (nextRelativeUrl === currentRelativeUrl) return;
+      if (mode === 'push') {
+        window.history.pushState(null, '', nextRelativeUrl);
+      } else {
+        window.history.replaceState(null, '', nextRelativeUrl);
+      }
+    },
+    [lockedMatterId]
+  );
+
   const closeDraftModal = useCallback(() => {
     if (isSubmittingDraftModal) return;
     setIsDraftModalOpen(false);
@@ -452,7 +497,8 @@ export function DeadlinesView({
     }
     setDraftConflictError(null);
     setDraftFieldErrors({});
-  }, [isSubmittingDraftModal]);
+    syncDeadlinesUrl(activeTabRef.current, pageRef.current, 'replace', { keepReview: false });
+  }, [isSubmittingDraftModal, syncDeadlinesUrl]);
 
   const closeChangeDateModal = useCallback(() => {
     if (isSubmittingDateChange) return;
@@ -495,9 +541,9 @@ export function DeadlinesView({
   }, []);
 
   const refreshDeadlines = useCallback(
-    async (opts?: { tab?: DeadlineTab; page?: number; clampPage?: boolean }) => {
-      const targetTab = opts?.tab ?? activeTab;
-      const targetPage = opts?.page ?? page;
+    async (opts?: { tab?: DeadlineTab; page?: number; clampPage?: boolean; syncUrl?: boolean }) => {
+      const targetTab = opts?.tab ?? activeTabRef.current;
+      const targetPage = opts?.page ?? pageRef.current;
       refreshAbortRef.current?.abort();
       const controller = new AbortController();
       refreshAbortRef.current = controller;
@@ -562,11 +608,17 @@ export function DeadlinesView({
           }
         }
 
+        activeTabRef.current = targetTab;
+        pageRef.current = pageData.page;
         setDeadlines(pageData.items);
         setCounts(pageData.counts);
         setTotal(pageData.total);
         setPage(pageData.page);
         setTotalPages(pageData.totalPages);
+        setActiveTab(targetTab);
+        if (opts?.syncUrl !== false && pageData.page !== targetPage) {
+          syncDeadlinesUrl(targetTab, pageData.page, 'replace');
+        }
         setFetchedDocsByMatter({});
         setDocsLoadErrorByMatter({});
         setDocsFetchNonce((n) => n + 1);
@@ -586,19 +638,38 @@ export function DeadlinesView({
         }
       }
     },
-    [activeTab, lockedMatterId, page]
+    [lockedMatterId, syncDeadlinesUrl]
   );
 
+  useEffect(() => {
+    if (lockedMatterId || typeof window === 'undefined') return;
+    const handlePopState = () => {
+      const next = parseDeadlinesQueryFromSearch(window.location.search);
+      activeTabRef.current = next.tab;
+      pageRef.current = next.page;
+      setActiveTab(next.tab);
+      setPage(next.page);
+      void refreshDeadlines({ tab: next.tab, page: next.page, syncUrl: false });
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, [lockedMatterId, refreshDeadlines]);
+
   const handleTabChange = (nextTab: DeadlineTab) => {
+    activeTabRef.current = nextTab;
+    pageRef.current = 1;
     setActiveTab(nextTab);
     setPage(1);
+    syncDeadlinesUrl(nextTab, 1, 'push');
     void refreshDeadlines({ tab: nextTab, page: 1 });
   };
 
   const handlePageChange = (nextPage: number) => {
     const bounded = Math.max(1, Math.min(totalPages, nextPage));
+    pageRef.current = bounded;
     setPage(bounded);
-    void refreshDeadlines({ tab: activeTab, page: bounded });
+    syncDeadlinesUrl(activeTabRef.current, bounded, 'push');
+    void refreshDeadlines({ tab: activeTabRef.current, page: bounded });
   };
 
   useEffect(() => {
@@ -1052,7 +1123,6 @@ export function DeadlinesView({
       setIsFrozenDraftRetry(false);
       setFrozenDraftKind(null);
       setDraftSessionExpired(false);
-      upsertDeadline(res.data);
       setIsDraftModalOpen(false);
       setEditingDeadline(null);
       setStatusNotice(
@@ -1060,8 +1130,12 @@ export function DeadlinesView({
           ? 'تمت مراجعة الموعد القانوني واعتماده وتسجيله في سجل التدقيق.'
           : 'تم حفظ مسودة الموعد القانوني (تحتاج مراجعة واعتماداً قبل التأكيد).'
       );
+      syncDeadlinesUrl(activeTabRef.current, pageRef.current, 'replace', { keepReview: false });
+      await refreshDeadlines({ tab: activeTabRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
-      router.refresh();
+      if (lockedMatterId) {
+        router.refresh();
+      }
     } catch {
       setIsFrozenDraftRetry(true);
       setDraftFormError('تعذر تأكيد الحفظ من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
@@ -1382,11 +1456,13 @@ export function DeadlinesView({
       pendingDateOpRef.current = undefined;
       changeDateDraft.clear();
       setIsFrozenDateRetry(false);
-      upsertDeadline(res.data);
       setChangeDateTarget(null);
       setStatusNotice('تم تعديل التاريخ وإعادة الموعد إلى حالة «مسودة تحتاج مراجعة» مع إلغاء التذكيرات السابقة.');
+      await refreshDeadlines({ tab: activeTabRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
-      router.refresh();
+      if (lockedMatterId) {
+        router.refresh();
+      }
     } catch {
       setIsFrozenDateRetry(true);
       setDateChangeError('تعذر استلام تأكيد التعديل من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
@@ -1509,11 +1585,13 @@ export function DeadlinesView({
       pendingCompleteOpRef.current = undefined;
       completeDraft.clear();
       setIsFrozenCompleteRetry(false);
-      upsertDeadline(res.data);
       setCompleteTarget(null);
       setStatusNotice('تم توثيق إتمام الموعد القانوني وإغلاق تذكيراته المجدولة.');
+      await refreshDeadlines({ tab: activeTabRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
-      router.refresh();
+      if (lockedMatterId) {
+        router.refresh();
+      }
     } catch {
       setIsFrozenCompleteRetry(true);
       setCompleteError('تعذر استلام تأكيد الإتمام من الخادم. يمكنك إعادة المحاولة بنفس المفتاح.');
@@ -1608,12 +1686,14 @@ export function DeadlinesView({
 
       setFrozenCancelRequest(null);
       setCancelSessionExpired(false);
-      upsertDeadline(res.data);
       setCancelTarget(null);
       setCancelReason('');
       setStatusNotice('تم إلغاء الموعد القانوني وإلغاء تذكيراته المجدولة.');
+      await refreshDeadlines({ tab: activeTabRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
-      router.refresh();
+      if (lockedMatterId) {
+        router.refresh();
+      }
     } catch {
       setFrozenCancelRequest(requestToSend);
       setCancelError('تعذر تأكيد الإلغاء بسبب انقطاع الاتصال. يمكنك إعادة المحاولة بنفس المفتاح.');

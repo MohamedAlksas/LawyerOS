@@ -35,10 +35,12 @@ import {
   type AuthorizedReportData,
   type ClientStatementReportData,
   type ExportFormat,
+  ExportRenderError,
   type ExportReportType,
   ExportValidationError,
   type HearingListReportData,
   type HearingListRowDTO,
+  MAX_MATTER_ARCHIVE_DOCUMENTS,
   type MatterArchiveZipData,
   type MatterSummaryReportData,
   type PreviewReportInput,
@@ -111,6 +113,8 @@ export async function buildAuthorizedReportData(
     documentsStorageRoot?: string;
     outputMode?: 'PREVIEW' | 'PDF' | 'CSV' | 'ZIP';
     maxCsvRows?: number;
+    _onCsvChunkRead?: (chunkIndex: number, rowsSoFar: number) => Promise<void> | void;
+    _injectCsvTransactionError?: (attempt: number) => Error | null;
   }
 ): Promise<AuthorizedReportData> {
   assertAuthorized(actor, 'EXPORT_DATA');
@@ -202,7 +206,11 @@ export async function buildAuthorizedReportData(
     let totalRowCount = 0;
 
     if (options?.outputMode === 'CSV') {
-      const readAllCsvHearings = async (db: PrismaClient | Prisma.TransactionClient) => {
+      if (typeof prisma.$transaction !== 'function') {
+        throw new ExportRenderError('تعذر بدء معاملة قراءة متسقة لتصدير كشف الجلسات.');
+      }
+
+      const readAllCsvHearings = async (db: Prisma.TransactionClient) => {
         const count = await db.hearing.count({ where: hearingWhere });
         if (count > maxCsvRows) {
           throw new ExportValidationError(
@@ -211,6 +219,7 @@ export async function buildAuthorizedReportData(
         }
         const CHUNK_SIZE = 500;
         const collected: HearingRow[] = [];
+        let chunkIndex = 0;
         for (let offset = 0; offset < count; offset += CHUNK_SIZE) {
           const chunk = await db.hearing.findMany({
             where: hearingWhere,
@@ -220,27 +229,51 @@ export async function buildAuthorizedReportData(
             include: hearingInclude,
           });
           collected.push(...chunk);
+          await options?._onCsvChunkRead?.(chunkIndex, collected.length);
+          chunkIndex++;
           if (chunk.length < CHUNK_SIZE) break;
+        }
+        if (collected.length !== count || new Set(collected.map((h) => h.id)).size !== count) {
+          throw new ExportRenderError('تعارضت بيانات الجلسات أثناء القراءة المتسقة. يرجى إعادة المحاولة.');
         }
         return { collected, count };
       };
 
-      let csvResult: { collected: HearingRow[]; count: number };
-      if (typeof prisma.$transaction === 'function') {
+      const isTransientCsvTxError = (err: unknown): boolean => {
+        if (!err || typeof err !== 'object') return false;
+        const code = (err as { code?: unknown }).code;
+        if (code === 'P2034' || code === '40001' || code === '40P01') {
+          return true;
+        }
+        const metaCode = (err as { meta?: { code?: unknown } }).meta?.code;
+        return metaCode === '40001' || metaCode === '40P01';
+      };
+
+      let csvResult: { collected: HearingRow[]; count: number } | undefined;
+      const MAX_CSV_TX_ATTEMPTS = 3;
+      for (let attempt = 1; attempt <= MAX_CSV_TX_ATTEMPTS; attempt++) {
         try {
           csvResult = await prisma.$transaction(
-            async (tx) => readAllCsvHearings(tx),
-            { isolationLevel: 'RepeatableRead' }
+            async (tx) => {
+              const injected = options?._injectCsvTransactionError?.(attempt);
+              if (injected) {
+                throw injected;
+              }
+              return readAllCsvHearings(tx);
+            },
+            { isolationLevel: 'RepeatableRead', timeout: 60_000 }
           );
+          break;
         } catch (err) {
-          if (err instanceof ExportValidationError) {
-            throw err;
+          if (attempt < MAX_CSV_TX_ATTEMPTS && isTransientCsvTxError(err)) {
+            continue;
           }
-          // Fallback for mock Prisma clients that do not support isolationLevel option
-          csvResult = await readAllCsvHearings(prisma);
+          throw err;
         }
-      } else {
-        csvResult = await readAllCsvHearings(prisma);
+      }
+
+      if (!csvResult) {
+        throw new ExportRenderError('تعذر إتمام القراءة المتسقة لكشف الجلسات.');
       }
 
       hearings = csvResult.collected;
@@ -459,61 +492,251 @@ export async function buildAuthorizedReportData(
       return summaryData;
     }
 
-    const allReadyDocuments = documents
-      .filter(
-        (doc) =>
-          doc.matterId === matterId &&
-          doc.currentVersion &&
-          doc.currentVersion.uploadStatus === 'READY' &&
-          (doc.currentVersion.scanStatus === 'CLEAN' ||
-            doc.currentVersion.scanStatus === 'NOT_SCANNED_POLICY')
-      )
-      .map((doc) => ({
-        documentId: doc.id,
-        versionId: doc.currentVersion!.id,
-        title: doc.title,
-        originalFileName: doc.currentVersion!.originalFilename,
-        mimeType: doc.currentVersion!.detectedMime ?? 'application/octet-stream',
-        sizeBytes: doc.currentVersion!.sizeBytes,
-      }));
+    const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
+    const requestedPageSize = input.documentsPageSize ?? 50;
+    const requestedPage = input.documentsPage ?? 1;
 
-    const unavailableDocumentsCount = Math.max(0, documents.length - allReadyDocuments.length);
+    if (!canReadDocuments) {
+      if (input.includeDocuments !== false) {
+        assertAuthorized(actor, 'READ_DOCUMENTS');
+      }
+      if (input.selectedDocumentIds && input.selectedDocumentIds.length > 0) {
+        throw new ExportValidationError('لا يمكن تحديد مستندات مع تفعيل خيار استبعاد المستندات من الأرشيف.');
+      }
 
-    let readyDocuments = allReadyDocuments;
+      return {
+        kind: 'MATTER_ARCHIVE_ZIP',
+        meta: {
+          ...baseMeta,
+          filterSummary: `أرشيف القضية: ${matter.fileCode} (بدون المستندات)`,
+        },
+        summary: summaryData,
+        readyDocuments: [],
+        totalReadyDocumentsCount: 0,
+        totalReadyDocumentsBytes: 0,
+        unavailableDocumentsCount: 0,
+        documentsIntentionallyExcluded: true,
+        documentsAccessRestricted: true,
+        documentsPage: 1,
+        documentsPageSize: requestedPageSize,
+        documentsTotalPages: 1,
+        estimatedDocumentsBytes: 0,
+        maxArchiveDocuments: MAX_MATTER_ARCHIVE_DOCUMENTS,
+        maxArchiveBytes: MAX_MATTER_ARCHIVE_BYTES,
+        exceedsDocumentCountLimit: false,
+        exceedsByteLimit: false,
+        exceedsArchiveLimit: false,
+        isPartialSelection: false,
+        selectedDocumentIds: null,
+      } satisfies MatterArchiveZipData;
+    }
+
+    const readyDocWhere: Prisma.DocumentWhereInput = {
+      matterId,
+      archivedAt: null,
+      currentVersionId: { not: null },
+      currentVersion: {
+        uploadStatus: 'READY',
+        scanStatus: { in: ['CLEAN', 'NOT_SCANNED_POLICY'] },
+      },
+    };
+    const nonArchivedDocWhere: Prisma.DocumentWhereInput = {
+      matterId,
+      archivedAt: null,
+    };
+
+    const [totalReadyDocumentsCount, totalNonArchivedDocsCount, readyBytesAgg] = await Promise.all([
+      prisma.document.count({ where: readyDocWhere }),
+      prisma.document.count({ where: nonArchivedDocWhere }),
+      prisma.documentVersion.aggregate({
+        _sum: { sizeBytes: true },
+        where: {
+          currentForDocument: {
+            matterId,
+            archivedAt: null,
+          },
+          uploadStatus: 'READY',
+          scanStatus: { in: ['CLEAN', 'NOT_SCANNED_POLICY'] },
+        },
+      }),
+    ]);
+
+    const totalReadyDocumentsBytes = readyBytesAgg._sum.sizeBytes ?? 0;
+    const unavailableDocumentsCount = Math.max(
+      0,
+      totalNonArchivedDocsCount - totalReadyDocumentsCount
+    );
+    const documentsTotalPages = Math.max(1, Math.ceil(totalReadyDocumentsCount / requestedPageSize));
+    const documentsPage = Math.min(requestedPage, documentsTotalPages);
+
+    if (input.includeDocuments === false) {
+      if (input.selectedDocumentIds && input.selectedDocumentIds.length > 0) {
+        throw new ExportValidationError('لا يمكن تحديد مستندات مع تفعيل خيار استبعاد المستندات من الأرشيف.');
+      }
+
+      return {
+        kind: 'MATTER_ARCHIVE_ZIP',
+        meta: {
+          ...baseMeta,
+          filterSummary: `أرشيف القضية: ${matter.fileCode} (بدون المستندات)`,
+        },
+        summary: summaryData,
+        readyDocuments: [],
+        totalReadyDocumentsCount,
+        totalReadyDocumentsBytes,
+        unavailableDocumentsCount,
+        documentsIntentionallyExcluded: true,
+        documentsAccessRestricted: false,
+        documentsPage,
+        documentsPageSize: requestedPageSize,
+        documentsTotalPages,
+        estimatedDocumentsBytes: 0,
+        maxArchiveDocuments: MAX_MATTER_ARCHIVE_DOCUMENTS,
+        maxArchiveBytes: MAX_MATTER_ARCHIVE_BYTES,
+        exceedsDocumentCountLimit: false,
+        exceedsByteLimit: false,
+        exceedsArchiveLimit: false,
+        isPartialSelection: false,
+        selectedDocumentIds: null,
+      } satisfies MatterArchiveZipData;
+    }
+
+    const archiveDocSelect = {
+      id: true,
+      title: true,
+      currentVersion: {
+        select: {
+          id: true,
+          originalFilename: true,
+          detectedMime: true,
+          sizeBytes: true,
+        },
+      },
+    } as const;
+
+    const mapArchiveDoc = (doc: {
+      id: string;
+      title: string;
+      currentVersion: {
+        id: string;
+        originalFilename: string;
+        detectedMime: string | null;
+        sizeBytes: number;
+      } | null;
+    }) => ({
+      documentId: doc.id,
+      versionId: doc.currentVersion!.id,
+      title: doc.title,
+      originalFileName: doc.currentVersion!.originalFilename,
+      mimeType: doc.currentVersion!.detectedMime ?? 'application/octet-stream',
+      sizeBytes: doc.currentVersion!.sizeBytes,
+    });
+
+    let readyDocuments: MatterArchiveZipData['readyDocuments'] = [];
     let isPartialSelection = false;
     let selectedDocumentIds: string[] | null = null;
+    let estimatedDocumentsBytes = 0;
+    let exceedsDocumentCountLimit = false;
+    let exceedsByteLimit = false;
 
     if (input.selectedDocumentIds !== undefined) {
       const dedupedIds = Array.from(new Set(input.selectedDocumentIds));
-      const readyById = new Map(allReadyDocuments.map((d) => [d.documentId, d]));
-      const invalidIds = dedupedIds.filter((id) => !readyById.has(id));
-      if (invalidIds.length > 0) {
+      if (dedupedIds.length > MAX_MATTER_ARCHIVE_DOCUMENTS) {
+        throw new ExportValidationError(
+          `الحد الأقصى للمستندات المختارة هو ${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند.`
+        );
+      }
+
+      const matchedDocsRaw =
+        dedupedIds.length > 0
+          ? await prisma.document.findMany({
+              where: {
+                ...readyDocWhere,
+                id: { in: dedupedIds },
+              },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              select: archiveDocSelect,
+            })
+          : [];
+
+      if (matchedDocsRaw.length !== dedupedIds.length) {
         throw new ExportValidationError(
           'بعض المستندات المحددة غير موجودة في هذه القضية أو غير جاهزة للتصدير.'
         );
       }
-      readyDocuments = dedupedIds.map((id) => readyById.get(id)!);
-      isPartialSelection = true;
-      selectedDocumentIds = dedupedIds;
+
+      readyDocuments = matchedDocsRaw.map(mapArchiveDoc);
+      selectedDocumentIds = readyDocuments.map((d) => d.documentId);
+      isPartialSelection = readyDocuments.length < totalReadyDocumentsCount;
+      estimatedDocumentsBytes = readyDocuments.reduce((sum, doc) => sum + doc.sizeBytes, 0);
+      exceedsDocumentCountLimit = readyDocuments.length > MAX_MATTER_ARCHIVE_DOCUMENTS;
+      exceedsByteLimit = estimatedDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
+    } else if (options?.outputMode === 'ZIP') {
+      if (totalReadyDocumentsCount > MAX_MATTER_ARCHIVE_DOCUMENTS) {
+        throw new ExportValidationError(
+          `تجاوز عدد المستندات الجاهزة في القضية (${totalReadyDocumentsCount}) الحد الأقصى لأرشيف ZIP (${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند). يرجى تحديد مجموعة جزئية من المستندات أو استبعاد المستندات من الأرشيف.`
+        );
+      }
+      if (totalReadyDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES) {
+        throw new ExportValidationError(
+          'تجاوز الحجم الإجمالي لمستندات القضية الحد الأقصى لأرشيف ZIP (200 ميجابايت). يرجى تحميل المستندات الكبيرة بشكل فردي أو تحديد مجموعة جزئية من المستندات ضمن الحد المسموح.'
+        );
+      }
+
+      const allDocsRaw =
+        totalReadyDocumentsCount > 0
+          ? await prisma.document.findMany({
+              where: readyDocWhere,
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              select: archiveDocSelect,
+            })
+          : [];
+      readyDocuments = allDocsRaw.map(mapArchiveDoc);
+      estimatedDocumentsBytes = totalReadyDocumentsBytes;
+      exceedsDocumentCountLimit = false;
+      exceedsByteLimit = false;
+    } else {
+      const pageDocsRaw =
+        totalReadyDocumentsCount > 0
+          ? await prisma.document.findMany({
+              where: readyDocWhere,
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              skip: (documentsPage - 1) * requestedPageSize,
+              take: requestedPageSize,
+              select: archiveDocSelect,
+            })
+          : [];
+      readyDocuments = pageDocsRaw.map(mapArchiveDoc);
+      estimatedDocumentsBytes = totalReadyDocumentsBytes;
+      exceedsDocumentCountLimit = totalReadyDocumentsCount > MAX_MATTER_ARCHIVE_DOCUMENTS;
+      exceedsByteLimit = totalReadyDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
     }
 
-    const estimatedDocumentsBytes = readyDocuments.reduce((sum, doc) => sum + doc.sizeBytes, 0);
-    const exceedsArchiveLimit = estimatedDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
+    const exceedsArchiveLimit = exceedsByteLimit || exceedsDocumentCountLimit;
 
     return {
       kind: 'MATTER_ARCHIVE_ZIP',
       meta: {
         ...baseMeta,
         filterSummary: isPartialSelection
-          ? `أرشيف القضية: ${matter.fileCode} (${readyDocuments.length} من ${allReadyDocuments.length} مستند جاهز)`
-          : `أرشيف القضية: ${matter.fileCode} (${readyDocuments.length} مستند جاهز)`,
+          ? `أرشيف القضية: ${matter.fileCode} (${readyDocuments.length} من ${totalReadyDocumentsCount} مستند جاهز)`
+          : `أرشيف القضية: ${matter.fileCode} (${totalReadyDocumentsCount} مستند جاهز)`,
       },
       summary: summaryData,
       readyDocuments,
-      totalReadyDocumentsCount: allReadyDocuments.length,
+      totalReadyDocumentsCount,
+      totalReadyDocumentsBytes,
       unavailableDocumentsCount,
+      documentsIntentionallyExcluded: false,
+      documentsAccessRestricted: false,
+      documentsPage,
+      documentsPageSize: requestedPageSize,
+      documentsTotalPages,
       estimatedDocumentsBytes,
+      maxArchiveDocuments: MAX_MATTER_ARCHIVE_DOCUMENTS,
       maxArchiveBytes: MAX_MATTER_ARCHIVE_BYTES,
+      exceedsDocumentCountLimit,
+      exceedsByteLimit,
       exceedsArchiveLimit,
       isPartialSelection,
       selectedDocumentIds,
