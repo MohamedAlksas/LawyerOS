@@ -174,7 +174,8 @@ export function computeArchiveSelectionStats(
 
 export function buildArchiveExportSelectionPayload(
   state: ArchiveSelectionState,
-  data: MatterArchiveZipData | null
+  data: MatterArchiveZipData | null,
+  boundInventoryHash?: string | null
 ): {
   selectedDocumentIds?: string[];
   excludedDocumentIds?: string[];
@@ -185,13 +186,13 @@ export function buildArchiveExportSelectionPayload(
     return {};
   }
 
+  const snapshotHash = boundInventoryHash ?? data.inventorySnapshotHash;
+
   if (state.mode === 'ALL_MINUS_EXCLUDED') {
     const excludedIds = Object.keys(state.excludedDocs).sort();
     return {
       ...(excludedIds.length > 0 ? { excludedDocumentIds: excludedIds } : {}),
-      ...(data.inventorySnapshotHash
-        ? { expectedInventoryHash: data.inventorySnapshotHash }
-        : {}),
+      ...(snapshotHash ? { expectedInventoryHash: snapshotHash } : {}),
     };
   }
 
@@ -202,5 +203,6 @@ export function buildArchiveExportSelectionPayload(
   return {
     selectedDocumentIds: selectedIds,
     ...(selectedIds.length > 0 ? { expectedDocumentVersions } : {}),
+    ...(snapshotHash ? { expectedInventoryHash: snapshotHash } : {}),
   };
 }

@@ -533,6 +533,15 @@ export async function buildAuthorizedReportData(
       } satisfies MatterArchiveZipData;
     }
 
+    const runArchiveRead = async <T>(
+      fn: (db: Prisma.TransactionClient) => Promise<T>
+    ): Promise<T> => {
+      if (typeof prisma.$transaction === 'function') {
+        return prisma.$transaction(fn, { isolationLevel: 'RepeatableRead' });
+      }
+      return fn(prisma as unknown as Prisma.TransactionClient);
+    };
+
     const readyDocWhere: Prisma.DocumentWhereInput = {
       matterId,
       archivedAt: null,
@@ -547,261 +556,252 @@ export async function buildAuthorizedReportData(
       archivedAt: null,
     };
 
-    const [totalReadyDocumentsCount, totalNonArchivedDocsCount, readyBytesAgg] = await Promise.all([
-      prisma.document.count({ where: readyDocWhere }),
-      prisma.document.count({ where: nonArchivedDocWhere }),
-      prisma.documentVersion.aggregate({
-        _sum: { sizeBytes: true },
-        where: {
-          currentForDocument: {
-            matterId,
-            archivedAt: null,
+    return runArchiveRead(async (tx) => {
+      const [totalReadyDocumentsCount, totalNonArchivedDocsCount, readyBytesAgg] = await Promise.all([
+        tx.document.count({ where: readyDocWhere }),
+        tx.document.count({ where: nonArchivedDocWhere }),
+        tx.documentVersion.aggregate({
+          _sum: { sizeBytes: true },
+          where: {
+            currentForDocument: {
+              matterId,
+              archivedAt: null,
+            },
+            uploadStatus: 'READY',
+            scanStatus: { in: ['CLEAN', 'NOT_SCANNED_POLICY'] },
           },
-          uploadStatus: 'READY',
-          scanStatus: { in: ['CLEAN', 'NOT_SCANNED_POLICY'] },
-        },
-      }),
-    ]);
+        }),
+      ]);
 
-    const totalReadyDocumentsBytes = readyBytesAgg._sum.sizeBytes ?? 0;
-    const unavailableDocumentsCount = Math.max(
-      0,
-      totalNonArchivedDocsCount - totalReadyDocumentsCount
-    );
-    const documentsTotalPages = Math.max(1, Math.ceil(totalReadyDocumentsCount / requestedPageSize));
-    const documentsPage = Math.min(requestedPage, documentsTotalPages);
-
-    if (input.includeDocuments === false) {
-      if (input.selectedDocumentIds && input.selectedDocumentIds.length > 0) {
-        throw new ExportValidationError('لا يمكن تحديد مستندات مع تفعيل خيار استبعاد المستندات من الأرشيف.');
-      }
-
-      return {
-        kind: 'MATTER_ARCHIVE_ZIP',
-        meta: {
-          ...baseMeta,
-          filterSummary: `أرشيف القضية: ${matter.fileCode} (بدون المستندات)`,
-        },
-        summary: summaryData,
-        readyDocuments: [],
-        totalReadyDocumentsCount,
-        totalReadyDocumentsBytes,
-        unavailableDocumentsCount,
-        documentsIntentionallyExcluded: true,
-        documentsAccessRestricted: false,
-        documentsPage,
-        documentsPageSize: requestedPageSize,
-        documentsTotalPages,
-        estimatedDocumentsBytes: 0,
-        maxArchiveDocuments: MAX_MATTER_ARCHIVE_DOCUMENTS,
-        maxArchiveBytes: MAX_MATTER_ARCHIVE_BYTES,
-        exceedsDocumentCountLimit: false,
-        exceedsByteLimit: false,
-        exceedsArchiveLimit: false,
-        isPartialSelection: false,
-        selectedDocumentIds: null,
-        inventorySnapshotHash: crypto.createHash('sha256').update('').digest('hex'),
-      } satisfies MatterArchiveZipData;
-    }
-
-    const inventoryRows = await prisma.document.findMany({
-      where: readyDocWhere,
-      orderBy: [{ id: 'asc' }],
-      select: { id: true, currentVersionId: true },
-    });
-    const inventorySnapshotHash = crypto
-      .createHash('sha256')
-      .update(inventoryRows.map((r) => `${r.id}:${r.currentVersionId ?? ''}`).join('\n'))
-      .digest('hex');
-
-    if (input.expectedInventoryHash && input.expectedInventoryHash !== inventorySnapshotHash) {
-      throw new ExportValidationError(
-        'تغيرت قائمة المستندات الجاهزة أو إصداراتها في هذه القضية منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
-        { inventory: 'STALE_INVENTORY' }
+      const totalReadyDocumentsBytes = readyBytesAgg._sum.sizeBytes ?? 0;
+      const unavailableDocumentsCount = Math.max(
+        0,
+        totalNonArchivedDocsCount - totalReadyDocumentsCount
       );
-    }
+      const documentsTotalPages = Math.max(1, Math.ceil(totalReadyDocumentsCount / requestedPageSize));
+      const documentsPage = Math.min(requestedPage, documentsTotalPages);
 
-    const archiveDocSelect = {
-      id: true,
-      title: true,
-      currentVersion: {
-        select: {
-          id: true,
-          originalFilename: true,
-          detectedMime: true,
-          sizeBytes: true,
-        },
-      },
-    } as const;
-
-    const mapArchiveDoc = (doc: {
-      id: string;
-      title: string;
-      currentVersion: {
-        id: string;
-        originalFilename: string;
-        detectedMime: string | null;
-        sizeBytes: number;
-      } | null;
-    }) => ({
-      documentId: doc.id,
-      versionId: doc.currentVersion!.id,
-      title: doc.title,
-      originalFileName: doc.currentVersion!.originalFilename,
-      mimeType: doc.currentVersion!.detectedMime ?? 'application/octet-stream',
-      sizeBytes: doc.currentVersion!.sizeBytes,
-    });
-
-    let readyDocuments: MatterArchiveZipData['readyDocuments'] = [];
-    let isPartialSelection = false;
-    let selectedDocumentIds: string[] | null = null;
-    let estimatedDocumentsBytes = 0;
-    let exceedsDocumentCountLimit = false;
-    let exceedsByteLimit = false;
-
-    if (input.selectedDocumentIds !== undefined) {
-      const dedupedIds = Array.from(new Set(input.selectedDocumentIds));
-      if (dedupedIds.length === 0 && totalReadyDocumentsCount > 0) {
-        throw new ExportValidationError(
-          'لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو ألغِ خيار «تضمين قائمة المستندات».',
-          { selectedDocumentIds: 'EMPTY_SELECTION' }
-        );
-      }
-      if (dedupedIds.length > MAX_MATTER_ARCHIVE_DOCUMENTS) {
-        throw new ExportValidationError(
-          `الحد الأقصى للمستندات المختارة هو ${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند.`
-        );
-      }
-
-      const matchedDocsRaw =
-        dedupedIds.length > 0
-          ? await prisma.document.findMany({
-              where: {
-                ...readyDocWhere,
-                id: { in: dedupedIds },
-              },
-              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-              select: archiveDocSelect,
-            })
-          : [];
-
-      if (matchedDocsRaw.length !== dedupedIds.length) {
-        throw new ExportValidationError(
-          'بعض المستندات المحددة غير موجودة في هذه القضية أو غير جاهزة للتصدير. يرجى تحديث المعاينة.',
-          { inventory: 'STALE_INVENTORY' }
-        );
-      }
-
-      if (input.expectedDocumentVersions) {
-        const expectedKeys = Object.keys(input.expectedDocumentVersions);
-        if (
-          expectedKeys.length !== dedupedIds.length ||
-          matchedDocsRaw.some(
-            (doc) => doc.currentVersion?.id !== input.expectedDocumentVersions![doc.id]
-          )
-        ) {
-          throw new ExportValidationError(
-            'تغير إصدار أحد المستندات المحددة منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
-            { inventory: 'STALE_INVENTORY' }
-          );
+      if (input.includeDocuments === false) {
+        if (input.selectedDocumentIds && input.selectedDocumentIds.length > 0) {
+          throw new ExportValidationError('لا يمكن تحديد مستندات مع تفعيل خيار استبعاد المستندات من الأرشيف.');
         }
+
+        return {
+          kind: 'MATTER_ARCHIVE_ZIP',
+          meta: {
+            ...baseMeta,
+            filterSummary: `أرشيف القضية: ${matter.fileCode} (بدون المستندات)`,
+          },
+          summary: summaryData,
+          readyDocuments: [],
+          totalReadyDocumentsCount,
+          totalReadyDocumentsBytes,
+          unavailableDocumentsCount,
+          documentsIntentionallyExcluded: true,
+          documentsAccessRestricted: false,
+          documentsPage,
+          documentsPageSize: requestedPageSize,
+          documentsTotalPages,
+          estimatedDocumentsBytes: 0,
+          maxArchiveDocuments: MAX_MATTER_ARCHIVE_DOCUMENTS,
+          maxArchiveBytes: MAX_MATTER_ARCHIVE_BYTES,
+          exceedsDocumentCountLimit: false,
+          exceedsByteLimit: false,
+          exceedsArchiveLimit: false,
+          isPartialSelection: false,
+          selectedDocumentIds: null,
+          inventorySnapshotHash: crypto.createHash('sha256').update('').digest('hex'),
+        } satisfies MatterArchiveZipData;
       }
 
-      readyDocuments = matchedDocsRaw.map(mapArchiveDoc);
-      selectedDocumentIds = readyDocuments.map((d) => d.documentId);
-      isPartialSelection = readyDocuments.length < totalReadyDocumentsCount;
-      estimatedDocumentsBytes = readyDocuments.reduce((sum, doc) => sum + doc.sizeBytes, 0);
-      exceedsDocumentCountLimit = readyDocuments.length > MAX_MATTER_ARCHIVE_DOCUMENTS;
-      exceedsByteLimit = estimatedDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
-    } else if (input.excludedDocumentIds !== undefined && input.excludedDocumentIds.length > 0) {
-      const dedupedExcluded = Array.from(new Set(input.excludedDocumentIds));
-      const validExcludedCount = await prisma.document.count({
-        where: {
-          ...readyDocWhere,
-          id: { in: dedupedExcluded },
-        },
+      const inventoryRows = await tx.document.findMany({
+        where: readyDocWhere,
+        orderBy: [{ id: 'asc' }],
+        select: { id: true, currentVersionId: true },
       });
-      if (validExcludedCount !== dedupedExcluded.length) {
+      const inventorySnapshotHash = crypto
+        .createHash('sha256')
+        .update(inventoryRows.map((r) => `${r.id}:${r.currentVersionId ?? ''}`).join('\n'))
+        .digest('hex');
+
+      if (input.expectedInventoryHash !== undefined && input.expectedInventoryHash !== inventorySnapshotHash) {
         throw new ExportValidationError(
-          'تغيرت قائمة المستندات الجاهزة في هذه القضية منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+          'اتغيّرت مستندات الملف أثناء الاختيار. حدّث المعاينة وراجع اختيارك قبل التصدير.',
           { inventory: 'STALE_INVENTORY' }
         );
       }
 
-      const remainingCount = totalReadyDocumentsCount - dedupedExcluded.length;
-      if (remainingCount <= 0 && totalReadyDocumentsCount > 0) {
-        throw new ExportValidationError(
-          'لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو ألغِ خيار «تضمين قائمة المستندات».',
-          { selectedDocumentIds: 'EMPTY_SELECTION' }
-        );
-      }
-      if (remainingCount > MAX_MATTER_ARCHIVE_DOCUMENTS) {
-        throw new ExportValidationError(
-          `تجاوز عدد المستندات الجاهزة المتبقية (${remainingCount}) الحد الأقصى لأرشيف ZIP (${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند). يرجى استبعاد مستندات إضافية أو اختيار مجموعة جزئية ضمن الحد المسموح.`
-        );
-      }
+      const archiveDocSelect = {
+        id: true,
+        title: true,
+        currentVersion: {
+          select: {
+            id: true,
+            originalFilename: true,
+            detectedMime: true,
+            sizeBytes: true,
+          },
+        },
+      } as const;
 
-      const matchedDocsRaw =
-        remainingCount > 0
-          ? await prisma.document.findMany({
-              where: {
-                ...readyDocWhere,
-                id: { notIn: dedupedExcluded },
-              },
-              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-              select: archiveDocSelect,
-            })
-          : [];
+      const mapArchiveDoc = (doc: {
+        id: string;
+        title: string;
+        currentVersion: {
+          id: string;
+          originalFilename: string;
+          detectedMime: string | null;
+          sizeBytes: number;
+        } | null;
+      }) => ({
+        documentId: doc.id,
+        versionId: doc.currentVersion!.id,
+        title: doc.title,
+        originalFileName: doc.currentVersion!.originalFilename,
+        mimeType: doc.currentVersion!.detectedMime ?? 'application/octet-stream',
+        sizeBytes: doc.currentVersion!.sizeBytes,
+      });
 
-      if (matchedDocsRaw.length !== remainingCount) {
-        throw new ExportValidationError(
-          'تغيرت قائمة المستندات الجاهزة في هذه القضية منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
-          { inventory: 'STALE_INVENTORY' }
-        );
-      }
+      let readyDocuments: MatterArchiveZipData['readyDocuments'] = [];
+      let isPartialSelection = false;
+      let selectedDocumentIds: string[] | null = null;
+      let estimatedDocumentsBytes = 0;
+      let exceedsDocumentCountLimit = false;
+      let exceedsByteLimit = false;
 
-      if (input.expectedDocumentVersions) {
-        const expectedKeys = Object.keys(input.expectedDocumentVersions);
-        if (
-          expectedKeys.length !== matchedDocsRaw.length ||
-          matchedDocsRaw.some(
-            (doc) => doc.currentVersion?.id !== input.expectedDocumentVersions![doc.id]
-          )
-        ) {
+      if (input.selectedDocumentIds !== undefined) {
+        const dedupedIds = Array.from(new Set(input.selectedDocumentIds));
+        if (dedupedIds.length === 0 && totalReadyDocumentsCount > 0) {
           throw new ExportValidationError(
-            'تغير إصدار أحد المستندات منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+            'لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو ألغِ خيار «تضمين قائمة المستندات».',
+            { selectedDocumentIds: 'EMPTY_SELECTION' }
+          );
+        }
+        if (dedupedIds.length > MAX_MATTER_ARCHIVE_DOCUMENTS) {
+          throw new ExportValidationError(
+            `الحد الأقصى للمستندات المختارة هو ${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند.`
+          );
+        }
+
+        const matchedDocsRaw =
+          dedupedIds.length > 0
+            ? await tx.document.findMany({
+                where: {
+                  ...readyDocWhere,
+                  id: { in: dedupedIds },
+                },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                select: archiveDocSelect,
+              })
+            : [];
+
+        if (matchedDocsRaw.length !== dedupedIds.length) {
+          throw new ExportValidationError(
+            'بعض المستندات المحددة غير موجودة في هذه القضية أو غير جاهزة للتصدير. يرجى تحديث المعاينة.',
             { inventory: 'STALE_INVENTORY' }
           );
         }
+
+        readyDocuments = matchedDocsRaw.map(mapArchiveDoc);
+        selectedDocumentIds = readyDocuments.map((d) => d.documentId);
+        isPartialSelection = readyDocuments.length < totalReadyDocumentsCount;
+        estimatedDocumentsBytes = readyDocuments.reduce((sum, doc) => sum + doc.sizeBytes, 0);
+        exceedsDocumentCountLimit = readyDocuments.length > MAX_MATTER_ARCHIVE_DOCUMENTS;
+        exceedsByteLimit = estimatedDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
+      } else if (input.excludedDocumentIds !== undefined && input.excludedDocumentIds.length > 0) {
+        const dedupedExcluded = Array.from(new Set(input.excludedDocumentIds));
+        const validExcludedCount = await tx.document.count({
+          where: {
+            ...readyDocWhere,
+            id: { in: dedupedExcluded },
+          },
+        });
+        if (validExcludedCount !== dedupedExcluded.length) {
+          throw new ExportValidationError(
+            'تغيرت قائمة المستندات الجاهزة في هذه القضية منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+            { inventory: 'STALE_INVENTORY' }
+          );
+        }
+
+        const remainingCount = totalReadyDocumentsCount - dedupedExcluded.length;
+        if (remainingCount <= 0 && totalReadyDocumentsCount > 0) {
+          throw new ExportValidationError(
+            'لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو ألغِ خيار «تضمين قائمة المستندات».',
+            { selectedDocumentIds: 'EMPTY_SELECTION' }
+          );
+        }
+        if (remainingCount > MAX_MATTER_ARCHIVE_DOCUMENTS) {
+          throw new ExportValidationError(
+            `تجاوز عدد المستندات الجاهزة المتبقية (${remainingCount}) الحد الأقصى لأرشيف ZIP (${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند). يرجى استبعاد مستندات إضافية أو اختيار مجموعة جزئية ضمن الحد المسموح.`
+          );
+        }
+
+        const matchedDocsRaw =
+          remainingCount > 0
+            ? await tx.document.findMany({
+                where: {
+                  ...readyDocWhere,
+                  id: { notIn: dedupedExcluded },
+                },
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                select: archiveDocSelect,
+              })
+            : [];
+
+        if (matchedDocsRaw.length !== remainingCount) {
+          throw new ExportValidationError(
+            'تغيرت قائمة المستندات الجاهزة في هذه القضية منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+            { inventory: 'STALE_INVENTORY' }
+          );
+        }
+
+        readyDocuments = matchedDocsRaw.map(mapArchiveDoc);
+        selectedDocumentIds = readyDocuments.map((d) => d.documentId);
+        isPartialSelection = readyDocuments.length < totalReadyDocumentsCount;
+        estimatedDocumentsBytes = readyDocuments.reduce((sum, doc) => sum + doc.sizeBytes, 0);
+        exceedsDocumentCountLimit = readyDocuments.length > MAX_MATTER_ARCHIVE_DOCUMENTS;
+        exceedsByteLimit = estimatedDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
+      } else if (options?.outputMode === 'ZIP') {
+        if (totalReadyDocumentsCount > MAX_MATTER_ARCHIVE_DOCUMENTS) {
+          throw new ExportValidationError(
+            `تجاوز عدد المستندات الجاهزة في القضية (${totalReadyDocumentsCount}) الحد الأقصى لأرشيف ZIP (${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند). يرجى تحديد مجموعة جزئية من المستندات أو استبعاد المستندات من الأرشيف.`
+          );
+        }
+        if (totalReadyDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES) {
+          throw new ExportValidationError(
+            'تجاوز الحجم الإجمالي لمستندات القضية الحد الأقصى لأرشيف ZIP (200 ميجابايت). يرجى تحميل المستندات الكبيرة بشكل فردي أو تحديد مجموعة جزئية من المستندات ضمن الحد المسموح.'
+          );
+        }
+
+        const allDocsRaw =
+          totalReadyDocumentsCount > 0
+            ? await tx.document.findMany({
+                where: readyDocWhere,
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                select: archiveDocSelect,
+              })
+            : [];
+        readyDocuments = allDocsRaw.map(mapArchiveDoc);
+        estimatedDocumentsBytes = totalReadyDocumentsBytes;
+        exceedsDocumentCountLimit = false;
+        exceedsByteLimit = false;
+      } else {
+        const pageDocsRaw =
+          totalReadyDocumentsCount > 0
+            ? await tx.document.findMany({
+                where: readyDocWhere,
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                skip: (documentsPage - 1) * requestedPageSize,
+                take: requestedPageSize,
+                select: archiveDocSelect,
+              })
+            : [];
+        readyDocuments = pageDocsRaw.map(mapArchiveDoc);
+        estimatedDocumentsBytes = totalReadyDocumentsBytes;
+        exceedsDocumentCountLimit = totalReadyDocumentsCount > MAX_MATTER_ARCHIVE_DOCUMENTS;
+        exceedsByteLimit = totalReadyDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
       }
 
-      readyDocuments = matchedDocsRaw.map(mapArchiveDoc);
-      selectedDocumentIds = readyDocuments.map((d) => d.documentId);
-      isPartialSelection = readyDocuments.length < totalReadyDocumentsCount;
-      estimatedDocumentsBytes = readyDocuments.reduce((sum, doc) => sum + doc.sizeBytes, 0);
-      exceedsDocumentCountLimit = readyDocuments.length > MAX_MATTER_ARCHIVE_DOCUMENTS;
-      exceedsByteLimit = estimatedDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
-    } else if (options?.outputMode === 'ZIP') {
-      if (totalReadyDocumentsCount > MAX_MATTER_ARCHIVE_DOCUMENTS) {
-        throw new ExportValidationError(
-          `تجاوز عدد المستندات الجاهزة في القضية (${totalReadyDocumentsCount}) الحد الأقصى لأرشيف ZIP (${MAX_MATTER_ARCHIVE_DOCUMENTS} مستند). يرجى تحديد مجموعة جزئية من المستندات أو استبعاد المستندات من الأرشيف.`
-        );
-      }
-      if (totalReadyDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES) {
-        throw new ExportValidationError(
-          'تجاوز الحجم الإجمالي لمستندات القضية الحد الأقصى لأرشيف ZIP (200 ميجابايت). يرجى تحميل المستندات الكبيرة بشكل فردي أو تحديد مجموعة جزئية من المستندات ضمن الحد المسموح.'
-        );
-      }
-
-      const allDocsRaw =
-        totalReadyDocumentsCount > 0
-          ? await prisma.document.findMany({
-              where: readyDocWhere,
-              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-              select: archiveDocSelect,
-            })
-          : [];
-      readyDocuments = allDocsRaw.map(mapArchiveDoc);
       if (input.expectedDocumentVersions) {
         const expectedKeys = Object.keys(input.expectedDocumentVersions);
         if (
@@ -811,61 +811,43 @@ export async function buildAuthorizedReportData(
           )
         ) {
           throw new ExportValidationError(
-            'تغير إصدار أحد المستندات منذ آخر معاينة. يرجى تحديث المعاينة ثم إعادة التصدير.',
+            'اتغيّرت مستندات الملف أثناء الاختيار. حدّث المعاينة وراجع اختيارك قبل التصدير.',
             { inventory: 'STALE_INVENTORY' }
           );
         }
       }
-      estimatedDocumentsBytes = totalReadyDocumentsBytes;
-      exceedsDocumentCountLimit = false;
-      exceedsByteLimit = false;
-    } else {
-      const pageDocsRaw =
-        totalReadyDocumentsCount > 0
-          ? await prisma.document.findMany({
-              where: readyDocWhere,
-              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-              skip: (documentsPage - 1) * requestedPageSize,
-              take: requestedPageSize,
-              select: archiveDocSelect,
-            })
-          : [];
-      readyDocuments = pageDocsRaw.map(mapArchiveDoc);
-      estimatedDocumentsBytes = totalReadyDocumentsBytes;
-      exceedsDocumentCountLimit = totalReadyDocumentsCount > MAX_MATTER_ARCHIVE_DOCUMENTS;
-      exceedsByteLimit = totalReadyDocumentsBytes > MAX_MATTER_ARCHIVE_BYTES;
-    }
 
-    const exceedsArchiveLimit = exceedsByteLimit || exceedsDocumentCountLimit;
+      const exceedsArchiveLimit = exceedsByteLimit || exceedsDocumentCountLimit;
 
-    return {
-      kind: 'MATTER_ARCHIVE_ZIP',
-      meta: {
-        ...baseMeta,
-        filterSummary: isPartialSelection
-          ? `أرشيف القضية: ${matter.fileCode} (${readyDocuments.length} من ${totalReadyDocumentsCount} مستند جاهز)`
-          : `أرشيف القضية: ${matter.fileCode} (${totalReadyDocumentsCount} مستند جاهز)`,
-      },
-      summary: summaryData,
-      readyDocuments,
-      totalReadyDocumentsCount,
-      totalReadyDocumentsBytes,
-      unavailableDocumentsCount,
-      documentsIntentionallyExcluded: false,
-      documentsAccessRestricted: false,
-      documentsPage,
-      documentsPageSize: requestedPageSize,
-      documentsTotalPages,
-      estimatedDocumentsBytes,
-      maxArchiveDocuments: MAX_MATTER_ARCHIVE_DOCUMENTS,
-      maxArchiveBytes: MAX_MATTER_ARCHIVE_BYTES,
-      exceedsDocumentCountLimit,
-      exceedsByteLimit,
-      exceedsArchiveLimit,
-      isPartialSelection,
-      selectedDocumentIds,
-      inventorySnapshotHash,
-    } satisfies MatterArchiveZipData;
+      return {
+        kind: 'MATTER_ARCHIVE_ZIP',
+        meta: {
+          ...baseMeta,
+          filterSummary: isPartialSelection
+            ? `أرشيف القضية: ${matter.fileCode} (${readyDocuments.length} من ${totalReadyDocumentsCount} مستند جاهز)`
+            : `أرشيف القضية: ${matter.fileCode} (${totalReadyDocumentsCount} مستند جاهز)`,
+        },
+        summary: summaryData,
+        readyDocuments,
+        totalReadyDocumentsCount,
+        totalReadyDocumentsBytes,
+        unavailableDocumentsCount,
+        documentsIntentionallyExcluded: false,
+        documentsAccessRestricted: false,
+        documentsPage,
+        documentsPageSize: requestedPageSize,
+        documentsTotalPages,
+        estimatedDocumentsBytes,
+        maxArchiveDocuments: MAX_MATTER_ARCHIVE_DOCUMENTS,
+        maxArchiveBytes: MAX_MATTER_ARCHIVE_BYTES,
+        exceedsDocumentCountLimit,
+        exceedsByteLimit,
+        exceedsArchiveLimit,
+        isPartialSelection,
+        selectedDocumentIds,
+        inventorySnapshotHash,
+      } satisfies MatterArchiveZipData;
+    });
   }
 
   if (input.reportType === 'ADMINISTRATIVE_RECEIPT') {

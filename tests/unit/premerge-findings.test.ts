@@ -23,6 +23,11 @@ import { ImportStorageError } from '@/modules/operations/import-types';
 import { MAX_MATTER_ARCHIVE_BYTES } from '@/modules/operations/export-zip';
 import type { MatterArchiveZipData } from '@/modules/operations/export-types';
 import { verifyExtractedArchiveZip } from '../helpers/zip-integrity';
+import {
+  assertOrderedHearingCsv,
+  computeExpectedHearingOrder,
+  type HearingFixtureRecord,
+} from '../helpers/csv-ordering-oracle';
 
 const ACTOR: Actor = {
   id: '00000000-0000-4000-8000-000000000001',
@@ -830,6 +835,27 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
       expect(computeArchiveSelectionStats(subsetState, data100P2, true).selectedCount).toBe(51);
       expect(isArchiveDocumentChecked(subsetState, data100P1.readyDocuments[0]!.documentId)).toBe(true);
 
+      const boundHash = 'b'.repeat(64);
+      const crossPagePayload = buildArchiveExportSelectionPayload(
+        toggleArchiveDocument(createInitialArchiveSelectionState(), toMeta(data100P2.readyDocuments[0]!), false),
+        data100P2,
+        boundHash
+      );
+      expect(crossPagePayload).toEqual({
+        excludedDocumentIds: [data100P2.readyDocuments[0]!.documentId],
+        expectedInventoryHash: boundHash,
+      });
+
+      const explicitPayload = buildArchiveExportSelectionPayload(subsetState, data100P2, boundHash);
+      expect(explicitPayload.expectedInventoryHash).toBe(boundHash);
+      expect(explicitPayload.selectedDocumentIds).toHaveLength(51);
+      expect(explicitPayload.expectedDocumentVersions?.[data100P1.readyDocuments[0]!.documentId]).toBe(
+        data100P1.readyDocuments[0]!.versionId
+      );
+      expect(explicitPayload.expectedDocumentVersions?.[data100P2.readyDocuments[0]!.documentId]).toBe(
+        data100P2.readyDocuments[0]!.versionId
+      );
+
       // Oversized transition (>200 MiB or 1001 docs)
       const oversized1001 = makeArchiveData(1001, 1, 50, 1000);
       const oversizedStats = computeArchiveSelectionStats(createInitialArchiveSelectionState(), oversized1001, true);
@@ -1009,6 +1035,71 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
           { prisma: prismaMock, outputMode: 'CSV' }
         )
       ).rejects.toMatchObject({ name: 'ExportValidationError' });
+    });
+  });
+
+  describe('R11: assertOrderedHearingCsv negative detection', () => {
+    it('passes on valid 505-row ordered CSV and throws on swapped 499/500 boundary, missing row, duplicate row, or excluded marker', () => {
+      const fixtures: HearingFixtureRecord[] = Array.from({ length: 505 }, (_, i) => ({
+        id: `00000000-0000-4000-8000-0001${String(i).padStart(8, '0')}`,
+        hearingDateIso: '2027-02-10',
+        hearingTime: i % 3 === 0 ? null : '10:00',
+        createdAtMs: 1_700_000_000_000 + Math.floor(i / 5) * 1000,
+        purposeMarker: `R11-M-${String(i).padStart(4, '0')}`,
+      }));
+
+      const expected = computeExpectedHearingOrder(fixtures);
+      const header = ['رقم القضية', 'المحكمة', 'التاريخ', 'الوقت', 'الغرض', 'الحالة'];
+      const toCsvRow = (f: HearingFixtureRecord) => [
+        'M-1',
+        'محكمة القاهرة',
+        f.hearingDateIso,
+        f.hearingTime ?? '',
+        f.purposeMarker,
+        'محددة',
+      ];
+      const validParsedRows = [header, ...expected.map(toCsvRow)];
+
+      expect(() =>
+        assertOrderedHearingCsv({
+          parsedRows: validParsedRows,
+          expectedFixtures: fixtures,
+          excludedMarkers: ['R11-OUT-SCOPE'],
+        })
+      ).not.toThrow();
+
+      // (a) Deliberately swapped pair across 500-row chunk boundary (499 / 500)
+      const swappedRows = validParsedRows.map((r) => [...r]);
+      const tmp = swappedRows[500]!;
+      swappedRows[500] = swappedRows[501]!;
+      swappedRows[501] = tmp;
+      expect(() =>
+        assertOrderedHearingCsv({ parsedRows: swappedRows, expectedFixtures: fixtures })
+      ).toThrow();
+
+      // (b) Missing record
+      const missingRows = [...validParsedRows.slice(0, 250), ...validParsedRows.slice(251)];
+      expect(() =>
+        assertOrderedHearingCsv({ parsedRows: missingRows, expectedFixtures: fixtures })
+      ).toThrow();
+
+      // (c) Duplicated record (replaces row 251 with row 250)
+      const duplicatedRows = validParsedRows.map((r) => [...r]);
+      duplicatedRows[251] = [...validParsedRows[250]!];
+      expect(() =>
+        assertOrderedHearingCsv({ parsedRows: duplicatedRows, expectedFixtures: fixtures })
+      ).toThrow();
+
+      // (d) Out-of-scope marker present
+      const excludedRows = validParsedRows.map((r) => [...r]);
+      excludedRows[10]![4] = `${excludedRows[10]![4]} R11-OUT-SCOPE`;
+      expect(() =>
+        assertOrderedHearingCsv({
+          parsedRows: excludedRows,
+          expectedFixtures: fixtures,
+          excludedMarkers: ['R11-OUT-SCOPE'],
+        })
+      ).toThrow();
     });
   });
 });

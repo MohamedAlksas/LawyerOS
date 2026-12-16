@@ -333,7 +333,8 @@ export async function requestExport(
           expectedDocumentVersions: Object.fromEntries(
             previewData.readyDocuments.map((d) => [d.documentId, d.versionId])
           ),
-          ...(input.selectedDocumentIds === undefined && previewData.inventorySnapshotHash
+          ...((input.selectedDocumentIds === undefined || input.expectedInventoryHash !== undefined) &&
+          previewData.inventorySnapshotHash
             ? { expectedInventoryHash: previewData.inventorySnapshotHash }
             : {}),
         }

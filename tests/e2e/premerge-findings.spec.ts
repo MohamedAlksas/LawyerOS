@@ -24,6 +24,13 @@ import {
 
 const EVIDENCE_DIR = path.resolve(process.cwd(), 'test-results/t17/evidence');
 
+function waitForRequestSettled(page: Page, req: import('@playwright/test').Request): Promise<unknown> {
+  return Promise.race([
+    page.waitForEvent('requestfinished', (r) => r === req),
+    page.waitForEvent('requestfailed', (r) => r === req),
+  ]);
+}
+
 function makeCsv(rows: Array<Partial<Record<(typeof IMPORT_TEMPLATE_COLUMNS)[number], string>>>): Buffer {
   const header = IMPORT_TEMPLATE_COLUMNS.join(',');
   const lines = rows.map((row) =>
@@ -521,8 +528,146 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       baseTimeMs: Date.now() + 10_000,
     });
     await page.getByTestId('export-request-ZIP').click();
-    await expect(page.getByTestId('reports-error-banner')).toBeVisible();
+    await expect(page.getByTestId('archive-stale-inventory-alert')).toBeVisible();
+    await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+    await page.getByTestId('archive-refresh-stale-preview-button').click();
     await expect(page.getByTestId('report-preview-panel')).toContainText('101');
+  });
+
+  test('Reports ZIP R12 Stale Inventory Detection on Pagination & Same-Count Version Substitution (R12)', async ({ page }) => {
+    const prisma = getPrismaClient();
+    const storageRoot = process.env.DOCUMENTS_STORAGE_ROOT!;
+    const matterId = crypto.randomUUID();
+    createdMatterIds.push(matterId);
+
+    await prisma.matter.create({
+      data: {
+        id: matterId,
+        fileCode: `R12-${crypto.randomUUID().slice(0, 6)}`,
+        title: 'قضية جرد الأرشيف R12',
+        titleNormalized: 'قضيه جرد الارشيف R12',
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    const docs = await seedReadyDocs({
+      matterId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 100,
+      originalFilename: 'r12-doc.pdf',
+      titlePrefix: 'مستند جرد',
+    });
+
+    await signInWithTotp(page, owner);
+    await page.goto('/reports', { waitUntil: 'domcontentloaded' });
+    await page.getByTestId('report-type-MATTER_ARCHIVE_ZIP').click();
+    await page.getByTestId('filter-matter-id').selectOption(matterId);
+
+    const preview1ResPromise = page.waitForResponse(
+      (r) => r.url().includes('/api/reports/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('preview-report-button').click();
+    const preview1Json = (await (await preview1ResPromise).json()) as {
+      preview?: { data?: { inventorySnapshotHash?: string } };
+    };
+    const h1 = preview1Json.preview?.data?.inventorySnapshotHash;
+    expect(h1).toMatch(/^[a-f0-9]{64}$/);
+    await expect(page.getByTestId('report-preview-panel')).toContainText('100 من 100');
+
+    // Uncheck doc #1 -> 99 من 100
+    await page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`).uncheck();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('99 من 100');
+
+    // Add doc #101 in DB before clicking next page
+    const added101 = await seedReadyDocs({
+      matterId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 1,
+      originalFilename: 'r12-doc-101.pdf',
+      titlePrefix: 'مستند جرد مستجد',
+      baseTimeMs: Date.now() + 20_000,
+    });
+
+    const page2ReqPromise = page.waitForRequest(
+      (req) => req.url().includes('/api/reports/preview') && req.method() === 'POST'
+    );
+    await page.getByTestId('archive-docs-next-page').click();
+    const page2ReqBody = (await page2ReqPromise).postDataJSON() as { expectedInventoryHash?: string };
+    expect(page2ReqBody.expectedInventoryHash).toBe(h1);
+
+    // Stale pagination response is discarded, stale alert visible, preview panel & stale doc links gone, export disabled
+    await expect(page.getByTestId('archive-stale-inventory-alert')).toBeVisible();
+    await expect(page.getByTestId('report-preview-panel')).toHaveCount(0);
+    await expect(page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`)).toHaveCount(0);
+    await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+
+    // Refresh stale preview -> 101 من 101, uncheck doc #1 -> 100 من 101, download real worker ZIP & verify all 100 docs
+    await page.getByTestId('archive-refresh-stale-preview-button').click();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('101 من 101');
+    await page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`).uncheck();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('100 من 101');
+
+    const exportPostPromise = page.waitForResponse(
+      (r) => r.url().includes('/api/exports') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('export-request-ZIP').click();
+    const exportPostRes = await exportPostPromise;
+    expect(exportPostRes.status()).toBe(202);
+    const jobId = ((await exportPostRes.json()) as { job: { id: string } }).job.id;
+    createdExportJobIds.push(jobId);
+
+    const dlLink = await pollExportReady(page, jobId);
+    const zipBytes = await readDownloadBytes(page, dlLink);
+    const expected100 = [...docs.slice(1), ...added101];
+    verifyExtractedArchiveZip({
+      zipBytes,
+      expectedDocs: expected100,
+      expectedMatterId: matterId,
+      expectedCoverage: {
+        coverageStatus: 'PARTIAL_SELECTION',
+        isCompleteArchive: false,
+        includedDocumentCount: 100,
+        totalReadyDocumentCount: 101,
+        omittedReadyDocumentCount: 1,
+      },
+    });
+
+    // Same-count version substitution (v1 -> v2 on docs[1]) before submit -> stale alert + disabled export until refresh
+    const docToReplace = docs[1]!;
+    const v2Id = crypto.randomUUID();
+    const v2ObjKey = `d/${docToReplace.id}/v2.pdf`;
+    const v2Buf = Buffer.from(`%PDF-1.4 r12-v2-${crypto.randomUUID()}`, 'utf-8');
+    fs.mkdirSync(path.dirname(path.join(storageRoot, v2ObjKey)), { recursive: true });
+    fs.writeFileSync(path.join(storageRoot, v2ObjKey), v2Buf);
+    await prisma.documentVersion.create({
+      data: {
+        id: v2Id,
+        documentId: docToReplace.id,
+        versionNumber: 2,
+        originalFilename: 'r12-doc-v2.pdf',
+        declaredMime: 'application/pdf',
+        detectedMime: 'application/pdf',
+        sizeBytes: v2Buf.byteLength,
+        sha256: crypto.createHash('sha256').update(v2Buf).digest('hex'),
+        objectKey: v2ObjKey,
+        uploadStatus: 'READY',
+        scanStatus: 'CLEAN',
+        createdById: owner.id,
+      },
+    });
+    await prisma.document.update({ where: { id: docToReplace.id }, data: { currentVersionId: v2Id } });
+
+    await page.getByTestId('export-request-ZIP').click();
+    await expect(page.getByTestId('archive-stale-inventory-alert')).toBeVisible();
+    await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+    await page.getByTestId('archive-refresh-stale-preview-button').click();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('101 من 101');
+    await expect(page.getByTestId('export-request-ZIP')).toBeEnabled();
   });
 
   test('Reports ZIP Oversized (>200 MiB) Multi-Batch Recovery & Extracted Hash Integrity (P2-04, R02 & R10)', async ({ page }) => {
@@ -682,7 +827,7 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       matterId: matterAId,
       ownerId: owner.id,
       storageRoot,
-      count: 1,
+      count: 2,
       originalFilename: 'alpha.pdf',
       titlePrefix: 'مستند ألف',
     });
@@ -732,61 +877,100 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       },
     });
 
-    // 1. Stale success A released after B finishes -> B intact
+    // 1. Stale success A released after B finishes -> B intact (with intercepted + settled barriers)
     let releaseStaleA!: () => void;
     const staleAGate = new Promise<void>((r) => {
       releaseStaleA = r;
+    });
+    let resolveStaleAReq!: (req: import('@playwright/test').Request) => void;
+    const staleAIntercepted = new Promise<import('@playwright/test').Request>((r) => {
+      resolveStaleAReq = r;
     });
     let holdNextA = true;
     await page.route('**/api/reports/preview', async (route) => {
       const body = route.request().postDataJSON() as { matterId?: string };
       if (holdNextA && body.matterId === matterAId) {
         holdNextA = false;
+        resolveStaleAReq(route.request());
         await staleAGate;
       }
       await route.continue();
     });
+    try {
+      await page.getByTestId('filter-matter-id').selectOption(matterAId);
+      await page.getByTestId('preview-report-button').click();
+      const staleAReq = await staleAIntercepted;
 
-    await page.getByTestId('filter-matter-id').selectOption(matterAId);
-    await page.getByTestId('preview-report-button').click();
-    await page.getByTestId('filter-matter-id').selectOption(matterBId);
-    await page.getByTestId('preview-report-button').click();
-    await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
-    releaseStaleA();
-    await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
-    await expect(page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`)).toHaveCount(0);
-    await page.unroute('**/api/reports/preview');
+      await page.getByTestId('filter-matter-id').selectOption(matterBId);
+      await page.getByTestId('preview-report-button').click();
+      await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('1 من 1');
+
+      const settledStaleA = waitForRequestSettled(page, staleAReq);
+      releaseStaleA();
+      await settledStaleA;
+
+      await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+      await expect(page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`)).toHaveCount(0);
+      await expect(page.getByTestId('reports-error-banner')).toHaveCount(0);
+      await expect(page.getByTestId('preview-report-button')).toBeEnabled();
+      await expect(page.getByTestId('export-request-ZIP')).toBeEnabled();
+    } finally {
+      releaseStaleA();
+      await page.unroute('**/api/reports/preview').catch(() => {});
+    }
 
     // 2. Stale 500 failure A released after B finishes -> B intact, no error banner
     let releaseFailA!: () => void;
     const failAGate = new Promise<void>((r) => {
       releaseFailA = r;
     });
+    let resolveFailAReq!: (req: import('@playwright/test').Request) => void;
+    const failAIntercepted = new Promise<import('@playwright/test').Request>((r) => {
+      resolveFailAReq = r;
+    });
     let failNextA = true;
     await page.route('**/api/reports/preview', async (route) => {
       const body = route.request().postDataJSON() as { matterId?: string };
       if (failNextA && body.matterId === matterAId) {
         failNextA = false;
+        resolveFailAReq(route.request());
         await failAGate;
         await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'فشل قديم' }) });
         return;
       }
       await route.continue();
     });
-    await page.getByTestId('filter-matter-id').selectOption(matterAId);
-    await page.getByTestId('preview-report-button').click();
-    await page.getByTestId('filter-matter-id').selectOption(matterBId);
-    await page.getByTestId('preview-report-button').click();
-    await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
-    releaseFailA();
-    await expect(page.getByTestId('reports-error-banner')).toHaveCount(0);
-    await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
-    await page.unroute('**/api/reports/preview');
+    try {
+      await page.getByTestId('filter-matter-id').selectOption(matterAId);
+      await page.getByTestId('preview-report-button').click();
+      const failAReq = await failAIntercepted;
 
-    // 3. A -> B -> A identical-scope race
+      await page.getByTestId('filter-matter-id').selectOption(matterBId);
+      await page.getByTestId('preview-report-button').click();
+      await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+
+      const settledFailA = waitForRequestSettled(page, failAReq);
+      releaseFailA();
+      await settledFailA;
+
+      await expect(page.getByTestId('reports-error-banner')).toHaveCount(0);
+      await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+      await expect(page.getByTestId('preview-report-button')).toBeEnabled();
+      await expect(page.getByTestId('export-request-ZIP')).toBeEnabled();
+    } finally {
+      releaseFailA();
+      await page.unroute('**/api/reports/preview').catch(() => {});
+    }
+
+    // 3. A -> B -> A with distinguishable 2-doc vs 3-doc A responses + generation-guard completion
     let releaseFirstA!: () => void;
     const firstAGate = new Promise<void>((r) => {
       releaseFirstA = r;
+    });
+    let resolveFirstAReq!: (req: import('@playwright/test').Request) => void;
+    const firstAIntercepted = new Promise<import('@playwright/test').Request>((r) => {
+      resolveFirstAReq = r;
     });
     let aCalls = 0;
     await page.route('**/api/reports/preview', async (route) => {
@@ -794,20 +978,115 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       if (body.matterId === matterAId) {
         aCalls++;
         if (aCalls === 1) {
+          resolveFirstAReq(route.request());
           await firstAGate;
         }
       }
       await route.continue();
     });
-    await page.getByTestId('filter-matter-id').selectOption(matterAId);
+    let docA3Id = '';
+    try {
+      await page.getByTestId('filter-matter-id').selectOption(matterAId);
+      await page.getByTestId('preview-report-button').click();
+      const firstAReq = await firstAIntercepted;
+
+      await page.getByTestId('filter-matter-id').selectOption(matterBId);
+      await page.getByTestId('filter-matter-id').selectOption(matterAId);
+
+      // Seed 3rd doc on Matter A right before second A preview so 2-doc stale vs 3-doc latest is distinguishable
+      const addedA3 = await seedReadyDocs({
+        matterId: matterAId,
+        ownerId: owner.id,
+        storageRoot,
+        count: 1,
+        originalFilename: 'alpha-3.pdf',
+        titlePrefix: 'مستند ألف ثالث',
+        baseTimeMs: Date.now() + 5_000,
+      });
+      docA3Id = addedA3[0]!.id;
+
+      await page.getByTestId('preview-report-button').click();
+      await expect(page.getByTestId(`archive-doc-checkbox-${docA3Id}`)).toBeVisible();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('3 من 3');
+
+      const settledFirstA = waitForRequestSettled(page, firstAReq);
+      releaseFirstA();
+      await settledFirstA;
+
+      await expect(page.getByTestId(`archive-doc-checkbox-${docA3Id}`)).toBeVisible();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('3 من 3');
+      await expect(page.getByTestId('reports-error-banner')).toHaveCount(0);
+      await expect(page.getByTestId('preview-report-button')).toBeEnabled();
+      await expect(page.getByTestId('export-request-ZIP')).toBeEnabled();
+    } finally {
+      releaseFirstA();
+      await page.unroute('**/api/reports/preview').catch(() => {});
+    }
+
+    // 3b. Delayed Matter A page-2 request while switching to B -> B stays intact & export targets B
+    await seedReadyDocs({
+      matterId: matterAId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 48,
+      originalFilename: 'alpha-page.pdf',
+      titlePrefix: 'مستند ألف صفحة',
+      baseTimeMs: Date.now() + 10_000,
+    });
     await page.getByTestId('preview-report-button').click();
-    await page.getByTestId('filter-matter-id').selectOption(matterBId);
-    await page.getByTestId('filter-matter-id').selectOption(matterAId);
-    await page.getByTestId('preview-report-button').click();
-    await expect(page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`)).toBeVisible();
-    releaseFirstA();
-    await expect(page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`)).toBeVisible();
-    await page.unroute('**/api/reports/preview');
+    await expect(page.getByTestId('report-preview-panel')).toContainText('51 من 51');
+
+    let releasePage2A!: () => void;
+    const page2AGate = new Promise<void>((r) => {
+      releasePage2A = r;
+    });
+    let resolvePage2AReq!: (req: import('@playwright/test').Request) => void;
+    const page2AIntercepted = new Promise<import('@playwright/test').Request>((r) => {
+      resolvePage2AReq = r;
+    });
+    let holdPage2A = true;
+    await page.route('**/api/reports/preview', async (route) => {
+      const body = route.request().postDataJSON() as { matterId?: string; documentsPage?: number };
+      if (holdPage2A && body.matterId === matterAId && body.documentsPage === 2) {
+        holdPage2A = false;
+        resolvePage2AReq(route.request());
+        await page2AGate;
+      }
+      await route.continue();
+    });
+    try {
+      await page.getByTestId('archive-docs-next-page').click();
+      const page2AReq = await page2AIntercepted;
+
+      await page.getByTestId('filter-matter-id').selectOption(matterBId);
+      await page.getByTestId('preview-report-button').click();
+      await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+
+      const settledPage2A = waitForRequestSettled(page, page2AReq);
+      releasePage2A();
+      await settledPage2A;
+
+      await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+      await expect(page.getByTestId(`archive-doc-checkbox-${docA3Id}`)).toHaveCount(0);
+      await expect(page.getByTestId('reports-error-banner')).toHaveCount(0);
+      await expect(page.getByTestId('export-request-ZIP')).toBeEnabled();
+
+      const exportBReqPromise = page.waitForRequest(
+        (req) => req.url().includes('/api/exports') && req.method() === 'POST'
+      );
+      const exportBResPromise = page.waitForResponse(
+        (res) => res.url().includes('/api/exports') && res.request().method() === 'POST'
+      );
+      await page.getByTestId('export-request-ZIP').click();
+      const exportBPayload = (await exportBReqPromise).postDataJSON() as { matterId?: string };
+      expect(exportBPayload.matterId).toBe(matterBId);
+      const exportBRes = await exportBResPromise;
+      expect(exportBRes.status()).toBe(202);
+      createdExportJobIds.push(((await exportBRes.json()) as { job: { id: string } }).job.id);
+    } finally {
+      releasePage2A();
+      await page.unroute('**/api/reports/preview').catch(() => {});
+    }
 
     // 4. Non-ZIP HEARING_LIST scope change clears preview + report-type change clears preview + 503 error & retry
     await page.getByTestId('report-type-HEARING_LIST').click();
@@ -929,29 +1208,45 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId(`deadline-card-${offPageDraftId}`)).toContainText(editedDraftTitle);
 
-    // Delayed response race: delay DRAFT fetch while switching to CONFIRMED
+    // Delayed response race: delay DRAFT fetch while switching to CONFIRMED (deterministic intercepted + settled barriers)
     let releaseDelayedDraft!: () => void;
     const delayedGate = new Promise<void>((resolve) => {
       releaseDelayedDraft = resolve;
+    });
+    let resolveDraftReq!: (req: import('@playwright/test').Request) => void;
+    const draftIntercepted = new Promise<import('@playwright/test').Request>((resolve) => {
+      resolveDraftReq = resolve;
     });
     let interceptedOnce = false;
     await page.route('**/api/deadlines?*', async (route) => {
       const url = route.request().url();
       if (!interceptedOnce && url.includes('DRAFT')) {
         interceptedOnce = true;
+        resolveDraftReq(route.request());
         await delayedGate;
       }
       await route.continue();
     });
+    try {
+      await page.getByTestId('deadlines-filter-draft').click();
+      const draftReq = await draftIntercepted;
+      await page.getByTestId('deadlines-filter-confirmed').click();
+      await expect(page).toHaveURL(/[?&]tab=CONFIRMED\b/);
+      await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toBeVisible();
 
-    await page.getByTestId('deadlines-filter-draft').click();
-    await page.getByTestId('deadlines-filter-confirmed').click();
-    await expect(page).toHaveURL(/[?&]tab=CONFIRMED\b/);
-    await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toBeVisible();
-    releaseDelayedDraft();
-    // Stale delayed DRAFT response must NOT overwrite active CONFIRMED view
-    await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toBeVisible();
-    await page.unroute('**/api/deadlines?*');
+      const settledDraft = waitForRequestSettled(page, draftReq);
+      releaseDelayedDraft();
+      await settledDraft;
+
+      // Stale delayed DRAFT response must NOT overwrite active CONFIRMED view
+      await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toBeVisible();
+      await expect(page.getByTestId('error-container')).toHaveCount(0);
+      await expect(page.getByTestId('loading-container')).toHaveCount(0);
+      await expect(page.getByTestId('new-deadline-button')).toBeEnabled();
+    } finally {
+      releaseDelayedDraft();
+      await page.unroute('**/api/deadlines?*').catch(() => {});
+    }
 
     // Reload & back/forward with explicit URL/tab/list assertions
     await page.reload({ waitUntil: 'domcontentloaded' });
@@ -1117,26 +1412,43 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
     await page.getByTestId('tasks-filter-undated').click();
     await expect(page).toHaveURL(/[?&]filter=UNDATED\b/);
 
-    // Delayed response race on /tasks with specific fixture ID check
+    // Delayed response race on /tasks with specific fixture ID check (deterministic intercepted + settled barriers)
     let releaseDelayedTasks!: () => void;
     const delayedTaskGate = new Promise<void>((resolve) => {
       releaseDelayedTasks = resolve;
+    });
+    let resolveTasksReq!: (req: import('@playwright/test').Request) => void;
+    const tasksIntercepted = new Promise<import('@playwright/test').Request>((resolve) => {
+      resolveTasksReq = resolve;
     });
     let delayedOnce = false;
     await page.route('**/api/tasks?*', async (route) => {
       if (!delayedOnce && route.request().url().includes('DONE')) {
         delayedOnce = true;
+        resolveTasksReq(route.request());
         await delayedTaskGate;
       }
       await route.continue();
     });
-    await page.getByTestId('tasks-filter-done').click();
-    await page.getByTestId('tasks-filter-active').click();
-    await expect(page).toHaveURL(/[?&]filter=ACTIVE\b/);
-    await expect(page.getByTestId(`task-card-${editTargetId}`)).toBeVisible();
-    releaseDelayedTasks();
-    await expect(page.getByTestId(`task-card-${editTargetId}`)).toBeVisible();
-    await page.unroute('**/api/tasks?*');
+    try {
+      await page.getByTestId('tasks-filter-done').click();
+      const tasksReq = await tasksIntercepted;
+      await page.getByTestId('tasks-filter-active').click();
+      await expect(page).toHaveURL(/[?&]filter=ACTIVE\b/);
+      await expect(page.getByTestId(`task-card-${editTargetId}`)).toBeVisible();
+
+      const settledTasks = waitForRequestSettled(page, tasksReq);
+      releaseDelayedTasks();
+      await settledTasks;
+
+      await expect(page.getByTestId(`task-card-${editTargetId}`)).toBeVisible();
+      await expect(page.getByTestId('error-container')).toHaveCount(0);
+      await expect(page.getByTestId('loading-container')).toHaveCount(0);
+      await expect(page.getByTestId('new-task-button')).toBeEnabled();
+    } finally {
+      releaseDelayedTasks();
+      await page.unroute('**/api/tasks?*').catch(() => {});
+    }
 
     // Cancel task with reason
     await page.getByTestId(`cancel-task-button-${editTargetId}`).click();
@@ -1207,7 +1519,7 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
     await expect(page.getByTestId('error-container')).toHaveCount(0);
     await expect(page.getByTestId('tasks-view')).toBeVisible();
 
-    // 2. /reports RTL, R07/R08 interactions, overflow & touch targets
+    // 2. /reports RTL, 200% text scaling, R07/R12 interactions, overflow, <bdi dir="ltr">, focus, touch targets & 503 retry
     const matterId = crypto.randomUUID();
     createdMatterIds.push(matterId);
     const prisma = getPrismaClient();
@@ -1223,28 +1535,97 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
         updatedById: owner.id,
       },
     });
-    const docs = await seedReadyDocs({
+    const docs51 = await seedReadyDocs({
       matterId,
       ownerId: owner.id,
       storageRoot: process.env.DOCUMENTS_STORAGE_ROOT!,
-      count: 2,
+      count: 51,
       originalFilename: 'a11y-doc.pdf',
       titlePrefix: 'مستند وصول',
     });
 
+    await signInWithTotp(page, owner);
     await page.goto('/reports', { waitUntil: 'domcontentloaded' });
     await expect(page.getByTestId('reports-workspace')).toBeVisible();
-    await page.getByTestId('report-type-MATTER_ARCHIVE_ZIP').click();
-    await page.getByTestId('filter-matter-id').selectOption(matterId);
-    await page.getByTestId('preview-report-button').click();
-    await expect(page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`)).toBeVisible();
-    await expectTouchTarget(page.getByTestId('preview-report-button'));
-    expect(
-      await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
-    ).toBeLessThanOrEqual(2);
+    expect(await page.locator('html').getAttribute('dir')).toBe('rtl');
 
     const vp = page.viewportSize()?.width ?? 1440;
-    await page.screenshot({ path: path.join(EVIDENCE_DIR, `reports-a11y-${vp}.png`), fullPage: true });
+    try {
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      const rootFontSize = await page.evaluate(() =>
+        parseFloat(getComputedStyle(document.documentElement).fontSize)
+      );
+      expect(rootFontSize).toBeGreaterThanOrEqual(30);
+
+      await page.getByTestId('report-type-MATTER_ARCHIVE_ZIP').click();
+      await page.getByTestId('filter-matter-id').selectOption(matterId);
+
+      const previewBtn = page.getByTestId('preview-report-button');
+      await expectTouchTarget(previewBtn);
+      await previewBtn.focus();
+      await expectVisibleFocus(page, previewBtn);
+      await previewBtn.click();
+
+      await expect(page.getByTestId(`archive-doc-checkbox-${docs51[0]!.id}`)).toBeVisible();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('51 من 51');
+      await expect(page.locator('bdi[dir="ltr"]').first()).toBeVisible();
+
+      const previewOverflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth
+      );
+      expect(previewOverflow).toBeLessThanOrEqual(2);
+
+      // Toggle doc #1 -> 50 من 51, navigate to page 2 -> 50 من 51 persists
+      await page.getByTestId(`archive-doc-checkbox-${docs51[0]!.id}`).uncheck();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('50 من 51');
+      const nextPageBtn = page.getByTestId('archive-docs-next-page');
+      await expectTouchTarget(nextPageBtn);
+      await nextPageBtn.click();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('50 من 51');
+      await page.screenshot({ path: path.join(EVIDENCE_DIR, `reports-archive-200pct-${vp}.png`), fullPage: true });
+
+      // Add doc #52 in DB -> click prev page -> stale alert + disabled export -> refresh -> 52 من 52
+      await seedReadyDocs({
+        matterId,
+        ownerId: owner.id,
+        storageRoot: process.env.DOCUMENTS_STORAGE_ROOT!,
+        count: 1,
+        originalFilename: 'a11y-doc-52.pdf',
+        titlePrefix: 'مستند وصول 52',
+        baseTimeMs: Date.now() + 10_000,
+      });
+      await page.getByTestId('archive-docs-prev-page').click();
+      await expect(page.getByTestId('archive-stale-inventory-alert')).toBeVisible();
+      await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+      await page.screenshot({
+        path: path.join(EVIDENCE_DIR, `reports-stale-recovery-200pct-${vp}.png`),
+        fullPage: true,
+      });
+
+      await page.getByTestId('archive-refresh-stale-preview-button').click();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('52 من 52');
+
+      // 503 error & retry on /reports
+      await page.route('**/api/reports/preview', (route) =>
+        route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'الخدمة غير متاحة مؤقتاً' }),
+        })
+      );
+      await page.getByTestId('preview-report-button').click();
+      await expect(page.getByTestId('reports-error-banner')).toBeVisible();
+      await page.unroute('**/api/reports/preview');
+      await page.getByTestId('preview-report-button').click();
+      await expect(page.getByTestId('reports-error-banner')).toHaveCount(0);
+      await expect(page.getByTestId('report-preview-panel')).toBeVisible();
+    } finally {
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '';
+      });
+    }
 
     // No sensitive values in browser storage
     const storageSnap = await snapshotStorage(page);

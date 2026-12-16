@@ -46,6 +46,7 @@ import { createSyntheticActor, setupTestEncryptionKeys } from '../helpers/party-
 import { runTsxScript } from '../helpers/run-tsx-script';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
 import { verifyExtractedArchiveZip, type FixtureDocDigest } from '../helpers/zip-integrity';
+import { assertOrderedHearingCsv, type HearingFixtureRecord } from '../helpers/csv-ordering-oracle';
 
 async function clearGlobalSingletons(): Promise<void> {
   const g = globalThis as Record<string, unknown> & {
@@ -400,18 +401,28 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     });
 
     const hearingDate = new Date('2026-12-20T00:00:00.000Z');
-    const hearingsData = Array.from({ length: 1250 }, (_, i) => ({
-      id: crypto.randomUUID(),
-      proceedingId: proc.id,
-      hearingDate,
-      hearingTime: '10:00',
-      status: 'SCHEDULED' as const,
-      purpose: `H-TIE-${String(i + 1).padStart(4, '0')}`,
-      createdAt: new Date(hearingDate.getTime() + i * 10),
-      createdById: ownerId,
-      updatedById: ownerId,
+    const fixtures1250: HearingFixtureRecord[] = Array.from({ length: 1250 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-1250${String(i).padStart(8, '0')}`,
+      hearingDateIso: '2026-12-20',
+      hearingTime: i < 400 ? '09:00' : i < 900 ? '10:00' : null,
+      createdAtMs: hearingDate.getTime() + Math.floor(i / 5) * 1000,
+      purposeMarker: `H-TIE-${String(i + 1).padStart(4, '0')}`,
     }));
-    await prisma.hearing.createMany({ data: hearingsData });
+    // Insert in reverse/scrambled permutation so the last inserted row has the earliest sort key
+    const scrambled1250 = [...fixtures1250].reverse();
+    await prisma.hearing.createMany({
+      data: scrambled1250.map((f) => ({
+        id: f.id,
+        proceedingId: proc.id,
+        hearingDate,
+        hearingTime: f.hearingTime,
+        status: 'SCHEDULED' as const,
+        purpose: f.purposeMarker,
+        createdAt: new Date(f.createdAtMs),
+        createdById: ownerId,
+        updatedById: ownerId,
+      })),
+    });
 
     // Out-of-range hearings (dateFrom - 1 and dateTo + 1) must be excluded
     await prisma.hearing.createMany({
@@ -500,13 +511,11 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
 
     const dl = await authorizeExportDownload(ownerActor, job.id, { prisma, storageRoot });
     const parsedRows = parseCsv(dl.bytes);
-    expect(parsedRows).toHaveLength(1251);
-    const csvText = dl.bytes.toString('utf-8').replace(/^\uFEFF/, '');
-    expect(csvText).not.toContain('H-OUT-BEFORE');
-    expect(csvText).not.toContain('H-OUT-AFTER');
-    expect(csvText).not.toContain('H-ARCHIVED-EXCLUDED');
-    const dataRows = parsedRows.slice(1);
-    expect(dataRows[dataRows.length - 1]!.join('|')).toContain('H-TIE-1250');
+    assertOrderedHearingCsv({
+      parsedRows,
+      expectedFixtures: fixtures1250,
+      excludedMarkers: ['H-OUT-BEFORE', 'H-OUT-AFTER', 'H-ARCHIVED-EXCLUDED'],
+    });
 
     // Verify 999, 1000, 1001, 1250 counts and maxCsvRows boundaries + default 25_000 ceiling
     const csvDefaultCeiling = await buildAuthorizedReportData(
@@ -548,17 +557,29 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       const isoDay = `2027-02-${String(10 + idxCase).padStart(2, '0')}`;
       const scopeDate = new Date(`${isoDay}T00:00:00.000Z`);
       const outScopeDate = new Date(`2027-02-${String(20 + idxCase).padStart(2, '0')}T00:00:00.000Z`);
-      const scopedHearings = Array.from({ length: n }, (_, i) => ({
-        id: crypto.randomUUID(),
-        proceedingId: proc.id,
-        hearingDate: scopeDate,
-        hearingTime: '10:00',
-        status: 'SCHEDULED' as const,
-        purpose: `R09-${n}-${String(i + 1).padStart(4, '0')} "اقتباس", فاصلة\nسطر`,
-        createdById: ownerId,
-        updatedById: ownerId,
+      const caseHex = String(n).padStart(4, '0');
+      const scopedFixtures: HearingFixtureRecord[] = Array.from({ length: n }, (_, i) => ({
+        id: `00000000-0000-4000-8000-${caseHex}${String(i).padStart(8, '0')}`,
+        hearingDateIso: isoDay,
+        hearingTime: i % 3 === 0 ? null : i % 2 === 0 ? '09:00' : '10:00',
+        createdAtMs: scopeDate.getTime() + Math.floor(i / 4) * 1000,
+        purposeMarker: `R09-${n}-${String(i + 1).padStart(4, '0')}`,
       }));
-      await prisma.hearing.createMany({ data: scopedHearings });
+      // Insert in reverse order so the last inserted row has an early sort key
+      const scrambledScoped = [...scopedFixtures].reverse();
+      await prisma.hearing.createMany({
+        data: scrambledScoped.map((f) => ({
+          id: f.id,
+          proceedingId: proc.id,
+          hearingDate: scopeDate,
+          hearingTime: f.hearingTime,
+          status: 'SCHEDULED' as const,
+          purpose: `${f.purposeMarker} "اقتباس", فاصلة\nسطر`,
+          createdAt: new Date(f.createdAtMs),
+          createdById: ownerId,
+          updatedById: ownerId,
+        })),
+      });
       await prisma.hearing.create({
         data: {
           id: crypto.randomUUID(),
@@ -594,11 +615,11 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       expect((await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 })).succeededCount).toBe(1);
       const nDl = await authorizeExportDownload(ownerActor, nJob.id, { prisma, storageRoot });
       const nParsed = parseCsv(nDl.bytes);
-      expect(nParsed).toHaveLength(n + 1);
-      const nDataRows = nParsed.slice(1);
-      const extractedPurposes = nDataRows.map((r) => r[r.length - 2] ?? '');
-      expect(new Set(extractedPurposes).size).toBe(n);
-      expect(extractedPurposes[n - 1]).toContain(`R09-${n}-${String(n).padStart(4, '0')}`);
+      assertOrderedHearingCsv({
+        parsedRows: nParsed,
+        expectedFixtures: scopedFixtures,
+        excludedMarkers: [`R09-OUT-${n}`],
+      });
 
       const pdfCapData = await buildAuthorizedReportData(
         ownerActor,
@@ -618,6 +639,55 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         expect(pdfCapData.rows).toHaveLength(Math.min(n, 1000));
       }
     }
+
+    // Second deterministic insertion permutation for 1,001 rows on isolated date scope
+    const perm2Iso = '2027-02-15';
+    const perm2Date = new Date(`${perm2Iso}T00:00:00.000Z`);
+    const perm2Fixtures: HearingFixtureRecord[] = Array.from({ length: 1001 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-2001${String(i).padStart(8, '0')}`,
+      hearingDateIso: perm2Iso,
+      hearingTime: i % 4 === 0 ? null : i % 2 === 0 ? '08:30' : '11:15',
+      createdAtMs: perm2Date.getTime() + Math.floor(i / 6) * 1000,
+      purposeMarker: `R11-PERM2-${String(i + 1).padStart(4, '0')}`,
+    }));
+    // Coprime stride permutation (gcd(37, 1001) = 1), ending on index 0 (earliest sort key)
+    const perm2Order: HearingFixtureRecord[] = [];
+    for (let k = 1; k <= 1001; k++) {
+      perm2Order.push(perm2Fixtures[(k * 37) % 1001]!);
+    }
+    await prisma.hearing.createMany({
+      data: perm2Order.map((f) => ({
+        id: f.id,
+        proceedingId: proc.id,
+        hearingDate: perm2Date,
+        hearingTime: f.hearingTime,
+        status: 'SCHEDULED' as const,
+        purpose: f.purposeMarker,
+        createdAt: new Date(f.createdAtMs),
+        createdById: ownerId,
+        updatedById: ownerId,
+      })),
+    });
+    const perm2Job = await requestExport(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        format: 'CSV',
+        dateFrom: perm2Iso,
+        dateTo: perm2Iso,
+        matterId: matter.id,
+        includeFinancialDetails: false,
+        includeDocuments: false,
+        idempotencyKey: `r11-perm2-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true }
+    );
+    expect((await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 })).succeededCount).toBe(1);
+    const perm2Dl = await authorizeExportDownload(ownerActor, perm2Job.id, { prisma, storageRoot });
+    assertOrderedHearingCsv({
+      parsedRows: parseCsv(perm2Dl.bytes),
+      expectedFixtures: perm2Fixtures,
+    });
 
     await expect(
       buildAuthorizedReportData(
@@ -3065,5 +3135,352 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     const failed25001 = await prisma.exportJob.findUnique({ where: { id: queued25k.id } });
     expect(failed25001?.status).toBe('FAILED');
     await expect(authorizeExportDownload(ownerActor, queued25k.id, { prisma, storageRoot })).rejects.toThrow();
+  }, 120_000);
+
+  it('R12: Archive inventory hash pinning, version replacement, and same-count substitution in real PostgreSQL', async () => {
+    const prisma = getPrismaClient();
+    const docStorage = createLocalDocumentStorage(storageRoot);
+    const { matter } = await openMatter(ownerActor, {
+      title: 'قضية جرد المستندات R12',
+      kind: 'LITIGATION',
+      idempotencyKey: `r12-matter-${crypto.randomUUID()}`,
+    });
+
+    const seededDocs: Array<{ id: string; verId: string }> = [];
+    const docRows = [];
+    const verRows = [];
+    for (let i = 1; i <= 100; i++) {
+      const id = crypto.randomUUID();
+      const verId = crypto.randomUUID();
+      const objKey = docStorage.generateReadyKey(id, 1, '.pdf');
+      const content = Buffer.from(`%PDF-1.4 r12-doc-${i}`, 'utf-8');
+      await docStorage.writeReadyBytes(objKey, content);
+      seededDocs.push({ id, verId });
+      docRows.push({
+        id,
+        matterId: matter.id,
+        title: `مستند R12 ${String(i).padStart(3, '0')}`,
+        titleNormalized: `مستند R12 ${String(i).padStart(3, '0')}`,
+        documentType: 'CONTRACT' as const,
+        createdById: ownerId,
+        updatedById: ownerId,
+        currentVersionId: null,
+      });
+      verRows.push({
+        id: verId,
+        documentId: id,
+        versionNumber: 1,
+        originalFilename: `r12-${String(i).padStart(3, '0')}.pdf`,
+        declaredMime: 'application/pdf',
+        detectedMime: 'application/pdf',
+        sizeBytes: content.byteLength,
+        sha256: crypto.createHash('sha256').update(content).digest('hex'),
+        objectKey: objKey,
+        uploadStatus: 'READY' as const,
+        scanStatus: 'CLEAN' as const,
+        createdById: ownerId,
+      });
+    }
+    await prisma.document.createMany({ data: docRows });
+    await prisma.documentVersion.createMany({ data: verRows });
+    await prisma.$executeRawUnsafe(
+      `UPDATE "document" d SET "current_version_id" = dv."id" FROM "document_version" dv WHERE dv."document_id" = d."id" AND d."matter_id" = $1 AND d."current_version_id" IS NULL`,
+      matter.id
+    );
+
+    const preview1 = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: matter.id,
+      documentsPage: 1,
+      documentsPageSize: 50,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    expect(preview1.data.kind).toBe('MATTER_ARCHIVE_ZIP');
+    const H1 = preview1.data.kind === 'MATTER_ARCHIVE_ZIP' ? preview1.data.inventorySnapshotHash : undefined;
+    expect(H1).toMatch(/^[a-f0-9]{64}$/);
+
+    // 1. Add doc #101 -> page 2 preview with expectedInventoryHash: H1 rejects with STALE_INVENTORY
+    const addReadyDoc = async (label: string) => {
+      const id = crypto.randomUUID();
+      const verId = crypto.randomUUID();
+      const objKey = docStorage.generateReadyKey(id, 1, '.pdf');
+      const content = Buffer.from(`%PDF-1.4 ${label}`, 'utf-8');
+      await docStorage.writeReadyBytes(objKey, content);
+      await prisma.document.create({
+        data: {
+          id,
+          matterId: matter.id,
+          title: label,
+          titleNormalized: label,
+          documentType: 'CONTRACT',
+          createdById: ownerId,
+          updatedById: ownerId,
+        },
+      });
+      await prisma.documentVersion.create({
+        data: {
+          id: verId,
+          documentId: id,
+          versionNumber: 1,
+          originalFilename: `${label}.pdf`,
+          declaredMime: 'application/pdf',
+          detectedMime: 'application/pdf',
+          sizeBytes: content.byteLength,
+          sha256: crypto.createHash('sha256').update(content).digest('hex'),
+          objectKey: objKey,
+          uploadStatus: 'READY',
+          scanStatus: 'CLEAN',
+          createdById: ownerId,
+        },
+      });
+      await prisma.document.update({ where: { id }, data: { currentVersionId: verId } });
+      return { id, verId };
+    };
+
+    const doc101 = await addReadyDoc('r12-doc-101');
+    await expect(
+      previewReport(ownerActor, {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        matterId: matter.id,
+        documentsPage: 2,
+        documentsPageSize: 50,
+        expectedInventoryHash: H1,
+        includeFinancialDetails: false,
+        includeDocuments: true,
+      })
+    ).rejects.toMatchObject({
+      name: 'ExportValidationError',
+      fieldErrors: { inventory: 'STALE_INVENTORY' },
+    });
+
+    // 2. Refresh hash, then archive doc #50 -> page 2 preview with stale hash rejects with STALE_INVENTORY
+    const preview2 = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: matter.id,
+      documentsPage: 1,
+      documentsPageSize: 50,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    const H2 = preview2.data.kind === 'MATTER_ARCHIVE_ZIP' ? preview2.data.inventorySnapshotHash : undefined;
+    expect(H2).toMatch(/^[a-f0-9]{64}$/);
+    expect(H2).not.toBe(H1);
+
+    await prisma.document.update({ where: { id: seededDocs[49]!.id }, data: { archivedAt: new Date() } });
+    await expect(
+      previewReport(ownerActor, {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        matterId: matter.id,
+        documentsPage: 2,
+        documentsPageSize: 50,
+        expectedInventoryHash: H2,
+        includeFinancialDetails: false,
+        includeDocuments: true,
+      })
+    ).rejects.toMatchObject({
+      name: 'ExportValidationError',
+      fieldErrors: { inventory: 'STALE_INVENTORY' },
+    });
+
+    // Now count is back to 100 (101 added - 1 archived). Capture H3.
+    const preview3 = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: matter.id,
+      documentsPage: 1,
+      documentsPageSize: 50,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    const H3 = preview3.data.kind === 'MATTER_ARCHIVE_ZIP' ? preview3.data.inventorySnapshotHash : undefined;
+    expect(H3).toMatch(/^[a-f0-9]{64}$/);
+
+    // 3. Version replacement (v1 -> v2 on selected doc #2, keeping count 100)
+    const targetDoc = seededDocs[1]!;
+    const v2Id = crypto.randomUUID();
+    const v2Key = docStorage.generateReadyKey(targetDoc.id, 2, '.pdf');
+    const v2Content = Buffer.from('%PDF-1.4 r12-doc-2-v2', 'utf-8');
+    await docStorage.writeReadyBytes(v2Key, v2Content);
+    await prisma.documentVersion.create({
+      data: {
+        id: v2Id,
+        documentId: targetDoc.id,
+        versionNumber: 2,
+        originalFilename: 'r12-002-v2.pdf',
+        declaredMime: 'application/pdf',
+        detectedMime: 'application/pdf',
+        sizeBytes: v2Content.byteLength,
+        sha256: crypto.createHash('sha256').update(v2Content).digest('hex'),
+        objectKey: v2Key,
+        uploadStatus: 'READY',
+        scanStatus: 'CLEAN',
+        createdById: ownerId,
+      },
+    });
+    await prisma.document.update({ where: { id: targetDoc.id }, data: { currentVersionId: v2Id } });
+
+    await expect(
+      previewReport(ownerActor, {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        matterId: matter.id,
+        documentsPage: 2,
+        documentsPageSize: 50,
+        expectedInventoryHash: H3,
+        includeFinancialDetails: false,
+        includeDocuments: true,
+      })
+    ).rejects.toMatchObject({
+      name: 'ExportValidationError',
+      fieldErrors: { inventory: 'STALE_INVENTORY' },
+    });
+
+    await expect(
+      requestExport(ownerActor, {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: matter.id,
+        selectedDocumentIds: [targetDoc.id],
+        expectedInventoryHash: H3,
+        expectedDocumentVersions: { [targetDoc.id]: targetDoc.verId },
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r12-ver-stale-${crypto.randomUUID()}`,
+      })
+    ).rejects.toMatchObject({
+      name: 'ExportValidationError',
+      fieldErrors: { inventory: 'STALE_INVENTORY' },
+    });
+
+    // Enqueue with current H4 + v2Id, then replace v2 -> v3 after enqueue -> worker fails job
+    const preview4 = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: matter.id,
+      documentsPage: 1,
+      documentsPageSize: 50,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    const H4 = preview4.data.kind === 'MATTER_ARCHIVE_ZIP' ? preview4.data.inventorySnapshotHash : undefined;
+    const queuedVerJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: matter.id,
+        selectedDocumentIds: [targetDoc.id],
+        expectedInventoryHash: H4,
+        expectedDocumentVersions: { [targetDoc.id]: v2Id },
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r12-ver-worker-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true, documentsStorageRoot: storageRoot }
+    );
+    const v3Id = crypto.randomUUID();
+    const v3Key = docStorage.generateReadyKey(targetDoc.id, 3, '.pdf');
+    const v3Content = Buffer.from('%PDF-1.4 r12-doc-2-v3', 'utf-8');
+    await docStorage.writeReadyBytes(v3Key, v3Content);
+    await prisma.documentVersion.create({
+      data: {
+        id: v3Id,
+        documentId: targetDoc.id,
+        versionNumber: 3,
+        originalFilename: 'r12-002-v3.pdf',
+        declaredMime: 'application/pdf',
+        detectedMime: 'application/pdf',
+        sizeBytes: v3Content.byteLength,
+        sha256: crypto.createHash('sha256').update(v3Content).digest('hex'),
+        objectKey: v3Key,
+        uploadStatus: 'READY',
+        scanStatus: 'CLEAN',
+        createdById: ownerId,
+      },
+    });
+    await prisma.document.update({ where: { id: targetDoc.id }, data: { currentVersionId: v3Id } });
+    const verTick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
+    expect(verTick.failedCount).toBe(1);
+    const failedVerRow = await prisma.exportJob.findUnique({ where: { id: queuedVerJob.id } });
+    expect(failedVerRow?.status).toBe('FAILED');
+    expect(failedVerRow?.storageKey).toBeNull();
+    await expect(authorizeExportDownload(ownerActor, queuedVerJob.id, { prisma, storageRoot })).rejects.toThrow();
+
+    // 4. Same-count inventory substitution (archive doc #3 + add doc #102, keeping count 100)
+    const preview5 = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: matter.id,
+      documentsPage: 1,
+      documentsPageSize: 50,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    const H5 = preview5.data.kind === 'MATTER_ARCHIVE_ZIP' ? preview5.data.inventorySnapshotHash : undefined;
+    await prisma.document.update({ where: { id: seededDocs[2]!.id }, data: { archivedAt: new Date() } });
+    const doc102 = await addReadyDoc('r12-doc-102');
+
+    await expect(
+      previewReport(ownerActor, {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        matterId: matter.id,
+        documentsPage: 2,
+        documentsPageSize: 50,
+        expectedInventoryHash: H5,
+        includeFinancialDetails: false,
+        includeDocuments: true,
+      })
+    ).rejects.toMatchObject({
+      name: 'ExportValidationError',
+      fieldErrors: { inventory: 'STALE_INVENTORY' },
+    });
+
+    await expect(
+      requestExport(ownerActor, {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: matter.id,
+        excludedDocumentIds: [seededDocs[0]!.id],
+        expectedInventoryHash: H5,
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r12-sub-stale-${crypto.randomUUID()}`,
+      })
+    ).rejects.toMatchObject({
+      name: 'ExportValidationError',
+      fieldErrors: { inventory: 'STALE_INVENTORY' },
+    });
+
+    // Enqueue valid full-minus-excluded job with H6, then do same-count substitution after enqueue -> worker fails
+    const preview6 = await previewReport(ownerActor, {
+      reportType: 'MATTER_ARCHIVE_ZIP',
+      matterId: matter.id,
+      documentsPage: 1,
+      documentsPageSize: 50,
+      includeFinancialDetails: false,
+      includeDocuments: true,
+    });
+    const H6 = preview6.data.kind === 'MATTER_ARCHIVE_ZIP' ? preview6.data.inventorySnapshotHash : undefined;
+    const queuedSubJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'MATTER_ARCHIVE_ZIP',
+        format: 'ZIP',
+        matterId: matter.id,
+        excludedDocumentIds: [seededDocs[0]!.id],
+        expectedInventoryHash: H6,
+        includeFinancialDetails: false,
+        includeDocuments: true,
+        idempotencyKey: `r12-sub-worker-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true, documentsStorageRoot: storageRoot }
+    );
+    await prisma.document.update({ where: { id: doc102.id }, data: { archivedAt: new Date() } });
+    await addReadyDoc('r12-doc-103');
+    expect(doc101.id).toBeTruthy();
+
+    const subTick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
+    expect(subTick.failedCount).toBe(1);
+    const failedSubRow = await prisma.exportJob.findUnique({ where: { id: queuedSubJob.id } });
+    expect(failedSubRow?.status).toBe('FAILED');
+    expect(failedSubRow?.storageKey).toBeNull();
+    await expect(authorizeExportDownload(ownerActor, queuedSubJob.id, { prisma, storageRoot })).rejects.toThrow();
   }, 120_000);
 });
