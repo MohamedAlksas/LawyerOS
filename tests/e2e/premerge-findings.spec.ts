@@ -802,6 +802,7 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     // Create task + reload + back/forward with explicit URL/filter/list assertions
     await page.getByTestId('new-task-button').click();
     await page.getByTestId('task-title-input').fill('مهمة E2E جديدة R05');
+    await page.getByTestId('task-due-date-input').fill('2020-01-01');
     await page.getByTestId('task-matter-select').selectOption(matterId);
     await page.getByTestId('task-submit-button').click();
     await expect(page.getByText('مهمة E2E جديدة R05')).toBeVisible();
