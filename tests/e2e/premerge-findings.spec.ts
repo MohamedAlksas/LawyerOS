@@ -151,6 +151,30 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
       if (r.resultMatterId) createdMatterIds.push(r.resultMatterId);
     }
 
+    // Replay check: re-upload exact same CSV under same namespace -> ALREADY_LINKED_IDENTICAL without duplicate matters
+    await page.getByTestId('import-source-namespace').fill(ns);
+    await page.getByTestId('import-file-input').setInputFiles({
+      name: 'three-linked.csv',
+      mimeType: 'text/csv',
+      buffer: csvBuf,
+    });
+    await page.getByTestId('import-preview-submit').click();
+    await expect(page.getByText('مرتبط مسبقاً (متخطى)').first()).toBeVisible();
+    const linkedMattersAfterReplay = await prisma.matterParty.findMany({
+      where: { partyId: existingPartyId, role: 'CLIENT' },
+    });
+    expect(linkedMattersAfterReplay).toHaveLength(3);
+
+    // Select the original committed batch in import-batches-list for eligible rollback
+    const originalBatchEntry = page
+      .getByTestId('import-batches-list')
+      .locator('> div')
+      .filter({ hasText: ns })
+      .filter({ hasText: /معتمد|COMMITTED/ })
+      .first();
+    await originalBatchEntry.getByRole('button', { name: 'عرض التفاصيل' }).click();
+    await expect(page.getByTestId('import-rollback-section')).toBeVisible();
+
     // Eligible rollback preserves pre-existing client
     await page.getByTestId('import-rollback-reason').fill('تراجع اختباري يحفظ الموكل القائم');
     await page.getByTestId('import-rollback-submit').click();
@@ -268,7 +292,7 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     );
     await page.getByTestId('export-request-CSV').click();
     const reqRes = await reqPromise;
-    expect(reqRes.status()).toBe(201);
+    expect(reqRes.status()).toBe(202);
     const reqJson = (await reqRes.json()) as { job: { id: string } };
     const jobId = reqJson.job.id;
     createdExportJobIds.push(jobId);
@@ -434,7 +458,9 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
 
     const post1 = page.waitForResponse((r) => r.url().includes('/api/exports') && r.request().method() === 'POST');
     await page.getByTestId('export-request-ZIP').click();
-    const job1Id = ((await (await post1).json()) as { job: { id: string } }).job.id;
+    const post1Res = await post1;
+    expect(post1Res.status()).toBe(202);
+    const job1Id = ((await post1Res.json()) as { job: { id: string } }).job.id;
     createdExportJobIds.push(job1Id);
 
     const dlLink1 = page.getByTestId(`export-download-link-${job1Id}`);
@@ -465,7 +491,9 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     }
     const post2 = page.waitForResponse((r) => r.url().includes('/api/exports') && r.request().method() === 'POST');
     await page.getByTestId('export-request-ZIP').click();
-    const job2Id = ((await (await post2).json()) as { job: { id: string } }).job.id;
+    const post2Res = await post2;
+    expect(post2Res.status()).toBe(202);
+    const job2Id = ((await post2Res.json()) as { job: { id: string } }).job.id;
     createdExportJobIds.push(job2Id);
 
     const dlLink2 = page.getByTestId(`export-download-link-${job2Id}`);
@@ -508,7 +536,7 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
       },
     });
 
-    // Seed 51 DRAFT deadlines (limit = 50 => page 2 has 1 item) + 1 CONFIRMED deadline
+    // Seed 51 DRAFT deadlines (limit = 50 => page 2 has 1 item) + 1 CONFIRMED deadline with clock-independent future dates
     const draftIds: string[] = [];
     await prisma.deadline.createMany({
       data: Array.from({ length: 51 }, (_, i) => {
@@ -518,7 +546,7 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
           id,
           matterId,
           title: `مسودة ميعاد R04 ${String(i + 1).padStart(2, '0')}`,
-          dueDate: new Date(Date.UTC(2026, 11, 1 + (i % 28))),
+          dueDate: new Date(Date.now() + (10 + (i % 20)) * 86_400_000),
           status: 'DRAFT' as const,
           source: 'لائحة الاختبار',
           createdById: owner.id,
@@ -526,15 +554,16 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
         };
       }),
     });
-    const offPageDraftId = draftIds[50]!;
-    const offPageDraftTitle = 'مسودة ميعاد R04 51';
+    const page2DraftId = draftIds[50]!;
+    const offPageDraftId = draftIds[0]!;
+    const offPageDraftTitle = 'مسودة ميعاد R04 01';
     const confirmedId = crypto.randomUUID();
     await prisma.deadline.create({
       data: {
         id: confirmedId,
         matterId,
         title: 'ميعاد مؤكد R04',
-        dueDate: new Date(Date.UTC(2026, 11, 30)),
+        dueDate: new Date(Date.now() + 35 * 86_400_000),
         status: 'CONFIRMED',
         source: 'قرار المحكمة',
         confirmedAt: new Date(),
@@ -550,10 +579,25 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     // Switch to non-default DRAFT tab and go to page 2
     await page.getByTestId('deadlines-filter-draft').click();
     await expect(page).toHaveURL(/[?&]tab=DRAFT\b/);
+    await expect(page.getByTestId('deadlines-filter-draft')).toContainText('51');
+    await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText('1');
     await expect(page.getByTestId('deadlines-next-page')).toBeVisible();
     await page.getByTestId('deadlines-next-page').click();
     await expect(page).toHaveURL(/[?&]page=2\b/);
     await expect(page.getByTestId('deadlines-draft-section')).toBeVisible();
+
+    // Confirm the sole item on page 2 -> leaves DRAFT, decrements DRAFT (51 -> 50), increments CONFIRMED (1 -> 2), and clamps page 2 -> page 1
+    await page.getByTestId(`open-deadline-button-${page2DraftId}`).click();
+    const page2Dialog = page.getByRole('dialog', { name: 'مراجعة واعتماد الموعد القانوني' });
+    await expect(page2Dialog).toBeVisible();
+    await page2Dialog.getByTestId('deadline-basis-input').fill('سند اعتماد صفحة 2 E2E');
+    await page2Dialog.getByTestId('deadline-review-checkbox').check();
+    await page2Dialog.getByTestId('confirm-deadline-button').click();
+    await expect(page2Dialog).toHaveCount(0);
+    await expect(page.getByTestId(`deadline-card-${page2DraftId}`)).toHaveCount(0);
+    await expect(page.getByTestId('deadlines-filter-draft')).toContainText('50');
+    await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText('2');
+    await expect(page).not.toHaveURL(/[?&]page=2\b/);
 
     // Delayed response race: delay DRAFT fetch while switching to CONFIRMED
     let releaseDelayedDraft!: () => void;
@@ -590,17 +634,26 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await expect(page).toHaveURL(/[?&]tab=CONFIRMED\b/);
     await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toBeVisible();
 
-    // Create on /deadlines
+    // Complete a confirmed deadline and verify counts update (CONFIRMED 2 -> 1)
+    await page.getByTestId(`complete-deadline-button-${confirmedId}`).click();
+    await page.getByTestId('deadline-completion-notes-input').fill('تم الإجراء القانوني في الموعد');
+    await page.getByTestId('deadline-completion-submit-button').click();
+    await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toHaveCount(0);
+    await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText('1');
+
+    // Create + confirm on /deadlines with required basisNotes and clock-independent future date
+    const futureDateStr = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
     await page.getByTestId('new-deadline-button').click();
     await page.getByTestId('deadline-title-input').fill('ميعاد E2E منشأ حديثاً');
     await page.getByTestId('deadline-matter-select').selectOption(matterId);
-    await page.getByTestId('deadline-date-input').fill('2026-12-29');
+    await page.getByTestId('deadline-date-input').fill(futureDateStr);
     await page.getByTestId('deadline-source-input').fill('توجيه المحامي');
+    await page.getByTestId('deadline-basis-input').fill('سند احتساب الميعاد E2E');
     await page.getByTestId('deadline-review-checkbox').check();
     await page.getByTestId('confirm-deadline-button').click();
     await expect(page.getByText('ميعاد E2E منشأ حديثاً')).toBeVisible();
 
-    // Off-page ?review= lookup opens review modal for DRAFT deadline
+    // Off-page ?review= lookup opens review modal for remaining DRAFT deadline
     await page.goto(`/deadlines?review=${offPageDraftId}`, { waitUntil: 'domcontentloaded' });
     const reviewDialog = page.getByRole('dialog', { name: 'مراجعة واعتماد الموعد القانوني' });
     await expect(reviewDialog).toBeVisible();
@@ -652,7 +705,7 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
           title: `مهمة نشطة R05 ${String(i + 1).padStart(2, '0')}`,
           status: 'OPEN' as const,
           priority: 'NORMAL' as const,
-          dueDate: new Date(Date.UTC(2026, 11, 1 + (i % 28))),
+          dueDate: new Date(Date.now() + (10 + (i % 20)) * 86_400_000),
           createdById: owner.id,
           updatedById: owner.id,
         };
@@ -662,10 +715,24 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await signInWithTotp(page, owner);
     await page.goto('/tasks', { waitUntil: 'domcontentloaded' });
 
-    // DONE tab (>200)
+    // DONE tab (>200) -> page 2 -> reopen first card on page 2 -> stays on filter=DONE & page=2, DONE 205 -> 204, ACTIVE 51 -> 52
     await page.getByTestId('tasks-filter-done').click();
     await expect(page).toHaveURL(/[?&]filter=DONE\b/);
+    await expect(page.getByTestId('tasks-filter-done')).toContainText('205');
+    await expect(page.getByTestId('tasks-filter-active')).toContainText('51');
     await expect(page.getByTestId('tasks-list')).toBeVisible();
+    await page.getByTestId('tasks-next-page').click();
+    await expect(page).toHaveURL(/[?&]filter=DONE\b/);
+    await expect(page).toHaveURL(/[?&]page=2\b/);
+    const donePage2Card = page.locator('[data-testid^="task-card-"]').first();
+    await expect(donePage2Card).toBeVisible();
+    const reopenedTaskId = (await donePage2Card.getAttribute('data-testid'))!.replace('task-card-', '');
+    await page.getByTestId(`reopen-task-button-${reopenedTaskId}`).click();
+    await expect(page.getByTestId(`task-card-${reopenedTaskId}`)).toHaveCount(0);
+    await expect(page.getByTestId('tasks-filter-done')).toContainText('204');
+    await expect(page.getByTestId('tasks-filter-active')).toContainText('52');
+    await expect(page).toHaveURL(/[?&]filter=DONE\b/);
+    await expect(page).toHaveURL(/[?&]page=2\b/);
 
     // ACTIVE tab -> page 2 -> complete the sole item -> clamps back to page 1
     await page.getByTestId('tasks-filter-active').click();
