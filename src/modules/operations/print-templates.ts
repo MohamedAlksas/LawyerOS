@@ -292,7 +292,7 @@ function renderHearingListBody(data: HearingListReportData): string {
     .join('');
 
   const truncationBannerHtml = data.truncated
-    ? `<div class="warning-box">تنبيه: تم عرض أول ${data.rows.length} جلسة فقط من إجمالي ${data.totalRowCount ?? data.rows.length} جلسة في ملف PDF؛ لتصدير جميع الجلسات استخدم صيغة CSV.</div>`
+    ? `<div class="notice-banner avoid-break">تنبيه: تم عرض أول ${data.rows.length} جلسة فقط من إجمالي ${data.totalRowCount ?? data.rows.length} جلسة في ملف PDF؛ لتصدير جميع الجلسات استخدم صيغة CSV.</div>`
     : '';
 
   return `
