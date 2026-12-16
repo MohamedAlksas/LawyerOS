@@ -628,7 +628,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
           const pool2 = new Pool({ connectionString: db.url });
           try {
             await pool2.query(
-              `UPDATE "hearing" SET "hearingDate" = '2026-12-25', "purpose" = 'H-MUTATED-OUT' WHERE "id" = $1`,
+              `UPDATE "hearing" SET "hearing_date" = '2026-12-25', "purpose" = 'H-MUTATED-OUT' WHERE "id" = $1`,
               [targetToMutateId]
             );
           } finally {
@@ -2122,7 +2122,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
          ($1,$2,1,$3,'ready.pdf',100,'READY','CLEAN',$9,NOW()),
          ($4,$5,1,$6,'other.pdf',100,'READY','CLEAN',$9,NOW()),
          ($7,$8,1,$10,'archived.pdf',100,'READY','CLEAN',$9,NOW()),
-         ($11,$12,1,$13,'pending.pdf',100,'PENDING','PENDING',$9,NOW())`,
+         ($11,$12,1,$13,'pending.pdf',100,'UPLOADING','PENDING',$9,NOW())`,
         [
           readyDocVerId, readyDocId, `test/${readyDocVerId}.pdf`,
           otherMatterDocVerId, otherMatterDocId, `test/${otherMatterDocVerId}.pdf`,

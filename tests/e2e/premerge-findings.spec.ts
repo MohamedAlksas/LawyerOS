@@ -58,8 +58,8 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
       createdExportJobIds.length = 0;
     }
     if (createdBatchIds.length > 0) {
-      await prisma.importRow.deleteMany({ where: { batchId: { in: createdBatchIds } } });
       await prisma.importSourceLink.deleteMany({ where: { importBatchId: { in: createdBatchIds } } });
+      await prisma.importRow.deleteMany({ where: { batchId: { in: createdBatchIds } } });
       await prisma.importBatch.deleteMany({ where: { id: { in: createdBatchIds } } });
       createdBatchIds.length = 0;
     }
@@ -536,10 +536,16 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
       },
     });
 
-    // Seed 51 DRAFT deadlines (limit = 50 => page 2 has 1 item) + 1 CONFIRMED deadline with clock-independent future dates
+    // Seed DRAFT deadlines so page 2 has exactly 1 item regardless of prior E2E tests + 1 CONFIRMED deadline
+    const existingDraft = await prisma.deadline.count({ where: { status: 'DRAFT' } });
+    const existingConfirmed = await prisma.deadline.count({ where: { status: 'CONFIRMED' } });
+    const draftToSeed = 51 - (existingDraft % 50);
+    const totalDraft = existingDraft + draftToSeed;
+    const totalConfirmed = existingConfirmed + 1;
+
     const draftIds: string[] = [];
     await prisma.deadline.createMany({
-      data: Array.from({ length: 51 }, (_, i) => {
+      data: Array.from({ length: draftToSeed }, (_, i) => {
         const id = crypto.randomUUID();
         draftIds.push(id);
         return {
@@ -554,7 +560,6 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
         };
       }),
     });
-    const page2DraftId = draftIds[50]!;
     const offPageDraftId = draftIds[0]!;
     const offPageDraftTitle = 'مسودة ميعاد R04 01';
     const confirmedId = crypto.randomUUID();
@@ -566,6 +571,7 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
         dueDate: new Date(Date.now() + 35 * 86_400_000),
         status: 'CONFIRMED',
         source: 'قرار المحكمة',
+        basisNotes: 'اعتماد المحامي للاختبار',
         confirmedAt: new Date(),
         confirmedById: owner.id,
         createdById: owner.id,
@@ -579,14 +585,17 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     // Switch to non-default DRAFT tab and go to page 2
     await page.getByTestId('deadlines-filter-draft').click();
     await expect(page).toHaveURL(/[?&]tab=DRAFT\b/);
-    await expect(page.getByTestId('deadlines-filter-draft')).toContainText('51');
-    await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText('1');
+    await expect(page.getByTestId('deadlines-filter-draft')).toContainText(String(totalDraft));
+    await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText(String(totalConfirmed));
     await expect(page.getByTestId('deadlines-next-page')).toBeVisible();
     await page.getByTestId('deadlines-next-page').click();
     await expect(page).toHaveURL(/[?&]page=2\b/);
     await expect(page.getByTestId('deadlines-draft-section')).toBeVisible();
 
-    // Confirm the sole item on page 2 -> leaves DRAFT, decrements DRAFT (51 -> 50), increments CONFIRMED (1 -> 2), and clamps page 2 -> page 1
+    // Confirm the sole item on page 2 -> leaves DRAFT, decrements DRAFT, increments CONFIRMED, and clamps page 2 -> page 1
+    const page2DeadlineCard = page.locator('[data-testid^="deadline-card-"]').first();
+    await expect(page2DeadlineCard).toBeVisible();
+    const page2DraftId = (await page2DeadlineCard.getAttribute('data-testid'))!.replace('deadline-card-', '');
     await page.getByTestId(`open-deadline-button-${page2DraftId}`).click();
     const page2Dialog = page.getByRole('dialog', { name: 'مراجعة واعتماد الموعد القانوني' });
     await expect(page2Dialog).toBeVisible();
@@ -595,8 +604,8 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await page2Dialog.getByTestId('confirm-deadline-button').click();
     await expect(page2Dialog).toHaveCount(0);
     await expect(page.getByTestId(`deadline-card-${page2DraftId}`)).toHaveCount(0);
-    await expect(page.getByTestId('deadlines-filter-draft')).toContainText('50');
-    await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText('2');
+    await expect(page.getByTestId('deadlines-filter-draft')).toContainText(String(totalDraft - 1));
+    await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText(String(totalConfirmed + 1));
     await expect(page).not.toHaveURL(/[?&]page=2\b/);
 
     // Delayed response race: delay DRAFT fetch while switching to CONFIRMED
@@ -634,12 +643,12 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await expect(page).toHaveURL(/[?&]tab=CONFIRMED\b/);
     await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toBeVisible();
 
-    // Complete a confirmed deadline and verify counts update (CONFIRMED 2 -> 1)
+    // Complete a confirmed deadline and verify counts update (totalConfirmed + 1 -> totalConfirmed)
     await page.getByTestId(`complete-deadline-button-${confirmedId}`).click();
     await page.getByTestId('deadline-completion-notes-input').fill('تم الإجراء القانوني في الموعد');
     await page.getByTestId('deadline-completion-submit-button').click();
     await expect(page.getByTestId(`deadline-card-${confirmedId}`)).toHaveCount(0);
-    await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText('1');
+    await expect(page.getByTestId('deadlines-filter-confirmed')).toContainText(String(totalConfirmed));
 
     // Create + confirm on /deadlines with required basisNotes and clock-independent future date
     const futureDateStr = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
@@ -693,10 +702,16 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
       })),
     });
 
-    // Seed 51 ACTIVE tasks (limit = 50 => page 2 has 1 item; completing it clamps back to page 1)
+    // Query existing counts so reopening 1 DONE task gives ACTIVE page 2 exactly 1 item regardless of prior E2E tests
+    const existingOpen = await prisma.task.count({ where: { status: { in: ['OPEN', 'IN_PROGRESS'] } } });
+    const existingDone = await prisma.task.count({ where: { status: 'DONE' } });
+    const activeToSeed = 50 - (existingOpen % 50);
+    const totalOpen = existingOpen + activeToSeed;
+    const totalDone = existingDone + 205;
+
     const activeIds: string[] = [];
     await prisma.task.createMany({
-      data: Array.from({ length: 51 }, (_, i) => {
+      data: Array.from({ length: activeToSeed }, (_, i) => {
         const id = crypto.randomUUID();
         activeIds.push(id);
         return {
@@ -715,11 +730,11 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     await signInWithTotp(page, owner);
     await page.goto('/tasks', { waitUntil: 'domcontentloaded' });
 
-    // DONE tab (>200) -> page 2 -> reopen first card on page 2 -> stays on filter=DONE & page=2, DONE 205 -> 204, ACTIVE 51 -> 52
+    // DONE tab (>200) -> page 2 -> reopen first card on page 2 -> stays on filter=DONE & page=2
     await page.getByTestId('tasks-filter-done').click();
     await expect(page).toHaveURL(/[?&]filter=DONE\b/);
-    await expect(page.getByTestId('tasks-filter-done')).toContainText('205');
-    await expect(page.getByTestId('tasks-filter-active')).toContainText('51');
+    await expect(page.getByTestId('tasks-filter-done')).toContainText(String(totalDone));
+    await expect(page.getByTestId('tasks-filter-active')).toContainText(String(totalOpen));
     await expect(page.getByTestId('tasks-list')).toBeVisible();
     await page.getByTestId('tasks-next-page').click();
     await expect(page).toHaveURL(/[?&]filter=DONE\b/);
@@ -729,8 +744,8 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     const reopenedTaskId = (await donePage2Card.getAttribute('data-testid'))!.replace('task-card-', '');
     await page.getByTestId(`reopen-task-button-${reopenedTaskId}`).click();
     await expect(page.getByTestId(`task-card-${reopenedTaskId}`)).toHaveCount(0);
-    await expect(page.getByTestId('tasks-filter-done')).toContainText('204');
-    await expect(page.getByTestId('tasks-filter-active')).toContainText('52');
+    await expect(page.getByTestId('tasks-filter-done')).toContainText(String(totalDone - 1));
+    await expect(page.getByTestId('tasks-filter-active')).toContainText(String(totalOpen + 1));
     await expect(page).toHaveURL(/[?&]filter=DONE\b/);
     await expect(page).toHaveURL(/[?&]page=2\b/);
 
@@ -745,6 +760,7 @@ test.describe('Pre-merge E2E (R02, R03, R04, R05, R06)', () => {
     const page2TaskId = (await page2Card.getAttribute('data-testid'))!.replace('task-card-', '');
     await page.getByTestId(`complete-task-button-${page2TaskId}`).click();
     await expect(page.getByTestId(`task-card-${page2TaskId}`)).toHaveCount(0);
+    await expect(page.getByTestId('tasks-filter-active')).toContainText(String(totalOpen));
     await expect(page).not.toHaveURL(/[?&]page=2\b/);
 
     // Empty filter state (OVERDUE when none overdue)
