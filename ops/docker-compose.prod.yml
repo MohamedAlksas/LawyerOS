@@ -99,9 +99,30 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      init-volumes:
+        condition: service_completed_successfully
     networks:
       - lawoffice_internal
     command: ["npx", "prisma", "migrate", "deploy"]
+
+  init-volumes:
+    image: public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c
+    restart: "no"
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - FOWNER
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - lawoffice_internal
+    volumes:
+      - lawoffice_storage:/var/lib/lawoffice/storage
+      - lawoffice_ops:/var/lib/lawoffice/ops
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["chown -R 10001:10001 /var/lib/lawoffice/storage /var/lib/lawoffice/ops && chmod 0700 /var/lib/lawoffice/storage /var/lib/lawoffice/ops"]
 
   app:
     build:
@@ -135,6 +156,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      init-volumes:
+        condition: service_completed_successfully
     networks:
       - lawoffice_internal
     healthcheck:
@@ -176,6 +199,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      init-volumes:
+        condition: service_completed_successfully
     networks:
       - lawoffice_internal
     command: ["node", "dist/worker.cjs"]
