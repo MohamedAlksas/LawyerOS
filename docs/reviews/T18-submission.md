@@ -3,14 +3,16 @@
 - **Task ID:** `T18` (`docs/tasks/T18.md`, `work/Gemini-T18.md`)
 - **Base commit (`origin/main`):** `11024e1aa3aba3520e2f782e6288085204cae4f9` (T17 PR #36 merged at `2026-12-17T17:05:29Z`; post-merge CI `50109236362` and Planning Validation `50109236212` passed 12/12)
 - **Branch / Upstream:** `feature/t18-restricted-deployment` / `origin/feature/t18-restricted-deployment`
+- **Draft PR:** `https://github.com/MohamedAlksas/LawyerOS/pull/37` (Draft)
 - **Implementation Checkpoints:**
   - `4be9ec887d6db9f805b76ff8adaa3d85b0953991` — Checkpoint #1: Backend health/status contract, S14 Arabic RTL operational status UI, Dockerfile, Compose stack, Cloudflare templates, and operational runbooks (29 files)
   - `793a2b4e6d28e175304e1e101f782e6288085204cae4f9` — Checkpoint #2: Unit, real PostgreSQL integration (including `T18-TC-05`), Playwright E2E (`playwright.t18.config.ts`), isolated Compose fault-injection harness (`ops/scripts/verify-t18-compose.mjs`), and CI `E2E (t18)` shard (7 files)
   - `5948a96f6d89d043d1c73b74159bc68e629a6a96` — Checkpoint #3: Remediation of Compose harness env wiring, integration upgrade isolation, S14 E2E checks, and Worker lint cleanup (`APPROVED` by `agency-security-architect` and `agency-devops-automator`)
   - `d26a01f59131bf6b8bcf0b619b3de9db2f753d57` .. `1774a9701149bb22c34f4da2000a2d450b5d4fc3` — Checkpoints #4–#16: Multi-arch `public.ecr.aws` base digest, `--ignore-scripts` + Prisma client copy, sequential tarball-load Compose harness, `migrator` engines pre-population, `local-test` egress bridge separation, idempotent `init-volumes` (`10001:10001` `0700`), `/app/.next/cache` tmpfs, `last_poll_at` SQL fix, and split Chromium `install-deps` / `install --only-shell` (`APPROVED` on `1774a97` by `agency-security-architect` and `agency-devops-automator`)
-- **Final Code HEAD SHA:** `1774a9701149bb22c34f4da2000a2d450b5d4fc3`
+  - `584d6dae6e51a1bf307afb9c9b6a159b17210cc5` — Initial `T18-submission.md` & Draft PR #37 (`11/13` CI checks passed; `E2E (t03-t05)` caught missing `/settings/operations` entry in `tests/helpers/t04-constants.ts`)
+  - Follow-up fix — Registered `/settings/operations` in `tests/helpers/t04-constants.ts` (`T04_TEST_IDS.navOperations`, `T04_ROUTES.operations`, `T04_ALLOWED_NAV_HREFS`), locally re-verified with `test:e2e:t04` (`47/47`) and `test:e2e:t18` (`5/5`).
 
-## Changed Files (36 files)
+## Changed Files (37 files, excluding this report)
 
 - `.dockerignore`
 - `.github/workflows/ci.yml`
@@ -46,6 +48,7 @@
 - `src/modules/operations/index.ts`
 - `src/modules/operations/ops-health.ts`
 - `tests/e2e/t18-operations-s14.spec.ts`
+- `tests/helpers/t04-constants.ts`
 - `tests/integration/t18-operations.test.ts`
 - `tests/unit/t18-operations.test.ts`
 
@@ -99,7 +102,8 @@
   - `npm.cmd run test` -> `36/36` files, `553/553` tests passed (`53.24s`), exit `0`
   - `npm.cmd run build` -> `39/39` routes built (`23s`), exit `0`
   - `npm.cmd run test:integration` -> `48/48` files, `475/475` tests passed on PostgreSQL 16.8 (`19m22s`), exit `0`
-  - `npm.cmd run test:e2e:t18` -> `5/5` tests passed (`26.5s`, `desktop-1440`, `tablet-768`, `mobile-390`, `200%` zoom, `T18-TC-03`), exit `0`
+  - `npm.cmd run test:e2e:t04` -> `47/47` tests passed (`1.0m`), exit `0`
+  - `npm.cmd run test:e2e:t18` -> `5/5` tests passed (`27.9s`, `desktop-1440`, `tablet-768`, `mobile-390`, `200%` zoom, `T18-TC-03`), exit `0`
   - `powershell -ExecutionPolicy Bypass -File scripts/Validate-AntigravityKit.ps1` -> `23` TaskCards, `7` ProjectSkills, `PASS` (`0` issues), exit `0`
   - `git diff --check` -> exit `0`
   - `node ops/scripts/verify-t18-compose.mjs --skip-arm64` (at `68e3872`) -> `PASSED` (`49s`), exit `0`

@@ -36,6 +36,7 @@ export const T04_TEST_IDS = {
   navFinance: 'nav-link-finance',
   navReports: 'nav-link-reports',
   navReference: 'nav-link-reference',
+  navOperations: 'nav-link-operations',
   navSecurity: 'nav-link-security',
   navSearch: 'nav-link-search',
   navLogout: 'nav-button-logout',
@@ -59,6 +60,7 @@ export const T04_ROUTES = {
   reports: '/reports',
   imports: '/imports',
   reference: '/settings/reference',
+  operations: '/settings/operations',
   security: '/settings/security',
   search: '/search',
   offline: '/offline',
@@ -82,6 +84,7 @@ export const T04_ALLOWED_NAV_HREFS: readonly string[] = [
   T04_ROUTES.imports,
   T04_ROUTES.security,
   T04_ROUTES.reference,
+  T04_ROUTES.operations,
   T04_ROUTES.search,
 ];
 
