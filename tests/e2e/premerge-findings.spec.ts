@@ -2576,4 +2576,471 @@ test.describe('Pre-merge E2E (R02–R10)', () => {
       { label: 'owner-totp', value: owner.totpSecret },
     ]);
   });
+
+  test('Reports ZIP R18a: Same-report re-click & keyboard activation during stale/pending/interrupted recovery preserve block & recover 99-of-101 ZIP (R18)', async ({ page }) => {
+    const prisma = getPrismaClient();
+    const storageRoot = process.env.DOCUMENTS_STORAGE_ROOT!;
+    const matterAId = crypto.randomUUID();
+    const matterBId = crypto.randomUUID();
+    createdMatterIds.push(matterAId, matterBId);
+
+    await prisma.matter.createMany({
+      data: [
+        {
+          id: matterAId,
+          fileCode: `R18A-${crypto.randomUUID().slice(0, 6)}`,
+          title: 'قضية استرداد الأرشيف R18 ألف',
+          titleNormalized: 'قضيه استرداد الارشيف R18 الف',
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+        {
+          id: matterBId,
+          fileCode: `R18B-${crypto.randomUUID().slice(0, 6)}`,
+          title: 'قضية استرداد الأرشيف R18 باء',
+          titleNormalized: 'قضيه استرداد الارشيف R18 باء',
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      ],
+    });
+
+    const baseTime = Date.now() - 300_000;
+    const docsA = await seedReadyDocs({
+      matterId: matterAId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 100,
+      originalFilename: 'r18a-doc.pdf',
+      titlePrefix: 'مستند R18A',
+      baseTimeMs: baseTime,
+    });
+    const docsB = await seedReadyDocs({
+      matterId: matterBId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 2,
+      originalFilename: 'r18b-doc.pdf',
+      titlePrefix: 'مستند R18B',
+      baseTimeMs: baseTime,
+    });
+
+    await signInWithTotp(page, owner);
+    await page.goto('/reports', { waitUntil: 'domcontentloaded' });
+    const zipTypeBtn = page.getByTestId('report-type-MATTER_ARCHIVE_ZIP');
+    await zipTypeBtn.click();
+    await page.getByTestId('filter-matter-id').selectOption(matterAId);
+
+    const preview1ResPromise = page.waitForResponse(
+      (r) => r.url().includes('/api/reports/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('preview-report-button').click();
+    const preview1Json = (await (await preview1ResPromise).json()) as {
+      preview?: { data?: { inventorySnapshotHash?: string } };
+    };
+    const h1 = preview1Json.preview?.data?.inventorySnapshotHash;
+    expect(h1).toMatch(/^[a-f0-9]{64}$/);
+    await expect(page.getByTestId('report-preview-panel')).toContainText('100 من 100');
+
+    await page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`).uncheck();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('99 من 100');
+
+    const added101 = await seedReadyDocs({
+      matterId: matterAId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 1,
+      originalFilename: 'r18a-doc-101.pdf',
+      titlePrefix: 'مستند R18A مستجد',
+      baseTimeMs: baseTime + 200_000,
+    });
+
+    await page.getByTestId('archive-docs-next-page').click();
+    await expect(page.getByTestId('archive-stale-inventory-alert')).toBeVisible();
+    await expect(page.getByTestId('report-preview-panel')).toHaveCount(0);
+    await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+
+    const exportPostRequests: import('@playwright/test').Request[] = [];
+    const onExportReq = (req: import('@playwright/test').Request) => {
+      if (req.url().includes('/api/exports') && req.method() === 'POST') {
+        exportPostRequests.push(req);
+      }
+    };
+    page.on('request', onExportReq);
+    const baselineJobCount = await prisma.exportJob.count({ where: { requestedById: owner.id } });
+    const baselineDownloadLinkCount = await page.locator('[data-testid^="export-download-link-"]').count();
+
+    try {
+      // 1. Pending recovery + same-report pointer & keyboard re-activation + 503
+      let previewCount = 0;
+      let releaseRecovery503!: () => void;
+      const recovery503Gate = new Promise<void>((r) => {
+        releaseRecovery503 = r;
+      });
+      let resolveRecovery503Req!: (entry: { settled: Promise<'finished' | 'failed'> }) => void;
+      const recovery503Intercepted = new Promise<{ settled: Promise<'finished' | 'failed'> }>((r) => {
+        resolveRecovery503Req = r;
+      });
+      await page.route('**/api/reports/preview', async (route) => {
+        previewCount++;
+        const settled = trackRequestSettled(page, route.request());
+        resolveRecovery503Req({ settled });
+        await recovery503Gate;
+        await route
+          .fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'تعذر تحديث المعاينة مؤقتاً' }),
+          })
+          .catch(() => {});
+      });
+
+      try {
+        await page.getByTestId('archive-refresh-stale-preview-button').click();
+        const { settled: settled503 } = await recovery503Intercepted;
+
+        await zipTypeBtn.click();
+        await zipTypeBtn.focus();
+        await page.keyboard.press('Enter');
+        await expect(zipTypeBtn).toHaveAttribute('aria-pressed', 'true');
+        await expect(page.getByTestId('filter-matter-id')).toHaveValue(matterAId);
+        expect(previewCount).toBe(1);
+        await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+
+        releaseRecovery503();
+        await settled503;
+        await expect(page.getByTestId('reports-error-banner')).toBeVisible();
+      } finally {
+        releaseRecovery503();
+        await page.unroute('**/api/reports/preview').catch(() => {});
+      }
+
+      // 2. Stale recovery after 503 + repeated pointer & keyboard re-activation
+      await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+      await zipTypeBtn.click();
+      await zipTypeBtn.click();
+      await zipTypeBtn.focus();
+      await page.keyboard.press('Enter');
+      await zipTypeBtn.focus();
+      await page.keyboard.press('Space');
+
+      await expect(zipTypeBtn).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByTestId('filter-matter-id')).toHaveValue(matterAId);
+      await expect(page.getByTestId('archive-stale-inventory-alert')).toBeVisible();
+      await expect(page.getByTestId('archive-refresh-stale-preview-button')).toBeVisible();
+      await expect(page.getByTestId('report-preview-panel')).toHaveCount(0);
+      await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+      expect(exportPostRequests).toHaveLength(0);
+      expect(await prisma.exportJob.count({ where: { requestedById: owner.id } })).toBe(baselineJobCount);
+      expect(await page.locator('[data-testid^="export-download-link-"]').count()).toBe(baselineDownloadLinkCount);
+
+      // 3. Interrupted pending recovery (abort('failed'))
+      let releaseAbort!: () => void;
+      const abortGate = new Promise<void>((r) => {
+        releaseAbort = r;
+      });
+      let resolveAbortReq!: (entry: { settled: Promise<'finished' | 'failed'> }) => void;
+      const abortIntercepted = new Promise<{ settled: Promise<'finished' | 'failed'> }>((r) => {
+        resolveAbortReq = r;
+      });
+      await page.route('**/api/reports/preview', async (route) => {
+        const settled = trackRequestSettled(page, route.request());
+        resolveAbortReq({ settled });
+        await abortGate;
+        await route.abort('failed').catch(() => {});
+      });
+
+      try {
+        await page.getByTestId('archive-refresh-stale-preview-button').click();
+        const { settled: settledAbort } = await abortIntercepted;
+
+        await zipTypeBtn.click();
+        await zipTypeBtn.focus();
+        await page.keyboard.press('Enter');
+
+        releaseAbort();
+        await settledAbort;
+
+        await expect(page.getByTestId('archive-stale-inventory-alert')).toBeVisible();
+        await expect(page.getByTestId('archive-refresh-stale-preview-button')).toBeVisible();
+        await expect(page.getByTestId('report-preview-panel')).toHaveCount(0);
+        await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+        expect(exportPostRequests).toHaveLength(0);
+        expect(await prisma.exportJob.count({ where: { requestedById: owner.id } })).toBe(baselineJobCount);
+      } finally {
+        releaseAbort();
+        await page.unroute('**/api/reports/preview').catch(() => {});
+      }
+
+      // 4. Successful recovery & 99-of-101 real worker ZIP
+      const recoveryOkPromise = page.waitForResponse(
+        (r) => r.url().includes('/api/reports/preview') && r.request().method() === 'POST'
+      );
+      await page.getByTestId('archive-refresh-stale-preview-button').click();
+      const recoveryOkRes = await recoveryOkPromise;
+      expect(recoveryOkRes.status()).toBe(200);
+      const recoveryOkJson = (await recoveryOkRes.json()) as {
+        preview?: { data?: { inventorySnapshotHash?: string } };
+      };
+      const h2 = recoveryOkJson.preview?.data?.inventorySnapshotHash;
+      expect(h2).toMatch(/^[a-f0-9]{64}$/);
+      expect(h2).not.toBe(h1);
+      await expect(page.getByTestId('report-preview-panel')).toContainText('101 من 101');
+
+      await page.getByTestId(`archive-doc-checkbox-${docsA[0]!.id}`).uncheck();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('100 من 101');
+      await page.getByTestId('archive-docs-next-page').click();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('صفحة 2 من 3');
+      await page.getByTestId('archive-docs-next-page').click();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('صفحة 3 من 3');
+      await page.getByTestId(`archive-doc-checkbox-${added101[0]!.id}`).uncheck();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('99 من 101');
+
+      const exportReqPromise = page.waitForRequest(
+        (req) => req.url().includes('/api/exports') && req.method() === 'POST'
+      );
+      const exportResPromise = page.waitForResponse(
+        (res) => res.url().includes('/api/exports') && res.request().method() === 'POST'
+      );
+      await page.getByTestId('export-request-ZIP').click();
+      const exportPayload = (await exportReqPromise).postDataJSON() as {
+        excludedDocumentIds?: string[];
+        expectedInventoryHash?: string;
+      };
+      expect(exportPayload.expectedInventoryHash).toBe(h2);
+      expect(exportPayload.excludedDocumentIds).toEqual(expect.arrayContaining([docsA[0]!.id, added101[0]!.id]));
+      expect(exportPayload.excludedDocumentIds).toHaveLength(2);
+
+      const exportRes = await exportResPromise;
+      expect(exportRes.status()).toBe(202);
+      const jobId = ((await exportRes.json()) as { job: { id: string } }).job.id;
+      createdExportJobIds.push(jobId);
+      expect(exportPostRequests).toHaveLength(1);
+      expect(await prisma.exportJob.count({ where: { requestedById: owner.id } })).toBe(baselineJobCount + 1);
+
+      const zipBytes = await readDownloadBytes(page, await pollExportReady(page, jobId));
+      verifyExtractedArchiveZip({
+        zipBytes,
+        expectedDocs: docsA.slice(1),
+        expectedMatterId: matterAId,
+        expectedCoverage: {
+          coverageStatus: 'PARTIAL_SELECTION',
+          isCompleteArchive: false,
+          includedDocumentCount: 99,
+          totalReadyDocumentCount: 101,
+          omittedReadyDocumentCount: 2,
+        },
+      });
+
+      // 5. Genuine scope change: switch to HEARING_LIST and back + switch to Matter B -> fresh-scope export works
+      await page.getByTestId('report-type-HEARING_LIST').click();
+      await expect(page.getByTestId('report-preview-panel')).toHaveCount(0);
+      await zipTypeBtn.click();
+      await page.getByTestId('filter-matter-id').selectOption(matterBId);
+      await expect(page.getByTestId('archive-stale-inventory-alert')).toHaveCount(0);
+      await expect(page.getByTestId('report-preview-panel')).toHaveCount(0);
+
+      await page.getByTestId('preview-report-button').click();
+      await expect(page.getByTestId('report-preview-panel')).toContainText('2 من 2');
+      await expect(page.getByTestId(`archive-doc-checkbox-${docsB[0]!.id}`)).toBeVisible();
+      await expect(page.getByTestId('export-request-ZIP')).toBeEnabled();
+
+      const exportBReqPromise = page.waitForRequest(
+        (req) => req.url().includes('/api/exports') && req.method() === 'POST'
+      );
+      const exportBResPromise = page.waitForResponse(
+        (res) => res.url().includes('/api/exports') && res.request().method() === 'POST'
+      );
+      await page.getByTestId('export-request-ZIP').click();
+      const exportBPayload = (await exportBReqPromise).postDataJSON() as { matterId?: string };
+      expect(exportBPayload.matterId).toBe(matterBId);
+      const exportBRes = await exportBResPromise;
+      expect(exportBRes.status()).toBe(202);
+      createdExportJobIds.push(((await exportBRes.json()) as { job: { id: string } }).job.id);
+    } finally {
+      page.off('request', onExportReq);
+    }
+  });
+
+  test('Reports ZIP R18b: Same-report re-click preserves REFRESH_REQUIRED on ordinary failed re-preview & healthy cross-page/explicit-subset selections (R18)', async ({ page }) => {
+    const prisma = getPrismaClient();
+    const storageRoot = process.env.DOCUMENTS_STORAGE_ROOT!;
+    const matterId = crypto.randomUUID();
+    createdMatterIds.push(matterId);
+
+    await prisma.matter.create({
+      data: {
+        id: matterId,
+        fileCode: `R18C-${crypto.randomUUID().slice(0, 6)}`,
+        title: 'قضية التحديد الجزئي R18b',
+        titleNormalized: 'قضيه التحديد الجزئي R18b',
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    const docs = await seedReadyDocs({
+      matterId,
+      ownerId: owner.id,
+      storageRoot,
+      count: 55,
+      originalFilename: 'r18b-subset-doc.pdf',
+      titlePrefix: 'مستند R18b',
+      baseTimeMs: Date.now() - 300_000,
+    });
+    const subsetDbDocs = await prisma.document.findMany({
+      where: { id: { in: [docs[1]!.id, docs[2]!.id] } },
+      select: { id: true, currentVersionId: true },
+    });
+    const versionByDocId = new Map(subsetDbDocs.map((d) => [d.id, d.currentVersionId!]));
+
+    await signInWithTotp(page, owner);
+    await page.goto('/reports', { waitUntil: 'domcontentloaded' });
+    const zipTypeBtn = page.getByTestId('report-type-MATTER_ARCHIVE_ZIP');
+    await zipTypeBtn.click();
+    await page.getByTestId('filter-matter-id').selectOption(matterId);
+
+    const preview1ResPromise = page.waitForResponse(
+      (r) => r.url().includes('/api/reports/preview') && r.request().method() === 'POST'
+    );
+    await page.getByTestId('preview-report-button').click();
+    const preview1Json = (await (await preview1ResPromise).json()) as {
+      preview?: { data?: { inventorySnapshotHash?: string } };
+    };
+    const h1 = preview1Json.preview?.data?.inventorySnapshotHash;
+    expect(h1).toMatch(/^[a-f0-9]{64}$/);
+    await expect(page.getByTestId('report-preview-panel')).toContainText('55 من 55');
+    await expect(page.getByTestId('report-preview-panel')).toContainText('صفحة 1 من 2');
+
+    // 1. Healthy cross-page exclusions (ALL_MINUS_EXCLUDED)
+    await page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`).uncheck();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('54 من 55');
+    await page.getByTestId('archive-docs-next-page').click();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('صفحة 2 من 2');
+    await page.getByTestId(`archive-doc-checkbox-${docs[54]!.id}`).uncheck();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('53 من 55');
+
+    await zipTypeBtn.click();
+    await zipTypeBtn.focus();
+    await page.keyboard.press('Enter');
+    await zipTypeBtn.focus();
+    await page.keyboard.press('Space');
+
+    await expect(page.getByTestId('report-preview-panel')).toContainText('صفحة 2 من 2');
+    await expect(page.getByTestId(`archive-doc-checkbox-${docs[54]!.id}`)).not.toBeChecked();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('53 من 55');
+
+    await page.getByTestId('archive-docs-prev-page').click();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('صفحة 1 من 2');
+    await expect(page.getByTestId(`archive-doc-checkbox-${docs[0]!.id}`)).not.toBeChecked();
+
+    const exclReqPromise = page.waitForRequest(
+      (req) => req.url().includes('/api/exports') && req.method() === 'POST'
+    );
+    const exclResPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/exports') && res.request().method() === 'POST'
+    );
+    await page.getByTestId('export-request-ZIP').click();
+    const exclPayload = (await exclReqPromise).postDataJSON() as {
+      expectedInventoryHash?: string;
+      excludedDocumentIds?: string[];
+    };
+    expect(exclPayload.expectedInventoryHash).toBe(h1);
+    expect(exclPayload.excludedDocumentIds).toEqual(expect.arrayContaining([docs[0]!.id, docs[54]!.id]));
+    expect(exclPayload.excludedDocumentIds).toHaveLength(2);
+    const exclRes = await exclResPromise;
+    expect(exclRes.status()).toBe(202);
+    createdExportJobIds.push(((await exclRes.json()) as { job: { id: string } }).job.id);
+
+    // 2. Healthy explicit manual subset (EXPLICIT_SUBSET)
+    await page.getByTestId('archive-deselect-all-button').click();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('0 من 55');
+    await page.getByTestId(`archive-doc-checkbox-${docs[1]!.id}`).check();
+    await page.getByTestId(`archive-doc-checkbox-${docs[2]!.id}`).check();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('2 من 55');
+
+    await zipTypeBtn.click();
+    await zipTypeBtn.focus();
+    await page.keyboard.press('Enter');
+    await zipTypeBtn.focus();
+    await page.keyboard.press('Space');
+
+    await expect(page.getByTestId(`archive-doc-checkbox-${docs[1]!.id}`)).toBeChecked();
+    await expect(page.getByTestId(`archive-doc-checkbox-${docs[2]!.id}`)).toBeChecked();
+    await expect(page.getByTestId('report-preview-panel')).toContainText('2 من 55');
+
+    const expectedSelectedIds = [docs[1]!.id, docs[2]!.id].sort();
+    const expectedDocVersions = Object.fromEntries(
+      expectedSelectedIds.map((id) => [id, versionByDocId.get(id)!])
+    );
+    const subsetReqPromise = page.waitForRequest(
+      (req) => req.url().includes('/api/exports') && req.method() === 'POST'
+    );
+    const subsetResPromise = page.waitForResponse(
+      (res) => res.url().includes('/api/exports') && res.request().method() === 'POST'
+    );
+    await page.getByTestId('export-request-ZIP').click();
+    const subsetPayload = (await subsetReqPromise).postDataJSON() as {
+      expectedInventoryHash?: string;
+      selectedDocumentIds?: string[];
+      expectedDocumentVersions?: Record<string, string>;
+    };
+    expect(subsetPayload.expectedInventoryHash).toBe(h1);
+    expect(subsetPayload.selectedDocumentIds).toEqual(expectedSelectedIds);
+    expect(subsetPayload.expectedDocumentVersions).toEqual(expectedDocVersions);
+    const subsetRes = await subsetResPromise;
+    expect(subsetRes.status()).toBe(202);
+    createdExportJobIds.push(((await subsetRes.json()) as { job: { id: string } }).job.id);
+
+    // 3. Ordinary failed re-preview (REFRESH_REQUIRED) + same-report re-activation + clean retry
+    await page.route('**/api/reports/preview', async (route) => {
+      await route
+        .fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'تعذر تحديث المعاينة' }),
+        })
+        .catch(() => {});
+    });
+    const exportPostRequests: import('@playwright/test').Request[] = [];
+    const onExportReq = (req: import('@playwright/test').Request) => {
+      if (req.url().includes('/api/exports') && req.method() === 'POST') {
+        exportPostRequests.push(req);
+      }
+    };
+    page.on('request', onExportReq);
+    const baselineJobCount = await prisma.exportJob.count({ where: { requestedById: owner.id } });
+
+    try {
+      await page.getByTestId('preview-report-button').click();
+      await expect(page.getByTestId('archive-recovery-required-alert')).toBeVisible();
+      await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+
+      await zipTypeBtn.click();
+      await zipTypeBtn.focus();
+      await page.keyboard.press('Enter');
+      await zipTypeBtn.focus();
+      await page.keyboard.press('Space');
+
+      await expect(page.getByTestId('archive-recovery-required-alert')).toBeVisible();
+      await expect(page.getByTestId('archive-retry-preview-button')).toBeVisible();
+      await expect(page.getByTestId('export-request-ZIP')).toBeDisabled();
+      expect(exportPostRequests).toHaveLength(0);
+      expect(await prisma.exportJob.count({ where: { requestedById: owner.id } })).toBe(baselineJobCount);
+    } finally {
+      page.off('request', onExportReq);
+      await page.unroute('**/api/reports/preview').catch(() => {});
+    }
+
+    await page.getByTestId('archive-retry-preview-button').click();
+    await expect(page.getByTestId('archive-recovery-required-alert')).toHaveCount(0);
+    await expect(page.getByTestId('report-preview-panel')).toContainText('55 من 55');
+    await expect(page.getByTestId('export-request-ZIP')).toBeEnabled();
+  });
 });

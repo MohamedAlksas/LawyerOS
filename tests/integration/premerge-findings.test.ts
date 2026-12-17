@@ -624,31 +624,37 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     }
   });
 
-  it('P1-03b: Independently scoped 999, 1000, and 1001 tied hearings CSV + PDF truncation', async () => {
-    const prisma = getPrismaClient();
-    const { matter } = await openMatter(ownerActor, {
-      title: 'قضية التصدير P1-03b',
-      kind: 'LITIGATION',
-      idempotencyKey: `p103b-matter-${crypto.randomUUID()}`,
-    });
-    const proc = await prisma.proceeding.create({
-      data: {
-        id: crypto.randomUUID(),
-        matterId: matter.id,
-        courtId: seedCourtId,
-        instance: 'FIRST_INSTANCE',
-        numberText: '902',
-        yearLabel: '2027',
-        status: 'ACTIVE',
-        createdById: ownerId,
-        updatedById: ownerId,
-      },
-    });
+  it.each([
+    { n: 999, idxCase: 0, proceedingNumber: '902' },
+    { n: 1000, idxCase: 1, proceedingNumber: '903' },
+    { n: 1001, idxCase: 2, proceedingNumber: '904' },
+  ])(
+    'P1-03b ($n rows): Independently scoped $n tied hearings CSV + PDF truncation',
+    async ({ n, idxCase, proceedingNumber }) => {
+      const prisma = getPrismaClient();
+      const { matter } = await openMatter(ownerActor, {
+        title: `قضية التصدير P1-03b-${n}`,
+        kind: 'LITIGATION',
+        idempotencyKey: `p103b-matter-${n}-${crypto.randomUUID()}`,
+      });
+      const proc = await prisma.proceeding.create({
+        data: {
+          id: crypto.randomUUID(),
+          matterId: matter.id,
+          courtId: seedCourtId,
+          instance: 'FIRST_INSTANCE',
+          numberText: proceedingNumber,
+          yearLabel: '2027',
+          status: 'ACTIVE',
+          createdById: ownerId,
+          updatedById: ownerId,
+        },
+      });
 
-    for (const [idxCase, n] of ([999, 1000, 1001] as const).entries()) {
       const isoDay = `2027-02-${String(10 + idxCase).padStart(2, '0')}`;
       const scopeDate = new Date(`${isoDay}T00:00:00.000Z`);
-      const outScopeDate = new Date(`2027-02-${String(20 + idxCase).padStart(2, '0')}T00:00:00.000Z`);
+      const outIsoDay = `2027-02-${String(20 + idxCase).padStart(2, '0')}`;
+      const outScopeDate = new Date(`${outIsoDay}T00:00:00.000Z`);
       const caseHex = String(n).padStart(4, '0');
       const scopedFixtures: HearingFixtureRecord[] = Array.from({ length: n }, (_, i) => ({
         id: `00000000-0000-4000-8000-${caseHex}${String(i).padStart(8, '0')}`,
@@ -724,13 +730,14 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         },
         { prisma, outputMode: 'PDF' }
       );
+      expect(pdfCapData.kind).toBe('HEARING_LIST');
       if (pdfCapData.kind === 'HEARING_LIST') {
         expect(pdfCapData.totalRowCount).toBe(n);
         expect(pdfCapData.truncated).toBe(n > 1000);
         expect(pdfCapData.rows).toHaveLength(Math.min(n, 1000));
       }
     }
-  });
+  );
 
   it('P1-03c: Second deterministic coprime-stride permutation at 1001 tied hearings', async () => {
     const prisma = getPrismaClient();
@@ -745,7 +752,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         matterId: matter.id,
         courtId: seedCourtId,
         instance: 'FIRST_INSTANCE',
-        numberText: '903',
+        numberText: '905',
         yearLabel: '2027',
         status: 'ACTIVE',
         createdById: ownerId,
@@ -814,7 +821,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         matterId: matter.id,
         courtId: seedCourtId,
         instance: 'FIRST_INSTANCE',
-        numberText: '904',
+        numberText: '906',
         yearLabel: '2026',
         status: 'ACTIVE',
         createdById: ownerId,
