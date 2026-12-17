@@ -901,6 +901,7 @@ export function ReportsWorkspace({
                 data-testid={`report-type-${opt.value}`}
                 aria-pressed={active}
                 onClick={() => {
+                  if (opt.value === reportType) return;
                   invalidatePreviewScope();
                   setReportType(opt.value);
                 }}
@@ -928,6 +929,7 @@ export function ReportsWorkspace({
                     data-testid="filter-date-from"
                     value={dateFrom}
                     onChange={(e) => {
+                      if (e.target.value === dateFrom) return;
                       invalidatePreviewScope();
                       setDateFrom(e.target.value);
                     }}
@@ -941,6 +943,7 @@ export function ReportsWorkspace({
                     data-testid="filter-date-to"
                     value={dateTo}
                     onChange={(e) => {
+                      if (e.target.value === dateTo) return;
                       invalidatePreviewScope();
                       setDateTo(e.target.value);
                     }}
@@ -962,6 +965,7 @@ export function ReportsWorkspace({
                   data-testid="filter-matter-id"
                   value={matterId}
                   onChange={(e) => {
+                    if (e.target.value === matterId) return;
                     invalidatePreviewScope();
                     setMatterId(e.target.value);
                   }}
@@ -984,6 +988,7 @@ export function ReportsWorkspace({
                   data-testid="filter-court-id"
                   value={courtId}
                   onChange={(e) => {
+                    if (e.target.value === courtId) return;
                     invalidatePreviewScope();
                     setCourtId(e.target.value);
                   }}
@@ -1006,6 +1011,7 @@ export function ReportsWorkspace({
                   data-testid="filter-party-id"
                   value={partyId}
                   onChange={(e) => {
+                    if (e.target.value === partyId) return;
                     invalidatePreviewScope();
                     setPartyId(e.target.value);
                   }}
@@ -1028,6 +1034,7 @@ export function ReportsWorkspace({
                   data-testid="filter-receipt-id"
                   value={receiptId}
                   onChange={(e) => {
+                    if (e.target.value === receiptId) return;
                     invalidatePreviewScope();
                     setReceiptId(e.target.value);
                   }}
@@ -1052,6 +1059,7 @@ export function ReportsWorkspace({
                   type="checkbox"
                   checked={includeFinancialDetails}
                   onChange={(e) => {
+                    if (e.target.checked === includeFinancialDetails) return;
                     invalidatePreviewScope();
                     setIncludeFinancialDetails(e.target.checked);
                   }}
@@ -1064,6 +1072,7 @@ export function ReportsWorkspace({
                   type="checkbox"
                   checked={includeDocuments}
                   onChange={(e) => {
+                    if (e.target.checked === includeDocuments) return;
                     invalidatePreviewScope();
                     setIncludeDocuments(e.target.checked);
                   }}
