@@ -60,7 +60,6 @@ ENV NODE_ENV=production \
     TZ=UTC \
     HOME=/tmp \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/dist/worker.cjs ./dist/worker.cjs
@@ -77,13 +76,18 @@ FROM base AS migrator
 ENV NODE_ENV=production \
     TZ=UTC \
     HOME=/tmp
-RUN groupadd -g 10001 lawoffice \
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates openssl \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd -g 10001 lawoffice \
   && useradd -u 10001 -g 10001 -d /tmp -s /bin/sh lawoffice
 COPY --from=deps /app/node_modules ./node_modules
 COPY package.json prisma.config.ts ./
 COPY prisma ./prisma
 COPY ops/docker/entrypoint.sh /app/ops/docker/entrypoint.sh
-RUN chmod 0755 /app/ops/docker/entrypoint.sh
+RUN ./node_modules/.bin/prisma --version \
+  && chmod -R a+rX /app/node_modules \
+  && chmod 0755 /app/ops/docker/entrypoint.sh
 USER 10001:10001
 ENTRYPOINT ["/app/ops/docker/entrypoint.sh"]
 CMD ["npx", "prisma", "migrate", "deploy"]
