@@ -16,10 +16,14 @@ import {
   clearArchiveSelection,
   computeArchiveSelectionStats,
   createInitialArchiveSelectionState,
+  evaluateArchiveExportEligibility,
+  hasRestrictedArchiveSelection,
   isArchiveDocumentChecked,
+  isValidReviewableArchivePreview,
   selectAllArchiveDocuments,
   selectArchivePage,
   toggleArchiveDocument,
+  type ArchivePreviewGuardStatus,
   type ArchiveSelectionState,
 } from './archive-selection-state';
 import {
@@ -206,13 +210,33 @@ export function ReportsWorkspace({
   const [preview, setPreview] = useState<ReportPreviewDTO | null>(null);
   const [previewedScopeSignature, setPreviewedScopeSignature] = useState<string | null>(null);
   const [boundInventoryHash, setBoundInventoryHash] = useState<string | null>(null);
-  const [isInventoryStale, setIsInventoryStale] = useState<boolean>(false);
+  const [archiveGuardStatus, setArchiveGuardStatusState] =
+    useState<ArchivePreviewGuardStatus>('FRESH');
+  const archiveGuardStatusRef = useRef<ArchivePreviewGuardStatus>('FRESH');
+  const setArchiveGuardStatus = useCallback((next: ArchivePreviewGuardStatus) => {
+    archiveGuardStatusRef.current = next;
+    setArchiveGuardStatusState(next);
+  }, []);
+  const isInventoryStale = archiveGuardStatus === 'STALE_RECOVERY';
   const [archiveDocPage, setArchiveDocPage] = useState<number>(1);
   const [archiveSelection, setArchiveSelection] = useState<ArchiveSelectionState>(() =>
     createInitialArchiveSelectionState()
   );
   const [isPreviewLoading, setIsPreviewLoading] = useState<boolean>(false);
-  const [isRequestingExport, setIsRequestingExport] = useState<boolean>(false);
+  const [scopeSessionGen, setScopeSessionGen] = useState<number>(0);
+  const scopeSessionGenRef = useRef<number>(0);
+  const [selectionGen, setSelectionGen] = useState<number>(0);
+  const selectionGenRef = useRef<number>(0);
+  const exportReqIdRef = useRef<number>(0);
+  const [submittingExport, setSubmittingExport] = useState<{
+    reqId: number;
+    scopeSessionGen: number;
+    selectionGen: number;
+  } | null>(null);
+  const isCurrentViewSubmittingExport =
+    submittingExport !== null &&
+    submittingExport.scopeSessionGen === scopeSessionGen &&
+    submittingExport.selectionGen === selectionGen;
   const [retryingJobIds, setRetryingJobIds] = useState<Set<string>>(() => new Set());
   const retryingJobIdsRef = useRef<Set<string>>(new Set());
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -226,10 +250,28 @@ export function ReportsWorkspace({
     [reportType]
   );
 
+  const bumpSelectionGen = useCallback(() => {
+    selectionGenRef.current += 1;
+    setSelectionGen(selectionGenRef.current);
+  }, []);
+
+  const updateArchiveSelection = useCallback(
+    (
+      updater:
+        | ArchiveSelectionState
+        | ((prev: ArchiveSelectionState) => ArchiveSelectionState)
+    ) => {
+      bumpSelectionGen();
+      setArchiveSelection(updater);
+    },
+    [bumpSelectionGen]
+  );
+
   const resetArchiveSelection = useCallback(() => {
+    bumpSelectionGen();
     setArchiveDocPage(1);
     setArchiveSelection(createInitialArchiveSelectionState());
-  }, []);
+  }, [bumpSelectionGen]);
 
   const previewBaseScopePayload = useMemo(() => {
     switch (reportType) {
@@ -318,6 +360,40 @@ export function ReportsWorkspace({
 
   const scopeSignature = useMemo(() => JSON.stringify(scopePayload), [scopePayload]);
 
+  const baseScopeSignatureRef = useRef<string>(baseScopeSignature);
+  const scopeSignatureRef = useRef<string>(scopeSignature);
+  useEffect(() => {
+    baseScopeSignatureRef.current = baseScopeSignature;
+    scopeSignatureRef.current = scopeSignature;
+  }, [baseScopeSignature, scopeSignature]);
+
+  const hasActiveArchivePreview =
+    reportType === 'MATTER_ARCHIVE_ZIP' && activePreview?.data.kind === 'MATTER_ARCHIVE_ZIP';
+
+  const zipEligibility = useMemo(
+    () =>
+      evaluateArchiveExportEligibility({
+        reportType,
+        isPreviewLoading,
+        guardStatus: archiveGuardStatus,
+        includeDocuments,
+        hasActiveArchivePreview,
+        boundInventoryHash,
+        selectionState: archiveSelection,
+        selectionStats: archiveSelectionStats,
+      }),
+    [
+      reportType,
+      isPreviewLoading,
+      archiveGuardStatus,
+      includeDocuments,
+      hasActiveArchivePreview,
+      boundInventoryHash,
+      archiveSelection,
+      archiveSelectionStats,
+    ]
+  );
+
   const previewAbortRef = useRef<AbortController | null>(null);
   const previewRequestGenRef = useRef<number>(0);
   const refreshGenRef = useRef<number>(0);
@@ -327,15 +403,17 @@ export function ReportsWorkspace({
     previewAbortRef.current?.abort();
     previewAbortRef.current = null;
     previewRequestGenRef.current += 1;
+    scopeSessionGenRef.current += 1;
+    setScopeSessionGen(scopeSessionGenRef.current);
     setPreview(null);
     setPreviewedScopeSignature(null);
     setBoundInventoryHash(null);
-    setIsInventoryStale(false);
+    setArchiveGuardStatus('FRESH');
     setIsPreviewLoading(false);
     setErrorMessage(null);
     setStatusMessage(null);
     resetArchiveSelection();
-  }, [resetArchiveSelection]);
+  }, [resetArchiveSelection, setArchiveGuardStatus]);
 
   const refreshJobs = useCallback(async () => {
     const gen = ++refreshGenRef.current;
@@ -385,26 +463,41 @@ export function ReportsWorkspace({
     const controller = new AbortController();
     previewAbortRef.current = controller;
     const reqGen = ++previewRequestGenRef.current;
+    scopeSessionGenRef.current += 1;
+    setScopeSessionGen(scopeSessionGenRef.current);
+    const reqReportType = reportType;
+    const reqMatterId = matterId;
+    const reqIncludeDocuments = includeDocuments;
+    const reqScopePayload = previewBaseScopePayload;
     const reqScopeSig = baseScopeSignature;
+    const prevGuardStatus = archiveGuardStatusRef.current;
+    const wasStale = prevGuardStatus === 'STALE_RECOVERY';
+    const wasBlockedOrRestricted =
+      reqReportType === 'MATTER_ARCHIVE_ZIP' &&
+      (prevGuardStatus === 'STALE_RECOVERY' ||
+        prevGuardStatus === 'REFRESH_REQUIRED' ||
+        hasRestrictedArchiveSelection(archiveSelection, archiveSelectionStats));
+
     if (!options?.preserveError) {
       setErrorMessage(null);
       setStatusMessage(null);
     }
     setBoundInventoryHash(null);
-    setIsInventoryStale(false);
-    setIsPreviewLoading(true);
-    if (!options?.keepSelection) {
-      resetArchiveSelection();
+    if (wasStale) {
+      setArchiveGuardStatus('STALE_RECOVERY');
+    } else if (wasBlockedOrRestricted) {
+      setArchiveGuardStatus('REFRESH_REQUIRED');
     }
+    setIsPreviewLoading(true);
     try {
       const requestBody =
-        reportType === 'MATTER_ARCHIVE_ZIP'
+        reqReportType === 'MATTER_ARCHIVE_ZIP'
           ? {
-              ...previewBaseScopePayload,
+              ...reqScopePayload,
               documentsPage: 1,
               documentsPageSize: ARCHIVE_DOCS_PAGE_SIZE,
             }
-          : previewBaseScopePayload;
+          : reqScopePayload;
       const res = await fetch('/api/reports/preview', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -412,7 +505,13 @@ export function ReportsWorkspace({
         signal: controller.signal,
       });
       const json = await res.json().catch(() => null);
-      if (reqGen !== previewRequestGenRef.current || controller.signal.aborted) return;
+      if (
+        reqGen !== previewRequestGenRef.current ||
+        controller.signal.aborted ||
+        reqScopeSig !== baseScopeSignatureRef.current
+      ) {
+        return;
+      }
       if (isAuthFailureResponse(res, json?.code)) {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         return;
@@ -420,26 +519,58 @@ export function ReportsWorkspace({
       if (!res.ok || !json?.success) {
         setPreview(null);
         setPreviewedScopeSignature(null);
+        setBoundInventoryHash(null);
+        if (wasBlockedOrRestricted) {
+          setArchiveGuardStatus(wasStale ? 'STALE_RECOVERY' : 'REFRESH_REQUIRED');
+        }
         setErrorMessage(json?.error || 'تعذر تحميل معاينة التقرير.');
         return;
+      }
+      if (
+        reqReportType === 'MATTER_ARCHIVE_ZIP' &&
+        !isValidReviewableArchivePreview(json.preview, reqMatterId, reqIncludeDocuments)
+      ) {
+        setPreview(null);
+        setPreviewedScopeSignature(null);
+        setBoundInventoryHash(null);
+        setArchiveGuardStatus(wasStale ? 'STALE_RECOVERY' : 'REFRESH_REQUIRED');
+        setErrorMessage(
+          'استجابة معاينة الأرشيف غير صالحة أو ناقصة. أعد تحديث المعاينة قبل التصدير.'
+        );
+        return;
+      }
+      if (!options?.keepSelection) {
+        resetArchiveSelection();
       }
       setPreview(json.preview);
       setPreviewedScopeSignature(reqScopeSig);
       if (json.preview?.data?.kind === 'MATTER_ARCHIVE_ZIP') {
         setArchiveDocPage(json.preview.data.documentsPage);
         setBoundInventoryHash(json.preview.data.inventorySnapshotHash ?? null);
-        setIsInventoryStale(false);
+        setArchiveGuardStatus('READY');
       } else {
         setBoundInventoryHash(null);
-        setIsInventoryStale(false);
+        setArchiveGuardStatus('READY');
       }
       if (!options?.preserveError) {
         setStatusMessage('تم تحديث المعاينة بنجاح.');
       }
     } catch (err) {
-      if (reqGen !== previewRequestGenRef.current || controller.signal.aborted) return;
+      if (
+        reqGen !== previewRequestGenRef.current ||
+        controller.signal.aborted ||
+        reqScopeSig !== baseScopeSignatureRef.current
+      ) {
+        return;
+      }
       if ((err as { name?: string } | null)?.name === 'AbortError') {
         return;
+      }
+      setPreview(null);
+      setPreviewedScopeSignature(null);
+      setBoundInventoryHash(null);
+      if (wasBlockedOrRestricted) {
+        setArchiveGuardStatus(wasStale ? 'STALE_RECOVERY' : 'REFRESH_REQUIRED');
       }
       setErrorMessage('تعذر الاتصال بالخادم أثناء تحميل المعاينة.');
     } finally {
@@ -458,6 +589,8 @@ export function ReportsWorkspace({
     const controller = new AbortController();
     previewAbortRef.current = controller;
     const reqGen = ++previewRequestGenRef.current;
+    const reqMatterId = matterId;
+    const reqIncludeDocuments = includeDocuments;
     const reqScopeSig = baseScopeSignature;
     const pinnedHash = boundInventoryHash;
     setErrorMessage(null);
@@ -475,7 +608,13 @@ export function ReportsWorkspace({
         signal: controller.signal,
       });
       const json = await res.json().catch(() => null);
-      if (reqGen !== previewRequestGenRef.current || controller.signal.aborted) return;
+      if (
+        reqGen !== previewRequestGenRef.current ||
+        controller.signal.aborted ||
+        reqScopeSig !== baseScopeSignatureRef.current
+      ) {
+        return;
+      }
       if (isAuthFailureResponse(res, json?.code)) {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         return;
@@ -484,7 +623,9 @@ export function ReportsWorkspace({
         if (res.status === 400 && json?.fieldErrors?.inventory === 'STALE_INVENTORY') {
           setPreview(null);
           setPreviewedScopeSignature(null);
-          setIsInventoryStale(true);
+          setBoundInventoryHash(null);
+          resetArchiveSelection();
+          setArchiveGuardStatus('STALE_RECOVERY');
           setErrorMessage(
             json?.error ||
               'اتغيّرت مستندات الملف أثناء الاختيار. حدّث المعاينة وراجع اختيارك قبل التصدير.'
@@ -495,14 +636,16 @@ export function ReportsWorkspace({
         return;
       }
       if (
-        json.preview?.data?.kind === 'MATTER_ARCHIVE_ZIP' &&
-        pinnedHash &&
-        json.preview.data.inventorySnapshotHash &&
-        json.preview.data.inventorySnapshotHash !== pinnedHash
+        !isValidReviewableArchivePreview(json.preview, reqMatterId, reqIncludeDocuments) ||
+        (pinnedHash &&
+          json.preview.data.inventorySnapshotHash &&
+          json.preview.data.inventorySnapshotHash !== pinnedHash)
       ) {
         setPreview(null);
         setPreviewedScopeSignature(null);
-        setIsInventoryStale(true);
+        setBoundInventoryHash(null);
+        resetArchiveSelection();
+        setArchiveGuardStatus('STALE_RECOVERY');
         setErrorMessage(
           'اتغيّرت مستندات الملف أثناء الاختيار. حدّث المعاينة وراجع اختيارك قبل التصدير.'
         );
@@ -510,11 +653,15 @@ export function ReportsWorkspace({
       }
       setPreview(json.preview);
       setPreviewedScopeSignature(reqScopeSig);
-      if (json.preview?.data?.kind === 'MATTER_ARCHIVE_ZIP') {
-        setArchiveDocPage(json.preview.data.documentsPage);
-      }
+      setArchiveDocPage(json.preview.data.documentsPage);
     } catch (err) {
-      if (reqGen !== previewRequestGenRef.current || controller.signal.aborted) return;
+      if (
+        reqGen !== previewRequestGenRef.current ||
+        controller.signal.aborted ||
+        reqScopeSig !== baseScopeSignatureRef.current
+      ) {
+        return;
+      }
       if ((err as { name?: string } | null)?.name === 'AbortError') {
         return;
       }
@@ -530,11 +677,46 @@ export function ReportsWorkspace({
   };
 
   const handleRequestExport = async (format: ExportFormat) => {
+    if (format === 'ZIP') {
+      const eligibility = evaluateArchiveExportEligibility({
+        reportType,
+        isPreviewLoading,
+        guardStatus: archiveGuardStatusRef.current,
+        includeDocuments,
+        hasActiveArchivePreview:
+          reportType === 'MATTER_ARCHIVE_ZIP' && activePreview?.data.kind === 'MATTER_ARCHIVE_ZIP',
+        boundInventoryHash,
+        selectionState: archiveSelection,
+        selectionStats: archiveSelectionStats,
+      });
+      if (!eligibility.allowed) {
+        setErrorMessage(eligibility.arabicMessage);
+        return;
+      }
+    }
+
+    const reqScopePayload = scopePayload;
+    const reqScopeSignature = scopeSignature;
+    const reqBaseScopeSignature = baseScopeSignature;
+    const reqScopeSessionGen = scopeSessionGenRef.current;
+    const reqSelectionGen = selectionGenRef.current;
+    const reqId = ++exportReqIdRef.current;
+
+    const isCurrentSubmissionView = () =>
+      scopeSessionGenRef.current === reqScopeSessionGen &&
+      selectionGenRef.current === reqSelectionGen &&
+      baseScopeSignatureRef.current === reqBaseScopeSignature &&
+      scopeSignatureRef.current === reqScopeSignature;
+
     setErrorMessage(null);
     setStatusMessage(null);
-    setIsRequestingExport(true);
+    setSubmittingExport({
+      reqId,
+      scopeSessionGen: reqScopeSessionGen,
+      selectionGen: reqSelectionGen,
+    });
 
-    const cacheKey = `${format}:${scopeSignature}`;
+    const cacheKey = `${format}:${reqScopeSignature}`;
     let idempotencyKey = pendingKeysRef.current.get(cacheKey);
     if (!idempotencyKey) {
       idempotencyKey = generateClientIdempotencyKey();
@@ -546,13 +728,14 @@ export function ReportsWorkspace({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...scopePayload,
+          ...reqScopePayload,
           format,
           idempotencyKey,
         }),
       });
       const json = await res.json().catch(() => null);
       if (isAuthFailureResponse(res, json?.code)) {
+        setPollStoppedAuth(true);
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
         return;
       }
@@ -560,17 +743,21 @@ export function ReportsWorkspace({
         if (res.status === 400 || (res.status === 409 && json?.code === 'IDEMPOTENCY_PAYLOAD_MISMATCH')) {
           pendingKeysRef.current.delete(cacheKey);
         }
-        if (res.status === 400 && json?.fieldErrors?.inventory === 'STALE_INVENTORY') {
-          setPreview(null);
-          setPreviewedScopeSignature(null);
-          setIsInventoryStale(true);
-          setErrorMessage(
-            json?.error ||
-              'اتغيّرت مستندات الملف أثناء الاختيار. حدّث المعاينة وراجع اختيارك قبل التصدير.'
-          );
-          return;
+        if (isCurrentSubmissionView()) {
+          if (res.status === 400 && json?.fieldErrors?.inventory === 'STALE_INVENTORY') {
+            setPreview(null);
+            setPreviewedScopeSignature(null);
+            setBoundInventoryHash(null);
+            resetArchiveSelection();
+            setArchiveGuardStatus('STALE_RECOVERY');
+            setErrorMessage(
+              json?.error ||
+                'اتغيّرت مستندات الملف أثناء الاختيار. حدّث المعاينة وراجع اختيارك قبل التصدير.'
+            );
+            return;
+          }
+          setErrorMessage(json?.error || 'تعذر إنشاء طلب التصدير.');
         }
-        setErrorMessage(json?.error || 'تعذر إنشاء طلب التصدير.');
         return;
       }
 
@@ -582,12 +769,16 @@ export function ReportsWorkspace({
         const filtered = prev.filter((j) => j.id !== incoming.id);
         return [incoming, ...filtered].slice(0, 25);
       });
-      setStatusMessage(`تم إرسال طلب التصدير (${format}) وجاري التجهيز.`);
+      if (isCurrentSubmissionView()) {
+        setStatusMessage(`تم إرسال طلب التصدير (${format}) وجاري التجهيز.`);
+      }
       await refreshJobs();
     } catch {
-      setErrorMessage('فشل الاتصال أثناء إرسال طلب التصدير. يمكنك إعادة المحاولة بأمان.');
+      if (isCurrentSubmissionView()) {
+        setErrorMessage('فشل الاتصال أثناء إرسال طلب التصدير. يمكنك إعادة المحاولة بأمان.');
+      }
     } finally {
-      setIsRequestingExport(false);
+      setSubmittingExport((prev) => (prev?.reqId === reqId ? null : prev));
     }
   };
 
@@ -895,19 +1086,13 @@ export function ReportsWorkspace({
             </button>
 
             {activeReportConfig.formats.map((fmt) => {
-              const zipBlocked =
-                fmt === 'ZIP' &&
-                Boolean(
-                  isInventoryStale ||
-                    archiveSelectionStats?.isOversized ||
-                    archiveSelectionStats?.isEmptySubset
-                );
+              const zipBlocked = fmt === 'ZIP' && !zipEligibility.allowed;
               return (
                 <button
                   key={fmt}
                   type="button"
                   data-testid={`export-request-${fmt}`}
-                  disabled={isRequestingExport || zipBlocked}
+                  disabled={isCurrentViewSubmittingExport || zipBlocked}
                   onClick={() => void handleRequestExport(fmt)}
                   className="px-4 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
                 >
@@ -941,6 +1126,32 @@ export function ReportsWorkspace({
           >
             <IconRefresh className="w-4 h-4 shrink-0" />
             <span>تحديث المعاينة ومراجعة المستندات</span>
+          </button>
+        </div>
+      )}
+
+      {reportType === 'MATTER_ARCHIVE_ZIP' && archiveGuardStatus === 'REFRESH_REQUIRED' && (
+        <div
+          role="alert"
+          data-testid="archive-recovery-required-alert"
+          className="p-4 bg-amber-50 border border-amber-300 text-amber-950 rounded-[6px] flex flex-wrap items-center justify-between gap-3 max-w-full whitespace-normal break-words"
+        >
+          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+            <IconWarning className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
+            <p className="text-sm font-semibold min-w-0 max-w-full whitespace-normal break-words">
+              تعذر تحديث المعاينة السابقة للمستندات المختارة. أعد تحديث المعاينة ومراجعة المستندات
+              قبل التصدير.
+            </p>
+          </div>
+          <button
+            type="button"
+            data-testid="archive-retry-preview-button"
+            disabled={isPreviewLoading}
+            onClick={() => void handlePreview()}
+            className="px-4 py-2 bg-white hover:bg-amber-100 text-amber-950 text-sm font-bold rounded-[6px] border border-amber-400 min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+          >
+            <IconRefresh className="w-4 h-4 shrink-0" />
+            <span>إعادة تحديث المعاينة</span>
           </button>
         </div>
       )}
@@ -1191,7 +1402,7 @@ export function ReportsWorkspace({
                               type="button"
                               data-testid="archive-select-all-button"
                               disabled={!canSelectAllFullMode}
-                              onClick={() => setArchiveSelection(selectAllArchiveDocuments())}
+                              onClick={() => updateArchiveSelection(selectAllArchiveDocuments())}
                               className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] max-w-full whitespace-normal break-words text-center disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                             >
                               تحديد الكل ({archiveData.totalReadyDocumentsCount})
@@ -1200,7 +1411,7 @@ export function ReportsWorkspace({
                               type="button"
                               data-testid="archive-select-page-button"
                               onClick={() =>
-                                setArchiveSelection((prev) =>
+                                updateArchiveSelection((prev) =>
                                   selectArchivePage(prev, archiveData.readyDocuments, isOversized)
                                 )
                               }
@@ -1213,7 +1424,7 @@ export function ReportsWorkspace({
                             <button
                               type="button"
                               data-testid="archive-deselect-all-button"
-                              onClick={() => setArchiveSelection(clearArchiveSelection())}
+                              onClick={() => updateArchiveSelection(clearArchiveSelection())}
                               className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] max-w-full whitespace-normal break-words text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                             >
                               إلغاء التحديد — اختيار يدوي
@@ -1287,28 +1498,39 @@ export function ReportsWorkspace({
                                 <li
                                   key={doc.documentId}
                                   data-testid={`archive-doc-row-${doc.documentId}`}
-                                  className="p-3 border border-[#D5DFE3] rounded-[6px] flex flex-wrap items-center justify-between gap-3 bg-[#FAFBFB]"
+                                  className="p-3 border border-[#D5DFE3] rounded-[6px] flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 bg-[#FAFBFB]"
                                 >
-                                  <label className="inline-flex items-center gap-2.5 min-h-[44px] cursor-pointer min-w-0 flex-1">
+                                  <label className="flex items-start gap-3 min-h-[44px] w-full sm:w-auto sm:min-w-[min(100%,16rem)] flex-1 cursor-pointer min-w-0">
                                     <input
                                       type="checkbox"
                                       data-testid={`archive-doc-checkbox-${doc.documentId}`}
                                       checked={isChecked}
                                       onChange={(e) => {
                                         const checked = e.target.checked;
-                                        setArchiveSelection((prev) =>
+                                        updateArchiveSelection((prev) =>
                                           toggleArchiveDocument(prev, doc, checked)
                                         );
                                       }}
-                                      className="w-4 h-4 accent-[#14566B] shrink-0"
+                                      className="w-4 h-4 mt-1 accent-[#14566B] shrink-0"
                                     />
-                                    <div className="min-w-0 max-w-full">
-                                      <div className="font-semibold text-[#172A35] text-sm max-w-full whitespace-normal [overflow-wrap:anywhere]">
+                                    <div className="min-w-0 flex-1 space-y-1">
+                                      <div
+                                        data-testid={`archive-doc-title-${doc.documentId}`}
+                                        className="font-semibold text-[#172A35] text-sm leading-snug max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                                      >
                                         {doc.title}
                                       </div>
-                                      <div className="text-xs text-[#4D606A] max-w-full whitespace-normal break-words">
-                                        <bdi dir="ltr">{doc.originalFileName}</bdi> •{' '}
-                                        {formatMb(doc.sizeBytes)}
+                                      <div
+                                        data-testid={`archive-doc-meta-${doc.documentId}`}
+                                        className="text-xs text-[#4D606A] leading-relaxed max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                                      >
+                                        <bdi
+                                          dir="ltr"
+                                          className="inline-block max-w-full [overflow-wrap:anywhere]"
+                                        >
+                                          {doc.originalFileName}
+                                        </bdi>{' '}
+                                        • {formatMb(doc.sizeBytes)}
                                       </div>
                                     </div>
                                   </label>
@@ -1316,7 +1538,7 @@ export function ReportsWorkspace({
                                   <a
                                     href={downloadHref}
                                     data-testid={`archive-doc-download-${doc.documentId}`}
-                                    className="px-3 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#14566B] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                                    className="px-3 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#14566B] min-h-[44px] w-full sm:w-auto shrink-0 max-w-full whitespace-normal break-words inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
                                   >
                                     تحميل فردي
                                   </a>

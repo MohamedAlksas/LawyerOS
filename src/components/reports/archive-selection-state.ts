@@ -1,4 +1,14 @@
-﻿import type { MatterArchiveZipData } from '@/modules/operations/export-types';
+﻿import type {
+  ExportReportType,
+  MatterArchiveZipData,
+  ReportPreviewDTO,
+} from '@/modules/operations/export-types';
+
+export type ArchivePreviewGuardStatus =
+  | 'FRESH'
+  | 'READY'
+  | 'STALE_RECOVERY'
+  | 'REFRESH_REQUIRED';
 
 export interface ArchiveDocMeta {
   documentId: string;
@@ -205,4 +215,138 @@ export function buildArchiveExportSelectionPayload(
     ...(selectedIds.length > 0 ? { expectedDocumentVersions } : {}),
     ...(snapshotHash ? { expectedInventoryHash: snapshotHash } : {}),
   };
+}
+
+export function hasRestrictedArchiveSelection(
+  state: ArchiveSelectionState,
+  stats?: ArchiveSelectionStats | null
+): boolean {
+  return Boolean(
+    state.mode === 'EXPLICIT_SUBSET' ||
+      Object.keys(state.excludedDocs).length > 0 ||
+      stats?.isPartialSubset ||
+      stats?.isOversized ||
+      stats?.isEmptySubset
+  );
+}
+
+export function isValidReviewableArchivePreview(
+  preview: unknown,
+  expectedMatterId: string,
+  includeDocuments: boolean
+): preview is ReportPreviewDTO & { data: MatterArchiveZipData } {
+  if (!preview || typeof preview !== 'object') {
+    return false;
+  }
+  const data = (preview as { data?: unknown }).data;
+  if (!data || typeof data !== 'object') {
+    return false;
+  }
+  const candidate = data as Partial<MatterArchiveZipData> & {
+    summary?: { matter?: { id?: unknown } } | null;
+  };
+  if (candidate.kind !== 'MATTER_ARCHIVE_ZIP') {
+    return false;
+  }
+  if (
+    typeof candidate.totalReadyDocumentsCount !== 'number' ||
+    !Number.isInteger(candidate.totalReadyDocumentsCount) ||
+    candidate.totalReadyDocumentsCount < 0
+  ) {
+    return false;
+  }
+  if (!Array.isArray(candidate.readyDocuments)) {
+    return false;
+  }
+  if (
+    typeof candidate.documentsPage !== 'number' ||
+    !Number.isInteger(candidate.documentsPage) ||
+    candidate.documentsPage < 1
+  ) {
+    return false;
+  }
+  if (
+    typeof candidate.documentsTotalPages !== 'number' ||
+    !Number.isInteger(candidate.documentsTotalPages) ||
+    candidate.documentsTotalPages < 1
+  ) {
+    return false;
+  }
+  if (expectedMatterId && candidate.summary?.matter?.id !== expectedMatterId) {
+    return false;
+  }
+  if (
+    includeDocuments &&
+    (typeof candidate.inventorySnapshotHash !== 'string' ||
+      !/^[a-f0-9]{64}$/.test(candidate.inventorySnapshotHash))
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function evaluateArchiveExportEligibility(input: {
+  reportType: ExportReportType;
+  isPreviewLoading: boolean;
+  guardStatus: ArchivePreviewGuardStatus;
+  includeDocuments: boolean;
+  hasActiveArchivePreview: boolean;
+  boundInventoryHash: string | null;
+  selectionState: ArchiveSelectionState;
+  selectionStats: ArchiveSelectionStats | null;
+}): { allowed: boolean; reason: string; arabicMessage: string | null } {
+  if (input.reportType !== 'MATTER_ARCHIVE_ZIP') {
+    return { allowed: true, reason: 'ALLOWED', arabicMessage: null };
+  }
+  if (input.isPreviewLoading) {
+    return {
+      allowed: false,
+      reason: 'PREVIEW_LOADING',
+      arabicMessage: 'انتظر انتهاء تحديث المعاينة قبل التصدير.',
+    };
+  }
+  if (input.guardStatus === 'STALE_RECOVERY') {
+    return {
+      allowed: false,
+      reason: 'STALE_RECOVERY_REQUIRED',
+      arabicMessage:
+        'اتغيّرت مستندات الملف أثناء الاختيار. حدّث المعاينة وراجع اختيارك قبل التصدير.',
+    };
+  }
+  if (input.guardStatus === 'REFRESH_REQUIRED') {
+    return {
+      allowed: false,
+      reason: 'REFRESH_REQUIRED',
+      arabicMessage:
+        'تعذر تحديث المعاينة السابقة للمستندات المختارة. أعد تحديث المعاينة ومراجعة المستندات قبل التصدير.',
+    };
+  }
+  if (!input.includeDocuments) {
+    return { allowed: true, reason: 'ALLOWED', arabicMessage: null };
+  }
+  if (
+    hasRestrictedArchiveSelection(input.selectionState, input.selectionStats) &&
+    (!input.hasActiveArchivePreview || !input.boundInventoryHash)
+  ) {
+    return {
+      allowed: false,
+      reason: 'MISSING_PREVIEW_FOR_RESTRICTED_SELECTION',
+      arabicMessage: 'يرجى تحديث المعاينة ومراجعة المستندات المحددة قبل التصدير.',
+    };
+  }
+  if (input.selectionStats?.isOversized) {
+    return {
+      allowed: false,
+      reason: 'OVERSIZED',
+      arabicMessage: 'يتجاوز النطاق المحدد الحد الأقصى لحزمة ZIP.',
+    };
+  }
+  if (input.selectionStats?.isEmptySubset) {
+    return {
+      allowed: false,
+      reason: 'EMPTY_SUBSET',
+      arabicMessage: 'لم يتم تحديد أي مستند لتضمينه في الحزمة.',
+    };
+  }
+  return { allowed: true, reason: 'ALLOWED', arabicMessage: null };
 }
