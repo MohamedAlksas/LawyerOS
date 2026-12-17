@@ -13,7 +13,11 @@ import {
   selectArchivePage,
   toggleArchiveDocument,
   buildArchiveExportSelectionPayload,
+  evaluateArchiveExportEligibility,
+  hasRestrictedArchiveSelection,
+  isValidReviewableArchivePreview,
   type ArchiveDocMeta,
+  type ArchiveSelectionStats,
 } from '@/components/reports/archive-selection-state';
 import {
   deleteImportStagingIfExists,
@@ -1100,6 +1104,269 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
           excludedMarkers: ['R11-OUT-SCOPE'],
         })
       ).toThrow();
+    });
+  });
+
+  describe('R13: Archive export eligibility & reviewable preview validation', () => {
+    const validHash = 'a'.repeat(64);
+    const sampleDoc: ArchiveDocMeta = {
+      documentId: 'doc-1',
+      versionId: 'ver-1',
+      sizeBytes: 1024,
+      title: 'مستند اختبار',
+      originalFileName: 'doc-1.pdf',
+    };
+    const okStats: ArchiveSelectionStats = {
+      selectedCount: 1,
+      selectedBytes: 1024,
+      maxArchiveBytes: MAX_MATTER_ARCHIVE_BYTES,
+      maxArchiveDocuments: 500,
+      exceedsBytes: false,
+      exceedsCount: false,
+      isOversized: false,
+      isEmptySubset: false,
+      isPartialSubset: false,
+    };
+
+    it('evaluateArchiveExportEligibility enforces guard, preview, and selection rules', () => {
+      const freshState = createInitialArchiveSelectionState();
+
+      // non-MATTER_ARCHIVE_ZIP -> allowed
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'HEARING_LIST',
+          isPreviewLoading: true,
+          guardStatus: 'STALE_RECOVERY',
+          includeDocuments: true,
+          hasActiveArchivePreview: false,
+          boundInventoryHash: null,
+          selectionState: freshState,
+          selectionStats: null,
+        })
+      ).toMatchObject({ allowed: true, reason: 'ALLOWED' });
+
+      // FRESH scope without preview -> allowed (fresh-scope direct export preserved)
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'FRESH',
+          includeDocuments: true,
+          hasActiveArchivePreview: false,
+          boundInventoryHash: null,
+          selectionState: freshState,
+          selectionStats: null,
+        })
+      ).toMatchObject({ allowed: true, reason: 'ALLOWED' });
+
+      // includeDocuments: false -> allowed (when not loading / not in recovery guard)
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'READY',
+          includeDocuments: false,
+          hasActiveArchivePreview: false,
+          boundInventoryHash: null,
+          selectionState: { mode: 'EXPLICIT_SUBSET', selectedDocs: {} },
+          selectionStats: { ...okStats, isEmptySubset: true },
+        })
+      ).toMatchObject({ allowed: true, reason: 'ALLOWED' });
+
+      // isPreviewLoading: true -> blocked (PREVIEW_LOADING)
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: true,
+          guardStatus: 'READY',
+          includeDocuments: true,
+          hasActiveArchivePreview: true,
+          boundInventoryHash: validHash,
+          selectionState: freshState,
+          selectionStats: okStats,
+        })
+      ).toMatchObject({ allowed: false, reason: 'PREVIEW_LOADING' });
+
+      // guardStatus === 'STALE_RECOVERY' -> blocked (STALE_RECOVERY_REQUIRED)
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'STALE_RECOVERY',
+          includeDocuments: true,
+          hasActiveArchivePreview: true,
+          boundInventoryHash: validHash,
+          selectionState: freshState,
+          selectionStats: okStats,
+        })
+      ).toMatchObject({ allowed: false, reason: 'STALE_RECOVERY_REQUIRED' });
+
+      // guardStatus === 'REFRESH_REQUIRED' -> blocked (REFRESH_REQUIRED)
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'REFRESH_REQUIRED',
+          includeDocuments: true,
+          hasActiveArchivePreview: false,
+          boundInventoryHash: null,
+          selectionState: freshState,
+          selectionStats: okStats,
+        })
+      ).toMatchObject({ allowed: false, reason: 'REFRESH_REQUIRED' });
+
+      // restricted selection (excludedDocs / EXPLICIT_SUBSET / isOversized / isEmptySubset) with missing active preview or missing boundInventoryHash -> blocked (MISSING_PREVIEW_FOR_RESTRICTED_SELECTION)
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'READY',
+          includeDocuments: true,
+          hasActiveArchivePreview: false,
+          boundInventoryHash: validHash,
+          selectionState: { mode: 'ALL_MINUS_EXCLUDED', excludedDocs: { [sampleDoc.documentId]: sampleDoc } },
+          selectionStats: { ...okStats, isPartialSubset: true },
+        })
+      ).toMatchObject({ allowed: false, reason: 'MISSING_PREVIEW_FOR_RESTRICTED_SELECTION' });
+
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'READY',
+          includeDocuments: true,
+          hasActiveArchivePreview: true,
+          boundInventoryHash: null,
+          selectionState: { mode: 'EXPLICIT_SUBSET', selectedDocs: { [sampleDoc.documentId]: sampleDoc } },
+          selectionStats: { ...okStats, isPartialSubset: true },
+        })
+      ).toMatchObject({ allowed: false, reason: 'MISSING_PREVIEW_FOR_RESTRICTED_SELECTION' });
+
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'READY',
+          includeDocuments: true,
+          hasActiveArchivePreview: false,
+          boundInventoryHash: null,
+          selectionState: freshState,
+          selectionStats: { ...okStats, isOversized: true },
+        })
+      ).toMatchObject({ allowed: false, reason: 'MISSING_PREVIEW_FOR_RESTRICTED_SELECTION' });
+
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'READY',
+          includeDocuments: true,
+          hasActiveArchivePreview: true,
+          boundInventoryHash: null,
+          selectionState: freshState,
+          selectionStats: { ...okStats, isEmptySubset: true },
+        })
+      ).toMatchObject({ allowed: false, reason: 'MISSING_PREVIEW_FOR_RESTRICTED_SELECTION' });
+
+      // selectionStats.isOversized (with active preview & hash) -> blocked (OVERSIZED)
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'READY',
+          includeDocuments: true,
+          hasActiveArchivePreview: true,
+          boundInventoryHash: validHash,
+          selectionState: freshState,
+          selectionStats: { ...okStats, isOversized: true, exceedsBytes: true },
+        })
+      ).toMatchObject({ allowed: false, reason: 'OVERSIZED' });
+
+      // selectionStats.isEmptySubset (with active preview & hash) -> blocked (EMPTY_SUBSET)
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'READY',
+          includeDocuments: true,
+          hasActiveArchivePreview: true,
+          boundInventoryHash: validHash,
+          selectionState: { mode: 'EXPLICIT_SUBSET', selectedDocs: {} },
+          selectionStats: { ...okStats, selectedCount: 0, isEmptySubset: true },
+        })
+      ).toMatchObject({ allowed: false, reason: 'EMPTY_SUBSET' });
+
+      // READY with valid preview + boundInventoryHash within limits -> allowed
+      expect(
+        evaluateArchiveExportEligibility({
+          reportType: 'MATTER_ARCHIVE_ZIP',
+          isPreviewLoading: false,
+          guardStatus: 'READY',
+          includeDocuments: true,
+          hasActiveArchivePreview: true,
+          boundInventoryHash: validHash,
+          selectionState: { mode: 'ALL_MINUS_EXCLUDED', excludedDocs: { [sampleDoc.documentId]: sampleDoc } },
+          selectionStats: { ...okStats, isPartialSubset: true },
+        })
+      ).toMatchObject({ allowed: true, reason: 'ALLOWED' });
+    });
+
+    it('isValidReviewableArchivePreview validates shape, matter ID, pagination, and 64-hex hash', () => {
+      const makePreview = (overrides: Record<string, unknown> = {}) => ({
+        data: {
+          kind: 'MATTER_ARCHIVE_ZIP',
+          totalReadyDocumentsCount: 1,
+          readyDocuments: [],
+          documentsPage: 1,
+          documentsTotalPages: 1,
+          inventorySnapshotHash: validHash,
+          summary: { matter: { id: 'matter-1' } },
+          ...overrides,
+        },
+      });
+
+      expect(isValidReviewableArchivePreview(makePreview(), 'matter-1', true)).toBe(true);
+      expect(isValidReviewableArchivePreview(makePreview({ inventorySnapshotHash: null }), 'matter-1', false)).toBe(true);
+
+      // Missing/invalid hash when includeDocuments: true
+      expect(isValidReviewableArchivePreview(makePreview({ inventorySnapshotHash: null }), 'matter-1', true)).toBe(false);
+      expect(isValidReviewableArchivePreview(makePreview({ inventorySnapshotHash: 'not-64-hex' }), 'matter-1', true)).toBe(false);
+      expect(isValidReviewableArchivePreview(makePreview({ inventorySnapshotHash: 'A'.repeat(64) }), 'matter-1', true)).toBe(false);
+
+      // Wrong matter.id
+      expect(isValidReviewableArchivePreview(makePreview(), 'matter-2', true)).toBe(false);
+
+      // Negative totalReadyDocumentsCount, missing readyDocuments, invalid documentsPage < 1
+      expect(isValidReviewableArchivePreview(makePreview({ totalReadyDocumentsCount: -1 }), 'matter-1', true)).toBe(false);
+      expect(isValidReviewableArchivePreview(makePreview({ readyDocuments: null }), 'matter-1', true)).toBe(false);
+      expect(isValidReviewableArchivePreview(makePreview({ documentsPage: 0 }), 'matter-1', true)).toBe(false);
+      expect(isValidReviewableArchivePreview(makePreview({ documentsTotalPages: 0 }), 'matter-1', true)).toBe(false);
+      expect(isValidReviewableArchivePreview({ data: { kind: 'HEARING_LIST' } }, 'matter-1', true)).toBe(false);
+    });
+
+    it('hasRestrictedArchiveSelection detects subset/exclusion/limit states vs fresh state', () => {
+      const freshState = createInitialArchiveSelectionState();
+      expect(hasRestrictedArchiveSelection(freshState, okStats)).toBe(false);
+      expect(hasRestrictedArchiveSelection(freshState, null)).toBe(false);
+
+      expect(
+        hasRestrictedArchiveSelection({ mode: 'EXPLICIT_SUBSET', selectedDocs: {} }, okStats)
+      ).toBe(true);
+      expect(
+        hasRestrictedArchiveSelection(
+          { mode: 'ALL_MINUS_EXCLUDED', excludedDocs: { [sampleDoc.documentId]: sampleDoc } },
+          okStats
+        )
+      ).toBe(true);
+      expect(
+        hasRestrictedArchiveSelection(freshState, { ...okStats, isPartialSubset: true })
+      ).toBe(true);
+      expect(
+        hasRestrictedArchiveSelection(freshState, { ...okStats, isOversized: true })
+      ).toBe(true);
+      expect(
+        hasRestrictedArchiveSelection(freshState, { ...okStats, isEmptySubset: true })
+      ).toBe(true);
     });
   });
 });

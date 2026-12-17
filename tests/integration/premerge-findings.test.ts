@@ -379,12 +379,12 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     expect(crashAfter?.stagingCleanedUpAt).not.toBeNull();
   });
 
-  it('P1-03: Hearing CSV export at 1250 tied hearings + maxCsvRows ceiling + PDF truncation', async () => {
+  it('P1-03a: Hearing CSV export at 1250 tied hearings + maxCsvRows ceiling + special chars + PDF 1000 cap', async () => {
     const prisma = getPrismaClient();
     const { matter } = await openMatter(ownerActor, {
-      title: 'قضية التصدير P1-03',
+      title: 'قضية التصدير P1-03a',
       kind: 'LITIGATION',
-      idempotencyKey: `p103-matter-${crypto.randomUUID()}`,
+      idempotencyKey: `p103a-matter-${crypto.randomUUID()}`,
     });
     const proc = await prisma.proceeding.create({
       data: {
@@ -408,7 +408,6 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       createdAtMs: hearingDate.getTime() + Math.floor(i / 5) * 1000,
       purposeMarker: `H-TIE-${String(i + 1).padStart(4, '0')}`,
     }));
-    // Insert in reverse/scrambled permutation so the last inserted row has the earliest sort key
     const scrambled1250 = [...fixtures1250].reverse();
     await prisma.hearing.createMany({
       data: scrambled1250.map((f) => ({
@@ -451,9 +450,9 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     });
 
     const { matter: archMatter } = await openMatter(ownerActor, {
-      title: 'قضية مؤرشفة مستبعدة',
+      title: 'قضية مؤرشفة مستبعدة P1-03a',
       kind: 'LITIGATION',
-      idempotencyKey: `p103-arch-${crypto.randomUUID()}`,
+      idempotencyKey: `p103a-arch-${crypto.randomUUID()}`,
     });
     const archProc = await prisma.proceeding.create({
       data: {
@@ -484,7 +483,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       matterId: archMatter.id,
       expectedVersion: archMatter.version,
       reason: 'أرشفة اختبار',
-      idempotencyKey: `p103-arch-do-${crypto.randomUUID()}`,
+      idempotencyKey: `p103a-arch-do-${crypto.randomUUID()}`,
     });
 
     const job = await requestExport(
@@ -497,7 +496,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         matterId: matter.id,
         includeFinancialDetails: false,
         includeDocuments: false,
-        idempotencyKey: `p103-csv-${crypto.randomUUID()}`,
+        idempotencyKey: `p103a-csv-${crypto.randomUUID()}`,
       },
       { deferExecution: true }
     );
@@ -505,7 +504,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     const tick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
     if (tick.succeededCount !== 1) {
       const failedRow = await prisma.exportJob.findUnique({ where: { id: job.id } });
-      throw new Error(`P1-03 export worker did not succeed: tick=${JSON.stringify(tick)}, job=${JSON.stringify(failedRow)}`);
+      throw new Error(`P1-03a export worker did not succeed: tick=${JSON.stringify(tick)}, job=${JSON.stringify(failedRow)}`);
     }
     expect(tick.succeededCount).toBe(1);
 
@@ -517,7 +516,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       excludedMarkers: ['H-OUT-BEFORE', 'H-OUT-AFTER', 'H-ARCHIVED-EXCLUDED'],
     });
 
-    // Verify 999, 1000, 1001, 1250 counts and maxCsvRows boundaries + default 25_000 ceiling
+    // Verify default 25_000 ceiling and maxCsvRows boundaries (1250 passes, 1249 rejects)
     const csvDefaultCeiling = await buildAuthorizedReportData(
       ownerActor,
       {
@@ -552,7 +551,100 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       expect(csv1250.rows).toHaveLength(1250);
     }
 
-    // Genuine independently scoped PostgreSQL cases for 999, 1000, and 1001 tied hearings
+    await expect(
+      buildAuthorizedReportData(
+        ownerActor,
+        {
+          reportType: 'HEARING_LIST',
+          dateFrom: '2026-12-20',
+          dateTo: '2026-12-20',
+          matterId: matter.id,
+          includeFinancialDetails: false,
+          includeDocuments: false,
+        },
+        { prisma, outputMode: 'CSV', maxCsvRows: 1249 }
+      )
+    ).rejects.toThrow(ExportValidationError);
+
+    // Special-character CSV parsing test (Arabic, "quotes", commas, =SUM(A1), multiline \n)
+    const specialDate = new Date(Date.UTC(2026, 11, 23));
+    await prisma.hearing.create({
+      data: {
+        id: crypto.randomUUID(),
+        proceedingId: proc.id,
+        hearingDate: specialDate,
+        hearingTime: '09:30',
+        status: 'SCHEDULED',
+        purpose: '=SUM(A1), "جلسة خاصة"\nسطر ثاني بالعربية',
+        createdById: ownerId,
+        updatedById: ownerId,
+      },
+    });
+    const specialJob = await requestExport(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        format: 'CSV',
+        dateFrom: '2026-12-23',
+        dateTo: '2026-12-23',
+        matterId: matter.id,
+        includeFinancialDetails: false,
+        includeDocuments: false,
+        idempotencyKey: `p103a-special-${crypto.randomUUID()}`,
+      },
+      { deferExecution: true }
+    );
+    const specialTick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
+    expect(specialTick.succeededCount).toBe(1);
+    const specialDl = await authorizeExportDownload(ownerActor, specialJob.id, { prisma, storageRoot });
+    const specialParsed = parseCsv(specialDl.bytes);
+    expect(specialParsed).toHaveLength(2);
+    const specialPurposeCell = specialParsed[1]![specialParsed[1]!.length - 2] ?? specialParsed[1]!.join(' ');
+    expect(specialPurposeCell).toContain('=SUM(A1)');
+    expect(specialPurposeCell).toContain('"جلسة خاصة"');
+    expect(specialPurposeCell).toContain('\nسطر ثاني بالعربية');
+
+    const pdfData = await buildAuthorizedReportData(
+      ownerActor,
+      {
+        reportType: 'HEARING_LIST',
+        dateFrom: '2026-12-20',
+        dateTo: '2026-12-20',
+        matterId: matter.id,
+        includeFinancialDetails: false,
+        includeDocuments: false,
+      },
+      { prisma, outputMode: 'PDF' }
+    );
+    expect(pdfData.kind).toBe('HEARING_LIST');
+    if (pdfData.kind === 'HEARING_LIST') {
+      expect(pdfData.truncated).toBe(true);
+      expect(pdfData.totalRowCount).toBe(1250);
+      expect(pdfData.rows).toHaveLength(1000);
+    }
+  });
+
+  it('P1-03b: Independently scoped 999, 1000, and 1001 tied hearings CSV + PDF truncation', async () => {
+    const prisma = getPrismaClient();
+    const { matter } = await openMatter(ownerActor, {
+      title: 'قضية التصدير P1-03b',
+      kind: 'LITIGATION',
+      idempotencyKey: `p103b-matter-${crypto.randomUUID()}`,
+    });
+    const proc = await prisma.proceeding.create({
+      data: {
+        id: crypto.randomUUID(),
+        matterId: matter.id,
+        courtId: seedCourtId,
+        instance: 'FIRST_INSTANCE',
+        numberText: '902',
+        yearLabel: '2027',
+        status: 'ACTIVE',
+        createdById: ownerId,
+        updatedById: ownerId,
+      },
+    });
+
     for (const [idxCase, n] of ([999, 1000, 1001] as const).entries()) {
       const isoDay = `2027-02-${String(10 + idxCase).padStart(2, '0')}`;
       const scopeDate = new Date(`${isoDay}T00:00:00.000Z`);
@@ -565,7 +657,6 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         createdAtMs: scopeDate.getTime() + Math.floor(i / 4) * 1000,
         purposeMarker: `R09-${n}-${String(i + 1).padStart(4, '0')}`,
       }));
-      // Insert in reverse order so the last inserted row has an early sort key
       const scrambledScoped = [...scopedFixtures].reverse();
       await prisma.hearing.createMany({
         data: scrambledScoped.map((f) => ({
@@ -639,8 +730,29 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         expect(pdfCapData.rows).toHaveLength(Math.min(n, 1000));
       }
     }
+  });
 
-    // Second deterministic insertion permutation for 1,001 rows on isolated date scope
+  it('P1-03c: Second deterministic coprime-stride permutation at 1001 tied hearings', async () => {
+    const prisma = getPrismaClient();
+    const { matter } = await openMatter(ownerActor, {
+      title: 'قضية التصدير P1-03c',
+      kind: 'LITIGATION',
+      idempotencyKey: `p103c-matter-${crypto.randomUUID()}`,
+    });
+    const proc = await prisma.proceeding.create({
+      data: {
+        id: crypto.randomUUID(),
+        matterId: matter.id,
+        courtId: seedCourtId,
+        instance: 'FIRST_INSTANCE',
+        numberText: '903',
+        yearLabel: '2027',
+        status: 'ACTIVE',
+        createdById: ownerId,
+        updatedById: ownerId,
+      },
+    });
+
     const perm2Iso = '2027-02-15';
     const perm2Date = new Date(`${perm2Iso}T00:00:00.000Z`);
     const perm2Fixtures: HearingFixtureRecord[] = Array.from({ length: 1001 }, (_, i) => ({
@@ -650,7 +762,6 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       createdAtMs: perm2Date.getTime() + Math.floor(i / 6) * 1000,
       purposeMarker: `R11-PERM2-${String(i + 1).padStart(4, '0')}`,
     }));
-    // Coprime stride permutation (gcd(37, 1001) = 1), ending on index 0 (earliest sort key)
     const perm2Order: HearingFixtureRecord[] = [];
     for (let k = 1; k <= 1001; k++) {
       perm2Order.push(perm2Fixtures[(k * 37) % 1001]!);
@@ -688,60 +799,49 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
       parsedRows: parseCsv(perm2Dl.bytes),
       expectedFixtures: perm2Fixtures,
     });
+  });
 
-    await expect(
-      buildAuthorizedReportData(
-        ownerActor,
-        {
-          reportType: 'HEARING_LIST',
-          dateFrom: '2026-12-20',
-          dateTo: '2026-12-20',
-          matterId: matter.id,
-          includeFinancialDetails: false,
-          includeDocuments: false,
-        },
-        { prisma, outputMode: 'CSV', maxCsvRows: 1249 }
-      )
-    ).rejects.toThrow(ExportValidationError);
-
-    // Separate special-character CSV parsing test (Arabic, "quotes", commas, =SUM(A1), multiline \n)
-    const specialDate = new Date(Date.UTC(2026, 11, 23));
-    const specialHearingId = crypto.randomUUID();
-    await prisma.hearing.create({
+  it('P1-03d: RepeatableRead concurrent writer isolation + non-retryable error + transient 40001 retry + exhausted 40001 failure', async () => {
+    const prisma = getPrismaClient();
+    const { matter } = await openMatter(ownerActor, {
+      title: 'قضية التصدير P1-03d',
+      kind: 'LITIGATION',
+      idempotencyKey: `p103d-matter-${crypto.randomUUID()}`,
+    });
+    const proc = await prisma.proceeding.create({
       data: {
-        id: specialHearingId,
-        proceedingId: proc.id,
-        hearingDate: specialDate,
-        hearingTime: '09:30',
-        status: 'SCHEDULED',
-        purpose: '=SUM(A1), "جلسة خاصة"\nسطر ثاني بالعربية',
+        id: crypto.randomUUID(),
+        matterId: matter.id,
+        courtId: seedCourtId,
+        instance: 'FIRST_INSTANCE',
+        numberText: '904',
+        yearLabel: '2026',
+        status: 'ACTIVE',
         createdById: ownerId,
         updatedById: ownerId,
       },
     });
-    const specialJob = await requestExport(
-      ownerActor,
-      {
-        reportType: 'HEARING_LIST',
-        format: 'CSV',
-        dateFrom: '2026-12-23',
-        dateTo: '2026-12-23',
-        matterId: matter.id,
-        includeFinancialDetails: false,
-        includeDocuments: false,
-        idempotencyKey: `p103-special-${crypto.randomUUID()}`,
-      },
-      { deferExecution: true }
-    );
-    const specialTick = await runExportWorkerTick({ prisma, storageRoot, maxJobs: 1 });
-    expect(specialTick.succeededCount).toBe(1);
-    const specialDl = await authorizeExportDownload(ownerActor, specialJob.id, { prisma, storageRoot });
-    const specialParsed = parseCsv(specialDl.bytes);
-    expect(specialParsed).toHaveLength(2);
-    const specialPurposeCell = specialParsed[1]![specialParsed[1]!.length - 2] ?? specialParsed[1]!.join(' ');
-    expect(specialPurposeCell).toContain('=SUM(A1)');
-    expect(specialPurposeCell).toContain('"جلسة خاصة"');
-    expect(specialPurposeCell).toContain('\nسطر ثاني بالعربية');
+
+    const hearingDate = new Date('2026-12-20T00:00:00.000Z');
+    const fixtures1250 = Array.from({ length: 1250 }, (_, i) => ({
+      id: `00000000-0000-4000-8000-3250${String(i).padStart(8, '0')}`,
+      hearingTime: i < 400 ? '09:00' : i < 900 ? '10:00' : null,
+      createdAt: new Date(hearingDate.getTime() + Math.floor(i / 5) * 1000),
+      purpose: `H-TIE-${String(i + 1).padStart(4, '0')}`,
+    }));
+    await prisma.hearing.createMany({
+      data: fixtures1250.map((f) => ({
+        id: f.id,
+        proceedingId: proc.id,
+        hearingDate,
+        hearingTime: f.hearingTime,
+        status: 'SCHEDULED' as const,
+        purpose: f.purpose,
+        createdAt: f.createdAt,
+        createdById: ownerId,
+        updatedById: ownerId,
+      })),
+    });
 
     // Concurrent real PostgreSQL writer test: mutate a hearing in chunk 1/2 after chunk 0 is read inside RepeatableRead
     const targetToMutate = await prisma.hearing.findFirstOrThrow({
@@ -758,7 +858,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         matterId: matter.id,
         includeFinancialDetails: false,
         includeDocuments: false,
-        idempotencyKey: `p103-conc-${crypto.randomUUID()}`,
+        idempotencyKey: `p103d-conc-${crypto.randomUUID()}`,
       },
       { deferExecution: true }
     );
@@ -790,7 +890,6 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     expect(concDl.bytes.toString('utf-8')).toContain('H-TIE-0701');
     expect(concDl.bytes.toString('utf-8')).not.toContain('H-MUTATED-OUT');
 
-    // Transaction failure injection tests:
     // 1) Non-retryable DB error inside RepeatableRead fails cleanly (no fallback outside RepeatableRead, storageKey = null)
     const nonRetryJob = await requestExport(
       ownerActor,
@@ -802,7 +901,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         matterId: matter.id,
         includeFinancialDetails: false,
         includeDocuments: false,
-        idempotencyKey: `p103-nonretry-${crypto.randomUUID()}`,
+        idempotencyKey: `p103d-nonretry-${crypto.randomUUID()}`,
       },
       { deferExecution: true }
     );
@@ -829,7 +928,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         matterId: matter.id,
         includeFinancialDetails: false,
         includeDocuments: false,
-        idempotencyKey: `p103-retryok-${crypto.randomUUID()}`,
+        idempotencyKey: `p103d-retryok-${crypto.randomUUID()}`,
       },
       { deferExecution: true }
     );
@@ -855,7 +954,7 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
         matterId: matter.id,
         includeFinancialDetails: false,
         includeDocuments: false,
-        idempotencyKey: `p103-retryexhaust-${crypto.randomUUID()}`,
+        idempotencyKey: `p103d-retryexhaust-${crypto.randomUUID()}`,
       },
       { deferExecution: true }
     );
@@ -870,25 +969,6 @@ describe('Pre-merge Real PostgreSQL Integration Suite (P1-01..P1-04, P2-01..P2-0
     expect(retryExhaustRow?.status).toBe('FAILED');
     expect(retryExhaustRow?.storageKey).toBeNull();
     await expect(authorizeExportDownload(ownerActor, retryExhaustJob.id, { prisma, storageRoot })).rejects.toThrow();
-
-    const pdfData = await buildAuthorizedReportData(
-      ownerActor,
-      {
-        reportType: 'HEARING_LIST',
-        dateFrom: '2026-12-20',
-        dateTo: '2026-12-20',
-        matterId: matter.id,
-        includeFinancialDetails: false,
-        includeDocuments: false,
-      },
-      { prisma, outputMode: 'PDF' }
-    );
-    expect(pdfData.kind).toBe('HEARING_LIST');
-    if (pdfData.kind === 'HEARING_LIST') {
-      expect(pdfData.truncated).toBe(true);
-      expect(pdfData.totalRowCount).toBe(1249);
-      expect(pdfData.rows).toHaveLength(1000);
-    }
   });
 
   it('P1-04: Hard stop at 40/100, 100/100 before finalization, 0/100, PARTIALLY_COMMITTED expiry, live lease, and eligible rollback', async () => {
