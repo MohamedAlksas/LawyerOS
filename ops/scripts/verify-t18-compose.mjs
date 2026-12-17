@@ -131,6 +131,8 @@ async function main() {
 
   const composeEnv = {
     ...process.env,
+    LAWOFFICE_ENV_FILE: envFile,
+    LAWOFFICE_SECRETS_DIR: secretsDir,
     LOCAL_TEST_SECRETS_DIR: secretsDir,
     LOCAL_TEST_ENV_FILE: envFile,
     LOCAL_TEST_APP_PORT: String(port),
@@ -199,16 +201,16 @@ async function main() {
     }
     logStep('Verified non-root UID 10001 and least-privilege lawoffice_app DDL rejection.');
 
-    // Verify Noto Sans Arabic fonts & PDF render capability inside worker
+    // Verify Noto Sans Arabic fonts & /var/lib/lawoffice/storage ownership (10001:10001, 700) inside container
     const fontCheck = dc([
       'exec',
       '-T',
       'worker',
       'node',
       '-e',
-      "const fs=require('fs'); console.log(fs.existsSync('/usr/share/fonts') ? 'fonts-dir-ok' : 'no-fonts');",
+      "const fs=require('fs'); const f1='/app/public/fonts/noto-sans-arabic-400.woff2', f2='/app/public/fonts/noto-sans-arabic-latin.woff2'; if(!fs.existsSync(f1)||!fs.existsSync(f2)) process.exit(1); const st=fs.statSync('/var/lib/lawoffice/storage'); const mode=(st.mode&0o777).toString(8); if(st.uid!==10001||st.gid!==10001||mode!=='700') { console.error({uid:st.uid,gid:st.gid,mode}); process.exit(1); } console.log('fonts-and-storage-ok');",
     ]);
-    logStep(`Worker font check: ${fontCheck.stdout.trim()}`);
+    logStep(`Worker font & storage check: ${fontCheck.stdout.trim()}`);
 
     // Measure resource footprint
     const statsRes = runCmd('docker', ['stats', '--no-stream', '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}']);

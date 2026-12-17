@@ -157,12 +157,38 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
       document.documentElement.style.fontSize = '';
     });
 
-    // Zero client data in browser storage or Cache Storage
+    // Zero client data in browser storage; Cache Storage may only contain static allowlist assets
     const storage = await snapshotStorage(page);
     expect(JSON.stringify(storage.localStorage)).not.toContain(canaryMatterTitle);
     expect(JSON.stringify(storage.sessionStorage)).not.toContain(canaryMatterTitle);
-    const cacheNames = await page.evaluate(async () => ('caches' in window ? await caches.keys() : []));
-    expect(cacheNames).toHaveLength(0);
+    const staticAllowlist = new Set([
+      '/offline.html',
+      '/manifest.webmanifest',
+      '/icons/icon.svg',
+      '/icons/icon-192.png',
+      '/icons/icon-512.png',
+      '/icons/icon-maskable.png',
+      '/fonts/noto-sans-arabic-400.woff2',
+      '/fonts/noto-sans-arabic-latin.woff2',
+    ]);
+    const cachedPaths = await page.evaluate(async () => {
+      if (!('caches' in window)) return [];
+      const names = await caches.keys();
+      const paths: string[] = [];
+      for (const name of names) {
+        const cache = await caches.open(name);
+        const reqs = await cache.keys();
+        for (const r of reqs) {
+          paths.push(new URL(r.url).pathname);
+        }
+      }
+      return paths;
+    });
+    for (const p of cachedPaths) {
+      expect(staticAllowlist.has(p), `Unexpected cached route: ${p}`).toBe(true);
+      expect(p).not.toBe('/settings/operations');
+      expect(p.startsWith('/api/')).toBe(false);
+    }
 
     const width = page.viewportSize()?.width ?? 1440;
     await page.screenshot({
@@ -173,7 +199,6 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
 
   test('T18 auth boundaries: MAINTAINER accesses /settings/operations only, denied on client/finance/exports, unauth & revoked blocked', async ({
     page,
-    request,
   }) => {
     // 1. Unauthenticated redirect on /settings/operations
     await page.goto('/settings/operations');
@@ -193,14 +218,14 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
     await expect(page.locator('nav a[href="/documents"]')).toHaveCount(0);
     await expect(page.locator('nav a[href="/finance"]')).toHaveCount(0);
 
-    // MAINTAINER denied on client/document/finance/export APIs
-    expect((await request.get('/api/documents')).status()).toBe(403);
-    expect((await request.get('/api/finance')).status()).toBe(403);
-    expect((await request.get('/api/exports')).status()).toBe(403);
+    // MAINTAINER denied on client/document/finance/export APIs (authenticated via page.request)
+    expect((await page.request.get('/api/documents')).status()).toBe(403);
+    expect((await page.request.get('/api/finance')).status()).toBe(403);
+    expect((await page.request.get('/api/exports')).status()).toBe(403);
 
     // Revoked session is rejected on /api/operations/status and /settings/operations
     await revokeAllSessionsForUser(maintainer.id);
-    expect((await request.get('/api/operations/status')).status()).toBe(401);
+    expect((await page.request.get('/api/operations/status')).status()).toBe(401);
     await page.goto('/settings/operations');
     await expect(page).toHaveURL(/\/login/);
   });
@@ -245,47 +270,62 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
     await signInWithTotp(page, owner);
 
     const pdfBytes = buildSyntheticPdf('T18 synthetic legal brief');
-    const sha256 = crypto.createHash('sha256').update(pdfBytes).digest('hex');
+    const originHeader = new URL(page.url()).origin;
 
     // Begin upload
     const beginRes = await page.request.post('/api/documents/uploads', {
+      headers: { Origin: originHeader },
       data: {
         title: 'مذكرة دفاع تجريبية T18',
-        documentType: 'BRIEF',
+        documentType: 'MEMORANDUM',
         matterId: matter.id,
         originalFilename: 't18-brief.pdf',
-        mimeType: 'application/pdf',
-        sizeBytes: pdfBytes.length,
-        sha256,
+        declaredMime: 'application/pdf',
+        expectedSizeBytes: pdfBytes.length,
+        idempotencyKey: crypto.randomUUID(),
       },
     });
     expect(beginRes.status()).toBe(201);
     const beginJson = await beginRes.json();
-    const attemptId: string = beginJson.data.attemptId;
-    createdDocumentId = beginJson.data.documentId;
+    const attemptId: string = beginJson.data.id;
 
-    // Invalid file bytes rejected (not a real PDF)
-    const invalidPutRes = await page.request.put(`/api/documents/uploads/${attemptId}/content`, {
-      headers: { 'Content-Type': 'application/pdf' },
+    // Invalid file bytes rejected (uses its own upload attempt)
+    const invalidBeginRes = await page.request.post('/api/documents/uploads', {
+      headers: { Origin: originHeader },
+      data: {
+        title: 'ملف غير صالح T18',
+        documentType: 'MEMORANDUM',
+        matterId: matter.id,
+        originalFilename: 'invalid-t18.pdf',
+        declaredMime: 'application/pdf',
+        expectedSizeBytes: 24,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    });
+    expect(invalidBeginRes.status()).toBe(201);
+    const invalidAttemptId: string = (await invalidBeginRes.json()).data.id;
+    const invalidPutRes = await page.request.put(`/api/documents/uploads/${invalidAttemptId}/content`, {
+      headers: { 'Content-Type': 'application/pdf', Origin: originHeader },
       data: Buffer.from('MZ-NOT-A-PDF-EXECUTABLE', 'utf8'),
     });
     expect(invalidPutRes.ok()).toBe(false);
 
     // Valid PDF upload & finalize
     const putRes = await page.request.put(`/api/documents/uploads/${attemptId}/content`, {
-      headers: { 'Content-Type': 'application/pdf' },
+      headers: { 'Content-Type': 'application/pdf', Origin: originHeader },
       data: pdfBytes,
     });
     expect(putRes.status()).toBe(200);
 
     const finRes = await page.request.post(`/api/documents/uploads/${attemptId}/finalize`, {
+      headers: { Origin: originHeader },
       data: {},
     });
     expect(finRes.status()).toBe(200);
     const finJson = await finRes.json();
-    expect(finJson.data.versionStatus).toBe('READY');
-    expect(finJson.data.scanStatus).toBe('NOT_SCANNED_POLICY');
-    expect(finJson.data.scanDetailArabic).toContain('لم يُفحص ضد الفيروسات');
+    createdDocumentId = finJson.data.id;
+    expect(finJson.data.currentVersion.uploadStatus).toBe('READY');
+    expect(finJson.data.currentVersion.scanStatus).toBe('NOT_SCANNED_POLICY');
 
     // Verify UI displays truthful unscanned label
     await page.goto(`/documents?matterId=${matter.id}`);

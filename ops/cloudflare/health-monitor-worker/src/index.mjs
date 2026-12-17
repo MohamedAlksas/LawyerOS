@@ -287,8 +287,10 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
   };
 }
 
-export default {
-  async scheduled(_controller, env, _ctx) {
+const healthMonitorWorker = {
+  async scheduled(_controller, env) {
     await runHealthCheck(env);
   },
 };
+
+export default healthMonitorWorker;

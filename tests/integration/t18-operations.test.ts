@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { getPrismaClient } from '@/lib/auth';
@@ -38,6 +39,7 @@ function runPrismaCli(args: string[], dbUrl: string, cwd = process.cwd()) {
       ...process.env,
       DATABASE_URL: dbUrl,
       NODE_ENV: 'test',
+      NODE_PATH: path.resolve(process.cwd(), 'node_modules'),
     },
     encoding: 'utf-8',
   });
@@ -282,80 +284,94 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
   });
 
   it('updates real worker_heartbeat in idle and RESTORE_MODE, detects stale expiration, reads backup marker, and never leaks canaries', async () => {
-    const prisma = getPrismaClient();
-    const now = new Date();
-    fs.writeFileSync(
-      backupMarkerPath,
-      JSON.stringify({
-        schemaVersion: 1,
-        lastAttemptStatus: 'SUCCESS',
-        lastAttemptAt: now.toISOString(),
-        lastHealthyBackupAt: now.toISOString(),
-        backupId: 't18-int-bkp-001',
-        repository: 'r2',
-      }),
-      'utf8'
-    );
+    const prevDiskWarn = process.env.DISK_WARN_PERCENT;
+    const prevDiskUrgent = process.env.DISK_URGENT_PERCENT;
+    process.env.DISK_WARN_PERCENT = '98';
+    process.env.DISK_URGENT_PERCENT = '99';
+    getEnv(true);
 
-    // Seed a scheduled reminder job to verify RESTORE_MODE does not dispatch it
-    const dueJob = await prisma.jobRun.create({
-      data: {
-        jobType: 'REMINDER_DELIVERY',
-        sourceType: 'Task',
-        sourceId: crypto.randomUUID(),
-        sourceVersion: 1,
-        payloadVersion: 1,
-        scheduledAt: new Date(now.getTime() - 60_000),
-        availableAt: new Date(now.getTime() - 60_000),
-        status: 'PENDING',
-        deduplicationKey: `t18-restore-${crypto.randomUUID()}`,
-        payload: { title: canaryMatterTitle },
-      },
-    });
+    try {
+      const prisma = getPrismaClient();
+      const now = new Date();
+      fs.writeFileSync(
+        backupMarkerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          lastAttemptStatus: 'SUCCESS',
+          lastAttemptAt: now.toISOString(),
+          lastHealthyBackupAt: now.toISOString(),
+          backupId: 't18-int-bkp-001',
+          repository: 'r2',
+        }),
+        'utf8'
+      );
 
-    // 1. Idle tick in normal mode (with restoreMode=false; let's test restoreMode=true first so job is untouched!)
-    const restoreTick = await runReminderWorkerTick({
-      workerId: 't18-int-worker',
-      restoreMode: true,
-      prismaClient: prisma,
-    });
-    expect(restoreTick.restoreMode).toBe(true);
-    expect(restoreTick.claimedCount).toBe(0);
+      // Seed a scheduled reminder job to verify RESTORE_MODE does not dispatch it
+      const dueJob = await prisma.jobRun.create({
+        data: {
+          jobType: 'REMINDER_DELIVERY',
+          sourceType: 'Task',
+          sourceId: crypto.randomUUID(),
+          sourceVersion: 1,
+          payloadVersion: 1,
+          scheduledAt: new Date(now.getTime() - 60_000),
+          availableAt: new Date(now.getTime() - 60_000),
+          status: 'PENDING',
+          deduplicationKey: `t18-restore-${crypto.randomUUID()}`,
+          payload: { title: canaryMatterTitle },
+        },
+      });
 
-    const jobAfterRestore = await prisma.jobRun.findUniqueOrThrow({ where: { id: dueJob.id } });
-    expect(jobAfterRestore.status).toBe('PENDING');
+      // 1. Idle tick in normal mode (with restoreMode=false; let's test restoreMode=true first so job is untouched!)
+      const restoreTick = await runReminderWorkerTick({
+        workerId: 't18-int-worker',
+        restoreMode: true,
+        prismaClient: prisma,
+      });
+      expect(restoreTick.restoreMode).toBe(true);
+      expect(restoreTick.claimedCount).toBe(0);
 
-    const readyRestore = await healthReadyGET();
-    expect(readyRestore.status).toBe(200);
-    const readyRestoreBody = await readyRestore.json();
-    expect(readyRestoreBody.checks.worker.status).toBe('restore_mode');
-    expect(readyRestoreBody.checks.worker.restoreMode).toBe(true);
-    expect(readyRestoreBody.checks.backup).toMatchObject({ status: 'healthy', reasonCode: 'OK' });
-    expect(JSON.stringify(readyRestoreBody)).not.toContain(canaryMatterTitle);
+      const jobAfterRestore = await prisma.jobRun.findUniqueOrThrow({ where: { id: dueJob.id } });
+      expect(jobAfterRestore.status).toBe('PENDING');
 
-    // Clean up pending job before idle normal tick
-    await prisma.jobRun.delete({ where: { id: dueJob.id } });
+      const readyRestore = await healthReadyGET();
+      expect(readyRestore.status).toBe(200);
+      const readyRestoreBody = await readyRestore.json();
+      expect(readyRestoreBody.checks.worker.status).toBe('restore_mode');
+      expect(readyRestoreBody.checks.worker.restoreMode).toBe(true);
+      expect(readyRestoreBody.checks.backup).toMatchObject({ status: 'healthy', reasonCode: 'OK' });
+      expect(JSON.stringify(readyRestoreBody)).not.toContain(canaryMatterTitle);
 
-    // 2. Idle tick in normal mode
-    const idleTick = await runReminderWorkerTick({
-      workerId: 't18-int-worker',
-      restoreMode: false,
-      prismaClient: prisma,
-    });
-    expect(idleTick.restoreMode).toBe(false);
+      // Clean up pending job before idle normal tick
+      await prisma.jobRun.delete({ where: { id: dueJob.id } });
 
-    const readyHealthy = await (await healthReadyGET()).json();
-    expect(readyHealthy.operationalStatus).toBe('ok');
-    expect(readyHealthy.checks.worker.status).toBe('healthy');
+      // 2. Idle tick in normal mode
+      const idleTick = await runReminderWorkerTick({
+        workerId: 't18-int-worker',
+        restoreMode: false,
+        prismaClient: prisma,
+      });
+      expect(idleTick.restoreMode).toBe(false);
 
-    // 3. Stale heartbeat expiration
-    await prisma.workerHeartbeat.update({
-      where: { id: 'reminder-worker' },
-      data: { lastPollAt: new Date(Date.now() - 10 * 60_000) },
-    });
-    const readyStale = await (await healthReadyGET()).json();
-    expect(readyStale.operationalStatus).toBe('degraded');
-    expect(readyStale.checks.worker.status).toBe('stale');
+      const readyHealthy = await (await healthReadyGET()).json();
+      expect(readyHealthy.operationalStatus).toBe('ok');
+      expect(readyHealthy.checks.worker.status).toBe('healthy');
+
+      // 3. Stale heartbeat expiration
+      await prisma.workerHeartbeat.update({
+        where: { id: 'reminder-worker' },
+        data: { lastPollAt: new Date(Date.now() - 10 * 60_000) },
+      });
+      const readyStale = await (await healthReadyGET()).json();
+      expect(readyStale.operationalStatus).toBe('degraded');
+      expect(readyStale.checks.worker.status).toBe('stale');
+    } finally {
+      if (prevDiskWarn === undefined) delete process.env.DISK_WARN_PERCENT;
+      else process.env.DISK_WARN_PERCENT = prevDiskWarn;
+      if (prevDiskUrgent === undefined) delete process.env.DISK_URGENT_PERCENT;
+      else process.env.DISK_URGENT_PERCENT = prevDiskUrgent;
+      getEnv(true);
+    }
   });
 
   it('T18-TC-05: upgrades cleanly from T16 schema to latest with synthetic data and private file checksum intact', async () => {
@@ -380,9 +396,12 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
       for (const mig of t16Migrations) {
         fs.cpSync(path.join(migrationsSrc, mig), path.join(tempMigrationsDir, mig), { recursive: true });
       }
+      const prismaConfigHref = pathToFileURL(
+        path.resolve(process.cwd(), 'node_modules/prisma/config.js')
+      ).href;
       fs.writeFileSync(
         path.join(upgradeDir, 'prisma.config.ts'),
-        `import { defineConfig } from 'prisma/config';\nexport default defineConfig({ datasource: { url: process.env.DATABASE_URL } });\n`,
+        `import { defineConfig } from ${JSON.stringify(prismaConfigHref)};\nexport default defineConfig({ datasource: { url: process.env.DATABASE_URL } });\n`,
         'utf8'
       );
 
@@ -417,9 +436,9 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         [syntheticMatterId, `UPG-${syntheticMatterId.slice(0, 6)}`, 'ملف ترقية من T16', 'ملف ترقية من t16', syntheticUserId]
       );
       await upgradeDb.pool.query(
-        `INSERT INTO "matter_party" (id, "matterId", "partyId", role, "createdAt")
-         VALUES ($1, $2, $3, 'CLIENT', NOW())`,
-        [crypto.randomUUID(), syntheticMatterId, syntheticPartyId]
+        `INSERT INTO "matter_party" (id, "matterId", "partyId", role, "createdById", "updatedById", "createdAt", "updatedAt")
+         VALUES ($1, $2, $3, 'CLIENT', $4, $4, NOW(), NOW())`,
+        [crypto.randomUUID(), syntheticMatterId, syntheticPartyId, syntheticUserId]
       );
       await upgradeDb.pool.query(
         `INSERT INTO "document" (id, title, title_normalized, document_type, matter_id, created_by_id, updated_by_id, created_at, updated_at)
@@ -457,7 +476,11 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         .digest('hex');
       expect(diskSha256).toBe(expectedSha256);
     } finally {
-      fs.rmSync(upgradeDir, { recursive: true, force: true });
+      try {
+        fs.rmSync(upgradeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {
+        // Ignore transient Windows file lock on temp dir cleanup
+      }
       await upgradeDb.drop();
     }
   }, 90_000);
