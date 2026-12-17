@@ -1,0 +1,16 @@
+# Cloudflare Tunnel (cloudflared) reference configuration for LawOffice OS (ADR 0006).
+# When using a remotely managed tunnel via --token-file /run/secrets/tunnel_token,
+# configure these exact ingress rules in the Cloudflare Zero Trust dashboard.
+# If using a locally managed tunnel, mount this file (with your real tunnel UUID) at /etc/cloudflared/config.yml.
+
+tunnel: <TUNNEL_UUID>
+credentials-file: /run/secrets/tunnel_credentials.json
+
+ingress:
+  - hostname: office.example.com
+    service: http://app:3000
+    originRequest:
+      connectTimeout: 10s
+      noTLSVerify: false
+      disableChunkedEncoding: false
+  - service: http_status:404

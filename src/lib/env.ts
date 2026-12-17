@@ -1,4 +1,6 @@
+import fs from 'node:fs';
 import { isIP } from 'node:net';
+import path from 'node:path';
 import { z } from 'zod';
 
 /**
@@ -328,6 +330,59 @@ function isValidPartyPreviousKeysFormat(raw: string): boolean {
   return true;
 }
 
+function normalizePathForComparison(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function resolveRealPathWithSuffixForEnv(targetPath: string): string {
+  const resolved = path.resolve(targetPath);
+  const trailingSegments: string[] = [];
+  let cursor = resolved;
+
+  while (true) {
+    try {
+      fs.lstatSync(cursor);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return resolved;
+      }
+      const parent = path.dirname(cursor);
+      if (parent === cursor) {
+        return resolved;
+      }
+      trailingSegments.unshift(path.basename(cursor));
+      cursor = parent;
+    }
+  }
+
+  try {
+    const realBase = fs.realpathSync(cursor);
+    return trailingSegments.length > 0 ? path.resolve(realBase, ...trailingSegments) : realBase;
+  } catch {
+    return resolved;
+  }
+}
+
+function isPathInsideForbiddenAppDir(rawPath: string): boolean {
+  const runtimeCwd = process['cwd']();
+  const realTarget = resolveRealPathWithSuffixForEnv(rawPath);
+  const forbiddenDirs = [
+    resolveRealPathWithSuffixForEnv(path.resolve(runtimeCwd, 'public')),
+    resolveRealPathWithSuffixForEnv(path.resolve(runtimeCwd, '.next')),
+    resolveRealPathWithSuffixForEnv(path.resolve(runtimeCwd, 'src')),
+  ];
+  return forbiddenDirs.some((forbiddenDir) => {
+    const rel = path.relative(
+      normalizePathForComparison(forbiddenDir),
+      normalizePathForComparison(realTarget)
+    );
+    if (rel === '') return true;
+    return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+  });
+}
+
 /**
  * Server-only environment schema for LawOffice OS.
  * Validates presence, formatting, and safety of operational variables.
@@ -427,6 +482,31 @@ const baseEnvSchema = z.object({
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
     z.coerce.number().int().min(1).max(30).default(7)
   ),
+  WORKER_HEARTBEAT_STALE_MS: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().int().min(2000).max(86_400_000).default(180_000)
+  ),
+  BACKUP_STATUS_MARKER_PATH: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().min(1).optional()
+  ),
+  DISK_WARN_PERCENT: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().int().min(1).max(98).default(75)
+  ),
+  DISK_URGENT_PERCENT: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().int().min(2).max(99).default(85)
+  ),
+  APP_RELEASE_VERSION: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z
+      .string()
+      .trim()
+      .max(64)
+      .regex(/^[A-Za-z0-9._+-]{1,64}$/, 'APP_RELEASE_VERSION must match /^[A-Za-z0-9._+-]{1,64}$/')
+      .optional()
+  ),
 }).superRefine((env, ctx) => {
   if (env.TRUSTED_PROXY_IPS !== undefined && env.TRUSTED_PROXY_IPS.trim().length > 0) {
     const { hasInvalid } = parseTrustedProxyEntries(env.TRUSTED_PROXY_IPS);
@@ -488,6 +568,30 @@ const baseEnvSchema = z.object({
       path: ['PARTY_IDENTITY_PREVIOUS_KEYS'],
       message:
         'PARTY_IDENTITY_PREVIOUS_KEYS must be a valid JSON object or comma-separated keyId:key list of 32-byte keys.',
+    });
+  }
+
+  if (env.BACKUP_STATUS_MARKER_PATH !== undefined) {
+    if (env.BACKUP_STATUS_MARKER_PATH.includes('\0')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['BACKUP_STATUS_MARKER_PATH'],
+        message: 'BACKUP_STATUS_MARKER_PATH must not contain null bytes.',
+      });
+    } else if (isPathInsideForbiddenAppDir(env.BACKUP_STATUS_MARKER_PATH)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['BACKUP_STATUS_MARKER_PATH'],
+        message: 'BACKUP_STATUS_MARKER_PATH must not resolve inside public, .next, or src directories.',
+      });
+    }
+  }
+
+  if (env.DISK_URGENT_PERCENT <= env.DISK_WARN_PERCENT) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['DISK_URGENT_PERCENT'],
+      message: 'DISK_URGENT_PERCENT must be strictly greater than DISK_WARN_PERCENT.',
     });
   }
 });

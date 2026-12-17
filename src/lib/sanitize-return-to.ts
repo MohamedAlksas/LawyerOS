@@ -19,6 +19,7 @@ const ALLOWED_EXACT_ROUTES = new Set([
   '/parties/new',
   '/settings/reference',
   '/settings/security',
+  '/settings/operations',
   '/offline',
 ]);
 

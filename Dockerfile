@@ -1,0 +1,87 @@
+# syntax=docker/dockerfile:1.7
+
+FROM docker.io/library/node:26.13.0-bookworm-slim@sha256:add5c17c14752c54d2f73519ec46a3815684d41c33f198bcb09fb998f7dcbf68 AS base
+WORKDIR /app
+
+FROM base AS deps
+COPY package.json package-lock.json ./
+RUN npm ci
+
+FROM base AS builder
+ENV NEXT_TELEMETRY_DISABLED=1
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+RUN npx prisma generate \
+  && npm run build \
+  && mkdir -p dist \
+  && ./node_modules/.bin/esbuild src/worker/index.ts \
+    --bundle \
+    --platform=node \
+    --target=node26 \
+    --packages=external \
+    --alias:@=./src \
+    --outfile=dist/worker.cjs \
+  && ./node_modules/.bin/esbuild src/cli/provision-owner.ts \
+    --bundle \
+    --platform=node \
+    --target=node26 \
+    --packages=external \
+    --alias:@=./src \
+    --outfile=dist/provision-owner.cjs
+
+FROM base AS prod-deps
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
+
+FROM base AS chromium-base
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends ca-certificates tzdata \
+  && rm -rf /var/lib/apt/lists/*
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY package.json ./
+RUN ./node_modules/.bin/playwright-core install --with-deps chromium \
+  && rm -rf /var/lib/apt/lists/* \
+  && chmod -R a+rX /ms-playwright \
+  && groupadd -g 10001 lawoffice \
+  && useradd -u 10001 -g 10001 -d /tmp -s /bin/sh lawoffice \
+  && mkdir -p /var/lib/lawoffice/storage /var/lib/lawoffice/ops \
+  && chown -R 10001:10001 /var/lib/lawoffice \
+  && chmod 0700 /var/lib/lawoffice/storage /var/lib/lawoffice/ops
+
+FROM chromium-base AS runtime
+ENV NODE_ENV=production \
+    NEXT_TELEMETRY_DISABLED=1 \
+    HOSTNAME=0.0.0.0 \
+    PORT=3000 \
+    TZ=UTC \
+    HOME=/tmp \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+COPY --from=prod-deps /app/node_modules ./node_modules
+COPY --from=builder /app/.next ./.next
+COPY --from=builder /app/public ./public
+COPY --from=builder /app/dist/worker.cjs ./dist/worker.cjs
+COPY --from=builder /app/dist/provision-owner.cjs ./dist/provision-owner.cjs
+COPY --from=builder /app/package.json ./package.json
+COPY --from=builder /app/next.config.ts ./next.config.ts
+COPY ops/docker/entrypoint.sh /app/ops/docker/entrypoint.sh
+RUN chmod 0755 /app/ops/docker/entrypoint.sh
+USER 10001:10001
+ENTRYPOINT ["/app/ops/docker/entrypoint.sh"]
+CMD ["npm", "run", "start"]
+
+FROM base AS migrator
+ENV NODE_ENV=production \
+    TZ=UTC \
+    HOME=/tmp
+RUN groupadd -g 10001 lawoffice \
+  && useradd -u 10001 -g 10001 -d /tmp -s /bin/sh lawoffice
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json prisma.config.ts ./
+COPY prisma ./prisma
+COPY ops/docker/entrypoint.sh /app/ops/docker/entrypoint.sh
+RUN chmod 0755 /app/ops/docker/entrypoint.sh
+USER 10001:10001
+ENTRYPOINT ["/app/ops/docker/entrypoint.sh"]
+CMD ["npx", "prisma", "migrate", "deploy"]

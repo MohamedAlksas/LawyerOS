@@ -1,0 +1,211 @@
+name: lawoffice-prod
+
+networks:
+  lawoffice_internal:
+    driver: bridge
+    internal: true
+  lawoffice_egress:
+    driver: bridge
+
+volumes:
+  lawoffice_pgdata:
+  lawoffice_storage:
+  lawoffice_ops:
+
+secrets:
+  postgres_password:
+    file: ${LAWOFFICE_SECRETS_DIR:-./secrets}/postgres_password.txt
+  postgres_app_password:
+    file: ${LAWOFFICE_SECRETS_DIR:-./secrets}/postgres_app_password.txt
+  migrate_database_url:
+    file: ${LAWOFFICE_SECRETS_DIR:-./secrets}/migrate_database_url.txt
+  app_database_url:
+    file: ${LAWOFFICE_SECRETS_DIR:-./secrets}/app_database_url.txt
+  better_auth_secret:
+    file: ${LAWOFFICE_SECRETS_DIR:-./secrets}/better_auth_secret.txt
+  party_identity_encryption_key:
+    file: ${LAWOFFICE_SECRETS_DIR:-./secrets}/party_identity_encryption_key.txt
+  party_identity_previous_keys:
+    file: ${LAWOFFICE_SECRETS_DIR:-./secrets}/party_identity_previous_keys.txt
+  party_idempotency_secret:
+    file: ${LAWOFFICE_SECRETS_DIR:-./secrets}/party_idempotency_secret.txt
+  tunnel_token:
+    file: ${LAWOFFICE_SECRETS_DIR:-./secrets}/tunnel_token.txt
+
+services:
+  postgres:
+    image: docker.io/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c
+    restart: unless-stopped
+    stop_grace_period: 25s
+    read_only: true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+      - /var/run/postgresql
+    mem_limit: 2g
+    cpus: 1.0
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-lawoffice_owner}
+      POSTGRES_DB: ${POSTGRES_DB:-lawoffice_prod}
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+      POSTGRES_APP_PASSWORD_FILE: /run/secrets/postgres_app_password
+      TZ: UTC
+    secrets:
+      - postgres_password
+      - postgres_app_password
+    volumes:
+      - lawoffice_pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - lawoffice_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-lawoffice_owner} -d $${POSTGRES_DB:-lawoffice_prod}"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 15s
+
+  migrate:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: migrator
+    profiles:
+      - ops
+    restart: "no"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    mem_limit: 1g
+    cpus: 0.5
+    env_file:
+      - ${LAWOFFICE_ENV_FILE:-./env/prod.env}
+    secrets:
+      - source: migrate_database_url
+        target: database_url
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - lawoffice_internal
+    command: ["npx", "prisma", "migrate", "deploy"]
+
+  app:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: runtime
+    restart: unless-stopped
+    stop_grace_period: 25s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    mem_limit: 2g
+    cpus: 1.0
+    env_file:
+      - ${LAWOFFICE_ENV_FILE:-./env/prod.env}
+    secrets:
+      - source: app_database_url
+        target: database_url
+      - better_auth_secret
+      - party_identity_encryption_key
+      - party_identity_previous_keys
+      - party_idempotency_secret
+    volumes:
+      - lawoffice_storage:/var/lib/lawoffice/storage
+      - lawoffice_ops:/var/lib/lawoffice/ops
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - lawoffice_internal
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health/live').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 20s
+
+  worker:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      target: runtime
+    restart: unless-stopped
+    stop_grace_period: 25s
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    shm_size: 512m
+    mem_limit: 3g
+    cpus: 1.0
+    env_file:
+      - ${LAWOFFICE_ENV_FILE:-./env/prod.env}
+    secrets:
+      - source: app_database_url
+        target: database_url
+      - better_auth_secret
+      - party_identity_encryption_key
+      - party_identity_previous_keys
+      - party_idempotency_secret
+    volumes:
+      - lawoffice_storage:/var/lib/lawoffice/storage
+      - lawoffice_ops:/var/lib/lawoffice/ops
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - lawoffice_internal
+    command: ["node", "dist/worker.cjs"]
+
+  cloudflared:
+    image: docker.io/cloudflare/cloudflared:2026.11.0@sha256:b94b96edf2c9c4360f8879c8580cfaa99077f19c849ec595ca2f711b27d4f344
+    restart: unless-stopped
+    stop_grace_period: 25s
+    user: "65532:65532"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+    mem_limit: 256m
+    cpus: 0.25
+    secrets:
+      - tunnel_token
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - lawoffice_internal
+      - lawoffice_egress
+    command:
+      - tunnel
+      - --no-autoupdate
+      - --metrics
+      - 127.0.0.1:20241
+      - run
+      - --token-file
+      - /run/secrets/tunnel_token

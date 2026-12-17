@@ -1,0 +1,15 @@
+node_modules
+.next
+.git
+.agents
+.codex
+.opencode
+work
+test-results
+playwright-report
+storage
+outputs
+docs
+tests
+.env*
+*.log

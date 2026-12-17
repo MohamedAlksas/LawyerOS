@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { checkDatabaseReadiness } from '@/lib/db';
+import { getSanitizedReadinessSummary } from '@/modules/operations';
 
 export const dynamic = 'force-dynamic';
 
@@ -29,6 +30,8 @@ export async function GET() {
       );
     }
 
+    const summary = await getSanitizedReadinessSummary();
+
     return NextResponse.json(
       {
         status: 'pass',
@@ -38,11 +41,28 @@ export async function GET() {
           status: 'connected',
           latencyMs: readiness.latencyMs,
         },
+        operationalStatus: summary.operationalStatus,
+        checks: {
+          worker: {
+            status: summary.worker.status,
+            restoreMode: summary.worker.restoreMode,
+            ageSeconds: summary.worker.ageSeconds,
+          },
+          disk: {
+            status: summary.disk.status,
+            maxUsedPercent: summary.disk.maxUsedPercent,
+          },
+          backup: {
+            status: summary.backup.status,
+            reasonCode: summary.backup.reasonCode,
+            ageHours: summary.backup.ageHours,
+          },
+        },
       },
       {
         status: 200,
         headers: {
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
+          'Cache-Control': 'private, no-store, no-cache, must-revalidate',
           'X-Content-Type-Options': 'nosniff',
         },
       }

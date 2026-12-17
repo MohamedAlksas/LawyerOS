@@ -1,0 +1,32 @@
+{
+  "notes": "NEVER enable Cache Everything. Bypass Cloudflare CDN cache on all dynamic pages, auth routes, documents, exports, and API endpoints so confidential data never enters edge caches.",
+  "rules": [
+    {
+      "description": "Bypass Cache for all API endpoints (health, auth, documents, exports, matters, finance)",
+      "expression": "(http.request.uri.path matches \"^/api/.*\")",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": false
+      },
+      "enabled": true
+    },
+    {
+      "description": "Bypass Cache for all dynamic LawOffice OS application routes",
+      "expression": "(http.request.uri.path eq \"/\" or starts_with(http.request.uri.path, \"/login\") or starts_with(http.request.uri.path, \"/verify\") or starts_with(http.request.uri.path, \"/today\") or starts_with(http.request.uri.path, \"/agenda\") or starts_with(http.request.uri.path, \"/inbox\") or starts_with(http.request.uri.path, \"/tasks\") or starts_with(http.request.uri.path, \"/deadlines\") or starts_with(http.request.uri.path, \"/matters\") or starts_with(http.request.uri.path, \"/parties\") or starts_with(http.request.uri.path, \"/documents\") or starts_with(http.request.uri.path, \"/finance\") or starts_with(http.request.uri.path, \"/reports\") or starts_with(http.request.uri.path, \"/hearings\") or starts_with(http.request.uri.path, \"/search\") or starts_with(http.request.uri.path, \"/settings\"))",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": false
+      },
+      "enabled": true
+    },
+    {
+      "description": "Bypass Cache for Service Worker script so updates propagate immediately",
+      "expression": "(http.request.uri.path eq \"/sw.js\")",
+      "action": "set_cache_settings",
+      "action_parameters": {
+        "cache": false
+      },
+      "enabled": true
+    }
+  ]
+}

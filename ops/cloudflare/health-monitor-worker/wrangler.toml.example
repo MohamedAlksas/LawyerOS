@@ -1,0 +1,22 @@
+# Cloudflare Worker + Cron Trigger template for external readiness monitoring (ADR 0006).
+# Copy to wrangler.toml (do not commit secrets). Configure secrets via `wrangler secret put`:
+#   - ACCESS_CLIENT_ID
+#   - ACCESS_CLIENT_SECRET
+#   - ALERT_WEBHOOK_URL
+
+name = "lawoffice-health-monitor"
+main = "src/index.mjs"
+compatibility_date = "2026-11-01"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+READINESS_URL = "https://office.example.com/api/health/ready"
+ALERT_COOLDOWN_SECONDS = "1800"
+REQUEST_TIMEOUT_MS = "10000"
+
+# Optional KV namespace for alert deduplication & recovery notifications:
+# [[kv_namespaces]]
+# binding = "STATE_KV"
+# id = "<KV_NAMESPACE_ID>"

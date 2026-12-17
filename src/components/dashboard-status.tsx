@@ -8,6 +8,7 @@ import {
   IconDeadline,
   IconDocument,
   IconFolder,
+  IconSettings,
   IconShield,
   IconToday,
 } from './stitch-icons';
@@ -17,6 +18,7 @@ export interface DashboardStatusProps {
   canReadClientData?: boolean;
   canReadDocuments?: boolean;
   canManageSecurity?: boolean;
+  canReadOperations?: boolean;
 }
 
 async function probeHealthReady(signal: AbortSignal) {
@@ -63,6 +65,7 @@ export function DashboardStatus({
   canReadClientData = false,
   canReadDocuments = false,
   canManageSecurity = false,
+  canReadOperations = false,
 }: DashboardStatusProps) {
   const [status, setStatus] = useState<'loading' | 'error' | 'settled'>('loading');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -188,6 +191,16 @@ export function DashboardStatus({
           >
             <IconShield className="w-4 h-4 text-[#14566B]" />
             <span>مراجعة إعدادات الأمان</span>
+          </Link>
+        )}
+        {canReadOperations && (
+          <Link
+            href="/settings/operations"
+            data-testid="dashboard-operations-link"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] font-medium text-sm rounded-[6px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] min-w-[44px]"
+          >
+            <IconSettings className="w-4 h-4 text-[#14566B]" />
+            <span>حالة التشغيل والنظام</span>
           </Link>
         )}
       </div>

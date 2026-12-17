@@ -45,6 +45,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const viewLocked = useAppShellViewLocked();
   const isOwner = userRole === 'OWNER';
+  const canReadOperations = userRole === 'OWNER' || userRole === 'MAINTAINER';
   const prevPathnameRef = useRef(pathname);
   const shouldRestoreFocusRef = useRef(true);
 
@@ -131,6 +132,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const isImportsActive = pathname === '/imports' || pathname.startsWith('/imports/');
   const isSecurityActive = pathname === '/settings/security';
   const isReferenceActive = pathname === '/settings/reference';
+  const isOperationsActive = pathname === '/settings/operations';
 
   const navItemClass = (active: boolean) =>
     `flex items-center gap-2.5 px-3 py-2.5 text-sm transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1 ${
@@ -404,6 +406,19 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   <span>إعدادات المراجع</span>
                 </Link>
               </>
+            )}
+
+            {canReadOperations && (
+              <Link
+                href="/settings/operations"
+                data-testid="nav-link-operations"
+                aria-current={isOperationsActive ? 'page' : undefined}
+                onNavigate={handleNavigateClose}
+                className={navItemClass(isOperationsActive)}
+              >
+                <IconSettings className="w-5 h-5 shrink-0" />
+                <span>حالة التشغيل</span>
+              </Link>
             )}
           </nav>
         </div>
