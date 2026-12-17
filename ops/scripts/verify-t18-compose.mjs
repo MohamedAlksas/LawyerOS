@@ -23,6 +23,7 @@ function runCmd(cmd, args, opts = {}) {
     env: opts.env ?? process.env,
     encoding: 'utf8',
     timeout: opts.timeoutMs ?? 600_000,
+    maxBuffer: 50 * 1024 * 1024,
   });
   if (opts.allowFailure) return res;
   if (res.status !== 0) {
@@ -160,9 +161,9 @@ async function main() {
     }
 
     logStep(`Building isolated Compose project ${PROJECT_NAME} sequentially on loopback port ${port}...`);
-    dc(['build', 'app']);
-    dc(['build', 'worker']);
-    dc(['build', 'migrate']);
+    dc(['build', 'app'], { timeoutMs: 1_800_000 });
+    dc(['build', 'worker'], { timeoutMs: 1_800_000 });
+    dc(['build', 'migrate'], { timeoutMs: 1_800_000 });
 
     logStep('Starting postgres and running Prisma migrate deploy...');
     dc(['up', '-d', 'postgres']);
@@ -295,18 +296,22 @@ async function main() {
     // ARM64 build & runtime test
     if (!SKIP_ARM64) {
       logStep('Running linux/arm64 buildx & runtime Chromium/PDF check...');
-      runCmd('docker', [
-        'buildx',
-        'build',
-        '--platform',
-        'linux/arm64',
-        '--target',
-        'runtime',
-        '--load',
-        '-t',
-        arm64Tag,
-        REPO_ROOT,
-      ]);
+      runCmd(
+        'docker',
+        [
+          'buildx',
+          'build',
+          '--platform',
+          'linux/arm64',
+          '--target',
+          'runtime',
+          '--load',
+          '-t',
+          arm64Tag,
+          REPO_ROOT,
+        ],
+        { timeoutMs: 1_800_000 }
+      );
       arm64ImageCreated = true;
 
       const arm64Probe = runCmd('docker', [
