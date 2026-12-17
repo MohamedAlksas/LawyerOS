@@ -370,6 +370,11 @@ async function main() {
     }
 
     logStep('ALL T18 COMPOSE CHECKS PASSED.');
+  } catch (err) {
+    const logs = dc(['logs', '--tail=40', 'app', 'worker'], { allowFailure: true });
+    if (logs.stdout) process.stderr.write(`[verify-t18-compose] container logs (stdout):\n${logs.stdout}\n`);
+    if (logs.stderr) process.stderr.write(`[verify-t18-compose] container logs (stderr):\n${logs.stderr}\n`);
+    throw err;
   } finally {
     logStep(`Tearing down isolated Compose project ${PROJECT_NAME} and temporary files...`);
     dc(['down', '-v', '--remove-orphans'], { allowFailure: true });

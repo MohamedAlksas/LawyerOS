@@ -31,6 +31,9 @@ services:
   app:
     env_file:
       - ${LOCAL_TEST_ENV_FILE}
+    networks:
+      - lawoffice_internal
+      - lawoffice_egress
     ports:
       - "127.0.0.1:${LOCAL_TEST_APP_PORT:-13000}:3000"
 
