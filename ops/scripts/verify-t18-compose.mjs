@@ -73,6 +73,34 @@ function writeSecret(dir, name, value) {
   return p;
 }
 
+function buildAndLoadTarget(target, tag, tmpRoot, platform) {
+  const tarName = platform ? `${target}-${platform.replace(/\//g, '-')}.tar` : `${target}.tar`;
+  const tarPath = path.join(tmpRoot, tarName);
+  const buildArgs = ['buildx', 'build'];
+  if (platform) {
+    buildArgs.push('--platform', platform);
+  }
+  buildArgs.push(
+    '--provenance=false',
+    '--sbom=false',
+    '--target',
+    target,
+    '-t',
+    tag,
+    '--output',
+    `type=docker,dest=${tarPath}`,
+    '-f',
+    'Dockerfile',
+    '.'
+  );
+  try {
+    runCmd('docker', buildArgs, { timeoutMs: 1_800_000 });
+    runCmd('docker', ['load', '-i', tarPath], { timeoutMs: 600_000 });
+  } finally {
+    fs.rmSync(tarPath, { force: true });
+  }
+}
+
 async function main() {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-t18-compose-'));
   const secretsDir = path.join(tmpRoot, 'secrets');
@@ -149,6 +177,10 @@ async function main() {
 
   const arm64Tag = `lawoffice-t18-arm64:${process.pid}`;
   let arm64ImageCreated = false;
+  const appImageTag = `${PROJECT_NAME}-app:latest`;
+  const workerImageTag = `${PROJECT_NAME}-worker:latest`;
+  const migrateImageTag = `${PROJECT_NAME}-migrate:latest`;
+  const createdImageTags = [];
 
   try {
     // T18-TC-01: Static compose invariants
@@ -160,17 +192,40 @@ async function main() {
       throw new Error('ops/docker-compose.prod.yml must not include ClamAV/freshclam in V1');
     }
 
-    logStep(`Building isolated Compose project ${PROJECT_NAME} sequentially on loopback port ${port}...`);
-    dc(['build', 'app'], { timeoutMs: 1_800_000 });
-    dc(['build', 'worker'], { timeoutMs: 1_800_000 });
-    dc(['build', 'migrate'], { timeoutMs: 1_800_000 });
+    logStep(`Preparing images for isolated Compose project ${PROJECT_NAME} on loopback port ${port}...`);
+    const prebuiltRuntime = process.env.PREBUILT_RUNTIME_IMAGE?.trim();
+    const prebuiltMigrator = process.env.PREBUILT_MIGRATOR_IMAGE?.trim();
+
+    if (prebuiltRuntime) {
+      logStep(`Tagging prebuilt runtime image ${prebuiltRuntime}...`);
+      runCmd('docker', ['tag', prebuiltRuntime, appImageTag]);
+      createdImageTags.push(appImageTag);
+      runCmd('docker', ['tag', prebuiltRuntime, workerImageTag]);
+      createdImageTags.push(workerImageTag);
+    } else {
+      logStep('Building and loading runtime image via tarball (provenance/sbom disabled)...');
+      buildAndLoadTarget('runtime', appImageTag, tmpRoot);
+      createdImageTags.push(appImageTag);
+      runCmd('docker', ['tag', appImageTag, workerImageTag]);
+      createdImageTags.push(workerImageTag);
+    }
+
+    if (prebuiltMigrator) {
+      logStep(`Tagging prebuilt migrator image ${prebuiltMigrator}...`);
+      runCmd('docker', ['tag', prebuiltMigrator, migrateImageTag]);
+      createdImageTags.push(migrateImageTag);
+    } else {
+      logStep('Building and loading migrator image via tarball (provenance/sbom disabled)...');
+      buildAndLoadTarget('migrator', migrateImageTag, tmpRoot);
+      createdImageTags.push(migrateImageTag);
+    }
 
     logStep('Starting postgres and running Prisma migrate deploy...');
-    dc(['up', '-d', 'postgres']);
-    dc(['--profile', 'ops', 'run', '--rm', 'migrate']);
+    dc(['up', '-d', '--no-build', 'postgres']);
+    dc(['--profile', 'ops', 'run', '--rm', '--no-build', 'migrate']);
 
     logStep('Starting app, worker, and offline cloudflared --version check...');
-    dc(['up', '-d', 'app', 'worker']);
+    dc(['up', '-d', '--no-build', 'app', 'worker']);
     const cfRes = dc(['run', '--rm', 'cloudflared', '--version']);
     logStep(`cloudflared --version: ${cfRes.stdout.trim()}`);
 
@@ -296,22 +351,7 @@ async function main() {
     // ARM64 build & runtime test
     if (!SKIP_ARM64) {
       logStep('Running linux/arm64 buildx & runtime Chromium/PDF check...');
-      runCmd(
-        'docker',
-        [
-          'buildx',
-          'build',
-          '--platform',
-          'linux/arm64',
-          '--target',
-          'runtime',
-          '--load',
-          '-t',
-          arm64Tag,
-          REPO_ROOT,
-        ],
-        { timeoutMs: 1_800_000 }
-      );
+      buildAndLoadTarget('runtime', arm64Tag, tmpRoot, 'linux/arm64');
       arm64ImageCreated = true;
 
       const arm64Probe = runCmd('docker', [
@@ -333,6 +373,9 @@ async function main() {
   } finally {
     logStep(`Tearing down isolated Compose project ${PROJECT_NAME} and temporary files...`);
     dc(['down', '-v', '--remove-orphans'], { allowFailure: true });
+    for (const tag of createdImageTags) {
+      runCmd('docker', ['rmi', '-f', tag], { allowFailure: true });
+    }
     if (arm64ImageCreated) {
       runCmd('docker', ['rmi', '-f', arm64Tag], { allowFailure: true });
     }
