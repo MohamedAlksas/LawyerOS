@@ -75,6 +75,10 @@ export function CancelHearingModal({
       pending.current = input;
       draft.keep(input);
       const res = await cancelHearingAction(input);
+      if (res.success || (!isAuthRecoveryCode(res.code) && !isUncertainHearingOutcome(res.code))) {
+        pending.current = undefined;
+        draft.clear();
+      }
       if (!draft.isCurrent()) return;
 
       if (!res.success) {

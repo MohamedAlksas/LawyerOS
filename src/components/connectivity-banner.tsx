@@ -1,6 +1,8 @@
 ﻿'use client';
 
-import React, { useSyncExternalStore } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 function subscribe(callback: () => void) {
   window.addEventListener('online', callback);
@@ -21,6 +23,25 @@ function getServerSnapshot() {
 
 export function ConnectivityBanner({ sticky = true }: { sticky?: boolean } = {}) {
   const isOnline = useSyncExternalStore(subscribe, getSnapshot, getServerSnapshot);
+  const bannerRef = useRef<HTMLDivElement>(null);
+
+  useIsomorphicLayoutEffect(() => {
+    const rootStyle = document.documentElement.style;
+    if (isOnline || !bannerRef.current) {
+      rootStyle.removeProperty('--connectivity-banner-height');
+      return;
+    }
+
+    const banner = bannerRef.current;
+    const syncHeight = () => rootStyle.setProperty('--connectivity-banner-height', `${banner.offsetHeight}px`);
+    syncHeight();
+    const observer = new ResizeObserver(syncHeight);
+    observer.observe(banner);
+    return () => {
+      observer.disconnect();
+      rootStyle.removeProperty('--connectivity-banner-height');
+    };
+  }, [isOnline]);
 
   if (isOnline) {
     return null;
@@ -28,6 +49,7 @@ export function ConnectivityBanner({ sticky = true }: { sticky?: boolean } = {})
 
   return (
     <div
+      ref={bannerRef}
       role="status"
       aria-live="polite"
       data-testid="connectivity-banner"

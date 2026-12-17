@@ -291,8 +291,13 @@ function renderHearingListBody(data: HearingListReportData): string {
     )
     .join('');
 
+  const truncationBannerHtml = data.truncated
+    ? `<div class="notice-banner avoid-break">تنبيه: تم عرض أول ${data.rows.length} جلسة فقط من إجمالي ${data.totalRowCount ?? data.rows.length} جلسة في ملف PDF؛ لتصدير جميع الجلسات استخدم صيغة CSV.</div>`
+    : '';
+
   return `
   <section class="section">
+    ${truncationBannerHtml}
     <h3 class="section-title">جدول الجلسات (${data.rows.length} جلسة)</h3>
     <table>
       <thead>
@@ -369,6 +374,9 @@ function renderMatterSummaryBody(data: MatterSummaryReportData): string {
     </section>`
     : '';
 
+  const documentsIncluded =
+    (data as MatterSummaryReportData & { documentsIncluded?: boolean }).documentsIncluded !== false;
+
   return `
   ${warningsHtml}
   <section class="section avoid-break">
@@ -403,16 +411,18 @@ function renderMatterSummaryBody(data: MatterSummaryReportData): string {
   }
   ${financeHtml}
   <section class="section">
-    <h3 class="section-title">المستندات المرفقة (${data.documents.length})</h3>
+    <h3 class="section-title">${documentsIncluded ? `المستندات المرفقة (${data.documents.length})` : 'المستندات المرفقة'}</h3>
     ${
-      data.documents.length === 0
-        ? '<div class="empty-box">لا توجد مستندات مسجلة لهذا الملف.</div>'
-        : `<table><thead><tr><th>العنوان</th><th>النوع</th><th>النسخة الحالية</th></tr></thead><tbody>${data.documents
-            .map(
-              (d) =>
-                `<tr><td>${escapeHtml(d.title)}</td><td>${escapeHtml(DOCUMENT_TYPE_AR[d.documentType] ?? d.documentType)}</td><td>${escapeHtml(d.currentVersion?.originalFilename ?? 'قيد الرفع')}</td></tr>`
-            )
-            .join('')}</tbody></table>`
+      !documentsIncluded
+        ? '<div class="empty-box">تم استبعاد المستندات من هذا التقرير بناءً على خيارات التصدير.</div>'
+        : data.documents.length === 0
+          ? '<div class="empty-box">لا توجد مستندات مسجلة لهذا الملف.</div>'
+          : `<table><thead><tr><th>العنوان</th><th>النوع</th><th>النسخة الحالية</th></tr></thead><tbody>${data.documents
+              .map(
+                (d) =>
+                  `<tr><td>${escapeHtml(d.title)}</td><td>${escapeHtml(DOCUMENT_TYPE_AR[d.documentType] ?? d.documentType)}</td><td>${escapeHtml(d.currentVersion?.originalFilename ?? 'قيد الرفع')}</td></tr>`
+              )
+              .join('')}</tbody></table>`
     }
   </section>`;
 }
@@ -427,6 +437,11 @@ function renderAdministrativeReceiptBody(data: AdministrativeReceiptReportData):
   ${
     r.isReversed
       ? `<div class="notice-banner avoid-break">تنبيه: تم عكس هذا القيد محاسبياً بتاريخ ${escapeHtml(r.reversalTransactionDate ?? '—')} — السبب: ${escapeHtml(r.reversalReason ?? '—')}</div>`
+      : ''
+  }
+  ${
+    r.refundCount > 0 && BigInt(r.refundedTotalPiastres || '0') > 0n
+      ? `<div class="notice-banner avoid-break">تنبيه استرداد: تم رد مبلغ ${bdiLtr(formatEgpPiastres(r.refundedTotalPiastres, { showZeroDecimals: true }))} من هذا الإيصال (${r.refundCount} حركة رد).</div>`
       : ''
   }
   <section class="section avoid-break">
@@ -452,7 +467,7 @@ function renderClientStatementBody(data: ClientStatementReportData): string {
       <td>${escapeHtml(TX_KIND_AR[tx.kind] ?? tx.kind)}</td>
       <td>${escapeHtml(tx.description)}</td>
       <td>${bdiLtr(tx.receiptNumber ?? tx.reference ?? '—')}</td>
-      <td>${bdiLtr(formatEgpPiastres(tx.totalAmountPiastres, { showZeroDecimals: true }))}</td>
+      <td>${bdiLtr(formatEgpPiastres(tx.scopedAmountPiastres ?? tx.totalAmountPiastres, { showZeroDecimals: true }))}</td>
       <td>${tx.isReversed ? 'معكوس' : escapeHtml(TX_STATUS_AR[tx.status] ?? tx.status)}</td>
     </tr>`
     )

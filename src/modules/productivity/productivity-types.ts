@@ -213,8 +213,28 @@ export interface CancelTaskInput {
   idempotencyKey: string;
 }
 
+export type TaskFilterMode = 'ACTIVE' | 'OVERDUE' | 'UNDATED' | 'DONE' | 'ALL';
+
+export interface TaskTabCountsDTO {
+  all: number;
+  active: number;
+  overdue: number;
+  undated: number;
+  done: number;
+}
+
+export interface TaskListPageDTO {
+  items: TaskItemDTO[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  counts: TaskTabCountsDTO;
+}
+
 export interface ListTasksParams {
   status?: TaskStatus;
+  filterMode?: TaskFilterMode;
   matterId?: string;
   deadlineId?: string;
   overdueOnly?: boolean;
@@ -294,13 +314,14 @@ export const cancelTaskSchema = z
 export const listTasksSchema = z
   .object({
     status: z.nativeEnum(TaskStatus).optional(),
+    filterMode: z.enum(['ACTIVE', 'OVERDUE', 'UNDATED', 'DONE', 'ALL']).optional(),
     matterId: z.string().uuid().optional(),
     deadlineId: z.string().uuid().optional(),
     overdueOnly: z.boolean().optional(),
     undatedOnly: z.boolean().optional(),
     priority: z.nativeEnum(TaskPriority).optional(),
     includeCompleted: z.boolean().optional(),
-    page: z.number().int().min(1).max(1000).optional(),
+    page: z.number().int().min(1).max(10000).optional(),
     limit: z.number().int().min(1).max(200).optional(),
   })
   .strict();

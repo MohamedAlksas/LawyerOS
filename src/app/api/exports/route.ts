@@ -3,6 +3,7 @@ import {
   EXPORT_NO_STORE_HEADERS,
   exportHttpErrorResponse,
   listExportJobs,
+  parseExportJsonBody,
   requestExport,
   requireExportActor,
   sanitizeExportRequestId,
@@ -39,13 +40,7 @@ export async function POST(request: Request) {
 
   try {
     const actor = await requireExportActor(request, 'EXPORT_DATA');
-    const body = await request.json().catch(() => null);
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      return NextResponse.json(
-        { success: false, code: 'VALIDATION_ERROR', error: 'بيانات طلب التصدير غير صالحة.' },
-        { status: 400, headers: EXPORT_NO_STORE_HEADERS }
-      );
-    }
+    const body = await parseExportJsonBody(request);
     const requestId = sanitizeExportRequestId(request.headers.get('x-request-id'));
     const job = await requestExport(actor, body as never, { requestId });
     return NextResponse.json({ success: true, job }, { status: 202, headers: EXPORT_NO_STORE_HEADERS });

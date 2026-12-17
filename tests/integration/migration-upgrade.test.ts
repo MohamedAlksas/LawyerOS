@@ -2028,7 +2028,6 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const sideSwapBasisLineId = crypto.randomUUID();
       const sideSwapAgId = crypto.randomUUID();
       const sideSwapClient = await db.pool.connect();
-      let sideSwapCommitAttempted = false;
       try {
         await sideSwapClient.query('BEGIN');
         await sideSwapClient.query(
@@ -2056,24 +2055,16 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
            VALUES ($1, $2, $3, $4, 1, 'قسط قبل تبديل الجانب', 60000, 'EGP', $5, $6)`,
           [crypto.randomUUID(), sideSwapAgId, matterId, mpId, sideSwapRecvLineId, userId]
         );
-        await sideSwapClient.query(
-          `UPDATE public."money_line"
-           SET "side" = CASE WHEN "id" = $1 THEN 'CREDIT'::"MoneyLineSide" ELSE 'DEBIT'::"MoneyLineSide" END
-           WHERE "id" IN ($1, $2)`,
-          [sideSwapRecvLineId, sideSwapBasisLineId]
-        );
-        await sideSwapClient.query(
-          `UPDATE public."money_transaction" SET "status" = 'POSTED', "posted_by_id" = $2, "posted_at" = NOW() WHERE "id" = $1`,
-          [sideSwapTxId, userId]
-        );
-        sideSwapCommitAttempted = true;
-        await expect(sideSwapClient.query('COMMIT')).rejects.toThrow(
-          /fee_charge rows for fee_agreement .* parity checks:.*DEBIT\/FEE_RECEIVABLE/i
-        );
+        await expect(
+          sideSwapClient.query(
+            `UPDATE public."money_line"
+             SET "side" = CASE WHEN "id" = $1 THEN 'CREDIT'::"MoneyLineSide" ELSE 'DEBIT'::"MoneyLineSide" END
+             WHERE "id" IN ($1, $2)`,
+            [sideSwapRecvLineId, sideSwapBasisLineId]
+          )
+        ).rejects.toThrow(/FEE_CHARGE money_line has invalid account type|invalid account type/i);
       } finally {
-        if (!sideSwapCommitAttempted) {
-          await sideSwapClient.query('ROLLBACK').catch(() => {});
-        }
+        await sideSwapClient.query('ROLLBACK').catch(() => {});
         sideSwapClient.release();
       }
 
@@ -3060,6 +3051,23 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
       const c = await db.pool.connect();
       try {
         // FEE_REDUCTION (no CLIENT_ADVANCE CREDIT line) -> REFUND must be blocked
+        const redOpenChargeTxId = crypto.randomUUID();
+        const redOpenChargeRecvLineId = crypto.randomUUID();
+        const redAdjCreditLineId = crypto.randomUUID();
+        await c.query('BEGIN');
+        await c.query(
+          `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, description, matter_id, posted_by_id, posted_at, created_by_id)
+           VALUES ($1, 'FEE_CHARGE', 'POSTED', CURRENT_DATE, 'EGP', 10000, 'رسوم للتخفيض', $2, $3, NOW(), $3)`,
+          [redOpenChargeTxId, matterId, userId]
+        );
+        await c.query(
+          `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
+           VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5),
+                  ($6, $2, $7, 'CREDIT', 10000, 'EGP', $4, $5)`,
+          [redOpenChargeRecvLineId, redOpenChargeTxId, feeRecvAcctId, matterId, mpId, crypto.randomUUID(), feeBasisAcctId]
+        );
+        await c.query('COMMIT');
+
         await c.query('BEGIN');
         await c.query(
           `INSERT INTO public."money_transaction" (id, kind, status, transaction_date, currency, total_amount_piastres, description, reason, matter_id, posted_by_id, posted_at, created_by_id)
@@ -3070,7 +3078,12 @@ describe('T13 Migration & Upgrade Verification (from prior T12 schema)', () => {
           `INSERT INTO public."money_line" (id, transaction_id, account_id, side, amount_piastres, currency, matter_id, client_matter_party_id)
            VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5),
                   ($6, $2, $7, 'CREDIT', 10000, 'EGP', $4, $5)`,
-          [crypto.randomUUID(), redAdjId, feeBasisAcctId, matterId, mpId, crypto.randomUUID(), feeRecvAcctId]
+          [crypto.randomUUID(), redAdjId, feeBasisAcctId, matterId, mpId, redAdjCreditLineId, feeRecvAcctId]
+        );
+        await c.query(
+          `INSERT INTO public."money_allocation" (id, action, amount_piastres, receivable_line_id, settlement_line_id, created_by_id)
+           VALUES ($1, 'APPLY', 10000, $2, $3, $4)`,
+          [crypto.randomUUID(), redOpenChargeRecvLineId, redAdjCreditLineId, userId]
         );
         await c.query('COMMIT');
 
@@ -3760,6 +3773,131 @@ describe('T16 export_job migration upgrade and CHECK constraints (T16)', () => {
            VALUES ($1, 'HEARING_LIST', 'PDF', 'QUEUED', $2, 'أحمد المحامي', '{}'::jsonb, 'اختبار')`,
           [crypto.randomUUID(), userId]
         );
+      } finally {
+        c.release();
+      }
+    } finally {
+      await db.drop().catch(() => {});
+    }
+  }, 180000);
+});
+
+describe('T17 import_batch / import_row / import_source_link migration upgrade and CHECK constraints (T17)', () => {
+  it('upgrades to 20261210010000_t17_csv_import and enforces DB CHECK and partial unique constraints', async () => {
+    const db = await createDedicatedTestDatabase();
+    try {
+      const migrationsDir = path.resolve(process.cwd(), 'prisma/migrations');
+      const allMigrations = fs
+        .readdirSync(migrationsDir)
+        .filter((n) => fs.existsSync(path.join(migrationsDir, n, 'migration.sql')))
+        .sort();
+
+      const t16Idx = allMigrations.indexOf('20261208000000_t16_export_jobs');
+      const t17Idx = allMigrations.indexOf('20261210010000_t17_csv_import');
+      expect(t16Idx).toBeGreaterThan(-1);
+      expect(t17Idx).toBeGreaterThan(t16Idx);
+
+      const c = await db.pool.connect();
+      try {
+        for (let i = 0; i < t17Idx; i++) {
+          const sql = fs.readFileSync(path.join(migrationsDir, allMigrations[i]!, 'migration.sql'), 'utf8');
+          await c.query(sql);
+        }
+
+        const userId = crypto.randomUUID();
+        await c.query(
+          `INSERT INTO public."user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "updatedAt")
+           VALUES ($1, 'أحمد المحامي', 't17.upgrade@office.eg', true, 'OWNER', true, NOW())`,
+          [userId]
+        );
+
+        const t17Sql = fs.readFileSync(path.join(migrationsDir, allMigrations[t17Idx]!, 'migration.sql'), 'utf8');
+        await c.query(t17Sql);
+
+        // 1. file_size_bytes <= 0 fails import_batch_file_size_positive_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_batch" (id, source_namespace, original_filename, file_sha256, file_size_bytes, column_mapping, owner_id, owner_name, expires_at)
+             VALUES ($1, 'ns-1', 'bad.csv', 'abc', 0, '{}'::jsonb, $2, 'أحمد المحامي', NOW() + interval '7 days')`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/import_batch_file_size_positive_chk/);
+
+        // 2. EXPIRED with non-null staging_storage_key fails import_batch_expired_no_storage_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_batch" (id, source_namespace, original_filename, file_sha256, file_size_bytes, staging_storage_key, status, column_mapping, owner_id, owner_name, expires_at)
+             VALUES ($1, 'ns-1', 'exp.csv', 'abc', 100, 'i/2026/12/exp.csv', 'EXPIRED', '{}'::jsonb, $2, 'أحمد المحامي', NOW())`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/import_batch_expired_no_storage_chk/);
+
+        const batchId = crypto.randomUUID();
+        await c.query(
+          `INSERT INTO public."import_batch" (id, source_namespace, original_filename, file_sha256, file_size_bytes, staging_storage_key, status, column_mapping, owner_id, owner_name, expires_at)
+           VALUES ($1, 'ns-1', 'ok.csv', 'abc', 128, 'i/2026/12/ok.csv', 'VALIDATED', '{}'::jsonb, $2, 'أحمد المحامي', NOW() + interval '7 days')`,
+          [batchId, userId]
+        );
+
+        // 3. COMMITTED import_row without result_matter_id fails import_row_committed_has_matter_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_row" (id, batch_id, row_number, source_row_id, row_hash, status)
+             VALUES ($1, $2, 1, 'R-1', 'hash1', 'COMMITTED')`,
+            [crypto.randomUUID(), batchId]
+          )
+        ).rejects.toThrow(/import_row_committed_has_matter_chk/);
+
+        // 4. Partial unique index rejects two active (is_duplicate_in_batch=false) rows with same source_row_id
+        const rowId1 = crypto.randomUUID();
+        await c.query(
+          `INSERT INTO public."import_row" (id, batch_id, row_number, source_row_id, row_hash, is_duplicate_in_batch, status)
+           VALUES ($1, $2, 1, 'R-1', 'hash1', false, 'PENDING')`,
+          [rowId1, batchId]
+        );
+        await expect(
+          c.query(
+            `INSERT INTO public."import_row" (id, batch_id, row_number, source_row_id, row_hash, is_duplicate_in_batch, status)
+             VALUES ($1, $2, 2, 'R-1', 'hash1', false, 'PENDING')`,
+            [crypto.randomUUID(), batchId]
+          )
+        ).rejects.toThrow(/import_row_batch_entity_source_active_key/);
+
+        // 5. Negative total_rows fails import_batch_counts_non_negative_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_batch" (id, source_namespace, original_filename, file_sha256, file_size_bytes, total_rows, column_mapping, owner_id, owner_name, expires_at)
+             VALUES ($1, 'ns-1', 'neg.csv', 'abc', 100, -1, '{}'::jsonb, $2, 'أحمد المحامي', NOW() + interval '7 days')`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/import_batch_counts_non_negative_chk/);
+
+        // 6. staging_cleaned_up_at IS NOT NULL with non-null staging_storage_key fails import_batch_cleaned_no_storage_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_batch" (id, source_namespace, original_filename, file_sha256, file_size_bytes, staging_storage_key, staging_cleaned_up_at, column_mapping, owner_id, owner_name, expires_at)
+             VALUES ($1, 'ns-1', 'cleaned.csv', 'abc', 100, 'i/2026/12/cleaned.csv', NOW(), '{}'::jsonb, $2, 'أحمد المحامي', NOW() + interval '7 days')`,
+            [crypto.randomUUID(), userId]
+          )
+        ).rejects.toThrow(/import_batch_cleaned_no_storage_chk/);
+
+        // 7. row_number <= 0 fails import_row_row_number_positive_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_row" (id, batch_id, row_number, source_row_id, row_hash, status)
+             VALUES ($1, $2, 0, 'R-ZERO', 'hash0', 'PENDING')`,
+            [crypto.randomUUID(), batchId]
+          )
+        ).rejects.toThrow(/import_row_row_number_positive_chk/);
+
+        // 8. Empty/whitespace source_namespace fails import_source_link_non_empty_chk
+        await expect(
+          c.query(
+            `INSERT INTO public."import_source_link" (id, source_namespace, entity_type, source_row_id, target_id, payload_hash, import_batch_id, import_row_id, created_by_id)
+             VALUES ($1, '   ', 'MATTER', 'R-1', 'target-1', 'hash1', $2, $3, $4)`,
+            [crypto.randomUUID(), batchId, rowId1, userId]
+          )
+        ).rejects.toThrow(/import_source_link_non_empty_chk/);
       } finally {
         c.release();
       }

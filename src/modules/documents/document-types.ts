@@ -47,7 +47,7 @@ export interface LinkableDocumentSummary {
   proceedingId: string | null;
   hearingId: string | null;
   currentVersionId: string | null;
-  scanStatus: DocumentScanStatus;
+  scanStatus: DocumentScanStatus | null;
   scanStatusLabel: string;
 }
 
@@ -90,8 +90,9 @@ export function getScanStatusLabel(scanStatus: DocumentScanStatus | null | undef
     case 'STALE_DEFINITIONS':
       return 'تعريفات الفحص قديمة';
     case 'NOT_SCANNED_POLICY':
-    default:
       return UNSCANNED_POLICY_NOTICE_AR;
+    default:
+      return 'غير جاهز';
   }
 }
 
@@ -99,7 +100,7 @@ export function mapLinkableDocumentSummary(
   doc: LinkableDocumentRow | null | undefined
 ): LinkableDocumentSummary | null {
   if (!doc) return null;
-  const scanStatus = doc.currentVersion?.scanStatus ?? 'NOT_SCANNED_POLICY';
+  const scanStatus = doc.currentVersion?.scanStatus ?? null;
   return {
     id: doc.id,
     title: doc.title,

@@ -1,6 +1,7 @@
+import { Readable } from 'node:stream';
 import { NextResponse } from 'next/server';
 import {
-  authorizeExportDownload,
+  authorizeExportDownloadStream,
   exportHttpErrorResponse,
   exportMethodNotAllowedResponse,
   requireExportActor,
@@ -17,17 +18,21 @@ export async function GET(
   const originErr = verifyExportReadOrigin(request);
   if (originErr) return originErr;
 
+  let closeStream: (() => Promise<void>) | undefined;
   try {
     const actor = await requireExportActor(request, 'EXPORT_DATA');
     const { id } = await context.params;
     const requestId = sanitizeExportRequestId(request.headers.get('x-request-id'));
-    const result = await authorizeExportDownload(actor, id, { requestId });
+    const result = await authorizeExportDownloadStream(actor, id, { requestId });
+    closeStream = result.close;
 
-    return new NextResponse(new Uint8Array(result.bytes), {
+    const webStream = Readable.toWeb(result.stream) as ReadableStream<Uint8Array>;
+    return new NextResponse(webStream, {
       status: 200,
       headers: result.headers,
     });
   } catch (error) {
+    await closeStream?.().catch(() => {});
     return exportHttpErrorResponse(error);
   }
 }
@@ -38,6 +43,7 @@ function methodNotAllowed() {
 }
 
 export const HEAD = methodNotAllowed;
+export const OPTIONS = methodNotAllowed;
 export const POST = methodNotAllowed;
 export const PUT = methodNotAllowed;
 export const PATCH = methodNotAllowed;

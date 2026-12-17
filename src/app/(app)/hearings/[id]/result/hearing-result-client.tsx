@@ -136,11 +136,15 @@ export function HearingResultClient({
     setCurrentStatus(initialStatus);
     setLatestResult(initialLatestResult);
     setLinkedNext(nextHearing);
-    setDocsList((prev) => {
-      const incomingIds = new Set(availableDocuments.map((d) => d.id));
-      const preserved = prev.filter((d) => !incomingIds.has(d.id));
-      return [...preserved, ...availableDocuments];
-    });
+    setDocsList(
+      documentsLoadError
+        ? (prev) => {
+            const incomingIds = new Set(availableDocuments.map((d) => d.id));
+            const preserved = prev.filter((d) => !incomingIds.has(d.id));
+            return [...preserved, ...availableDocuments];
+          }
+        : availableDocuments
+    );
     setDocsError(documentsLoadError ?? null);
   }
   const [isRetryingDocs, setIsRetryingDocs] = useState(false);
@@ -265,6 +269,7 @@ export function HearingResultClient({
     correctionDraft.clear();
     setCorrectionFrozen(false);
     setCorrectionError(null);
+    setConflictError(null);
     setSessionExpiredFor((prev) => (prev === 'correction' ? null : prev));
   };
 
@@ -318,6 +323,10 @@ export function HearingResultClient({
     setIsSubmitting(true);
     try {
       const response = await saveHearing<RecordHearingResultResult>(`${endpoint}/result`, pendingResult.current);
+      if (response.success || (!isAuthRecoveryCode(response.code) && !isUncertainHearingOutcome(response.code))) {
+        pendingResult.current = undefined;
+        resultDraft.clear();
+      }
       if (!isMountedRef.current) return;
       if (!response.success) {
         if (isAuthRecoveryCode(response.code)) {
@@ -390,11 +399,16 @@ export function HearingResultClient({
       correctionDraft.keep(pendingCorrection.current);
     }
     setCorrectionError(null);
+    setConflictError(null);
     setSessionExpiredFor(null);
     submitCorrectionRef.current = true;
     setCorrectionSubmitting(true);
     try {
       const response = await saveHearing<HearingResultDTO>(`${endpoint}/correct`, pendingCorrection.current);
+      if (response.success || (!isAuthRecoveryCode(response.code) && !isUncertainHearingOutcome(response.code))) {
+        pendingCorrection.current = undefined;
+        correctionDraft.clear();
+      }
       if (!isMountedRef.current) return;
       if (!response.success) {
         if (isAuthRecoveryCode(response.code)) {
@@ -408,7 +422,9 @@ export function HearingResultClient({
         correctionDraft.clear();
         setCorrectionFrozen(false);
         setCorrectionError(response.error);
-        if (response.code === 'CONCURRENCY_CONFLICT') setConflictError(response.error);
+        if (response.code === 'CONCURRENCY_CONFLICT' || response.code === 'IDEMPOTENCY_PAYLOAD_MISMATCH') {
+          setConflictError(response.error);
+        }
         return;
       }
       pendingCorrection.current = undefined;
@@ -611,6 +627,17 @@ export function HearingResultClient({
         </div>
       )}
 
+      {/* Non-conflict result error surfaced when result form is hidden (e.g. status changed before retry) */}
+      {!conflictError && validationError && (savedSuccess || (currentStatus !== 'SCHEDULED' && !isFrozenRetry)) && (
+        <div
+          role="alert"
+          data-testid="hearing-result-error-banner"
+          className="p-4 bg-red-50 border border-red-300 rounded-[6px] text-xs text-red-900 font-semibold"
+        >
+          {validationError}
+        </div>
+      )}
+
       {/* Session Expiry Recovery Banner */}
       {sessionExpiredFor && (
         <div
@@ -747,6 +774,7 @@ export function HearingResultClient({
                   setCorrectionReason('');
                   setCorrectionSuccess(false);
                   setCorrectionError(null);
+                  setConflictError(null);
                   setCorrectedDecision(latestResult.decisionText || savedDecision);
                   setCorrectedDecisionDocumentId(latestResult.decisionDocumentId ?? '');
                 }}
@@ -801,6 +829,7 @@ export function HearingResultClient({
                   setCorrectionReason('');
                   setCorrectionSuccess(false);
                   setCorrectionError(null);
+                  setConflictError(null);
                   setCorrectedDecision(latestResult?.decisionText || '');
                   setCorrectedDecisionDocumentId(latestResult?.decisionDocumentId ?? '');
                 }}
@@ -980,6 +1009,7 @@ export function HearingResultClient({
                     setIsCorrecting(false);
                     setCorrectionReason('');
                     setCorrectionError(null);
+                    setConflictError(null);
                   }}
                   disabled={correctionSubmitting}
                   className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"

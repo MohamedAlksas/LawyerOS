@@ -1,6 +1,6 @@
 ﻿'use client';
 
-import React, { useState, useRef, useEffect, useLayoutEffect, useTransition, useCallback, Suspense } from 'react';
+import React, { createContext, useContext, useState, useRef, useEffect, useLayoutEffect, useTransition, useCallback, Suspense } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import { clearSearchSessionStore } from '@/lib/search-session-store';
 import type { UserRole } from '@/modules/identity/types';
@@ -11,7 +11,7 @@ import { DesktopSidebar } from './desktop-sidebar';
 import { TabletDrawer } from './tablet-drawer';
 import { MobileBottomNav } from './mobile-bottom-nav';
 import { SessionExpiredAlert } from './session-expired-alert';
-import { NavigationGuardProvider } from './navigation-guard';
+import { NavigationGuardProvider, bypassBeforeUnload } from './navigation-guard';
 import { setDrawerShellInert } from './productivity/productivity-ui-types';
 import { CommandPalette } from './command-palette';
 import { isCommandPaletteShortcut } from '@/lib/command-palette';
@@ -23,6 +23,12 @@ interface AppShellProps {
 type ViewSession = { actorId: string; sessionId: string; role: UserRole; name?: string; email?: string };
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+const AppShellViewLockedContext = createContext(false);
+
+export function useAppShellViewLocked(): boolean {
+  return useContext(AppShellViewLockedContext);
+}
 
 export function AppShell({ children }: AppShellProps) {
   const pathname = usePathname();
@@ -151,6 +157,7 @@ export function AppShell({ children }: AppShellProps) {
       pending = undefined;
       // Conceal synchronously so a browser's history snapshot cannot paint private content on resume.
       if (privateViewRef.current) privateViewRef.current.hidden = true;
+      setIsDrawerOpen(false);
       setIsCommandPaletteOpen(false);
       sessionStatusRef.current = 'checking';
       setSessionStatus('checking');
@@ -202,6 +209,7 @@ export function AppShell({ children }: AppShellProps) {
           clearSearchSessionStore();
           conceal();
           if (previous.actorId !== session.actorId || previous.role !== session.role) {
+            bypassBeforeUnload();
             setDraftResetKey((k) => k + 1);
             window.location.reload();
             return;
@@ -279,10 +287,15 @@ export function AppShell({ children }: AppShellProps) {
   useEffect(() => {
     if (!commandPaletteEnabled) return;
     const handleGlobalKeyDown = (event: KeyboardEvent) => {
-      if (!isCommandPaletteShortcut(event)) return;
-      const openModal = document.querySelector('[role="dialog"], [role="alertdialog"]');
-      const isPaletteModal = openModal?.getAttribute('data-testid') === 'command-palette-dialog';
-      if (openModal && !isPaletteModal) return;
+      if (event.repeat || !isCommandPaletteShortcut(event)) return;
+      const openDialogs = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')
+      );
+      const hasBlockingDialog = openDialogs.some((dialog) => {
+        const testId = dialog.getAttribute('data-testid');
+        return testId !== 'command-palette-dialog' && testId !== 'tablet-drawer';
+      });
+      if (hasBlockingDialog) return;
       event.preventDefault();
       setIsDrawerOpen(false);
       setIsCommandPaletteOpen((prev) => !prev);
@@ -308,7 +321,7 @@ export function AppShell({ children }: AppShellProps) {
     <>
       {viewLocked && <ConnectivityBanner />}
       {viewLocked && (
-        <main className="mx-auto max-w-xl space-y-3 p-6 text-[#172A35]" aria-live="polite" data-testid="protected-view-lock">
+        <main className="pointer-events-auto mx-auto max-w-xl space-y-3 p-6 text-[#172A35]" aria-live="polite" data-testid="protected-view-lock">
           {sessionStatus === 'expired' ? (
             <>
               <p role="alert">انتهت الجلسة. يرجى تسجيل الدخول مرة أخرى.</p>
@@ -330,6 +343,7 @@ export function AppShell({ children }: AppShellProps) {
         </main>
       )}
       <div ref={privateViewRef} hidden={viewLocked}>
+    <AppShellViewLockedContext.Provider value={viewLocked}>
     <NavigationGuardProvider key={draftResetKey}>
       <div
         id="app-shell-content"
@@ -402,6 +416,7 @@ export function AppShell({ children }: AppShellProps) {
       />
       <div id="app-shell-modal-root" />
     </NavigationGuardProvider>
+    </AppShellViewLockedContext.Provider>
       </div>
     </>
   );

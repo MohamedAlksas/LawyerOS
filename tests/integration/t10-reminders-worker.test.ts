@@ -1630,7 +1630,7 @@ describe('T10 Integration Tests: Durable Reminders, Leases, Retries & Inbox (PG)
       expect(tJobs[0]!.deduplicationKey).toMatch(/^reminder_reenable_/);
       expect(
         (await prisma.jobRun.findUniqueOrThrow({ where: { id: initialTJob.id } })).status
-      ).toBe('FAILED');
+      ).toBe('CANCELLED');
 
       const archivedTaskJobs = await prisma.jobRun.count({
         where: { sourceType: 'Task', sourceId: archivedTask.id, status: 'PENDING' },

@@ -1,8 +1,9 @@
 ﻿'use client';
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
 import type { UserRole } from '@/modules/identity/types';
+import { useAppShellViewLocked } from './app-shell';
 import { GuardedLink as Link, useCanLeavePage } from './navigation-guard';
 import { usePathname } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
@@ -20,9 +21,12 @@ import {
   IconShield,
   IconTask,
   IconToday,
+  IconUpload,
   IconUsers,
   IconWallet,
 } from './stitch-icons';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 interface TabletDrawerProps {
   isOpen: boolean;
@@ -38,9 +42,24 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
+  const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
+  const viewLocked = useAppShellViewLocked();
   const isOwner = userRole === 'OWNER';
   const prevPathnameRef = useRef(pathname);
   const shouldRestoreFocusRef = useRef(true);
+
+  const [prevIsOpen, setPrevIsOpen] = useState(isOpen);
+  if (prevIsOpen !== isOpen) {
+    setPrevIsOpen(isOpen);
+    if (!isOpen) {
+      setShowLogoutConfirm(false);
+      setLogoutError(null);
+    }
+  }
+
+  useIsomorphicLayoutEffect(() => {
+    setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
+  }, [isOpen]);
 
   const handleClose = useCallback(() => {
     if (isLoggingOut) return;
@@ -109,6 +128,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const isDocumentsActive = pathname === '/documents' || pathname.startsWith('/documents/');
   const isFinanceActive = pathname === '/finance' || pathname.startsWith('/finance/');
   const isReportsActive = pathname === '/reports' || pathname.startsWith('/reports/');
+  const isImportsActive = pathname === '/imports' || pathname.startsWith('/imports/');
   const isSecurityActive = pathname === '/settings/security';
   const isReferenceActive = pathname === '/settings/reference';
 
@@ -120,16 +140,18 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
     }`;
 
   const portalContainer =
-    typeof document !== 'undefined'
+    mountedRoot ??
+    (typeof document !== 'undefined'
       ? (document.getElementById('app-shell-modal-root') ?? document.body)
-      : undefined;
+      : undefined);
 
   return (
     <>
       <Dialog.Root
         open={isOpen}
+        modal={!viewLocked}
         onOpenChange={(nextOpen) => {
-          if (!nextOpen && !isLoggingOut && !showLogoutConfirm) {
+          if (!nextOpen && !viewLocked && !isLoggingOut && !showLogoutConfirm) {
             handleClose();
           }
         }}
@@ -139,7 +161,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
             data-testid="drawer-backdrop"
             aria-hidden="true"
             onClick={() => {
-              if (!isLoggingOut && !showLogoutConfirm) {
+              if (!viewLocked && !isLoggingOut && !showLogoutConfirm) {
                 handleClose();
               }
             }}
@@ -182,13 +204,13 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
               }
             }}
             onEscapeKeyDown={(e) => {
-              if (isLoggingOut || showLogoutConfirm) e.preventDefault();
+              if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
             }}
             onPointerDownOutside={(e) => {
-              if (isLoggingOut || showLogoutConfirm) e.preventDefault();
+              if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
             }}
             onInteractOutside={(e) => {
-              if (isLoggingOut || showLogoutConfirm) e.preventDefault();
+              if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
             }}
             className="fixed inset-y-0 start-0 z-[51] lg:hidden w-full max-w-xs sm:w-80 bg-white h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none lo-animate-fade-in print:hidden"
           >
@@ -336,6 +358,17 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                 >
                   <IconPrint className="w-5 h-5 shrink-0" />
                   <span>التقارير والطباعة</span>
+                </Link>
+
+                <Link
+                  href="/imports"
+                  data-testid="nav-link-imports"
+                  aria-current={isImportsActive ? 'page' : undefined}
+                  onNavigate={handleNavigateClose}
+                  className={navItemClass(isImportsActive)}
+                >
+                  <IconUpload className="w-5 h-5 shrink-0" />
+                  <span>استيراد البيانات</span>
                 </Link>
 
                 <Link

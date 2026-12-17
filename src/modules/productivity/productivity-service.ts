@@ -50,7 +50,9 @@ import {
   UnauthorizedError,
   SelectableMatterOptionDTO,
   TaskItemDTO,
+  TaskListPageDTO,
   TaskStatus,
+  TaskTabCountsDTO,
   TodayOverviewDTO,
   UpdateTaskInput,
   cancelTaskSchema,
@@ -386,8 +388,15 @@ async function lockTaskForMutation(
   if (ref.matterId) {
     const matter = await lockTaskMatterForUpdate(tx, ref.matterId);
 
-    const [authoritative] = await tx.$queryRaw<Array<{ id: string; proceeding_id: string | null }>>`
-      SELECT "id", "proceeding_id"
+    const [authoritative] = await tx.$queryRaw<
+      Array<{
+        id: string;
+        proceeding_id: string | null;
+        deadline_id: string | null;
+        hearing_id: string | null;
+      }>
+    >`
+      SELECT "id", "proceeding_id", "deadline_id", "hearing_id"
       FROM "task"
       WHERE "id" = ${taskId}
     `;
@@ -396,6 +405,37 @@ async function lockTaskForMutation(
     }
 
     await lockTaskProceedingAndAssertUnarchived(tx, matter, authoritative.proceeding_id);
+
+    const linkedProceedingIds = new Set<string>();
+    if (authoritative.deadline_id) {
+      const linkedDeadline = await tx.deadline.findUnique({
+        where: { id: authoritative.deadline_id },
+        select: { proceedingId: true },
+      });
+      if (linkedDeadline?.proceedingId && linkedDeadline.proceedingId !== authoritative.proceeding_id) {
+        linkedProceedingIds.add(linkedDeadline.proceedingId);
+      }
+    }
+    if (authoritative.hearing_id) {
+      const linkedHearing = await tx.hearing.findUnique({
+        where: { id: authoritative.hearing_id },
+        select: { proceedingId: true },
+      });
+      if (linkedHearing?.proceedingId && linkedHearing.proceedingId !== authoritative.proceeding_id) {
+        linkedProceedingIds.add(linkedHearing.proceedingId);
+      }
+    }
+    for (const linkedProceedingId of Array.from(linkedProceedingIds).sort((a, b) => a.localeCompare(b))) {
+      const rows = await tx.$queryRaw<Array<{ id: string; archivedAt: Date | null }>>`
+        SELECT "id", "archivedAt"
+        FROM "proceeding"
+        WHERE "id" = ${linkedProceedingId}
+        FOR UPDATE
+      `;
+      if (rows[0] && rows[0].archivedAt !== null) {
+        throw new ProceedingArchivedError();
+      }
+    }
   }
 
   const [locked] = await tx.$queryRaw<
@@ -678,7 +718,11 @@ export async function updateTask(
     async (tx) => {
       const locked = await lockTaskForMutation(tx, input.taskId, input.expectedVersion);
 
-      if (locked.status !== 'OPEN' && locked.status !== 'IN_PROGRESS') {
+      const isReopen =
+        locked.status === 'DONE' &&
+        (input.status === 'OPEN' || input.status === 'IN_PROGRESS');
+
+      if (locked.status !== 'OPEN' && locked.status !== 'IN_PROGRESS' && !isReopen) {
         throw new UnsupportedTransitionError(
           `لا يمكن تعديل مهمة في الحالة (${locked.status}).`
         );
@@ -708,6 +752,10 @@ export async function updateTask(
       }
       if (input.priority !== undefined) updateData.priority = input.priority;
       if (input.status !== undefined) updateData.status = input.status;
+      if (isReopen) {
+        updateData.completedAt = null;
+        updateData.completedById = null;
+      }
 
       const updated = await tx.task.updateMany({
         where: { id: locked.id, version: input.expectedVersion, status: locked.status },
@@ -718,7 +766,7 @@ export async function updateTask(
       }
 
       const previousDueDateStr = formatUtcDateToIsoDate(locked.due_date);
-      if (nextDueDateStr !== previousDueDateStr) {
+      if (isReopen || nextDueDateStr !== previousDueDateStr) {
         const enabledTaskRules = nextDueDateStr
           ? await listEnabledRulesForEventType(tx, 'TASK')
           : undefined;
@@ -752,7 +800,7 @@ export async function updateTask(
         tx,
         {
           userId: actor.id,
-          action: 'UPDATE_TASK',
+          action: isReopen ? 'REOPEN_TASK' : 'UPDATE_TASK',
           entityType: 'Task',
           entityId: locked.id,
           changedFields: {
@@ -951,17 +999,32 @@ export async function getTask(
   return mapTaskToItemDTO(row, getCairoTodayDateString(opts?.now));
 }
 
-export async function listTasks(
+export async function reopenTask(
   actor: Actor,
-  rawParams: ListTasksParams = {},
-  opts?: { now?: Date }
-): Promise<TaskItemDTO[]> {
-  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+  rawInput: CompleteTaskInput,
+  opts?: ProductivityServiceOptions
+): Promise<TaskItemDTO> {
+  const input = parseOrThrow(completeTaskSchema, rawInput, 'بيانات إعادة فتح المهمة غير صالحة.');
+  return updateTask(
+    actor,
+    {
+      taskId: input.taskId,
+      expectedVersion: input.expectedVersion,
+      status: 'OPEN',
+      idempotencyKey: input.idempotencyKey,
+    },
+    opts
+  );
+}
 
-  const params = parseOrThrow(listTasksSchema, rawParams, 'معاملات تصفية المهام غير صالحة.');
-  const cairoToday = getCairoTodayDateString(opts?.now);
-  const todayUtc = parseCalendarDateToUtcDate(cairoToday)!;
+const TASK_LIST_ORDER_BY: Prisma.TaskOrderByWithRelationInput[] = [
+  { dueDate: { sort: 'asc', nulls: 'last' } },
+  { dueTime: { sort: 'asc', nulls: 'last' } },
+  { createdAt: 'desc' },
+  { id: 'asc' },
+];
 
+function buildTaskBaseWhere(params: ListTasksParams): Prisma.TaskWhereInput {
   const andClauses: Prisma.TaskWhereInput[] = [];
   if (params.matterId) {
     andClauses.push({ matterId: params.matterId });
@@ -976,6 +1039,9 @@ export async function listTasks(
       OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }],
     });
     andClauses.push({
+      OR: [{ hearingId: null }, { hearing: { proceeding: { archivedAt: null } } }],
+    });
+    andClauses.push({
       OR: [
         { deadlineId: null },
         { deadline: { proceedingId: null } },
@@ -987,14 +1053,63 @@ export async function listTasks(
   if (params.deadlineId) andClauses.push({ deadlineId: params.deadlineId });
   if (params.priority) andClauses.push({ priority: params.priority });
 
+  return andClauses.length === 1 ? andClauses[0] : { AND: andClauses };
+}
+
+function buildTaskWhere(
+  baseWhere: Prisma.TaskWhereInput,
+  params: ListTasksParams,
+  todayUtc: Date
+): { where: Prisma.TaskWhereInput; impossible: boolean } {
+  const andClauses: Prisma.TaskWhereInput[] = [baseWhere];
+
+  if (params.filterMode !== undefined) {
+    switch (params.filterMode) {
+      case 'ACTIVE':
+        andClauses.push({ status: { in: ['OPEN', 'IN_PROGRESS'] } });
+        break;
+      case 'OVERDUE':
+        andClauses.push({ status: { in: ['OPEN', 'IN_PROGRESS'] }, dueDate: { lt: todayUtc } });
+        break;
+      case 'UNDATED':
+        andClauses.push({ status: { in: ['OPEN', 'IN_PROGRESS'] }, dueDate: null });
+        break;
+      case 'DONE':
+        andClauses.push({ status: 'DONE' });
+        break;
+      case 'ALL':
+      default:
+        break;
+    }
+    if (params.status) {
+      if (
+        (params.filterMode === 'ACTIVE' ||
+          params.filterMode === 'OVERDUE' ||
+          params.filterMode === 'UNDATED') &&
+        params.status !== 'OPEN' &&
+        params.status !== 'IN_PROGRESS'
+      ) {
+        return { where: baseWhere, impossible: true };
+      }
+      if (params.filterMode === 'DONE' && params.status !== 'DONE') {
+        return { where: baseWhere, impossible: true };
+      }
+      andClauses.push({ status: params.status });
+    }
+    return {
+      where: andClauses.length === 1 ? baseWhere : { AND: andClauses },
+      impossible: false,
+    };
+  }
+
   if (params.overdueOnly && params.undatedOnly) {
-    return [];
+    return { where: baseWhere, impossible: true };
   }
 
   if (params.overdueOnly) {
     if (params.status) {
       if (params.status !== 'OPEN' && params.status !== 'IN_PROGRESS') {
-        return [];
+        return { where: baseWhere, impossible: true };
       }
       andClauses.push({ status: params.status });
     } else {
@@ -1012,18 +1127,109 @@ export async function listTasks(
     }
   }
 
+  return {
+    where: andClauses.length === 1 ? baseWhere : { AND: andClauses },
+    impossible: false,
+  };
+}
+
+export async function listTasks(
+  actor: Actor,
+  rawParams: ListTasksParams = {},
+  opts?: { now?: Date }
+): Promise<TaskItemDTO[]> {
+  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+
+  const params = parseOrThrow(listTasksSchema, rawParams, 'معاملات تصفية المهام غير صالحة.');
+  const cairoToday = getCairoTodayDateString(opts?.now);
+  const todayUtc = parseCalendarDateToUtcDate(cairoToday)!;
+
+  const baseWhere = buildTaskBaseWhere(params);
+  const { where, impossible } = buildTaskWhere(baseWhere, params, todayUtc);
+  if (impossible) return [];
+
   const limit = params.limit ?? 100;
   const page = params.page ?? 1;
 
   const rows = await prisma.task.findMany({
-    where: { AND: andClauses },
+    where,
     include: taskItemIncludeConfig,
-    orderBy: [{ dueDate: 'asc' }, { dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
+    orderBy: TASK_LIST_ORDER_BY,
     skip: (page - 1) * limit,
     take: limit,
   });
 
   return rows.map((row) => mapTaskToItemDTO(row, cairoToday));
+}
+
+export async function listTasksPage(
+  actor: Actor,
+  rawParams: ListTasksParams = {},
+  opts?: { now?: Date }
+): Promise<TaskListPageDTO> {
+  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+
+  const params = parseOrThrow(listTasksSchema, rawParams, 'معاملات تصفية المهام غير صالحة.');
+  const cairoToday = getCairoTodayDateString(opts?.now);
+  const todayUtc = parseCalendarDateToUtcDate(cairoToday)!;
+
+  const baseWhere = buildTaskBaseWhere(params);
+  const { where, impossible } = buildTaskWhere(baseWhere, params, todayUtc);
+
+  const limit = params.limit ?? 50;
+  const requestedPage = params.page ?? 1;
+
+  const [all, active, overdue, undated, done, total] = await Promise.all([
+    prisma.task.count({ where: baseWhere }),
+    prisma.task.count({ where: { AND: [baseWhere, { status: { in: ['OPEN', 'IN_PROGRESS'] } }] } }),
+    prisma.task.count({
+      where: { AND: [baseWhere, { status: { in: ['OPEN', 'IN_PROGRESS'] }, dueDate: { lt: todayUtc } }] },
+    }),
+    prisma.task.count({
+      where: { AND: [baseWhere, { status: { in: ['OPEN', 'IN_PROGRESS'] }, dueDate: null }] },
+    }),
+    prisma.task.count({ where: { AND: [baseWhere, { status: 'DONE' }] } }),
+    impossible ? Promise.resolve(0) : prisma.task.count({ where }),
+  ]);
+
+  const counts: TaskTabCountsDTO = {
+    all,
+    active,
+    overdue,
+    undated,
+    done,
+  };
+
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const page = Math.min(requestedPage, totalPages);
+
+  if (impossible || total === 0) {
+    return {
+      items: [],
+      total,
+      page,
+      limit,
+      totalPages,
+      counts,
+    };
+  }
+
+  const rows = await prisma.task.findMany({
+    where,
+    include: taskItemIncludeConfig,
+    orderBy: TASK_LIST_ORDER_BY,
+    skip: (page - 1) * limit,
+    take: limit,
+  });
+
+  return {
+    items: rows.map((row) => mapTaskToItemDTO(row, cairoToday)),
+    total,
+    page,
+    limit,
+    totalPages,
+    counts,
+  };
 }
 
 function getDateWindow(view: AgendaView, anchorDate: string): { rangeStart: string; rangeEnd: string } {
@@ -1187,6 +1393,7 @@ export async function listAgenda(
       ],
     },
     { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+    { OR: [{ hearingId: null }, { hearing: { proceeding: { archivedAt: null } } }] },
     {
       OR: [
         { deadlineId: null },
@@ -1554,6 +1761,16 @@ export async function listAgenda(
     }
   }
 
+  const courtMap = new Map(availableCourts.map((c) => [c.id, c]));
+  for (const h of hearings) {
+    if (h.courtId && h.courtName && !courtMap.has(h.courtId)) {
+      courtMap.set(h.courtId, { id: h.courtId, name: h.courtName });
+    }
+  }
+  const mergedAvailableCourts = Array.from(courtMap.values()).sort((a, b) =>
+    a.name.localeCompare(b.name, 'ar')
+  );
+
   return {
     view,
     anchorDate,
@@ -1570,7 +1787,7 @@ export async function listAgenda(
     overdueTasks,
     undatedTasks,
     sameDayCourtConflicts,
-    availableCourts,
+    availableCourts: mergedAvailableCourts,
     truncated,
   };
 }
@@ -1628,6 +1845,7 @@ export async function getTodayOverview(
             ],
           },
           { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+          { OR: [{ hearingId: null }, { hearing: { proceeding: { archivedAt: null } } }] },
           {
             OR: [
               { deadlineId: null },
@@ -1674,6 +1892,7 @@ export async function getTodayOverview(
             ],
           },
           { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+          { OR: [{ hearingId: null }, { hearing: { proceeding: { archivedAt: null } } }] },
           {
             OR: [
               { deadlineId: null },

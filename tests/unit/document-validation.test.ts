@@ -9,7 +9,9 @@ import { getEnv, validateEnv } from '@/lib/env';
 import type { Actor } from '@/modules/identity/types';
 import {
   SCAN_STATUS_BADGE_CLASSES,
+  getLinkableDocumentScanBadgeClass,
   getScanStatusBadgeClassFromLabel,
+  resolveDeclaredMime,
 } from '@/components/documents/document-ui-helpers';
 import {
   parseJsonMutationBody,
@@ -33,7 +35,10 @@ import {
   documentError,
   documentStatusFromErrorCode,
   evaluateDocumentScanPolicy,
+  finalizeUpload,
+  getScanStatusLabel,
   inspectFileContent,
+  mapLinkableDocumentSummary,
   pinDocumentVersionsForBackup,
   releaseBackupFilePins,
   resolveSafeKeyPath,
@@ -1240,6 +1245,249 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
       } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
       }
+    });
+
+    it('rejects mid-copy truncation in promoteToReady when read returns fewer bytes than st.size (#53)', async () => {
+      const tmpRoot = makeTempStorageRoot();
+      const storage = createLocalDocumentStorage(tmpRoot);
+      const qKey = 'q1/2026/12/truncated.pdf';
+      const rKey = 'v1/2026/12/truncated.pdf';
+      const bytes = buildSyntheticPdf();
+      await storage.writeQuarantineStream(qKey, Readable.from([bytes]), MAX_DOCUMENT_BYTES);
+
+      // Stub fs.promises.open to simulate a file whose stat().size is larger than readable bytes
+      const realOpen = fs.promises.open.bind(fs.promises);
+      let hooked = false;
+      const origOpen = fs.promises.open;
+      fs.promises.open = (async (filePath: fs.PathLike, flags?: string | number, mode?: fs.Mode) => {
+        const handle = await realOpen(filePath, flags, mode);
+        if (!hooked && String(filePath).includes('quarantine')) {
+          hooked = true;
+          const origRead = handle.read.bind(handle);
+          let readCount = 0;
+          handle.stat = (async () =>
+            ({
+              isFile: () => true,
+              size: bytes.byteLength + 128,
+            }) as fs.Stats) as typeof handle.stat;
+          handle.read = (async (
+            buffer: Buffer,
+            offset: number,
+            length: number,
+            position: number | null
+          ) => {
+            if (readCount === 0) {
+              readCount++;
+              return origRead(buffer, offset, Math.min(length, bytes.byteLength), position);
+            }
+            return { bytesRead: 0, buffer };
+          }) as typeof handle.read;
+        }
+        return handle;
+      }) as typeof fs.promises.open;
+
+      try {
+        await expect(storage.promoteToReady(qKey, rKey)).rejects.toThrow(DocumentValidationError);
+      } finally {
+        fs.promises.open = origOpen;
+      }
+    });
+
+    it('distinguishes concurrent VALIDATING -> FAILED transient errors from ConcurrencyConflictError (#52)', async () => {
+      const actor: Actor = {
+        id: '11111111-1111-4111-8111-111111111111',
+        role: 'OWNER',
+        email: 'owner@example.com',
+        name: 'Owner',
+        sessionId: 'sess-52',
+        twoFactorVerified: true,
+      };
+      const attemptId = '22222222-2222-4222-8222-222222222222';
+      let findCalls = 0;
+      const mockPrisma = {
+        idempotencyRecord: {
+          findUnique: async () => null,
+        },
+        uploadAttempt: {
+          findUnique: async () => {
+            findCalls++;
+            if (findCalls === 1) {
+              return {
+                id: attemptId,
+                createdById: actor.id,
+                matterId: '33333333-3333-4333-8333-333333333333',
+                partyId: null,
+                proceedingId: null,
+                hearingId: null,
+                documentId: null,
+                targetDocumentVersionId: null,
+                expectedDocumentVersion: null,
+                title: 'عقد',
+                documentType: 'CONTRACT',
+                documentDate: null,
+                description: null,
+                originalLocation: null,
+                originalPresent: 'UNKNOWN',
+                sensitivity: 'CONFIDENTIAL',
+                originalFilename: 'contract.pdf',
+                declaredMime: 'application/pdf',
+                expectedSizeBytes: 100,
+                bytesWritten: 100,
+                quarantineKey: 'q/key.pdf',
+                status: 'VALIDATING',
+                failureReason: null,
+                expiresAt: new Date(Date.now() + 60_000),
+                createdAt: new Date(),
+                updatedAt: new Date(),
+              };
+            }
+            return {
+              status: 'FAILED',
+              failureReason: 'تعذر قراءة التخزين مؤقتاً',
+              bytesWritten: 100,
+            };
+          },
+        },
+      } as unknown as PrismaClient;
+
+      const storage = createLocalDocumentStorage(makeTempStorageRoot());
+      await expect(
+        finalizeUpload(
+          actor,
+          { attemptId, idempotencyKey: 'fin-key-52', confirmDuplicate: false },
+          { prismaOverride: mockPrisma, storage }
+        )
+      ).rejects.toThrow('تعذر قراءة التخزين مؤقتاً');
+    });
+
+    it('keeps authorizeDownload document.versions consistent and returns updated inlinePreviewSafe after lazy backfill (#55)', async () => {
+      const tmpRoot = makeTempStorageRoot();
+      const storage = createLocalDocumentStorage(tmpRoot);
+      const pdfBytes = buildSyntheticPdf();
+      const readyKey = 'v1/2026/12/lazy-pdf.pdf';
+      await storage.writeReadyBytes(readyKey, pdfBytes);
+
+      const actor: Actor = {
+        id: '11111111-1111-4111-8111-111111111111',
+        role: 'OWNER',
+        email: 'owner@example.com',
+        name: 'Owner',
+        sessionId: 'sess-55',
+        twoFactorVerified: true,
+      };
+      const docId = '44444444-4444-4444-8444-444444444444';
+      const verId = '55555555-5555-4555-8555-555555555555';
+      const makeVersionRow = () => ({
+        id: verId,
+        documentId: docId,
+        versionNumber: 1,
+        originalFilename: 'lazy.pdf',
+        declaredMime: 'application/pdf',
+        detectedMime: 'application/pdf',
+        sizeBytes: pdfBytes.byteLength,
+        sha256: crypto.createHash('sha256').update(pdfBytes).digest('hex'),
+        objectKey: readyKey,
+        uploadStatus: 'READY',
+        scanStatus: 'NOT_SCANNED_POLICY',
+        scanPolicyCode: ADR_0003_POLICY_CODE,
+        scanPolicyVersion: ADR_0003_POLICY_VERSION,
+        scanCheckedAt: null,
+        scanError: null,
+        inlinePreviewSafe: null as boolean | null,
+        createdAt: new Date(),
+        createdById: actor.id,
+      });
+
+      const mockPrisma = {
+        document: {
+          findUnique: async (args: { include?: { versions?: unknown } }) => {
+            const ver = makeVersionRow();
+            return {
+              id: docId,
+              matterId: null,
+              matter: null,
+              partyId: null,
+              party: null,
+              proceedingId: null,
+              proceeding: null,
+              hearingId: null,
+              hearing: null,
+              title: 'مستند',
+              documentType: 'CONTRACT',
+              documentDate: null,
+              description: null,
+              tags: [],
+              originalLocation: null,
+              originalPresent: 'UNKNOWN',
+              sensitivity: 'CONFIDENTIAL',
+              currentVersionId: verId,
+              currentVersion: ver,
+              ...(args.include?.versions ? { versions: [ver] } : {}),
+              archivedAt: null,
+              version: 1,
+              createdAt: new Date(),
+              updatedAt: new Date(),
+              createdById: actor.id,
+              updatedById: actor.id,
+            };
+          },
+        },
+        documentVersion: {
+          updateMany: async () => ({ count: 1 }),
+        },
+        auditEvent: {
+          create: async () => ({ id: 'audit-1' }),
+        },
+      } as unknown as PrismaClient;
+
+      const resWithVersion = await authorizeDownload(actor, docId, verId, {
+        disposition: 'inline',
+        prismaOverride: mockPrisma,
+        storage,
+      });
+      expect(resWithVersion.document.versions).toBeUndefined();
+      expect(resWithVersion.version.inlinePreviewSafe).toBe(true);
+      expect(resWithVersion.document.currentVersion?.inlinePreviewSafe).toBe(true);
+      await resWithVersion.close?.();
+
+      const resWithoutVersion = await authorizeDownload(actor, docId, undefined, {
+        disposition: 'inline',
+        prismaOverride: mockPrisma,
+        storage,
+      });
+      expect(resWithoutVersion.document.versions).toBeUndefined();
+      expect(resWithoutVersion.version.inlinePreviewSafe).toBe(true);
+      await resWithoutVersion.close?.();
+    });
+
+    it('trims file.name and strips MIME parameters in resolveDeclaredMime (#72)', () => {
+      const pdfFile = new File([new Uint8Array([1])], '  contract.PDF  ', {
+        type: 'application/pdf; charset=utf-8',
+      });
+      expect(resolveDeclaredMime(pdfFile)).toBe('application/pdf');
+
+      const fallbackTrimmed = new File([new Uint8Array([1])], '  photo.PNG  ', {
+        type: 'application/octet-stream; name=photo.png',
+      });
+      expect(resolveDeclaredMime(fallbackTrimmed)).toBe('image/png');
+    });
+
+    it('does not misrepresent missing or unready scanStatus in DTO/UI helpers (#73)', () => {
+      expect(getScanStatusLabel(null)).toBe('غير جاهز');
+      expect(getScanStatusLabel(undefined)).toBe('غير جاهز');
+      expect(getScanStatusLabel('NOT_SCANNED_POLICY')).toBe(UNSCANNED_POLICY_NOTICE_AR);
+
+      const unreadySummary = mapLinkableDocumentSummary({
+        id: 'doc-1',
+        title: 'مستند غير جاهز',
+        documentType: 'OTHER',
+        currentVersionId: null,
+        currentVersion: null,
+      });
+      expect(unreadySummary?.scanStatus).toBeNull();
+      expect(unreadySummary?.scanStatusLabel).toBe('غير جاهز');
+      expect(getLinkableDocumentScanBadgeClass(unreadySummary)).toBe(SCAN_STATUS_BADGE_CLASSES.INFECTED);
+      expect(getScanStatusBadgeClassFromLabel('حالة غير معروفة')).toBe(SCAN_STATUS_BADGE_CLASSES.PENDING);
     });
   });
 });

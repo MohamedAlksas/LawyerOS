@@ -2115,6 +2115,13 @@ export async function approveFeeAgreement(
         throw new FinanceValidationError('الموكل المحدد مؤرشف ولا يمكن اعتماد اتفاق أتعاب له.');
       }
 
+      if (ag.charging_method === 'FIXED' && input.installments && input.installments.length > 1) {
+        throw new FinanceValidationError(
+          'الاتفاق الثابت لا يقبل تقسيمه إلى أكثر من قسط واحد؛ اختر طريقة الأقساط إذا أردت دفعات متعددة.',
+          { installments: 'الاتفاق الثابت يقبل دفعة واحدة فقط' }
+        );
+      }
+
       const agreementTotal = BigInt(ag.total_amount_piastres);
       const installmentPlan =
         input.installments && input.installments.length > 0
@@ -3138,6 +3145,8 @@ async function postFeePaymentInternal(
             installmentNumber: 0,
             description: ol.line_description ?? ol.tx_description,
             amountPiastres: requested.toString(),
+            targetKind: 'OPENING_RECEIVABLE',
+            openingReceivableLineId: ol.id,
           });
         }
       }
@@ -4342,6 +4351,8 @@ async function postExpenseReimbursementInternal(
             expenseId: ol.id,
             description: ol.line_description ?? ol.tx_description,
             amountPiastres: requested.toString(),
+            targetKind: 'OPENING_RECEIVABLE',
+            openingReceivableLineId: ol.id,
           });
         }
       }
@@ -6531,6 +6542,13 @@ export async function listFinanceOverview(
           throw new NotFoundError('الموكل المطلوب غير موجود.');
         }
         if (params.matterId) {
+          const existingMatter = await tx.matter.findUnique({
+            where: { id: params.matterId },
+            select: { id: true },
+          });
+          if (!existingMatter) {
+            throw new NotFoundError('ملف القضية المطلوب غير موجود.');
+          }
           const clientLink = await tx.matterParty.findUnique({
             where: {
               matterId_partyId_role: {
@@ -6560,6 +6578,18 @@ export async function listFinanceOverview(
         params.matterId && !params.partyId
           ? await computeMatterFinanceSummaryInternal(tx, params.matterId, canReadDocuments)
           : null;
+
+      let selectedMatterArchived = Boolean(
+        selectedMatterSummary &&
+          (selectedMatterSummary.matterArchived || selectedMatterSummary.matterStatus === 'ARCHIVED')
+      );
+      if (params.matterId && !selectedMatterSummary) {
+        const mRow = await tx.matter.findUnique({
+          where: { id: params.matterId },
+          select: { archivedAt: true, status: true },
+        });
+        selectedMatterArchived = Boolean(mRow && (mRow.archivedAt !== null || mRow.status === 'ARCHIVED'));
+      }
 
       let totals: FinanceOverviewDTO['totals'];
       if (selectedMatterSummary && partyClientMatterPartyIds === undefined) {
@@ -7351,6 +7381,7 @@ export async function listFinanceOverview(
         openingReceivableLines,
         recentTransactions,
         selectedMatterSummary,
+        selectedMatterArchived,
         page: effectivePage,
         limit: params.limit,
         totalAgreements,
@@ -8172,6 +8203,31 @@ export async function getTransactionReversalPreview(
         );
       }
 
+      let affectedMatters: ReversalPreviewDTO['affectedMatters'];
+      if (distinctMatterIds.length > 1) {
+        const matterMetaRows = await tx.matter.findMany({
+          where: { id: { in: distinctMatterIds } },
+          select: { id: true, fileCode: true, title: true },
+        });
+        const metaById = new Map(matterMetaRows.map((m) => [m.id, m]));
+        const amtByMatter = new Map<string, bigint>();
+        for (const ol of orig.lines) {
+          if (!ol.matterId || ol.account.type === 'CASH_CLEARING' || ol.account.type === 'OPENING_BRIDGE') {
+            continue;
+          }
+          amtByMatter.set(ol.matterId, (amtByMatter.get(ol.matterId) ?? 0n) + ol.amountPiastres);
+        }
+        affectedMatters = distinctMatterIds.map((mId) => {
+          const meta = metaById.get(mId);
+          return {
+            matterId: mId,
+            fileCode: meta?.fileCode ?? mId.slice(0, 8),
+            title: meta?.title ?? 'ملف قضية',
+            amountPiastres: (amtByMatter.get(mId) ?? 0n).toString(),
+          };
+        });
+      }
+
       return {
         transactionId: orig.id,
         canReverse: blockers.length === 0,
@@ -8192,6 +8248,7 @@ export async function getTransactionReversalPreview(
         effectSummaryAr: effectParts.join(' '),
         beforeBalances,
         afterBalances,
+        ...(affectedMatters ? { affectedMatters } : {}),
       };
     },
     { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }
@@ -8857,10 +8914,18 @@ export async function getTransactionRefundPreview(
           : null;
       const defaultPayee = activeDefaultPayer ?? activeDefaultClient ?? null;
 
+      const isScopedPreview = Boolean(scopeMatterId || scopePartyId);
       const effectiveOriginalAmountPiastres =
-        orig.kind === 'OPENING_BALANCE' && candidateLines.length > 0
+        (isScopedPreview || orig.kind === 'OPENING_BALANCE') && candidateLines.length > 0
           ? candidateLines.reduce((acc, l) => acc + l.amountPiastres, 0n).toString()
-          : orig.totalAmountPiastres.toString();
+          : isScopedPreview
+            ? '0'
+            : orig.totalAmountPiastres.toString();
+
+      const effectiveAlreadyRefundedPiastres =
+        isScopedPreview || orig.kind === 'OPENING_BALANCE'
+          ? candidateLines.reduce((acc, l) => acc + (lineRefundedMap.get(l.id) ?? 0n), 0n).toString()
+          : alreadyRefunded.toString();
 
       return {
         transactionId: orig.id,
@@ -8871,7 +8936,7 @@ export async function getTransactionRefundPreview(
         originalDate: formatUtcDateToIsoDate(orig.transactionDate) ?? '',
         originalDescription: orig.description,
         originalAmountPiastres: effectiveOriginalAmountPiastres,
-        alreadyRefundedPiastres: alreadyRefunded.toString(),
+        alreadyRefundedPiastres: effectiveAlreadyRefundedPiastres,
         refundableRemainingPiastres: refundableRemaining.toString(),
         maxSingleRefundPiastres: (canRefund ? maxSingleRefund : 0n).toString(),
         currency: EGP_CURRENCY,

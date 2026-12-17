@@ -496,19 +496,38 @@ export async function createReferenceItem(
         let createdDTO: ReferenceItemDTO;
 
         if (input.type === 'COURT') {
-          const item = await tx.court.create({
-            data: {
-              name: trimmedName,
-              nameNormalized,
-              code: normalizedCode,
-              circuitTypes: deduplicateCircuitTypes(input.circuitTypes),
-              notes: input.notes?.trim() || null,
-              isActive: true,
-              version: 1,
-              createdById: actor.id,
-              updatedById: actor.id,
-            },
+          const dupCourt = await tx.court.findFirst({
+            where: { nameNormalized },
+            select: { id: true },
           });
+          if (dupCourt) {
+            throw new ReferenceValidationError('توجد محكمة مسجلة بنفس الاسم مسبقاً.', {
+              name: 'الاسم مستخدم مسبقاً',
+            });
+          }
+          let item;
+          try {
+            item = await tx.court.create({
+              data: {
+                name: trimmedName,
+                nameNormalized,
+                code: normalizedCode,
+                circuitTypes: deduplicateCircuitTypes(input.circuitTypes),
+                notes: input.notes?.trim() || null,
+                isActive: true,
+                version: 1,
+                createdById: actor.id,
+                updatedById: actor.id,
+              },
+            });
+          } catch (err) {
+            if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+              throw new ReferenceValidationError('توجد محكمة مسجلة بنفس الاسم مسبقاً.', {
+                name: 'الاسم مستخدم مسبقاً',
+              });
+            }
+            throw err;
+          }
           createdDTO = {
             id: item.id,
             type: 'COURT',
@@ -522,18 +541,37 @@ export async function createReferenceItem(
             updatedAt: item.updatedAt.toISOString(),
           };
         } else if (input.type === 'PRACTICE_AREA') {
-          const item = await tx.practiceArea.create({
-            data: {
-              name: trimmedName,
-              nameNormalized,
-              code: normalizedCode,
-              notes: input.notes?.trim() || null,
-              isActive: true,
-              version: 1,
-              createdById: actor.id,
-              updatedById: actor.id,
-            },
+          const dupArea = await tx.practiceArea.findFirst({
+            where: { nameNormalized },
+            select: { id: true },
           });
+          if (dupArea) {
+            throw new ReferenceValidationError('يوجد تصنيف عمل مسجل بنفس الاسم مسبقاً.', {
+              name: 'الاسم مستخدم مسبقاً',
+            });
+          }
+          let item;
+          try {
+            item = await tx.practiceArea.create({
+              data: {
+                name: trimmedName,
+                nameNormalized,
+                code: normalizedCode,
+                notes: input.notes?.trim() || null,
+                isActive: true,
+                version: 1,
+                createdById: actor.id,
+                updatedById: actor.id,
+              },
+            });
+          } catch (err) {
+            if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+              throw new ReferenceValidationError('يوجد تصنيف عمل مسجل بنفس الاسم مسبقاً.', {
+                name: 'الاسم مستخدم مسبقاً',
+              });
+            }
+            throw err;
+          }
           createdDTO = {
             id: item.id,
             type: 'PRACTICE_AREA',
@@ -546,18 +584,37 @@ export async function createReferenceItem(
             updatedAt: item.updatedAt.toISOString(),
           };
         } else if (input.type === 'STORAGE_LOCATION') {
-          const item = await tx.storageLocation.create({
-            data: {
-              name: trimmedName,
-              nameNormalized,
-              code: normalizedCode,
-              notes: input.notes?.trim() || null,
-              isActive: true,
-              version: 1,
-              createdById: actor.id,
-              updatedById: actor.id,
-            },
+          const dupLoc = await tx.storageLocation.findFirst({
+            where: { nameNormalized },
+            select: { id: true },
           });
+          if (dupLoc) {
+            throw new ReferenceValidationError('يوجد مكان حفظ مسجل بنفس الاسم مسبقاً.', {
+              name: 'الاسم مستخدم مسبقاً',
+            });
+          }
+          let item;
+          try {
+            item = await tx.storageLocation.create({
+              data: {
+                name: trimmedName,
+                nameNormalized,
+                code: normalizedCode,
+                notes: input.notes?.trim() || null,
+                isActive: true,
+                version: 1,
+                createdById: actor.id,
+                updatedById: actor.id,
+              },
+            });
+          } catch (err) {
+            if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+              throw new ReferenceValidationError('يوجد مكان حفظ مسجل بنفس الاسم مسبقاً.', {
+                name: 'الاسم مستخدم مسبقاً',
+              });
+            }
+            throw err;
+          }
           createdDTO = {
             id: item.id,
             type: 'STORAGE_LOCATION',
@@ -690,19 +747,38 @@ export async function updateReferenceItem(
           `;
           if (!existing) throw new NotFoundError('المحكمة غير موجودة.');
           if (existing.version !== input.expectedVersion) throw new ConcurrencyConflictError();
-
-          const item = await tx.court.update({
-            where: { id: input.id },
-            data: {
-              name: trimmedName,
-              nameNormalized,
-              ...optionalFields,
-              circuitTypes: input.circuitTypes !== undefined ? deduplicateCircuitTypes(input.circuitTypes) : undefined,
-              isActive: input.isActive,
-              version: existing.version + 1,
-              updatedById: actor.id,
-            },
+          const dupCourt = await tx.court.findFirst({
+            where: { nameNormalized, id: { not: input.id } },
+            select: { id: true },
           });
+          if (dupCourt) {
+            throw new ReferenceValidationError('توجد محكمة أخرى مسجلة بنفس الاسم.', {
+              name: 'الاسم مستخدم مسبقاً',
+            });
+          }
+
+          let item;
+          try {
+            item = await tx.court.update({
+              where: { id: input.id },
+              data: {
+                name: trimmedName,
+                nameNormalized,
+                ...optionalFields,
+                circuitTypes: input.circuitTypes !== undefined ? deduplicateCircuitTypes(input.circuitTypes) : undefined,
+                isActive: input.isActive,
+                version: existing.version + 1,
+                updatedById: actor.id,
+              },
+            });
+          } catch (err) {
+            if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+              throw new ReferenceValidationError('توجد محكمة أخرى مسجلة بنفس الاسم.', {
+                name: 'الاسم مستخدم مسبقاً',
+              });
+            }
+            throw err;
+          }
           updatedDTO = {
             id: item.id,
             type: 'COURT',
@@ -721,18 +797,37 @@ export async function updateReferenceItem(
           `;
           if (!existing) throw new NotFoundError('تصنيف العمل غير موجود.');
           if (existing.version !== input.expectedVersion) throw new ConcurrencyConflictError();
-
-          const item = await tx.practiceArea.update({
-            where: { id: input.id },
-            data: {
-              name: trimmedName,
-              nameNormalized,
-              ...optionalFields,
-              isActive: input.isActive,
-              version: existing.version + 1,
-              updatedById: actor.id,
-            },
+          const dupArea = await tx.practiceArea.findFirst({
+            where: { nameNormalized, id: { not: input.id } },
+            select: { id: true },
           });
+          if (dupArea) {
+            throw new ReferenceValidationError('يوجد تصنيف عمل آخر مسجل بنفس الاسم.', {
+              name: 'الاسم مستخدم مسبقاً',
+            });
+          }
+
+          let item;
+          try {
+            item = await tx.practiceArea.update({
+              where: { id: input.id },
+              data: {
+                name: trimmedName,
+                nameNormalized,
+                ...optionalFields,
+                isActive: input.isActive,
+                version: existing.version + 1,
+                updatedById: actor.id,
+              },
+            });
+          } catch (err) {
+            if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+              throw new ReferenceValidationError('يوجد تصنيف عمل آخر مسجل بنفس الاسم.', {
+                name: 'الاسم مستخدم مسبقاً',
+              });
+            }
+            throw err;
+          }
           updatedDTO = {
             id: item.id,
             type: 'PRACTICE_AREA',
@@ -750,18 +845,37 @@ export async function updateReferenceItem(
           `;
           if (!existing) throw new NotFoundError('مكان الحفظ غير موجود.');
           if (existing.version !== input.expectedVersion) throw new ConcurrencyConflictError();
-
-          const item = await tx.storageLocation.update({
-            where: { id: input.id },
-            data: {
-              name: trimmedName,
-              nameNormalized,
-              ...optionalFields,
-              isActive: input.isActive,
-              version: existing.version + 1,
-              updatedById: actor.id,
-            },
+          const dupLoc = await tx.storageLocation.findFirst({
+            where: { nameNormalized, id: { not: input.id } },
+            select: { id: true },
           });
+          if (dupLoc) {
+            throw new ReferenceValidationError('يوجد مكان حفظ آخر مسجل بنفس الاسم.', {
+              name: 'الاسم مستخدم مسبقاً',
+            });
+          }
+
+          let item;
+          try {
+            item = await tx.storageLocation.update({
+              where: { id: input.id },
+              data: {
+                name: trimmedName,
+                nameNormalized,
+                ...optionalFields,
+                isActive: input.isActive,
+                version: existing.version + 1,
+                updatedById: actor.id,
+              },
+            });
+          } catch (err) {
+            if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+              throw new ReferenceValidationError('يوجد مكان حفظ آخر مسجل بنفس الاسم.', {
+                name: 'الاسم مستخدم مسبقاً',
+              });
+            }
+            throw err;
+          }
           updatedDTO = {
             id: item.id,
             type: 'STORAGE_LOCATION',

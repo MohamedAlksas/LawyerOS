@@ -79,7 +79,7 @@ function parsePreviousKeysEnv(raw: string | undefined): Record<string, string> {
   }
 
   const trimmed = raw.trim();
-  const parsedMap: Record<string, string> = {};
+  const parsedMap: Record<string, string> = Object.create(null);
 
   if (trimmed.startsWith('{')) {
     let json: unknown;

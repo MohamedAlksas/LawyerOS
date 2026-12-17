@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { isWorkerDispatchDisabled, redactErrorMessage, validateStartupEnv } from '@/lib/env';
+import { cleanupExpiredUploadAttempts, reconcileAndCleanupDocumentStorage } from '@/modules/documents/document-service';
 import { cleanupExpiredExports, runExportWorkerTick } from '@/modules/operations/export-service';
+import { cleanupExpiredImportStaging } from '@/modules/operations/import-service';
 import { runReminderWorkerTick } from './reminder-worker';
 
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
@@ -78,6 +80,9 @@ async function main() {
     `[ReminderWorker] starting workerId=${workerId} intervalMs=${intervalMs} restoreMode=${restoreMode}\n`
   );
 
+  let lastDocReconcileAt = 0;
+  const DOC_RECONCILE_INTERVAL_MS = 60 * 60_000;
+
   const executeTick = async () => {
     try {
       const result = await runReminderWorkerTick({
@@ -88,22 +93,6 @@ async function main() {
         process.stdout.write(
           `[ReminderWorker] tick workerId=${workerId} restoreMode=${result.restoreMode} claimed=${result.claimedCount} delivered=${result.deliveredCount} cancelled=${result.cancelledCount} failed=${result.failedCount}\n`
         );
-      }
-      if (!stopping) {
-        const exportResult = await runExportWorkerTick({ workerId });
-        if (exportResult.claimedCount > 0 || exportResult.failedCount > 0) {
-          process.stdout.write(
-            `[ExportWorker] tick claimed=${exportResult.claimedCount} succeeded=${exportResult.succeededCount} failed=${exportResult.failedCount}\n`
-          );
-        }
-        if (!stopping) {
-          const cleanupResult = await cleanupExpiredExports();
-          if (cleanupResult.expiredCount > 0 || cleanupResult.deletedFilesCount > 0) {
-            process.stdout.write(
-              `[ExportCleanup] expired=${cleanupResult.expiredCount} deletedFiles=${cleanupResult.deletedFilesCount} sweptTemp=${cleanupResult.sweptTempCount}\n`
-            );
-          }
-        }
       }
     } catch (error) {
       const redacted = redactErrorMessage(error);
@@ -131,6 +120,78 @@ async function main() {
         });
       } catch {
         // Best-effort heartbeat error recording
+      }
+    }
+
+    if (stopping) return;
+
+    try {
+      const exportResult = await runExportWorkerTick({
+        workerId,
+        shouldStop: () => stopping,
+      });
+      if (exportResult.claimedCount > 0 || exportResult.failedCount > 0) {
+        process.stdout.write(
+          `[ExportWorker] tick claimed=${exportResult.claimedCount} succeeded=${exportResult.succeededCount} failed=${exportResult.failedCount}\n`
+        );
+      }
+    } catch (error) {
+      process.stderr.write(`[ExportWorker] tick error: ${redactErrorMessage(error)}\n`);
+    }
+
+    if (stopping) return;
+
+    try {
+      const cleanupResult = await cleanupExpiredExports();
+      if (cleanupResult.expiredCount > 0 || cleanupResult.deletedFilesCount > 0) {
+        process.stdout.write(
+          `[ExportCleanup] expired=${cleanupResult.expiredCount} deletedFiles=${cleanupResult.deletedFilesCount} sweptTemp=${cleanupResult.sweptTempCount}\n`
+        );
+      }
+    } catch (error) {
+      process.stderr.write(`[ExportCleanup] tick error: ${redactErrorMessage(error)}\n`);
+    }
+
+    if (stopping) return;
+
+    try {
+      const importCleanup = await cleanupExpiredImportStaging();
+      if (
+        importCleanup.expiredBatchesCount > 0 ||
+        importCleanup.cleanedBatchesCount > 0 ||
+        importCleanup.deletedFilesCount > 0 ||
+        importCleanup.sweptTempCount > 0
+      ) {
+        process.stdout.write(
+          `[ImportCleanup] expiredBatches=${importCleanup.expiredBatchesCount} cleanedBatches=${importCleanup.cleanedBatchesCount} deletedFiles=${importCleanup.deletedFilesCount} sweptTemp=${importCleanup.sweptTempCount}\n`
+        );
+      }
+    } catch (error) {
+      process.stderr.write(`[ImportCleanup] tick error: ${redactErrorMessage(error)}\n`);
+    }
+
+    if (stopping) return;
+
+    try {
+      const uploadCleanup = await cleanupExpiredUploadAttempts();
+      if (uploadCleanup.expiredAttemptCount > 0 || uploadCleanup.deletedQuarantineCount > 0) {
+        process.stdout.write(
+          `[DocumentUploadCleanup] expired=${uploadCleanup.expiredAttemptCount} deletedQuarantine=${uploadCleanup.deletedQuarantineCount}\n`
+        );
+      }
+    } catch (error) {
+      process.stderr.write(`[DocumentUploadCleanup] tick error: ${redactErrorMessage(error)}\n`);
+    }
+
+    if (stopping) return;
+
+    const nowMs = Date.now();
+    if (nowMs - lastDocReconcileAt >= DOC_RECONCILE_INTERVAL_MS) {
+      lastDocReconcileAt = nowMs;
+      try {
+        await reconcileAndCleanupDocumentStorage();
+      } catch (error) {
+        process.stderr.write(`[DocumentReconcile] tick error: ${redactErrorMessage(error)}\n`);
       }
     }
   };

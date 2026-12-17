@@ -1502,11 +1502,15 @@ export interface ReceiptHeaderSnapshot {
     installmentNumber: number;
     description: string;
     amountPiastres: string;
+    targetKind?: 'FEE_CHARGE' | 'OPENING_RECEIVABLE';
+    openingReceivableLineId?: string;
   }>;
   expenseAllocations?: Array<{
     expenseId: string;
     description: string;
     amountPiastres: string;
+    targetKind?: 'EXPENSE' | 'OPENING_RECEIVABLE';
+    openingReceivableLineId?: string;
   }>;
   distributions?: Array<{
     targetKind: 'FEE_CHARGE' | 'OPENING_FEE_LINE' | 'EXPENSE' | 'OPENING_EXPENSE_LINE' | 'CLIENT_ADVANCE';
@@ -1686,6 +1690,7 @@ export interface FinanceOverviewDTO {
   openingReceivableLines: OpeningReceivableLineDTO[];
   recentTransactions: TransactionDTO[];
   selectedMatterSummary: MatterFinanceSummaryDTO | null;
+  selectedMatterArchived?: boolean;
   page: number;
   limit: number;
   totalAgreements: number;
@@ -1735,6 +1740,12 @@ export interface ReversalPreviewDTO {
   effectSummaryAr: string;
   beforeBalances: FinanceBalanceBreakdown | null;
   afterBalances: FinanceBalanceBreakdown | null;
+  affectedMatters?: Array<{
+    matterId: string;
+    fileCode: string;
+    title: string;
+    amountPiastres: string;
+  }>;
 }
 
 export interface ReverseTransactionResult {

@@ -33,7 +33,7 @@ export function normalizeArabicDigits(input: string): string {
  */
 export function normalizeArabicText(input: string): string {
   if (!input) return '';
-  return stripBidiMarks(normalizeArabicDigits(input))
+  return stripBidiMarks(normalizeArabicDigits(input.normalize('NFKC')))
     .replace(/[\u064B-\u065F\u0670]/g, '') // Tashkeel
     .replace(/\u0640/g, '')                 // Tatweel
     .replace(/[أإآٱ]/g, 'ا')                 // Alef variants

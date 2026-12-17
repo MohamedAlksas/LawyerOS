@@ -199,21 +199,21 @@ export function getScanStatusBadgeClassFromLabel(label: string): string {
   if (trimmed === UNSCANNED_POLICY_NOTICE_AR || trimmed.includes('لم يُفحص')) {
     return SCAN_STATUS_BADGE_CLASSES.NOT_SCANNED_POLICY;
   }
-  return SCAN_STATUS_BADGE_CLASSES.NOT_SCANNED_POLICY;
+  return SCAN_STATUS_BADGE_CLASSES.PENDING;
 }
 
 export function getLinkableDocumentScanBadgeClass(doc?: {
-  scanStatus?: DocumentScanStatus;
+  scanStatus?: DocumentScanStatus | null;
   scanStatusLabel?: string;
 } | null): string {
-  if (!doc) return SCAN_STATUS_BADGE_CLASSES.NOT_SCANNED_POLICY;
+  if (!doc) return SCAN_STATUS_BADGE_CLASSES.PENDING;
   if (doc.scanStatus && doc.scanStatus in SCAN_STATUS_BADGE_CLASSES) {
     return SCAN_STATUS_BADGE_CLASSES[doc.scanStatus];
   }
   if (doc.scanStatusLabel) {
     return getScanStatusBadgeClassFromLabel(doc.scanStatusLabel);
   }
-  return SCAN_STATUS_BADGE_CLASSES.NOT_SCANNED_POLICY;
+  return SCAN_STATUS_BADGE_CLASSES.PENDING;
 }
 
 export function formatFileSizeArabic(bytes: number): string {
@@ -244,11 +244,11 @@ const LEGACY_MIME_ALIASES: Record<string, string> = {
 };
 
 export function resolveDeclaredMime(file: File): string {
-  const explicit = file.type?.trim().toLowerCase();
+  const explicit = file.type?.split(';')[0]?.trim().toLowerCase();
   if (explicit && explicit !== 'application/octet-stream') {
     return LEGACY_MIME_ALIASES[explicit] ?? explicit;
   }
-  const lower = file.name.toLowerCase();
+  const lower = file.name.trim().toLowerCase();
   if (lower.endsWith('.pdf')) return 'application/pdf';
   if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
   if (lower.endsWith('.png')) return 'image/png';

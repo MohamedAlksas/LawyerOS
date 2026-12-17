@@ -647,7 +647,8 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
         let offset = 0;
         let totalCopied = 0;
         while (offset < st.size) {
-          const { bytesRead } = await srcHandle.read(chunkBuf, 0, chunkBuf.byteLength, offset);
+          const toRead = Math.min(chunkBuf.byteLength, st.size - offset);
+          const { bytesRead } = await srcHandle.read(chunkBuf, 0, toRead, offset);
           if (bytesRead <= 0) break;
           await writeAll(handle, chunkBuf.subarray(0, bytesRead));
           offset += bytesRead;
@@ -655,6 +656,9 @@ export function createLocalDocumentStorage(overrideRoot?: string): DocumentStora
         }
         if (totalCopied <= 0) {
           throw new DocumentValidationError('ملف الحجر غير صالح أو فارغ.');
+        }
+        if (totalCopied !== st.size) {
+          throw new DocumentValidationError('تعذر إكمال نسخ ملف الحجر بالكامل (بيانات الملف غير مكتملة).');
         }
 
         await handle.sync();

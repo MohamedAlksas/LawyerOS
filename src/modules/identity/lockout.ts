@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
 
 export const ACCOUNT_MAX_FAILED_ATTEMPTS = 5;
@@ -56,12 +57,12 @@ export async function isTwoFactorLocked(userId: string): Promise<boolean> {
 }
 
 export async function recordAccountAuthFailure(
-  userId: string
+  userId: string,
+  tx?: Prisma.TransactionClient
 ): Promise<{ hasRecord: boolean; locked: boolean; remainingAttempts: number }> {
-  const prisma = getPrismaClient();
   const identifier = getLockoutIdentifier(userId);
-  return prisma.$transaction(async (tx) => {
-    const rows = await tx.$queryRaw<Array<{ id: string }>>`
+  const execute = async (client: Prisma.TransactionClient) => {
+    const rows = await client.$queryRaw<Array<{ id: string }>>`
       SELECT id
       FROM "user"
       WHERE id = ${userId}
@@ -71,7 +72,7 @@ export async function recordAccountAuthFailure(
       return { hasRecord: false, locked: false, remainingAttempts: ACCOUNT_MAX_FAILED_ATTEMPTS };
     }
 
-    const existing = await tx.verification.findFirst({
+    const existing = await client.verification.findFirst({
       where: { identifier },
       orderBy: { updatedAt: 'desc' },
       select: { id: true, value: true, expiresAt: true },
@@ -94,12 +95,12 @@ export async function recordAccountAuthFailure(
     const expiresAt = lockUntil ?? new Date(now.getTime() + PASSWORD_LOCKOUT_RETENTION_MS);
 
     if (existing) {
-      await tx.verification.update({
+      await client.verification.update({
         where: { id: existing.id },
         data: { value: serialized, expiresAt },
       });
     } else {
-      await tx.verification.create({
+      await client.verification.create({
         data: {
           id: randomUUID(),
           identifier,
@@ -114,22 +115,37 @@ export async function recordAccountAuthFailure(
       locked: shouldLock,
       remainingAttempts: Math.max(0, ACCOUNT_MAX_FAILED_ATTEMPTS - newCount),
     };
-  });
+  };
+
+  if (tx) {
+    return execute(tx);
+  }
+  const prisma = getPrismaClient();
+  return prisma.$transaction(execute);
 }
 
-export async function resetAccountAuthFailure(userId: string): Promise<void> {
-  const prisma = getPrismaClient();
-  await prisma.$transaction(async (tx) => {
-    await tx.$queryRaw<Array<{ id: string }>>`
+export async function resetAccountAuthFailure(
+  userId: string,
+  tx?: Prisma.TransactionClient
+): Promise<void> {
+  const execute = async (client: Prisma.TransactionClient) => {
+    await client.$queryRaw<Array<{ id: string }>>`
       SELECT id
       FROM "user"
       WHERE id = ${userId}
       FOR UPDATE
     `;
-    await tx.verification.deleteMany({
+    await client.verification.deleteMany({
       where: { identifier: getLockoutIdentifier(userId) },
     });
-  });
+  };
+
+  if (tx) {
+    await execute(tx);
+    return;
+  }
+  const prisma = getPrismaClient();
+  await prisma.$transaction(execute);
 }
 
 const userAuthSerializationQueues = new Map<string, Promise<unknown>>();

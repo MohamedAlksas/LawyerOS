@@ -1,5 +1,7 @@
 'use client';
 
+import { toLocalizedErrorMessage } from '@/lib/localized-error';
+
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useIsomorphicLayoutEffect } from '@/lib/use-isomorphic-layout-effect';
 import { useRouter } from 'next/navigation';
@@ -460,9 +462,10 @@ export function ReferenceSettingsClient({
       setReconcilePreview(res.data);
     } catch (err: unknown) {
       setOfficeError(
-        err instanceof Error
-          ? err.message
-          : 'تعذر الاتصال بالخادم لجلب أحدث البيانات. تم الاحتفاظ بمسودتك.'
+        toLocalizedErrorMessage(
+          err,
+          'تعذر الاتصال بالخادم لجلب أحدث البيانات. تم الاحتفاظ بمسودتك.'
+        )
       );
     } finally {
       setIsReconcilingOffice(false);
@@ -746,9 +749,10 @@ export function ReferenceSettingsClient({
       setEditReconcilePreview(latest);
     } catch (err: unknown) {
       setEditItemError(
-        err instanceof Error
-          ? err.message
-          : 'تعذر الاتصال بالخادم لجلب أحدث البيانات. تم الاحتفاظ بمسودتك.'
+        toLocalizedErrorMessage(
+          err,
+          'تعذر الاتصال بالخادم لجلب أحدث البيانات. تم الاحتفاظ بمسودتك.'
+        )
       );
     } finally {
       setIsReconcilingEditItem(false);
@@ -1340,7 +1344,7 @@ export function ReferenceSettingsClient({
                   <input
                     id="office-tax-input"
                     type="text"
-                    dir="ltr"
+                    dir="auto"
                     value={taxNumber}
                     onChange={(e) => setTaxNumber(e.target.value)}
                     placeholder="الرقم الضريبي"
@@ -1669,7 +1673,7 @@ export function ReferenceSettingsClient({
                   <input
                     id="reference-item-code-input"
                     type="text"
-                    dir="ltr"
+                    dir="auto"
                     value={newItemCode}
                     onChange={(e) => {
                       setNewItemCode(e.target.value);
@@ -2061,9 +2065,10 @@ export function ReferenceSettingsClient({
               <div className="flex justify-end gap-2 pt-3 border-t border-[#E8EEF1]">
                 <button
                   type="button"
+                  disabled={isSavingEditItem || editItemPending}
                   onClick={handleCloseEditModal}
                   data-testid="modal-cancel-button"
-                  className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
                 >
                   إلغاء
                 </button>

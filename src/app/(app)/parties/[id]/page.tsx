@@ -9,6 +9,7 @@ import { listPartyLinkableDocuments } from '@/modules/documents/document-service
 import { getPartyMatterAssociations } from '@/modules/matters/matter-service';
 import type { PartyMatterAssociationsResult } from '@/modules/matters/matter-types';
 import { getClientProfile, NotFoundError } from '@/modules/parties/service';
+import { ValidationError } from '@/modules/parties/validation';
 import type { LinkableDocumentSummary } from '@/modules/parties/types';
 import { PartyProfileClient } from '@/components/parties/party-profile-client';
 import { EmptyStateContainer } from '@/components/presentation-state';
@@ -21,7 +22,7 @@ interface PartyDetailPageProps {
 
 export const metadata = { title: 'ملف الطرف — LawOffice OS' };
 
-const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
 export default async function PartyDetailPage({ params }: PartyDetailPageProps) {
   const { id } = await params;
@@ -51,6 +52,9 @@ export default async function PartyDetailPage({ params }: PartyDetailPageProps) 
   try {
     party = await getClientProfile(actor, id);
   } catch (error) {
+    if (error instanceof ValidationError) {
+      notFound();
+    }
     if (error instanceof NotFoundError) {
       return (
         <div className="max-w-3xl mx-auto py-12">

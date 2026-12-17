@@ -40,7 +40,7 @@ export function SessionExpiredAlert() {
     <div
       role="alert"
       data-testid="session-expired-alert"
-      style={{ top: 'calc(var(--shell-top-height, 0px) + 1rem)' }}
+      style={{ top: 'calc(max(var(--shell-top-height, 0px), var(--connectivity-banner-height, 0px)) + 1rem)' }}
       className="fixed inset-x-4 max-w-md mx-auto z-50 p-3.5 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] shadow-md flex items-center justify-between gap-2 text-sm font-semibold"
     >
       <span>انتهت الجلسة. يرجى تسجيل الدخول مرة أخرى.</span>

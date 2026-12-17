@@ -344,7 +344,9 @@ export function FinanceWorkspace({
       : null;
   const scopedSummary = scopedPartyId ? null : summary;
   const effectiveReadOnly =
-    isReadOnly || Boolean(summary?.matterArchived || summary?.matterStatus === 'ARCHIVED');
+    isReadOnly ||
+    Boolean(overview.selectedMatterArchived) ||
+    Boolean(summary?.matterArchived || summary?.matterStatus === 'ARCHIVED');
 
   const hasUnsavedInput = Boolean(
     (showDraftForm &&
@@ -414,7 +416,8 @@ export function FinanceWorkspace({
     activeStatementClientId: string | null = loadedStatement?.scope.clientMatterPartyId ?? null,
     pageNumber: number = overview.page,
     statementPartyOverride?: string | null,
-    partyScopeOverride?: string
+    partyScopeOverride?: string,
+    refreshStatement: boolean = true
   ): Promise<FinanceOverviewDTO | null> => {
     overviewAbortRef.current?.abort();
     const controller = new AbortController();
@@ -474,7 +477,10 @@ export function FinanceWorkspace({
         statementPartyOverride !== undefined
           ? statementPartyOverride
           : loadedStatement?.scope.partyId ?? null;
-      if (activeStatementClientId || effectiveStatementPartyId || loadedStatement?.scope.matterId) {
+      if (
+        refreshStatement &&
+        (activeStatementClientId || effectiveStatementPartyId || loadedStatement?.scope.matterId)
+      ) {
         statementAbortRef.current?.abort();
         const stmtController = new AbortController();
         statementAbortRef.current = stmtController;
@@ -1443,16 +1449,6 @@ export function FinanceWorkspace({
     setSelectedMatterId(nextId);
     if (shouldClearPartyScope) {
       setScopedPartyId('');
-      if (typeof window !== 'undefined') {
-        const url = new URL(window.location.href);
-        if (url.searchParams.has('partyId')) {
-          url.searchParams.delete('partyId');
-          const nextUrl = url.searchParams.toString()
-            ? `${url.pathname}?${url.searchParams.toString()}`
-            : url.pathname;
-          window.history.replaceState(null, '', nextUrl);
-        }
-      }
     }
     setStatementClientKey('');
     setActivePartyId('');
@@ -1511,11 +1507,22 @@ export function FinanceWorkspace({
         setDraftClientTouched(false);
       }
     }
-    void refreshOverview(nextId, null, 1, null, shouldClearPartyScope ? '' : undefined).then((res) => {
+    void refreshOverview(nextId, null, 1, null, shouldClearPartyScope ? '' : undefined, false).then((res) => {
       if (!res) {
         setSelectedMatterId(prevMatterId);
         if (shouldClearPartyScope) {
           setScopedPartyId(prevScopedPartyId);
+        }
+        return;
+      }
+      if (shouldClearPartyScope && typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        if (url.searchParams.has('partyId')) {
+          url.searchParams.delete('partyId');
+          const nextUrl = url.searchParams.toString()
+            ? `${url.pathname}?${url.searchParams.toString()}`
+            : url.pathname;
+          window.history.replaceState(null, '', nextUrl);
         }
       }
     });
@@ -1556,7 +1563,7 @@ export function FinanceWorkspace({
         window.history.replaceState(null, '', nextUrl);
       }
     }
-    void refreshOverview(selectedMatterId, null, 1, null, '');
+    void refreshOverview(selectedMatterId, null, 1, null, '', false);
   };
 
   return (
@@ -2463,24 +2470,26 @@ export function FinanceWorkspace({
                       <SubHeading className="text-sm font-bold text-[#14566B]">
                         تحديد استحقاقات / أقساط الاتفاق قبل الاعتماد النهائي
                       </SubHeading>
-                      <button
-                        type="button"
-                        data-testid="add-installment-row-button"
-                        onClick={() =>
-                          setApproveInstallments((rows) => [
-                            ...rows,
-                            {
-                              key: createClientIdempotencyKey(),
-                              description: `قسط #${rows.length + 1}`,
-                              dueDate: ag.agreementDate,
-                              amountEgp: '',
-                            },
-                          ])
-                        }
-                        className="px-3 py-1.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] border border-[#D5DFE3] text-[#172A35] text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
-                      >
-                        <span aria-hidden="true">+</span> إضافة قسط
-                      </button>
+                      {ag.chargingMethod !== 'FIXED' && (
+                        <button
+                          type="button"
+                          data-testid="add-installment-row-button"
+                          onClick={() =>
+                            setApproveInstallments((rows) => [
+                              ...rows,
+                              {
+                                key: createClientIdempotencyKey(),
+                                description: `قسط #${rows.length + 1}`,
+                                dueDate: ag.agreementDate,
+                                amountEgp: '',
+                              },
+                            ])
+                          }
+                          className="px-3 py-1.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] border border-[#D5DFE3] text-[#172A35] text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                        >
+                          <span aria-hidden="true">+</span> إضافة قسط
+                        </button>
+                      )}
                     </div>
 
                     <div className="space-y-3">
@@ -2776,7 +2785,10 @@ export function FinanceWorkspace({
                       className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
                     >
                       <option value="">-- اختر الملف --</option>
-                      {matterOptions.map((m) => (
+                      {(selectedMatterId
+                        ? matterOptions.filter((m) => m.matterId === selectedMatterId)
+                        : matterOptions
+                      ).map((m) => (
                         <option key={m.matterId} value={m.matterId}>
                           {m.fileCode} — {m.title}
                         </option>
@@ -3218,6 +3230,7 @@ export function FinanceWorkspace({
             lockedMatterId={lockedMatterId}
             onDirtyChange={setMixedDirty}
             onPendingChange={setMixedPending}
+            onRefreshNeeded={() => void refreshOverview(lockedMatterId || selectedMatterId)}
             onSuccess={(result) => {
               if (result.receipt) {
                 receiptGenRef.current += 1;

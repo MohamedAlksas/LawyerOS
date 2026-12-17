@@ -4,10 +4,16 @@ import { recordAuditEvent } from '@/lib/audit';
 import { verifyPassword, symmetricEncrypt, generateRandomString } from 'better-auth/crypto';
 import { Actor, AuthenticationError } from './types';
 import { assertAuthorized } from './authorize';
-import { isAccountLocked } from './lockout';
+import {
+  ACCOUNT_MAX_FAILED_ATTEMPTS,
+  isAccountLocked,
+  isTwoFactorLocked,
+  recordAccountAuthFailure,
+  resetAccountAuthFailure,
+  withUserAuthSerialization,
+} from './lockout';
 
-const MAX_FAILED_ATTEMPTS = 5;
-const LOCKOUT_DURATION_MS = 15 * 60 * 1000; // 15 minutes
+const MAX_FAILED_ATTEMPTS = ACCOUNT_MAX_FAILED_ATTEMPTS;
 
 export async function regenerateRecoveryCodes(
   actor: Actor,
@@ -22,13 +28,6 @@ export async function regenerateRecoveryCodes(
   }
 
   assertAuthorized(actor, 'MANAGE_SECURITY');
-
-  if (await isAccountLocked(actor.id)) {
-    throw new AuthenticationError(
-      'RATE_LIMITED',
-      `تم تجاوز الحد الأقصى للمحاولات غير الصحيحة (${MAX_FAILED_ATTEMPTS} محاولات). تم قفل الإجراء مؤقتاً لمدة 15 دقيقة.`
-    );
-  }
 
   const prisma = getPrismaClient();
   const env = getEnv();
@@ -50,101 +49,120 @@ export async function regenerateRecoveryCodes(
     | { status: 'INVALID_PASSWORD'; shouldLock: boolean; remainingAttempts: number }
     | { status: 'SUCCESS'; freshBackupCodes: string[] };
 
-  const outcome = await prisma.$transaction(async (tx): Promise<TxResult> => {
-    // Acquire row-level lock on twoFactor record to serialize concurrent attempts (R09)
-    const rows = await tx.$queryRaw<TwoFactorRow[]>`
-      SELECT id, "userId", secret, "backupCodes", "failedVerificationCount", "lockedUntil", verified
-      FROM "twoFactor"
-      WHERE "userId" = ${actor.id}
-      ORDER BY id ASC
-      LIMIT 1
-      FOR UPDATE
-    `;
-
-    const twoFactorRecord = rows[0];
-    if (!twoFactorRecord || !twoFactorRecord.verified) {
-      return { status: 'NO_MFA' };
-    }
-
-    const now = new Date();
-    if (twoFactorRecord.lockedUntil && new Date(twoFactorRecord.lockedUntil) > now) {
+  const outcome = await withUserAuthSerialization(actor.id, async (): Promise<TxResult> => {
+    if ((await isAccountLocked(actor.id)) || (await isTwoFactorLocked(actor.id))) {
       return { status: 'LOCKED' };
     }
 
-    const account = await tx.account.findFirst({
-      where: {
-        userId: actor.id,
-        providerId: 'credential',
-      },
-      orderBy: { id: 'asc' },
-    });
+    const txOutcome = await prisma.$transaction(async (tx): Promise<
+      | { status: 'NO_MFA' }
+      | { status: 'LOCKED' }
+      | { status: 'NO_ACCOUNT' }
+      | { status: 'INVALID_PASSWORD' }
+      | { status: 'SUCCESS'; freshBackupCodes: string[] }
+    > => {
+      // Lock user row first to maintain canonical user -> twoFactor lock ordering.
+      await tx.$queryRaw<Array<{ id: string }>>`
+        SELECT id
+        FROM "user"
+        WHERE id = ${actor.id}
+        FOR UPDATE
+      `;
 
-    if (!account || !account.password) {
-      return { status: 'NO_ACCOUNT' };
-    }
+      // Acquire row-level lock on twoFactor record to serialize concurrent attempts (R09)
+      const rows = await tx.$queryRaw<TwoFactorRow[]>`
+        SELECT id, "userId", secret, "backupCodes", "failedVerificationCount", "lockedUntil", verified
+        FROM "twoFactor"
+        WHERE "userId" = ${actor.id}
+        ORDER BY id ASC
+        LIMIT 1
+        FOR UPDATE
+      `;
 
-    const isValid = await verifyPassword({
-      hash: account.password,
-      password: currentPassword,
-    });
+      const twoFactorRecord = rows[0];
+      if (!twoFactorRecord || !twoFactorRecord.verified) {
+        return { status: 'NO_MFA' };
+      }
 
-    if (!isValid) {
-      const currentCount = twoFactorRecord.lockedUntil ? 0 : twoFactorRecord.failedVerificationCount;
-      const newCount = currentCount + 1;
-      const shouldLock = newCount >= MAX_FAILED_ATTEMPTS;
-      const lockUntil = shouldLock ? new Date(Date.now() + LOCKOUT_DURATION_MS) : null;
+      const now = new Date();
+      if (twoFactorRecord.lockedUntil && new Date(twoFactorRecord.lockedUntil) > now) {
+        return { status: 'LOCKED' };
+      }
+
+      const account = await tx.account.findFirst({
+        where: {
+          userId: actor.id,
+          providerId: 'credential',
+        },
+        orderBy: { id: 'asc' },
+      });
+
+      if (!account || !account.password) {
+        return { status: 'NO_ACCOUNT' };
+      }
+
+      const isValid = await verifyPassword({
+        hash: account.password,
+        password: currentPassword,
+      });
+
+      if (!isValid) {
+        return { status: 'INVALID_PASSWORD' };
+      }
+
+      await resetAccountAuthFailure(actor.id, tx);
+
+      const freshBackupCodes: string[] = Array.from({ length: 10 }).map(() => {
+        const raw = generateRandomString(10, 'a-z', '0-9', 'A-Z');
+        return `${raw.slice(0, 5)}-${raw.slice(5)}`;
+      });
+
+      const encryptedBackupCodes = await symmetricEncrypt({
+        key: env.BETTER_AUTH_SECRET,
+        data: JSON.stringify(freshBackupCodes),
+      });
 
       await tx.twoFactor.update({
         where: { id: twoFactorRecord.id },
         data: {
-          failedVerificationCount: newCount,
-          lockedUntil: lockUntil,
+          backupCodes: encryptedBackupCodes,
+          failedVerificationCount: 0,
+          lockedUntil: null,
         },
       });
 
       await recordAuditEvent(tx, {
         userId: actor.id,
-        action: 'REJECT_RECOVERY_CODE_REGENERATION',
+        action: 'REGENERATE_RECOVERY_CODES',
         entityType: 'User',
         entityId: actor.id,
-        changedFields: { locked: shouldLock },
+      });
+      return {
+        status: 'SUCCESS',
+        freshBackupCodes,
+      };
+    });
+
+    if (txOutcome.status === 'INVALID_PASSWORD') {
+      const failure = await prisma.$transaction(async (failureTx) => {
+        const recorded = await recordAccountAuthFailure(actor.id, failureTx);
+        await recordAuditEvent(failureTx, {
+          userId: actor.id,
+          action: 'REJECT_RECOVERY_CODE_REGENERATION',
+          entityType: 'User',
+          entityId: actor.id,
+          changedFields: { locked: recorded.locked },
+        });
+        return recorded;
       });
       return {
         status: 'INVALID_PASSWORD',
-        shouldLock,
-        remainingAttempts: MAX_FAILED_ATTEMPTS - newCount,
+        shouldLock: failure.locked,
+        remainingAttempts: failure.remainingAttempts,
       };
     }
 
-    const freshBackupCodes: string[] = Array.from({ length: 10 }).map(() => {
-      const raw = generateRandomString(10, 'a-z', '0-9', 'A-Z');
-      return `${raw.slice(0, 5)}-${raw.slice(5)}`;
-    });
-
-    const encryptedBackupCodes = await symmetricEncrypt({
-      key: env.BETTER_AUTH_SECRET,
-      data: JSON.stringify(freshBackupCodes),
-    });
-
-    await tx.twoFactor.update({
-      where: { id: twoFactorRecord.id },
-      data: {
-        backupCodes: encryptedBackupCodes,
-        failedVerificationCount: 0,
-        lockedUntil: null,
-      },
-    });
-
-    await recordAuditEvent(tx, {
-      userId: actor.id,
-      action: 'REGENERATE_RECOVERY_CODES',
-      entityType: 'User',
-      entityId: actor.id,
-    });
-    return {
-      status: 'SUCCESS',
-      freshBackupCodes,
-    };
+    return txOutcome;
   });
 
   if (outcome.status === 'NO_MFA') {

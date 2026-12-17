@@ -5,6 +5,7 @@ import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import { recordAuditEvent } from '@/lib/audit';
 import {
+  formatUtcDateToIsoDate,
   parseCalendarDateToUtcDate,
   validateOptionalCalendarTime,
 } from '@/lib/cairo-date';
@@ -409,26 +410,33 @@ async function hearingCommand<T>(
   actor: Actor, commandType: string, key: string, payload: unknown,
   write: (tx: Prisma.TransactionClient) => Promise<{ value: T; resultId: string; acknowledgment: unknown }>,
   replay: (tx: Prisma.TransactionClient, payload: unknown, resultId: string) => Promise<T>,
+  options?: { prismaOverride?: PrismaClient; tx?: Prisma.TransactionClient },
 ): Promise<T> {
   const params = { actorId: actor.id, commandType, key, payload };
-  const execute = () => prisma.$transaction(async (tx) => {
+  const runInTx = async (tx: Prisma.TransactionClient) => {
     const claim = await claimIdempotencyKey(tx, params);
     if (claim.isReplay && claim.resultId) return replay(tx, claim.resultPayload, claim.resultId);
     const { value, resultId, acknowledgment } = await write(tx);
     await completeIdempotencyKey(tx, { ...params, resultType: 'HearingOperation', resultId, resultPayload: acknowledgment });
     return value;
-  });
+  };
+  if (options?.tx) {
+    return runInTx(options.tx);
+  }
+  const db = options?.prismaOverride ?? prisma;
+  const execute = () => db.$transaction(runInTx);
   return runWithIdempotencyRetry(execute, async () => {
-    const claim = await resolveConcurrentIdempotency(prisma, params);
+    const claim = await resolveConcurrentIdempotency(db, params);
     if (!claim?.resultId) return { resolved: false };
-    const value = await prisma.$transaction((tx) => replay(tx, claim.resultPayload, claim.resultId!));
+    const value = await db.$transaction((tx) => replay(tx, claim.resultPayload, claim.resultId!));
     return { resolved: true, value };
   });
 }
 
 export async function scheduleHearing(
   actor: Actor,
-  rawInput: ScheduleHearingInput
+  rawInput: ScheduleHearingInput,
+  options?: { prismaOverride?: PrismaClient; tx?: Prisma.TransactionClient }
 ): Promise<HearingDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
 
@@ -528,7 +536,7 @@ export async function scheduleHearing(
     const dto = mapHearingToDTO(hearing, duplicateWarning, canReadDocuments);
 
     return { value: dto, resultId: dto.id, acknowledgment: hearingAcknowledgment(dto) };
-  }, (tx, ack) => replayHearing(tx, ack as HearingAcknowledgment, undefined, canReadDocuments));
+  }, (tx, ack) => replayHearing(tx, ack as HearingAcknowledgment, undefined, canReadDocuments), options);
 }
 
 export async function recordHearingResult(
@@ -789,6 +797,23 @@ export async function recordHearingResult(
           },
         });
         taskIds.push(task.id);
+        await recordAuditEvent(tx, {
+          userId: actor.id,
+          action: 'CREATE_TASK',
+          entityType: 'Task',
+          entityId: task.id,
+          changedFields: {
+            title: task.title,
+            matterId: task.matterId,
+            proceedingId: task.proceedingId,
+            hearingId: hearing.id,
+            hearingResultId: hearingResult.id,
+            dueDate: dueDate ?? null,
+            priority: task.priority,
+            status: task.status,
+            version: task.version,
+          },
+        });
         if (dueDate) {
           await enqueueSourceReminderJob(
             tx,
@@ -894,8 +919,8 @@ export async function correctHearingResult(
     notes: input.notes === undefined ? undefined : (input.notes === '' ? null : input.notes),
     decisionDocumentId: input.decisionDocumentId,
     nextDateDisposition: input.nextDateDisposition ?? null,
-    nextHearingDate: input.nextHearingDate ?? null,
-    nextHearingTime: nextHearingTime ?? null,
+    nextHearingDate: input.nextHearingDate,
+    nextHearingTime: input.nextHearingTime === undefined ? undefined : nextHearingTime,
   };
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   if (input.decisionDocumentId) {
@@ -1289,6 +1314,7 @@ export async function rescheduleHearing(
         entityId: changed.taskId,
         changedFields: {
           version: changed.nextTaskVersion,
+          hearingId: replacementHearing.id,
           dueDate: changed.dueDate,
           changedByReschedule: true,
         },
@@ -1496,7 +1522,7 @@ export async function getHearingPageData(actor: Actor, hearingId: string) {
         ...(canReadDocuments ? { include: { decisionDocument: DECISION_DOCUMENT_INCLUDE } } : {}),
       },
       linksFrom: {
-        where: { relation: 'ADJOURNED_TO' },
+        where: { relation: { in: ['ADJOURNED_TO', 'RESCHEDULED_TO'] } },
         select: { toHearing: { select: { id: true, hearingDate: true, status: true } } },
       },
     },
@@ -1615,8 +1641,21 @@ export async function listHearingsForProceeding(
     return tasks.map(mapTaskToDTO);
   };
 
-  return hearings.map((hearing) => ({
-    ...mapHearingToDTO(hearing, false, canReadDocuments),
-    followUpTasks: collectAncestorTasks(hearing.id),
-  }));
+  const scheduledDateCounts = new Map<string, number>();
+  for (const h of hearings) {
+    if (h.status === 'SCHEDULED') {
+      const ymd = formatUtcDateToIsoDate(h.hearingDate);
+      if (ymd) scheduledDateCounts.set(ymd, (scheduledDateCounts.get(ymd) ?? 0) + 1);
+    }
+  }
+
+  return hearings.map((hearing) => {
+    const ymd = formatUtcDateToIsoDate(hearing.hearingDate);
+    const hasDupDate =
+      hearing.status === 'SCHEDULED' && Boolean(ymd && (scheduledDateCounts.get(ymd) ?? 0) > 1);
+    return {
+      ...mapHearingToDTO(hearing, hasDupDate, canReadDocuments),
+      followUpTasks: collectAncestorTasks(hearing.id),
+    };
+  });
 }

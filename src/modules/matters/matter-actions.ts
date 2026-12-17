@@ -359,6 +359,7 @@ export async function updateProceedingAction(
     const data = await updateProceeding(actor, input);
     safeRevalidatePath(`/matters/${data.matterId}`);
     safeRevalidatePath(`/matters/${data.matterId}/proceedings/${data.id}`);
+    safeRevalidatePath('/matters');
     safeRevalidatePath('/search');
     return { success: true, data };
   } catch (error) {
@@ -497,6 +498,11 @@ export async function archiveMatterAction(
     safeRevalidatePath('/matters');
     safeRevalidatePath(`/matters/${input.matterId}`);
     safeRevalidatePath('/search');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/inbox');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -513,6 +519,11 @@ export async function reopenMatterAction(
     safeRevalidatePath('/matters');
     safeRevalidatePath(`/matters/${input.matterId}`);
     safeRevalidatePath('/search');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/inbox');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -530,6 +541,11 @@ export async function archiveProceedingAction(
     safeRevalidatePath(`/matters/${input.matterId}`);
     safeRevalidatePath(`/matters/${input.matterId}/proceedings/${input.proceedingId}`);
     safeRevalidatePath('/search');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/inbox');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -547,6 +563,11 @@ export async function reopenProceedingAction(
     safeRevalidatePath(`/matters/${input.matterId}`);
     safeRevalidatePath(`/matters/${input.matterId}/proceedings/${input.proceedingId}`);
     safeRevalidatePath('/search');
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/inbox');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);

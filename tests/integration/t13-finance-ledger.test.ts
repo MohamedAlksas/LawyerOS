@@ -1000,8 +1000,8 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
       );
       await unbalClient.query(
         `INSERT INTO public."money_line" ("id","transaction_id","account_id","side","amount_piastres","currency","matter_id","client_matter_party_id")
-         VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', $4, $5)`,
-        [crypto.randomUUID(), unbalTxId, recvLine.accountId, isoM1Id, isoM1ClientAMpId]
+         VALUES ($1, $2, $3, 'DEBIT', 10000, 'EGP', NULL, NULL)`,
+        [crypto.randomUUID(), unbalTxId, cashLine.accountId]
       );
       unbalCommitAttempted = true;
       await expect(unbalClient.query('COMMIT')).rejects.toThrow(/unbalanced or incomplete/i);
@@ -2407,6 +2407,7 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
     });
     // Create a second POSTED tx via SQL without a receipt to test receipt amount/method checks directly
     const rawPostedTxId = crypto.randomUUID();
+    const rawPostedSettleLineId = crypto.randomUUID();
     const rawPostedClient = await dedicated.pool.connect();
     try {
       await rawPostedClient.query('BEGIN');
@@ -2423,13 +2424,19 @@ describe('T13 Integration Tests: Balanced Ledger, Fee Agreements, Payments & Rec
                 ($2, $3, $5, 'CREDIT', 30000, 'EGP', $6, $7)`,
         [
           crypto.randomUUID(),
-          crypto.randomUUID(),
+          rawPostedSettleLineId,
           rawPostedTxId,
           postedCashNoReceiptTx.transaction.lines.find((l) => l.accountType === 'CASH_CLEARING')!.accountId,
           m1CreditRecvLine.accountId,
           guardM1Id,
           guardM1MpId,
         ]
+      );
+      await rawPostedClient.query(
+        `INSERT INTO public."money_allocation"
+           ("id","action","amount_piastres","receivable_line_id","settlement_line_id","created_by_id")
+         VALUES ($1, 'APPLY', 30000, $2, $3, $4)`,
+        [crypto.randomUUID(), m1Charge.receivableLineId, rawPostedSettleLineId, owner.id]
       );
       await rawPostedClient.query('COMMIT');
     } catch (err) {

@@ -1,5 +1,7 @@
 'use client';
 
+import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
+
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { GuardedLink as Link, useLeaveGuard } from '@/components/navigation-guard';
 import { useRouter } from 'next/navigation';
@@ -223,7 +225,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
       }
       if (seq !== refreshSeqRef.current) return;
       if (!res.ok || !body || !body.success) {
-        throw new Error(
+        throw new LocalizedApiError(
           body && !body.success
             ? body.error
             : 'تعذر تحديث صندوق التنبيهات من الخادم. تحقق من الاتصال وأعد المحاولة.'
@@ -236,9 +238,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
     } catch (err) {
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
       setLoadError(
-        err instanceof Error
-          ? err.message
-          : 'تعذر الاتصال بالخادم لتحديث صندوق التنبيهات.'
+        toLocalizedErrorMessage(err, 'تعذر الاتصال بالخادم لتحديث صندوق التنبيهات.')
       );
     } finally {
       if (refreshAbortRef.current === controller) {

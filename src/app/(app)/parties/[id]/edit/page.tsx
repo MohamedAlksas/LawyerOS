@@ -5,6 +5,7 @@ import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { getClientProfile, NotFoundError } from '@/modules/parties/service';
+import { ValidationError } from '@/modules/parties/validation';
 import { PartyForm } from '@/components/parties/party-form';
 import { EmptyStateContainer } from '@/components/presentation-state';
 
@@ -16,7 +17,7 @@ interface PartyEditPageProps {
 
 export const metadata = { title: 'تعديل بيانات الطرف — LawOffice OS' };
 
-const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
 export default async function PartyEditPage({ params }: PartyEditPageProps) {
   const { id } = await params;
@@ -46,6 +47,9 @@ export default async function PartyEditPage({ params }: PartyEditPageProps) {
   try {
     party = await getClientProfile(actor, id);
   } catch (error) {
+    if (error instanceof ValidationError) {
+      notFound();
+    }
     if (error instanceof NotFoundError) {
       return (
         <div className="max-w-3xl mx-auto py-12">

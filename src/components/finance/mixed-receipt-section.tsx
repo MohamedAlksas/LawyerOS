@@ -71,6 +71,7 @@ export interface MixedReceiptSectionProps {
   defaultMatterId?: string;
   lockedMatterId?: string;
   onSuccess: (result: PostReceiptTransactionResult) => void;
+  onRefreshNeeded?: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onPendingChange?: (pending: boolean) => void;
 }
@@ -89,6 +90,7 @@ export function MixedReceiptSection({
   defaultMatterId,
   lockedMatterId,
   onSuccess,
+  onRefreshNeeded,
   onDirtyChange,
   onPendingChange,
 }: MixedReceiptSectionProps) {
@@ -277,6 +279,7 @@ export function MixedReceiptSection({
       (lockedMatterId
         ? selectableMatters.find((m) => m.matterId === lockedMatterId)
         : undefined) ??
+      initialMatter ??
       selectableMatters[0] ??
       null;
     const nextSeq = ++rowKeySeqRef.current;
@@ -336,6 +339,15 @@ export function MixedReceiptSection({
           setFrozenPayload(payload);
         } else {
           setFrozenPayload(null);
+          if (response.status === 409 || json?.code === 'CONCURRENCY_CONFLICT') {
+            targetGenRef.current += 1;
+            for (const c of inFlightControllersRef.current.values()) c.abort();
+            inFlightControllersRef.current.clear();
+            loadedMattersRef.current.clear();
+            setExtraTargetsByMatter({});
+            setTargetRetryNonce((n) => n + 1);
+            onRefreshNeeded?.();
+          }
         }
         setErrorMessage(json?.error || 'تعذر ترحيل الإيصال المجمع. يرجى مراجعة البيانات.');
         return;

@@ -1,6 +1,15 @@
 'use server';
 
+import { revalidatePath } from 'next/cache';
 import { verifyActionSecurity } from '@/modules/identity/action-security';
+
+function safeRevalidatePath(path: string): void {
+  try {
+    revalidatePath(path);
+  } catch {
+    // Ignore outside Next.js request context
+  }
+}
 import { hearingError } from './hearing-errors';
 import {
   scheduleHearing,
@@ -28,6 +37,10 @@ export async function scheduleHearingAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await scheduleHearing(actor, input);
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    safeRevalidatePath('/inbox');
     return { success: true, data };
   } catch (error) {
     return hearingError(error);
@@ -40,6 +53,12 @@ export async function recordHearingResultAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await recordHearingResult(actor, input);
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/deadlines');
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/matters');
+    safeRevalidatePath(`/hearings/${input.hearingId}`);
     return { success: true, data };
   } catch (error) {
     return hearingError(error);
@@ -52,6 +71,11 @@ export async function rescheduleHearingAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await rescheduleHearing(actor, input);
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/matters');
+    safeRevalidatePath(`/hearings/${input.hearingId}`);
     return { success: true, data };
   } catch (error) {
     return hearingError(error);
@@ -64,6 +88,11 @@ export async function cancelHearingAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await cancelHearing(actor, input);
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/tasks');
+    safeRevalidatePath('/matters');
+    safeRevalidatePath(`/hearings/${input.hearingId}`);
     return { success: true, data };
   } catch (error) {
     return hearingError(error);
@@ -76,6 +105,10 @@ export async function correctHearingResultAction(
   try {
     const actor = await verifyActionSecurity('WRITE_CLIENT_DATA');
     const data = await correctHearingResult(actor, input);
+    safeRevalidatePath('/today');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/matters');
+    safeRevalidatePath(`/hearings/${input.hearingId}`);
     return { success: true, data };
   } catch (error) {
     return hearingError(error);

@@ -459,12 +459,12 @@ describe('T06 Round 2 Regression & Defect Verification', () => {
       })
     ).rejects.toThrow(MatterValidationError);
 
-    // Valid closingDate succeeds, then moving openingDate past existing closingDate must fail
+    // Valid closingDate with CLOSED status succeeds, then moving openingDate past existing closingDate must fail
     const withClosing = await updateMatter(actor, {
       id: opened.matter.id,
       title: opened.matter.title,
       kind: opened.matter.kind,
-      status: opened.matter.status,
+      status: 'CLOSED',
       closingDate: '2026-07-01',
       expectedVersion: opened.matter.version,
       idempotencyKey: `upd-ok-closing-${crypto.randomUUID()}`,
@@ -475,7 +475,7 @@ describe('T06 Round 2 Regression & Defect Verification', () => {
         id: opened.matter.id,
         title: opened.matter.title,
         kind: opened.matter.kind,
-        status: opened.matter.status,
+        status: 'CLOSED',
         openingDate: '2026-08-01',
         expectedVersion: withClosing.matter.version,
         idempotencyKey: `upd-bad-opening-${crypto.randomUUID()}`,

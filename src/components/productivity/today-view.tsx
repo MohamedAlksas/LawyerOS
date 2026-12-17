@@ -1,5 +1,7 @@
 'use client';
 
+import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
+
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -92,7 +94,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
       }
       if (seq !== refreshSeqRef.current) return;
       if (!res.ok || !body || !body.success) {
-        throw new Error(body && !body.success ? body.error : 'تعذر تحميل ملخص اليوم من الخادم.');
+        throw new LocalizedApiError(body && !body.success ? body.error : 'تعذر تحميل ملخص اليوم من الخادم.');
       }
       overviewRef.current = body.data;
       setOverview(body.data);
@@ -100,7 +102,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
       setRefreshError(null);
     } catch (err) {
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
-      const msg = err instanceof Error ? err.message : 'تعذر تحميل ملخص اليوم من الخادم.';
+      const msg = toLocalizedErrorMessage(err, 'تعذر تحميل ملخص اليوم من الخادم.');
       if (overviewRef.current !== null) {
         setRefreshError(msg);
       } else {

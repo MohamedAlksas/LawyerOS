@@ -316,4 +316,13 @@ describe('T16 Print HTML templates & Zod validation', () => {
     expect(postRes.status).toBe(405);
     expect(postRes.headers.get('Allow')).toBe('GET');
   });
+
+  it('neutralizes Unicode whitespace/BiDi before formula chars and strips RLO/trailing dots in zip names', () => {
+    expect(sanitizeCsvCell('\u200F=SUM(A1)').startsWith("'")).toBe(true);
+    expect(sanitizeCsvCell('\u3000+1+1').startsWith("'")).toBe(true);
+
+    const sanitizedZip = sanitizeZipFileName(`\u202e${'a'.repeat(119)}.`);
+    expect(sanitizedZip.includes('\u202e')).toBe(false);
+    expect(sanitizedZip.endsWith('.')).toBe(false);
+  });
 });

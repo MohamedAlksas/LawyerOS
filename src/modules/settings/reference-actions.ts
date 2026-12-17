@@ -173,6 +173,8 @@ export async function createReferenceItemAction(
     safeRevalidatePath('/settings/reference');
     safeRevalidatePath('/matters', 'layout');
     safeRevalidatePath('/search');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/today');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);
@@ -188,6 +190,8 @@ export async function updateReferenceItemAction(
     safeRevalidatePath('/settings/reference');
     safeRevalidatePath('/matters', 'layout');
     safeRevalidatePath('/search');
+    safeRevalidatePath('/agenda');
+    safeRevalidatePath('/today');
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);

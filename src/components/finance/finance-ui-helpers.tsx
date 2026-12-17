@@ -25,8 +25,9 @@ export function EgpAmount({
   showZeroDecimals?: boolean;
 }) {
   return (
-    <bdi dir="ltr" className="tabular-nums font-semibold">
-      {formatEgpPiastres(piastres, { showZeroDecimals, includeCurrency: true })}
-    </bdi>
+    <span className="whitespace-nowrap tabular-nums font-semibold">
+      <bdi dir="ltr">{formatEgpPiastres(piastres, { showZeroDecimals, includeCurrency: false })}</bdi>{' '}
+      <span>ج.م.</span>
+    </span>
   );
 }

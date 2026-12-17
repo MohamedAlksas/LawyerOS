@@ -165,7 +165,7 @@ export function ProceedingForm({
     setCircuit(initialProceeding.circuit || '');
     setFilingDate(initialProceeding.filingDate || '');
     setClaimAmount(initialProceeding.claimAmount || '');
-    setStatus(initialProceeding.status || 'ACTIVE');
+    setStatus(initialProceeding.status || 'DRAFT');
 
     const existingPartiesMap = new Map<string, ProceedingPartySummaryDTO>();
     for (const p of initialProceeding.parties || []) {
@@ -359,6 +359,7 @@ export function ProceedingForm({
       // U7: Resolve similarity lookup before creation decision so advisory cannot arrive after record creation
       if (!isEdit && courtId && numberText.trim()) {
         const snapshotKey = currentSnapshotKey;
+        let resolvedSnapshotKey = candidateSnapshotKey;
         let currentCandidates = similarCandidates;
         let directMatch = hasDirectMatch;
 
@@ -383,6 +384,7 @@ export function ProceedingForm({
             if (simRes.success) {
               currentCandidates = simRes.data.candidates;
               directMatch = simRes.data.hasDirectMatch;
+              resolvedSnapshotKey = snapshotKey;
               setSimilarCandidates(currentCandidates);
               setHasDirectMatch(directMatch);
               setCandidateSnapshotKey(snapshotKey);
@@ -416,7 +418,7 @@ export function ProceedingForm({
         const displayedCandidatesKey = currentCandidates.map((c) => c.id).sort().join(',');
         const isCurrentlyConfirmed =
           confirmedSnapshotKey === snapshotKey &&
-          candidateSnapshotKey === snapshotKey &&
+          resolvedSnapshotKey === snapshotKey &&
           confirmedCandidateSetKey === displayedCandidatesKey;
 
         if (currentCandidates.length > 0 && !isCurrentlyConfirmed) {
@@ -733,10 +735,12 @@ export function ProceedingForm({
             <button
               type="submit"
               form={formDomId}
+              disabled={isSaving}
+              aria-busy={isSaving}
               data-testid="session-recovery-retry-button"
-              className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px]"
+              className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px] disabled:opacity-50"
             >
-              إعادة محاولة الحفظ
+              {isSaving ? 'جارٍ إعادة المحاولة...' : 'إعادة محاولة الحفظ'}
             </button>
           </div>
         </div>
@@ -761,10 +765,12 @@ export function ProceedingForm({
             <button
               type="submit"
               form={formDomId}
+              disabled={isSaving}
+              aria-busy={isSaving}
               data-testid="operation-retry-button"
-              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px]"
+              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50"
             >
-              إعادة محاولة العملية الأصلية
+              {isSaving ? 'جارٍ إعادة المحاولة...' : 'إعادة محاولة العملية الأصلية'}
             </button>
             {isEdit && (
               <button
@@ -1080,7 +1086,7 @@ export function ProceedingForm({
               <input
                 id={`${formId}-numberText`}
                 type="text"
-                dir="ltr"
+                dir="auto"
                 value={numberText}
                 onChange={(e) => {
                   setNumberText(e.target.value);
@@ -1107,7 +1113,7 @@ export function ProceedingForm({
               <input
                 id={`${formId}-yearLabel`}
                 type="text"
-                dir="ltr"
+                dir="auto"
                 value={yearLabel}
                 onChange={(e) => {
                   setYearLabel(e.target.value);
@@ -1192,7 +1198,7 @@ export function ProceedingForm({
               <input
                 id={`${formId}-claimAmount`}
                 type="text"
-                dir="ltr"
+                dir="auto"
                 value={claimAmount}
                 onChange={(e) => setClaimAmount(e.target.value)}
                 placeholder="مثال: 50000"

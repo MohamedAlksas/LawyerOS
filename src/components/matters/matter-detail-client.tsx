@@ -1,5 +1,7 @@
 'use client';
 
+import { toLocalizedErrorMessage } from '@/lib/localized-error';
+
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import NextLink from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -50,8 +52,8 @@ import {
 import { TasksView } from '@/components/productivity/tasks-view';
 import { DeadlinesView } from '@/components/deadlines/deadlines-view';
 import { FinanceWorkspace } from '@/components/finance/finance-workspace';
-import type { TaskItemDTO } from '@/modules/productivity/productivity-types';
-import type { DeadlineDTO, LinkableDocumentSummary } from '@/modules/scheduling/deadline-types';
+import type { TaskItemDTO, TaskListPageDTO } from '@/modules/productivity/productivity-types';
+import type { DeadlineDTO, DeadlineListPageDTO, LinkableDocumentSummary } from '@/modules/scheduling/deadline-types';
 import type { FinanceOverviewDTO, MatterFinanceSummaryDTO } from '@/modules/finance/finance-types';
 
 interface MatterDetailClientProps {
@@ -59,11 +61,14 @@ interface MatterDetailClientProps {
   initialMatter: MatterDTO;
   initialTodayDate?: string;
   initialTasks?: TaskItemDTO[];
+  initialTasksMeta?: Omit<TaskListPageDTO, 'items'>;
   initialDeadlines?: DeadlineDTO[];
+  initialDeadlinesMeta?: Omit<DeadlineListPageDTO, 'items'>;
   initialDocuments?: LinkableDocumentSummary[];
   canReadDocuments?: boolean;
   canReadFinance?: boolean;
   canWriteFinance?: boolean;
+  canWriteClientData?: boolean;
   initialFinanceSummary?: MatterFinanceSummaryDTO;
   financeError?: string;
   documentsError?: string;
@@ -76,11 +81,14 @@ export function MatterDetailClient({
   initialMatter,
   initialTodayDate,
   initialTasks = [],
+  initialTasksMeta,
   initialDeadlines = [],
+  initialDeadlinesMeta,
   initialDocuments,
   canReadDocuments = false,
   canReadFinance = false,
   canWriteFinance = false,
+  canWriteClientData = true,
   initialFinanceSummary,
   financeError,
   documentsError,
@@ -364,8 +372,8 @@ export function MatterDetailClient({
 
   const switchMatterTab = (
     nextTab: 'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
-  ) => {
-    if (nextTab === activeTab) return;
+  ): boolean => {
+    if (nextTab === activeTab) return true;
     if (
       isAssocSubmitting ||
       isSubmittingParty ||
@@ -376,12 +384,13 @@ export function MatterDetailClient({
       Boolean(pendingLifecycleOp)
     ) {
       setActionError('يرجى إتمام أو حسم العملية النشطة أو المجمّدة قبل الانتقال إلى تبويب آخر.');
-      return;
+      return false;
     }
     if (!canLeavePage()) {
-      return;
+      return false;
     }
     setActiveTab(nextTab);
+    return true;
   };
 
   const handleMatterTabKeyDown = (
@@ -400,8 +409,9 @@ export function MatterDetailClient({
     if (nextIdx === -1) return;
     e.preventDefault();
     const nextTab = tabs[nextIdx];
-    switchMatterTab(nextTab);
-    tabRefs.current[nextTab]?.focus();
+    if (switchMatterTab(nextTab)) {
+      tabRefs.current[nextTab]?.focus();
+    }
   };
 
   const parties = matter.parties || [];
@@ -660,7 +670,7 @@ export function MatterDetailClient({
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
         updatePendingAssocOp(op);
       }
-      setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
+      setPartyActionError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال.'));
     } finally {
       assocSubmittingRef.current = false;
       setIsSubmittingParty(false);
@@ -762,7 +772,7 @@ export function MatterDetailClient({
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
         updatePendingAssocOp(op);
       }
-      setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
+      setPartyActionError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال.'));
     } finally {
       assocSubmittingRef.current = false;
       setIsAssocSubmitting(false);
@@ -870,7 +880,7 @@ export function MatterDetailClient({
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
         updatePendingAssocOp(op);
       }
-      setPartyActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
+      setPartyActionError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال.'));
     } finally {
       assocSubmittingRef.current = false;
       setIsAssocSubmitting(false);
@@ -1016,7 +1026,7 @@ export function MatterDetailClient({
       if (!pendingAssocOpRef.current || pendingAssocOpRef.current.key === op.key) {
         updatePendingAssocOp(op);
       }
-      setPoaActionError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال.');
+      setPoaActionError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال.'));
     } finally {
       assocSubmittingRef.current = false;
       setIsSubmittingPoa(false);
@@ -1239,7 +1249,7 @@ export function MatterDetailClient({
     } catch (err: unknown) {
       if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
-      setLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
+      setLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'));
     } finally {
       lifecycleSubmittingRef.current = false;
       setIsLifecycleSubmitting(false);
@@ -1342,7 +1352,7 @@ export function MatterDetailClient({
     } catch (err: unknown) {
       if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
-      setLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
+      setLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'));
     } finally {
       lifecycleSubmittingRef.current = false;
       setIsLifecycleSubmitting(false);
@@ -1450,7 +1460,7 @@ export function MatterDetailClient({
     } catch (err: unknown) {
       if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
-      setProceedingLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
+      setProceedingLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'));
     } finally {
       procLifecycleSubmittingRef.current = false;
       setIsProceedingLifecycleSubmitting(false);
@@ -1562,7 +1572,7 @@ export function MatterDetailClient({
     } catch (err: unknown) {
       if (!lifecycleDraft.isCurrent()) return;
       updatePendingLifecycleOp(op);
-      setProceedingLifecycleError(err instanceof Error ? err.message : 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.');
+      setProceedingLifecycleError(toLocalizedErrorMessage(err, 'حدث خطأ في الاتصال. أُبقيت العملية مجمّدة؛ يمكنك إعادة المحاولة.'));
     } finally {
       procLifecycleSubmittingRef.current = false;
       setIsProceedingLifecycleSubmitting(false);
@@ -1647,15 +1657,17 @@ export function MatterDetailClient({
         <div className="flex flex-wrap items-center gap-2">
           {!isMatterArchived ? (
             <>
-              <button
-                type="button"
-                data-testid="archive-matter-button"
-                disabled={Boolean(pendingLifecycleOp && pendingLifecycleOp.kind !== 'archiveMatter')}
-                onClick={openArchiveMatterModal}
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold rounded-[6px] border border-amber-300 transition-colors min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <span>أرشفة الملف</span>
-              </button>
+              {canWriteClientData && (
+                <button
+                  type="button"
+                  data-testid="archive-matter-button"
+                  disabled={Boolean(pendingLifecycleOp && pendingLifecycleOp.kind !== 'archiveMatter')}
+                  onClick={openArchiveMatterModal}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold rounded-[6px] border border-amber-300 transition-colors min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
+                >
+                  <span>أرشفة الملف</span>
+                </button>
+              )}
               <Link
                 href={`/reports?reportType=MATTER_SUMMARY&matterId=${encodeURIComponent(matter.id)}`}
                 data-testid="matter-export-report-link"
@@ -1663,22 +1675,26 @@ export function MatterDetailClient({
               >
                 <span>تصدير / طباعة</span>
               </Link>
-              <Link
-                href={`/matters/${matter.id}/edit`}
-                data-testid="edit-matter-button"
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-xs font-bold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px]"
-              >
-                <span>تعديل بيانات الملف</span>
-              </Link>
-              <Link
-                href={`/matters/${matter.id}/proceedings/new`}
-                data-testid="add-proceeding-button"
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px]"
-              >
-                <span>+ إضافة قيد قضائي</span>
-              </Link>
+              {canWriteClientData && (
+                <>
+                  <Link
+                    href={`/matters/${matter.id}/edit`}
+                    data-testid="edit-matter-button"
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-xs font-bold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px]"
+                  >
+                    <span>تعديل بيانات الملف</span>
+                  </Link>
+                  <Link
+                    href={`/matters/${matter.id}/proceedings/new`}
+                    data-testid="add-proceeding-button"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px]"
+                  >
+                    <span>+ إضافة قيد قضائي</span>
+                  </Link>
+                </>
+              )}
             </>
-          ) : (
+          ) : canWriteClientData ? (
             <button
               type="button"
               data-testid="reopen-matter-button"
@@ -1688,7 +1704,7 @@ export function MatterDetailClient({
             >
               <span>إعادة فتح الملف</span>
             </button>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -1933,12 +1949,14 @@ export function MatterDetailClient({
               </span>
             </div>
           </div>
-          <Link
-            href={`/matters/${matter.id}/edit`}
-            className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-[6px] shrink-0 self-start sm:self-center transition-colors min-h-[44px] flex items-center justify-center"
-          >
-            تحديد مكان الحفظ
-          </Link>
+          {canWriteClientData && (
+            <Link
+              href={`/matters/${matter.id}/edit`}
+              className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-[6px] shrink-0 self-start sm:self-center transition-colors min-h-[44px] flex items-center justify-center"
+            >
+              تحديد مكان الحفظ
+            </Link>
+          )}
         </div>
       ) : matter.paperLocationName ? (
         <div
@@ -1949,7 +1967,7 @@ export function MatterDetailClient({
             <span className="font-semibold text-[#4D606A]">مكان الحفظ الورقي بالمكتب:</span>
             <span className="font-bold text-[#14566B]">{matter.paperLocationName}</span>
           </div>
-          {!isMatterArchived && (
+          {!isMatterArchived && canWriteClientData && (
             <Link
               href={`/matters/${matter.id}/edit`}
               className="text-[#14566B] hover:underline font-medium min-h-[44px] inline-flex items-center"
@@ -1959,6 +1977,65 @@ export function MatterDetailClient({
           )}
         </div>
       ) : null}
+
+      {(matter.paperFileCode || matter.verificationStatus) && (
+        <div
+          dir="rtl"
+          data-testid="matter-migration-verification-card"
+          className="bg-white rounded-[6px] border border-[#D5DFE3] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#172A35]"
+        >
+          <div className="flex flex-wrap items-center gap-3">
+            {matter.paperFileCode && (
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold text-[#4D606A]">كود الملف الورقي:</span>
+                <bdi
+                  dir="ltr"
+                  className="font-mono font-bold text-[#14566B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200"
+                >
+                  {matter.paperFileCode}
+                </bdi>
+              </div>
+            )}
+            {matter.verificationStatus && (
+              <div className="flex items-center gap-1.5">
+                <span className="font-semibold text-[#4D606A]">حالة مراجعة البيانات:</span>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded font-semibold border ${
+                    matter.verificationStatus === 'VERIFIED'
+                      ? 'bg-[#E6F4EA] text-[#137333] border-[#B7DFBF]'
+                      : matter.verificationStatus === 'DISPUTED'
+                        ? 'bg-[#FDECEA] text-[#A4262C] border-[#F5C2C7]'
+                        : 'bg-amber-50 text-amber-800 border-amber-200'
+                  }`}
+                >
+                  {matter.verificationStatus === 'VERIFIED'
+                    ? 'تمت مراجعة البيانات'
+                    : matter.verificationStatus === 'DISPUTED'
+                      ? 'بيانات محل خلاف'
+                      : 'البيانات لسه محتاجة مراجعة'}
+                </span>
+              </div>
+            )}
+          </div>
+          {(matter.verifiedByName || matter.verifiedDate) && (
+            <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+              {matter.verifiedByName && (
+                <span>
+                  المراجع: <strong className="text-[#172A35]">{matter.verifiedByName}</strong>
+                </span>
+              )}
+              {matter.verifiedDate && (
+                <span>
+                  تاريخ المراجعة:{' '}
+                  <bdi dir="ltr" className="font-mono text-[#172A35]">
+                    {matter.verifiedDate}
+                  </bdi>
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 3. Core Meta Summary Card */}
       <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 shadow-xs grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
@@ -2079,7 +2156,12 @@ export function MatterDetailClient({
                 : 'border-transparent text-[#4D606A] hover:text-[#172A35] hover:border-gray-300'
             }`}
           >
-            المهام والمواعيد ({tasksError || deadlinesError ? '—' : initialTasks.length + initialDeadlines.length})
+            المهام والمواعيد (
+            {tasksError || deadlinesError
+              ? '—'
+              : (initialTasksMeta?.counts.all ?? initialTasks.length) +
+                (initialDeadlinesMeta?.counts.all ?? initialDeadlines.length)}
+            )
           </button>
 
           {canReadFinance && (
@@ -2137,7 +2219,7 @@ export function MatterDetailClient({
             <h2 className="text-base font-bold text-[#172A35]">
               أطراف الملف (الموكلون والخصوم)
             </h2>
-            {!isMatterArchived && (
+            {!isMatterArchived && canWriteClientData && (
               <button
                 type="button"
                 data-testid="open-add-party-modal"
@@ -2366,7 +2448,7 @@ export function MatterDetailClient({
                         )}
                       </div>
 
-                      {!isMatterArchived && (
+                      {!isMatterArchived && canWriteClientData && (
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
@@ -2434,7 +2516,7 @@ export function MatterDetailClient({
                       >
                         {op.partyName}
                       </Link>
-                      {!isMatterArchived && (
+                      {!isMatterArchived && canWriteClientData && (
                         <button
                           type="button"
                           data-testid={`unlink-opponent-${op.id}`}
@@ -2480,7 +2562,7 @@ export function MatterDetailClient({
                       >
                         {oth.partyName}
                       </Link>
-                      {!isMatterArchived && (
+                      {!isMatterArchived && canWriteClientData && (
                         <button
                           type="button"
                           onClick={() => handleUnlinkParty(oth)}
@@ -2513,7 +2595,7 @@ export function MatterDetailClient({
             <h2 className="text-base font-bold text-[#172A35]">
               القيود والدعاوى القضائية المسجلة
             </h2>
-            {!isMatterArchived && (
+            {!isMatterArchived && canWriteClientData && (
               <Link
                 href={`/matters/${matter.id}/proceedings/new`}
                 data-testid="add-proceeding-tab-button"
@@ -2533,7 +2615,7 @@ export function MatterDetailClient({
               <p className="text-xs text-[#4D606A] max-w-md mx-auto leading-relaxed">
                 لم يتم قيد أي دعوى أو استئناف في المحاكم لهذا الملف حتى الآن. يمكنك تسجيل أول قيد قضائي بالمحكمة لتنظيم الجلسات.
               </p>
-              {!isMatterArchived && (
+              {!isMatterArchived && canWriteClientData && (
                 <div className="pt-2">
                   <Link
                     href={`/matters/${matter.id}/proceedings/new`}
@@ -2618,7 +2700,7 @@ export function MatterDetailClient({
                         >
                           عرض تفاصيل القيد
                         </Link>
-                        {!isMatterArchived && !isProcArchived && (
+                        {!isMatterArchived && !isProcArchived && canWriteClientData && (
                           <Link
                             href={`/matters/${matter.id}/proceedings/${proc.id}/edit`}
                             data-testid={`edit-proceeding-${proc.id}`}
@@ -2627,7 +2709,7 @@ export function MatterDetailClient({
                             تعديل القيد
                           </Link>
                         )}
-                        {!isMatterArchived && (
+                        {!isMatterArchived && canWriteClientData && (
                           !isProcArchived ? (
                             <button
                               type="button"
@@ -2727,7 +2809,7 @@ export function MatterDetailClient({
               </p>
             </div>
 
-            {!isMatterArchived && (
+            {!isMatterArchived && canWriteClientData && (
               <button
                 type="button"
                 data-testid="open-add-poa-modal"
@@ -2876,7 +2958,7 @@ export function MatterDetailClient({
                       </div>
                     </div>
 
-                    {!isMatterArchived && (
+                    {!isMatterArchived && canWriteClientData && (
                       <button
                         type="button"
                         data-testid={`unlink-poa-${auth.id}`}
@@ -2917,6 +2999,7 @@ export function MatterDetailClient({
           <DeadlinesView
             actorId={ownerId}
             initialDeadlines={initialDeadlines}
+            initialDeadlinesMeta={initialDeadlinesMeta}
             initialTodayDate={initialTodayDate}
             canReadDocuments={canReadDocuments}
             matterDocuments={initialDocuments}
@@ -2932,13 +3015,14 @@ export function MatterDetailClient({
                 courtName: p.courtName,
                 label: `${p.courtName}${p.numberText ? ` — ${p.numberText}${p.yearLabel ? `/${p.yearLabel}` : ''}` : ' (مسودة قيد)'}`,
               }))}
-            isReadOnly={isMatterArchived}
+            isReadOnly={isMatterArchived || !canWriteClientData}
             onDataChanged={() => router.refresh()}
           />
 
           <TasksView
             actorId={ownerId}
             initialTasks={initialTasks}
+            initialTasksMeta={initialTasksMeta}
             initialError={tasksError}
             selectableMatters={[]}
             lockedMatterId={matter.id}
@@ -2950,7 +3034,7 @@ export function MatterDetailClient({
                 courtName: p.courtName,
                 label: `${p.courtName}${p.numberText ? ` — ${p.numberText}${p.yearLabel ? `/${p.yearLabel}` : ''}` : ' (مسودة قيد)'}`,
               }))}
-            isReadOnly={isMatterArchived}
+            isReadOnly={isMatterArchived || !canWriteClientData}
             onDataChanged={() => router.refresh()}
           />
         </div>

@@ -19,6 +19,7 @@ import {
   IconShield,
   IconTask,
   IconToday,
+  IconUpload,
   IconUsers,
   IconWallet,
 } from './stitch-icons';
@@ -65,6 +66,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
   const isDocumentsActive = pathname === '/documents' || pathname.startsWith('/documents/');
   const isFinanceActive = pathname === '/finance' || pathname.startsWith('/finance/');
   const isReportsActive = pathname === '/reports' || pathname.startsWith('/reports/');
+  const isImportsActive = pathname === '/imports' || pathname.startsWith('/imports/');
   const isSecurityActive = pathname === '/settings/security';
   const isReferenceActive = pathname === '/settings/reference';
 
@@ -182,6 +184,16 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
               >
                 <IconPrint className={`w-5 h-5 shrink-0 ${isReportsActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
                 <span>التقارير والطباعة</span>
+              </Link>
+
+              <Link
+                href="/imports"
+                data-testid="nav-link-imports"
+                aria-current={isImportsActive ? 'page' : undefined}
+                className={navItemClass(isImportsActive)}
+              >
+                <IconUpload className={`w-5 h-5 shrink-0 ${isImportsActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <span>استيراد البيانات</span>
               </Link>
 
               <Link

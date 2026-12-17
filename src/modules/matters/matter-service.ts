@@ -110,14 +110,19 @@ function extractOperationVersion(payload: unknown, fallback: number): number {
 
 export interface ServiceExecutionOptions {
   prismaOverride?: PrismaClient;
+  tx?: Prisma.TransactionClient;
 }
 
 async function runMatterCommand<T>(
   prisma: PrismaClient,
   params: { actorId: string; commandType: string; key: string; payload: unknown },
   executeTx: (tx: Prisma.TransactionClient) => Promise<T>,
-  onConcurrentReplay: (resolved: ClaimReplayResult) => Promise<T>
+  onConcurrentReplay: (resolved: ClaimReplayResult) => Promise<T>,
+  txOverride?: Prisma.TransactionClient
 ): Promise<T> {
+  if (txOverride) {
+    return executeTx(txOverride);
+  }
   return runWithIdempotencyRetry(
     () => prisma.$transaction(executeTx),
     async () => {
@@ -328,6 +333,9 @@ async function querySimilarProceedingRows(tx: Prisma.TransactionClient, params: 
   const normNumber =
     normalizeArabicText(params.numberText) ||
     normalizeArabicDigits(stripBidiMarks(params.numberText).trim()).toLowerCase();
+  if (!normNumber) {
+    return [];
+  }
   const normYear =
     normalizeArabicText(params.yearLabel ?? '') ||
     normalizeArabicDigits(stripBidiMarks(params.yearLabel ?? '').trim()).toLowerCase();
@@ -400,7 +408,7 @@ async function checkProceedingCourtDuplicate(
   input: Pick<AddProceedingInput, 'courtId' | 'numberText' | 'yearLabel' | 'registerType' | 'circuit'>,
   excludeProceedingId?: string,
 ): Promise<DuplicateCourtWarningDTO | null> {
-  if (!input.numberText?.trim()) return null;
+  if (!input.numberText || !stripBidiMarks(input.numberText).trim()) return null;
   const [candidate] = await querySimilarProceedingRows(tx, {
     ...input,
     numberText: input.numberText,
@@ -452,6 +460,10 @@ function mapMatterToDTO(raw: MatterWithRelations): MatterDTO {
     notes: raw.notes ?? null,
     paperLocationId: raw.paperLocationId ?? null,
     paperLocationName: raw.paperLocation?.name ?? null,
+    paperFileCode: raw.paperFileCode ?? null,
+    verificationStatus: raw.verificationStatus ?? null,
+    verifiedByName: raw.verifiedByName ?? null,
+    verifiedDate: raw.verifiedDate ? raw.verifiedDate.toISOString().slice(0, 10) : null,
     version: raw.version,
     createdAt: raw.createdAt.toISOString(),
     updatedAt: raw.updatedAt.toISOString(),
@@ -903,7 +915,8 @@ export async function openMatter(
         fileCode: currentMatter.fileCode,
         operationVersion: opVersion,
       };
-    }
+    },
+    options.tx
   );
 }
 
@@ -1026,12 +1039,28 @@ export async function updateMatter(
       }
 
       const openingDateVal = input.openingDate !== undefined ? parseCalendarDateToUtc(input.openingDate) : undefined;
-      const closingDateVal =
+      let closingDateVal =
         input.closingDate !== undefined
           ? parseCalendarDateToUtc(input.closingDate)
           : existing.status === 'CLOSED' && input.status !== 'CLOSED'
             ? null
             : undefined;
+      if (input.status !== 'CLOSED') {
+        if (
+          closingDateVal !== undefined &&
+          closingDateVal !== null &&
+          existing.status === 'CLOSED' &&
+          existing.closingDate &&
+          closingDateVal.getTime() === existing.closingDate.getTime()
+        ) {
+          closingDateVal = null;
+        } else if (closingDateVal !== undefined && closingDateVal !== null) {
+          throw new MatterValidationError(
+            'لا يمكن تحديد تاريخ إغلاق لملف قضية غير مغلق.',
+            { closingDate: 'تاريخ الإغلاق مخصص للملفات المغلقة فقط.' }
+          );
+        }
+      }
       const effectiveOpeningDate = openingDateVal !== undefined ? openingDateVal : existing.openingDate;
       const effectiveClosingDate = closingDateVal !== undefined ? closingDateVal : existing.closingDate;
       if (
@@ -1129,7 +1158,8 @@ export async function updateMatter(
         matter: currentMatter,
         operationVersion: opVersion,
       };
-    }
+    },
+    options.tx
   );
 }
 
@@ -1315,7 +1345,8 @@ export async function linkMatterParty(
         operationVersion: extractOperationVersion(resolved.resultPayload, createdParty.version),
         createdAt: createdParty.createdAt.toISOString(),
       };
-    }
+    },
+    options.tx
   );
 }
 
@@ -1616,7 +1647,8 @@ export async function updateMatterParty(
         operationVersion: opVersion,
         createdAt: currentParty.createdAt.toISOString(),
       };
-    }
+    },
+    options.tx
   );
 }
 
@@ -1830,7 +1862,8 @@ export async function unlinkMatterParty(
         },
       });
     },
-    async () => undefined
+    async () => undefined,
+    options.tx
   );
 }
 
@@ -2075,7 +2108,8 @@ export async function addProceeding(
       const dto = await getProceedingDTO(prisma, resourceId);
       const opVersion = extractOperationVersion(resolved.resultPayload, dto.version);
       return { ...dto, operationVersion: opVersion };
-    }
+    },
+    options.tx
   );
 }
 
@@ -2467,7 +2501,8 @@ export async function updateProceeding(
       const dto = await getProceedingDTO(prisma, resourceId);
       const opVersion = extractOperationVersion(resolved.resultPayload, dto.version);
       return { ...dto, operationVersion: opVersion };
-    }
+    },
+    options.tx
   );
 }
 
@@ -2664,7 +2699,8 @@ export async function linkProceedingParty(
       const dto = await getProceedingPartyDTO(prisma, resourceId);
       const opVersion = extractOperationVersion(resolved.resultPayload, dto.version ?? 1);
       return { ...dto, operationVersion: opVersion };
-    }
+    },
+    options.tx
   );
 }
 
@@ -2794,7 +2830,8 @@ export async function unlinkProceedingParty(
         },
       });
     },
-    async () => undefined
+    async () => undefined,
+    options.tx
   );
 }
 
@@ -2976,7 +3013,8 @@ export async function linkMatterAuthorization(
         ...dto,
         operationVersion: extractOperationVersion(resolved.resultPayload, 1),
       };
-    }
+    },
+    options.tx
   );
 }
 
@@ -3069,18 +3107,24 @@ export async function unlinkMatterAuthorization(
         },
       });
     },
-    async () => undefined
+    async () => undefined,
+    options.tx
   );
 }
 
-export async function getMatter(matterId: string, actor?: Actor, includeNoteHistory = false): Promise<MatterDTO> {
+export async function getMatter(
+  matterId: string,
+  actor?: Actor,
+  includeNoteHistory = false,
+  options?: { prismaOverride?: PrismaClient }
+): Promise<MatterDTO> {
   if (!actor || !actor.id) {
     throw new UnauthorizedError('المستخدم غير مصرح له.');
   }
   assertActorAuthorized(actor, 'READ_CLIENT_DATA');
   if (!z.uuid().safeParse(matterId).success) throw new MatterValidationError('معرف الملف غير صالح.');
 
-  const prisma = getPrismaClient();
+  const prisma = options?.prismaOverride ?? getPrismaClient();
 
   const matter = await prisma.matter.findUnique({
     where: { id: matterId },
@@ -3254,6 +3298,7 @@ export async function searchMatters(
     }
     for (const codeTerm of Array.from(new Set([trimmedQuery, digitsQuery].filter(Boolean)))) {
       orClauses.push({ fileCode: { contains: codeTerm, mode: 'insensitive' } });
+      orClauses.push({ paperFileCode: { contains: codeTerm, mode: 'insensitive' } });
     }
     where.OR = orClauses;
   }
@@ -3263,6 +3308,7 @@ export async function searchMatters(
       { status: 'ACTIVE', paperLocationId: null },
       { parties: { none: { role: 'CLIENT', party: { archivedAt: null } } } },
       { proceedings: { some: { status: 'DRAFT', archivedAt: null } } },
+      { verificationStatus: { in: ['UNREVIEWED', 'DISPUTED'] } },
     ];
     if (where.AND) {
       if (Array.isArray(where.AND)) {
@@ -3289,9 +3335,8 @@ export async function searchMatters(
       limit,
     };
   }
-  const maxSkip = (totalPages - 1) * limit;
   const skip = hasExplicitOffset
-    ? Math.min(rawOffset, maxSkip)
+    ? rawOffset
     : (Math.min(Math.max(1, params.page ?? 1), totalPages) - 1) * limit;
   const page = hasExplicitOffset
     ? Math.min(Math.floor(skip / limit) + 1, totalPages)
@@ -3307,6 +3352,10 @@ export async function searchMatters(
         status: true,
         archivedAt: true,
         openingDate: true,
+        paperFileCode: true,
+        verificationStatus: true,
+        verifiedByName: true,
+        verifiedDate: true,
         practiceArea: { select: { name: true } },
         paperLocation: { select: { name: true } },
         parties: {
@@ -3333,6 +3382,10 @@ export async function searchMatters(
       openingDate: matter.openingDate?.toISOString().slice(0, 10) ?? null,
       practiceAreaName: matter.practiceArea?.name ?? null,
       paperLocationName: matter.paperLocation?.name ?? null,
+      paperFileCode: matter.paperFileCode ?? null,
+      verificationStatus: matter.verificationStatus ?? null,
+      verifiedByName: matter.verifiedByName ?? null,
+      verifiedDate: matter.verifiedDate?.toISOString().slice(0, 10) ?? null,
       primaryClientName: matter.parties[0]?.party.name ?? null,
       clientCount: matter._count.parties,
     })),
@@ -3419,6 +3472,7 @@ export async function searchMatterClients(
               FROM unnest(p."additionalPhonesNormalized") AS ap
               WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
             )
+          ORDER BY p."id" ASC
           LIMIT 5000
         `;
         if (additionalMatches.length > 0) {
@@ -3744,7 +3798,8 @@ export async function archiveMatter(
         updatedAt: m.updatedAt.toISOString(),
         operationVersion: extractOperationVersion(resolved.resultPayload, m.version),
       };
-    }
+    },
+    options.tx
   );
 }
 
@@ -3967,7 +4022,8 @@ export async function reopenMatter(
           updatedAt: m.updatedAt.toISOString(),
           operationVersion: extractOperationVersion(resolved.resultPayload, m.version),
         };
-      }
+      },
+      options.tx
     );
 }
 
@@ -4185,7 +4241,8 @@ export async function archiveProceeding(
         updatedAt: p.updatedAt.toISOString(),
         operationVersion: extractOperationVersion(resolved.resultPayload, p.version),
       };
-    }
+    },
+    options.tx
   );
 }
 
@@ -4415,7 +4472,8 @@ export async function reopenProceeding(
         updatedAt: p.updatedAt.toISOString(),
         operationVersion: extractOperationVersion(resolved.resultPayload, p.version),
       };
-    }
+    },
+    options.tx
   );
 }
 
@@ -4502,11 +4560,10 @@ export async function searchProceedings(
       limit,
     };
   }
-  const maxSkip = (totalPages - 1) * limit;
   const rawPage = params.page ?? 1;
   const clampedPage = Number.isFinite(rawPage) ? Math.min(totalPages, Math.max(1, Math.trunc(rawPage))) : 1;
   const skip = hasExplicitOffset
-    ? Math.min(rawOffset, maxSkip)
+    ? rawOffset
     : (clampedPage - 1) * limit;
   const page = hasExplicitOffset
     ? Math.min(Math.floor(skip / limit) + 1, totalPages)
@@ -4771,6 +4828,7 @@ export async function unifiedSearch(
                 WHERE ap LIKE ${escapedPhoneLike} ESCAPE '!'
               )
               ${!includeArchived ? Prisma.sql`AND p."archivedAt" IS NULL` : Prisma.empty}
+              ORDER BY p."id" ASC
               LIMIT 5000
             `;
             if (additionalMatches.length > 0) {
@@ -4803,6 +4861,7 @@ export async function unifiedSearch(
     }
     for (const codeTerm of Array.from(new Set([query, qDigits].filter(Boolean)))) {
       orClauses.push({ fileCode: { contains: codeTerm, mode: 'insensitive' } });
+      orClauses.push({ paperFileCode: { contains: codeTerm, mode: 'insensitive' } });
     }
     matterWhere.OR = orClauses;
   }

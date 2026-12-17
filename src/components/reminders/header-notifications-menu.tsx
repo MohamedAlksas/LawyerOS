@@ -1,5 +1,7 @@
 'use client';
 
+import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
+
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { GuardedLink } from '@/components/navigation-guard';
@@ -51,7 +53,7 @@ async function fetchInboxPreview(signal: AbortSignal): Promise<InboxOverviewDTO>
     window.dispatchEvent(new Event('lawoffice:recheck-session'));
   }
   if (!res.ok || !body || !body.success) {
-    throw new Error(body && !body.success ? body.error : 'تعذر تحميل التنبيهات من الخادم.');
+    throw new LocalizedApiError(body && !body.success ? body.error : 'تعذر تحميل التنبيهات من الخادم.');
   }
   return body.data;
 }
@@ -92,7 +94,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || seq !== seqRef.current || !isMountedRef.current || !enabledRef.current) return;
-        setLoadError(err instanceof Error ? err.message : 'تعذر الاتصال بالخادم.');
+        setLoadError(toLocalizedErrorMessage(err, 'تعذر الاتصال بالخادم.'));
       })
       .finally(() => {
         if (abortRef.current === controller) {
@@ -147,7 +149,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
       })
       .catch((err: unknown) => {
         if (controller.signal.aborted || seq !== seqRef.current) return;
-        setLoadError(err instanceof Error ? err.message : 'تعذر الاتصال بالخادم.');
+        setLoadError(toLocalizedErrorMessage(err, 'تعذر الاتصال بالخادم.'));
       })
       .finally(() => {
         if (abortRef.current === controller) {
@@ -307,7 +309,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
             dir="rtl"
             lang="ar-EG"
             side="bottom"
-            align="start"
+            align="end"
             sideOffset={8}
             collisionPadding={12}
             onCloseAutoFocus={(e) => {

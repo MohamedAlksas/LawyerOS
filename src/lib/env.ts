@@ -292,7 +292,7 @@ function isValidPartyPreviousKeysFormat(raw: string): boolean {
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
       const cleanId = k.trim();
       if (
-        !cleanId ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(cleanId) ||
         seenIds.has(cleanId) ||
         typeof v !== 'string' ||
         !v.trim() ||
@@ -315,7 +315,12 @@ function isValidPartyPreviousKeysFormat(raw: string): boolean {
     }
     const cleanId = entry.slice(0, colonIdx).trim();
     const keyVal = entry.slice(colonIdx + 1).trim();
-    if (!cleanId || !keyVal || seenIds.has(cleanId) || !isValidPartyIdentityKeyFormat(keyVal)) {
+    if (
+      !/^[A-Za-z0-9_-]{1,64}$/.test(cleanId) ||
+      !keyVal ||
+      seenIds.has(cleanId) ||
+      !isValidPartyIdentityKeyFormat(keyVal)
+    ) {
       return false;
     }
     seenIds.add(cleanId);
@@ -417,6 +422,10 @@ const baseEnvSchema = z.object({
   EXPORT_RETENTION_HOURS: z.preprocess(
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
     z.coerce.number().int().min(1).max(168).default(24)
+  ),
+  IMPORT_STAGING_RETENTION_DAYS: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.coerce.number().int().min(1).max(30).default(7)
   ),
 }).superRefine((env, ctx) => {
   if (env.TRUSTED_PROXY_IPS !== undefined && env.TRUSTED_PROXY_IPS.trim().length > 0) {

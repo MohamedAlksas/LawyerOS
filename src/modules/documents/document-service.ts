@@ -280,6 +280,9 @@ function mapVersionToDTO(ver: DocumentVersionRow): DocumentVersionDTO {
   const isReady =
     ver.uploadStatus === 'READY' &&
     (ver.scanStatus === 'NOT_SCANNED_POLICY' || ver.scanStatus === 'CLEAN');
+  const isAllowlistedMime =
+    typeof ver.detectedMime === 'string' &&
+    (ALLOWED_DOCUMENT_MIMES as readonly string[]).includes(ver.detectedMime);
 
   return {
     id: ver.id,
@@ -299,8 +302,11 @@ function mapVersionToDTO(ver: DocumentVersionRow): DocumentVersionDTO {
     scanStatusLabel: getScanStatusLabel(ver.scanStatus),
     isReady,
     inlinePreviewSafe:
-      ver.inlinePreviewSafe ??
-      (ver.detectedMime && ver.detectedMime !== 'application/pdf' ? true : null),
+      !isReady || !isAllowlistedMime
+        ? false
+        : ver.detectedMime !== 'application/pdf'
+          ? (ver.inlinePreviewSafe ?? true)
+          : (ver.inlinePreviewSafe ?? null),
     createdAt: ver.createdAt.toISOString(),
     createdById: ver.createdById,
   };
@@ -1339,7 +1345,7 @@ export async function finalizeUpload(
 
       const currentAttempt = await db.uploadAttempt.findUnique({
         where: { id: attemptId },
-        select: { status: true, failureReason: true },
+        select: { status: true, failureReason: true, bytesWritten: true },
       });
       if (!currentAttempt || currentAttempt.status !== 'VALIDATING') {
         if (currentAttempt?.status === 'FINALIZED') {
@@ -1363,6 +1369,14 @@ export async function finalizeUpload(
           throw new DocumentValidationError(
             buildRejectedAttemptRetryMessage(currentAttempt.failureReason)
           );
+        }
+        if (currentAttempt?.status === 'FAILED') {
+          if (currentAttempt.bytesWritten === 0) {
+            throw new DocumentValidationError(
+              'فشلت محاولة الرفع السابقة قبل كتابة أي بيانات. يرجى إعادة محاولة رفع الملف أولاً.'
+            );
+          }
+          throw new Error(currentAttempt.failureReason?.trim() || GENERIC_UPLOAD_FAILURE_AR);
         }
         if (currentAttempt?.status === 'UPLOADED') {
           return 'RETRY_CLAIM';
@@ -2199,6 +2213,10 @@ export async function authorizeDownload(
           ? getCachedActivePdfFeatures(targetVersion.id, targetVersion.sha256)
           : undefined;
         if (cachedActive !== undefined) {
+          targetVersion.inlinePreviewSafe = !cachedActive;
+          if (doc.currentVersion && doc.currentVersion.id === targetVersion.id) {
+            doc.currentVersion.inlinePreviewSafe = targetVersion.inlinePreviewSafe;
+          }
           if (cachedActive) {
             effectiveDisposition = 'attachment';
           }
@@ -2219,6 +2237,10 @@ export async function authorizeDownload(
               data: { inlinePreviewSafe: !hasActive },
             })
             .catch(() => {});
+          targetVersion.inlinePreviewSafe = !hasActive;
+          if (doc.currentVersion && doc.currentVersion.id === targetVersion.id) {
+            doc.currentVersion.inlinePreviewSafe = targetVersion.inlinePreviewSafe;
+          }
           if (hasActive) {
             effectiveDisposition = 'attachment';
           }
@@ -2269,7 +2291,7 @@ export async function authorizeDownload(
     };
 
     return {
-      document: mapDocumentToDTO(doc),
+      document: mapDocumentToDTO(doc, false),
       version: mapVersionToDTO(targetVersion),
       headers,
       openStream: async () => openedFile.createStream(),

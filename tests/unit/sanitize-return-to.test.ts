@@ -238,5 +238,14 @@ describe('sanitizeReturnTo (C21 / R04-06)', () => {
       expect(sanitizeReturnTo('/finance?return=https://evil.com')).toBe('/');
     });
   });
+
+  describe('T16/T17 operational routes', () => {
+    it('allows /reports and /imports exact routes', () => {
+      expect(sanitizeReturnTo('/reports')).toBe('/reports');
+      expect(sanitizeReturnTo('/imports')).toBe('/imports');
+      expect(sanitizeReturnTo('/reports/extra')).toBe('/');
+      expect(sanitizeReturnTo('/imports/extra')).toBe('/');
+    });
+  });
 });
 

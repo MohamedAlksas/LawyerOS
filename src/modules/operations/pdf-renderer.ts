@@ -1,5 +1,6 @@
+import fs from 'node:fs';
 import { ExportRenderError } from './export-types';
-import { getEmbeddedArabicFontFaceCss } from './print-templates';
+import { escapeHtml, getEmbeddedArabicFontFaceCss } from './print-templates';
 
 type PlaywrightChromium = {
   launch: (options?: Record<string, unknown>) => Promise<{
@@ -14,6 +15,7 @@ type PlaywrightChromium = {
       close: () => Promise<void>;
     }>;
     close: () => Promise<void>;
+    process?: () => { kill: (signal?: NodeJS.Signals) => boolean } | null;
   }>;
 };
 
@@ -65,30 +67,49 @@ export async function renderHtmlToPdfBuffer(
   options?: RenderPdfOptions
 ): Promise<Buffer> {
   const chromium = await loadChromium();
-  const browser = await chromium.launch({
-    headless: true,
-    timeout: PDF_RENDER_TIMEOUT_MS,
-    args: ['--no-sandbox', '--disable-dev-shm-usage'],
-  });
+  const useNoSandbox =
+    process.env.PLAYWRIGHT_NO_SANDBOX === 'true' ||
+    (process.platform === 'linux' && fs.existsSync('/.dockerenv'));
 
-  let context: Awaited<ReturnType<typeof browser.newContext>> | undefined;
+  let browser: Awaited<ReturnType<PlaywrightChromium['launch']>> | undefined;
+  let context:
+    | Awaited<ReturnType<Awaited<ReturnType<PlaywrightChromium['launch']>>['newContext']>>
+    | undefined;
   let page:
-    | Awaited<ReturnType<Awaited<ReturnType<typeof browser.newContext>>['newPage']>>
+    | Awaited<
+        ReturnType<
+          Awaited<ReturnType<Awaited<ReturnType<PlaywrightChromium['launch']>>['newContext']>>['newPage']
+        >
+      >
     | undefined;
 
   try {
-    context = await browser.newContext({
-      locale: 'ar-EG',
-      timezoneId: 'Africa/Cairo',
-      offline: true,
-      javaScriptEnabled: false,
+    browser = await chromium.launch({
+      headless: true,
+      timeout: PDF_RENDER_TIMEOUT_MS,
+      args: [
+        ...(useNoSandbox ? ['--no-sandbox'] : []),
+        '--disable-dev-shm-usage',
+      ],
     });
-    page = await context.newPage();
+    context = await withRenderTimeout(
+      browser.newContext({
+        locale: 'ar-EG',
+        timezoneId: 'Africa/Cairo',
+        offline: true,
+        javaScriptEnabled: false,
+      }),
+      'newContext'
+    );
+    page = await withRenderTimeout(context.newPage(), 'newPage');
 
     // Strict SSRF / external asset defense: abort every network request
-    await page.route('**/*', async (route: { abort: () => Promise<void> }) => {
-      await route.abort();
-    });
+    await withRenderTimeout(
+      page.route('**/*', async (route: { abort: () => Promise<void> }) => {
+        await route.abort();
+      }),
+      'page.route'
+    );
 
     await page.setContent(html, { waitUntil: 'load', timeout: PDF_RENDER_TIMEOUT_MS });
     await withRenderTimeout(
@@ -100,8 +121,7 @@ export async function renderHtmlToPdfBuffer(
       'fonts.ready'
     );
 
-    const footerLabel = (options?.footerTitle ?? 'مستند مكتب المحاماة')
-      .replace(/[<>&"']/g, '');
+    const footerLabel = escapeHtml(options?.footerTitle ?? 'مستند مكتب المحاماة');
     const footerFontCss = getEmbeddedArabicFontFaceCss();
 
     const pdfBytes = await withRenderTimeout(
@@ -138,12 +158,26 @@ export async function renderHtmlToPdfBuffer(
     }
     throw new ExportRenderError('تعذر توليد ملف PDF عبر المتصفح الخادمي.');
   } finally {
-    if (page) {
-      await page.close().catch(() => {});
+    const closeBounded = async () => {
+      if (page) await page.close().catch(() => {});
+      if (context) await context.close().catch(() => {});
+      if (browser) await browser.close().catch(() => {});
+    };
+    let closeTimer: NodeJS.Timeout | undefined;
+    const settled = await Promise.race([
+      closeBounded().then(() => true),
+      new Promise<boolean>((resolve) => {
+        closeTimer = setTimeout(() => resolve(false), 4000);
+        closeTimer.unref();
+      }),
+    ]);
+    if (closeTimer) clearTimeout(closeTimer);
+    if (!settled && browser) {
+      try {
+        browser.process?.()?.kill('SIGKILL');
+      } catch {
+        // Ignore if process already exited
+      }
     }
-    if (context) {
-      await context.close().catch(() => {});
-    }
-    await browser.close().catch(() => {});
   }
 }

@@ -48,11 +48,15 @@ export default async function PartiesPage({ searchParams }: PartiesPageProps) {
       : undefined;
 
   const rawLimit = readParam(params, 'limit')?.trim();
-  const parsedLimit = rawLimit ? Number.parseInt(rawLimit, 10) : 20;
-  const validLimit = Number.isFinite(parsedLimit) && parsedLimit >= 1 && parsedLimit <= 100 ? parsedLimit : 20;
+  const parsedLimit = rawLimit && /^\d+$/.test(rawLimit) ? Number(rawLimit) : 20;
+  const validLimit = parsedLimit >= 1 && parsedLimit <= 100 ? parsedLimit : 20;
 
   if (params.query !== undefined || params.q !== undefined) {
-    redirect(validKind ? `/parties?kind=${validKind}` : '/parties');
+    const sp = new URLSearchParams();
+    if (validKind) sp.set('kind', validKind);
+    if (validLimit !== 20) sp.set('limit', String(validLimit));
+    const qs = sp.toString();
+    redirect(qs ? `/parties?${qs}` : '/parties');
   }
 
   let initialResult = null;
@@ -70,10 +74,11 @@ export default async function PartiesPage({ searchParams }: PartiesPageProps) {
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       <PartyListClient
-        key={`${actor.id}:${validKind ?? 'ALL'}`}
+        key={`${actor.id}:${validKind ?? 'ALL'}:${validLimit}`}
         initialResult={initialResult}
         initialError={initialError}
         initialKind={validKind}
+        initialLimit={validLimit}
       />
     </div>
   );

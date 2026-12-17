@@ -6,14 +6,14 @@ import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { authorize } from '@/modules/identity/authorize';
 import { getMatter } from '@/modules/matters/matter-service';
-import { NotFoundError } from '@/modules/matters/matter-types';
+import { MatterValidationError, NotFoundError } from '@/modules/matters/matter-types';
 import { MatterDetailClient } from '@/components/matters/matter-detail-client';
 import { EmptyStateContainer } from '@/components/presentation-state';
 import { listDocuments } from '@/modules/documents/document-service';
-import { listTasks, ProductivityValidationError } from '@/modules/productivity';
-import type { TaskItemDTO } from '@/modules/productivity/productivity-types';
-import { listDeadlines } from '@/modules/scheduling';
-import type { DeadlineDTO, LinkableDocumentSummary } from '@/modules/scheduling/deadline-types';
+import { listTasksPage, ProductivityValidationError } from '@/modules/productivity';
+import type { TaskItemDTO, TaskListPageDTO } from '@/modules/productivity/productivity-types';
+import { listDeadlinesPage } from '@/modules/scheduling';
+import type { DeadlineDTO, DeadlineListPageDTO, LinkableDocumentSummary } from '@/modules/scheduling/deadline-types';
 import { getMatterFinanceSummary } from '@/modules/finance/finance-service';
 import type { MatterFinanceSummaryDTO } from '@/modules/finance/finance-types';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
@@ -26,7 +26,7 @@ interface MatterDetailPageProps {
 
 export const metadata = { title: 'ملف القضية — LawOffice OS' };
 
-const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
+const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
 
 export default async function MatterDetailPage({ params }: MatterDetailPageProps) {
   const { id } = await params;
@@ -56,6 +56,9 @@ export default async function MatterDetailPage({ params }: MatterDetailPageProps
   try {
     matter = await getMatter(id, actor, true);
   } catch (error) {
+    if (error instanceof MatterValidationError) {
+      notFound();
+    }
     if (error instanceof NotFoundError) {
       return (
         <div className="max-w-3xl mx-auto py-12">
@@ -82,17 +85,38 @@ export default async function MatterDetailPage({ params }: MatterDetailPageProps
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   const canReadFinance = authorize(actor, 'READ_FINANCE');
   const canWriteFinance = authorize(actor, 'WRITE_FINANCE');
+  const canWriteClientData = authorize(actor, 'WRITE_CLIENT_DATA');
   const [tasksResult, deadlinesResult, docsResult, financeResult] = await Promise.allSettled([
-    listTasks(actor, { matterId: id, includeCompleted: true }),
-    listDeadlines(actor, { matterId: id, includeClosed: true }),
+    listTasksPage(actor, { matterId: id, filterMode: 'ALL', page: 1, limit: 50 }),
+    listDeadlinesPage(actor, { matterId: id, tab: 'ALL', page: 1, limit: 50 }),
     canReadDocuments
       ? listDocuments(actor, { matterId: id, limit: 100 })
       : Promise.resolve(null),
     canReadFinance ? getMatterFinanceSummary(actor, id) : Promise.resolve(null),
   ]);
 
-  const initialTasks = tasksResult.status === 'fulfilled' ? tasksResult.value : ([] as TaskItemDTO[]);
-  const initialDeadlines = deadlinesResult.status === 'fulfilled' ? deadlinesResult.value : ([] as DeadlineDTO[]);
+  const initialTasks = tasksResult.status === 'fulfilled' ? tasksResult.value.items : ([] as TaskItemDTO[]);
+  const initialTasksMeta: Omit<TaskListPageDTO, 'items'> | undefined =
+    tasksResult.status === 'fulfilled'
+      ? {
+          total: tasksResult.value.total,
+          page: tasksResult.value.page,
+          limit: tasksResult.value.limit,
+          totalPages: tasksResult.value.totalPages,
+          counts: tasksResult.value.counts,
+        }
+      : undefined;
+  const initialDeadlines = deadlinesResult.status === 'fulfilled' ? deadlinesResult.value.items : ([] as DeadlineDTO[]);
+  const initialDeadlinesMeta: Omit<DeadlineListPageDTO, 'items'> | undefined =
+    deadlinesResult.status === 'fulfilled'
+      ? {
+          total: deadlinesResult.value.total,
+          page: deadlinesResult.value.page,
+          limit: deadlinesResult.value.limit,
+          totalPages: deadlinesResult.value.totalPages,
+          counts: deadlinesResult.value.counts,
+        }
+      : undefined;
   const initialDocuments: LinkableDocumentSummary[] | undefined =
     canReadDocuments && docsResult.status === 'fulfilled' && docsResult.value
       ? docsResult.value.documents
@@ -139,11 +163,14 @@ export default async function MatterDetailPage({ params }: MatterDetailPageProps
         initialMatter={matter}
         initialTodayDate={getCairoTodayDateString()}
         initialTasks={initialTasks}
+        initialTasksMeta={initialTasksMeta}
         initialDeadlines={initialDeadlines}
+        initialDeadlinesMeta={initialDeadlinesMeta}
         initialDocuments={initialDocuments}
         canReadDocuments={canReadDocuments}
         canReadFinance={canReadFinance}
         canWriteFinance={canWriteFinance}
+        canWriteClientData={canWriteClientData}
         initialFinanceSummary={initialFinanceSummary}
         financeError={financeError}
         documentsError={documentsError}

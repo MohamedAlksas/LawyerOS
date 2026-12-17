@@ -46,6 +46,8 @@ const optionalCalendarDateSchema = z.preprocess(
     .optional()
 );
 
+export const MAX_MATTER_ARCHIVE_DOCUMENTS = 1000;
+
 const baseReportScopeSchema = z.object({
   reportType: z.enum(EXPORT_REPORT_TYPES),
   dateFrom: optionalCalendarDateSchema,
@@ -57,6 +59,27 @@ const baseReportScopeSchema = z.object({
   receiptId: optionalUuidSchema,
   includeFinancialDetails: z.boolean().optional().default(true),
   includeDocuments: z.boolean().optional().default(true),
+  documentsPage: z.coerce.number().int().min(1).optional(),
+  documentsPageSize: z.coerce.number().int().min(1).max(100).optional(),
+  selectedDocumentIds: z.preprocess(
+    (v) => (v === null || v === undefined ? undefined : v),
+    z
+      .array(z.string().uuid('معرف المستند غير صالح.'))
+      .max(MAX_MATTER_ARCHIVE_DOCUMENTS, 'الحد الأقصى للمستندات المختارة هو 1000 مستند.')
+      .optional()
+  ),
+  excludedDocumentIds: z.preprocess(
+    (v) => (v === null || v === undefined ? undefined : v),
+    z
+      .array(z.string().uuid('معرف المستند غير صالح.'))
+      .max(5000, 'تجاوز عدد المستندات المستبعدة الحد المسموح.')
+      .optional()
+  ),
+  expectedInventoryHash: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/, 'بصمة جرد المستندات غير صالحة.')
+    .optional(),
+  expectedDocumentVersions: z.record(z.string().uuid(), z.string().uuid()).optional(),
 });
 
 function validateReportScopeRefinements(
@@ -68,6 +91,30 @@ function validateReportScopeRefinements(
       code: z.ZodIssueCode.custom,
       path: ['dateTo'],
       message: 'تاريخ النهاية يجب أن يكون مساوياً أو لاحقاً لتاريخ البداية.',
+    });
+  }
+
+  if (
+    data.selectedDocumentIds !== undefined &&
+    data.excludedDocumentIds !== undefined &&
+    data.excludedDocumentIds.length > 0
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['excludedDocumentIds'],
+      message: 'لا يمكن الجمع بين التحديد الصريح والاستبعاد الجزئي للمستندات.',
+    });
+  }
+
+  if (
+    data.includeDocuments === false &&
+    ((data.selectedDocumentIds && data.selectedDocumentIds.length > 0) ||
+      (data.excludedDocumentIds && data.excludedDocumentIds.length > 0))
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['includeDocuments'],
+      message: 'لا يمكن تحديد أو استبعاد مستندات مع تفعيل خيار استبعاد المستندات.',
     });
   }
 
@@ -206,6 +253,8 @@ export interface HearingListReportData {
   courtName: string | null;
   matterFileCode: string | null;
   rows: HearingListRowDTO[];
+  truncated?: boolean;
+  totalRowCount?: number;
 }
 
 export interface MatterSummaryHearingRow {
@@ -277,6 +326,23 @@ export interface MatterArchiveZipData {
     mimeType: string;
     sizeBytes: number;
   }>;
+  totalReadyDocumentsCount: number;
+  totalReadyDocumentsBytes: number;
+  unavailableDocumentsCount: number;
+  documentsIntentionallyExcluded: boolean;
+  documentsAccessRestricted: boolean;
+  documentsPage: number;
+  documentsPageSize: number;
+  documentsTotalPages: number;
+  estimatedDocumentsBytes: number;
+  maxArchiveDocuments: number;
+  maxArchiveBytes: number;
+  exceedsDocumentCountLimit: boolean;
+  exceedsByteLimit: boolean;
+  exceedsArchiveLimit: boolean;
+  isPartialSelection: boolean;
+  selectedDocumentIds: string[] | null;
+  inventorySnapshotHash?: string;
 }
 
 export type AuthorizedReportData =

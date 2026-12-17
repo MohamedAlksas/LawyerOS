@@ -5,6 +5,19 @@ import { spawnSync } from 'child_process';
 import { createHash } from 'crypto';
 import { redactErrorMessage } from '@/lib/env';
 
+function buildPrismaSubprocessEnv(canonicalUrl: string): NodeJS.ProcessEnv {
+  const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(cleanEnv)) {
+    const upper = key.toUpperCase();
+    if (upper.startsWith('PG') || upper === 'DATABASE_URL') {
+      delete cleanEnv[key];
+    }
+  }
+  cleanEnv.DATABASE_URL = canonicalUrl;
+  cleanEnv.PGOPTIONS = '-c search_path=public';
+  return cleanEnv;
+}
+
 export interface BaselineOptions {
   targetUrl: string;
   migrationSqlPath?: string;
@@ -1462,19 +1475,6 @@ export async function runIdentityBaseline(options: BaselineOptions): Promise<Bas
     }
 
     log('[Identity Baseline] Schema verified. Recording migration in Prisma history table...');
-
-    function buildPrismaSubprocessEnv(canonicalUrl: string): NodeJS.ProcessEnv {
-  const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
-  for (const key of Object.keys(cleanEnv)) {
-    const upper = key.toUpperCase();
-    if (upper.startsWith('PG') || upper === 'DATABASE_URL') {
-      delete cleanEnv[key];
-    }
-  }
-  cleanEnv.DATABASE_URL = canonicalUrl;
-  cleanEnv.PGOPTIONS = '-c search_path=public';
-  return cleanEnv;
-}
     const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
     const cleanEnv = buildPrismaSubprocessEnv(connParams.canonicalUrl);
 

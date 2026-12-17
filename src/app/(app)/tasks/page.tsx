@@ -2,15 +2,26 @@ import React from 'react';
 import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
-import { listSelectableMatters, listTasks, ProductivityValidationError } from '@/modules/productivity';
-import type { SelectableMatterOptionDTO, TaskItemDTO } from '@/modules/productivity/productivity-types';
+import { listSelectableMatters, listTasksPage, ProductivityValidationError } from '@/modules/productivity';
+import type {
+  SelectableMatterOptionDTO,
+  TaskFilterMode,
+  TaskItemDTO,
+  TaskListPageDTO,
+} from '@/modules/productivity/productivity-types';
+import { readParam } from '@/lib/search-params';
 import { TasksView } from '@/components/productivity/tasks-view';
 
 export const metadata = {
   title: 'المهام — LawOffice OS',
 };
 
-export default async function TasksPage() {
+interface TasksPageProps {
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
+}
+
+export default async function TasksPage({ searchParams }: TasksPageProps) {
+  const params = searchParams ? await searchParams : {};
   let actor;
   try {
     actor = await requireActor({ requiredPermission: 'READ_CLIENT_DATA' });
@@ -29,16 +40,32 @@ export default async function TasksPage() {
     throw error;
   }
 
+  const rawFilter = readParam(params, 'filter')?.toUpperCase();
+  const initialFilterMode: TaskFilterMode =
+    rawFilter === 'ACTIVE' || rawFilter === 'OVERDUE' || rawFilter === 'UNDATED' || rawFilter === 'DONE'
+      ? rawFilter
+      : 'ALL';
+  const rawPage = Number.parseInt(readParam(params, 'page') ?? '1', 10);
+  const initialPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+
   let initialTasks: TaskItemDTO[] = [];
+  let initialTasksMeta: Omit<TaskListPageDTO, 'items'> | undefined;
   let selectableMatters: SelectableMatterOptionDTO[] = [];
   let initialError: string | undefined;
 
   try {
-    const [tasks, matters] = await Promise.all([
-      listTasks(actor, { includeCompleted: true, limit: 200 }),
+    const [tasksPage, matters] = await Promise.all([
+      listTasksPage(actor, { filterMode: initialFilterMode, page: initialPage, limit: 50 }),
       listSelectableMatters(actor),
     ]);
-    initialTasks = tasks;
+    initialTasks = tasksPage.items;
+    initialTasksMeta = {
+      total: tasksPage.total,
+      page: tasksPage.page,
+      limit: tasksPage.limit,
+      totalPages: tasksPage.totalPages,
+      counts: tasksPage.counts,
+    };
     selectableMatters = matters;
   } catch (error) {
     if (error instanceof ProductivityValidationError) {
@@ -55,6 +82,8 @@ export default async function TasksPage() {
         key={actor.id}
         actorId={actor.id}
         initialTasks={initialTasks}
+        initialTasksMeta={initialTasksMeta}
+        initialFilterMode={initialFilterMode}
         selectableMatters={selectableMatters}
         initialError={initialError}
       />

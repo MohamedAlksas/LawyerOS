@@ -91,6 +91,11 @@ export async function writeExportArtifactAtomically(params: {
 
   await fsp.mkdir(zones.tmpDir, { recursive: true, mode: 0o700 });
   await fsp.mkdir(path.dirname(targetPath), { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') {
+    await fsp.chmod(zones.storageRoot, 0o700).catch(() => {});
+    await fsp.chmod(zones.tmpDir, 0o700).catch(() => {});
+    await fsp.chmod(path.dirname(targetPath), 0o700).catch(() => {});
+  }
 
   const partName = `${params.exportJobId.replace(/[^a-zA-Z0-9_-]/g, '')}-${crypto.randomUUID()}.part`;
   const partPath = resolveSafeKeyPath(zones.tmpDir, partName, zones.storageRoot);
@@ -133,6 +138,9 @@ export async function writeExportArtifactAtomically(params: {
 
     if (promoted) {
       await fsp.unlink(partPath).catch(() => {});
+      if (process.platform !== 'win32') {
+        await fsp.chmod(targetPath, 0o600).catch(() => {});
+      }
     }
 
     return {
@@ -155,11 +163,11 @@ export async function writeExportArtifactAtomically(params: {
   }
 }
 
-export async function readExportArtifactBytes(params: {
+async function openSafeExportHandle(params: {
   storageKey: string;
   expectedSizeBytes?: number | null;
   overrideRoot?: string;
-}): Promise<Buffer> {
+}): Promise<{ handle: fsp.FileHandle; sizeBytes: number }> {
   const zones = resolveExportStorageZones(params.overrideRoot);
   let targetPath: string;
   try {
@@ -172,10 +180,17 @@ export async function readExportArtifactBytes(params: {
 
   let handle: fsp.FileHandle | null = null;
   try {
+    const lstat = await fsp.lstat(targetPath);
+    if (lstat.isSymbolicLink() || !lstat.isFile()) {
+      throw new ExportStorageError('ملف التصدير غير صالح.');
+    }
     handle = await fsp.open(targetPath, READ_OPEN_FLAGS);
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size <= 0) {
       throw new ExportStorageError('ملف التصدير غير موجود أو غير صالح.');
+    }
+    if (lstat.dev !== stat.dev || lstat.ino !== stat.ino) {
+      throw new ExportStorageError('تغيّر ملف التصدير أثناء الفتح.');
     }
     if (
       typeof params.expectedSizeBytes === 'number' &&
@@ -183,26 +198,61 @@ export async function readExportArtifactBytes(params: {
     ) {
       throw new ExportStorageError('حجم ملف التصدير لا يطابق الحجم المسجل.');
     }
-    const buf = Buffer.allocUnsafe(stat.size);
-    let offset = 0;
-    while (offset < stat.size) {
-      const { bytesRead } = await handle.read(buf, offset, stat.size - offset, offset);
-      if (bytesRead === 0) break;
-      offset += bytesRead;
-    }
-    if (offset !== stat.size) {
-      throw new ExportStorageError('تعذر قراءة ملف التصدير بالكامل.');
-    }
-    return buf;
+    return { handle, sizeBytes: stat.size };
   } catch (err) {
-    if (err instanceof ExportStorageError) {
-      throw err;
-    }
-    throw new ExportStorageError('ملف التصدير غير متاح في التخزين الخاص.');
-  } finally {
     if (handle) {
       await handle.close().catch(() => {});
     }
+    if (err instanceof ExportStorageError) {
+      throw err;
+    }
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') {
+      throw new ExportStorageError('ملف التصدير غير موجود في التخزين الخاص.');
+    }
+    throw new ExportStorageError('ملف التصدير غير متاح في التخزين الخاص.');
+  }
+}
+
+export async function openExportArtifactStream(params: {
+  storageKey: string;
+  expectedSizeBytes?: number | null;
+  overrideRoot?: string;
+}): Promise<{ stream: fs.ReadStream; sizeBytes: number; close: () => Promise<void> }> {
+  const { handle, sizeBytes } = await openSafeExportHandle(params);
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await handle.close().catch(() => {});
+  };
+  const stream = handle.createReadStream({ autoClose: true });
+  stream.once('close', () => {
+    closed = true;
+  });
+  return { stream, sizeBytes, close };
+}
+
+export async function readExportArtifactBytes(params: {
+  storageKey: string;
+  expectedSizeBytes?: number | null;
+  overrideRoot?: string;
+}): Promise<Buffer> {
+  const { handle, sizeBytes } = await openSafeExportHandle(params);
+  try {
+    const buf = Buffer.allocUnsafe(sizeBytes);
+    let offset = 0;
+    while (offset < sizeBytes) {
+      const { bytesRead } = await handle.read(buf, offset, sizeBytes - offset, offset);
+      if (bytesRead === 0) break;
+      offset += bytesRead;
+    }
+    if (offset !== sizeBytes) {
+      throw new ExportStorageError('تعذر قراءة ملف التصدير بالكامل.');
+    }
+    return buf;
+  } finally {
+    await handle.close().catch(() => {});
   }
 }
 
@@ -227,6 +277,56 @@ export async function deleteExportArtifactIfExists(params: {
     }
     throw new ExportStorageError('تعذر حذف ملف التصدير منتهي الصلاحية.');
   }
+}
+
+export interface ReadyExportArtifactInfo {
+  storageKey: string;
+  mtimeMs: number;
+  sizeBytes: number;
+}
+
+export async function listReadyExportArtifacts(
+  overrideRoot?: string
+): Promise<ReadyExportArtifactInfo[]> {
+  const zones = resolveExportStorageZones(overrideRoot);
+  const results: ReadyExportArtifactInfo[] = [];
+
+  async function walk(dirPath: string, relPrefix: string): Promise<void> {
+    let entries: fs.Dirent[];
+    try {
+      entries = await fsp.readdir(dirPath, { withFileTypes: true });
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+        return;
+      }
+      throw err;
+    }
+
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue;
+      const fullPath = path.resolve(dirPath, entry.name);
+      const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        await walk(fullPath, relPath);
+      } else if (entry.isFile()) {
+        try {
+          const stat = await fsp.lstat(fullPath);
+          if (!stat.isSymbolicLink() && stat.isFile()) {
+            results.push({
+              storageKey: relPath.replace(/\\/g, '/'),
+              mtimeMs: stat.mtimeMs,
+              sizeBytes: stat.size,
+            });
+          }
+        } catch {
+          // Skip concurrently removed file
+        }
+      }
+    }
+  }
+
+  await walk(zones.readyDir, '');
+  return results;
 }
 
 export async function sweepStaleExportTempFiles(params?: {

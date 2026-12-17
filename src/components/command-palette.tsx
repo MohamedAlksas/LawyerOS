@@ -35,6 +35,21 @@ function renderMixedSegment(text: string): React.ReactNode {
       </bdi>
     );
   }
+  const parts = text.split(' • ');
+  if (parts.length > 1) {
+    return parts.map((part, idx) => (
+      <React.Fragment key={idx}>
+        {idx > 0 && ' • '}
+        {/^[A-Za-z0-9/_.\-+\s()@]+$/.test(part.trim()) ? (
+          <bdi dir="ltr" className="font-mono">
+            {part}
+          </bdi>
+        ) : (
+          part
+        )}
+      </React.Fragment>
+    ));
+  }
   return text;
 }
 
@@ -180,12 +195,6 @@ function CommandPaletteDialog({
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       setActiveIndex((prev) => (prev - 1 + options.length) % options.length);
-    } else if (event.key === 'Home') {
-      event.preventDefault();
-      setActiveIndex(0);
-    } else if (event.key === 'End') {
-      event.preventDefault();
-      setActiveIndex(options.length - 1);
     } else if (event.key === 'Enter') {
       event.preventDefault();
       const target = activeOption ?? options[0];
@@ -253,6 +262,27 @@ function CommandPaletteDialog({
         </button>
       </div>
 
+      {isSearching && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="command-palette-loading"
+          className="mx-2 mt-2 px-3 py-2 text-xs font-medium text-[#4D606A] bg-[#F4F6F7] rounded-[6px]"
+        >
+          جارٍ البحث في الملفات والأطراف والمستندات...
+        </div>
+      )}
+
+      {searchError && (
+        <div
+          role="alert"
+          data-testid="command-palette-error"
+          className="mx-2 mt-2 px-3 py-2 text-xs font-medium text-[#A4262C] bg-red-50 border border-red-200 rounded-[6px]"
+        >
+          {searchError}
+        </div>
+      )}
+
       {/* Results List */}
       <div
         id="command-palette-listbox"
@@ -261,26 +291,6 @@ function CommandPaletteDialog({
         data-testid="command-palette-results"
         className="max-h-[58vh] overflow-y-auto p-2 space-y-3"
       >
-        {isSearching && (
-          <div
-            role="status"
-            aria-live="polite"
-            data-testid="command-palette-loading"
-            className="px-3 py-2 text-xs font-medium text-[#4D606A] bg-[#F4F6F7] rounded-[6px]"
-          >
-            جارٍ البحث في الملفات والأطراف والمستندات...
-          </div>
-        )}
-
-        {searchError && (
-          <div
-            role="alert"
-            data-testid="command-palette-error"
-            className="px-3 py-2 text-xs font-medium text-[#A4262C] bg-red-50 border border-red-200 rounded-[6px]"
-          >
-            {searchError}
-          </div>
-        )}
 
         {entityOptions.length > 0 && (
           <div role="group" aria-labelledby="cmd-group-entities" className="space-y-1">
@@ -296,8 +306,10 @@ function CommandPaletteDialog({
                   id={`cmd-option-${opt.id}`}
                   type="button"
                   role="option"
+                  tabIndex={-1}
                   aria-selected={isSelected}
                   data-testid={`command-palette-option-${opt.entityType.toLowerCase()}`}
+                  onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => {
                     if (idx >= 0) setActiveIndex(idx);
                   }}
@@ -358,8 +370,10 @@ function CommandPaletteDialog({
                   id={`cmd-option-${opt.id}`}
                   type="button"
                   role="option"
+                  tabIndex={-1}
                   aria-selected={isSelected}
                   data-testid={`command-palette-option-${opt.id}`}
+                  onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => {
                     if (idx >= 0) setActiveIndex(idx);
                   }}

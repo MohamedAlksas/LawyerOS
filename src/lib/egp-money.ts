@@ -146,8 +146,16 @@ export function parseEgpToPiastres(value: unknown, fieldName = 'amountEgp'): big
  * Converts exact BigInt or string piastres to a machine-safe decimal EGP string (e.g. "15000.00")
  * using pure BigInt division/modulo.
  */
+function parseExactPiastresBigInt(piastres: bigint | string): bigint {
+  if (typeof piastres === 'bigint') return piastres;
+  if (!/^-?\d+$/.test(piastres)) {
+    throw new Error(`Invalid piastres integer string: "${piastres}"`);
+  }
+  return BigInt(piastres);
+}
+
 export function piastresToEgpDecimalString(piastres: bigint | string): string {
-  const val = typeof piastres === 'bigint' ? piastres : BigInt(piastres);
+  const val = parseExactPiastresBigInt(piastres);
   const neg = val < 0n;
   const abs = neg ? -val : val;
   const whole = abs / 100n;
@@ -164,7 +172,7 @@ export function formatEgpPiastres(
   options: { showZeroDecimals?: boolean; includeCurrency?: boolean } = {}
 ): string {
   const { showZeroDecimals = false, includeCurrency = true } = options;
-  const val = typeof piastres === 'bigint' ? piastres : BigInt(piastres);
+  const val = parseExactPiastresBigInt(piastres);
   const neg = val < 0n;
   const abs = neg ? -val : val;
   const whole = abs / 100n;

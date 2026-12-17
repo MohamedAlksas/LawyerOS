@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
-import { isWorkerDispatchDisabled, redactErrorMessage } from '@/lib/env';
+import { getEnv, isWorkerDispatchDisabled, redactErrorMessage } from '@/lib/env';
 import { recordAuditEvent } from '@/lib/audit';
 import {
   claimIdempotencyKey,
@@ -55,7 +55,10 @@ const prisma = new Proxy({} as ReturnType<typeof getPrismaClient>, {
   },
 });
 
-const STALE_HEARTBEAT_MS = 5 * 60_000;
+function getStaleHeartbeatMs(): number {
+  const pollMs = getEnv().WORKER_POLL_INTERVAL_MS ?? 60_000;
+  return Math.max(5 * 60_000, pollMs * 3);
+}
 const MISSED_DELIVERY_GRACE_MS = 5 * 60_000;
 
 function assertActorAuthorized(actor: Actor | undefined | null, permission: Permission): Actor {
@@ -345,7 +348,7 @@ export function computeWorkerHealth(
   now: Date
 ): WorkerHealthDTO {
   const isStale = Boolean(
-    heartbeat && now.getTime() - heartbeat.lastPollAt.getTime() > STALE_HEARTBEAT_MS
+    heartbeat && now.getTime() - heartbeat.lastPollAt.getTime() > getStaleHeartbeatMs()
   );
   const restoreMode =
     isWorkerDispatchDisabled() || (Boolean(heartbeat?.restoreMode) && !isStale);
@@ -908,6 +911,45 @@ export async function retryFailedReminderJob(
         );
       }
 
+      const cancelStaleJob = async (
+        reason: 'ACTIVE_SIBLING_EXISTS' | 'NO_REMAINING_RULES'
+      ): Promise<RetryReminderJobResultDTO> => {
+        const cancelled = await tx.jobRun.update({
+          where: { id: locked.id },
+          data: {
+            status: 'CANCELLED',
+            completedAt: now,
+            leaseUntil: null,
+            lockedBy: null,
+          },
+          select: { id: true, status: true, attemptCount: true },
+        });
+        await recordAuditEvent(tx, {
+          userId: actor.id,
+          action: 'CANCEL_STALE_FAILED_REMINDER_JOB',
+          entityType: 'JobRun',
+          entityId: locked.id,
+          changedFields: {
+            previousStatus: 'FAILED',
+            newStatus: 'CANCELLED',
+            reason,
+          },
+        });
+        const result: RetryReminderJobResultDTO = {
+          id: cancelled.id,
+          status: cancelled.status,
+          attemptCount: cancelled.attemptCount,
+          availableAt: now.toISOString(),
+        };
+        await completeIdempotencyKey(tx, {
+          ...params,
+          resultType: 'ReminderJobRetry',
+          resultId: cancelled.id,
+          resultPayload: result,
+        });
+        return result;
+      };
+
       const activeSibling = await tx.jobRun.findFirst({
         where: {
           jobType: 'REMINDER_DELIVERY',
@@ -920,9 +962,7 @@ export async function retryFailedReminderJob(
         select: { id: true },
       });
       if (activeSibling) {
-        throw new UnsupportedTransitionError(
-          'توجد بالفعل مهمة تذكير نشطة أو قيد التنفيذ لهذا العنصر.'
-        );
+        return cancelStaleJob('ACTIVE_SIBLING_EXISTS');
       }
 
       let nextScheduledAt = locked.scheduled_at;
@@ -962,9 +1002,7 @@ export async function retryFailedReminderJob(
         const sentKeys = new Set(sentDeliveries.map((d) => d.ruleKey));
         const remainingRules = enabledRules.filter((r) => !sentKeys.has(`offset_${r.dayOffset}`));
         if (remainingRules.length === 0) {
-          throw new UnsupportedTransitionError(
-            'لا توجد سياسات تذكير مفعّلة أو متبقية لإعادة جدولة هذه المهمة.'
-          );
+          return cancelStaleJob('NO_REMAINING_RULES');
         }
         const retrySchedule = selectRetryScheduleForFailedJob(summary.eventDate, remainingRules, {
           now,
@@ -1228,7 +1266,7 @@ async function reschedulePendingReminderJobs(
         FROM "job_run"
         WHERE "job_type" = 'REMINDER_DELIVERY'::"JobType"
           AND "source_type" = ${sourceType}
-          AND "status" = 'PENDING'::"JobRunStatus"
+          AND "status" IN ('PENDING'::"JobRunStatus", 'FAILED'::"JobRunStatus")
           ${cancelCursor ? Prisma.sql`AND "id" > ${cancelCursor}` : Prisma.empty}
         ORDER BY "id" ASC
         LIMIT 500
@@ -1239,7 +1277,7 @@ async function reschedulePendingReminderJobs(
       await tx.jobRun.updateMany({
         where: {
           id: { in: pendingRows.map((r) => r.id) },
-          status: 'PENDING',
+          status: { in: ['PENDING', 'FAILED'] },
         },
         data: {
           status: 'CANCELLED',

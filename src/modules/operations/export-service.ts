@@ -11,7 +11,7 @@ import {
 } from '@/lib/idempotency';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import { INACTIVITY_TIMEOUT_MS, MAX_SESSION_LIFETIME_MS } from '@/modules/identity/session-limits';
-import type { Actor } from '@/modules/identity/types';
+import { type Actor, AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import {
   buildAuthorizedReportData,
   buildCsvForReport,
@@ -20,6 +20,8 @@ import {
 } from './export-data';
 import {
   deleteExportArtifactIfExists,
+  listReadyExportArtifacts,
+  openExportArtifactStream,
   readExportArtifactBytes,
   sweepStaleExportTempFiles,
   writeExportArtifactAtomically,
@@ -51,6 +53,32 @@ const EXPORT_ADVISORY_LOCK_BASE = 916000;
 const DEFAULT_EXPORT_LEASE_MS = 5 * 60 * 1000;
 const STALE_EXPORT_ERROR_AR =
   'انتهت مهلة تنفيذ طلب التصدير أو توقف العامل أثناء التوليد. يرجى إعادة المحاولة.';
+
+function toSafeExportErrorMessage(err: unknown): string {
+  if (
+    err instanceof ExportValidationError ||
+    err instanceof ExportRenderError ||
+    err instanceof ExportStorageError ||
+    err instanceof ExportConflictError ||
+    err instanceof ExportExpiredError ||
+    err instanceof ExportNotFoundError ||
+    err instanceof ExportNotReadyError
+  ) {
+    return redactErrorMessage(err);
+  }
+  const name = (err as { name?: unknown } | null)?.name;
+  if (
+    name === 'AuthenticationError' ||
+    name === 'AuthorizationError' ||
+    name === 'NotFoundError' ||
+    name === 'ScopeMismatchError' ||
+    name === 'DocumentNotFoundError' ||
+    name === 'DocumentNotReadyError'
+  ) {
+    return redactErrorMessage(err);
+  }
+  return 'تعذر توليد ملف التصدير بسبب خطأ داخلي مؤقت. يرجى إعادة المحاولة.';
+}
 
 function assertExportScopePermissions(
   actor: Actor,
@@ -165,9 +193,18 @@ function mapExportJobToDTO(row: {
 
 function scheduleAsyncExportDispatch(): void {
   const timer = setTimeout(() => {
-    void runExportWorkerTick({ maxJobs: 1 }).catch(() => {
-      // Background dispatch failure is captured on ExportJob/JobRun
-    });
+    void runExportWorkerTick({ maxJobs: 1 })
+      .then(async (res) => {
+        if (!res.restoreMode && res.claimedCount > 0) {
+          const more = await getPrismaClient().exportJob.count({ where: { status: 'QUEUED' } }).catch(() => 0);
+          if (more > 0) {
+            scheduleAsyncExportDispatch();
+          }
+        }
+      })
+      .catch(() => {
+        // Background dispatch failure is captured on ExportJob/JobRun
+      });
   }, 15);
   timer.unref();
 }
@@ -215,14 +252,15 @@ export async function requestExport(
   }
 
   const input = parsed.data;
+  assertExportScopePermissions(actor, input.reportType, input);
   const prisma = options?.prisma ?? getPrismaClient();
   const now = options?.now ?? new Date();
 
-  const previewData = await buildAuthorizedReportData(actor, input, {
-    prisma,
-    now,
-    documentsStorageRoot: options?.documentsStorageRoot,
-  });
+  const normalizedExpectedDocVersions = input.expectedDocumentVersions
+    ? Object.fromEntries(
+        Object.entries(input.expectedDocumentVersions).sort(([a], [b]) => a.localeCompare(b))
+      )
+    : undefined;
 
   const scopePayload = {
     reportType: input.reportType,
@@ -236,8 +274,71 @@ export async function requestExport(
     receiptId: input.receiptId ?? null,
     includeFinancialDetails: input.includeFinancialDetails,
     includeDocuments: input.includeDocuments,
+    ...(input.selectedDocumentIds !== undefined
+      ? { selectedDocumentIds: Array.from(new Set(input.selectedDocumentIds)).sort() }
+      : {}),
+    ...(input.excludedDocumentIds && input.excludedDocumentIds.length > 0
+      ? { excludedDocumentIds: Array.from(new Set(input.excludedDocumentIds)).sort() }
+      : {}),
+    ...(input.expectedInventoryHash
+      ? { expectedInventoryHash: input.expectedInventoryHash }
+      : {}),
+    ...(normalizedExpectedDocVersions
+      ? { expectedDocumentVersions: normalizedExpectedDocVersions }
+      : {}),
   };
   const payloadHash = hashExportPayload(scopePayload);
+
+  const existingReplay = await prisma.idempotencyRecord.findUnique({
+    where: {
+      actorId_commandType_key: {
+        actorId: actor.id,
+        commandType: 'requestExport',
+        key: input.idempotencyKey,
+      },
+    },
+    include: { exportJob: true },
+  });
+  if (existingReplay) {
+    if (existingReplay.payloadHash !== payloadHash) {
+      throw new IdempotencyPayloadMismatchError();
+    }
+    if (existingReplay.status === 'IN_PROGRESS') {
+      throw new IdempotencyConcurrentConflictError();
+    }
+    if (existingReplay.exportJob) {
+      return mapExportJobToDTO(existingReplay.exportJob, now);
+    }
+  }
+
+  const previewData = await buildAuthorizedReportData(actor, input, {
+    prisma,
+    now,
+    documentsStorageRoot: options?.documentsStorageRoot,
+    outputMode: input.format,
+  });
+
+  if (previewData.kind === 'MATTER_ARCHIVE_ZIP' && previewData.exceedsArchiveLimit) {
+    throw new ExportValidationError(
+      previewData.exceedsDocumentCountLimit && !previewData.exceedsByteLimit
+        ? `تجاوز عدد المستندات المختارة الحد الأقصى لأرشيف ZIP (${previewData.maxArchiveDocuments} مستند). يرجى تحديد مجموعة جزئية من المستندات ضمن الحد المسموح أو استبعاد المستندات.`
+        : 'تجاوز الحجم الإجمالي للمستندات المختارة الحد الأقصى لأرشيف ZIP (200 ميجابايت). يرجى تحميل المستندات الكبيرة بشكل فردي أو تحديد مجموعة جزئية من المستندات ضمن الحد المسموح.'
+    );
+  }
+
+  const persistedScope =
+    previewData.kind === 'MATTER_ARCHIVE_ZIP' && input.includeDocuments !== false
+      ? {
+          ...scopePayload,
+          expectedDocumentVersions: Object.fromEntries(
+            previewData.readyDocuments.map((d) => [d.documentId, d.versionId])
+          ),
+          ...((input.selectedDocumentIds === undefined || input.expectedInventoryHash !== undefined) &&
+          previewData.inventorySnapshotHash
+            ? { expectedInventoryHash: previewData.inventorySnapshotHash }
+            : {}),
+        }
+      : scopePayload;
 
   let createdJob: ExportJobDTO;
   try {
@@ -298,7 +399,7 @@ export async function requestExport(
           requestedById: actor.id,
           requestedByName: actor.name,
           requestedSessionId: actor.sessionId || null,
-          scope: scopePayload as Prisma.InputJsonValue,
+          scope: persistedScope as Prisma.InputJsonValue,
           filterSummary: previewData.meta.filterSummary,
           idempotencyRecordId: idempRecord.id,
           jobRunId: jobRun.id,
@@ -401,7 +502,16 @@ export async function listExportJobs(
     take: parsed.data.limit,
   });
 
-  return rows.map((r) => mapExportJobToDTO(r, now));
+  return rows
+    .filter((r) => {
+      try {
+        assertExportScopePermissions(actor, r.reportType, r.scope);
+        return true;
+      } catch {
+        return false;
+      }
+    })
+    .map((r) => mapExportJobToDTO(r, now));
 }
 
 export async function getExportJob(
@@ -552,7 +662,7 @@ async function verifyJobActorAndSession(
   now: Date
 ): Promise<Actor> {
   if (!requestedSessionId) {
-    throw new Error('لا توجد جلسة نشطة مرتبطة بطلب التصدير.');
+    throw new AuthenticationError('UNAUTHENTICATED', 'لا توجد جلسة نشطة مرتبطة بطلب التصدير.');
   }
 
   const user = await prisma.user.findUnique({
@@ -574,12 +684,12 @@ async function verifyJobActorAndSession(
   });
 
   if (!user || user.role !== 'OWNER' || user.twoFactorEnabled !== true) {
-    throw new Error('لم يعد الحساب مصرحاً له بتنفيذ التصدير.');
+    throw new AuthorizationError('لم يعد الحساب مصرحاً له بتنفيذ التصدير.');
   }
 
   const twoFactorRecord = user.twoFactors?.[0];
   if (!twoFactorRecord || twoFactorRecord.verified === false) {
-    throw new Error('يلزم استكمال التحقق الثنائي (TOTP) قبل تنفيذ التصدير.');
+    throw new AuthenticationError('MFA_REQUIRED', 'يلزم استكمال التحقق الثنائي (TOTP) قبل تنفيذ التصدير.');
   }
 
   const session = await prisma.session.findUnique({
@@ -602,12 +712,12 @@ async function verifyJobActorAndSession(
     nowMs - session.createdAt.getTime() > MAX_SESSION_LIFETIME_MS ||
     nowMs - session.updatedAt.getTime() > INACTIVITY_TIMEOUT_MS
   ) {
-    throw new Error('انتهت صلاحية الجلسة أو تم إلغاؤها قبل تنفيذ التصدير.');
+    throw new AuthenticationError('SESSION_EXPIRED', 'انتهت صلاحية الجلسة أو تم إلغاؤها قبل تنفيذ التصدير.');
   }
 
   const credentialAccount = user.accounts?.[0];
   if (credentialAccount && session.createdAt.getTime() < credentialAccount.updatedAt.getTime()) {
-    throw new Error('تم تغيير كلمة المرور الخاصة بالحساب قبل تنفيذ التصدير.');
+    throw new AuthenticationError('SESSION_EXPIRED', 'تم تغيير كلمة المرور الخاصة بالحساب قبل تنفيذ التصدير.');
   }
 
   const actor: Actor = {
@@ -640,7 +750,14 @@ export async function runExportWorkerTick(options?: {
   maxConcurrency?: number;
   retentionHours?: number;
   storageRoot?: string;
-  _faultInject?: 'renderFailure' | 'beforeCommit';
+  shouldStop?: () => boolean;
+  _faultInject?:
+    | 'renderFailure'
+    | 'beforeCommit'
+    | 'afterCommitLostAck'
+    | 'afterCommitLostAckAndVerifyFail';
+  _onCsvChunkRead?: (chunkIndex: number, rowsSoFar: number) => Promise<void> | void;
+  _injectCsvTransactionError?: (attempt: number) => Error | null;
 }): Promise<ExportWorkerTickResult> {
   if (isWorkerDispatchDisabled()) {
     return {
@@ -665,8 +782,6 @@ export async function runExportWorkerTick(options?: {
   const maxJobs = Math.max(1, options?.maxJobs ?? maxConcurrency);
   const leaseDurationMs = Math.max(1_000, options?.leaseDurationMs ?? DEFAULT_EXPORT_LEASE_MS);
   const workerId = options?.workerId ?? `export-${process.pid}-${crypto.randomUUID().slice(0, 8)}`;
-  const now = options?.now ?? new Date();
-  const staleCutoff = new Date(now.getTime() - leaseDurationMs);
 
   let claimedCount = 0;
   let succeededCount = 0;
@@ -674,6 +789,11 @@ export async function runExportWorkerTick(options?: {
   let recoveredStaleCount = 0;
 
   for (let i = 0; i < maxJobs; i++) {
+    if (options?.shouldStop?.()) {
+      break;
+    }
+    const now = options?.now ?? new Date();
+    const staleCutoff = new Date(now.getTime() - leaseDurationMs);
     let claimedJob: {
       id: string;
       reportType: ExportReportType;
@@ -813,8 +933,19 @@ export async function runExportWorkerTick(options?: {
             prisma,
             now,
             documentsStorageRoot: options?.storageRoot,
+            outputMode: claimedJob.format,
+            _onCsvChunkRead: options?._onCsvChunkRead,
+            _injectCsvTransactionError: options?._injectCsvTransactionError,
           }
         );
+
+        if (reportData.kind === 'MATTER_ARCHIVE_ZIP' && reportData.exceedsArchiveLimit) {
+          throw new ExportValidationError(
+            reportData.exceedsDocumentCountLimit && !reportData.exceedsByteLimit
+              ? `تجاوز عدد المستندات المختارة الحد الأقصى لأرشيف ZIP (${reportData.maxArchiveDocuments} مستند) عند إعادة التحقق.`
+              : 'تجاوز الحجم الإجمالي لأرشيف القضية الحد الأقصى المسموح به (200 ميجابايت) عند إعادة التحقق.'
+          );
+        }
 
         let bytes: Buffer;
         if (claimedJob.format === 'PDF') {
@@ -906,43 +1037,78 @@ export async function runExportWorkerTick(options?: {
           });
         });
 
+        if (
+          options?._faultInject === 'afterCommitLostAck' ||
+          options?._faultInject === 'afterCommitLostAckAndVerifyFail'
+        ) {
+          throw new ExportRenderError('فقدان استجابة الشبكة بعد اعتماد حالة الجاهزية.');
+        }
+
         succeededCount++;
       } catch (err) {
         if (writtenStorageKey) {
-          await deleteExportArtifactIfExists({
-            storageKey: writtenStorageKey,
-            overrideRoot: options?.storageRoot,
-          }).catch(() => {});
+          let verifyState: 'CONFIRMED_COMMITTED' | 'CONFIRMED_UNREFERENCED' | 'UNKNOWN' = 'UNKNOWN';
+          if (options?._faultInject === 'afterCommitLostAckAndVerifyFail') {
+            verifyState = 'UNKNOWN';
+          } else {
+            try {
+              const row = await prisma.exportJob.findUnique({
+                where: { id: claimedJob!.id },
+                select: { id: true, status: true, storageKey: true },
+              });
+              verifyState =
+                row?.storageKey === writtenStorageKey
+                  ? 'CONFIRMED_COMMITTED'
+                  : 'CONFIRMED_UNREFERENCED';
+            } catch {
+              verifyState = 'UNKNOWN';
+            }
+          }
+
+          if (verifyState === 'CONFIRMED_COMMITTED') {
+            succeededCount++;
+            continue;
+          }
+          if (verifyState === 'CONFIRMED_UNREFERENCED') {
+            await deleteExportArtifactIfExists({
+              storageKey: writtenStorageKey,
+              overrideRoot: options?.storageRoot,
+            }).catch(() => {});
+          }
         }
-        const safeErr = redactErrorMessage(err);
+        const safeErr = toSafeExportErrorMessage(err);
         const failureAt = options?.now ?? new Date();
-        await prisma.$transaction(async (tx) => {
-          let ownsLease = !claimedJob!.jobRunId;
-          if (claimedJob!.jobRunId) {
-            const updatedRun = await tx.jobRun.updateMany({
-              where: { id: claimedJob!.jobRunId, lockedBy: workerId },
-              data: {
-                status: 'FAILED',
-                lockedBy: null,
-                leaseUntil: null,
-                lastError: safeErr,
-                completedAt: failureAt,
-              },
-            });
-            ownsLease = updatedRun.count > 0;
-          }
-          if (ownsLease) {
-            await tx.exportJob.updateMany({
-              where: { id: claimedJob!.id, status: 'GENERATING' },
-              data: {
-                status: 'FAILED',
-                storageKey: null,
-                readyAt: null,
-                lastError: safeErr,
-              },
-            });
-          }
-        });
+        try {
+          await prisma.$transaction(async (tx) => {
+            let ownsLease = !claimedJob!.jobRunId;
+            if (claimedJob!.jobRunId) {
+              const updatedRun = await tx.jobRun.updateMany({
+                where: { id: claimedJob!.jobRunId, lockedBy: workerId },
+                data: {
+                  status: 'FAILED',
+                  lockedBy: null,
+                  leaseUntil: null,
+                  lastError: safeErr,
+                  completedAt: failureAt,
+                },
+              });
+              ownsLease = updatedRun.count > 0;
+            }
+            if (ownsLease) {
+              await tx.exportJob.updateMany({
+                where: { id: claimedJob!.id, status: 'GENERATING' },
+                data: {
+                  status: 'FAILED',
+                  storageKey: null,
+                  readyAt: null,
+                  lastError: safeErr,
+                },
+              });
+            }
+          });
+        } catch {
+          // Database unavailable during failure-status recording; stale recovery will handle if needed
+        }
         failedCount++;
       }
   }
@@ -962,7 +1128,7 @@ export interface AuthorizedExportDownloadResult {
   headers: Record<string, string>;
 }
 
-export async function authorizeExportDownload(
+async function authorizeExportDownloadCommon(
   actor: Actor,
   exportJobId: string,
   options?: {
@@ -971,7 +1137,7 @@ export async function authorizeExportDownload(
     storageRoot?: string;
     requestId?: string | null;
   }
-): Promise<AuthorizedExportDownloadResult> {
+) {
   assertAuthorized(actor, 'EXPORT_DATA');
   assertAuthorized(actor, 'READ_CLIENT_DATA');
 
@@ -999,17 +1165,65 @@ export async function authorizeExportDownload(
   }
   if (row.expiresAt && row.expiresAt <= now) {
     await prisma.exportJob.updateMany({
-      where: { id: row.id, status: 'READY' },
+      where: {
+        id: row.id,
+        status: 'READY',
+        storageKey: row.storageKey,
+        expiresAt: { lte: now },
+      },
       data: { status: 'EXPIRED' },
     });
     throw new ExportExpiredError();
   }
 
-  const bytes = await readExportArtifactBytes({
-    storageKey: row.storageKey,
-    expectedSizeBytes: row.sizeBytes,
-    overrideRoot: options?.storageRoot,
-  });
+  return { prisma, now, row };
+}
+
+function buildExportDownloadHeaders(
+  row: { id: string; reportType: ExportReportType; format: ExportFormat; fileName: string | null; mimeType: string | null },
+  sizeBytes: number
+): Record<string, string> {
+  const fileName = row.fileName ?? buildDownloadFileName(row.reportType, row.format, row.id);
+  const encodedFileName = encodeURIComponent(fileName);
+  return {
+    'Content-Type': row.mimeType ?? mimeTypeForFormat(row.format),
+    'Content-Length': String(sizeBytes),
+    'Content-Disposition': `attachment; filename="${fileName}"; filename*=UTF-8''${encodedFileName}`,
+    'Accept-Ranges': 'none',
+    'Cache-Control': 'private, no-store, max-age=0',
+    Pragma: 'no-cache',
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
+  };
+}
+
+export async function authorizeExportDownload(
+  actor: Actor,
+  exportJobId: string,
+  options?: {
+    prisma?: PrismaClient;
+    now?: Date;
+    storageRoot?: string;
+    requestId?: string | null;
+  }
+): Promise<AuthorizedExportDownloadResult> {
+  const { prisma, now, row } = await authorizeExportDownloadCommon(actor, exportJobId, options);
+
+  let bytes: Buffer;
+  try {
+    bytes = await readExportArtifactBytes({
+      storageKey: row.storageKey!,
+      expectedSizeBytes: row.sizeBytes,
+      overrideRoot: options?.storageRoot,
+    });
+  } catch (err) {
+    const fresh = await prisma.exportJob.findUnique({ where: { id: row.id }, select: { status: true } }).catch(() => null);
+    if (fresh?.status === 'EXPIRED') {
+      throw new ExportExpiredError();
+    }
+    throw err;
+  }
 
   if (row.sha256) {
     const actualSha256 = crypto.createHash('sha256').update(bytes).digest('hex');
@@ -1031,18 +1245,7 @@ export async function authorizeExportDownload(
     requestId: options?.requestId ?? null,
   });
 
-  const fileName = row.fileName ?? buildDownloadFileName(row.reportType, row.format, row.id);
-  const encodedFileName = encodeURIComponent(fileName);
-  const headers: Record<string, string> = {
-    'Content-Type': row.mimeType ?? mimeTypeForFormat(row.format),
-    'Content-Length': String(bytes.byteLength),
-    'Content-Disposition': `attachment; filename="${fileName}"; filename*=UTF-8''${encodedFileName}`,
-    'Cache-Control': 'private, no-store, max-age=0',
-    Pragma: 'no-cache',
-    'X-Content-Type-Options': 'nosniff',
-    'X-Frame-Options': 'DENY',
-    'Content-Security-Policy': "default-src 'none'; sandbox; frame-ancestors 'none'",
-  };
+  const headers = buildExportDownloadHeaders(row, bytes.byteLength);
 
   return {
     job: mapExportJobToDTO(row, now),
@@ -1051,17 +1254,72 @@ export async function authorizeExportDownload(
   };
 }
 
+export async function authorizeExportDownloadStream(
+  actor: Actor,
+  exportJobId: string,
+  options?: {
+    prisma?: PrismaClient;
+    now?: Date;
+    storageRoot?: string;
+    requestId?: string | null;
+  }
+) {
+  const { prisma, now, row } = await authorizeExportDownloadCommon(actor, exportJobId, options);
+
+  let opened: Awaited<ReturnType<typeof openExportArtifactStream>>;
+  try {
+    opened = await openExportArtifactStream({
+      storageKey: row.storageKey!,
+      expectedSizeBytes: row.sizeBytes,
+      overrideRoot: options?.storageRoot,
+    });
+  } catch (err) {
+    const fresh = await prisma.exportJob.findUnique({ where: { id: row.id }, select: { status: true } }).catch(() => null);
+    if (fresh?.status === 'EXPIRED') {
+      throw new ExportExpiredError();
+    }
+    throw err;
+  }
+
+  try {
+    await recordAuditEvent(prisma, {
+      userId: actor.id,
+      action: 'DOWNLOAD_EXPORT',
+      entityType: 'ExportJob',
+      entityId: row.id,
+      changedFields: {
+        reportType: row.reportType,
+        format: row.format,
+        sizeBytes: opened.sizeBytes,
+      },
+      requestId: options?.requestId ?? null,
+    });
+  } catch (auditErr) {
+    await opened.close().catch(() => {});
+    throw auditErr;
+  }
+
+  return {
+    job: mapExportJobToDTO(row, now),
+    stream: opened.stream,
+    close: opened.close,
+    headers: buildExportDownloadHeaders(row, opened.sizeBytes),
+  };
+}
+
 export interface CleanupExpiredExportsResult {
   restoreMode: boolean;
   expiredCount: number;
   deletedFilesCount: number;
   sweptTempCount: number;
+  sweptOrphanCount: number;
 }
 
 export async function cleanupExpiredExports(options?: {
   prisma?: PrismaClient;
   now?: Date;
   storageRoot?: string;
+  orphanGraceMs?: number;
 }): Promise<CleanupExpiredExportsResult> {
   if (isWorkerDispatchDisabled()) {
     return {
@@ -1069,11 +1327,13 @@ export async function cleanupExpiredExports(options?: {
       expiredCount: 0,
       deletedFilesCount: 0,
       sweptTempCount: 0,
+      sweptOrphanCount: 0,
     };
   }
 
   const prisma = options?.prisma ?? getPrismaClient();
   const now = options?.now ?? new Date();
+  const orphanGraceMs = options?.orphanGraceMs ?? 60 * 60 * 1000;
 
   const targets = await prisma.exportJob.findMany({
     where: {
@@ -1093,35 +1353,38 @@ export async function cleanupExpiredExports(options?: {
   let deletedFilesCount = 0;
 
   for (const target of targets) {
-    const claimed = await prisma.exportJob.updateMany({
-      where: {
-        id: target.id,
-        storageKey: target.storageKey,
-        OR: [
-          { status: 'READY', expiresAt: { lte: now } },
-          { status: 'EXPIRED', cleanedUpAt: null },
-        ],
-      },
-      data: {
-        status: 'EXPIRED',
-        storageKey: null,
-        cleanedUpAt: now,
-      },
-    });
-    if (claimed.count === 0) {
-      continue;
-    }
-
-    if (target.storageKey) {
-      const removed = await deleteExportArtifactIfExists({
-        storageKey: target.storageKey,
-        overrideRoot: options?.storageRoot,
-      });
-      if (removed) {
-        deletedFilesCount++;
+    try {
+      if (target.storageKey) {
+        const removed = await deleteExportArtifactIfExists({
+          storageKey: target.storageKey,
+          overrideRoot: options?.storageRoot,
+        });
+        if (removed) {
+          deletedFilesCount++;
+        }
       }
+
+      const claimed = await prisma.exportJob.updateMany({
+        where: {
+          id: target.id,
+          storageKey: target.storageKey,
+          OR: [
+            { status: 'READY', expiresAt: { lte: now } },
+            { status: 'EXPIRED', cleanedUpAt: null },
+          ],
+        },
+        data: {
+          status: 'EXPIRED',
+          storageKey: null,
+          cleanedUpAt: now,
+        },
+      });
+      if (claimed.count > 0) {
+        expiredCount++;
+      }
+    } catch {
+      // Keep storageKey & cleanedUpAt untouched so next tick retries cleanup
     }
-    expiredCount++;
   }
 
   const sweptTempCount = await sweepStaleExportTempFiles({
@@ -1129,10 +1392,50 @@ export async function cleanupExpiredExports(options?: {
     now,
   });
 
+  let sweptOrphanCount = 0;
+  try {
+    const readyArtifacts = await listReadyExportArtifacts(options?.storageRoot);
+    const oldArtifacts = readyArtifacts.filter(
+      (a) => now.getTime() - a.mtimeMs >= orphanGraceMs
+    );
+    if (oldArtifacts.length > 0) {
+      const candidateKeys = oldArtifacts.map((a) => a.storageKey);
+      const dbJobs = await prisma.exportJob.findMany({
+        where: {
+          OR: [
+            { storageKey: { in: candidateKeys } },
+            { status: 'GENERATING' },
+          ],
+        },
+        select: { storageKey: true, status: true },
+      });
+      const hasGeneratingJob = dbJobs.some((j) => j.status === 'GENERATING');
+      if (!hasGeneratingJob) {
+        const referencedKeys = new Set(
+          dbJobs.map((j) => j.storageKey).filter((k): k is string => Boolean(k))
+        );
+        for (const artifact of oldArtifacts) {
+          if (!referencedKeys.has(artifact.storageKey)) {
+            const removed = await deleteExportArtifactIfExists({
+              storageKey: artifact.storageKey,
+              overrideRoot: options?.storageRoot,
+            }).catch(() => false);
+            if (removed) {
+              sweptOrphanCount++;
+            }
+          }
+        }
+      }
+    }
+  } catch {
+    // DB query or filesystem check failed; fail closed and preserve artifacts
+  }
+
   return {
     restoreMode: false,
     expiredCount,
     deletedFilesCount,
     sweptTempCount,
+    sweptOrphanCount,
   };
 }

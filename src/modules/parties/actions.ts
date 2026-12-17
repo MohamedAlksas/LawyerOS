@@ -161,6 +161,7 @@ export async function savePartyAction(
     safeRevalidatePath('/parties');
     safeRevalidatePath(`/parties/${result.party.id}`);
     safeRevalidatePath('/matters');
+    safeRevalidatePath('/search');
     return { success: true, data: result };
   } catch (error) {
     return handleActionError(error);
