@@ -131,6 +131,7 @@ async function main() {
 
   const composeEnv = {
     ...process.env,
+    COMPOSE_BAKE: 'false',
     LAWOFFICE_ENV_FILE: envFile,
     LAWOFFICE_SECRETS_DIR: secretsDir,
     LOCAL_TEST_SECRETS_DIR: secretsDir,
@@ -158,8 +159,10 @@ async function main() {
       throw new Error('ops/docker-compose.prod.yml must not include ClamAV/freshclam in V1');
     }
 
-    logStep(`Building isolated Compose project ${PROJECT_NAME} on loopback port ${port}...`);
-    dc(['build']);
+    logStep(`Building isolated Compose project ${PROJECT_NAME} sequentially on loopback port ${port}...`);
+    dc(['build', 'app']);
+    dc(['build', 'worker']);
+    dc(['build', 'migrate']);
 
     logStep('Starting postgres and running Prisma migrate deploy...');
     dc(['up', '-d', 'postgres']);
