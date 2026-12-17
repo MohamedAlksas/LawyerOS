@@ -99,8 +99,6 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      init-volumes:
-        condition: service_completed_successfully
     networks:
       - lawoffice_internal
     command: ["npx", "prisma", "migrate", "deploy"]
@@ -114,6 +112,7 @@ services:
     cap_add:
       - CHOWN
       - FOWNER
+      - DAC_OVERRIDE
     security_opt:
       - no-new-privileges:true
     networks:
