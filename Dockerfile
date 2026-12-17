@@ -43,8 +43,9 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY package.json ./
-RUN ./node_modules/.bin/playwright-core install --with-deps chromium \
-  && rm -rf /var/lib/apt/lists/* \
+RUN ./node_modules/.bin/playwright-core install-deps chromium \
+  && rm -rf /var/lib/apt/lists/*
+RUN ./node_modules/.bin/playwright-core install --only-shell chromium \
   && chmod -R a+rX /ms-playwright \
   && groupadd -g 10001 lawoffice \
   && useradd -u 10001 -g 10001 -d /tmp -s /bin/sh lawoffice \
