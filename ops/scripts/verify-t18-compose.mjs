@@ -222,7 +222,7 @@ async function main() {
 
     logStep('Starting postgres and running Prisma migrate deploy...');
     dc(['up', '-d', '--no-build', 'postgres']);
-    dc(['--profile', 'ops', 'run', '--rm', '--no-build', 'migrate']);
+    dc(['--profile', 'ops', 'run', '--rm', 'migrate']);
 
     logStep('Starting app, worker, and offline cloudflared --version check...');
     dc(['up', '-d', '--no-build', 'app', 'worker']);
