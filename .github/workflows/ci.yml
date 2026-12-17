@@ -190,6 +190,8 @@ jobs:
             suites: t16
           - shard: t17
             suites: t17
+          - shard: t18
+            suites: t18
     services:
       postgres:
         image: public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c

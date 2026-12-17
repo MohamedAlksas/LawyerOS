@@ -1,0 +1,312 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { expect, test } from '@playwright/test';
+import { hashPassword } from 'better-auth/crypto';
+import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
+import { createLocalDocumentStorage } from '@/modules/documents';
+import {
+  deleteT04Owner,
+  revokeAllSessionsForUser,
+  seedT04Owner,
+  signInWithTotp,
+  type T04Owner,
+} from '../helpers/t04-auth';
+import { expectNoPageOverflow, expectTouchTarget, expectVisibleFocus } from '../helpers/t04-layout';
+import { snapshotStorage } from '../helpers/t04-storage';
+import { buildSyntheticPdf } from '../helpers/synthetic-files';
+import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
+
+const EVIDENCE_DIR = path.resolve(process.cwd(), 'test-results/t18/evidence');
+
+interface MaintainerFixture {
+  id: string;
+  email: string;
+  password: string;
+}
+
+async function seedMaintainer(label: string): Promise<MaintainerFixture> {
+  const suffix = crypto.randomUUID().slice(0, 10);
+  const id = crypto.randomUUID();
+  const email = `t18.maint.${label}.${suffix}@office.test`;
+  const password = `T18Maint!${suffix}`;
+  const hashed = await hashPassword(password);
+
+  const { pool } = createValidatedTestPool();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await client.query(
+      'INSERT INTO "user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, $4, false, NOW(), NOW())',
+      [id, 'مهندس التشغيل', email, 'MAINTAINER']
+    );
+    await client.query(
+      'INSERT INTO "account" (id, "userId", "providerId", "accountId", password, "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, NOW(), NOW())',
+      [crypto.randomUUID(), id, 'credential', id, hashed]
+    );
+    await client.query('COMMIT');
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+    await pool.end();
+  }
+
+  return { id, email, password };
+}
+
+async function deleteMaintainer(id: string): Promise<void> {
+  const { pool } = createValidatedTestPool();
+  try {
+    await cleanupTrackedFixtures(pool, { userIds: [id] });
+  } finally {
+    await pool.end();
+  }
+}
+
+test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Upload', () => {
+  let owner: T04Owner;
+  let maintainer: MaintainerFixture;
+  let canaryMatterTitle: string;
+  let createdDocumentId: string | null = null;
+  let createdMatterId: string | null = null;
+  let createdPartyId: string | null = null;
+
+  test.beforeEach(async () => {
+    fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
+    const suffix = crypto.randomUUID().slice(0, 8);
+    owner = await seedT04Owner({ label: `t18-${suffix}` });
+    maintainer = await seedMaintainer(suffix);
+    canaryMatterTitle = `CANARY_E2E_MATTER_${suffix}`;
+  });
+
+  test.afterEach(async () => {
+    const prisma = getPrismaClient();
+    const storageRoot =
+      process.env.T18_E2E_STORAGE_ROOT ||
+      process.env.DOCUMENTS_STORAGE_ROOT ||
+      path.join(os.tmpdir(), 'lawoffice-t18-e2e');
+    const storage = createLocalDocumentStorage(storageRoot);
+
+    if (createdDocumentId) {
+      const versions = await prisma.documentVersion.findMany({
+        where: { documentId: createdDocumentId },
+        select: { objectKey: true },
+      });
+      for (const v of versions) {
+        await storage.deleteReady(v.objectKey).catch(() => {});
+      }
+      await prisma.uploadAttempt.deleteMany({ where: { documentId: createdDocumentId } }).catch(() => {});
+      await prisma.documentVersion.deleteMany({ where: { documentId: createdDocumentId } }).catch(() => {});
+      await prisma.document.deleteMany({ where: { id: createdDocumentId } }).catch(() => {});
+      createdDocumentId = null;
+    }
+    if (createdMatterId) {
+      await prisma.matter.deleteMany({ where: { id: createdMatterId } }).catch(() => {});
+      createdMatterId = null;
+    }
+    if (createdPartyId) {
+      await prisma.party.deleteMany({ where: { id: createdPartyId } }).catch(() => {});
+      createdPartyId = null;
+    }
+
+    await deleteMaintainer(maintainer.id);
+    await deleteT04Owner(owner.id);
+    await closeDbPool().catch(() => {});
+  });
+
+  test('T18 S14 @responsive @a11y: OWNER views /settings/operations RTL, refreshes status, keyboard focus, 200% zoom, zero client leakage', async ({
+    page,
+  }, testInfo) => {
+    await signInWithTotp(page, owner);
+    await page.goto('/settings/operations');
+
+    await expect(page.getByRole('heading', { level: 1, name: /حالة التشغيل والنظام/ })).toBeVisible();
+    await expect(page.locator('[dir="rtl"][lang="ar-EG"]').first()).toBeVisible();
+    expect(await page.locator('bdi[dir="ltr"]').count()).toBeGreaterThan(0);
+
+    // Status badges contain explicit Arabic text beyond color
+    await expect(page.getByTestId('ops-overall-badge')).toBeVisible();
+    await expect(page.getByTestId('ops-db-badge')).toContainText('سليم');
+    await expect(page.getByTestId('ops-scan-badge')).toContainText('لم يُفحص ضد الفيروسات');
+
+    // Keyboard focus & touch target on «تحديث الحالة»
+    const refreshBtn = page.getByTestId('ops-refresh-button');
+    await expectTouchTarget(refreshBtn);
+    await refreshBtn.focus();
+    await expectVisibleFocus(page, refreshBtn);
+
+    const statusResponsePromise = page.waitForResponse(
+      (res) => res.url().includes('/api/operations/status') && res.request().method() === 'GET'
+    );
+    await refreshBtn.click();
+    const statusRes = await statusResponsePromise;
+    expect(statusRes.status()).toBe(200);
+    expect(statusRes.headers()['cache-control']).toContain('no-store');
+
+    // Responsive overflow check at current viewport (1440 / 768 / 390) + 200% text zoom
+    await expectNoPageOverflow(page);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '200%';
+    });
+    await expectNoPageOverflow(page);
+    await page.evaluate(() => {
+      document.documentElement.style.fontSize = '';
+    });
+
+    // Zero client data in browser storage or Cache Storage
+    const storage = await snapshotStorage(page);
+    expect(JSON.stringify(storage.localStorage)).not.toContain(canaryMatterTitle);
+    expect(JSON.stringify(storage.sessionStorage)).not.toContain(canaryMatterTitle);
+    const cacheNames = await page.evaluate(async () => ('caches' in window ? await caches.keys() : []));
+    expect(cacheNames).toHaveLength(0);
+
+    const width = page.viewportSize()?.width ?? 1440;
+    await page.screenshot({
+      path: path.join(EVIDENCE_DIR, `s14-operations-${testInfo.project.name}-${width}.png`),
+      fullPage: true,
+    });
+  });
+
+  test('T18 auth boundaries: MAINTAINER accesses /settings/operations only, denied on client/finance/exports, unauth & revoked blocked', async ({
+    page,
+    request,
+  }) => {
+    // 1. Unauthenticated redirect on /settings/operations
+    await page.goto('/settings/operations');
+    await expect(page).toHaveURL(/\/login/);
+
+    // 2. MAINTAINER sign-in (no TOTP required)
+    await page.locator('#email').fill(maintainer.email);
+    await page.locator('#password').fill(maintainer.password);
+    await page.locator('button[type="submit"]').click();
+    await expect(page).not.toHaveURL(/\/login/);
+
+    await page.goto('/settings/operations');
+    await expect(page.getByRole('heading', { level: 1, name: /حالة التشغيل والنظام/ })).toBeVisible();
+
+    // MAINTAINER does not see client nav items
+    await expect(page.locator('nav a[href="/matters"]')).toHaveCount(0);
+    await expect(page.locator('nav a[href="/documents"]')).toHaveCount(0);
+    await expect(page.locator('nav a[href="/finance"]')).toHaveCount(0);
+
+    // MAINTAINER denied on client/document/finance/export APIs
+    expect((await request.get('/api/documents')).status()).toBe(403);
+    expect((await request.get('/api/finance')).status()).toBe(403);
+    expect((await request.get('/api/exports')).status()).toBe(403);
+
+    // Revoked session is rejected on /api/operations/status and /settings/operations
+    await revokeAllSessionsForUser(maintainer.id);
+    expect((await request.get('/api/operations/status')).status()).toBe(401);
+    await page.goto('/settings/operations');
+    await expect(page).toHaveURL(/\/login/);
+  });
+
+  test('T18-TC-03: ADR 0003 PDF upload READY + NOT_SCANNED_POLICY, invalid file rejection, and strict download denial', async ({
+    page,
+    request,
+  }) => {
+    const prisma = getPrismaClient();
+    const party = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `موكل مستند ${crypto.randomUUID().slice(0, 6)}`,
+        nameNormalized: 'موكل مستند',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    createdPartyId = party.id;
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `E2E-${crypto.randomUUID().slice(0, 8)}`,
+        title: canaryMatterTitle,
+        titleNormalized: canaryMatterTitle.toLowerCase(),
+        kind: 'LITIGATION',
+        createdById: owner.id,
+        updatedById: owner.id,
+        parties: {
+          create: {
+            partyId: party.id,
+            role: 'CLIENT',
+            createdById: owner.id,
+            updatedById: owner.id,
+          },
+        },
+      },
+    });
+    createdMatterId = matter.id;
+
+    // Sign in as OWNER
+    await signInWithTotp(page, owner);
+
+    const pdfBytes = buildSyntheticPdf('T18 synthetic legal brief');
+    const sha256 = crypto.createHash('sha256').update(pdfBytes).digest('hex');
+
+    // Begin upload
+    const beginRes = await page.request.post('/api/documents/uploads', {
+      data: {
+        title: 'مذكرة دفاع تجريبية T18',
+        documentType: 'BRIEF',
+        matterId: matter.id,
+        originalFilename: 't18-brief.pdf',
+        mimeType: 'application/pdf',
+        sizeBytes: pdfBytes.length,
+        sha256,
+      },
+    });
+    expect(beginRes.status()).toBe(201);
+    const beginJson = await beginRes.json();
+    const attemptId: string = beginJson.data.attemptId;
+    createdDocumentId = beginJson.data.documentId;
+
+    // Invalid file bytes rejected (not a real PDF)
+    const invalidPutRes = await page.request.put(`/api/documents/uploads/${attemptId}/content`, {
+      headers: { 'Content-Type': 'application/pdf' },
+      data: Buffer.from('MZ-NOT-A-PDF-EXECUTABLE', 'utf8'),
+    });
+    expect(invalidPutRes.ok()).toBe(false);
+
+    // Valid PDF upload & finalize
+    const putRes = await page.request.put(`/api/documents/uploads/${attemptId}/content`, {
+      headers: { 'Content-Type': 'application/pdf' },
+      data: pdfBytes,
+    });
+    expect(putRes.status()).toBe(200);
+
+    const finRes = await page.request.post(`/api/documents/uploads/${attemptId}/finalize`, {
+      data: {},
+    });
+    expect(finRes.status()).toBe(200);
+    const finJson = await finRes.json();
+    expect(finJson.data.versionStatus).toBe('READY');
+    expect(finJson.data.scanStatus).toBe('NOT_SCANNED_POLICY');
+    expect(finJson.data.scanDetailArabic).toContain('لم يُفحص ضد الفيروسات');
+
+    // Verify UI displays truthful unscanned label
+    await page.goto(`/documents?matterId=${matter.id}`);
+    await expect(page.getByText('مذكرة دفاع تجريبية T18')).toBeVisible();
+    await expect(page.getByText(/لم يُفحص ضد الفيروسات/).first()).toBeVisible();
+
+    // Unauthenticated & monitoring-header-only requests cannot retrieve document bytes or metadata
+    expect(
+      (
+        await request.get(`/api/documents/${createdDocumentId}/content`, {
+          headers: {
+            'CF-Access-Client-Id': 'synthetic-monitor-id',
+            'CF-Access-Client-Secret': 'synthetic-monitor-secret',
+          },
+        })
+      ).status()
+    ).toBe(401);
+    expect((await request.get(`/api/documents/${createdDocumentId}`)).status()).toBe(401);
+
+    // Revoked OWNER session cannot retrieve bytes
+    await revokeAllSessionsForUser(owner.id);
+    expect((await page.request.get(`/api/documents/${createdDocumentId}/content`)).status()).toBe(401);
+  });
+});
