@@ -313,7 +313,7 @@ async function main() {
       '-d',
       'lawoffice_prod',
       '-c',
-      "UPDATE worker_heartbeat SET \"lastPollAt\" = NOW() - INTERVAL '10 minutes' WHERE id = 'reminder-worker';",
+      "UPDATE worker_heartbeat SET last_poll_at = NOW() - INTERVAL '10 minutes' WHERE id = 'reminder-worker';",
     ]);
     const staleRes = await fetch(`${baseUrl}/api/health/ready`);
     const staleBody = await staleRes.json();
