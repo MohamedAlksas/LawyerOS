@@ -823,6 +823,38 @@ function normalizePendingRecovery(item, fallbackIso) {
   };
 }
 
+function validateAndNormalizeLegacyPendingRecovery(raw, pn, fallbackIso) {
+  if (raw.ok !== true) return null;
+  if (
+    raw.lastObservedSignature !== undefined &&
+    raw.lastObservedSignature !== null &&
+    raw.lastObservedSignature !== 'OK|info||200'
+  ) {
+    return null;
+  }
+  if (raw.lastObservedAtMs !== undefined && !isValidRepresentableEpochMs(raw.lastObservedAtMs)) {
+    return null;
+  }
+  if (pn.signature !== 'OK|info||200') return null;
+  if (pn.httpStatus !== 200) return null;
+  if (!isIntInRange(pn.attempts, 1, 1_000_000)) return null;
+  if (pn.severity !== undefined && pn.severity !== 'info') return null;
+  if (pn.reason !== undefined && pn.reason !== 'RECOVERED') return null;
+  if (pn.operationalStatus !== undefined && pn.operationalStatus !== 'ok') return null;
+  if (pn.components !== undefined && (!Array.isArray(pn.components) || pn.components.length !== 0)) {
+    return null;
+  }
+  if (pn.observedAt !== undefined && !isValidIsoTimestamp(pn.observedAt)) return null;
+
+  return {
+    signature: 'OK|info||200',
+    operationalStatus: 'ok',
+    httpStatus: 200,
+    observedAt: pn.observedAt ?? fallbackIso,
+    attempts: pn.attempts,
+  };
+}
+
 function normalizePendingOverflow(item, fallbackIso) {
   if (item === null || item === undefined) return null;
   if (!isPlainObject(item)) {
@@ -1075,16 +1107,10 @@ function normalizeState(raw, fallbackIso) {
           )
         );
       } else if (pn.kind === 'RECOVERY') {
-        pendingRecovery = normalizePendingRecovery(
-          {
-            signature: pn.signature,
-            operationalStatus: 'ok',
-            httpStatus: pn.httpStatus,
-            observedAt: v1FallbackIso,
-            attempts: pn.attempts,
-          },
-          v1FallbackIso
-        );
+        pendingRecovery = validateAndNormalizeLegacyPendingRecovery(raw, pn, v1FallbackIso);
+        if (!pendingRecovery) {
+          return null;
+        }
       }
     }
 

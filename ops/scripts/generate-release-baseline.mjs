@@ -131,25 +131,111 @@ function createDeterministicTarGz(entries) {
   return gzBuffer;
 }
 
+const SAFE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SAFE_VERSION_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const CLI_COMMIT_RE = /^(HEAD|[0-9a-fA-F]{7,40})$/;
+
+export function parseGeneratorCliArgs(argv = []) {
+  const opts = {};
+  for (const rawArg of argv) {
+    if (typeof rawArg !== 'string' || !rawArg.startsWith('--')) {
+      throw new Error(`INVALID_GENERATOR_ARG: unexpected argument (${String(rawArg)})`);
+    }
+    const eqIdx = rawArg.indexOf('=');
+    if (eqIdx === -1) {
+      throw new Error(`INVALID_GENERATOR_ARG: flag must use --key=value syntax (${rawArg})`);
+    }
+    const key = rawArg.slice(2, eqIdx);
+    const value = rawArg.slice(eqIdx + 1);
+    if (!value || value.includes('\0')) {
+      throw new Error(`INVALID_GENERATOR_ARG: empty or invalid value for --${key}`);
+    }
+
+    switch (key) {
+      case 'commit':
+        if (!CLI_COMMIT_RE.test(value)) {
+          throw new Error(`INVALID_GENERATOR_ARG: invalid --commit (${value})`);
+        }
+        opts.commit = value;
+        break;
+      case 'baseline-id':
+        if (!SAFE_ID_RE.test(value)) {
+          throw new Error(`INVALID_GENERATOR_ARG: invalid --baseline-id (${value})`);
+        }
+        opts.baselineId = value;
+        break;
+      case 'version-label':
+        if (!SAFE_VERSION_LABEL_RE.test(value)) {
+          throw new Error(`INVALID_GENERATOR_ARG: invalid --version-label (${value})`);
+        }
+        opts.versionLabel = value;
+        break;
+      case 'out-dir':
+        opts.outDir = value;
+        break;
+      case 'pr-number': {
+        if (!/^[1-9]\d*$/.test(value)) {
+          throw new Error(`INVALID_GENERATOR_ARG: invalid --pr-number (${value})`);
+        }
+        const parsed = Number.parseInt(value, 10);
+        if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+          throw new Error(`INVALID_GENERATOR_ARG: invalid --pr-number (${value})`);
+        }
+        opts.prNumber = parsed;
+        break;
+      }
+      default:
+        throw new Error(`INVALID_GENERATOR_ARG: unknown flag --${key}`);
+    }
+  }
+  return opts;
+}
+
 export function generateBaseline({
   repoRoot = process.cwd(),
   commit = BASELINE_COMMIT,
   baselineId = BASELINE_ID,
   versionLabel = BASELINE_VERSION_LABEL,
+  outDir,
+  prNumber = 37,
 } = {}) {
+  if (typeof commit !== 'string' || !commit.trim() || !CLI_COMMIT_RE.test(commit.trim())) {
+    throw new Error(`INVALID_GENERATOR_ARG: invalid commit (${String(commit)})`);
+  }
+  if (typeof baselineId !== 'string' || !SAFE_ID_RE.test(baselineId)) {
+    throw new Error(`INVALID_GENERATOR_ARG: invalid baselineId (${String(baselineId)})`);
+  }
+  if (typeof versionLabel !== 'string' || !SAFE_VERSION_LABEL_RE.test(versionLabel)) {
+    throw new Error(`INVALID_GENERATOR_ARG: invalid versionLabel (${String(versionLabel)})`);
+  }
+  if (!Number.isSafeInteger(prNumber) || prNumber <= 0) {
+    throw new Error(`INVALID_GENERATOR_ARG: invalid prNumber (${String(prNumber)})`);
+  }
+
   const resolvedRoot = path.resolve(repoRoot);
-  const baselineDir = path.join(resolvedRoot, 'ops', 'release-baselines', baselineId);
+  const resolvedCommit = execFileSync(
+    'git',
+    ['rev-parse', '--verify', `${commit.trim()}^{commit}`],
+    { cwd: resolvedRoot, encoding: 'utf8' }
+  ).trim();
+  if (!/^[0-9a-f]{40}$/.test(resolvedCommit)) {
+    throw new Error(`INVALID_GENERATOR_ARG: resolved commit is not 40-hex (${resolvedCommit})`);
+  }
+
+  const baselineDir = outDir
+    ? path.resolve(resolvedRoot, outDir)
+    : path.join(resolvedRoot, 'ops', 'release-baselines', baselineId);
   fs.mkdirSync(baselineDir, { recursive: true });
 
   const commitTreeHash = execFileSync(
     'git',
-    ['rev-parse', `${commit}^{tree}`],
+    ['rev-parse', `${resolvedCommit}^{tree}`],
     { cwd: resolvedRoot, encoding: 'utf8' }
   ).trim();
 
   const lsTreeOutput = execFileSync(
     'git',
-    ['ls-tree', '-r', commit, '--', ...BUILD_INPUT_SCOPE],
+    ['ls-tree', '-r', resolvedCommit, '--', ...BUILD_INPUT_SCOPE],
     { cwd: resolvedRoot, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }
   );
 
@@ -222,15 +308,15 @@ export function generateBaseline({
     baselineId,
     sourceKind: 'self-contained-archive',
     provenance: {
-      extractedFromCommit: commit,
+      extractedFromCommit: resolvedCommit,
       commitTreeHash,
-      prNumber: 37,
+      prNumber,
       generatorScript: 'ops/scripts/generate-release-baseline.mjs',
       description:
         'Immutable self-contained T18 Round 1 baseline archive (Release A) for reproducible rollback verification without candidate source contamination',
     },
     versionLabel,
-    gitRevision: commit,
+    gitRevision: resolvedCommit,
     archive: {
       file: archiveFile,
       sha256: archiveSha256,
@@ -251,6 +337,9 @@ export function generateBaseline({
 
   return {
     baselineId,
+    versionLabel,
+    gitRevision: resolvedCommit,
+    commitTreeHash,
     manifestPath,
     archivePath,
     archiveSha256,
@@ -265,6 +354,7 @@ const isDirectRun =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'));
 
 if (isDirectRun) {
-  const result = generateBaseline();
+  const cliArgs = parseGeneratorCliArgs(process.argv.slice(2));
+  const result = generateBaseline(cliArgs);
   console.log(JSON.stringify(result, null, 2));
 }

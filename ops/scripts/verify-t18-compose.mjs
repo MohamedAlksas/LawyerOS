@@ -421,6 +421,17 @@ async function main() {
     targetDir: releaseASrcDir,
     candidateSha: candSha,
   });
+  if (
+    baselineInfo.pinVerified !== true ||
+    baselineInfo.gitRevision !== baselineInfo.extractedFromCommit ||
+    !/^[0-9a-f]{40}$/.test(baselineInfo.gitRevision) ||
+    !/^[0-9a-f]{40}$/.test(baselineInfo.commitTreeHash) ||
+    !/^[0-9a-f]{64}$/.test(baselineInfo.sourceTreeHash)
+  ) {
+    throw new Error(
+      `BASELINE_PIN_VALIDATION_FAILED: pinVerified=${String(baselineInfo.pinVerified)}, gitRevision=${String(baselineInfo.gitRevision)}, extractedFromCommit=${String(baselineInfo.extractedFromCommit)}, commitTreeHash=${String(baselineInfo.commitTreeHash)}, sourceTreeHash=${String(baselineInfo.sourceTreeHash)}`
+    );
+  }
   const priorSha = baselineInfo.gitRevision;
   const priorShort = priorSha.slice(0, 7);
 
@@ -1290,6 +1301,34 @@ async function main() {
       throw new Error('R08 negative control FAILED: verifyMigrationCompatibility did not throw INCOMPATIBLE_MIGRATION_CHECKSUM');
     }
 
+    let aliasMigThrew = false;
+    try {
+      verifyMigrationCompatibility({
+        baselineInfo: {
+          ...baselineInfo,
+          migrations: [
+            ...baselineInfo.migrations,
+            { ...baselineInfo.migrations[0], name: '20990101000100_candidate_only' },
+          ],
+        },
+        appliedMigrations: [
+          ...appliedMigrations,
+          { name: '20990101000100_candidate_only', checksum: appliedMigrations[0].checksum },
+        ],
+      });
+    } catch (err) {
+      if (
+        /DUPLICATE_BASELINE_MIGRATION_PATH|BASELINE_MIGRATION_NAME_PATH_MISMATCH|INCOMPATIBLE_MIGRATION_ABSENT/.test(
+          String(err)
+        )
+      ) {
+        aliasMigThrew = true;
+      }
+    }
+    if (!aliasMigThrew) {
+      throw new Error('R08 negative control FAILED: verifyMigrationCompatibility did not reject aliased candidate-only migration');
+    }
+
     // B -> A
     const envA = {
       ...composeEnv,
@@ -1400,6 +1439,9 @@ async function main() {
         manifestPath: path.relative(REPO_ROOT, baselineInfo.manifestPath).split(path.sep).join('/'),
         archiveSha256: baselineInfo.archiveSha256,
         fileCount: baselineInfo.fileCount,
+        extractedFromCommit: baselineInfo.extractedFromCommit,
+        commitTreeHash: baselineInfo.commitTreeHash,
+        pinVerified: baselineInfo.pinVerified,
       },
       migrationCompatibility,
       releaseA,

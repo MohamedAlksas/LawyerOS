@@ -5,6 +5,272 @@ import zlib from 'node:zlib';
 
 export const DEFAULT_BASELINE_MANIFEST = 'ops/release-baselines/t18-r1-6aa090e/manifest.json';
 
+export const REVIEWED_BASELINE_PINS = Object.freeze({
+  't18-r1-6aa090e': Object.freeze({
+    baselineId: 't18-r1-6aa090e',
+    versionLabel: 'rel-a-6aa090e',
+    gitRevision: '6aa090e6234fcf4ac8cb7775e8546c27591418ff',
+    commitTreeHash: 'f0ea4fb4d60f8224a1e07d3e7085dba56be0a86f',
+    canonicalTreeHash: '8510b838e7e1508540164bd8b3bed35dce34744d3db8dae1a77c1ca7f35eb374',
+    archiveSha256: 'eb48ab909537d09d71a9621c6ba6f6249cf0d02d278e71894b12c41f5f2fbf23',
+    archiveSizeBytes: 1199624,
+    fileCount: 324,
+    migrationCount: 50,
+  }),
+});
+
+const HEX_40_RE = /^[0-9a-f]{40}$/;
+const HEX_64_RE = /^[0-9a-f]{64}$/;
+const SAFE_MIGRATION_NAME_RE = /^[A-Za-z0-9._-]+$/;
+const CANONICAL_MIGRATION_PATH_RE = /^prisma\/migrations\/([^/]+)\/migration\.sql$/;
+
+export function validateBaselineIdentity({
+  manifest,
+  trustedPins = REVIEWED_BASELINE_PINS,
+  checkCanonicalTreePin = true,
+} = {}) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    throw new Error('INVALID_BASELINE_MANIFEST: manifest object is required');
+  }
+  if (typeof manifest.gitRevision !== 'string' || !HEX_40_RE.test(manifest.gitRevision)) {
+    throw new Error(`INVALID_BASELINE_GIT_REVISION: ${String(manifest.gitRevision)}`);
+  }
+  if (typeof manifest.canonicalTreeHash !== 'string' || !HEX_64_RE.test(manifest.canonicalTreeHash)) {
+    throw new Error(`INVALID_BASELINE_CANONICAL_TREE_HASH: ${String(manifest.canonicalTreeHash)}`);
+  }
+  if (!manifest.provenance || typeof manifest.provenance !== 'object' || Array.isArray(manifest.provenance)) {
+    throw new Error('MISSING_BASELINE_PROVENANCE: manifest.provenance object is required');
+  }
+  if (
+    typeof manifest.provenance.extractedFromCommit !== 'string' ||
+    !HEX_40_RE.test(manifest.provenance.extractedFromCommit)
+  ) {
+    throw new Error(
+      `INVALID_BASELINE_PROVENANCE_COMMIT: ${String(manifest.provenance.extractedFromCommit)}`
+    );
+  }
+  if (
+    typeof manifest.provenance.commitTreeHash !== 'string' ||
+    !HEX_40_RE.test(manifest.provenance.commitTreeHash)
+  ) {
+    throw new Error(
+      `INVALID_BASELINE_PROVENANCE_TREE_HASH: ${String(manifest.provenance.commitTreeHash)}`
+    );
+  }
+  if (manifest.gitRevision !== manifest.provenance.extractedFromCommit) {
+    throw new Error(
+      `BASELINE_REVISION_MISMATCH: gitRevision (${manifest.gitRevision}) !== provenance.extractedFromCommit (${manifest.provenance.extractedFromCommit})`
+    );
+  }
+  if (!trustedPins || typeof trustedPins !== 'object' || !Object.hasOwn(trustedPins, manifest.baselineId)) {
+    throw new Error(`UNTRUSTED_BASELINE_ID: ${String(manifest.baselineId)}`);
+  }
+  const expectedPin = trustedPins[manifest.baselineId];
+  if (expectedPin.baselineId !== manifest.baselineId) {
+    throw new Error(
+      `BASELINE_PIN_ID_MISMATCH: expected ${expectedPin.baselineId}, got ${manifest.baselineId}`
+    );
+  }
+  if (manifest.versionLabel !== expectedPin.versionLabel) {
+    throw new Error(
+      `BASELINE_PIN_VERSION_MISMATCH: expected ${expectedPin.versionLabel}, got ${manifest.versionLabel}`
+    );
+  }
+  if (manifest.gitRevision !== expectedPin.gitRevision) {
+    throw new Error(
+      `BASELINE_PIN_REVISION_MISMATCH: expected ${expectedPin.gitRevision}, got ${manifest.gitRevision}`
+    );
+  }
+  if (manifest.provenance.commitTreeHash !== expectedPin.commitTreeHash) {
+    throw new Error(
+      `BASELINE_PIN_COMMIT_TREE_MISMATCH: expected ${expectedPin.commitTreeHash}, got ${manifest.provenance.commitTreeHash}`
+    );
+  }
+  if (
+    checkCanonicalTreePin &&
+    manifest.canonicalTreeHash !== expectedPin.canonicalTreeHash
+  ) {
+    throw new Error(
+      `BASELINE_PIN_CANONICAL_TREE_MISMATCH: expected ${expectedPin.canonicalTreeHash}, got ${manifest.canonicalTreeHash}`
+    );
+  }
+  return expectedPin;
+}
+
+function validateDeclaredMigrationsShape(declaredMigrations) {
+  if (!Array.isArray(declaredMigrations) || declaredMigrations.length === 0) {
+    throw new Error('MISSING_SCHEMA_COMPATIBILITY: declaredMigrations must be a non-empty array');
+  }
+
+  const seenNames = new Set();
+  const seenPaths = new Set();
+
+  for (const migration of declaredMigrations) {
+    if (
+      !migration ||
+      typeof migration !== 'object' ||
+      Array.isArray(migration) ||
+      typeof migration.name !== 'string' ||
+      typeof migration.path !== 'string' ||
+      typeof migration.sha256 !== 'string' ||
+      typeof migration.gitBlobSha !== 'string'
+    ) {
+      throw new Error('INVALID_MANIFEST_MIGRATION_ENTRY');
+    }
+
+    if (!SAFE_MIGRATION_NAME_RE.test(migration.name) || migration.name === '.' || migration.name === '..') {
+      throw new Error(`INVALID_BASELINE_MIGRATION_NAME: ${migration.name}`);
+    }
+
+    const pathMatch = CANONICAL_MIGRATION_PATH_RE.exec(migration.path);
+    if (!pathMatch) {
+      throw new Error(`INVALID_BASELINE_MIGRATION_PATH: ${migration.path}`);
+    }
+    if (pathMatch[1] !== migration.name) {
+      throw new Error(
+        `BASELINE_MIGRATION_NAME_PATH_MISMATCH: ${migration.name} !== ${migration.path}`
+      );
+    }
+
+    if (seenNames.has(migration.name)) {
+      throw new Error(`DUPLICATE_BASELINE_MIGRATION_NAME: ${migration.name}`);
+    }
+    if (seenPaths.has(migration.path)) {
+      throw new Error(`DUPLICATE_BASELINE_MIGRATION_PATH: ${migration.path}`);
+    }
+    seenNames.add(migration.name);
+    seenPaths.add(migration.path);
+  }
+
+  return seenNames;
+}
+
+function collectDiskMigrations(resolvedTargetDir, currentDir, diskMigrationsMap) {
+  const entries = fs.readdirSync(currentDir, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+  );
+
+  for (const entry of entries) {
+    const fullPath = path.join(currentDir, entry.name);
+    const relPosix = path.relative(resolvedTargetDir, fullPath).split(path.sep).join('/');
+    const stat = fs.lstatSync(fullPath);
+
+    if (stat.isSymbolicLink()) {
+      throw new Error(`BASELINE_MIGRATION_INVALID_TYPE: symlink rejected (${relPosix})`);
+    }
+    if (stat.isDirectory()) {
+      collectDiskMigrations(resolvedTargetDir, fullPath, diskMigrationsMap);
+      continue;
+    }
+    if (!stat.isFile()) {
+      throw new Error(`BASELINE_MIGRATION_INVALID_TYPE: non-regular file rejected (${relPosix})`);
+    }
+
+    if (entry.name === 'migration.sql') {
+      const match = CANONICAL_MIGRATION_PATH_RE.exec(relPosix);
+      if (!match) {
+        throw new Error(`BASELINE_MIGRATION_INVALID_TYPE: unexpected migration.sql location (${relPosix})`);
+      }
+      const dirName = match[1];
+      if (!SAFE_MIGRATION_NAME_RE.test(dirName) || dirName === '.' || dirName === '..') {
+        throw new Error(`INVALID_BASELINE_MIGRATION_NAME: ${dirName}`);
+      }
+      const bytes = fs.readFileSync(fullPath);
+      const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+      const gitBlobSha = computeGitBlobSha1(bytes);
+      diskMigrationsMap.set(dirName, {
+        name: dirName,
+        path: relPosix,
+        sha256,
+        gitBlobSha,
+      });
+    }
+  }
+}
+
+export function validateBaselineMigrations({ targetDir, declaredMigrations, verifiedFileMap } = {}) {
+  if (!targetDir || typeof targetDir !== 'string' || !targetDir.trim()) {
+    throw new Error('INVALID_TARGET_DIR: targetDir is required');
+  }
+  const resolvedTargetDir = path.resolve(targetDir);
+  const migrationsRoot = ensureContainedPath(resolvedTargetDir, 'prisma/migrations', 'prisma/migrations');
+  if (!fs.existsSync(migrationsRoot)) {
+    throw new Error('MISSING_BASELINE_MIGRATION: prisma/migrations directory is missing');
+  }
+  const rootStat = fs.lstatSync(migrationsRoot);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error('BASELINE_MIGRATION_INVALID_TYPE: prisma/migrations must be a regular directory');
+  }
+
+  const diskMigrationsMap = new Map();
+  collectDiskMigrations(resolvedTargetDir, migrationsRoot, diskMigrationsMap);
+
+  if (verifiedFileMap instanceof Map) {
+    for (const diskMig of diskMigrationsMap.values()) {
+      const fileMeta = verifiedFileMap.get(diskMig.path);
+      if (!fileMeta) {
+        throw new Error(`BASELINE_MIGRATION_INVENTORY_MISMATCH: ${diskMig.path} absent from manifest.files`);
+      }
+      if (fileMeta.sha256 !== diskMig.sha256) {
+        throw new Error(
+          `BASELINE_MIGRATION_SHA256_MISMATCH: BASELINE_MIGRATION_TAMPERED: ${diskMig.path} expected ${fileMeta.sha256}, got ${diskMig.sha256}`
+        );
+      }
+      if (fileMeta.gitBlobSha !== diskMig.gitBlobSha) {
+        throw new Error(
+          `BASELINE_MIGRATION_GIT_BLOB_MISMATCH: ${diskMig.path} expected ${fileMeta.gitBlobSha}, got ${diskMig.gitBlobSha}`
+        );
+      }
+    }
+  }
+
+  const seenNames = validateDeclaredMigrationsShape(declaredMigrations);
+  const verifiedMigrations = [];
+
+  for (const migration of declaredMigrations) {
+    const migDiskPath = ensureContainedPath(resolvedTargetDir, migration.path, 'migration.path');
+    if (fs.existsSync(migDiskPath)) {
+      const diskStat = fs.lstatSync(migDiskPath);
+      if (diskStat.isSymbolicLink() || !diskStat.isFile()) {
+        throw new Error(`BASELINE_MIGRATION_INVALID_TYPE: ${migration.path} is not a regular file`);
+      }
+    }
+
+    const diskMig = diskMigrationsMap.get(migration.name);
+    if (!diskMig) {
+      throw new Error(`MISSING_BASELINE_MIGRATION: ${migration.path}`);
+    }
+
+    if (diskMig.sha256 !== migration.sha256) {
+      throw new Error(
+        `BASELINE_MIGRATION_SHA256_MISMATCH: BASELINE_MIGRATION_TAMPERED: ${migration.path} expected ${migration.sha256}, got ${diskMig.sha256}`
+      );
+    }
+    if (diskMig.gitBlobSha !== migration.gitBlobSha) {
+      throw new Error(
+        `BASELINE_MIGRATION_GIT_BLOB_MISMATCH: ${migration.path} expected ${migration.gitBlobSha}, got ${diskMig.gitBlobSha}`
+      );
+    }
+
+    verifiedMigrations.push({
+      name: diskMig.name,
+      path: diskMig.path,
+      sha256: diskMig.sha256,
+      gitBlobSha: diskMig.gitBlobSha,
+    });
+  }
+
+  for (const diskName of diskMigrationsMap.keys()) {
+    if (!seenNames.has(diskName)) {
+      throw new Error(
+        `BASELINE_MIGRATION_INVENTORY_MISMATCH: disk migration ${diskName} missing from declared migrations`
+      );
+    }
+  }
+
+  return verifiedMigrations;
+}
+
 export const BUILD_INPUT_SCOPE = [
   'Dockerfile',
   '.dockerignore',
@@ -301,6 +567,9 @@ export function resolveAndMaterializeBaseline({
     throw new Error('MISSING_SCHEMA_COMPATIBILITY: schemaCompatibility.migrations is required');
   }
 
+  const expectedPin = validateBaselineIdentity({ manifest, checkCanonicalTreePin: false });
+  validateDeclaredMigrationsShape(pinnedMigrations);
+
   const resolvedTargetDir = path.resolve(targetDir);
   if (fs.existsSync(resolvedTargetDir)) {
     const stat = fs.lstatSync(resolvedTargetDir);
@@ -393,6 +662,32 @@ export function resolveAndMaterializeBaseline({
     });
   }
 
+  if (actualArchiveSha256 !== expectedPin.archiveSha256) {
+    throw new Error(
+      `BASELINE_PIN_ARCHIVE_SHA256_MISMATCH: expected ${expectedPin.archiveSha256}, got ${actualArchiveSha256}`
+    );
+  }
+  if (archiveBuffer.length !== expectedPin.archiveSizeBytes) {
+    throw new Error(
+      `BASELINE_PIN_ARCHIVE_SIZE_MISMATCH: expected ${expectedPin.archiveSizeBytes}, got ${archiveBuffer.length}`
+    );
+  }
+  if (manifest.files.length !== expectedPin.fileCount) {
+    throw new Error(
+      `BASELINE_PIN_FILE_COUNT_MISMATCH: expected ${expectedPin.fileCount}, got ${manifest.files.length}`
+    );
+  }
+  if (manifest.canonicalTreeHash !== expectedPin.canonicalTreeHash) {
+    throw new Error(
+      `BASELINE_PIN_CANONICAL_TREE_MISMATCH: expected ${expectedPin.canonicalTreeHash}, got ${manifest.canonicalTreeHash}`
+    );
+  }
+  if (pinnedMigrations.length !== expectedPin.migrationCount) {
+    throw new Error(
+      `BASELINE_PIN_MIGRATION_COUNT_MISMATCH: expected ${expectedPin.migrationCount}, got ${pinnedMigrations.length}`
+    );
+  }
+
   fs.mkdirSync(resolvedTargetDir, { recursive: true });
   for (const item of verifiedToWrite) {
     const dest = ensureContainedPath(resolvedTargetDir, item.path, 'extractTarget');
@@ -408,27 +703,15 @@ export function resolveAndMaterializeBaseline({
     );
   }
 
-  for (const migration of pinnedMigrations) {
-    if (
-      !migration ||
-      typeof migration.name !== 'string' ||
-      typeof migration.path !== 'string' ||
-      typeof migration.sha256 !== 'string' ||
-      typeof migration.gitBlobSha !== 'string'
-    ) {
-      throw new Error('INVALID_MANIFEST_MIGRATION_ENTRY');
-    }
-    const migDiskPath = ensureContainedPath(resolvedTargetDir, migration.path, 'migration.path');
-    if (!fs.existsSync(migDiskPath)) {
-      throw new Error(`MISSING_BASELINE_MIGRATION: ${migration.path}`);
-    }
-    const migBytes = fs.readFileSync(migDiskPath);
-    const actualMigSha = crypto.createHash('sha256').update(migBytes).digest('hex');
-    if (actualMigSha !== migration.sha256) {
-      throw new Error(
-        `BASELINE_MIGRATION_SHA256_MISMATCH: ${migration.path} expected ${migration.sha256}, got ${actualMigSha}`
-      );
-    }
+  const verifiedMigrations = validateBaselineMigrations({
+    targetDir: resolvedTargetDir,
+    declaredMigrations: pinnedMigrations,
+    verifiedFileMap: manifestFileMap,
+  });
+  if (verifiedMigrations.length !== expectedPin.migrationCount) {
+    throw new Error(
+      `BASELINE_PIN_MIGRATION_COUNT_MISMATCH: expected ${expectedPin.migrationCount}, got ${verifiedMigrations.length}`
+    );
   }
 
   const candidateTreeHash = computeDirectoryBuildHash(resolvedRepoRoot);
@@ -443,12 +726,15 @@ export function resolveAndMaterializeBaseline({
     sourceKind: manifest.sourceKind,
     versionLabel: manifest.versionLabel,
     gitRevision: manifest.gitRevision,
+    extractedFromCommit: manifest.provenance.extractedFromCommit,
+    commitTreeHash: manifest.provenance.commitTreeHash,
+    pinVerified: true,
     sourceTreeHash: actualTreeHash,
     candidateTreeHash,
     manifestPath: resolvedManifestPath,
     archiveSha256: manifest.archive.sha256,
     fileCount: manifest.files.length,
-    migrations: pinnedMigrations.map((m) => ({ ...m })),
+    migrations: verifiedMigrations,
     targetDir: resolvedTargetDir,
   };
 }
@@ -464,20 +750,12 @@ export function verifyMigrationCompatibility({ baselineInfo, appliedMigrations }
     throw new Error('NO_APPLIED_MIGRATIONS: appliedMigrations must be a non-empty array');
   }
 
-  const pinnedMap = new Map();
-  for (const mig of baselineInfo.migrations) {
-    const migDiskPath = ensureContainedPath(baselineInfo.targetDir, mig.path, 'baselineMigration');
-    if (!fs.existsSync(migDiskPath)) {
-      throw new Error(`MISSING_BASELINE_MIGRATION_ON_DISK: ${mig.path}`);
-    }
-    const diskSha = crypto.createHash('sha256').update(fs.readFileSync(migDiskPath)).digest('hex');
-    if (diskSha !== mig.sha256) {
-      throw new Error(
-        `BASELINE_MIGRATION_TAMPERED: ${mig.path} expected ${mig.sha256}, got ${diskSha}`
-      );
-    }
-    pinnedMap.set(mig.name, mig);
-  }
+  const verifiedMigrations = validateBaselineMigrations({
+    targetDir: baselineInfo.targetDir,
+    declaredMigrations: baselineInfo.migrations,
+  });
+  const pinnedMap = new Map(verifiedMigrations.map((mig) => [mig.name, mig]));
+  const seenAppliedNames = new Set();
 
   for (const applied of appliedMigrations) {
     const name = applied?.name ?? applied?.migration_name;
@@ -485,6 +763,10 @@ export function verifyMigrationCompatibility({ baselineInfo, appliedMigrations }
     if (typeof name !== 'string' || !name.trim()) {
       throw new Error('INVALID_APPLIED_MIGRATION_ENTRY: name is required');
     }
+    if (seenAppliedNames.has(name)) {
+      throw new Error(`DUPLICATE_APPLIED_MIGRATION_NAME: ${name}`);
+    }
+    seenAppliedNames.add(name);
     const pinned = pinnedMap.get(name);
     if (!pinned) {
       throw new Error(`INCOMPATIBLE_MIGRATION_ABSENT: ${name} is not in pinned baseline A`);
