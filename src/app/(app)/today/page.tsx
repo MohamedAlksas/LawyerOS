@@ -7,7 +7,7 @@ import type { TodayOverviewDTO } from '@/modules/productivity/productivity-types
 import { TodayView } from '@/components/productivity/today-view';
 
 export const metadata = {
-  title: 'اليوم — LawOffice OS',
+  title: 'أجندة اليوم — LawOffice OS',
 };
 
 export default async function TodayPage() {
@@ -20,7 +20,7 @@ export default async function TodayPage() {
     }
     if (error instanceof AuthorizationError) {
       return (
-        <div role="alert" className="max-w-4xl mx-auto p-6 bg-white rounded-[6px] border border-red-200 text-[#A4262C]">
+        <div role="alert" className="max-w-4xl mx-auto p-6 bg-white rounded-[15px] border border-[#A4262C]/30 text-[#A4262C]">
           <h1 className="text-xl font-bold mb-2">وصول مرفوض</h1>
           <p>لا تمتلك الصلاحيات الكافية لاستعراض صفحة اليوم.</p>
         </div>

@@ -2,7 +2,7 @@
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { completeTaskAction } from '@/modules/productivity/productivity-actions';
@@ -15,6 +15,9 @@ import type {
 } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { LoadingIndicator, EmptyStateContainer } from '@/components/presentation-state';
+import { CourtElevationArt } from '@/components/diwan-artwork';
+import { DiwanMonthNavigator } from './diwan-month-navigator';
+import { getCairoNowMinutes, selectFeaturedHearing } from './diwan-today-helpers';
 import {
   generateClientRequestId,
   isAuthFailureResponse,
@@ -28,15 +31,12 @@ import {
   IconDeadline,
   IconFolder,
   IconGavel,
-  IconPlus,
+  IconPrint,
   IconRefresh,
   IconTask,
-  IconToday,
   IconWarning,
 } from '@/components/stitch-icons';
 import {
-  DEADLINE_STATUS_CLASSES,
-  DEADLINE_STATUS_LABELS,
   TASK_PRIORITY_CLASSES,
   TASK_PRIORITY_LABELS,
   isUncertainMutationOutcome,
@@ -48,6 +48,14 @@ interface TodayViewProps {
   initialError?: string;
 }
 
+function subscribeMinuteTick(callback: () => void) {
+  const id = window.setInterval(callback, 60_000);
+  return () => window.clearInterval(id);
+}
+
+const getCairoNowSnapshot = () => getCairoNowMinutes();
+const getCairoNowServerSnapshot = () => 0;
+
 export function TodayView({ initialOverview, initialError }: TodayViewProps) {
   const router = useRouter();
   const [overview, setOverview] = useState<TodayOverviewDTO | null>(initialOverview);
@@ -57,6 +65,11 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
   const [taskActionNotice, setTaskActionNotice] = useState<string | null>(null);
   const [taskActionError, setTaskActionError] = useState<string | null>(null);
   const [completingTaskId, setCompletingTaskId] = useState<string | null>(null);
+  const cairoNowMinutes = useSyncExternalStore(
+    subscribeMinuteTick,
+    getCairoNowSnapshot,
+    getCairoNowServerSnapshot,
+  );
   const overviewRef = useRef<TodayOverviewDTO | null>(initialOverview);
   const pendingCompleteKeysRef = useRef<Map<string, string>>(new Map());
   const refreshAbortRef = useRef<AbortController | null>(null);
@@ -164,7 +177,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
   if (!overview && isLoading) {
     return (
       <div className="space-y-6" data-testid="today-view">
-        <div data-testid="agenda-loading-state" className="bg-white rounded-[6px] border border-[#D5DFE3] p-8">
+        <div data-testid="agenda-loading-state" className="bg-white rounded-[15px] border border-[#E1E5DF] p-8">
           <LoadingIndicator label="جارٍ تحميل لوحة المتابعة اليومية..." />
         </div>
       </div>
@@ -178,17 +191,17 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
           <div
             role="alert"
             data-testid="error-container"
-            className="bg-white rounded-[6px] border border-red-200 p-6 sm:p-8 text-center space-y-4 shadow-xs"
+            className="bg-white rounded-[15px] border border-[#A4262C]/30 p-6 sm:p-8 text-center space-y-4 shadow-xs"
           >
             <div
-              className="w-12 h-12 mx-auto rounded-[6px] bg-red-50 border border-red-200 flex items-center justify-center text-[#A4262C] select-none"
+              className="w-12 h-12 mx-auto rounded-[9px] bg-[#FFF4F4] border border-[#A4262C]/30 flex items-center justify-center text-[#A4262C] select-none"
               aria-hidden="true"
             >
               <IconWarning className="w-6 h-6" />
             </div>
             <div className="space-y-1">
-              <h1 className="text-base font-bold text-[#172A35]">تعذر تحميل بيانات اليوم</h1>
-              <p className="text-sm text-[#4D606A] max-w-md mx-auto leading-relaxed">
+              <h1 className="text-base font-bold text-[#182E2A]">تعذر تحميل بيانات اليوم</h1>
+              <p className="text-sm text-[#586B65] max-w-md mx-auto leading-relaxed">
                 {loadError || 'حدث خطأ أثناء الاتصال بالخادم. يرجى المحاولة مجدداً.'}
               </p>
             </div>
@@ -197,7 +210,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                 type="button"
                 data-testid="agenda-error-retry-button"
                 onClick={refreshToday}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-medium text-sm rounded-[6px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] min-w-[44px]"
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-medium text-sm rounded-[9px] shadow-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 min-h-[44px] min-w-[44px]"
               >
                 إعادة المحاولة
               </button>
@@ -224,6 +237,11 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
   }
   const dueAndOverdueTasks = Array.from(taskMap.values());
 
+  const { featured: featuredHearing, remaining: remainingTimedHearings } = selectFeaturedHearing(
+    agenda.timedHearings,
+    cairoNowMinutes,
+  );
+
   const hasAnyItems =
     agenda.hearings.length > 0 ||
     agenda.draftDeadlines.length > 0 ||
@@ -231,235 +249,225 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
     dueAndOverdueTasks.length > 0 ||
     agenda.undatedTasks.length > 0;
 
-  const formatScheduledHearingsCount = (count: number): string => {
-    if (count === 0) return 'لا توجد جلسات مُدرجة';
-    if (count === 1) return 'جلسة واحدة مُدرجة';
-    if (count === 2) return 'جلستان مُدرجتان';
-    if (count >= 3 && count <= 10) return `${count} جلسات مُدرجة`;
-    return `${count} جلسة مُدرجة`;
-  };
-
   const renderHearingRow = (h: AgendaHearingItemDTO) => (
     <article
       key={h.id}
       data-testid={`agenda-item-hearing-${h.id}`}
-      className="p-5 hover:bg-[#FAFBFD] transition-colors flex flex-col sm:flex-row gap-4"
+      className="p-4 sm:p-5 hover:bg-[#F7F8F5]/70 transition-colors flex flex-col sm:flex-row gap-3.5 sm:gap-4"
     >
-      {/* Stitch Right Time Column */}
-      <div className="sm:w-32 shrink-0 flex sm:flex-col items-center sm:items-start justify-between sm:justify-start gap-1.5 sm:pt-0.5 sm:border-e sm:border-[#E5ECEE] sm:pe-3">
+      {/* Time Column */}
+      <div className="sm:w-28 shrink-0 flex sm:flex-col items-center sm:items-start justify-between sm:justify-start gap-1 sm:pt-0.5 sm:border-e sm:border-[#E1E5DF] sm:pe-3">
         {h.hearingTime ? (
           <>
-            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#14566B] bg-[#E9F2F5] border border-[#C2D9E2] px-2.5 py-1 rounded-[4px]">
-              <IconClock className="w-3.5 h-3.5" />
+            <span className="inline-flex items-center gap-1.5 text-sm font-bold text-[#15594B] bg-[#E8F2ED] border border-[#206452]/20 px-2.5 py-1 rounded-[9px]">
+              <IconClock className="w-3.5 h-3.5 shrink-0" />
               <span>{renderArabicTimeLabel(h.timeLabel)}</span>
             </span>
-            <span className="text-xs text-[#4D606A]">موعد محدد</span>
+            <span className="text-xs text-[#586B65]">موعد محدد</span>
           </>
         ) : (
           <span
             data-testid={`hearing-unknown-time-${h.id}`}
-            className="inline-block text-xs font-semibold px-2.5 py-1 rounded-[4px] bg-[#FFF7E6] text-[#7A4A00] border border-[#E0B46A]"
+            className="inline-block text-xs font-semibold px-2.5 py-1 rounded-[9px] bg-[#FBF3DF] text-[#805C24] border border-[#EACA88]"
           >
             {h.timeLabel}
           </span>
         )}
       </div>
 
-      {/* Stitch Hearing Details Column */}
-      <div className="flex-1 min-w-0 flex flex-col gap-2.5">
+      {/* Hearing Details Column */}
+      <div className="flex-1 min-w-0 flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
             <Link
               href={`/matters/${h.matterId}`}
-              className="text-base font-bold text-[#172A35] hover:text-[#14566B] hover:underline [overflow-wrap:anywhere]"
+              className="text-base font-bold text-[#182E2A] hover:text-[#15594B] hover:underline [overflow-wrap:anywhere]"
             >
               {h.matterTitle}
             </Link>
             <bdi
               dir="ltr"
-              className="text-xs font-mono font-semibold text-[#14566B] bg-[#E9F2F5] px-2 py-0.5 rounded-[4px] border border-[#C2D9E2]"
+              className="text-xs font-mono font-semibold text-[#15594B] bg-[#E8F2ED] px-2 py-0.5 rounded-[9px] border border-[#206452]/20"
             >
               {h.matterFileCode}
             </bdi>
           </div>
-          <span className="text-xs font-medium px-2.5 py-0.5 rounded-[4px] bg-[#F8FAFB] text-[#4D606A] border border-[#D5DFE3]">
+          <span className="text-xs font-medium px-2.5 py-0.5 rounded-[9px] bg-[#F7F8F5] text-[#586B65] border border-[#E1E5DF]">
             جلسة قضائية
           </span>
         </div>
 
-        <div className="text-sm text-[#4D606A] flex flex-wrap items-center gap-x-3 gap-y-1">
+        <div className="text-sm text-[#586B65] flex flex-wrap items-center gap-x-2.5 gap-y-1">
           <span>
-            الجهة القضائية: <strong className="text-[#172A35] font-semibold">{h.courtName}</strong>
+            <strong className="text-[#182E2A] font-semibold">{h.courtName}</strong>
           </span>
           {h.circuit && (
             <>
-              <span aria-hidden="true" className="text-[#D5DFE3]">—</span>
+              <span aria-hidden="true" className="text-[#E1E5DF]">•</span>
               <span>{h.circuit}</span>
             </>
           )}
-          <span aria-hidden="true" className="text-[#D5DFE3]">—</span>
-          <span>قيد: {h.proceedingLabel}</span>
+          <span aria-hidden="true" className="text-[#E1E5DF]">•</span>
+          <span>
+            قيد: <bdi dir="ltr">{h.proceedingLabel}</bdi>
+          </span>
         </div>
 
         {(h.clientNames.length > 0 || h.paperLocationName) && (
-          <div className="text-xs text-[#4D606A] flex flex-wrap items-center gap-x-4 gap-y-1">
+          <div className="text-xs text-[#586B65] flex flex-wrap items-center gap-x-4 gap-y-1">
             {h.clientNames.length > 0 && (
               <span>
-                الموكل: <strong className="text-[#172A35]">{h.clientNames.join('، ')}</strong>
+                الموكل: <strong className="text-[#182E2A]">{h.clientNames.join('، ')}</strong>
               </span>
             )}
             {h.paperLocationName && (
               <span>
-                الحفظ الورقي: <strong className="text-[#172A35]">{h.paperLocationName}</strong>
+                الحفظ الورقي: <strong className="text-[#182E2A]">{h.paperLocationName}</strong>
               </span>
             )}
           </div>
         )}
 
         {h.purpose && (
-          <div className="bg-[#F8FAFB] border border-[#E5ECEE] rounded-[4px] p-2.5 text-xs text-[#172A35] flex items-center gap-2">
-            <IconGavel className="w-4 h-4 text-[#14566B] shrink-0" />
+          <div className="bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] p-2.5 text-xs text-[#182E2A] flex items-center gap-2">
+            <IconGavel className="w-4 h-4 text-[#15594B] shrink-0" />
             <span>
-              <strong className="text-[#4D606A]">المطلوب قبل الجلسة:</strong> {h.purpose}
+              <strong className="text-[#586B65]">المطلوب قبل الجلسة:</strong> {h.purpose}
             </span>
           </div>
         )}
 
-        <div className="pt-1 flex flex-wrap items-center gap-2.5">
+        <div className="pt-1 flex flex-wrap items-center gap-2">
           <Link
             href={`/hearings/${h.id}/result`}
-            className="min-h-[44px] px-4 bg-[#14566B] hover:bg-[#0F4354] text-white rounded-[6px] text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+            className="min-h-[44px] px-4 bg-[#15594B] hover:bg-[#0E4338] text-white rounded-[9px] text-sm font-semibold inline-flex items-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
           >
             <IconGavel className="w-4 h-4" />
-            <span>تسجيل نتيجة الجلسة</span>
+            <span>تسجيل النتيجة</span>
           </Link>
           <Link
             href={`/matters/${h.matterId}`}
-            className="min-h-[44px] px-3.5 bg-white border border-[#D5DFE3] hover:bg-[#F4F6F7] text-[#172A35] rounded-[6px] text-sm font-medium inline-flex items-center gap-1.5 transition-colors"
+            className="min-h-[44px] px-3.5 bg-white border border-[#E1E5DF] hover:bg-[#F7F8F5] text-[#182E2A] rounded-[9px] text-sm font-medium inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
           >
-            <IconFolder className="w-4 h-4 text-[#4D606A]" />
-            <span>فتح ملف القضية</span>
+            <IconFolder className="w-4 h-4 text-[#586B65]" />
+            <span>فتح الملف</span>
           </Link>
         </div>
       </div>
     </article>
   );
 
-  return (
-    <div className="space-y-6 max-w-[1240px] mx-auto" data-testid="today-view">
-      {/* Stitch S02 Operational Header Card */}
-      <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 flex flex-col gap-4 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-          <div className="flex flex-col gap-1">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-2xl font-bold text-[#172A35]">لوحة المتابعة اليومية</h1>
-              <span className="bg-[#E9F2F5] text-[#14566B] border border-[#C2D9E2] text-xs font-semibold px-2.5 py-0.5 rounded-[4px] inline-flex items-center gap-1.5">
-                <IconToday className="w-3.5 h-3.5" />
-                <span>توقيت القاهرة</span>
-              </span>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 text-sm text-[#4D606A]">
-              <p className="font-semibold text-[#172A35]" data-testid="today-cairo-date">
-                {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>)
-              </p>
-              <span aria-hidden="true" className="text-[#D5DFE3]">•</span>
-              <span>متابعة الجلسات والمواعيد القانونية والمهام المقررة اليوم</span>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-2 bg-[#F4F6F7] border border-[#D5DFE3] px-3.5 py-2 rounded-[6px] text-xs text-[#4D606A] min-h-[44px]">
-              <IconCalendar className="w-4 h-4 text-[#14566B]" />
-              <span>
-                دفتر الجلسات اليومي:{' '}
-                <strong className="text-[#172A35] font-bold">{formatScheduledHearingsCount(agenda.hearings.length)}</strong>
-              </span>
-            </div>
-            <button
-              type="button"
-              data-testid="today-refresh-button"
-              onClick={refreshToday}
-              disabled={isLoading}
-              aria-busy={isLoading}
-              className="px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
-            >
-              <IconRefresh className={`w-4 h-4 text-[#14566B] ${isLoading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
-              <span>{isLoading ? 'جارٍ التحديث...' : 'تحديث'}</span>
-            </button>
-          </div>
+  const renderWeeklySummaryCard = () => (
+    <section
+      aria-label="ملخص الأسبوع الحالي"
+      className="bg-white rounded-[15px] border border-[#E1E5DF] p-4 sm:p-5 shadow-xs space-y-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
+        <div className="flex items-center gap-2">
+          <IconCalendar className="w-5 h-5 text-[#15594B]" />
+          <h2 className="text-base font-bold text-[#182E2A]">ملخص الأسبوع</h2>
         </div>
+        <span className="text-xs font-medium text-[#586B65] bg-[#F7F8F5] px-2.5 py-1 rounded-[9px] border border-[#E1E5DF]">
+          <bdi dir="ltr">{weeklySummary.startDate}</bdi> — <bdi dir="ltr">{weeklySummary.endDate}</bdi>
+        </span>
+      </div>
 
-        {refreshError && (
-          <div
-            role="alert"
-            className="p-3 bg-red-50 border border-red-200 rounded-[6px] text-xs font-medium text-[#A4262C] flex items-center justify-between gap-2"
-          >
-            <span>{refreshError}</span>
-            <button
-              type="button"
-              onClick={() => setRefreshError(null)}
-              aria-label="إغلاق تنبيه التحديث"
-              className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
-            >
-              <span aria-hidden="true">✕</span>
-            </button>
-          </div>
-        )}
-
-        {/* Stitch Quick Action Buttons Bar */}
-        <div className="pt-3 border-t border-[#D5DFE3] flex flex-wrap items-center gap-2.5">
-          <span className="text-xs font-semibold text-[#4D606A] me-1">إجراء سريع:</span>
-          <Link
-            href="/agenda"
-            className="min-h-[44px] px-3.5 bg-[#14566B] hover:bg-[#0F4354] text-white rounded-[6px] text-sm font-semibold inline-flex items-center gap-2 transition-colors"
-          >
-            <IconCalendar className="w-4 h-4" />
-            <span>الأجندة الكاملة</span>
-          </Link>
-          <Link
-            href="/deadlines"
-            className="min-h-[44px] px-3.5 bg-white border border-[#D5DFE3] hover:border-[#14566B] hover:text-[#14566B] text-[#172A35] rounded-[6px] text-sm font-medium inline-flex items-center gap-2 transition-colors"
-          >
-            <IconDeadline className="w-4 h-4 text-[#14566B]" />
-            <span>المواعيد القانونية</span>
-          </Link>
-          <Link
-            href="/tasks"
-            className="min-h-[44px] px-3.5 bg-white border border-[#D5DFE3] hover:border-[#14566B] hover:text-[#14566B] text-[#172A35] rounded-[6px] text-sm font-medium inline-flex items-center gap-2 transition-colors"
-          >
-            <IconTask className="w-4 h-4 text-[#14566B]" />
-            <span>المهام الإجرائية</span>
-          </Link>
-          <Link
-            href="/matters/new"
-            className="min-h-[44px] px-3.5 bg-white border border-[#D5DFE3] hover:border-[#14566B] hover:text-[#14566B] text-[#172A35] rounded-[6px] text-sm font-medium inline-flex items-center gap-2 transition-colors"
-          >
-            <IconPlus className="w-4 h-4 text-[#14566B]" />
-            <span>فتح ملف قضية</span>
-          </Link>
-          <Link
-            href="/inbox"
-            data-testid="today-inbox-link"
-            className="min-h-[44px] px-3.5 bg-white border border-[#D5DFE3] hover:border-[#14566B] hover:text-[#14566B] text-[#172A35] rounded-[6px] text-sm font-medium inline-flex items-center gap-2 transition-colors"
-          >
-            <IconBell className="w-4 h-4 text-[#14566B]" />
-            <span>صندوق التنبيهات</span>
-            {(operatingAlerts.unreadRemindersCount > 0 || operatingAlerts.failedRemindersCount > 0) && (
-              <span
-                className={`text-xs font-bold px-2 py-0.5 rounded-full border ${
-                  operatingAlerts.failedRemindersCount > 0
-                    ? 'bg-red-50 text-[#A4262C] border-red-300'
-                    : 'bg-[#E9F2F5] text-[#14566B] border-[#C2D9E2]'
-                }`}
-              >
-                {operatingAlerts.failedRemindersCount > 0
-                  ? `${operatingAlerts.failedRemindersCount} فشل`
-                  : operatingAlerts.unreadRemindersCount}
-              </span>
-            )}
-          </Link>
+      <div className="grid grid-cols-3 gap-2.5 text-center">
+        <div className="p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF]">
+          <span className="text-[11px] text-[#586B65] block">الجلسات</span>
+          <strong className="text-lg font-bold text-[#15594B] mt-0.5 block">{weeklySummary.hearingsCount}</strong>
+        </div>
+        <div className="p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF]">
+          <span className="text-[11px] text-[#586B65] block">المواعيد</span>
+          <strong className="text-lg font-bold text-[#15594B] mt-0.5 block">{weeklySummary.confirmedDeadlinesCount}</strong>
+        </div>
+        <div className="p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF]">
+          <span className="text-[11px] text-[#586B65] block">المهام</span>
+          <strong className="text-lg font-bold text-[#15594B] mt-0.5 block">{weeklySummary.tasksCount}</strong>
         </div>
       </div>
+
+      <div className="text-xs text-[#586B65] leading-relaxed bg-[#F7F8F5] p-3 rounded-[9px] border border-[#E1E5DF] space-y-2">
+        <p>{operatingAlerts.workerStatusNote}</p>
+        <Link
+          href="/inbox"
+          data-testid="today-inbox-link"
+          className="font-bold text-[#15594B] hover:underline min-h-[44px] inline-flex items-center gap-2"
+        >
+          <IconBell className="w-4 h-4 shrink-0" />
+          <span>صندوق التنبيهات وحالة العامل</span>
+          {(operatingAlerts.unreadRemindersCount > 0 || operatingAlerts.failedRemindersCount > 0) && (
+            <span
+              className={`text-xs font-bold px-2 py-0.5 rounded-full border ${
+                operatingAlerts.failedRemindersCount > 0
+                  ? 'bg-[#FFF4F4] text-[#A4262C] border-[#A4262C]/30'
+                  : 'bg-[#E8F2ED] text-[#15594B] border-[#206452]/20'
+              }`}
+            >
+              {operatingAlerts.failedRemindersCount > 0
+                ? `${operatingAlerts.failedRemindersCount} فشل`
+                : operatingAlerts.unreadRemindersCount}
+            </span>
+          )}
+        </Link>
+      </div>
+    </section>
+  );
+
+  return (
+    <div className="space-y-5 max-w-[1280px] mx-auto" data-testid="today-view">
+      {/* Diwan Header Bar */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E1E5DF]">
+        <div className="space-y-1">
+          <h1 className="text-[1.44rem] sm:text-[1.8rem] font-bold text-[#182E2A] leading-tight">
+            أجندة اليوم
+          </h1>
+          <div className="flex flex-wrap items-center gap-2 text-sm text-[#586B65]">
+            <IconCalendar className="w-4 h-4 text-[#15594B] shrink-0" />
+            <p className="font-semibold text-[#182E2A]" data-testid="today-cairo-date">
+              {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>)
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Link
+            href="/agenda"
+            className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] inline-flex items-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+          >
+            <IconPrint className="w-4 h-4 text-[#15594B]" />
+            <span>طباعة الجدول</span>
+          </Link>
+          <button
+            type="button"
+            data-testid="today-refresh-button"
+            onClick={refreshToday}
+            disabled={isLoading}
+            aria-busy={isLoading}
+            className="px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+          >
+            <IconRefresh className={`w-4 h-4 text-[#15594B] ${isLoading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
+            <span>{isLoading ? 'جارٍ التحديث...' : 'تحديث'}</span>
+          </button>
+        </div>
+      </div>
+
+      {refreshError && (
+        <div
+          role="alert"
+          className="p-3 bg-[#FFF4F4] border border-[#A4262C]/30 rounded-[9px] text-xs font-medium text-[#A4262C] flex items-center justify-between gap-2"
+        >
+          <span>{refreshError}</span>
+          <button
+            type="button"
+            onClick={() => setRefreshError(null)}
+            aria-label="إغلاق تنبيه التحديث"
+            className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
+          >
+            <span aria-hidden="true">✕</span>
+          </button>
+        </div>
+      )}
 
       {/* Operational Alerts & Court Conflicts */}
       {(operatingAlerts.notes.length > 0 || agenda.sameDayCourtConflicts.length > 0) && (
@@ -468,7 +476,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
             <div
               key={`${c.date}-${c.courtIds.join(',')}`}
               role="alert"
-              className="p-3.5 bg-[#FFF7E6] border border-[#E0B46A] text-[#7A4A00] rounded-[6px] text-sm font-semibold flex items-center gap-2"
+              className="p-3.5 bg-[#FBF3DF] border border-[#EACA88] text-[#805C24] rounded-[9px] text-sm font-semibold flex items-center gap-2"
             >
               <IconWarning className="w-4 h-4 shrink-0" />
               <span>{c.message}</span>
@@ -477,7 +485,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
           {operatingAlerts.notes.map((note, idx) => (
             <div
               key={idx}
-              className="p-3 bg-[#E9F2F5] border border-[#C2D9E2] text-[#14566B] rounded-[6px] text-sm font-medium"
+              className="p-3 bg-[#E8F2ED] border border-[#206452]/20 text-[#15594B] rounded-[9px] text-sm font-medium"
             >
               {note}
             </div>
@@ -486,128 +494,191 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
       )}
 
       {taskActionNotice && (
-        <div role="status" className="p-3 bg-emerald-50 border border-emerald-200 text-[#176449] rounded-[6px] text-sm font-medium">
+        <div role="status" className="p-3 bg-[#E8F2ED] border border-[#206452]/25 text-[#206452] rounded-[9px] text-sm font-medium">
           {taskActionNotice}
         </div>
       )}
       {taskActionError && (
-        <div role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium">
+        <div role="alert" className="p-3 bg-[#FFF4F4] border border-[#A4262C]/30 text-[#A4262C] rounded-[9px] text-sm font-medium">
           {taskActionError}
         </div>
       )}
 
       {!hasAnyItems ? (
-        <div className="space-y-6">
-          <div data-testid="agenda-empty-state">
-            <EmptyStateContainer
-              title="لا توجد جلسات أو مواعيد أو مهام مستحقة اليوم"
-              description="يومك خالٍ من الأعمال المجدولة حالياً. يمكنك مراجعة الأجندة الكاملة أو إضافة مهمة جديدة أو موعد قانوني."
-              action={
-                <div className="flex flex-wrap justify-center gap-2">
-                  <Link
-                    href="/agenda"
-                    className="px-4 py-2 bg-[#14566B] text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center"
-                  >
-                    عرض الأجندة
-                  </Link>
-                  <Link
-                    href="/tasks"
-                    className="px-4 py-2 bg-white text-[#14566B] border border-[#D5DFE3] text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center"
-                  >
-                    إضافة مهمة
-                  </Link>
-                </div>
-              }
-            />
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(315px,31.5%)] gap-5 items-start">
+          <div className="space-y-5">
+            <div data-testid="agenda-empty-state">
+              <EmptyStateContainer
+                title="لا توجد جلسات أو مواعيد أو مهام مستحقة اليوم"
+                description="يومك خالٍ من الأعمال المجدولة حالياً. يمكنك مراجعة الأجندة الكاملة أو إضافة مهمة جديدة أو موعد قانوني."
+                action={
+                  <div className="flex flex-wrap justify-center gap-2">
+                    <Link
+                      href="/agenda"
+                      className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] inline-flex items-center"
+                    >
+                      عرض الأجندة
+                    </Link>
+                    <Link
+                      href="/tasks"
+                      className="px-4 py-2 bg-white text-[#15594B] border border-[#E1E5DF] hover:bg-[#F7F8F5] text-sm font-bold rounded-[9px] min-h-[44px] inline-flex items-center"
+                    >
+                      إضافة مهمة
+                    </Link>
+                  </div>
+                }
+              />
+            </div>
           </div>
 
-          <section
-            aria-label="ملخص الأسبوع الحالي"
-            className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 shadow-xs space-y-4"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E5ECEE]">
-              <div className="flex items-center gap-2">
-                <IconCalendar className="w-5 h-5 text-[#14566B]" />
-                <h2 className="text-base font-bold text-[#172A35]">ملخص الأسبوع الحالي</h2>
-              </div>
-              <span className="text-xs font-medium text-[#4D606A] bg-[#F8FAFB] px-2.5 py-1 rounded border border-[#D5DFE3]">
-                من <bdi dir="ltr">{weeklySummary.startDate}</bdi> إلى <bdi dir="ltr">{weeklySummary.endDate}</bdi>
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-              <div className="p-3.5 bg-[#F8FAFB] rounded-[6px] border border-[#D5DFE3]">
-                <span className="text-xs text-[#4D606A] block">جلسات الأسبوع المحددة</span>
-                <strong className="text-xl font-bold text-[#14566B] mt-1 block">{weeklySummary.hearingsCount}</strong>
-              </div>
-              <div className="p-3.5 bg-[#F8FAFB] rounded-[6px] border border-[#D5DFE3]">
-                <span className="text-xs text-[#4D606A] block">مواعيد قانونية مؤكدة</span>
-                <strong className="text-xl font-bold text-[#14566B] mt-1 block">{weeklySummary.confirmedDeadlinesCount}</strong>
-              </div>
-              <div className="p-3.5 bg-[#F8FAFB] rounded-[6px] border border-[#D5DFE3]">
-                <span className="text-xs text-[#4D606A] block">مهام مجدولة هذا الأسبوع</span>
-                <strong className="text-xl font-bold text-[#14566B] mt-1 block">{weeklySummary.tasksCount}</strong>
-              </div>
-            </div>
-
-            <div className="text-xs text-[#4D606A] leading-relaxed bg-[#F8FAFB] p-3 rounded-[4px] border border-[#E5ECEE] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <p>{operatingAlerts.workerStatusNote}</p>
-              <Link
-                href="/inbox"
-                className="shrink-0 font-bold text-[#14566B] hover:underline min-h-[44px] inline-flex items-center"
-              >
-                عرض صندوق التنبيهات وحالة العامل
-              </Link>
-            </div>
-          </section>
+          <div className="space-y-5">
+            <DiwanMonthNavigator cairoToday={overview.cairoToday} />
+            {renderWeeklySummaryCard()}
+          </div>
         </div>
       ) : (
-        /* Stitch S02 Two-Column Split Grid (8 cols right hearings/summary, 4 cols left deadlines/tasks) */
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* DOMINANT RIGHT COLUMN (8/12) */}
-          <div className="lg:col-span-8 flex flex-col gap-6">
-            {/* 1. Today's Hearings */}
+        <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_minmax(315px,31.5%)] gap-5 items-start">
+          {/* WORKING COLUMN (Right in RTL ~68.5%) */}
+          <div className="flex flex-col gap-5 min-w-0">
+            {/* Truthful Featured Upcoming Hearing Card */}
+            {featuredHearing && (
+              <article
+                data-testid={`agenda-item-hearing-${featuredHearing.id}`}
+                className="relative overflow-hidden rounded-[15px] bg-[#174C41] text-[#E6F0E9] p-5 sm:p-6 shadow-sm"
+              >
+                <CourtElevationArt className="hidden sm:block absolute bottom-0 end-0 w-[42%] max-w-[330px] h-auto text-[#E6CB8E] opacity-[0.17]" />
+
+                <div className="relative z-10 space-y-3">
+                  <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold">
+                    <span className="inline-flex items-center gap-1.5 text-[#FFE6B1]">
+                      <span className="w-2 h-2 rounded-full bg-[#FFE6B1]" aria-hidden="true" />
+                      <span>الجلسة القادمة</span>
+                    </span>
+                    <span aria-hidden="true" className="text-[#E6F0E9]/30">|</span>
+                    <span className="inline-flex items-center gap-1.5 text-white">
+                      <IconClock className="w-3.5 h-3.5 text-[#FFE6B1]" />
+                      <span>{renderArabicTimeLabel(featuredHearing.timeLabel)}</span>
+                    </span>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <h2 className="text-xl sm:text-2xl font-bold text-white leading-snug [overflow-wrap:anywhere]">
+                      <Link
+                        href={`/matters/${featuredHearing.matterId}`}
+                        className="hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1] rounded"
+                      >
+                        {featuredHearing.matterTitle}
+                      </Link>
+                    </h2>
+
+                    <div className="text-sm text-[#E6F0E9] flex flex-wrap items-center gap-x-2.5 gap-y-1">
+                      <span>{featuredHearing.courtName}</span>
+                      {featuredHearing.circuit && (
+                        <>
+                          <span aria-hidden="true" className="text-[#E6F0E9]/40">•</span>
+                          <span>{featuredHearing.circuit}</span>
+                        </>
+                      )}
+                    </div>
+
+                    <div className="text-xs sm:text-sm text-[#D4E3DD] flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <span>
+                        قضية <bdi dir="ltr" className="font-mono font-semibold text-white">{featuredHearing.proceedingLabel}</bdi>
+                      </span>
+                      <span aria-hidden="true" className="text-[#E6F0E9]/40">•</span>
+                      <span>
+                        ملف <bdi dir="ltr" className="font-mono font-semibold text-white">{featuredHearing.matterFileCode}</bdi>
+                      </span>
+                    </div>
+
+                    {(featuredHearing.clientNames.length > 0 || featuredHearing.paperLocationName) && (
+                      <div className="text-xs text-[#D4E3DD] flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5">
+                        {featuredHearing.clientNames.length > 0 && (
+                          <span>
+                            الموكل: <strong className="text-white">{featuredHearing.clientNames.join('، ')}</strong>
+                          </span>
+                        )}
+                        {featuredHearing.paperLocationName && (
+                          <span>
+                            الحفظ الورقي: <strong className="text-white">{featuredHearing.paperLocationName}</strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+
+                    {featuredHearing.purpose && (
+                      <p className="text-xs sm:text-sm text-[#FFE6B1] pt-1">
+                        المطلوب قبل الجلسة: {featuredHearing.purpose}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="pt-2 flex flex-wrap items-center gap-2.5">
+                    <Link
+                      href={`/hearings/${featuredHearing.id}/result`}
+                      className="min-h-[44px] px-4 py-2 rounded-[9px] bg-[#FFE6B1] hover:bg-[#EACA88] text-[#203D34] text-sm font-bold inline-flex items-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      <IconGavel className="w-4 h-4" />
+                      <span>تسجيل النتيجة</span>
+                    </Link>
+                    <Link
+                      href={`/matters/${featuredHearing.matterId}`}
+                      className="min-h-[44px] px-4 py-2 rounded-[9px] border border-[#E6F0E9]/35 bg-[#102F2B]/40 hover:bg-[#102F2B]/70 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1]"
+                    >
+                      <IconFolder className="w-4 h-4" />
+                      <span>فتح الملف</span>
+                    </Link>
+                  </div>
+                </div>
+              </article>
+            )}
+
+            {/* Remaining Hearings */}
             <section
               data-testid="today-hearings-section"
               aria-labelledby="today-hearings-heading"
-              className="bg-white border border-[#D5DFE3] rounded-[6px] overflow-hidden shadow-xs"
+              className="bg-white border border-[#E1E5DF] rounded-[15px] overflow-hidden shadow-xs"
             >
-              <div className="p-4 px-5 border-b border-[#D5DFE3] flex flex-wrap items-center justify-between gap-2 bg-white">
+              <div className="p-4 px-5 border-b border-[#E1E5DF] flex flex-wrap items-center justify-between gap-2 bg-white">
                 <div className="flex items-center gap-2.5">
-                  <IconGavel className="w-5 h-5 text-[#14566B]" />
-                  <h2 id="today-hearings-heading" className="text-lg font-bold text-[#172A35]">
-                    جلسات اليوم ({agenda.hearings.length})
+                  <IconGavel className="w-5 h-5 text-[#15594B]" />
+                  <h2 id="today-hearings-heading" className="text-lg font-bold text-[#182E2A]">
+                    {featuredHearing ? 'باقي جلسات اليوم' : 'جلسات اليوم'} ({featuredHearing ? agenda.hearings.length - 1 : agenda.hearings.length})
                   </h2>
                 </div>
                 <Link
                   href="/agenda"
-                  className="min-h-[44px] px-3 py-1.5 bg-[#F8FAFB] hover:bg-[#E9F2F5] border border-[#D5DFE3] rounded-[6px] text-xs font-semibold text-[#14566B] inline-flex items-center gap-1.5 transition-colors"
+                  className="min-h-[44px] px-3 py-1.5 bg-[#F7F8F5] hover:bg-[#E8F2ED] border border-[#E1E5DF] rounded-[9px] text-xs font-semibold text-[#15594B] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <IconCalendar className="w-3.5 h-3.5" />
-                  <span>عرض كشف الجلسات والأجندة</span>
+                  <span>عرض الأجندة</span>
                 </Link>
               </div>
 
               {agenda.hearings.length === 0 ? (
-                <p className="text-sm text-[#4D606A] p-5">
+                <p className="text-sm text-[#586B65] p-5">
                   لا توجد جلسات قضائية محددة لهذا اليوم.
                 </p>
+              ) : remainingTimedHearings.length === 0 && agenda.untimedHearings.length === 0 ? (
+                <p className="text-sm text-[#586B65] p-5">
+                  لا توجد جلسات أخرى متبقية اليوم.
+                </p>
               ) : (
-                <div className="divide-y divide-[#D5DFE3]">
-                  {agenda.timedHearings.map(renderHearingRow)}
+                <div className="divide-y divide-[#E1E5DF]">
+                  {remainingTimedHearings.map(renderHearingRow)}
 
                   {agenda.untimedHearings.length > 0 && (
                     <div
                       data-testid="agenda-unknown-time-group"
-                      className="bg-[#FAFBFD] p-4 space-y-3"
+                      className="bg-[#F7F8F5] p-4 space-y-3"
                     >
                       <div className="flex items-center gap-2 px-1">
-                        <IconClock className="w-4 h-4 text-[#7A4A00]" />
-                        <h3 className="text-sm font-bold text-[#172A35]">
+                        <IconClock className="w-4 h-4 text-[#805C24]" />
+                        <h3 className="text-sm font-bold text-[#182E2A]">
                           جلسات بدون ساعة محددة ({agenda.untimedHearings.length})
                         </h3>
                       </div>
-                      <div className="bg-white border border-[#D5DFE3] rounded-[6px] divide-y divide-[#D5DFE3]">
+                      <div className="bg-white border border-[#E1E5DF] rounded-[9px] divide-y divide-[#E1E5DF]">
                         {agenda.untimedHearings.map(renderHearingRow)}
                       </div>
                     </div>
@@ -616,99 +687,53 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
               )}
             </section>
 
-            {/* 5. Weekly Summary & Truthful Operational Status */}
-            <section
-              aria-label="ملخص الأسبوع الحالي"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 shadow-xs space-y-4"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E5ECEE]">
-                <div className="flex items-center gap-2">
-                  <IconCalendar className="w-5 h-5 text-[#14566B]" />
-                  <h2 className="text-base font-bold text-[#172A35]">ملخص الأسبوع الحالي</h2>
-                </div>
-                <span className="text-xs font-medium text-[#4D606A] bg-[#F8FAFB] px-2.5 py-1 rounded border border-[#D5DFE3]">
-                  من <bdi dir="ltr">{weeklySummary.startDate}</bdi> إلى <bdi dir="ltr">{weeklySummary.endDate}</bdi>
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-                <div className="p-3.5 bg-[#F8FAFB] rounded-[6px] border border-[#D5DFE3]">
-                  <span className="text-xs text-[#4D606A] block">جلسات الأسبوع المحددة</span>
-                  <strong className="text-xl font-bold text-[#14566B] mt-1 block">{weeklySummary.hearingsCount}</strong>
-                </div>
-                <div className="p-3.5 bg-[#F8FAFB] rounded-[6px] border border-[#D5DFE3]">
-                  <span className="text-xs text-[#4D606A] block">مواعيد قانونية مؤكدة</span>
-                  <strong className="text-xl font-bold text-[#14566B] mt-1 block">{weeklySummary.confirmedDeadlinesCount}</strong>
-                </div>
-                <div className="p-3.5 bg-[#F8FAFB] rounded-[6px] border border-[#D5DFE3]">
-                  <span className="text-xs text-[#4D606A] block">مهام مجدولة هذا الأسبوع</span>
-                  <strong className="text-xl font-bold text-[#14566B] mt-1 block">{weeklySummary.tasksCount}</strong>
-                </div>
-              </div>
-
-              <div className="text-xs text-[#4D606A] leading-relaxed bg-[#F8FAFB] p-3 rounded-[4px] border border-[#E5ECEE] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <p>{operatingAlerts.workerStatusNote}</p>
-                <Link
-                  href="/inbox"
-                  className="shrink-0 font-bold text-[#14566B] hover:underline min-h-[44px] inline-flex items-center"
-                >
-                  عرض صندوق التنبيهات وحالة العامل
-                </Link>
-              </div>
-            </section>
-          </div>
-
-          {/* FOCUSED LEFT COLUMN (4/12): Deadlines & Tasks */}
-          <div className="lg:col-span-4 flex flex-col gap-6">
-            {/* 2. Legal Deadlines Needing Confirmation (Stitch Warm Amber Box) */}
+            {/* Draft Deadlines Needing Manual Review */}
             <section
               data-testid="today-deadlines-review-section"
               aria-labelledby="today-deadlines-review-heading"
-              className="bg-[#FFFDF9] border border-[#E0B46A] rounded-[6px] overflow-hidden shadow-xs"
+              className="bg-white border border-[#E1E5DF] rounded-[15px] overflow-hidden shadow-xs"
             >
-              <div className="p-4 border-b border-[#EED29F] bg-[#FFF7E6] flex items-center justify-between gap-2">
+              <div className="p-4 px-5 border-b border-[#E1E5DF] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <IconWarning className="w-5 h-5 text-[#7A4A00] shrink-0" />
-                  <h2 id="today-deadlines-review-heading" className="text-base font-bold text-[#7A4A00]">
-                    مواعيد قانونية تحتاج مراجعة ({agenda.draftDeadlines.length})
+                  <IconWarning className="w-5 h-5 text-[#944224] shrink-0" />
+                  <h2 id="today-deadlines-review-heading" className="text-base font-bold text-[#182E2A]">
+                    المواعيد القانونية — تحتاج مراجعة ({agenda.draftDeadlines.length})
                   </h2>
                 </div>
-                <span className="bg-white text-[#7A4A00] border border-[#E0B46A] text-xs font-bold px-2 py-0.5 rounded-[4px] shrink-0">
-                  حاسم
+                <span className="bg-[#FFF0E8] text-[#944224] text-xs font-bold px-2.5 py-0.5 rounded-[9px] shrink-0">
+                  يحتاج مراجعة
                 </span>
               </div>
 
               {agenda.draftDeadlines.length === 0 ? (
-                <p className="text-sm text-[#4D606A] p-4">
+                <p className="text-sm text-[#586B65] p-4 px-5">
                   لا توجد مسودات مواعيد قانونية بانتظار المراجعة.
                 </p>
               ) : (
-                <div className="p-4 space-y-3">
+                <div className="divide-y divide-[#E1E5DF]">
                   {agenda.draftDeadlines.map((d) => (
                     <article
                       key={d.id}
                       data-testid={`agenda-item-deadline-${d.id}`}
-                      className="bg-white rounded-[6px] border border-[#EED29F] p-3.5 space-y-2.5"
+                      className="p-4 px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded border ${DEADLINE_STATUS_CLASSES[d.status]}`}>
-                          {DEADLINE_STATUS_LABELS[d.status]}
-                        </span>
-                        <bdi dir="ltr" className="text-xs font-mono text-[#14566B] bg-[#E9F2F5] px-2 py-0.5 rounded">
-                          {d.matterFileCode}
-                        </bdi>
-                      </div>
-                      <h3 className="text-sm font-bold text-[#172A35] [overflow-wrap:anywhere]">{d.title}</h3>
-                      <div className="text-xs text-[#4D606A] space-y-1">
-                        <div>{d.matterTitle}</div>
-                        <div>{d.dueDate ? formatCairoDateArabic(d.dueDate) : 'بدون تاريخ محدد'}</div>
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-bold text-[#182E2A] [overflow-wrap:anywhere]">{d.title}</h3>
+                          <bdi dir="ltr" className="text-xs font-mono text-[#15594B] bg-[#E8F2ED] px-2 py-0.5 rounded-[9px]">
+                            {d.matterFileCode}
+                          </bdi>
+                        </div>
+                        <div className="text-xs text-[#586B65]">
+                          {d.matterTitle} • {d.dueDate ? formatCairoDateArabic(d.dueDate) : 'بدون تاريخ محدد'}
+                        </div>
                       </div>
                       <Link
                         href={`/deadlines?review=${d.id}`}
-                        className="w-full min-h-[44px] px-4 py-2 bg-[#7A4A00] hover:bg-[#5E3800] text-white text-sm font-bold rounded-[6px] inline-flex items-center justify-center gap-2 transition-colors"
+                        className="shrink-0 min-h-[44px] px-3.5 py-2 bg-[#FFF0E8] hover:bg-[#FCE3D5] text-[#944224] text-xs font-bold rounded-[9px] inline-flex items-center justify-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#944224]"
                       >
                         <IconCheck className="w-4 h-4" />
-                        <span>مراجعة واعتماد الموعد</span>
+                        <span>يحتاج مراجعة</span>
                       </Link>
                     </article>
                   ))}
@@ -716,62 +741,61 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
               )}
             </section>
 
-            {/* 3. Approaching / Today / Overdue Confirmed Deadlines */}
+            {/* Confirmed & Overdue Deadlines */}
             <section
               data-testid="today-deadlines-upcoming-section"
               aria-labelledby="today-deadlines-upcoming-heading"
-              className="bg-white border border-[#D5DFE3] rounded-[6px] overflow-hidden shadow-xs"
+              className="bg-white border border-[#E1E5DF] rounded-[15px] overflow-hidden shadow-xs"
             >
-              <div className="p-4 border-b border-[#D5DFE3] flex items-center justify-between gap-2">
+              <div className="p-4 px-5 border-b border-[#E1E5DF] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <IconDeadline className="w-5 h-5 text-[#14566B] shrink-0" />
-                  <h2 id="today-deadlines-upcoming-heading" className="text-base font-bold text-[#172A35]">
+                  <IconDeadline className="w-5 h-5 text-[#15594B] shrink-0" />
+                  <h2 id="today-deadlines-upcoming-heading" className="text-base font-bold text-[#182E2A]">
                     مواعيد قانونية مؤكدة ({upcomingConfirmedDeadlines.length})
                   </h2>
                 </div>
               </div>
 
               {upcomingConfirmedDeadlines.length === 0 ? (
-                <p className="text-sm text-[#4D606A] p-4">
+                <p className="text-sm text-[#586B65] p-4 px-5">
                   لا توجد مواعيد قانونية مؤكدة مستحقة اليوم أو متأخرة.
                 </p>
               ) : (
-                <div className="p-4 space-y-3">
+                <div className="divide-y divide-[#E1E5DF]">
                   {upcomingConfirmedDeadlines.map((d) => (
                     <article
                       key={d.id}
                       data-testid={`agenda-item-deadline-${d.id}`}
-                      className={`bg-white rounded-[6px] border p-3.5 space-y-2 ${
-                        d.isOverdue ? 'border-[#A4262C]' : 'border-[#D5DFE3]'
+                      className={`p-4 px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        d.isOverdue ? 'bg-[#FFF4F4]/60' : ''
                       }`}
                     >
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className={`text-xs font-bold px-2 py-0.5 rounded border ${DEADLINE_STATUS_CLASSES[d.status]}`}>
-                          موعد قانوني — {DEADLINE_STATUS_LABELS[d.status]}
-                        </span>
-                        {d.isOverdue && (
-                          <span
-                            data-testid={`deadline-overdue-badge-${d.id}`}
-                            className="text-xs font-bold px-2 py-0.5 rounded border bg-red-50 text-[#A4262C] border-red-300"
-                          >
-                            متأخر
-                          </span>
-                        )}
-                      </div>
-                      <h3 className="text-sm font-bold text-[#172A35] [overflow-wrap:anywhere]">{d.title}</h3>
-                      <div className="text-xs text-[#4D606A] space-y-1">
-                        <div>
-                          ملف <bdi dir="ltr">{d.matterFileCode}</bdi> — {d.matterTitle}
+                      <div className="space-y-1 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-sm font-bold text-[#182E2A] [overflow-wrap:anywhere]">{d.title}</h3>
+                          {d.isOverdue && (
+                            <span
+                              data-testid={`deadline-overdue-badge-${d.id}`}
+                              className="text-xs font-bold px-2 py-0.5 rounded-[9px] bg-[#FFF4F4] text-[#A4262C] border border-[#A4262C]/30"
+                            >
+                              متأخر
+                            </span>
+                          )}
                         </div>
-                        {d.dueDate && (
+                        <div className="text-xs text-[#586B65] space-y-0.5">
                           <div>
-                            {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
+                            ملف <bdi dir="ltr">{d.matterFileCode}</bdi> — {d.matterTitle}
                           </div>
-                        )}
+                          {d.dueDate && (
+                            <div>
+                              {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
+                            </div>
+                          )}
+                        </div>
                       </div>
                       <Link
                         href="/deadlines"
-                        className="w-full min-h-[44px] px-3 py-2 bg-[#F8FAFB] hover:bg-[#E9F2F5] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#D5DFE3] inline-flex items-center justify-center transition-colors"
+                        className="shrink-0 min-h-[44px] px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#E1E5DF] inline-flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                       >
                         إدارة الموعد القانوني
                       </Link>
@@ -780,25 +804,37 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                 </div>
               )}
             </section>
+          </div>
 
-            {/* 4. Overdue & Today's Tasks */}
+          {/* SUPPORTING COLUMN (Left in RTL ~31.5%, min 315px) */}
+          <div className="flex flex-col gap-5 min-w-0">
+            <DiwanMonthNavigator cairoToday={overview.cairoToday} />
+
+            {/* Overdue, Today's & Undated Tasks */}
             <section
               data-testid="today-overdue-tasks-section"
               aria-labelledby="today-tasks-heading"
-              className="bg-white border border-[#D5DFE3] rounded-[6px] overflow-hidden shadow-xs"
+              className="bg-white border border-[#E1E5DF] rounded-[15px] overflow-hidden shadow-xs"
             >
-              <div className="p-4 border-b border-[#D5DFE3] flex items-center justify-between gap-2">
+              <div className="p-4 border-b border-[#E1E5DF] flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <IconTask className="w-5 h-5 text-[#14566B] shrink-0" />
-                  <h2 id="today-tasks-heading" className="text-base font-bold text-[#172A35]">
-                    المهام المتأخرة ومهام اليوم ({dueAndOverdueTasks.length})
+                  <IconTask className="w-5 h-5 text-[#15594B] shrink-0" />
+                  <h2 id="today-tasks-heading" className="text-base font-bold text-[#182E2A]">
+                    مهام اليوم ({dueAndOverdueTasks.length})
                   </h2>
                 </div>
+                <Link
+                  href="/tasks"
+                  aria-label="عرض جميع المهام"
+                  className="text-xs font-semibold text-[#15594B] hover:underline min-h-[44px] inline-flex items-center px-1"
+                >
+                  الكل
+                </Link>
               </div>
 
               <div className="p-4 space-y-3">
                 {dueAndOverdueTasks.length === 0 ? (
-                  <p className="text-sm text-[#4D606A]">
+                  <p className="text-sm text-[#586B65]">
                     لا توجد مهام متأخرة أو مستحقة اليوم.
                   </p>
                 ) : (
@@ -807,8 +843,8 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                       <article
                         key={t.id}
                         data-testid={`agenda-item-task-${t.id}`}
-                        className={`bg-white rounded-[6px] border p-3.5 space-y-2.5 ${
-                          t.isOverdue ? 'border-[#A4262C]/60' : 'border-[#D5DFE3]'
+                        className={`bg-white rounded-[9px] border p-3.5 space-y-2.5 ${
+                          t.isOverdue ? 'border-[#A4262C]/50 bg-[#FFF4F4]/30' : 'border-[#E1E5DF]'
                         }`}
                       >
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -816,13 +852,13 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                             مهمة • {TASK_PRIORITY_LABELS[t.priority]}
                           </span>
                           {t.isOverdue && (
-                            <span className="text-xs font-bold px-2 py-0.5 rounded border bg-red-50 text-[#A4262C] border-red-300">
+                            <span className="text-xs font-bold px-2 py-0.5 rounded border bg-[#FFF4F4] text-[#A4262C] border-[#A4262C]/30">
                               متأخرة
                             </span>
                           )}
                         </div>
-                        <h3 className="text-sm font-bold text-[#172A35] [overflow-wrap:anywhere]">{t.title}</h3>
-                        <div className="text-xs text-[#4D606A] space-y-1">
+                        <h3 className="text-sm font-bold text-[#182E2A] [overflow-wrap:anywhere]">{t.title}</h3>
+                        <div className="text-xs text-[#586B65] space-y-1">
                           <div>
                             {t.matterTitle ? (
                               <>
@@ -842,7 +878,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                           type="button"
                           disabled={Boolean(completingTaskId)}
                           onClick={() => handleCompleteTask(t)}
-                          className="w-full px-3 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-xs font-bold rounded-[6px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
+                          className="w-full px-3 py-2 bg-[#206452] hover:bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
                           <IconCheck className="w-4 h-4" />
                           <span>{completingTaskId === t.id ? 'جارٍ التنفيذ...' : 'تمت'}</span>
@@ -855,9 +891,9 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                 {agenda.undatedTasks.length > 0 && (
                   <div
                     data-testid="agenda-undated-tasks-group"
-                    className="bg-[#F8FAFB] border border-[#D5DFE3] rounded-[6px] p-3.5 space-y-2.5"
+                    className="bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] p-3.5 space-y-2.5"
                   >
-                    <h3 className="text-sm font-bold text-[#172A35]">
+                    <h3 className="text-sm font-bold text-[#182E2A]">
                       مهام بدون تاريخ محدد ({agenda.undatedTasks.length})
                     </h3>
                     <div className="space-y-2">
@@ -865,11 +901,11 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                         <div
                           key={t.id}
                           data-testid={`agenda-item-task-${t.id}`}
-                          className="bg-white rounded-[6px] border border-[#D5DFE3] p-3 space-y-2"
+                          className="bg-white rounded-[9px] border border-[#E1E5DF] p-3 space-y-2"
                         >
                           <div>
-                            <p className="text-sm font-bold text-[#172A35] [overflow-wrap:anywhere]">{t.title}</p>
-                            <p className="text-xs text-[#4D606A]">
+                            <p className="text-sm font-bold text-[#182E2A] [overflow-wrap:anywhere]">{t.title}</p>
+                            <p className="text-xs text-[#586B65]">
                               {t.matterTitle ? (
                                 <>
                                   <bdi dir="ltr">{t.matterFileCode}</bdi> — {t.matterTitle}
@@ -883,7 +919,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                             type="button"
                             disabled={Boolean(completingTaskId)}
                             onClick={() => handleCompleteTask(t)}
-                            className="w-full px-3 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-xs font-bold rounded-[6px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors"
+                            className="w-full px-3 py-2 bg-[#206452] hover:bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                           >
                             <IconCheck className="w-4 h-4" />
                             <span>{completingTaskId === t.id ? 'جارٍ التنفيذ...' : 'تمت'}</span>
@@ -895,6 +931,8 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                 )}
               </div>
             </section>
+
+            {renderWeeklySummaryCard()}
           </div>
         </div>
       )}
