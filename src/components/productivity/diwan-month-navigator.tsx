@@ -16,6 +16,16 @@ const WEEKDAY_HEADERS = ['سبت', 'أحد', 'اثنين', 'ثلاثاء', 'أر
 
 export function DiwanMonthNavigator({ cairoToday }: DiwanMonthNavigatorProps) {
   const [monthAnchor, setMonthAnchor] = useState(cairoToday);
+  const [prevCairoToday, setPrevCairoToday] = useState(cairoToday);
+  const [userNavigated, setUserNavigated] = useState(false);
+
+  if (prevCairoToday !== cairoToday) {
+    setPrevCairoToday(cairoToday);
+    if (!userNavigated) {
+      setMonthAnchor(cairoToday);
+    }
+  }
+
   const grid = buildSaturdayMonthGrid(monthAnchor);
   const prevMonthStart = shiftCairoMonth(grid.monthStart, -1);
   const nextMonthStart = shiftCairoMonth(grid.monthStart, 1);
@@ -33,7 +43,10 @@ export function DiwanMonthNavigator({ cairoToday }: DiwanMonthNavigatorProps) {
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => setMonthAnchor(prevMonthStart)}
+            onClick={() => {
+              setUserNavigated(true);
+              setMonthAnchor(prevMonthStart);
+            }}
             aria-label={`الشهر السابق: ${prevMonthLabel}`}
             className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-[9px] border border-[#E1E5DF] bg-white hover:bg-[#F7F8F5] text-[#182E2A] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
@@ -43,7 +56,10 @@ export function DiwanMonthNavigator({ cairoToday }: DiwanMonthNavigatorProps) {
           </button>
           <button
             type="button"
-            onClick={() => setMonthAnchor(nextMonthStart)}
+            onClick={() => {
+              setUserNavigated(true);
+              setMonthAnchor(nextMonthStart);
+            }}
             aria-label={`الشهر التالي: ${nextMonthLabel}`}
             className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-[9px] border border-[#E1E5DF] bg-white hover:bg-[#F7F8F5] text-[#182E2A] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
@@ -54,10 +70,15 @@ export function DiwanMonthNavigator({ cairoToday }: DiwanMonthNavigatorProps) {
         </div>
       </div>
 
-      <div className="overflow-x-auto">
+      <div
+        role="region"
+        aria-label="أيام الشهر"
+        tabIndex={0}
+        className="overflow-x-auto rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+      >
         <div className="grid grid-cols-7 gap-0.5 min-w-[310px] text-center">
           {WEEKDAY_HEADERS.map((label) => (
-            <div key={label} className="text-[11px] font-semibold text-[#586B65] py-1">
+            <div key={label} className="text-sm font-semibold text-[#586B65] py-1">
               {label}
             </div>
           ))}
@@ -69,12 +90,12 @@ export function DiwanMonthNavigator({ cairoToday }: DiwanMonthNavigatorProps) {
                 href={`/agenda?view=day&anchorDate=${day.date}`}
                 aria-current={isToday ? 'date' : undefined}
                 aria-label={`عرض أجندة ${day.date}`}
-                className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[9px] text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+                className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[9px] text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                   isToday
                     ? 'bg-[#15594B] text-white font-bold shadow-xs'
                     : day.inMonth
                       ? 'text-[#182E2A] hover:bg-[#E8F2ED] hover:text-[#15594B]'
-                      : 'text-[#586B65]/60 hover:bg-[#F7F8F5]'
+                      : 'text-[#586B65]/75 hover:bg-[#F7F8F5]'
                 }`}
               >
                 <bdi dir="ltr">{day.dayNumber}</bdi>
@@ -87,14 +108,17 @@ export function DiwanMonthNavigator({ cairoToday }: DiwanMonthNavigatorProps) {
       <div className="pt-2 border-t border-[#E1E5DF] flex items-center justify-between gap-2">
         <button
           type="button"
-          onClick={() => setMonthAnchor(cairoToday)}
-          className="min-h-[44px] px-3 rounded-[9px] text-xs font-bold text-[#15594B] hover:bg-[#E8F2ED] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+          onClick={() => {
+            setUserNavigated(false);
+            setMonthAnchor(cairoToday);
+          }}
+          className="min-h-[44px] min-w-[44px] px-3 rounded-[9px] text-sm font-bold text-[#15594B] hover:bg-[#E8F2ED] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
         >
           النهارده
         </button>
         <Link
           href="/agenda"
-          className="min-h-[44px] px-3 rounded-[9px] text-xs font-semibold text-[#586B65] hover:text-[#15594B] hover:bg-[#F7F8F5] inline-flex items-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+          className="min-h-[44px] min-w-[44px] px-3 rounded-[9px] text-sm font-semibold text-[#586B65] hover:text-[#15594B] hover:bg-[#F7F8F5] inline-flex items-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
         >
           الأجندة الكاملة
         </Link>

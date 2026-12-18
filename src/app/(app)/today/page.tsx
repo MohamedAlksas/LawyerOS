@@ -42,11 +42,14 @@ export default async function TodayPage() {
     }
   }
 
+  const initialServerNowIso = initialOverview?.generatedAtIso ?? new Date().toISOString();
+
   return (
     <TodayView
       key={actor.sessionId}
       initialOverview={initialOverview}
       initialError={initialError}
+      initialServerNowIso={initialServerNowIso}
     />
   );
 }

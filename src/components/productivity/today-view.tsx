@@ -2,7 +2,7 @@
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
-import React, { useState, useRef, useCallback, useEffect, useSyncExternalStore } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { completeTaskAction } from '@/modules/productivity/productivity-actions';
@@ -17,7 +17,12 @@ import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { LoadingIndicator, EmptyStateContainer } from '@/components/presentation-state';
 import { CourtElevationArt } from '@/components/diwan-artwork';
 import { DiwanMonthNavigator } from './diwan-month-navigator';
-import { getCairoNowMinutes, selectFeaturedHearing } from './diwan-today-helpers';
+import {
+  buildConsolidatedTodayAlerts,
+  getCairoNowParts,
+  selectFeaturedHearing,
+  type CairoNowParts,
+} from './diwan-today-helpers';
 import {
   generateClientRequestId,
   isAuthFailureResponse,
@@ -46,17 +51,54 @@ import {
 interface TodayViewProps {
   initialOverview: TodayOverviewDTO | null;
   initialError?: string;
+  initialServerNowIso?: string;
 }
 
-function subscribeMinuteTick(callback: () => void) {
-  const id = window.setInterval(callback, 60_000);
-  return () => window.clearInterval(id);
+let cachedCairoClientParts: CairoNowParts | null = null;
+
+function getCairoNowSnapshot(): CairoNowParts {
+  const next = getCairoNowParts();
+  if (
+    cachedCairoClientParts &&
+    cachedCairoClientParts.date === next.date &&
+    cachedCairoClientParts.minutes === next.minutes
+  ) {
+    return cachedCairoClientParts;
+  }
+  cachedCairoClientParts = next;
+  return next;
 }
 
-const getCairoNowSnapshot = () => getCairoNowMinutes();
-const getCairoNowServerSnapshot = () => 0;
+function subscribeCairoClock(callback: () => void) {
+  const intervalId = window.setInterval(callback, 15_000);
+  const onFocus = () => callback();
+  const onVisibility = () => {
+    if (document.visibilityState === 'visible') callback();
+  };
+  const onPageShow = (e: PageTransitionEvent) => {
+    if (e.persisted) callback();
+  };
+  window.addEventListener('focus', onFocus);
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('pageshow', onPageShow);
+  return () => {
+    window.clearInterval(intervalId);
+    window.removeEventListener('focus', onFocus);
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('pageshow', onPageShow);
+  };
+}
 
-export function TodayView({ initialOverview, initialError }: TodayViewProps) {
+const ALERT_SHORT_LABELS: Record<string, string> = {
+  PAST_HEARINGS_UNRECORDED: 'جلسات سابقة دون نتيجة',
+  DRAFT_DEADLINES: 'مواعيد تحتاج مراجعة',
+  OVERDUE_DEADLINES: 'مواعيد متأخرة',
+  OVERDUE_TASKS: 'مهام متأخرة',
+  FAILED_REMINDERS: 'تذكيرات متعثرة',
+  UNREAD_REMINDERS: 'تنبيهات غير مقروءة',
+};
+
+export function TodayView({ initialOverview, initialError, initialServerNowIso }: TodayViewProps) {
   const router = useRouter();
   const [overview, setOverview] = useState<TodayOverviewDTO | null>(initialOverview);
   const [isLoading, setIsLoading] = useState(false);
@@ -65,15 +107,27 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
   const [taskActionNotice, setTaskActionNotice] = useState<string | null>(null);
   const [taskActionError, setTaskActionError] = useState<string | null>(null);
   const [completingTaskId, setCompletingTaskId] = useState<string | null>(null);
-  const cairoNowMinutes = useSyncExternalStore(
-    subscribeMinuteTick,
+
+  const resolvedServerNowIso = initialOverview?.generatedAtIso ?? initialServerNowIso;
+  const serverCairoSnapshot = useMemo<CairoNowParts>(
+    () =>
+      resolvedServerNowIso
+        ? getCairoNowParts(new Date(resolvedServerNowIso))
+        : { date: initialOverview?.cairoToday ?? '1970-01-01', minutes: 0 },
+    [resolvedServerNowIso, initialOverview?.cairoToday],
+  );
+  const getServerSnapshot = useCallback(() => serverCairoSnapshot, [serverCairoSnapshot]);
+
+  const currentCairoParts = useSyncExternalStore(
+    subscribeCairoClock,
     getCairoNowSnapshot,
-    getCairoNowServerSnapshot,
+    getServerSnapshot,
   );
   const overviewRef = useRef<TodayOverviewDTO | null>(initialOverview);
   const pendingCompleteKeysRef = useRef<Map<string, string>>(new Map());
   const refreshAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
+  const autoRefreshedDateRef = useRef<string | null>(null);
 
   useEffect(() => {
     overviewRef.current = overview;
@@ -113,6 +167,9 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
       setOverview(body.data);
       setLoadError(null);
       setRefreshError(null);
+      if (body.data.cairoToday === getCairoNowParts().date) {
+        autoRefreshedDateRef.current = null;
+      }
     } catch (err) {
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
       const msg = toLocalizedErrorMessage(err, 'تعذر تحميل ملخص اليوم من الخادم.');
@@ -130,6 +187,15 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
       }
     }
   }, []);
+
+  const loadedCairoDate = overview?.cairoToday ?? null;
+  useEffect(() => {
+    if (!loadedCairoDate) return;
+    if (currentCairoParts.date !== loadedCairoDate && autoRefreshedDateRef.current !== currentCairoParts.date) {
+      autoRefreshedDateRef.current = currentCairoParts.date;
+      void refreshToday();
+    }
+  }, [loadedCairoDate, currentCairoParts.date, refreshToday]);
 
   const completingIdsRef = useRef<Set<string>>(new Set());
 
@@ -237,10 +303,17 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
   }
   const dueAndOverdueTasks = Array.from(taskMap.values());
 
-  const { featured: featuredHearing, remaining: remainingTimedHearings } = selectFeaturedHearing(
-    agenda.timedHearings,
-    cairoNowMinutes,
-  );
+  const {
+    featured: featuredHearing,
+    remaining: remainingTimedHearings,
+    isStaleDate,
+  } = selectFeaturedHearing(agenda.timedHearings, {
+    loadedCairoDate: overview.cairoToday,
+    currentCairoDate: currentCairoParts.date,
+    currentCairoMinutes: currentCairoParts.minutes,
+  });
+
+  const consolidatedAlerts = buildConsolidatedTodayAlerts(agenda, operatingAlerts);
 
   const hasAnyItems =
     agenda.hearings.length > 0 ||
@@ -415,28 +488,30 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
   );
 
   return (
-    <div className="space-y-5 max-w-[1280px] mx-auto" data-testid="today-view">
-      {/* Diwan Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#E1E5DF]">
-        <div className="space-y-1">
+    <div className="space-y-3 sm:space-y-5 max-w-[1280px] mx-auto" data-testid="today-view">
+      {/* Diwan Header Bar (compact on mobile/tablet so featured actions sit above the fold) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 sm:pb-3 border-b border-[#E1E5DF]">
+        <div className="min-w-0 space-y-0.5">
           <h1 className="text-[1.44rem] sm:text-[1.8rem] font-bold text-[#182E2A] leading-tight">
             أجندة اليوم
           </h1>
-          <div className="flex flex-wrap items-center gap-2 text-sm text-[#586B65]">
-            <IconCalendar className="w-4 h-4 text-[#15594B] shrink-0" />
+          <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm text-[#586B65]">
+            <IconCalendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#15594B] shrink-0" />
             <p className="font-semibold text-[#182E2A]" data-testid="today-cairo-date">
               {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>)
             </p>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           <Link
             href="/agenda"
-            className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] inline-flex items-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+            aria-label="طباعة الجدول"
+            className="min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] inline-flex items-center justify-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
-            <IconPrint className="w-4 h-4 text-[#15594B]" />
-            <span>طباعة الجدول</span>
+            <IconPrint className="w-4 h-4 text-[#15594B] shrink-0" />
+            <span className="hidden sm:inline">طباعة الجدول</span>
+            <span className="sm:hidden text-xs">طباعة</span>
           </Link>
           <button
             type="button"
@@ -444,13 +519,36 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
             onClick={refreshToday}
             disabled={isLoading}
             aria-busy={isLoading}
-            className="px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+            className="min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-xs sm:text-sm font-semibold rounded-[9px] border border-[#E1E5DF] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
-            <IconRefresh className={`w-4 h-4 text-[#15594B] ${isLoading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
+            <IconRefresh className={`w-4 h-4 text-[#15594B] shrink-0 ${isLoading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             <span>{isLoading ? 'جارٍ التحديث...' : 'تحديث'}</span>
           </button>
         </div>
       </div>
+
+      {isStaleDate && (
+        <div
+          role="alert"
+          data-testid="today-stale-date-banner"
+          className="p-3 bg-[#FFF4F4] border border-[#A4262C]/35 rounded-[9px] text-xs sm:text-sm font-semibold text-[#A4262C] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            البيانات المعروضة تخص يوم {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>) وليست أجندة اليوم الحالي بتوقيت القاهرة.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              autoRefreshedDateRef.current = null;
+              void refreshToday();
+            }}
+            disabled={isLoading}
+            className="min-h-[44px] px-3 py-1.5 rounded-[9px] bg-[#A4262C] hover:bg-[#881D22] text-white text-xs font-bold disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
+          >
+            {isLoading ? 'جارٍ التحديث...' : 'تحديث لليوم الحالي'}
+          </button>
+        </div>
+      )}
 
       {refreshError && (
         <div
@@ -469,23 +567,51 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
         </div>
       )}
 
-      {/* Operational Alerts & Court Conflicts */}
-      {(operatingAlerts.notes.length > 0 || agenda.sameDayCourtConflicts.length > 0) && (
+      {/* Consolidated Operational Alerts & Court Conflicts (V01 + V02) */}
+      {(consolidatedAlerts.conflictAlerts.length > 0 ||
+        consolidatedAlerts.summaryItems.length > 0 ||
+        consolidatedAlerts.extraNotes.length > 0) && (
         <div role="region" aria-label="تنبيهات التشغيل" className="space-y-2">
-          {agenda.sameDayCourtConflicts.map((c) => (
+          {consolidatedAlerts.conflictAlerts.map((c) => (
             <div
-              key={`${c.date}-${c.courtIds.join(',')}`}
+              key={c.key}
               role="alert"
-              className="p-3.5 bg-[#FBF3DF] border border-[#EACA88] text-[#805C24] rounded-[9px] text-sm font-semibold flex items-center gap-2"
+              className="p-2.5 sm:p-3 bg-[#FBF3DF] border border-[#EACA88] text-[#805C24] rounded-[9px] text-xs sm:text-sm font-semibold flex items-center gap-2"
             >
               <IconWarning className="w-4 h-4 shrink-0" />
               <span>{c.message}</span>
             </div>
           ))}
-          {operatingAlerts.notes.map((note, idx) => (
+          {consolidatedAlerts.summaryItems.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+              {consolidatedAlerts.summaryItems.map((item) => {
+                const chipClass =
+                  item.severity === 'danger'
+                    ? 'bg-[#FFF4F4] border-[#A4262C]/30 text-[#A4262C] hover:bg-[#FFE8E8]'
+                    : item.severity === 'warning'
+                      ? 'bg-[#FFF0E8] border-[#944224]/25 text-[#944224] hover:bg-[#FCE3D5]'
+                      : 'bg-[#E8F2ED] border-[#206452]/20 text-[#15594B] hover:bg-[#D8EAE0]';
+                const shortLabel = ALERT_SHORT_LABELS[item.kind] ?? item.message;
+                return (
+                  <Link
+                    key={item.key}
+                    href={item.href ?? '/today'}
+                    aria-label={item.message}
+                    className={`min-h-[44px] px-2.5 py-1.5 rounded-[9px] border text-xs font-semibold inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${chipClass}`}
+                  >
+                    <span>{shortLabel}:</span>
+                    <strong className="font-bold">
+                      <bdi dir="ltr">{item.count}</bdi>
+                    </strong>
+                  </Link>
+                );
+              })}
+            </div>
+          )}
+          {consolidatedAlerts.extraNotes.map((note, idx) => (
             <div
               key={idx}
-              className="p-3 bg-[#E8F2ED] border border-[#206452]/20 text-[#15594B] rounded-[9px] text-sm font-medium"
+              className="p-2.5 sm:p-3 bg-[#E8F2ED] border border-[#206452]/20 text-[#15594B] rounded-[9px] text-xs sm:text-sm font-medium"
             >
               {note}
             </div>
@@ -544,11 +670,11 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
             {featuredHearing && (
               <article
                 data-testid={`agenda-item-hearing-${featuredHearing.id}`}
-                className="relative overflow-hidden rounded-[15px] bg-[#174C41] text-[#E6F0E9] p-5 sm:p-6 shadow-sm"
+                className="relative overflow-hidden rounded-[15px] bg-[#174C41] text-[#E6F0E9] p-4 sm:p-6 shadow-sm"
               >
                 <CourtElevationArt className="hidden sm:block absolute bottom-0 end-0 w-[42%] max-w-[330px] h-auto text-[#E6CB8E] opacity-[0.17]" />
 
-                <div className="relative z-10 space-y-3">
+                <div className="relative z-10 space-y-2 sm:space-y-3">
                   <div className="flex flex-wrap items-center gap-2.5 text-xs font-semibold">
                     <span className="inline-flex items-center gap-1.5 text-[#FFE6B1]">
                       <span className="w-2 h-2 rounded-full bg-[#FFE6B1]" aria-hidden="true" />
@@ -613,19 +739,19 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                     )}
                   </div>
 
-                  <div className="pt-2 flex flex-wrap items-center gap-2.5">
+                  <div className="pt-1.5 flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
                     <Link
                       href={`/hearings/${featuredHearing.id}/result`}
-                      className="min-h-[44px] px-4 py-2 rounded-[9px] bg-[#FFE6B1] hover:bg-[#EACA88] text-[#203D34] text-sm font-bold inline-flex items-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                      className="min-h-[44px] px-4 py-2 rounded-[9px] bg-[#FFE6B1] hover:bg-[#EACA88] text-[#203D34] text-sm font-bold inline-flex items-center gap-2 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
                     >
-                      <IconGavel className="w-4 h-4" />
+                      <IconGavel className="w-4 h-4 shrink-0" />
                       <span>تسجيل النتيجة</span>
                     </Link>
                     <Link
                       href={`/matters/${featuredHearing.matterId}`}
-                      className="min-h-[44px] px-4 py-2 rounded-[9px] border border-[#E6F0E9]/35 bg-[#102F2B]/40 hover:bg-[#102F2B]/70 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1]"
+                      className="min-h-[44px] px-4 py-2 rounded-[9px] border border-[#E6F0E9]/35 bg-[#102F2B]/40 hover:bg-[#102F2B]/70 text-white text-sm font-semibold inline-flex items-center gap-2 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1]"
                     >
-                      <IconFolder className="w-4 h-4" />
+                      <IconFolder className="w-4 h-4 shrink-0" />
                       <span>فتح الملف</span>
                     </Link>
                   </div>
@@ -635,6 +761,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
 
             {/* Remaining Hearings */}
             <section
+              id="today-hearings-section"
               data-testid="today-hearings-section"
               aria-labelledby="today-hearings-heading"
               className="bg-white border border-[#E1E5DF] rounded-[15px] overflow-hidden shadow-xs"
@@ -689,18 +816,19 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
 
             {/* Draft Deadlines Needing Manual Review */}
             <section
+              id="today-deadlines-review-section"
               data-testid="today-deadlines-review-section"
               aria-labelledby="today-deadlines-review-heading"
               className="bg-white border border-[#E1E5DF] rounded-[15px] overflow-hidden shadow-xs"
             >
-              <div className="p-4 px-5 border-b border-[#E1E5DF] flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+              <div className="p-4 px-5 border-b border-[#E1E5DF] flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
                   <IconWarning className="w-5 h-5 text-[#944224] shrink-0" />
-                  <h2 id="today-deadlines-review-heading" className="text-base font-bold text-[#182E2A]">
+                  <h2 id="today-deadlines-review-heading" className="text-base font-bold text-[#182E2A] [overflow-wrap:anywhere]">
                     المواعيد القانونية — تحتاج مراجعة ({agenda.draftDeadlines.length})
                   </h2>
                 </div>
-                <span className="bg-[#FFF0E8] text-[#944224] text-xs font-bold px-2.5 py-0.5 rounded-[9px] shrink-0">
+                <span className="bg-[#FFF0E8] text-[#944224] text-xs font-bold px-2.5 py-0.5 rounded-[9px] shrink-0 max-w-full">
                   يحتاج مراجعة
                 </span>
               </div>
@@ -743,6 +871,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
 
             {/* Confirmed & Overdue Deadlines */}
             <section
+              id="today-deadlines-upcoming-section"
               data-testid="today-deadlines-upcoming-section"
               aria-labelledby="today-deadlines-upcoming-heading"
               className="bg-white border border-[#E1E5DF] rounded-[15px] overflow-hidden shadow-xs"
@@ -812,6 +941,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
 
             {/* Overdue, Today's & Undated Tasks */}
             <section
+              id="today-overdue-tasks-section"
               data-testid="today-overdue-tasks-section"
               aria-labelledby="today-tasks-heading"
               className="bg-white border border-[#E1E5DF] rounded-[15px] overflow-hidden shadow-xs"
