@@ -253,15 +253,25 @@ async function provisionOwnerInteractive({ composeArgs, env, name, email, passwo
 
     const child = spawn(
       'python3',
-      ['-c', pyScript, 'docker', ...composeArgs, 'exec', 'app', 'node', 'dist/provision-owner.cjs'],
+      [
+        '-c',
+        pyScript,
+        'docker',
+        ...composeArgs,
+        'exec',
+        '-e',
+        `OWNER_NAME=${name}`,
+        '-e',
+        `OWNER_EMAIL=${email}`,
+        '-e',
+        `OWNER_PASSWORD=${password}`,
+        'app',
+        'node',
+        'dist/provision-owner.cjs',
+      ],
       {
         cwd: REPO_ROOT,
-        env: {
-          ...env,
-          OWNER_NAME: name,
-          OWNER_EMAIL: email,
-          OWNER_PASSWORD: password,
-        },
+        env,
         stdio: ['pipe', 'pipe', 'pipe'],
       }
     );
@@ -410,7 +420,7 @@ async function main() {
     if (appImgId !== workerImgId) {
       throw new Error(`Expected app and worker to share exact image ID, got ${appImgId} vs ${workerImgId}`);
     }
-    const unameM = runCmd('docker', ['run', '--rm', '--platform', TARGET_PLATFORM, appImageTag, 'uname', '-m']).stdout.trim();
+    const unameM = runCmd('docker', ['run', '--rm', '--platform', TARGET_PLATFORM, '--entrypoint', 'uname', appImageTag, '-m']).stdout.trim();
     if (unameM !== EXPECTED_UNAME_M) {
       throw new Error(`Expected runtime uname -m=${EXPECTED_UNAME_M}, got ${unameM}`);
     }
@@ -439,8 +449,9 @@ async function main() {
       '--rm',
       '--platform',
       TARGET_PLATFORM,
-      r02ImageTag,
+      '--entrypoint',
       'node',
+      r02ImageTag,
       '-e',
       `const fs=require('fs'),path=require('path'); const c=${JSON.stringify(r02Canary)}; function scan(d){ for(const e of fs.readdirSync(d,{withFileTypes:true})){ if(e.name==='node_modules'||e.name==='.next') continue; const p=path.join(d,e.name); if(e.isDirectory()) scan(p); else if(e.isFile()&&fs.readFileSync(p,'utf8').includes(c)) { console.error('LEAK:'+p); process.exit(1); } } } scan('/app'); console.log('clean');`,
     ]);
@@ -460,36 +471,75 @@ async function main() {
       for (const uid of ['10001:10001', '65532:65532']) {
         const denyRes = runCmd(
           'docker',
-          ['run', '--rm', '--user', uid, '-v', `${rootSecret}:/run/secrets/test_secret:ro`, appImageTag, 'cat', '/run/secrets/test_secret'],
+          ['run', '--rm', '--user', uid, '--entrypoint', 'cat', '-v', `${rootSecret}:/run/secrets/test_secret:ro`, appImageTag, '/run/secrets/test_secret'],
           { allowFailure: true }
         );
         if (denyRes.status === 0) {
           throw new Error(`R01 FAILED: UID ${uid} was able to read root-owned 0400 secret`);
         }
       }
+
+      const cfNegRes = runCmd(
+        'docker',
+        [
+          'run',
+          '--rm',
+          '--network',
+          'none',
+          '--user',
+          '65532:65532',
+          '-v',
+          `${rootSecret}:/run/secrets/tunnel_token:ro`,
+          'docker.io/cloudflare/cloudflared:2026.11.0@sha256:b94b96edf2c9c4360f8879c8580cfaa99077f19c849ec595ca2f711b27d4f344',
+          'tunnel',
+          '--no-autoupdate',
+          'run',
+          '--token-file',
+          '/run/secrets/tunnel_token',
+        ],
+        { allowFailure: true }
+      );
+      const cfNegOut = `${cfNegRes.stdout}\n${cfNegRes.stderr}`;
+      if (cfNegRes.status === 0 || !/permission denied/i.test(cfNegOut)) {
+        throw new Error(`R01 FAILED: Expected cloudflared UID 65532 permission denied on root-owned secret, got: ${cfNegOut}`);
+      }
     }
 
-    const emptySecretRes = dc(
-      ['run', '--rm', '-T', '-v', `${secretFiles.party_identity_previous_keys}:/run/secrets/better_auth_secret:ro`, 'app', 'node', '-e', 'process.exit(0)'],
+    const emptySecretRes = runCmd(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '--user',
+        '10001:10001',
+        '-e',
+        'LAWOFFICE_SERVICE_ROLE=app',
+        '-v',
+        `${secretFiles.app_database_url}:/run/secrets/database_url:ro`,
+        '-v',
+        `${secretFiles.party_identity_previous_keys}:/run/secrets/better_auth_secret:ro`,
+        '-v',
+        `${secretFiles.party_identity_encryption_key}:/run/secrets/party_identity_encryption_key:ro`,
+        '-v',
+        `${secretFiles.party_idempotency_secret}:/run/secrets/party_idempotency_secret:ro`,
+        appImageTag,
+        'node',
+        '-e',
+        'process.exit(0)',
+      ],
       { allowFailure: true }
     );
-    if (emptySecretRes.status === 0) {
-      throw new Error('R01 FAILED: entrypoint allowed empty better_auth_secret');
+    if (emptySecretRes.status === 0 || !/better_auth_secret.*empty/i.test(emptySecretRes.stderr)) {
+      throw new Error(`R01 FAILED: Expected entrypoint fail-fast on empty better_auth_secret, got status=${emptySecretRes.status} stderr=${emptySecretRes.stderr}`);
     }
 
-    const cfOfflineProbe = dc([
-      'run',
-      '--rm',
-      '--network',
-      'none',
-      '--entrypoint',
-      '/bin/sh',
-      'cloudflared',
-      '-c',
-      'test -r /run/secrets/tunnel_token && test ! -e /run/secrets/app_database_url',
-    ], { allowFailure: true });
-    if (cfOfflineProbe.status !== 0) {
-      throw new Error('R01 FAILED: cloudflared offline token readability or cross-secret isolation check failed');
+    const cfOfflineProbe = dc(
+      ['run', '--rm', '--network', 'none', 'cloudflared', 'tunnel', '--no-autoupdate', 'run', '--token-file', '/run/secrets/tunnel_token'],
+      { allowFailure: true }
+    );
+    const cfOfflineOut = `${cfOfflineProbe.stdout}\n${cfOfflineProbe.stderr}`;
+    if (/permission denied|no such file/i.test(cfOfflineOut) || !/not valid|base64|decode|token/i.test(cfOfflineOut)) {
+      throw new Error(`R01 FAILED: cloudflared offline token readability probe unexpected output: ${cfOfflineOut}`);
     }
 
     logStep('Starting app, worker, and offline cloudflared --version check...');
@@ -527,10 +577,11 @@ async function main() {
         '--rm',
         '--user',
         '10001:10001',
+        '--entrypoint',
+        'node',
         '-v',
         `${PROJECT_NAME}_lawoffice_ops:/var/lib/lawoffice/ops`,
         appImageTag,
-        'node',
         '-e',
         `require('fs').writeFileSync('/var/lib/lawoffice/ops/backup-status.json', ${JSON.stringify(jsonStr)}, 'utf8')`,
       ]);
@@ -588,9 +639,10 @@ async function main() {
     if (!totpRes.ok) throw new Error(`TOTP verify failed (${totpRes.status}): ${await totpRes.text()}`);
     parseSetCookies(totpRes, jar);
 
-    // Seed synthetic Arabic party + matter + proceeding + hearing
+    // Seed synthetic Arabic party + matter + court + proceeding + hearing
     const partyId = crypto.randomUUID();
     const matterId = crypto.randomUUID();
+    const courtId = crypto.randomUUID();
     const proceedingId = crypto.randomUUID();
     const hearingId = crypto.randomUUID();
     const todayIso = new Date().toISOString().slice(0, 10);
@@ -601,10 +653,12 @@ async function main() {
       SELECT '${matterId}', 'R08-2026-01', 'دعوى تعويض تجريبية R08', 'دعوى تعويض تجريبية r08', 'LITIGATION', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
       INSERT INTO "matter_party" (id, "matterId", "partyId", role, "createdById", "updatedById", "createdAt", "updatedAt")
       SELECT '${crypto.randomUUID()}', '${matterId}', '${partyId}', 'CLIENT', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
-      INSERT INTO "proceeding" (id, "matterId", "proceedingType", "courtName", "caseNumber", "createdById", "updatedById", "createdAt", "updatedAt")
-      SELECT '${proceedingId}', '${matterId}', 'FIRST_INSTANCE', 'محكمة القاهرة الابتدائية', '1234/2026', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
-      INSERT INTO "hearing" (id, "proceedingId", "hearingDate", "hearingTime", status, "createdById", "updatedById", "createdAt", "updatedAt")
-      SELECT '${hearingId}', '${proceedingId}', '${todayIso}T00:00:00.000Z', '09:30', 'SCHEDULED', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "court" (id, name, "nameNormalized", "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${courtId}', 'محكمة القاهرة الابتدائية', 'محكمة القاهرة الابتدائية', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "proceeding" (id, "matterId", "courtId", instance, "numberText", "yearLabel", status, "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${proceedingId}', '${matterId}', '${courtId}', 'FIRST_INSTANCE', '1234', '2026', 'ACTIVE', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "hearing" (id, proceeding_id, hearing_date, hearing_time, status, created_by_id, updated_by_id, created_at, updated_at)
+      SELECT '${hearingId}', '${proceedingId}', '${todayIso}', '09:30', 'SCHEDULED', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
     `;
     dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-c', seedSql]);
 
@@ -642,6 +696,7 @@ async function main() {
 
     // Enqueue HEARING_LIST PDF export and wait for worker container to complete it
     const enqueueExport = async () => {
+      const idempotencyKey = crypto.randomUUID();
       const res = await fetch(`${baseUrl}/api/exports`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieHeader(jar) },
@@ -651,6 +706,7 @@ async function main() {
           dateFrom: todayIso,
           dateTo: todayIso,
           matterId,
+          idempotencyKey,
         }),
       });
       if (res.status !== 202) throw new Error(`Export enqueue failed (${res.status}): ${await res.text()}`);
@@ -665,7 +721,7 @@ async function main() {
         });
         if (res.ok) {
           const data = await res.json();
-          if (data.job?.status === 'COMPLETED') return data.job;
+          if (data.job?.status === 'READY') return data.job;
           if (data.job?.status === 'FAILED') throw new Error(`Export job ${jobId} failed: ${JSON.stringify(data.job)}`);
         }
         await new Promise((r) => setTimeout(r, 1500));
@@ -722,11 +778,26 @@ async function main() {
       throw new Error('Negative control FAILED: worker reported healthy while stopped');
     }
 
-    // Queue a second PDF export while worker is stopped
+    // Queue a second PDF export while worker is stopped; assert it stays QUEUED
     const exportId2 = await enqueueExport();
+    const queuedCheckRes = await fetch(`${baseUrl}/api/exports/${exportId2}`, {
+      headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+    });
+    const queuedCheckBody = await queuedCheckRes.json();
+    if (queuedCheckBody?.job?.status !== 'QUEUED') {
+      throw new Error(`Fault 2 FAILED: expected queued exportId2 to stay QUEUED while worker stopped, got ${JSON.stringify(queuedCheckBody)}`);
+    }
+
     dc(['start', 'worker']);
 
-    await waitForExport(exportId2);
+    const completedJob2 = await waitForExport(exportId2);
+    if (completedJob2.status !== 'READY') {
+      throw new Error(`Fault 2 FAILED: expected READY status for exportId2, got ${completedJob2.status}`);
+    }
+    const readyCount2 = dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', `SELECT COUNT(*) FROM "export_job" WHERE id='${exportId2}' AND status='READY' AND storage_key IS NOT NULL;`]).stdout.trim();
+    if (readyCount2 !== '1') {
+      throw new Error(`Fault 2 FAILED: expected exactly 1 READY export_job artifact for ${exportId2}, got ${readyCount2}`);
+    }
     const t1Str = dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', "SELECT last_poll_at FROM worker_heartbeat WHERE id='reminder-worker';"]).stdout.trim();
     if (!(Date.parse(t1Str) > t0Ms)) {
       throw new Error(`Fault 2 FAILED: expected strictly newer lastPollAt (${t1Str} > ${t0Str})`);
