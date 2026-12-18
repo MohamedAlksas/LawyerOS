@@ -308,17 +308,17 @@ export function TransactionReversalDialog({
       hasPending={frozenPayload !== null}
       initialFocusRef={closeBtnRef}
       returnFocusRef={returnFocusRef}
-      contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-xl p-5 sm:p-6 shadow-xl space-y-4 text-right max-h-[90vh] overflow-y-auto"
+      contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] max-w-xl p-5 sm:p-6 shadow-xl space-y-4 text-right max-h-[90vh] overflow-y-auto"
     >
-      <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
+      <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8F2ED]">
         <div className="space-y-1 min-w-0">
           <AccessibleDialogTitle
             id="transaction-reversal-dialog-title"
-            className="text-base font-bold text-[#172A35]"
+            className="text-base font-bold text-[#182E2A]"
           >
             عكس تسجيل خاطئ (تصحيح دفتري كامل)
           </AccessibleDialogTitle>
-          <AccessibleDialogDescription className="text-sm text-[#4D606A]">
+          <AccessibleDialogDescription className="text-sm text-[#586B65]">
             {transactionKindLabel} — {transaction.description}
           </AccessibleDialogDescription>
         </div>
@@ -328,7 +328,7 @@ export function TransactionReversalDialog({
           data-testid="close-reversal-dialog-button"
           disabled={isSubmitting}
           onClick={handleRequestClose}
-          className="px-3 py-2 text-sm text-[#4D606A] hover:text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+          className="px-3 py-2 text-sm text-[#586B65] hover:text-[#182E2A] border border-[#E1E5DF] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
         >
           <span aria-hidden="true">✕</span> إغلاق
         </button>
@@ -336,7 +336,7 @@ export function TransactionReversalDialog({
 
       <div
         data-testid="reversal-ledger-only-notice"
-        className="p-3 rounded-[6px] bg-amber-50 border border-amber-200 text-amber-950 text-sm space-y-1"
+        className="p-3 rounded-[9px] bg-amber-50 border border-amber-200 text-amber-950 text-sm space-y-1"
       >
         <p className="font-bold flex items-center gap-1.5">
           <IconWarning className="w-4 h-4 shrink-0" />
@@ -349,31 +349,31 @@ export function TransactionReversalDialog({
       </div>
 
       {/* Read-only full amount summary — no partial amount input */}
-      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1] text-sm">
+      <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 p-3 rounded-[9px] bg-[#F9FBFC] border border-[#E8F2ED] text-sm">
         <div>
-          <dt className="text-xs text-[#4D606A]">مبلغ العكس الكامل (للقراءة فقط)</dt>
-          <dd data-testid="reversal-readonly-amount" className="font-bold text-base text-[#14566B]">
+          <dt className="text-xs text-[#586B65]">مبلغ العكس الكامل (للقراءة فقط)</dt>
+          <dd data-testid="reversal-readonly-amount" className="font-bold text-base text-[#15594B]">
             <EgpReadOnly piastres={transaction.totalAmountPiastres} />
           </dd>
         </div>
         <div>
-          <dt className="text-xs text-[#4D606A]">تاريخ القيد الأصلي</dt>
-          <dd className="font-semibold text-[#172A35]">
+          <dt className="text-xs text-[#586B65]">تاريخ القيد الأصلي</dt>
+          <dd className="font-semibold text-[#182E2A]">
             {formatCairoDateArabic(transaction.transactionDate)}
           </dd>
         </div>
         {transaction.receiptNumber && (
           <div>
-            <dt className="text-xs text-[#4D606A]">رقم الإيصال المرتبط</dt>
-            <dd className="font-mono font-bold text-[#14566B]">
+            <dt className="text-xs text-[#586B65]">رقم الإيصال المرتبط</dt>
+            <dd className="font-mono font-bold text-[#15594B]">
               <bdi dir="ltr">{transaction.receiptNumber}</bdi>
             </dd>
           </div>
         )}
         {transaction.matterFileCode && (
           <div>
-            <dt className="text-xs text-[#4D606A]">ملف القضية</dt>
-            <dd className="font-semibold text-[#172A35]">
+            <dt className="text-xs text-[#586B65]">ملف القضية</dt>
+            <dd className="font-semibold text-[#182E2A]">
               <bdi dir="ltr">{transaction.matterFileCode}</bdi>
             </dd>
           </div>
@@ -381,7 +381,7 @@ export function TransactionReversalDialog({
       </dl>
 
       {previewLoading && (
-        <p className="text-sm text-[#4D606A]" role="status">
+        <p className="text-sm text-[#586B65]" role="status">
           جارٍ فحص التبعيات وحساب الأثر المحاسبي المتوقع...
         </p>
       )}
@@ -389,7 +389,7 @@ export function TransactionReversalDialog({
       {previewError && (
         <div
           role="alert"
-          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-2"
+          className="p-3 rounded-[9px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-2"
         >
           <p>{previewError}</p>
           {sessionExpired && (
@@ -397,7 +397,7 @@ export function TransactionReversalDialog({
               href="/login"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center px-3 py-2 bg-[#14566B] text-white text-xs font-bold rounded-[6px] min-h-[44px]"
+              className="inline-flex items-center px-3 py-2 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
             >
               تسجيل الدخول في نافذة جديدة
             </NextLink>
@@ -409,7 +409,7 @@ export function TransactionReversalDialog({
         <div
           data-testid="reversal-blockers-alert"
           role="alert"
-          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-1.5"
+          className="p-3 rounded-[9px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-1.5"
         >
           <p className="font-bold">يتعذر عكس هذا القيد حالياً للأسباب التالية:</p>
           <ul className="list-disc list-inside space-y-1">
@@ -423,14 +423,14 @@ export function TransactionReversalDialog({
       {preview && preview.canReverse && (
         <div
           data-testid="reversal-effect-preview"
-          className="p-3 rounded-[6px] bg-[#E9F2F5]/60 border border-[#14566B]/25 text-sm space-y-2"
+          className="p-3 rounded-[9px] bg-[#E8F2ED]/60 border border-[#15594B]/25 text-sm space-y-2"
         >
-          <p className="font-bold text-[#172A35]">الأثر المتوقع قبل الترحيل:</p>
-          <p className="text-[#172A35] leading-relaxed">{preview.effectSummaryAr}</p>
+          <p className="font-bold text-[#182E2A]">الأثر المتوقع قبل الترحيل:</p>
+          <p className="text-[#182E2A] leading-relaxed">{preview.effectSummaryAr}</p>
           {preview.affectedMatters && preview.affectedMatters.length > 1 && (
             <div
               data-testid="reversal-multi-matter-warning"
-              className="p-2.5 rounded-[4px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-1"
+              className="p-2.5 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-1"
             >
               <p className="font-bold">
                 تنبيه: هذا القيد مشترك بين {preview.affectedMatters.length} ملفات قضايا، وسيؤدي عكسه إلى إلغاء أثره في جميع الملفات التالية:
@@ -445,31 +445,31 @@ export function TransactionReversalDialog({
             </div>
           )}
           {preview.beforeBalances && preview.afterBalances && (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#14566B]/15 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#15594B]/15 text-xs">
               <div>
-                <span className="text-[#4D606A]">الأتعاب المستحقة (قبل ← بعد): </span>
-                <strong className="text-[#172A35]">
+                <span className="text-[#586B65]">الأتعاب المستحقة (قبل ← بعد): </span>
+                <strong className="text-[#182E2A]">
                   <EgpReadOnly piastres={preview.beforeBalances.feesDuePiastres} /> ←{' '}
                   <EgpReadOnly piastres={preview.afterBalances.feesDuePiastres} />
                 </strong>
               </div>
               <div>
-                <span className="text-[#4D606A]">صافي النقد الدفتري (قبل ← بعد): </span>
-                <strong className="text-[#172A35]">
+                <span className="text-[#586B65]">صافي النقد الدفتري (قبل ← بعد): </span>
+                <strong className="text-[#182E2A]">
                   <EgpReadOnly piastres={preview.beforeBalances.recordedCashNetPiastres} /> ←{' '}
                   <EgpReadOnly piastres={preview.afterBalances.recordedCashNetPiastres} />
                 </strong>
               </div>
               <div>
-                <span className="text-[#4D606A]">مصاريف مستحقة (قبل ← بعد): </span>
-                <strong className="text-[#172A35]">
+                <span className="text-[#586B65]">مصاريف مستحقة (قبل ← بعد): </span>
+                <strong className="text-[#182E2A]">
                   <EgpReadOnly piastres={preview.beforeBalances.expensesDuePiastres} /> ←{' '}
                   <EgpReadOnly piastres={preview.afterBalances.expensesDuePiastres} />
                 </strong>
               </div>
               <div>
-                <span className="text-[#4D606A]">رصيد الدفعة المقدمة (قبل ← بعد): </span>
-                <strong className="text-[#172A35]">
+                <span className="text-[#586B65]">رصيد الدفعة المقدمة (قبل ← بعد): </span>
+                <strong className="text-[#182E2A]">
                   <EgpReadOnly piastres={preview.beforeBalances.advanceAvailablePiastres} /> ←{' '}
                   <EgpReadOnly piastres={preview.afterBalances.advanceAvailablePiastres} />
                 </strong>
@@ -485,7 +485,7 @@ export function TransactionReversalDialog({
           tabIndex={-1}
           ref={submitErrorRef}
           data-testid="reversal-submit-error"
-          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+          className="p-3 rounded-[9px] bg-red-50 border border-red-200 text-red-900 text-sm space-y-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
         >
           <p>{submitError}</p>
           {sessionExpired && (
@@ -493,7 +493,7 @@ export function TransactionReversalDialog({
               href="/login"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center px-3 py-2 bg-[#14566B] text-white text-xs font-bold rounded-[6px] min-h-[44px]"
+              className="inline-flex items-center px-3 py-2 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
             >
               تسجيل الدخول في نافذة جديدة
             </NextLink>
@@ -505,7 +505,7 @@ export function TransactionReversalDialog({
         <div className="space-y-1">
           <label
             htmlFor="reversal-date-input"
-            className="block text-sm font-semibold text-[#172A35]"
+            className="block text-sm font-semibold text-[#182E2A]"
           >
             تاريخ قيد العكس
           </label>
@@ -532,7 +532,7 @@ export function TransactionReversalDialog({
             }}
             aria-invalid={Boolean(fieldErrors.transactionDate)}
             aria-describedby={fieldErrors.transactionDate ? 'reversal-date-error' : undefined}
-            className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           />
           {fieldErrors.transactionDate && (
             <p id="reversal-date-error" className="text-xs text-red-700 font-semibold">
@@ -544,7 +544,7 @@ export function TransactionReversalDialog({
         <div className="space-y-1">
           <label
             htmlFor="reversal-reason-input"
-            className="block text-sm font-semibold text-[#172A35]"
+            className="block text-sm font-semibold text-[#182E2A]"
           >
             سبب العكس <span className="text-red-700">*</span>
           </label>
@@ -573,7 +573,7 @@ export function TransactionReversalDialog({
             placeholder="مثال: قيد مكرر بالخطأ — تم تحصيل المبلغ مرة واحدة فقط"
             aria-invalid={Boolean(fieldErrors.reason)}
             aria-describedby={fieldErrors.reason ? 'reversal-reason-error' : undefined}
-            className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           />
           {fieldErrors.reason && (
             <p id="reversal-reason-error" className="text-xs text-red-700 font-semibold">
@@ -585,7 +585,7 @@ export function TransactionReversalDialog({
         {confirmDiscardFrozen && frozenPayload && (
           <div
             role="alert"
-            className="p-3 rounded-[6px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
+            className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
           >
             <p className="font-bold">
               تنبيه: قد يكون الخادم قد سجّل هذا العكس أثناء انقطاع الاتصال. تحقق من سجل المعاملات قبل إلغاء المحاولة وإصدار مفتاح جديد.
@@ -594,7 +594,7 @@ export function TransactionReversalDialog({
               <button
                 type="button"
                 onClick={() => setConfirmDiscardFrozen(false)}
-                className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[6px] font-semibold min-h-[44px]"
+                className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[9px] font-semibold min-h-[44px]"
               >
                 الاحتفاظ بالمفتاح
               </button>
@@ -606,7 +606,7 @@ export function TransactionReversalDialog({
                   setSubmitError(null);
                   setSessionExpired(false);
                 }}
-                className="px-3 py-1.5 bg-amber-800 text-white rounded-[6px] font-bold min-h-[44px]"
+                className="px-3 py-1.5 bg-amber-800 text-white rounded-[9px] font-bold min-h-[44px]"
               >
                 تأكيد إلغاء المحاولة
               </button>
@@ -616,7 +616,7 @@ export function TransactionReversalDialog({
                   setConfirmDiscardFrozen(false);
                   onClose();
                 }}
-                className="px-3 py-1.5 bg-red-700 text-white rounded-[6px] font-bold min-h-[44px]"
+                className="px-3 py-1.5 bg-red-700 text-white rounded-[9px] font-bold min-h-[44px]"
               >
                 إغلاق النافذة وتجاهل المفتاح
               </button>
@@ -624,13 +624,13 @@ export function TransactionReversalDialog({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
+        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E8F2ED]">
           {frozenPayload && !confirmDiscardFrozen && (
             <button
               type="button"
               disabled={isSubmitting}
               onClick={() => setConfirmDiscardFrozen(true)}
-              className="px-3 py-2 text-xs font-semibold text-[#4D606A] hover:text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
+              className="px-3 py-2 text-xs font-semibold text-[#586B65] hover:text-[#182E2A] border border-[#E1E5DF] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] disabled:opacity-50"
             >
               إلغاء المحاولة وتعديل البيانات
             </button>
@@ -639,7 +639,7 @@ export function TransactionReversalDialog({
             type="button"
             disabled={isSubmitting}
             onClick={handleRequestClose}
-            className="px-4 py-2 text-sm font-semibold text-[#4D606A] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+            className="px-4 py-2 text-sm font-semibold text-[#586B65] border border-[#E1E5DF] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
           >
             إلغاء
           </button>
@@ -648,7 +648,7 @@ export function TransactionReversalDialog({
             data-testid={frozenPayload ? 'reversal-retry-button' : 'confirm-reverse-tx-button'}
             disabled={!canSubmit}
             aria-busy={isSubmitting}
-            className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
           >
             {frozenPayload ? (
               <>

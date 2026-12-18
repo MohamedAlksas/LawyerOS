@@ -73,6 +73,7 @@ export function AppHeader({
             <span className="font-bold text-base text-white leading-tight">
               ديوان
             </span>
+            <span className="sr-only"> — مكتب المحامي</span>
           </div>
         </Link>
 

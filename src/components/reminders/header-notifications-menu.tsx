@@ -35,11 +35,11 @@ const WORKER_WARNING_COPY: Partial<
   },
   RESTORE_MODE: {
     label: 'وضع الاستعادة نشط: إرسال التذكيرات متوقف مؤقتاً.',
-    className: 'bg-[#FFF7E6] border-[#E0B46A] text-[#7A4A00]',
+    className: 'bg-[#FBF3DF] border-[#EACA88] text-[#805C24]',
   },
   STALE: {
     label: 'تأخر نبضة عامل التذكيرات خلال الدقائق الأخيرة.',
-    className: 'bg-[#FFF7E6] border-[#E0B46A] text-[#7A4A00]',
+    className: 'bg-[#FBF3DF] border-[#EACA88] text-[#805C24]',
   },
 };
 
@@ -402,7 +402,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                 type="button"
                 onClick={triggerRefresh}
                 disabled={loading}
-                className="px-2.5 py-1 text-[11px] font-semibold rounded-[6px] bg-[#14566B] text-white hover:bg-[#0F4354] disabled:opacity-50 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-2.5 py-1 text-[11px] font-semibold rounded-[9px] bg-[#15594B] text-white hover:bg-[#0E4338] disabled:opacity-50 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 إعادة المحاولة
               </button>
@@ -410,9 +410,9 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
           )}
 
           {/* Body */}
-          <div className="max-h-[60vh] overflow-y-auto divide-y divide-[#E5ECEE]">
+          <div className="max-h-[60vh] overflow-y-auto divide-y divide-[#E1E5DF]">
             {!overview && !loadError ? (
-              <div className="p-6 text-center text-xs text-[#4D606A]" role="status">
+              <div className="p-6 text-center text-xs text-[#586B65]" role="status">
                 جارٍ تحميل التنبيهات...
               </div>
             ) : loadError && !overview ? (
@@ -421,13 +421,13 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                 <button
                   type="button"
                   onClick={triggerRefresh}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-[6px] bg-[#14566B] text-white hover:bg-[#0F4354] min-h-[44px]"
+                  className="px-3 py-1.5 text-xs font-semibold rounded-[9px] bg-[#15594B] text-white hover:bg-[#0E4338] min-h-[44px]"
                 >
                   إعادة المحاولة
                 </button>
               </div>
             ) : visibleItems.length === 0 ? (
-              <div className="p-6 text-center text-xs text-[#4D606A]" data-testid="header-notifications-empty">
+              <div className="p-6 text-center text-xs text-[#586B65]" data-testid="header-notifications-empty">
                 {filter === 'unread' ? 'لا توجد تنبيهات غير مقروءة حالياً.' : 'لا توجد تنبيهات حالياً.'}
               </div>
             ) : (
@@ -441,7 +441,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+                        <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#E8F2ED] text-[#15594B]">
                           {sourceLabel}
                         </span>
                         {item.isOverdue && (
@@ -451,14 +451,14 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                         )}
                         {!item.isRead && (
                           <>
-                            <span className="w-2 h-2 rounded-full bg-[#14566B]" aria-hidden="true" />
+                            <span className="w-2 h-2 rounded-full bg-[#15594B]" aria-hidden="true" />
                             <span className="sr-only">غير مقروء</span>
                           </>
                         )}
                       </div>
                       {item.eventDate && (
-                        <span className="inline-flex items-center gap-1 text-[11px] text-[#4D606A] shrink-0">
-                          <IconClock className="w-3 h-3 text-[#14566B]" />
+                        <span className="inline-flex items-center gap-1 text-[11px] text-[#586B65] shrink-0">
+                          <IconClock className="w-3 h-3 text-[#15594B]" />
                           <span>{formatCairoDateArabic(item.eventDate)}</span>
                         </span>
                       )}
@@ -471,21 +471,21 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                           closingForNavRef.current = true;
                           setOpen(false);
                         }}
-                        className="flex items-center min-h-[44px] py-1 text-xs font-bold text-[#172A35] hover:text-[#14566B] underline-offset-2 hover:underline [overflow-wrap:anywhere]"
+                        className="flex items-center min-h-[44px] py-1 text-xs font-bold text-[#182E2A] hover:text-[#15594B] underline-offset-2 hover:underline [overflow-wrap:anywhere]"
                       >
                         {item.title}
                       </GuardedLink>
                     ) : (
-                      <p className="text-xs font-bold text-[#172A35] [overflow-wrap:anywhere]">{item.title}</p>
+                      <p className="text-xs font-bold text-[#182E2A] [overflow-wrap:anywhere]">{item.title}</p>
                     )}
 
-                    <p className="text-[11px] text-[#4D606A] leading-snug line-clamp-2 [overflow-wrap:anywhere]">
+                    <p className="text-[11px] text-[#586B65] leading-snug line-clamp-2 [overflow-wrap:anywhere]">
                       {item.body}
                     </p>
 
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       {item.matterFileCode ? (
-                        <bdi dir="ltr" className="text-[10px] font-mono text-[#4D606A]">
+                        <bdi dir="ltr" className="text-[10px] font-mono text-[#586B65]">
                           {item.matterFileCode}
                         </bdi>
                       ) : (
@@ -498,7 +498,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                           data-testid={`header-notification-read-${item.id}`}
                           disabled={Boolean(markingId)}
                           onClick={() => void handleMarkRead(item)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-[11px] font-semibold transition-colors min-h-[44px]"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-[5px] bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-[11px] font-semibold transition-colors min-h-[44px]"
                         >
                           <IconCheck className="w-3 h-3" />
                           <span>{markingId === item.id ? 'جارٍ...' : 'تمت القراءة'}</span>

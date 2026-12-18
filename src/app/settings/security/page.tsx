@@ -43,13 +43,13 @@ export default async function SecuritySettingsPage() {
   return (
     <div className="max-w-4xl mx-auto space-y-6" dir="rtl" lang="ar-EG">
       <div>
-        <nav aria-label="مسار التنقل" className="text-xs text-[#4D606A] mb-1 flex items-center gap-1.5">
+        <nav aria-label="مسار التنقل" className="text-xs text-[#586B65] mb-1 flex items-center gap-1.5">
           <span>الإعدادات</span>
           <span aria-hidden="true">/</span>
           <span>الأمان</span>
         </nav>
-        <h1 className="text-2xl font-bold text-[#172A35]">الأمان وإدارة الجلسات</h1>
-        <p className="text-sm text-[#4D606A] mt-1">
+        <h1 className="text-2xl font-bold text-[#182E2A]">الأمان وإدارة الجلسات</h1>
+        <p className="text-sm text-[#586B65] mt-1">
           إدارة مفاتيح التحقق الثنائي ومراجعة وإنهاء الجلسات والأجهزة النشطة لمكتب المحاماة.
         </p>
       </div>

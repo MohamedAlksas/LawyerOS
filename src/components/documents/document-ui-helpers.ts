@@ -30,7 +30,7 @@ export interface SelectablePartyOption {
 }
 
 export const DOCUMENT_INPUT_CLASS =
-  'w-full max-w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#172A35] border border-[#6E828C] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-[#14566B] disabled:bg-[#F4F6F7] disabled:opacity-70';
+  'w-full max-w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#182E2A] border border-[#6E828C] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-[#15594B] disabled:bg-[#F7F8F5] disabled:opacity-70';
 export const DOCUMENT_MESSAGE_CLASS = 'min-w-0 break-words [overflow-wrap:anywhere]';
 export const DOCUMENT_FIELD_ERROR_CLASS = `text-xs text-[#A4262C] mt-1 font-medium ${DOCUMENT_MESSAGE_CLASS}`;
 
@@ -110,7 +110,7 @@ export const SENSITIVITY_OPTIONS: Array<{ value: DocumentSensitivity; label: str
 ];
 
 export const SENSITIVITY_BADGE_CLASSES: Record<DocumentSensitivity, string> = {
-  CONFIDENTIAL: 'bg-sky-50 text-[#14566B] border-sky-200',
+  CONFIDENTIAL: 'bg-sky-50 text-[#15594B] border-sky-200',
   RESTRICTED: 'bg-red-50 text-[#A4262C] border-red-200',
 };
 
@@ -130,19 +130,19 @@ export const QUEUE_STATUS_META: Record<
 > = {
   QUEUED: {
     label: 'في قائمة الانتظار',
-    badgeClass: 'bg-slate-100 text-[#172A35] border-slate-300',
+    badgeClass: 'bg-slate-100 text-[#182E2A] border-slate-300',
   },
   UPLOADING: {
     label: 'بيترفع',
-    badgeClass: 'bg-sky-50 text-[#14566B] border-sky-300',
+    badgeClass: 'bg-sky-50 text-[#15594B] border-sky-300',
   },
   VALIDATING: {
     label: 'جاري التحقق من الملف',
-    badgeClass: 'bg-[#FFF7E6] text-[#7A4A00] border-[#E0B46A]',
+    badgeClass: 'bg-[#FBF3DF] text-[#805C24] border-[#EACA88]',
   },
   READY: {
     label: 'جاهز',
-    badgeClass: 'bg-emerald-50 text-[#176449] border-emerald-300',
+    badgeClass: 'bg-emerald-50 text-[#206452] border-emerald-300',
   },
   REJECTED: {
     label: 'مرفوض',
@@ -154,7 +154,7 @@ export const QUEUE_STATUS_META: Record<
   },
   DUPLICATE_WARNING: {
     label: 'تنبيه تطابق بصمة الملف',
-    badgeClass: 'bg-[#FFF7E6] text-[#7A4A00] border-[#E0B46A]',
+    badgeClass: 'bg-[#FBF3DF] text-[#805C24] border-[#EACA88]',
   },
   CANCELLED: {
     label: 'تم الإلغاء',
@@ -163,9 +163,9 @@ export const QUEUE_STATUS_META: Record<
 };
 
 export const SCAN_STATUS_BADGE_CLASSES: Record<DocumentScanStatus, string> = {
-  NOT_SCANNED_POLICY: 'bg-[#FFF7E6] text-[#7A4A00] border-[#E0B46A]',
-  CLEAN: 'bg-emerald-50 text-[#176449] border-emerald-300',
-  PENDING: 'bg-sky-50 text-[#14566B] border-sky-300',
+  NOT_SCANNED_POLICY: 'bg-[#FBF3DF] text-[#805C24] border-[#EACA88]',
+  CLEAN: 'bg-emerald-50 text-[#206452] border-emerald-300',
+  PENDING: 'bg-sky-50 text-[#15594B] border-sky-300',
   INFECTED: 'bg-red-50 text-[#A4262C] border-red-300',
   FAILED: 'bg-red-50 text-[#A4262C] border-red-300',
   TIMEOUT: 'bg-red-50 text-[#A4262C] border-red-300',

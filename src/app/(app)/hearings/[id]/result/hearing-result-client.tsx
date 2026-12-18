@@ -552,51 +552,51 @@ export function HearingResultClient({
   return (
     <div className="max-w-3xl mx-auto space-y-6 pb-12" dir="rtl" lang="ar-EG">
       {/* Navigation Breadcrumb */}
-      <nav aria-label="مسار التنقل" className="text-xs text-[#4D606A] flex items-center gap-1.5 flex-wrap">
-        <Link href={`/matters/${matterId}`} className="hover:text-[#14566B] hover:underline font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
+      <nav aria-label="مسار التنقل" className="text-xs text-[#586B65] flex items-center gap-1.5 flex-wrap">
+        <Link href={`/matters/${matterId}`} className="hover:text-[#15594B] hover:underline font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded">
           <bdi dir="ltr">{matterFileCode}</bdi>
         </Link>
         <span aria-hidden="true">/</span>
         <Link
           href={`/matters/${matterId}/proceedings/${proceedingId}`}
-          className="hover:text-[#14566B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded"
+          className="hover:text-[#15594B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded"
         >
           القيد القضائي
         </Link>
         <span aria-hidden="true">/</span>
-        <Link href={`/hearings/${hearingId}`} className="hover:text-[#14566B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
+        <Link href={`/hearings/${hearingId}`} className="hover:text-[#15594B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded">
           جلسة {formatHearingDateDisplay(hearingDate)}
         </Link>
         <span aria-hidden="true">/</span>
-        <span className="text-[#172A35] font-semibold">تسجيل النتيجة</span>
+        <span className="text-[#182E2A] font-semibold">تسجيل النتيجة</span>
       </nav>
 
       {/* Header Card */}
-      <div className="bg-white rounded-[8px] border border-[#D5DFE3] p-6 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8EEF1] pb-3">
+      <div className="bg-white rounded-[8px] border border-[#E1E5DF] p-6 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E8F2ED] pb-3">
           <div className="space-y-0.5">
-            <h1 className="text-lg sm:text-xl font-bold text-[#172A35] flex items-center gap-2">
+            <h1 className="text-lg sm:text-xl font-bold text-[#182E2A] flex items-center gap-2">
               <span>تسجيل قرار ونتيجة الجلسة</span>
             </h1>
-            <p className="text-xs text-[#4D606A]">
-              جلسة يوم <span className="font-semibold text-[#172A35]">{formatHearingDateDisplay(hearingDate)}</span>
+            <p className="text-xs text-[#586B65]">
+              جلسة يوم <span className="font-semibold text-[#182E2A]">{formatHearingDateDisplay(hearingDate)}</span>
               {' • '}
               {hearingTime ? (
                 <span>{renderArabicTimeLabel(formatHearingTimeDisplay(hearingTime))}</span>
               ) : (
-                <span data-testid="hearing-unknown-time" className="italic text-[#4D606A]">
+                <span data-testid="hearing-unknown-time" className="italic text-[#586B65]">
                   الساعة غير محددة
                 </span>
               )}
             </p>
           </div>
-          <div className="text-xs text-[#4D606A]">
+          <div className="text-xs text-[#586B65]">
             <span className="font-semibold">{courtName}</span>
             {circuit && <span> — {circuit}</span>}
           </div>
         </div>
         {purpose && (
-          <p className="text-xs text-[#4D606A]">
+          <p className="text-xs text-[#586B65]">
             <span className="font-semibold">الغرض الأساسي:</span> {purpose}
           </p>
         )}
@@ -607,7 +607,7 @@ export function HearingResultClient({
         <div
           role="alert"
           data-testid="conflict-error-banner"
-          className="p-4 bg-red-50 border border-red-300 rounded-[6px] text-xs text-red-900 space-y-2"
+          className="p-4 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900 space-y-2"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>تضارب في تحديث السجل</span>
@@ -619,7 +619,7 @@ export function HearingResultClient({
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 bg-red-700 text-white font-bold rounded-[6px] hover:bg-red-800 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-red-700 focus-visible:ring-offset-2"
+              className="px-4 py-2 bg-red-700 text-white font-bold rounded-[9px] hover:bg-red-800 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-red-700 focus-visible:ring-offset-2"
             >
               تحديث الصفحة الآن
             </button>
@@ -632,7 +632,7 @@ export function HearingResultClient({
         <div
           role="alert"
           data-testid="hearing-result-error-banner"
-          className="p-4 bg-red-50 border border-red-300 rounded-[6px] text-xs text-red-900 font-semibold"
+          className="p-4 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900 font-semibold"
         >
           {validationError}
         </div>
@@ -643,7 +643,7 @@ export function HearingResultClient({
         <div
           role="alert"
           data-testid="hearing-session-recovery-alert"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-900 space-y-3 text-xs"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-3 text-xs"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق</span>
@@ -657,7 +657,7 @@ export function HearingResultClient({
               target="_blank"
               rel="noopener noreferrer"
               data-testid="hearing-session-login-link"
-              className="px-3 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-3 py-2 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
             </a>
@@ -666,7 +666,7 @@ export function HearingResultClient({
               onClick={sessionExpiredFor === 'correction' ? handleSaveCorrection : handleSaveResult}
               disabled={isSubmitting || correctionSubmitting}
               data-testid="hearing-session-retry-btn"
-              className="px-3 py-2 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-3 py-2 border border-[#15594B] text-[#15594B] bg-white text-xs font-semibold rounded-[9px] hover:bg-[#F7F8F5] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               إعادة المحاولة بنفس المفتاح
             </button>
@@ -675,7 +675,7 @@ export function HearingResultClient({
               onClick={sessionExpiredFor === 'correction' ? handleStartNewCorrection : handleStartNewResult}
               disabled={isSubmitting || correctionSubmitting}
               data-testid="hearing-session-start-new-btn"
-              className="px-3 py-2 border border-[#D5DFE3] text-[#172A35] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-3 py-2 border border-[#E1E5DF] text-[#182E2A] bg-white text-xs font-semibold rounded-[9px] hover:bg-[#F7F8F5] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               بدء طلب جديد
             </button>
@@ -688,7 +688,7 @@ export function HearingResultClient({
         <div
           role="alert"
           data-testid="uncertainty-error-banner"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 space-y-2"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 space-y-2"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>تعذر استلام تأكيد الخادم (حالة عدم يقين في الشبكة)</span>
@@ -702,7 +702,7 @@ export function HearingResultClient({
               onClick={handleSaveResult}
               disabled={isSubmitting}
               data-testid="record-result-retry-btn"
-              className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white font-bold rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               <span>إعادة المحاولة وحفظ النتيجة</span>
             </button>
@@ -711,7 +711,7 @@ export function HearingResultClient({
               onClick={handleStartNewResult}
               disabled={isSubmitting}
               data-testid="record-result-start-new-btn"
-              className="px-4 py-2 bg-white border border-[#D5DFE3] text-[#172A35] font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-4 py-2 bg-white border border-[#E1E5DF] text-[#182E2A] font-semibold rounded-[9px] hover:bg-[#F7F8F5] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               بدء طلب جديد
             </button>
@@ -725,7 +725,7 @@ export function HearingResultClient({
           role="status"
           aria-live="polite"
           data-testid="save-success-banner"
-          className="p-4 bg-emerald-50 border border-emerald-300 rounded-[6px] text-xs text-emerald-900 space-y-2"
+          className="p-4 bg-emerald-50 border border-emerald-300 rounded-[9px] text-xs text-emerald-900 space-y-2"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>تم حفظ النتيجة بنجاح!</span>
@@ -737,19 +737,19 @@ export function HearingResultClient({
               <Link
                 href={`/documents/${latestResult.decisionDocumentId}`}
                 data-testid="hearing-decision-document-link"
-                className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 bg-white border border-emerald-300 rounded-[6px] text-[#14566B] font-semibold hover:bg-emerald-100 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 bg-white border border-emerald-300 rounded-[9px] text-[#15594B] font-semibold hover:bg-emerald-100 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 <bdi className="[overflow-wrap:anywhere]">
                   {latestResult.decisionDocument?.title ?? 'عرض مستند القرار'}
                 </bdi>
                 {latestResult.decisionDocument && (
-                  <span className="text-[11px] text-[#4D606A]">
+                  <span className="text-[11px] text-[#586B65]">
                     ({DOCUMENT_TYPE_LABELS_AR[latestResult.decisionDocument.documentType]})
                   </span>
                 )}
                 {latestResult.decisionDocument?.scanStatusLabel && (
                   <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-[4px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestResult.decisionDocument)}`}
+                    className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestResult.decisionDocument)}`}
                   >
                     {latestResult.decisionDocument.scanStatusLabel}
                   </span>
@@ -760,7 +760,7 @@ export function HearingResultClient({
           <div className="pt-1 flex flex-wrap gap-2">
             <Link
               href={`/hearings/${hearingId}`}
-              className="px-3 py-1.5 bg-emerald-700 text-white rounded-[4px] text-xs font-bold min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-1"
+              className="px-3 py-1.5 bg-emerald-700 text-white rounded-[9px] text-xs font-bold min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
             >
               عرض تفاصيل الجلسة
             </Link>
@@ -778,7 +778,7 @@ export function HearingResultClient({
                   setCorrectedDecision(latestResult.decisionText || savedDecision);
                   setCorrectedDecisionDocumentId(latestResult.decisionDocumentId ?? '');
                 }}
-                className="px-3 py-1.5 bg-white border border-emerald-700 text-emerald-900 rounded-[4px] text-xs font-bold min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-3 py-1.5 bg-white border border-emerald-700 text-emerald-900 rounded-[9px] text-xs font-bold min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 تصحيح النتيجة المسجلة
               </button>
@@ -787,12 +787,12 @@ export function HearingResultClient({
         </div>
       )}
       {linkedNext && (
-        <div className="rounded-[8px] border border-[#D5DFE3] bg-white p-4 text-sm flex flex-wrap items-center gap-2">
-          <Link href={`/hearings/${linkedNext.id}`} data-testid="linked-next-hearing" className="font-bold text-[#14566B] underline inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
+        <div className="rounded-[8px] border border-[#E1E5DF] bg-white p-4 text-sm flex flex-wrap items-center gap-2">
+          <Link href={`/hearings/${linkedNext.id}`} data-testid="linked-next-hearing" className="font-bold text-[#15594B] underline inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded">
             الجلسة المرتبطة {formatHearingDateDisplay(linkedNext.date)} ({HEARING_STATUS_LABELS[linkedNext.status]})
           </Link>
           <span aria-hidden="true">·</span>
-          <Link href={`/matters/${matterId}/proceedings/${proceedingId}`} className="text-[#14566B] underline inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
+          <Link href={`/matters/${matterId}/proceedings/${proceedingId}`} className="text-[#15594B] underline inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded">
             عرض الموعد أو تغييره من القيد
           </Link>
         </div>
@@ -803,7 +803,7 @@ export function HearingResultClient({
         <div
           role="status"
           aria-live="polite"
-          className="p-3 bg-emerald-50 border border-emerald-300 rounded-[6px] text-xs text-emerald-900 font-bold"
+          className="p-3 bg-emerald-50 border border-emerald-300 rounded-[9px] text-xs text-emerald-900 font-bold"
         >
           تم حفظ التصحيح بنجاح!
         </div>
@@ -811,13 +811,13 @@ export function HearingResultClient({
 
       {/* When Hearing Already Has a Persisted Result -> Display Result & Correction Option */}
       {(currentStatus === 'COMPLETED' || latestResult) && !savedSuccess && (
-        <div className="bg-white rounded-[8px] border border-[#D5DFE3] p-6 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-[#E8EEF1] pb-3">
+        <div className="bg-white rounded-[8px] border border-[#E1E5DF] p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between border-b border-[#E8F2ED] pb-3">
             <div className="space-y-0.5">
-              <h2 className="text-base font-bold text-[#172A35] flex items-center gap-2">
+              <h2 className="text-base font-bold text-[#182E2A] flex items-center gap-2">
                 <span>النتيجة المسجلة الحالية</span>
               </h2>
-              <span className="text-xs text-[#4D606A]">
+              <span className="text-xs text-[#586B65]">
                 المراجعة #{latestResult?.revision || 1}
               </span>
             </div>
@@ -834,42 +834,42 @@ export function HearingResultClient({
                   setCorrectedDecisionDocumentId(latestResult?.decisionDocumentId ?? '');
                 }}
                 data-testid="correct-result-button"
-                className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 تصحيح نتيجة الجلسة
               </button>
             )}
           </div>
 
-          <div className="p-4 bg-teal-50 border border-teal-200 rounded-[6px] space-y-1">
-            <span className="text-xs font-bold text-[#14566B] block">قرار المحكمة:</span>
+          <div className="p-4 bg-teal-50 border border-teal-200 rounded-[9px] space-y-1">
+            <span className="text-xs font-bold text-[#15594B] block">قرار المحكمة:</span>
             <p
               data-testid="persisted-decision-text"
-              className="text-sm font-bold text-[#172A35] whitespace-pre-wrap leading-relaxed"
+              className="text-sm font-bold text-[#182E2A] whitespace-pre-wrap leading-relaxed"
             >
               {latestResult?.decisionText}
             </p>
           </div>
 
           {canReadDocuments && latestResult?.decisionDocumentId && (
-            <div className="p-3 bg-[#F8FAFB] border border-[#D5DFE3] rounded-[6px] text-xs flex flex-wrap items-center gap-2">
-              <span className="font-bold text-[#4D606A]">مستند القرار المرتبط:</span>
+            <div className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] text-xs flex flex-wrap items-center gap-2">
+              <span className="font-bold text-[#586B65]">مستند القرار المرتبط:</span>
               <Link
                 href={`/documents/${latestResult.decisionDocumentId}`}
                 data-testid="hearing-decision-document-link"
-                className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-[6px] bg-white border border-[#D5DFE3] text-[#14566B] hover:bg-[#E8EEF1] font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-[9px] bg-white border border-[#E1E5DF] text-[#15594B] hover:bg-[#E8F2ED] font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 <bdi className="[overflow-wrap:anywhere]">
                   {latestResult.decisionDocument?.title ?? 'عرض مستند القرار'}
                 </bdi>
                 {latestResult.decisionDocument && (
-                  <span className="text-[11px] text-[#4D606A]">
+                  <span className="text-[11px] text-[#586B65]">
                     ({DOCUMENT_TYPE_LABELS_AR[latestResult.decisionDocument.documentType]})
                   </span>
                 )}
                 {latestResult.decisionDocument?.scanStatusLabel && (
                   <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-[4px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestResult.decisionDocument)}`}
+                    className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestResult.decisionDocument)}`}
                   >
                     {latestResult.decisionDocument.scanStatusLabel}
                   </span>
@@ -879,10 +879,10 @@ export function HearingResultClient({
           )}
 
           {history.some((result) => result.revision < (latestResult?.revision ?? 0)) && (
-            <details className="rounded-[6px] border border-[#D5DFE3] p-3 text-xs">
+            <details className="rounded-[9px] border border-[#E1E5DF] p-3 text-xs">
               <summary className="cursor-pointer font-bold">مراجعات النتيجة السابقة</summary>
               {history.filter((result) => result.revision < (latestResult?.revision ?? 0)).map((result) => (
-                <div key={result.revision} className="border-t border-[#E8EEF1] py-2">
+                <div key={result.revision} className="border-t border-[#E8F2ED] py-2">
                   <p className="font-semibold">مراجعة {result.revision}</p>
                   <p className="whitespace-pre-wrap">{result.decisionText}</p>
                   {result.correctionReason && <p>{result.correctionReason}</p>}
@@ -891,7 +891,7 @@ export function HearingResultClient({
             </details>
           )}
           {latestResult?.correctionReason && (
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-[6px] text-xs text-amber-900">
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-[9px] text-xs text-amber-900">
               <span className="font-bold">سبب التصحيح السابق: </span>
               <span>{latestResult.correctionReason}</span>
             </div>
@@ -899,13 +899,13 @@ export function HearingResultClient({
 
           {/* Inline Result Correction Form (T08-TC-05) */}
           {isCorrecting && (
-            <div className="pt-4 border-t border-[#E8EEF1] space-y-4">
-              <h3 className="font-bold text-sm text-[#172A35]">إجراء تصحيح رسمي على النتيجة</h3>
+            <div className="pt-4 border-t border-[#E8F2ED] space-y-4">
+              <h3 className="font-bold text-sm text-[#182E2A]">إجراء تصحيح رسمي على النتيجة</h3>
               {correctionError && (
                 <p id="hearing-correction-error" role="alert" className="text-xs text-red-600 font-semibold">{correctionError}</p>
               )}
               <div className="space-y-1 text-xs">
-                <label htmlFor="correction-reason" className="block font-bold text-[#172A35]">
+                <label htmlFor="correction-reason" className="block font-bold text-[#182E2A]">
                   سبب التصحيح <span className="text-red-600">*</span>
                 </label>
                 <textarea
@@ -919,12 +919,12 @@ export function HearingResultClient({
                   disabled={correctionFieldsDisabled}
                   aria-invalid={Boolean(correctionError) && !correctionReason.trim()}
                   aria-describedby={correctionError && !correctionReason.trim() ? 'hearing-correction-error' : undefined}
-                  className="w-full p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 />
               </div>
 
               <div className="space-y-1 text-xs">
-                <label htmlFor="corrected-decision" className="block font-bold text-[#172A35]">
+                <label htmlFor="corrected-decision" className="block font-bold text-[#182E2A]">
                   المنطوق المصحح <span className="text-red-600">*</span>
                 </label>
                 <textarea
@@ -938,13 +938,13 @@ export function HearingResultClient({
                   disabled={correctionFieldsDisabled}
                   aria-invalid={Boolean(correctionError) && !correctedDecision.trim()}
                   aria-describedby={correctionError && !correctedDecision.trim() ? 'hearing-correction-error' : undefined}
-                  className="w-full p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 />
               </div>
 
               {canReadDocuments && (
                 <div className="space-y-1 text-xs">
-                  <label htmlFor="correction-decision-document-select" className="block font-bold text-[#172A35]">
+                  <label htmlFor="correction-decision-document-select" className="block font-bold text-[#182E2A]">
                     مستند القرار المرتبط (اختياري)
                   </label>
                   <select
@@ -953,7 +953,7 @@ export function HearingResultClient({
                     value={correctedDecisionDocumentId}
                     onChange={(e) => setCorrectedDecisionDocumentId(e.target.value)}
                     disabled={correctionFieldsDisabled}
-                    className="w-full p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-xs text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                    className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                   >
                     <option value="">بدون مستند قرار مرتبط (اختياري)</option>
                     {correctionSelectableDocuments.map((doc) => {
@@ -972,14 +972,14 @@ export function HearingResultClient({
                     <div
                       role="alert"
                       data-testid="hearing-documents-load-error"
-                      className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
+                      className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
                     >
                       <span>{docsError}</span>
                       <button
                         type="button"
                         disabled={isRetryingDocs}
                         onClick={() => void retryLoadDocuments()}
-                        className="px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-semibold rounded-[6px] min-h-[44px] shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-semibold rounded-[9px] min-h-[44px] shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                       >
                         {isRetryingDocs ? 'جارٍ التحميل...' : 'إعادة المحاولة'}
                       </button>
@@ -994,7 +994,7 @@ export function HearingResultClient({
                     type="button"
                     onClick={handleStartNewCorrection}
                     data-testid="correction-start-new-btn"
-                    className="px-4 py-2 bg-white border border-[#D5DFE3] hover:bg-[#F4F6F7] text-[#172A35] text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-4 py-2 bg-white border border-[#E1E5DF] hover:bg-[#F7F8F5] text-[#182E2A] text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     بدء طلب جديد
                   </button>
@@ -1012,7 +1012,7 @@ export function HearingResultClient({
                     setConflictError(null);
                   }}
                   disabled={correctionSubmitting}
-                  className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   إلغاء
                 </button>
@@ -1021,7 +1021,7 @@ export function HearingResultClient({
                   onClick={handleSaveCorrection}
                   disabled={correctionSubmitting}
                   data-testid="save-correction-btn"
-                  className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   {correctionSubmitting ? 'جارٍ حفظ التصحيح...' : correctionFrozen ? 'إعادة محاولة حفظ التصحيح' : 'حفظ التصحيح'}
                 </button>
@@ -1035,24 +1035,24 @@ export function HearingResultClient({
       {!savedSuccess && !latestResult && !isFrozenRetry && (currentStatus === 'CANCELLED' || currentStatus === 'RESCHEDULED') && (
         <div
           data-testid="hearing-result-unavailable-banner"
-          className="bg-white rounded-[8px] border border-[#D5DFE3] p-6 shadow-xs space-y-3 text-xs text-[#172A35]"
+          className="bg-white rounded-[8px] border border-[#E1E5DF] p-6 shadow-xs space-y-3 text-xs text-[#182E2A]"
         >
           <p className="font-bold text-sm">
             لا يمكن تسجيل نتيجة لهذه الجلسة لأن حالتها «{HEARING_STATUS_LABELS[currentStatus]}».
           </p>
-          <p className="text-[#4D606A] leading-relaxed">
+          <p className="text-[#586B65] leading-relaxed">
             الجلسات الملغاة أو المعاد جدولتها لم تنعقد ولا يُسجل لها منطوق قرار.
           </p>
           <div className="flex flex-wrap gap-2 pt-1">
             <Link
               href={`/hearings/${hearingId}`}
-              className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white font-bold rounded-[6px] min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded-[9px] min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               العودة لتفاصيل الجلسة
             </Link>
             <Link
               href={`/matters/${matterId}/proceedings/${proceedingId}`}
-              className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               عرض القيد القضائي
             </Link>
@@ -1062,16 +1062,16 @@ export function HearingResultClient({
 
       {/* Main Result Entry Form (When not yet completed or submitting) */}
       {!savedSuccess && (currentStatus === 'SCHEDULED' || isFrozenRetry) && (
-        <div className="bg-white rounded-[8px] border border-[#D5DFE3] p-6 shadow-xs space-y-5">
+        <div className="bg-white rounded-[8px] border border-[#E1E5DF] p-6 shadow-xs space-y-5">
           {validationError && (
-            <div id="hearing-result-validation-error" role="alert" className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-xs text-red-900 font-semibold">
+            <div id="hearing-result-validation-error" role="alert" className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900 font-semibold">
               {validationError}
             </div>
           )}
 
           {/* Decision / Ruling Input (Required) */}
           <div className="space-y-1 text-xs">
-            <label htmlFor="hearing-decision-input" className="block font-bold text-[#172A35]">
+            <label htmlFor="hearing-decision-input" className="block font-bold text-[#182E2A]">
               منطوق القرار أو نتيجة الجلسة <span className="text-red-600">*</span>
             </label>
             <textarea
@@ -1089,24 +1089,24 @@ export function HearingResultClient({
               aria-invalid={validationField === 'decision'}
               aria-describedby={validationField === 'decision' ? 'hearing-result-validation-error' : undefined}
               data-testid="hearing-decision-textarea"
-              className="w-full p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-xs text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] leading-relaxed"
+              className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] leading-relaxed"
             />
           </div>
 
           <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
             <label className="space-y-1 font-semibold">
               <span>ملخص الجلسة (اختياري)</span>
-              <textarea value={summary} maxLength={1000} disabled={resultFieldsDisabled} onChange={(event) => setSummary(event.target.value)} className="w-full rounded-[6px] border border-[#D5DFE3] p-2 min-h-[44px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#14566B]" />
+              <textarea value={summary} maxLength={1000} disabled={resultFieldsDisabled} onChange={(event) => setSummary(event.target.value)} className="w-full rounded-[9px] border border-[#E1E5DF] p-2 min-h-[44px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#15594B]" />
             </label>
             <label className="space-y-1 font-semibold">
               <span>الحضور (اختياري)</span>
-              <input value={attendance} maxLength={500} disabled={resultFieldsDisabled} onChange={(event) => setAttendance(event.target.value)} className="w-full rounded-[6px] border border-[#D5DFE3] p-2 min-h-[44px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#14566B]" />
+              <input value={attendance} maxLength={500} disabled={resultFieldsDisabled} onChange={(event) => setAttendance(event.target.value)} className="w-full rounded-[9px] border border-[#E1E5DF] p-2 min-h-[44px] text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#15594B]" />
             </label>
           </div>
 
           {canReadDocuments && (
             <div className="space-y-1 text-xs">
-              <label htmlFor="hearing-decision-document-select" className="block font-bold text-[#172A35]">
+              <label htmlFor="hearing-decision-document-select" className="block font-bold text-[#182E2A]">
                 مستند القرار المرتبط (اختياري)
               </label>
               <select
@@ -1115,7 +1115,7 @@ export function HearingResultClient({
                 value={decisionDocumentId}
                 onChange={(e) => setDecisionDocumentId(e.target.value)}
                 disabled={resultFieldsDisabled}
-                className="w-full p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-xs text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 <option value="">بدون مستند قرار مرتبط (اختياري)</option>
                 {docsList.map((doc) => (
@@ -1128,14 +1128,14 @@ export function HearingResultClient({
                 <div
                   role="alert"
                   data-testid="hearing-documents-load-error"
-                  className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
+                  className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
                 >
                   <span>{docsError}</span>
                   <button
                     type="button"
                     disabled={isRetryingDocs}
                     onClick={() => void retryLoadDocuments()}
-                    className="px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-semibold rounded-[6px] min-h-[44px] shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-semibold rounded-[9px] min-h-[44px] shrink-0 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     {isRetryingDocs ? 'جارٍ التحميل...' : 'إعادة المحاولة'}
                   </button>
@@ -1144,16 +1144,16 @@ export function HearingResultClient({
             </div>
           )}
           {/* Next Date Radio Group */}
-          <fieldset className="space-y-2 p-3.5 bg-slate-50 border border-slate-200 rounded-[6px] text-xs min-w-0">
-            <legend className="font-bold text-[#172A35] px-1">
+          <fieldset className="space-y-2 p-3.5 bg-slate-50 border border-slate-200 rounded-[9px] text-xs min-w-0">
+            <legend className="font-bold text-[#182E2A] px-1">
               هل تقرر تأجيل الجلسة لموعد قادم؟ <span className="text-red-600">*</span>
             </legend>
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
               <label
-                className={`p-2.5 rounded-[6px] border text-center cursor-pointer transition-colors flex items-center justify-center gap-1.5 min-h-[44px] focus-within:ring-2 focus-within:ring-[#14566B] focus-within:ring-offset-1 ${
+                className={`p-2.5 rounded-[9px] border text-center cursor-pointer transition-colors flex items-center justify-center gap-1.5 min-h-[44px] focus-within:ring-2 focus-within:ring-[#15594B] focus-within:ring-offset-1 ${
                   nextDateDisposition === 'KNOWN'
-                    ? 'bg-[#14566B] text-white border-[#14566B] font-bold'
-                    : 'bg-white text-[#172A35] border-[#D5DFE3] hover:bg-gray-50'
+                    ? 'bg-[#15594B] text-white border-[#15594B] font-bold'
+                    : 'bg-white text-[#182E2A] border-[#E1E5DF] hover:bg-gray-50'
                 }`}
               >
                 <input
@@ -1169,10 +1169,10 @@ export function HearingResultClient({
               </label>
 
               <label
-                className={`p-2.5 rounded-[6px] border text-center cursor-pointer transition-colors flex items-center justify-center gap-1.5 min-h-[44px] focus-within:ring-2 focus-within:ring-[#14566B] focus-within:ring-offset-1 ${
+                className={`p-2.5 rounded-[9px] border text-center cursor-pointer transition-colors flex items-center justify-center gap-1.5 min-h-[44px] focus-within:ring-2 focus-within:ring-[#15594B] focus-within:ring-offset-1 ${
                   nextDateDisposition === 'UNDETERMINED'
-                    ? 'bg-[#14566B] text-white border-[#14566B] font-bold'
-                    : 'bg-white text-[#172A35] border-[#D5DFE3] hover:bg-gray-50'
+                    ? 'bg-[#15594B] text-white border-[#15594B] font-bold'
+                    : 'bg-white text-[#182E2A] border-[#E1E5DF] hover:bg-gray-50'
                 }`}
               >
                 <input
@@ -1188,10 +1188,10 @@ export function HearingResultClient({
               </label>
 
               <label
-                className={`p-2.5 rounded-[6px] border text-center cursor-pointer transition-colors flex items-center justify-center gap-1.5 min-h-[44px] focus-within:ring-2 focus-within:ring-[#14566B] focus-within:ring-offset-1 ${
+                className={`p-2.5 rounded-[9px] border text-center cursor-pointer transition-colors flex items-center justify-center gap-1.5 min-h-[44px] focus-within:ring-2 focus-within:ring-[#15594B] focus-within:ring-offset-1 ${
                   nextDateDisposition === 'NONE'
-                    ? 'bg-[#14566B] text-white border-[#14566B] font-bold'
-                    : 'bg-white text-[#172A35] border-[#D5DFE3] hover:bg-gray-50'
+                    ? 'bg-[#15594B] text-white border-[#15594B] font-bold'
+                    : 'bg-white text-[#182E2A] border-[#E1E5DF] hover:bg-gray-50'
                 }`}
               >
                 <input
@@ -1210,7 +1210,7 @@ export function HearingResultClient({
             {/* Next Date Input */}
             {nextDateDisposition === 'KNOWN' && (
               <div className="pt-2">
-                <label htmlFor="next-hearing-date-input" className="block font-bold text-[#172A35] mb-1">
+                <label htmlFor="next-hearing-date-input" className="block font-bold text-[#182E2A] mb-1">
                   تاريخ الجلسة القادمة <span className="text-red-600">*</span>
                 </label>
                 <input
@@ -1229,22 +1229,22 @@ export function HearingResultClient({
                   aria-invalid={validationField === 'nextHearingDate'}
                   aria-describedby={validationField === 'nextHearingDate' ? 'hearing-result-validation-error' : undefined}
                   data-testid="next-hearing-date-input"
-                  className="w-full sm:w-64 p-2 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-xs text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                  className="w-full sm:w-64 p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                 />
-                <label className="mt-2 block font-bold text-[#172A35]">
+                <label className="mt-2 block font-bold text-[#182E2A]">
                   وقت الجلسة القادمة (اختياري)
-                  <input type="time" dir="ltr" value={nextHearingTime} disabled={resultFieldsDisabled} onChange={(event) => setNextHearingTime(event.target.value)} className="mt-1 block min-h-[44px] w-full rounded-[6px] border border-[#D5DFE3] p-2 sm:w-64 text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#14566B]" />
+                  <input type="time" dir="ltr" value={nextHearingTime} disabled={resultFieldsDisabled} onChange={(event) => setNextHearingTime(event.target.value)} className="mt-1 block min-h-[44px] w-full rounded-[9px] border border-[#E1E5DF] p-2 sm:w-64 text-base sm:text-xs focus:outline-none focus:ring-2 focus:ring-[#15594B]" />
                 </label>
               </div>
             )}
           </fieldset>
 
           {/* Follow-up Tasks Section */}
-          <div className="space-y-3 p-3.5 bg-slate-50 border border-slate-200 rounded-[6px] text-xs">
+          <div className="space-y-3 p-3.5 bg-slate-50 border border-slate-200 rounded-[9px] text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="space-y-0.5">
-                <h2 className="font-bold text-[#172A35]">مهام المتابعة الناتجة عن الجلسة (اختياري)</h2>
-                <p className="text-xs text-[#4D606A]">
+                <h2 className="font-bold text-[#182E2A]">مهام المتابعة الناتجة عن الجلسة (اختياري)</h2>
+                <p className="text-xs text-[#586B65]">
                   مهام عمل تنشأ ذرياً وتكلف للمكتب لمتابعة إجراءات الجلسة
                 </p>
               </div>
@@ -1253,7 +1253,7 @@ export function HearingResultClient({
                 onClick={handleAddTask}
                 disabled={resultFieldsDisabled}
                 data-testid="add-task-button"
-                className="px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-bold rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 <span>إضافة مهمة عمل مطلوبة</span>
               </button>
@@ -1265,10 +1265,10 @@ export function HearingResultClient({
                   <div
                     key={task.id}
                     data-testid={`task-item-${idx}`}
-                    className="p-3 bg-white rounded-[6px] border border-[#D5DFE3] space-y-2"
+                    className="p-3 bg-white rounded-[9px] border border-[#E1E5DF] space-y-2"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-bold text-[#14566B]">مهمة #{idx + 1}</span>
+                      <span className="font-bold text-[#15594B]">مهمة #{idx + 1}</span>
                       <button
                         type="button"
                         onClick={() => handleRemoveTask(task.id)}
@@ -1281,7 +1281,7 @@ export function HearingResultClient({
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div className="space-y-1">
-                        <label htmlFor={`task-title-${task.id}`} className="block text-[11px] font-semibold text-[#172A35]">
+                        <label htmlFor={`task-title-${task.id}`} className="block text-[11px] font-semibold text-[#182E2A]">
                           عنوان المهمة <span className="text-red-600">*</span>
                         </label>
                         <input
@@ -1296,12 +1296,12 @@ export function HearingResultClient({
                           aria-invalid={validationField === 'tasks' && !task.title.trim()}
                           aria-describedby={validationField === 'tasks' && !task.title.trim() ? 'hearing-result-validation-error' : undefined}
                           data-testid={`task-title-${idx}`}
-                          className="w-full p-2 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-xs text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                          className="w-full p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                         />
                       </div>
 
                       <div className="space-y-1">
-                        <label htmlFor={`task-due-${task.id}`} className="block text-[11px] font-semibold text-[#172A35]">
+                        <label htmlFor={`task-due-${task.id}`} className="block text-[11px] font-semibold text-[#182E2A]">
                           تاريخ الاستحقاق (اختياري)
                         </label>
                         <input
@@ -1313,7 +1313,7 @@ export function HearingResultClient({
                           onChange={(e) => handleUpdateTaskDue(task.id, e.target.value)}
                           disabled={resultFieldsDisabled}
                           data-testid={`task-due-${idx}`}
-                          className="w-full p-2 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-xs text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                          className="w-full p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                         />
                       </div>
                     </div>
@@ -1329,23 +1329,23 @@ export function HearingResultClient({
             aria-label="ملخص ما قبل الحفظ"
             aria-live="polite"
             data-testid="presave-summary-banner"
-            className="p-4 bg-teal-50 border-2 border-[#14566B]/30 rounded-[8px] text-[#14566B] space-y-1 shadow-xs"
+            className="p-4 bg-teal-50 border-2 border-[#15594B]/30 rounded-[8px] text-[#15594B] space-y-1 shadow-xs"
           >
             <div className="flex items-center gap-2 font-bold text-xs sm:text-sm">
-              <span className="text-sm sm:text-base text-[#172A35] font-bold">
+              <span className="text-sm sm:text-base text-[#182E2A] font-bold">
                 «{summaryText}»
               </span>
             </div>
-            <p className="text-[11px] text-[#4D606A] leading-relaxed">
+            <p className="text-[11px] text-[#586B65] leading-relaxed">
               عملية ذرية واحدة تضمن تحديث حالة الجلسة وإضافة الجلسة القادمة والمهام المقترنة معاً.
             </p>
           </div>
 
           {/* Action Buttons */}
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8EEF1]">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8F2ED]">
             <Link
               href={`/hearings/${hearingId}`}
-              className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-[#172A35] text-xs font-semibold rounded-[6px] min-h-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-[#182E2A] text-xs font-semibold rounded-[9px] min-h-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               إلغاء
             </Link>
@@ -1354,7 +1354,7 @@ export function HearingResultClient({
               onClick={handleSaveResult}
               disabled={resultFieldsDisabled}
               data-testid="save-hearing-result-btn"
-              className="px-6 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:bg-gray-400 text-white text-xs font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+              className="px-6 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:bg-gray-400 text-white text-xs font-bold rounded-[9px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
             >
               {isSubmitting ? (
                 <>

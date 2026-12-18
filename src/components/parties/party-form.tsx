@@ -340,7 +340,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         <div
           role="alert"
           data-testid="concurrency-conflict-banner"
-          className="p-4 bg-rose-50 border-2 border-rose-300 rounded-[6px] space-y-3 shadow-xs"
+          className="p-4 bg-rose-50 border-2 border-rose-300 rounded-[9px] space-y-3 shadow-xs"
         >
           <div className="flex items-start gap-3">
             <div>
@@ -360,7 +360,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
               type="button"
               data-testid="reload-latest-button"
               onClick={handleReloadLatest}
-              className="px-4 py-2 bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold rounded-[6px] transition-colors min-h-[44px]"
+              className="px-4 py-2 bg-rose-700 hover:bg-rose-800 text-white text-xs font-semibold rounded-[9px] transition-colors min-h-[44px]"
             >
               تحديث الصفحة واستعراض النسخة الأحدث
             </button>
@@ -373,7 +373,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         <div
           role="alert"
           data-testid="duplicate-advisory-banner"
-          className="p-4 bg-amber-50 border-2 border-amber-300 rounded-[6px] space-y-3 shadow-xs"
+          className="p-4 bg-amber-50 border-2 border-amber-300 rounded-[9px] space-y-3 shadow-xs"
         >
           <div className="flex items-start gap-3">
             <div>
@@ -419,13 +419,13 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
               data-testid="confirm-duplicate-button"
               onClick={handleConfirmDuplicate}
               disabled={isSubmitting}
-              className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-[6px] transition-colors min-h-[44px]"
+              className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-[9px] transition-colors min-h-[44px]"
             >
               {isSubmitting ? 'جارٍ الحفظ...' : 'حفظ كطرف مستقل'}
             </button>
             <Link
               href="/parties"
-              className="px-4 py-2 bg-white text-amber-900 border border-amber-300 hover:bg-amber-100 text-xs font-semibold rounded-[6px] transition-colors flex items-center justify-center min-h-[44px]"
+              className="px-4 py-2 bg-white text-amber-900 border border-amber-300 hover:bg-amber-100 text-xs font-semibold rounded-[9px] transition-colors flex items-center justify-center min-h-[44px]"
             >
               إلغاء والعودة لدليل الأطراف
             </Link>
@@ -438,7 +438,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         <div
           role="alert"
           data-testid="form-error-summary"
-          className="p-3 bg-red-50 border border-red-200 rounded-[6px] text-xs text-[#A4262C] space-y-2"
+          className="p-3 bg-red-50 border border-red-200 rounded-[9px] text-xs text-[#A4262C] space-y-2"
         >
           <div className="font-bold">{generalError || 'يرجى مراجعة الأخطاء الموضحة أدناه.'}</div>
           {sessionExpired && (
@@ -448,7 +448,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="party-session-login-link"
-                className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] min-h-[44px]"
+                className="inline-flex items-center px-3 py-1.5 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] hover:bg-[#114252] min-h-[44px]"
               >
                 فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
               </a>
@@ -465,18 +465,18 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
       )}
 
       {/* 4. Form Fields Card */}
-      <fieldset disabled={isSubmitting || Boolean(pending)} className="min-w-0 bg-white p-5 sm:p-6 rounded-[6px] border border-[#D5DFE3] space-y-6 shadow-xs">
+      <fieldset disabled={isSubmitting || Boolean(pending)} className="min-w-0 bg-white p-5 sm:p-6 rounded-[9px] border border-[#E1E5DF] space-y-6 shadow-xs">
         {/* Kind Radio Selection */}
         <fieldset>
-          <legend className="text-sm font-bold text-[#172A35] mb-2">
+          <legend className="text-sm font-bold text-[#182E2A] mb-2">
             نوع الطرف <span className="text-red-600">*</span>
           </legend>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label
-              className={`flex items-center gap-3 p-3 rounded-[6px] border cursor-pointer transition-colors min-h-[44px] ${
+              className={`flex items-center gap-3 p-3 rounded-[9px] border cursor-pointer transition-colors min-h-[44px] ${
                 kind === 'PERSON'
-                  ? 'border-[#14566B] bg-[#E8EEF1]'
-                  : 'border-[#D5DFE3] hover:bg-[#F9FBFC]'
+                  ? 'border-[#15594B] bg-[#E8F2ED]'
+                  : 'border-[#E1E5DF] hover:bg-[#F9FBFC]'
               }`}
             >
               <input
@@ -486,18 +486,18 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                 value="PERSON"
                 checked={kind === 'PERSON'}
                 onChange={() => setKind('PERSON')}
-                className="w-4 h-4 text-[#14566B] focus:ring-[#14566B]"
+                className="w-4 h-4 text-[#15594B] focus:ring-[#15594B]"
               />
-              <span className="text-sm font-medium text-[#172A35]">
+              <span className="text-sm font-medium text-[#182E2A]">
                 {PARTY_KIND_LABELS.PERSON}
               </span>
             </label>
 
             <label
-              className={`flex items-center gap-3 p-3 rounded-[6px] border cursor-pointer transition-colors min-h-[44px] ${
+              className={`flex items-center gap-3 p-3 rounded-[9px] border cursor-pointer transition-colors min-h-[44px] ${
                 kind === 'ORGANIZATION'
-                  ? 'border-[#14566B] bg-[#E8EEF1]'
-                  : 'border-[#D5DFE3] hover:bg-[#F9FBFC]'
+                  ? 'border-[#15594B] bg-[#E8F2ED]'
+                  : 'border-[#E1E5DF] hover:bg-[#F9FBFC]'
               }`}
             >
               <input
@@ -507,9 +507,9 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                 value="ORGANIZATION"
                 checked={kind === 'ORGANIZATION'}
                 onChange={() => setKind('ORGANIZATION')}
-                className="w-4 h-4 text-[#14566B] focus:ring-[#14566B]"
+                className="w-4 h-4 text-[#15594B] focus:ring-[#15594B]"
               />
-              <span className="text-sm font-medium text-[#172A35]">
+              <span className="text-sm font-medium text-[#182E2A]">
                 {PARTY_KIND_LABELS.ORGANIZATION}
               </span>
             </label>
@@ -518,7 +518,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
         {/* Name Input */}
         <div>
-          <label htmlFor="name" className="block text-sm font-bold text-[#172A35] mb-1.5">
+          <label htmlFor="name" className="block text-sm font-bold text-[#182E2A] mb-1.5">
             الاسم الكامل / اسم المنشأة <span className="text-red-600">*</span>
           </label>
           <input
@@ -547,7 +547,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                 ? 'مثال: محمد أحمد إبراهيم السيد'
                 : 'مثال: شركة النيل للتجارة والمقاولات ش.م.م'
             }
-            className={`w-full px-3.5 py-2.5 rounded-[6px] border text-sm text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] ${
+            className={`w-full px-3.5 py-2.5 rounded-[9px] border text-sm text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] ${
               fieldErrors.name ? 'border-red-500 bg-red-50/20' : 'border-[#A7B9C1]'
             }`}
           />
@@ -561,7 +561,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         {/* Primary Phone & Additional Phones */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label htmlFor="primaryPhone" className="block text-sm font-medium text-[#172A35] mb-1.5">
+            <label htmlFor="primaryPhone" className="block text-sm font-medium text-[#182E2A] mb-1.5">
               رقم الهاتف الأساسي (اختياري)
             </label>
             <input
@@ -585,7 +585,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
               placeholder="01012345678"
               aria-invalid={Boolean(fieldErrors.primaryPhone)}
               aria-describedby={fieldErrors.primaryPhone ? 'phone-error' : undefined}
-              className={`w-full px-3.5 py-2.5 rounded-[6px] border text-sm text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right ${
+              className={`w-full px-3.5 py-2.5 rounded-[9px] border text-sm text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] text-right ${
                 fieldErrors.primaryPhone ? 'border-red-500 bg-red-50/20' : 'border-[#A7B9C1]'
               }`}
             />
@@ -597,7 +597,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
           </div>
 
           <div>
-            <label htmlFor="additionalPhones" className="block text-sm font-medium text-[#172A35] mb-1.5">
+            <label htmlFor="additionalPhones" className="block text-sm font-medium text-[#182E2A] mb-1.5">
               أرقام هواتف إضافية (مفصولة بفاصلة)
             </label>
             <input
@@ -625,7 +625,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
               placeholder="0123456789, 0233445566"
               aria-invalid={Boolean(additionalPhonesError)}
               aria-describedby={additionalPhonesError ? 'additionalPhones-error' : undefined}
-              className={`w-full px-3.5 py-2.5 rounded-[6px] border text-sm text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right ${
+              className={`w-full px-3.5 py-2.5 rounded-[9px] border text-sm text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] text-right ${
                 additionalPhonesError ? 'border-red-500 bg-red-50/20' : 'border-[#A7B9C1]'
               }`}
             />
@@ -640,7 +640,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
         {/* Email & Address */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div>
-            <label htmlFor="email" className="block text-sm font-medium text-[#172A35] mb-1.5">
+            <label htmlFor="email" className="block text-sm font-medium text-[#182E2A] mb-1.5">
               البريد الإلكتروني (اختياري)
             </label>
             <input
@@ -662,7 +662,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
               placeholder="client@example.com"
               aria-invalid={Boolean(fieldErrors.email)}
               aria-describedby={fieldErrors.email ? 'email-error' : undefined}
-              className={`w-full px-3.5 py-2.5 rounded-[6px] border text-sm text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right ${
+              className={`w-full px-3.5 py-2.5 rounded-[9px] border text-sm text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] text-right ${
                 fieldErrors.email ? 'border-red-500 bg-red-50/20' : 'border-[#A7B9C1]'
               }`}
             />
@@ -674,7 +674,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
           </div>
 
           <div>
-            <label htmlFor="address" className="block text-sm font-medium text-[#172A35] mb-1.5">
+            <label htmlFor="address" className="block text-sm font-medium text-[#182E2A] mb-1.5">
               العنوان الوطني / المختار (اختياري)
             </label>
             <input
@@ -695,7 +695,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
               aria-invalid={Boolean(fieldErrors.address)}
               aria-describedby={fieldErrors.address ? 'address-error' : undefined}
               placeholder="مثال: 15 شارع قصر النيل، القاهرة"
-              className={`w-full px-3.5 py-2.5 rounded-[6px] border text-sm text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] ${
+              className={`w-full px-3.5 py-2.5 rounded-[9px] border text-sm text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] ${
                 fieldErrors.address ? 'border-red-500 bg-red-50/20' : 'border-[#A7B9C1]'
               }`}
             />
@@ -709,13 +709,13 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
         {/* Identity Details (Only in Create Mode) */}
         {!isEdit && (
-          <div className="pt-4 border-t border-[#E8EEF1] space-y-3">
+          <div className="pt-4 border-t border-[#E8F2ED] space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <span className="text-sm font-bold text-[#172A35]">
+                <span className="text-sm font-bold text-[#182E2A]">
                   وثيقة إثبات الهوية (اختياري)
                 </span>
-                <p className="text-xs text-[#4D606A] mt-0.5">
+                <p className="text-xs text-[#586B65] mt-0.5">
                   تُشفر بيانات الهوية الحساسة خادمياً بخوارزمية <bdi dir="ltr">AES-256-GCM</bdi> ولا تُخزن نصاً صريحاً.
                 </p>
               </div>
@@ -745,18 +745,18 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                     });
                   }
                 }}
-                className="text-xs font-semibold text-[#14566B] hover:underline min-h-[44px] px-2 flex items-center"
+                className="text-xs font-semibold text-[#15594B] hover:underline min-h-[44px] px-2 flex items-center"
               >
                 {hasIdentity ? 'إلغاء تسجيل الهوية' : '＋ إضافة وثيقة هوية'}
               </button>
             </div>
 
             {hasIdentity && (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF]">
                 <div>
                   <label
                     htmlFor="identificationType"
-                    className="block text-xs font-semibold text-[#172A35] mb-1"
+                    className="block text-xs font-semibold text-[#182E2A] mb-1"
                   >
                     نوع الوثيقة
                   </label>
@@ -767,7 +767,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                     onChange={(e) =>
                       setIdentificationType(e.target.value as IdentificationType)
                     }
-                    className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                    className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                   >
                     <option value="NATIONAL_ID">{IDENTIFICATION_TYPE_LABELS.NATIONAL_ID}</option>
                     <option value="PASSPORT">{IDENTIFICATION_TYPE_LABELS.PASSPORT}</option>
@@ -780,7 +780,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                 <div>
                   <label
                     htmlFor="identityNumber"
-                    className="block text-xs font-semibold text-[#172A35] mb-1"
+                    className="block text-xs font-semibold text-[#182E2A] mb-1"
                   >
                     رقم الوثيقة
                   </label>
@@ -804,7 +804,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                     placeholder="29001011234567"
                     aria-invalid={Boolean(identityNumberError)}
                     aria-describedby={identityNumberError ? 'identityNumber-error' : undefined}
-                    className={`w-full px-3 py-2 rounded-[6px] border text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right font-mono ${
+                    className={`w-full px-3 py-2 rounded-[9px] border text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] text-right font-mono ${
                       identityNumberError ? 'border-red-500 bg-red-50/20' : 'border-[#A7B9C1]'
                     }`}
                   />
@@ -821,7 +821,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
         {/* Notes */}
         <div>
-          <label htmlFor="notes" className="block text-sm font-medium text-[#172A35] mb-1.5">
+          <label htmlFor="notes" className="block text-sm font-medium text-[#182E2A] mb-1.5">
             ملاحظات عامة (اختياري)
           </label>
           <textarea
@@ -842,7 +842,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
             aria-invalid={Boolean(fieldErrors.notes)}
             aria-describedby={fieldErrors.notes ? 'notes-error' : undefined}
             placeholder="أية ملاحظات إضافية تخص الطرف أو صفته أو التوجيهات الخاصة به..."
-            className={`w-full px-3.5 py-2.5 rounded-[6px] border text-sm text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+            className={`w-full px-3.5 py-2.5 rounded-[9px] border text-sm text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
               fieldErrors.notes ? 'border-red-500 bg-red-50/20' : 'border-[#A7B9C1]'
             }`}
           />
@@ -856,9 +856,9 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
 
       {/* 5. Actions Footer */}
       {pending && !isSubmitting && (
-        <div className="space-y-3 p-3 bg-sky-50 border border-sky-200 rounded-[6px]">
+        <div className="space-y-3 p-3 bg-sky-50 border border-sky-200 rounded-[9px]">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <p role="status" className="text-sm text-[#14566B]">البيانات الأصلية محفوظة في هذه الجلسة حتى يتأكد الحفظ.</p>
+            <p role="status" className="text-sm text-[#15594B]">البيانات الأصلية محفوظة في هذه الجلسة حتى يتأكد الحفظ.</p>
             <button
               type="button"
               data-testid="party-start-new-button"
@@ -868,14 +868,14 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                 setGeneralError(null);
                 setSessionExpired(false);
               }}
-              className="px-3 py-1.5 bg-white border border-[#D5DFE3] text-[#172A35] text-xs font-semibold rounded-[6px] hover:bg-slate-100 min-h-[44px]"
+              className="px-3 py-1.5 bg-white border border-[#E1E5DF] text-[#182E2A] text-xs font-semibold rounded-[9px] hover:bg-slate-100 min-h-[44px]"
             >
               بدء طلب جديد
             </button>
           </div>
           {needsIdentityReentry && (
             <div>
-              <label htmlFor="pending-identity-number" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="pending-identity-number" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 أعد إدخال رقم الوثيقة لإتمام الحفظ بنفس الطلب (لا يُخزَّن الرقم في مسودة الجلسة للخصوصية)
               </label>
               <input
@@ -901,7 +901,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
                 }}
                 dir="ltr"
                 placeholder="29001011234567"
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right font-mono"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] text-right font-mono"
               />
               {(fieldErrors.identityNumber || fieldErrors['identity.number']) && (
                 <p id="pending-identity-number-error" role="alert" className="text-xs text-[#A4262C] mt-1 font-medium">
@@ -921,7 +921,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
             editable.clear();
           }}
           data-testid="cancel-party-button"
-          className="px-5 py-2.5 text-sm font-medium text-[#4D606A] hover:text-[#172A35] hover:bg-slate-200 rounded-[6px] transition-colors min-h-[44px] flex items-center justify-center"
+          className="px-5 py-2.5 text-sm font-medium text-[#586B65] hover:text-[#182E2A] hover:bg-slate-200 rounded-[9px] transition-colors min-h-[44px] flex items-center justify-center"
         >
           إلغاء
         </Link>
@@ -930,7 +930,7 @@ export function PartyForm({ ownerId, party }: PartyFormProps) {
           type="submit"
           data-testid="submit-party-button"
           disabled={isSubmitting || hasConcurrencyConflict}
-          className="inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-medium text-sm rounded-[6px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px]"
+          className="inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white font-medium text-sm rounded-[9px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 min-h-[44px]"
         >
           {isSubmitting ? (
             <>

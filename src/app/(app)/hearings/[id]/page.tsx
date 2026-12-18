@@ -85,18 +85,18 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
   return (
     <div className="max-w-4xl mx-auto space-y-6 pb-12" dir="rtl" lang="ar-EG">
       {/* Navigation Breadcrumb */}
-      <nav aria-label="مسار التنقل" className="text-xs text-[#4D606A] flex items-center gap-1.5 flex-wrap">
-        <Link href="/matters" className="hover:text-[#14566B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
+      <nav aria-label="مسار التنقل" className="text-xs text-[#586B65] flex items-center gap-1.5 flex-wrap">
+        <Link href="/matters" className="hover:text-[#15594B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded">
           القضايا
         </Link>
         <span aria-hidden="true">/</span>
-        <Link href={`/matters/${matter.id}`} className="hover:text-[#14566B] hover:underline font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded">
+        <Link href={`/matters/${matter.id}`} className="hover:text-[#15594B] hover:underline font-mono focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded">
           <bdi dir="ltr">{matter.fileCode}</bdi>
         </Link>
         <span aria-hidden="true">/</span>
         <Link
           href={`/matters/${matter.id}/proceedings/${proceeding.id}`}
-          className="hover:text-[#14566B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded"
+          className="hover:text-[#15594B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded"
         >
           {isProceedingComplete ? (
             <>
@@ -107,23 +107,23 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
           )}
         </Link>
         <span aria-hidden="true">/</span>
-        <span className="text-[#172A35] font-semibold">تفاصيل الجلسة</span>
+        <span className="text-[#182E2A] font-semibold">تفاصيل الجلسة</span>
       </nav>
 
       {/* Main Header Card */}
-      <div className="bg-white rounded-[8px] border border-[#D5DFE3] p-6 shadow-xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8EEF1] pb-4">
+      <div className="bg-white rounded-[8px] border border-[#E1E5DF] p-6 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E8F2ED] pb-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
-              <h1 className="text-xl font-bold text-[#172A35]">
+              <h1 className="text-xl font-bold text-[#182E2A]">
                 تفاصيل موعد الجلسة
               </h1>
-              <span className={`px-2.5 py-0.5 rounded-[4px] text-xs font-semibold ${HEARING_STATUS_CLASSES[hearing.status]}`}>
+              <span className={`px-2.5 py-0.5 rounded-[9px] text-xs font-semibold ${HEARING_STATUS_CLASSES[hearing.status]}`}>
                 {HEARING_STATUS_LABELS[hearing.status]}
               </span>
             </div>
-            <p className="text-xs text-[#4D606A]">
-              تاريخ الجلسة: <bdi dir="ltr" className="font-semibold text-[#172A35]">{dateIso}</bdi> ({formattedDate})
+            <p className="text-xs text-[#586B65]">
+              تاريخ الجلسة: <bdi dir="ltr" className="font-semibold text-[#182E2A]">{dateIso}</bdi> ({formattedDate})
             </p>
           </div>
 
@@ -132,14 +132,14 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
               <Link
                 href={`/hearings/${hearing.id}/result`}
                 data-testid="hearing-result-link"
-                className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 shadow-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1.5 shadow-xs focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 <span>{hearing.status === 'COMPLETED' ? 'عرض النتيجة / تصحيح' : 'تسجيل قرار ونتيجة الجلسة'}</span>
               </Link>
             ) : isArchived ? (
               <span
                 data-testid="hearing-readonly-badge"
-                className="px-3 py-1.5 bg-stone-100 text-stone-700 border border-stone-300 rounded-[6px] text-xs font-semibold"
+                className="px-3 py-1.5 bg-stone-100 text-stone-700 border border-stone-300 rounded-[9px] text-xs font-semibold"
               >
                 أرشيف (للقراءة فقط)
               </span>
@@ -152,11 +152,11 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
           <div
             role="alert"
             data-testid="incomplete-proceeding-badge"
-            className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 flex items-center gap-2"
+            className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 flex items-center gap-2"
           >
             <div className="space-y-0.5">
               <span className="font-bold">الرقم غير مستكمل</span>:
-              <span className="text-[#4D606A] me-1">
+              <span className="text-[#586B65] me-1">
                 هذه الجلسة مقيدة ضمن قيد قضائي مسودة لم يستكمل رقم القضية بالمحكمة بعد. الموعد ساري ومنظم.
               </span>
             </div>
@@ -165,29 +165,29 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
 
         {/* Hearing Metadata Grid */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4 text-xs pt-2">
-          <div className="space-y-1 p-3 bg-[#F8FAFB] rounded-[6px] border border-[#E8EEF1]">
-            <span className="text-[#4D606A] block font-medium">ساعة الانعقاد:</span>
-            <div className="font-bold text-[#172A35]">
+          <div className="space-y-1 p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E8F2ED]">
+            <span className="text-[#586B65] block font-medium">ساعة الانعقاد:</span>
+            <div className="font-bold text-[#182E2A]">
               {hearing.hearingTime ? (
                 <bdi dir="ltr" className="font-mono text-sm">{hearing.hearingTime}</bdi>
               ) : (
-                <span data-testid={`hearing-time-${hearing.id}`} className="text-[#4D606A] italic">
+                <span data-testid={`hearing-time-${hearing.id}`} className="text-[#586B65] italic">
                   الساعة غير محددة
                 </span>
               )}
             </div>
           </div>
 
-          <div className="space-y-1 p-3 bg-[#F8FAFB] rounded-[6px] border border-[#E8EEF1]">
-            <span className="text-[#4D606A] block font-medium">المحكمة والدائرة:</span>
-            <div className="font-bold text-[#172A35]">
+          <div className="space-y-1 p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E8F2ED]">
+            <span className="text-[#586B65] block font-medium">المحكمة والدائرة:</span>
+            <div className="font-bold text-[#182E2A]">
               {proceeding.court.name} {proceeding.circuit ? `— ${proceeding.circuit}` : ''}
             </div>
           </div>
 
-          <div className="space-y-1 p-3 bg-[#F8FAFB] rounded-[6px] border border-[#E8EEF1]">
-            <span className="text-[#4D606A] block font-medium">القيد والقضية:</span>
-            <div className="font-bold text-[#172A35]">
+          <div className="space-y-1 p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E8F2ED]">
+            <span className="text-[#586B65] block font-medium">القيد والقضية:</span>
+            <div className="font-bold text-[#182E2A]">
               {isProceedingComplete ? (
                 <span>
                   رقم <bdi dir="ltr">{docketText}</bdi>
@@ -199,38 +199,38 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
           </div>
 
           {hearing.courtHall && (
-            <div className="space-y-1 p-3 bg-[#F8FAFB] rounded-[6px] border border-[#E8EEF1]">
-              <span className="text-[#4D606A] block font-medium">القاعة / الدور:</span>
-              <div className="font-bold text-[#172A35]">{hearing.courtHall}</div>
+            <div className="space-y-1 p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E8F2ED]">
+              <span className="text-[#586B65] block font-medium">القاعة / الدور:</span>
+              <div className="font-bold text-[#182E2A]">{hearing.courtHall}</div>
             </div>
           )}
 
           {hearing.rollNumber && (
-            <div className="space-y-1 p-3 bg-[#F8FAFB] rounded-[6px] border border-[#E8EEF1]">
-              <span className="text-[#4D606A] block font-medium">رقم الرول:</span>
-              <div className="font-bold text-[#172A35] font-mono">
+            <div className="space-y-1 p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E8F2ED]">
+              <span className="text-[#586B65] block font-medium">رقم الرول:</span>
+              <div className="font-bold text-[#182E2A] font-mono">
                 <bdi dir="ltr">{hearing.rollNumber}</bdi>
               </div>
             </div>
           )}
 
           {hearing.purpose && (
-            <div className="space-y-1 p-3 bg-[#F8FAFB] rounded-[6px] border border-[#E8EEF1] sm:col-span-2">
-              <span className="text-[#4D606A] block font-medium">الغرض المطلوب:</span>
-              <div className="font-semibold text-[#172A35]">{hearing.purpose}</div>
+            <div className="space-y-1 p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E8F2ED] sm:col-span-2">
+              <span className="text-[#586B65] block font-medium">الغرض المطلوب:</span>
+              <div className="font-semibold text-[#182E2A]">{hearing.purpose}</div>
             </div>
           )}
         </div>
 
         {hearing.status === 'RESCHEDULED' && hearing.rescheduleReason && (
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-[6px] text-xs text-amber-900">
+          <div className="p-3 bg-amber-50 border border-amber-200 rounded-[9px] text-xs text-amber-900">
             <span className="font-bold">سبب تعديل الموعد: </span>
             <span>{hearing.rescheduleReason}</span>
           </div>
         )}
 
         {hearing.status === 'CANCELLED' && hearing.cancellationReason && (
-          <div className="p-3 bg-stone-100 border border-stone-300 rounded-[6px] text-xs text-stone-800">
+          <div className="p-3 bg-stone-100 border border-stone-300 rounded-[9px] text-xs text-stone-800">
             <span className="font-bold">سبب الإلغاء: </span>
             <span>{hearing.cancellationReason}</span>
           </div>
@@ -239,42 +239,42 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
 
       {/* Recorded Result & Revision History (if completed) */}
       {latestResult && (
-        <div className="bg-white rounded-[8px] border border-[#D5DFE3] p-6 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-[#E8EEF1] pb-3">
-            <h2 className="text-base font-bold text-[#172A35] flex items-center gap-2">
+        <div className="bg-white rounded-[8px] border border-[#E1E5DF] p-6 shadow-xs space-y-4">
+          <div className="flex items-center justify-between border-b border-[#E8F2ED] pb-3">
+            <h2 className="text-base font-bold text-[#182E2A] flex items-center gap-2">
               <span>قرار المحكمة المسجل</span>
             </h2>
-            <span className="text-xs text-[#4D606A]">
+            <span className="text-xs text-[#586B65]">
               المراجعة #{latestResult.revision} • سُجلت بتاريخ {formatCairoDateOnly(latestResult.recordedAt.toISOString())}
             </span>
           </div>
 
-          <div className="p-4 bg-teal-50/60 border border-teal-200 rounded-[6px] space-y-2">
-            <span className="text-xs text-[#14566B] font-bold block">منطوق القرار:</span>
-            <p className="text-sm font-bold text-[#172A35] whitespace-pre-wrap leading-relaxed">
+          <div className="p-4 bg-teal-50/60 border border-teal-200 rounded-[9px] space-y-2">
+            <span className="text-xs text-[#15594B] font-bold block">منطوق القرار:</span>
+            <p className="text-sm font-bold text-[#182E2A] whitespace-pre-wrap leading-relaxed">
               {latestResult.decisionText}
             </p>
           </div>
 
           {latestResult.decisionDocumentId && canReadDocuments && (
-            <div className="p-3 bg-[#F8FAFB] border border-[#D5DFE3] rounded-[6px] text-xs flex flex-wrap items-center gap-2">
-              <span className="font-bold text-[#4D606A]">مستند القرار المرتبط:</span>
+            <div className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] text-xs flex flex-wrap items-center gap-2">
+              <span className="font-bold text-[#586B65]">مستند القرار المرتبط:</span>
               <Link
                 href={`/documents/${latestResult.decisionDocumentId}`}
                 data-testid="hearing-decision-document-link"
-                className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-[6px] bg-white border border-[#D5DFE3] text-[#14566B] hover:bg-[#E8EEF1] font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="inline-flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-[9px] bg-white border border-[#E1E5DF] text-[#15594B] hover:bg-[#E8F2ED] font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 <bdi className="[overflow-wrap:anywhere]">
                   {latestDecisionDoc?.title ?? 'عرض مستند القرار'}
                 </bdi>
                 {latestDecisionDoc && (
-                  <span className="text-[11px] text-[#4D606A]">
+                  <span className="text-[11px] text-[#586B65]">
                     ({DOCUMENT_TYPE_LABELS_AR[latestDecisionDoc.documentType]})
                   </span>
                 )}
                 {latestDecisionDoc?.scanStatusLabel && (
                   <span
-                    className={`inline-flex items-center px-2 py-0.5 rounded-[4px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestDecisionDoc)}`}
+                    className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(latestDecisionDoc)}`}
                   >
                     {latestDecisionDoc.scanStatusLabel}
                   </span>
@@ -284,7 +284,7 @@ export default async function HearingDetailPage({ params }: HearingDetailPagePro
           )}
 
           {latestResult.correctionReason && (
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-[6px] text-xs text-amber-900 space-y-1">
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-[9px] text-xs text-amber-900 space-y-1">
               <span className="font-bold block">سبب التصحيح:</span>
               <p>{latestResult.correctionReason}</p>
             </div>

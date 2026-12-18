@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import Link from 'next/link';
@@ -434,12 +434,12 @@ export function MatterListClient({
   return (
     <div className="space-y-6">
       {/* Header & Quick Action */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#D5DFE3]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#E1E5DF]">
         <div className="space-y-1">
-          <h1 className="text-2xl font-bold text-[#172A35] tracking-tight">
+          <h1 className="text-2xl font-bold text-[#182E2A] tracking-tight">
             ملفات القضايا والخدمات القانونية
           </h1>
-          <p className="text-xs text-[#4D606A] leading-relaxed">
+          <p className="text-xs text-[#586B65] leading-relaxed">
             تنظيم ومتابعة ملفات القضايا الداخلية، القيود بالمحاكم، الأطراف، وسندات الوكالة.
           </p>
         </div>
@@ -447,14 +447,14 @@ export function MatterListClient({
         <Link
           href="/matters/new"
           data-testid="new-matter-button"
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-semibold rounded-[6px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px]"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-semibold rounded-[9px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 min-h-[44px]"
         >
           <span>فتح ملف جديد</span>
         </Link>
       </div>
 
       {/* Search and Filters Bar */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-4 print:hidden">
+      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-4 print:hidden">
         <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
             <input
@@ -464,7 +464,7 @@ export function MatterListClient({
               placeholder="ابحث بالعنوان أو كود الملف (مثال: 2026/0001)..."
               aria-label="البحث في ملفات القضايا"
               data-testid="matters-search-input"
-              className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent min-h-[44px]"
+              className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent min-h-[44px]"
             />
             </div>
 
@@ -472,7 +472,7 @@ export function MatterListClient({
             <button
               type="submit"
               data-testid="matters-search-submit"
-              className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-medium rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px]"
+              className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-medium rounded-[9px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 min-h-[44px]"
             >
               بحث
             </button>
@@ -481,7 +481,7 @@ export function MatterListClient({
                 type="button"
                 data-testid="matters-clear-filters"
                 onClick={handleClearFilters}
-                className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-medium rounded-[6px] border border-[#D5DFE3] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-medium rounded-[9px] border border-[#E1E5DF] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 مسح
               </button>
@@ -490,18 +490,18 @@ export function MatterListClient({
         </form>
 
         {/* Filter Pills */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8EEF1]">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8F2ED]">
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="تصفية حسب طبيعة الملف">
-            <span className="text-xs font-semibold text-[#4D606A] me-1">النوع:</span>
+            <span className="text-xs font-semibold text-[#586B65] me-1">النوع:</span>
             <button
               type="button"
               data-testid="filter-kind-all"
               onClick={() => handleKindChange(undefined)}
               aria-pressed={selectedKind === undefined}
-              className={`px-3 py-1.5 text-xs font-medium rounded-[6px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
                 selectedKind === undefined
-                  ? 'bg-[#14566B] text-white shadow-xs'
-                  : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
               }`}
             >
               الكل
@@ -513,10 +513,10 @@ export function MatterListClient({
                 data-testid={`filter-kind-${kind.toLowerCase()}`}
                 onClick={() => handleKindChange(kind)}
                 aria-pressed={selectedKind === kind}
-                className={`px-3 py-1.5 text-xs font-medium rounded-[6px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+                className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
                   selectedKind === kind
-                    ? 'bg-[#14566B] text-white shadow-xs'
-                    : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                    ? 'bg-[#15594B] text-white shadow-xs'
+                    : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
                 }`}
               >
                 {MATTER_KIND_LABELS[kind]}
@@ -525,16 +525,16 @@ export function MatterListClient({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="تصفية حسب الحالة">
-            <span className="text-xs font-semibold text-[#4D606A] me-1">الحالة:</span>
+            <span className="text-xs font-semibold text-[#586B65] me-1">الحالة:</span>
             <button
               type="button"
               data-testid="filter-status-all"
               onClick={() => handleStatusChange(undefined)}
               aria-pressed={selectedStatus === undefined}
-              className={`px-2.5 py-1 text-xs font-medium rounded-[6px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+              className={`px-2.5 py-1 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
                 selectedStatus === undefined
-                  ? 'bg-[#14566B] text-white'
-                  : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                  ? 'bg-[#15594B] text-white'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
               }`}
             >
               الكل
@@ -546,10 +546,10 @@ export function MatterListClient({
                 data-testid={`filter-status-${st.toLowerCase()}`}
                 onClick={() => handleStatusChange(st)}
                 aria-pressed={selectedStatus === st}
-                className={`px-2.5 py-1 text-xs font-medium rounded-[6px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+                className={`px-2.5 py-1 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
                   selectedStatus === st
-                    ? 'bg-[#14566B] text-white'
-                    : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                    ? 'bg-[#15594B] text-white'
+                    : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
                 }`}
               >
                 {MATTER_STATUS_LABELS[st]}
@@ -559,35 +559,35 @@ export function MatterListClient({
 
           {/* Include Archived Toggle */}
           <div className="flex items-center gap-2">
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#172A35] py-1 px-2 rounded hover:bg-[#F4F6F7] min-h-[44px]">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#182E2A] py-1 px-2 rounded hover:bg-[#F7F8F5] min-h-[44px]">
               <input
                 type="checkbox"
                 data-testid="include-archived-checkbox"
                 checked={includeArchived}
                 onChange={(e) => handleIncludeArchivedChange(e.target.checked)}
-                className="w-4 h-4 rounded text-[#14566B] focus:ring-[#14566B] border-[#D5DFE3]"
+                className="w-4 h-4 rounded text-[#15594B] focus:ring-[#15594B] border-[#E1E5DF]"
               />
               <span>تضمين الملفات المؤرشفة</span>
             </label>
           </div>
 
-          <div role="status" aria-live="polite" className="text-xs font-medium text-[#4D606A]" data-testid="matters-total-count">
-            إجمالي الملفات: <span className="font-bold text-[#172A35]">{totalCount}</span>
+          <div role="status" aria-live="polite" className="text-xs font-medium text-[#586B65]" data-testid="matters-total-count">
+            إجمالي الملفات: <span className="font-bold text-[#182E2A]">{totalCount}</span>
           </div>
         </div>
 
         {/* Extended Filters: Court, Client, Incomplete Data */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8EEF1]">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8F2ED]">
           <div className="flex flex-wrap items-center gap-3">
             {/* Court Filter */}
             <div className="flex items-center gap-1.5">
-              <label htmlFor="filter-court" className="text-xs font-semibold text-[#4D606A]">المحكمة:</label>
+              <label htmlFor="filter-court" className="text-xs font-semibold text-[#586B65]">المحكمة:</label>
               <select
                 id="filter-court"
                 data-testid="filter-court-select"
                 value={selectedCourtId || ''}
                 onChange={(e) => handleCourtChange(e.target.value || undefined)}
-                className="text-base sm:text-xs py-1.5 px-2.5 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="text-base sm:text-xs py-1.5 px-2.5 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
               >
                 <option value="">كل المحاكم</option>
                 {courts.map((c) => (
@@ -598,13 +598,13 @@ export function MatterListClient({
 
             {/* Client Filter */}
             <div className="flex items-center gap-1.5 relative" ref={clientPickerRef}>
-              <label htmlFor="filter-client" className="text-xs font-semibold text-[#4D606A]">الموكل:</label>
+              <label htmlFor="filter-client" className="text-xs font-semibold text-[#586B65]">الموكل:</label>
               <select
                 id="filter-client"
                 data-testid="filter-client-select"
                 value={selectedClientId || ''}
                 onChange={(e) => handleClientChange(clientSelectOptions.find(({ id }) => id === e.target.value))}
-                className="text-base sm:text-xs py-1.5 px-2.5 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="text-base sm:text-xs py-1.5 px-2.5 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
               >
                 <option value="">كل الموكلين</option>
                 {clientSelectOptions.map((cl) => (
@@ -626,7 +626,7 @@ export function MatterListClient({
                     void fetchClientOptions(clientPickerQuery, 1, includesArchivedClients(view));
                   }
                 }}
-                className="px-3 py-1.5 text-xs bg-[#F4F6F7] hover:bg-[#E8EEF1] border border-[#D5DFE3] rounded-[6px] text-[#14566B] font-medium min-h-[44px] min-w-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="px-3 py-1.5 text-xs bg-[#F7F8F5] hover:bg-[#E8F2ED] border border-[#E1E5DF] rounded-[9px] text-[#15594B] font-medium min-h-[44px] min-w-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 title="بحث موسع في الموكلين"
               >
                 بحث
@@ -643,16 +643,16 @@ export function MatterListClient({
                       dismissClientPicker();
                     }
                   }}
-                  className="absolute top-full mt-1.5 start-0 z-30 w-72 max-w-[calc(100vw-2rem)] bg-white border border-[#D5DFE3] rounded-[6px] shadow-lg p-3 space-y-2 text-xs"
+                  className="absolute top-full mt-1.5 start-0 z-30 w-72 max-w-[calc(100vw-2rem)] bg-white border border-[#E1E5DF] rounded-[9px] shadow-lg p-3 space-y-2 text-xs"
                 >
-                  <div className="flex items-center justify-between pb-1 border-b border-[#E8EEF1]">
-                    <span className="font-semibold text-[#172A35]">اختيار موكل</span>
+                  <div className="flex items-center justify-between pb-1 border-b border-[#E8F2ED]">
+                    <span className="font-semibold text-[#182E2A]">اختيار موكل</span>
                     <button
                       type="button"
                       data-testid="close-client-picker-button"
                       aria-label="إغلاق اختيار الموكل"
                       onClick={dismissClientPicker}
-                      className="text-[#4D606A] hover:text-[#172A35] text-sm p-1 min-h-[44px] min-w-[44px] flex items-center justify-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="text-[#586B65] hover:text-[#182E2A] text-sm p-1 min-h-[44px] min-w-[44px] flex items-center justify-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     >
                       ✕
                     </button>
@@ -666,11 +666,11 @@ export function MatterListClient({
                     value={clientPickerQuery}
                     onChange={(e) => handleClientPickerQueryChange(e.target.value)}
                     placeholder="ابحث بالاسم أو الهاتف..."
-                    className="w-full px-2.5 py-1.5 border border-[#D5DFE3] rounded-[4px] text-base sm:text-xs text-[#172A35] min-h-[44px] focus:outline-none focus:ring-1 focus:ring-[#14566B]"
+                    className="w-full px-2.5 py-1.5 border border-[#E1E5DF] rounded-[9px] text-base sm:text-xs text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-1 focus:ring-[#15594B]"
                   />
 
                   {isSearchingClients ? (
-                    <div role="status" className="py-3 text-center text-[#4D606A]" data-testid="client-picker-loading">
+                    <div role="status" className="py-3 text-center text-[#586B65]" data-testid="client-picker-loading">
                       جارٍ البحث في الموكلين...
                     </div>
                   ) : clientSearchError ? (
@@ -678,9 +678,9 @@ export function MatterListClient({
                       {clientSearchError}
                     </div>
                   ) : clientsList.length === 0 ? (
-                    <div role="status" className="py-3 text-center text-[#4D606A]">لا يوجد موكلين مطابقين</div>
+                    <div role="status" className="py-3 text-center text-[#586B65]">لا يوجد موكلين مطابقين</div>
                   ) : (
-                    <div className="max-h-48 overflow-y-auto divide-y divide-[#E8EEF1] border border-[#E8EEF1] rounded-[4px]">
+                    <div className="max-h-48 overflow-y-auto divide-y divide-[#E8F2ED] border border-[#E8F2ED] rounded-[9px]">
                       <button
                         type="button"
                         data-testid="filter-client-option-all"
@@ -688,7 +688,7 @@ export function MatterListClient({
                           handleClientChange(undefined);
                           dismissClientPicker();
                         }}
-                        className="w-full text-right px-2.5 py-1.5 hover:bg-[#F4F6F7] text-[#172A35] font-medium flex items-center min-h-[44px]"
+                        className="w-full text-right px-2.5 py-1.5 hover:bg-[#F7F8F5] text-[#182E2A] font-medium flex items-center min-h-[44px]"
                       >
                         كل الموكلين
                       </button>
@@ -701,8 +701,8 @@ export function MatterListClient({
                             handleClientChange(cl);
                             dismissClientPicker();
                           }}
-                          className={`w-full text-right px-2.5 py-1.5 hover:bg-[#F4F6F7] flex items-center min-h-[44px] transition-colors ${
-                            selectedClientId === cl.id ? 'bg-[#E8EEF1] font-bold text-[#14566B]' : 'text-[#172A35]'
+                          className={`w-full text-right px-2.5 py-1.5 hover:bg-[#F7F8F5] flex items-center min-h-[44px] transition-colors ${
+                            selectedClientId === cl.id ? 'bg-[#E8F2ED] font-bold text-[#15594B]' : 'text-[#182E2A]'
                           }`}
                         >
                           {cl.name}
@@ -712,7 +712,7 @@ export function MatterListClient({
                   )}
 
                   {clientPickerTotalPages > 1 && (
-                    <div className="flex items-center justify-between pt-1 border-t border-[#E8EEF1] text-[11px] text-[#4D606A]">
+                    <div className="flex items-center justify-between pt-1 border-t border-[#E8F2ED] text-[11px] text-[#586B65]">
                       <span data-testid="filter-client-picker-page-info">
                         صفحة {clientPickerPage} من {clientPickerTotalPages} ({clientPickerTotalCount} موكل)
                       </span>
@@ -725,7 +725,7 @@ export function MatterListClient({
                             const p = clientPickerPage - 1;
                             void fetchClientOptions(clientPickerQuery, p, includesArchivedClients(view));
                           }}
-                          className="px-2.5 py-1 border border-[#D5DFE3] rounded disabled:opacity-40 min-h-[44px] min-w-[44px]"
+                          className="px-2.5 py-1 border border-[#E1E5DF] rounded disabled:opacity-40 min-h-[44px] min-w-[44px]"
                         >
                           السابق
                         </button>
@@ -737,7 +737,7 @@ export function MatterListClient({
                             const p = clientPickerPage + 1;
                             void fetchClientOptions(clientPickerQuery, p, includesArchivedClients(view));
                           }}
-                          className="px-2.5 py-1 border border-[#D5DFE3] rounded disabled:opacity-40 min-h-[44px] min-w-[44px]"
+                          className="px-2.5 py-1 border border-[#E1E5DF] rounded disabled:opacity-40 min-h-[44px] min-w-[44px]"
                         >
                           التالي
                         </button>
@@ -749,13 +749,13 @@ export function MatterListClient({
             </div>
 
             {/* Incomplete Data Toggle */}
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#172A35] py-1 px-2 rounded hover:bg-[#F4F6F7] min-h-[44px]">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#182E2A] py-1 px-2 rounded hover:bg-[#F7F8F5] min-h-[44px]">
               <input
                 type="checkbox"
                 data-testid="incomplete-data-checkbox"
                 checked={incompleteData}
                 onChange={(e) => handleIncompleteDataChange(e.target.checked)}
-                className="w-4 h-4 rounded text-[#14566B] focus:ring-[#14566B] border-[#D5DFE3]"
+                className="w-4 h-4 rounded text-[#15594B] focus:ring-[#15594B] border-[#E1E5DF]"
               />
               <span>بيانات غير مكتملة</span>
             </label>
@@ -788,7 +788,7 @@ export function MatterListClient({
               <button
                 type="button"
                 onClick={handleClearFilters}
-                className="px-4 py-2 bg-[#14566B] text-white text-sm font-medium rounded-[6px] min-h-[44px]"
+                className="px-4 py-2 bg-[#15594B] text-white text-sm font-medium rounded-[9px] min-h-[44px]"
               >
                 مسح الفلاتر وعرض الكل
               </button>
@@ -802,7 +802,7 @@ export function MatterListClient({
             action={
               <Link
                 href="/matters/new"
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#14566B] text-white text-sm font-medium rounded-[6px] min-h-[44px]"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15594B] text-white text-sm font-medium rounded-[9px] min-h-[44px]"
               >
                 <span>فتح ملف قضية جديد</span>
               </Link>
@@ -812,13 +812,13 @@ export function MatterListClient({
       ) : (
         <div className="space-y-4">
           {/* Desktop Table View */}
-          <div className="hidden md:block bg-white rounded-[6px] border border-[#D5DFE3] overflow-hidden shadow-xs">
+          <div className="hidden md:block bg-white rounded-[9px] border border-[#E1E5DF] overflow-hidden shadow-xs">
             <div className="overflow-x-auto">
               <table
                 data-testid="matters-table"
-                className="w-full text-right text-sm text-[#172A35] border-collapse"
+                className="w-full text-right text-sm text-[#182E2A] border-collapse"
               >
-                <thead className="bg-[#F4F6F7] text-xs font-semibold text-[#4D606A] border-b border-[#D5DFE3]">
+                <thead className="bg-[#F7F8F5] text-xs font-semibold text-[#586B65] border-b border-[#E1E5DF]">
                   <tr>
                     <th scope="col" className="px-4 py-3">كود الملف</th>
                     <th scope="col" className="px-4 py-3">عنوان الملف</th>
@@ -830,7 +830,7 @@ export function MatterListClient({
                     <th scope="col" className="px-4 py-3 text-center">الإجراءات</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E8EEF1]">
+                <tbody className="divide-y divide-[#E8F2ED]">
                   {matters.map((matter) => {
                     const primaryClient = matter.primaryClientName;
                     const otherClientCount = Math.max(0, matter.clientCount - 1);
@@ -842,16 +842,16 @@ export function MatterListClient({
                         className="hover:bg-[#F9FBFC] transition-colors"
                       >
                         <td className="px-4 py-3 font-semibold">
-                          <bdi dir="ltr" className="font-mono text-xs text-[#14566B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200 inline-block">
+                          <bdi dir="ltr" className="font-mono text-xs text-[#15594B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200 inline-block">
                             {matter.fileCode}
                           </bdi>
                         </td>
-                        <td className="px-4 py-3 font-semibold text-[#172A35] max-w-xs">
+                        <td className="px-4 py-3 font-semibold text-[#182E2A] max-w-xs">
                           <div className="flex flex-col items-start gap-1">
                             <Link
                               href={`/matters/${matter.id}`}
                               title={matter.title}
-                              className="truncate max-w-full block hover:text-[#14566B] hover:underline focus:outline-none focus:ring-1 focus:ring-[#14566B] rounded"
+                              className="truncate max-w-full block hover:text-[#15594B] hover:underline focus:outline-none focus:ring-1 focus:ring-[#15594B] rounded"
                             >
                               {matter.title}
                             </Link>
@@ -874,11 +874,11 @@ export function MatterListClient({
                         </td>
                         <td className="px-4 py-3 text-xs">
                           <div className="flex flex-col gap-0.5">
-                            <span className="font-medium text-[#172A35]">
+                            <span className="font-medium text-[#182E2A]">
                               {MATTER_KIND_LABELS[matter.kind]}
                             </span>
                             {matter.practiceAreaName && (
-                              <span className="text-[#4D606A]">
+                              <span className="text-[#586B65]">
                                 {matter.practiceAreaName}
                               </span>
                             )}
@@ -887,17 +887,17 @@ export function MatterListClient({
                         <td className="px-4 py-3 text-xs">
                           {primaryClient ? (
                             <div className="flex items-center gap-1.5">
-                              <span className="font-semibold text-[#172A35]">
+                              <span className="font-semibold text-[#182E2A]">
                                 {primaryClient}
                               </span>
                               {otherClientCount > 0 && (
-                                <span className="text-[10px] bg-slate-100 text-[#4D606A] px-1.5 py-0.5 rounded border border-slate-200">
+                                <span className="text-[10px] bg-slate-100 text-[#586B65] px-1.5 py-0.5 rounded border border-slate-200">
                                   +{otherClientCount}
                                 </span>
                               )}
                             </div>
                           ) : (
-                            <span className="text-[#4D606A] italic">بدون موكل (مسودة)</span>
+                            <span className="text-[#586B65] italic">بدون موكل (مسودة)</span>
                           )}
                         </td>
                         <td className="px-4 py-3">
@@ -920,21 +920,21 @@ export function MatterListClient({
                         </td>
                         <td className="px-4 py-3 text-xs">
                           {matter.paperLocationName ? (
-                            <span className="text-[#172A35]">{matter.paperLocationName}</span>
+                            <span className="text-[#182E2A]">{matter.paperLocationName}</span>
                           ) : (
                             <span className="text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 inline-flex items-center gap-1">
                               <span>غير محدد</span>
                             </span>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-xs text-[#4D606A]">
+                        <td className="px-4 py-3 text-xs text-[#586B65]">
                           {formatCairoDateOnly(matter.openingDate)}
                         </td>
                         <td className="px-4 py-3 text-center">
                           <Link
                             href={`/matters/${matter.id}`}
                             data-testid={`view-matter-${matter.id}`}
-                            className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-semibold text-[#14566B] hover:bg-[#E8EEF1] rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px]"
+                            className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-semibold text-[#15594B] hover:bg-[#E8F2ED] rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px]"
                           >
                             عرض الملف
                           </Link>
@@ -956,17 +956,17 @@ export function MatterListClient({
                 <div
                   key={matter.id}
                   data-testid={`matter-card-${matter.id}`}
-                  className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-3"
+                  className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-3"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
-                      <bdi dir="ltr" className="font-mono text-xs text-[#14566B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200 inline-block font-bold">
+                      <bdi dir="ltr" className="font-mono text-xs text-[#15594B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200 inline-block font-bold">
                         {matter.fileCode}
                       </bdi>
-                      <h2 className="text-base font-bold text-[#172A35] leading-snug break-words">
+                      <h2 className="text-base font-bold text-[#182E2A] leading-snug break-words">
                         <Link
                           href={`/matters/${matter.id}`}
-                          className="hover:text-[#14566B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#14566B]"
+                          className="hover:text-[#15594B] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#15594B]"
                         >
                           {matter.title}
                         </Link>
@@ -1005,17 +1005,17 @@ export function MatterListClient({
                     )}
                   </div>
 
-                  <div className="text-xs text-[#4D606A] space-y-1.5 pt-2 border-t border-[#E8EEF1]">
+                  <div className="text-xs text-[#586B65] space-y-1.5 pt-2 border-t border-[#E8F2ED]">
                     <div className="flex justify-between items-center">
                       <span className="font-medium">الموكل:</span>
-                      <span className="font-semibold text-[#172A35]">
+                      <span className="font-semibold text-[#182E2A]">
                         {primaryClient ? primaryClient : '— (مسودة)'}
                       </span>
                     </div>
 
                     <div className="flex justify-between items-center">
                       <span className="font-medium">النوع:</span>
-                      <span className="text-[#172A35]">
+                      <span className="text-[#182E2A]">
                         {MATTER_KIND_LABELS[matter.kind]}
                         {matter.practiceAreaName ? ` — ${matter.practiceAreaName}` : ''}
                       </span>
@@ -1036,7 +1036,7 @@ export function MatterListClient({
                   <div className="pt-2">
                     <Link
                       href={`/matters/${matter.id}`}
-                      className="w-full flex items-center justify-center px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#D5DFE3] min-h-[44px]"
+                      className="w-full flex items-center justify-center px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#E1E5DF] min-h-[44px]"
                     >
                       عرض ملف القضية الكامل
                     </Link>
@@ -1050,21 +1050,21 @@ export function MatterListClient({
           {totalPages > 1 && (
             <div
               data-testid="pagination-controls"
-              className="flex items-center justify-between bg-white px-4 py-3 rounded-[6px] border border-[#D5DFE3] text-sm"
+              className="flex items-center justify-between bg-white px-4 py-3 rounded-[9px] border border-[#E1E5DF] text-sm"
             >
               <button
                 type="button"
                 data-testid="prev-page-button"
                 onClick={() => handlePageChange(page - 1)}
                 disabled={page <= 1}
-                className="px-3 py-1.5 text-xs font-medium rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px]"
+                className="px-3 py-1.5 text-xs font-medium rounded-[9px] border border-[#E1E5DF] text-[#182E2A] hover:bg-[#E8F2ED] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px]"
               >
                 السابق
               </button>
 
-              <span className="text-xs text-[#4D606A]">
-                صفحة <span className="font-bold text-[#172A35]">{page}</span> من{' '}
-                <span className="font-bold text-[#172A35]">{totalPages}</span>
+              <span className="text-xs text-[#586B65]">
+                صفحة <span className="font-bold text-[#182E2A]">{page}</span> من{' '}
+                <span className="font-bold text-[#182E2A]">{totalPages}</span>
               </span>
 
               <button
@@ -1072,7 +1072,7 @@ export function MatterListClient({
                 data-testid="next-page-button"
                 onClick={() => handlePageChange(page + 1)}
                 disabled={page >= totalPages}
-                className="px-3 py-1.5 text-xs font-medium rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px]"
+                className="px-3 py-1.5 text-xs font-medium rounded-[9px] border border-[#E1E5DF] text-[#182E2A] hover:bg-[#E8F2ED] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px]"
               >
                 التالي
               </button>

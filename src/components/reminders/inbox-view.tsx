@@ -50,7 +50,7 @@ const WORKER_STATUS_META: Record<
 > = {
   HEALTHY: {
     label: 'يعمل بصورة طبيعية',
-    badgeClass: 'bg-emerald-50 text-[#176449] border-emerald-300',
+    badgeClass: 'bg-emerald-50 text-[#206452] border-emerald-300',
     summary: 'عامل التذكيرات متصل ويُحدّث صندوق التنبيهات دورياً.',
   },
   FAILED: {
@@ -60,17 +60,17 @@ const WORKER_STATUS_META: Record<
   },
   RESTORE_MODE: {
     label: 'وضع الاستعادة (الإرسال معطّل)',
-    badgeClass: 'bg-[#FFF7E6] text-[#7A4A00] border-[#E0B46A]',
+    badgeClass: 'bg-[#FBF3DF] text-[#805C24] border-[#EACA88]',
     summary: 'نظام التذكيرات متوقف مؤقتاً في وضع الاستعادة لحين المراجعة اليدوية.',
   },
   STALE: {
     label: 'تأخر التحديث',
-    badgeClass: 'bg-[#FFF7E6] text-[#7A4A00] border-[#E0B46A]',
+    badgeClass: 'bg-[#FBF3DF] text-[#805C24] border-[#EACA88]',
     summary: 'لم يُسجّل عامل التذكيرات نبضة حديثة خلال الدقائق الأخيرة.',
   },
   NOT_STARTED: {
     label: 'لم يبدأ التشغيل بعد',
-    badgeClass: 'bg-[#F8FAFB] text-[#4D606A] border-[#D5DFE3]',
+    badgeClass: 'bg-[#F7F8F5] text-[#586B65] border-[#E1E5DF]',
     summary: 'لم يُرصد تشغيل عامل التذكيرات حتى الآن؛ ستظهر التنبيهات بعد تشغيله.',
   },
 };
@@ -423,7 +423,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
   if (!overview && isRefreshing) {
     return (
       <div className="space-y-6" data-testid="inbox-view">
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-8">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-8">
           <LoadingIndicator label="جارٍ تحميل صندوق التنبيهات..." />
         </div>
       </div>
@@ -454,31 +454,31 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
   return (
     <div className="space-y-6 max-w-[1200px] mx-auto min-w-0 w-full" data-testid="inbox-view">
       {/* Operational Header */}
-      <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 space-y-4 shadow-xs min-w-0">
+      <section className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 space-y-4 shadow-xs min-w-0">
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="text-2xl font-bold text-[#172A35] [overflow-wrap:anywhere]">
+              <h1 className="text-2xl font-bold text-[#182E2A] [overflow-wrap:anywhere]">
                 صندوق التنبيهات
               </h1>
               <span
                 data-testid="worker-health-badge"
-                className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-[4px] border max-w-full [overflow-wrap:anywhere] ${workerMeta.badgeClass}`}
+                className={`inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-1 rounded-[9px] border max-w-full [overflow-wrap:anywhere] ${workerMeta.badgeClass}`}
               >
                 <IconBell className="w-3.5 h-3.5 shrink-0" />
                 <span>حالة العامل: {workerMeta.label}</span>
               </span>
             </div>
-            <p className="text-sm text-[#4D606A] [overflow-wrap:anywhere]">
+            <p className="text-sm text-[#586B65] [overflow-wrap:anywhere]">
               متابعة تنبيهات الجلسات والمواعيد القانونية المؤكدة والمهام داخل التطبيق بتوقيت القاهرة
             </p>
             <p
-              className="text-xs text-[#4D606A] [overflow-wrap:anywhere]"
+              className="text-xs text-[#586B65] [overflow-wrap:anywhere]"
               data-testid="inbox-last-refresh"
               data-refreshed-at={overview.workerHealth.lastRefreshedAt}
             >
               آخر تحديث للقائمة:{' '}
-              <strong className="text-[#172A35]">
+              <strong className="text-[#182E2A]">
                 {formatCairoInstantArabic(overview.workerHealth.lastRefreshedAt)}
               </strong>
             </p>
@@ -490,14 +490,14 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
               data-testid="inbox-refresh-button"
               onClick={() => void refreshInbox()}
               disabled={isRefreshing}
-              className="min-h-[44px] min-w-[44px] px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white rounded-[6px] text-sm font-semibold inline-flex items-center gap-2 transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+              className="min-h-[44px] min-w-[44px] px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white rounded-[9px] text-sm font-semibold inline-flex items-center gap-2 transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
             >
               <IconRefresh className={`w-4 h-4 shrink-0 ${isRefreshing ? 'animate-spin motion-reduce:animate-none' : ''}`} />
               <span>{isRefreshing ? 'جارٍ التحديث...' : 'تحديث الصندوق'}</span>
             </button>
             <Link
               href="/today"
-              className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] rounded-[6px] text-sm font-medium inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] rounded-[9px] text-sm font-medium inline-flex items-center gap-1.5 transition-colors"
             >
               <span>العودة إلى اليوم</span>
             </Link>
@@ -509,7 +509,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
           <div
             role="alert"
             data-testid="inbox-refresh-error"
-            className="p-3.5 bg-red-50 border border-red-300 text-[#A4262C] rounded-[6px] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+            className="p-3.5 bg-red-50 border border-red-300 text-[#A4262C] rounded-[9px] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
             <div className="flex items-start gap-2 text-sm font-medium min-w-0">
               <IconWarning className="w-4 h-4 shrink-0 mt-0.5" />
@@ -520,7 +520,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
               data-testid="inbox-error-retry-button"
               onClick={() => void refreshInbox()}
               disabled={isRefreshing}
-              className="min-h-[44px] px-4 py-2 bg-[#A4262C] hover:bg-[#861F24] text-white text-xs font-bold rounded-[6px] shrink-0 transition-colors"
+              className="min-h-[44px] px-4 py-2 bg-[#A4262C] hover:bg-[#861F24] text-white text-xs font-bold rounded-[9px] shrink-0 transition-colors"
             >
               إعادة المحاولة
             </button>
@@ -531,7 +531,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
         <div
           role="note"
           data-testid="inbox-delivery-limit-notice"
-          className="p-3.5 bg-[#E9F2F5] border border-[#C2D9E2] text-[#14566B] rounded-[6px] text-xs sm:text-sm leading-relaxed flex items-start gap-2.5"
+          className="p-3.5 bg-[#E8F2ED] border border-[#206452/20] text-[#15594B] rounded-[9px] text-xs sm:text-sm leading-relaxed flex items-start gap-2.5"
         >
           <IconWarning className="w-4 h-4 shrink-0 mt-0.5" />
           <p className="[overflow-wrap:anywhere]">{overview.deliveryLimitsNotice}</p>
@@ -544,23 +544,23 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
         aria-label="حالة عامل التذكيرات والإحصاءات"
         className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 min-w-0"
       >
-        <div className="sm:col-span-2 lg:col-span-2 bg-white border border-[#D5DFE3] rounded-[6px] p-4 space-y-2 shadow-xs min-w-0">
+        <div className="sm:col-span-2 lg:col-span-2 bg-white border border-[#E1E5DF] rounded-[9px] p-4 space-y-2 shadow-xs min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-[#172A35]">نبض عامل التذكيرات</h2>
+            <h2 className="text-sm font-bold text-[#182E2A]">نبض عامل التذكيرات</h2>
             <span className={`text-xs font-bold px-2 py-0.5 rounded border max-w-full [overflow-wrap:anywhere] ${workerMeta.badgeClass}`}>
               {workerMeta.label}
             </span>
           </div>
-          <p className="text-xs text-[#4D606A] leading-relaxed [overflow-wrap:anywhere]">
+          <p className="text-xs text-[#586B65] leading-relaxed [overflow-wrap:anywhere]">
             {workerMeta.summary}
           </p>
-          <div className="text-xs text-[#4D606A] space-y-1 pt-1 border-t border-[#E5ECEE]">
+          <div className="text-xs text-[#586B65] space-y-1 pt-1 border-t border-[#E1E5DF]">
             <div data-testid="worker-last-poll" className="[overflow-wrap:anywhere]">
-              آخر فحص: <strong className="text-[#172A35]">{formatCairoInstantArabic(overview.workerHealth.lastPollAt)}</strong>
+              آخر فحص: <strong className="text-[#182E2A]">{formatCairoInstantArabic(overview.workerHealth.lastPollAt)}</strong>
             </div>
             <div data-testid="worker-last-success" className="[overflow-wrap:anywhere]">
               آخر تشغيل ناجح:{' '}
-              <strong className="text-[#172A35]">
+              <strong className="text-[#182E2A]">
                 {formatCairoInstantArabic(overview.workerHealth.lastSuccessAt)}
               </strong>
             </div>
@@ -572,28 +572,28 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
           </div>
         </div>
 
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex flex-col justify-between shadow-xs min-w-0">
-          <span className="text-xs font-semibold text-[#4D606A]">تنبيهات غير مقروءة</span>
-          <strong className="text-2xl font-bold text-[#14566B] mt-2" data-testid="inbox-unread-count">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex flex-col justify-between shadow-xs min-w-0">
+          <span className="text-xs font-semibold text-[#586B65]">تنبيهات غير مقروءة</span>
+          <strong className="text-2xl font-bold text-[#15594B] mt-2" data-testid="inbox-unread-count">
             {overview.unreadCount}
           </strong>
-          <span className="text-xs text-[#4D606A] mt-1">متاحة داخل الصندوق</span>
+          <span className="text-xs text-[#586B65] mt-1">متاحة داخل الصندوق</span>
         </div>
 
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex flex-col justify-between shadow-xs min-w-0">
-          <span className="text-xs font-semibold text-[#4D606A]">فائتة / متعثرة</span>
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex flex-col justify-between shadow-xs min-w-0">
+          <span className="text-xs font-semibold text-[#586B65]">فائتة / متعثرة</span>
           <div className="flex flex-wrap items-baseline gap-2 sm:gap-3 mt-2">
-            <strong className="text-2xl font-bold text-[#7A4A00]" data-testid="inbox-overdue-count">
+            <strong className="text-2xl font-bold text-[#805C24]" data-testid="inbox-overdue-count">
               {overview.overdueCount}
             </strong>
-            <span className="text-xs text-[#4D606A]">متأخرة</span>
-            <span aria-hidden="true" className="text-[#D5DFE3]">•</span>
+            <span className="text-xs text-[#586B65]">متأخرة</span>
+            <span aria-hidden="true" className="text-[#E1E5DF]">•</span>
             <strong className="text-2xl font-bold text-[#A4262C]" data-testid="inbox-failed-count">
               {overview.failedCount}
             </strong>
-            <span className="text-xs text-[#4D606A]">فشل نهائي</span>
+            <span className="text-xs text-[#586B65]">فشل نهائي</span>
           </div>
-          <span className="text-xs text-[#4D606A] mt-1">تحتاج متابعة أو إعادة تشغيل</span>
+          <span className="text-xs text-[#586B65] mt-1">تحتاج متابعة أو إعادة تشغيل</span>
         </div>
       </section>
 
@@ -601,7 +601,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
         <div
           role="status"
           data-testid="inbox-action-notice"
-          className="p-3 bg-emerald-50 border border-emerald-200 text-[#176449] rounded-[6px] text-sm font-medium"
+          className="p-3 bg-emerald-50 border border-emerald-200 text-[#206452] rounded-[9px] text-sm font-medium"
         >
           {actionNotice}
         </div>
@@ -612,7 +612,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
           tabIndex={-1}
           role="alert"
           data-testid="inbox-action-error"
-          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
         >
           {actionError}
         </div>
@@ -623,7 +623,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
         <section
           data-testid="inbox-failed-jobs-section"
           aria-labelledby="failed-jobs-heading"
-          className="bg-white border border-red-300 rounded-[6px] overflow-hidden shadow-xs"
+          className="bg-white border border-red-300 rounded-[9px] overflow-hidden shadow-xs"
         >
           <div className="p-4 bg-red-50 border-b border-red-200 flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -640,7 +640,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
             </span>
           </div>
 
-          <div className="divide-y divide-[#E5ECEE]">
+          <div className="divide-y divide-[#E1E5DF]">
             {overview.failedJobs.map((job) => (
               <article
                 key={job.id}
@@ -652,13 +652,13 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                     <span className="text-xs font-bold px-2 py-0.5 rounded border bg-red-50 text-[#A4262C] border-red-300">
                       فشل نهائي ({job.attemptCount}/{job.maxAttempts})
                     </span>
-                    <span className="text-sm font-bold text-[#172A35] [overflow-wrap:anywhere]">
+                    <span className="text-sm font-bold text-[#182E2A] [overflow-wrap:anywhere]">
                       {job.sourceLabel}
                     </span>
                     {job.matterFileCode && (
                       <bdi
                         dir="ltr"
-                        className="text-xs font-mono text-[#14566B] bg-[#E9F2F5] px-2 py-0.5 rounded border border-[#C2D9E2] [overflow-wrap:anywhere]"
+                        className="text-xs font-mono text-[#15594B] bg-[#E8F2ED] px-2 py-0.5 rounded border border-[#206452/20] [overflow-wrap:anywhere]"
                       >
                         {job.matterFileCode}
                       </bdi>
@@ -670,7 +670,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                   >
                     السبب: {job.lastError}
                   </p>
-                  <p className="text-xs text-[#4D606A] [overflow-wrap:anywhere]">
+                  <p className="text-xs text-[#586B65] [overflow-wrap:anywhere]">
                     موعد التنبيه المجدول: {formatCairoInstantArabic(job.scheduledAt)}
                   </p>
                 </div>
@@ -681,7 +681,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                     data-testid={`retry-failed-job-${job.id}`}
                     disabled={Boolean(retryingJobId)}
                     onClick={() => handleRetryFailedJob(job)}
-                    className="min-h-[44px] px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-xs font-bold rounded-[6px] inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                    className="min-h-[44px] px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-xs font-bold rounded-[9px] inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                   >
                     <IconRefresh className="w-4 h-4" />
                     <span>
@@ -691,9 +691,9 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                   {job.targetHref && (
                     <Link
                       href={job.targetHref}
-                      className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-xs font-medium rounded-[6px] inline-flex items-center gap-1.5 transition-colors"
+                      className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-xs font-medium rounded-[9px] inline-flex items-center gap-1.5 transition-colors"
                     >
-                      <IconFolder className="w-4 h-4 text-[#4D606A]" />
+                      <IconFolder className="w-4 h-4 text-[#586B65]" />
                       <span>فتح المصدر</span>
                     </Link>
                   )}
@@ -708,15 +708,15 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
       <section
         data-testid="inbox-items-section"
         aria-labelledby="inbox-items-heading"
-        className="bg-white border border-[#D5DFE3] rounded-[6px] overflow-hidden shadow-xs"
+        className="bg-white border border-[#E1E5DF] rounded-[9px] overflow-hidden shadow-xs"
       >
-        <div className="p-4 border-b border-[#D5DFE3] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="p-4 border-b border-[#E1E5DF] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <IconBell className="w-5 h-5 text-[#14566B]" />
+            <IconBell className="w-5 h-5 text-[#15594B]" />
             <h2
               id="inbox-items-heading"
               data-testid="inbox-items-heading"
-              className="text-lg font-bold text-[#172A35]"
+              className="text-lg font-bold text-[#182E2A]"
             >
               التنبيهات الواردة ({filteredItems.length})
             </h2>
@@ -728,10 +728,10 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
               data-testid="inbox-filter-all"
               aria-pressed={filter === 'all'}
               onClick={() => setFilter('all')}
-              className={`min-h-[44px] px-3 py-1.5 rounded-[6px] text-xs font-bold border transition-colors ${
+              className={`min-h-[44px] px-3 py-1.5 rounded-[9px] text-xs font-bold border transition-colors ${
                 filter === 'all'
-                  ? 'bg-[#14566B] text-white border-[#14566B]'
-                  : 'bg-white text-[#4D606A] border-[#D5DFE3] hover:bg-[#F4F6F7]'
+                  ? 'bg-[#15594B] text-white border-[#15594B]'
+                  : 'bg-white text-[#586B65] border-[#E1E5DF] hover:bg-[#F7F8F5]'
               }`}
             >
               الكل ({overview.items.length})
@@ -741,10 +741,10 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
               data-testid="inbox-filter-unread"
               aria-pressed={filter === 'unread'}
               onClick={() => setFilter('unread')}
-              className={`min-h-[44px] px-3 py-1.5 rounded-[6px] text-xs font-bold border transition-colors ${
+              className={`min-h-[44px] px-3 py-1.5 rounded-[9px] text-xs font-bold border transition-colors ${
                 filter === 'unread'
-                  ? 'bg-[#14566B] text-white border-[#14566B]'
-                  : 'bg-white text-[#4D606A] border-[#D5DFE3] hover:bg-[#F4F6F7]'
+                  ? 'bg-[#15594B] text-white border-[#15594B]'
+                  : 'bg-white text-[#586B65] border-[#E1E5DF] hover:bg-[#F7F8F5]'
               }`}
             >
               غير مقروءة ({overview.unreadCount})
@@ -754,10 +754,10 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
               data-testid="inbox-filter-overdue"
               aria-pressed={filter === 'overdue'}
               onClick={() => setFilter('overdue')}
-              className={`min-h-[44px] px-3 py-1.5 rounded-[6px] text-xs font-bold border transition-colors ${
+              className={`min-h-[44px] px-3 py-1.5 rounded-[9px] text-xs font-bold border transition-colors ${
                 filter === 'overdue'
-                  ? 'bg-[#14566B] text-white border-[#14566B]'
-                  : 'bg-white text-[#4D606A] border-[#D5DFE3] hover:bg-[#F4F6F7]'
+                  ? 'bg-[#15594B] text-white border-[#15594B]'
+                  : 'bg-white text-[#586B65] border-[#E1E5DF] hover:bg-[#F7F8F5]'
               }`}
             >
               متأخرة / فائتة ({overview.overdueCount})
@@ -774,36 +774,36 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
             />
           </div>
         ) : (
-          <div className="divide-y divide-[#D5DFE3]">
+          <div className="divide-y divide-[#E1E5DF]">
             {filteredItems.map((item) => (
               <article
                 key={item.id}
                 data-testid={`inbox-item-${item.id}`}
                 className={`p-5 transition-colors flex flex-col lg:flex-row lg:items-start justify-between gap-4 min-w-0 ${
-                  item.isRead ? 'bg-white' : 'bg-[#FAFBFD]'
+                  item.isRead ? 'bg-white' : 'bg-[#F7F8F5]'
                 }`}
               >
                 <div className="space-y-2 flex-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span
                       data-testid={`inbox-read-badge-${item.id}`}
-                      className={`text-xs font-bold px-2.5 py-0.5 rounded-[4px] border ${
+                      className={`text-xs font-bold px-2.5 py-0.5 rounded-[9px] border ${
                         item.isRead
-                          ? 'bg-[#F4F6F7] text-[#4D606A] border-[#D5DFE3]'
-                          : 'bg-[#E9F2F5] text-[#14566B] border-[#C2D9E2]'
+                          ? 'bg-[#F7F8F5] text-[#586B65] border-[#E1E5DF]'
+                          : 'bg-[#E8F2ED] text-[#15594B] border-[#206452/20]'
                       }`}
                     >
                       {item.isRead ? 'مقروء' : 'غير مقروء • متاح بالصندوق'}
                     </span>
 
-                    <span className="text-xs font-medium px-2 py-0.5 rounded-[4px] bg-[#F8FAFB] text-[#4D606A] border border-[#D5DFE3]">
+                    <span className="text-xs font-medium px-2 py-0.5 rounded-[9px] bg-[#F7F8F5] text-[#586B65] border border-[#E1E5DF]">
                       {SOURCE_TYPE_LABELS[item.sourceType] ?? item.sourceType}
                     </span>
 
                     {item.isOverdue && (
                       <span
                         data-testid={`inbox-overdue-badge-${item.id}`}
-                        className="text-xs font-bold px-2 py-0.5 rounded-[4px] border bg-red-50 text-[#A4262C] border-red-300"
+                        className="text-xs font-bold px-2 py-0.5 rounded-[9px] border bg-red-50 text-[#A4262C] border-red-300"
                       >
                         متأخر عن الموعد
                       </span>
@@ -812,7 +812,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                     {item.isMissed && !item.isOverdue && (
                       <span
                         data-testid={`inbox-missed-badge-${item.id}`}
-                        className="text-xs font-bold px-2 py-0.5 rounded-[4px] border bg-[#FFF7E6] text-[#7A4A00] border-[#E0B46A]"
+                        className="text-xs font-bold px-2 py-0.5 rounded-[9px] border bg-[#FBF3DF] text-[#805C24] border-[#EACA88]"
                       >
                         تنبيه فائت أثناء التوقف
                       </span>
@@ -821,24 +821,24 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                     {item.matterFileCode && (
                       <bdi
                         dir="ltr"
-                        className="text-xs font-mono font-semibold text-[#14566B] bg-[#E9F2F5] px-2 py-0.5 rounded-[4px] border border-[#C2D9E2]"
+                        className="text-xs font-mono font-semibold text-[#15594B] bg-[#E8F2ED] px-2 py-0.5 rounded-[9px] border border-[#206452/20]"
                       >
                         {item.matterFileCode}
                       </bdi>
                     )}
                   </div>
 
-                  <h3 className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">
+                  <h3 className="text-base font-bold text-[#182E2A] [overflow-wrap:anywhere]">
                     {item.title}
                   </h3>
-                  <p className="text-sm text-[#4D606A] leading-relaxed [overflow-wrap:anywhere]">
+                  <p className="text-sm text-[#586B65] leading-relaxed [overflow-wrap:anywhere]">
                     {item.body}
                   </p>
 
-                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#4D606A] pt-1">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#586B65] pt-1">
                     {item.eventDate && (
                       <span className="inline-flex items-center gap-1">
-                        <IconClock className="w-3.5 h-3.5 text-[#14566B]" />
+                        <IconClock className="w-3.5 h-3.5 text-[#15594B]" />
                         <span>
                           تاريخ الواقعة: {formatCairoDateArabic(item.eventDate)} ({item.eventTime ? renderArabicTimeLabel(item.timeLabel) : item.timeLabel})
                         </span>
@@ -846,14 +846,14 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                     )}
                     <span>
                       {item.deliveredAt ? 'وقت التسليم بالصندوق:' : 'الموعد المجدول للتنبيه:'}{' '}
-                      <strong className="text-[#172A35]">
+                      <strong className="text-[#182E2A]">
                         {formatCairoInstantArabic(item.deliveredAt ?? item.scheduledAt)}
                       </strong>
                     </span>
                     {item.readAt && (
                       <span>
                         تاريخ القراءة:{' '}
-                        <strong className="text-[#172A35]">
+                        <strong className="text-[#182E2A]">
                           {formatCairoInstantArabic(item.readAt)}
                         </strong>
                       </span>
@@ -868,7 +868,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                       data-testid={`mark-reminder-read-${item.id}`}
                       disabled={Boolean(markingId)}
                       onClick={() => handleMarkRead(item)}
-                      className="min-h-[44px] px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-xs font-bold rounded-[6px] inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                      className="min-h-[44px] px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-xs font-bold rounded-[9px] inline-flex items-center gap-1.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                     >
                       <IconCheck className="w-4 h-4" />
                       <span>
@@ -879,9 +879,9 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                   {item.targetHref && (
                     <Link
                       href={item.targetHref}
-                      className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-xs font-medium rounded-[6px] inline-flex items-center gap-1.5 transition-colors"
+                      className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-xs font-medium rounded-[9px] inline-flex items-center gap-1.5 transition-colors"
                     >
-                      <IconFolder className="w-4 h-4 text-[#4D606A]" />
+                      <IconFolder className="w-4 h-4 text-[#586B65]" />
                       <span>فتح المصدر</span>
                     </Link>
                   )}
@@ -896,21 +896,21 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
       <section
         data-testid="inbox-rules-section"
         aria-labelledby="reminder-rules-heading"
-        className="bg-white border border-[#D5DFE3] rounded-[6px] overflow-hidden shadow-xs"
+        className="bg-white border border-[#E1E5DF] rounded-[9px] overflow-hidden shadow-xs"
       >
-        <div className="p-4 border-b border-[#D5DFE3] flex flex-wrap items-center justify-between gap-2">
+        <div className="p-4 border-b border-[#E1E5DF] flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <IconSettings className="w-5 h-5 text-[#14566B]" />
-            <h2 id="reminder-rules-heading" className="text-base font-bold text-[#172A35]">
+            <IconSettings className="w-5 h-5 text-[#15594B]" />
+            <h2 id="reminder-rules-heading" className="text-base font-bold text-[#182E2A]">
               سياسات مواعيد التذكير (توقيت القاهرة)
             </h2>
           </div>
-          <span className="text-xs text-[#4D606A]">
+          <span className="text-xs text-[#586B65]">
             التذكير يحدد وقت التنبيه فقط ولا يغير وقت الجلسة المجدول
           </span>
         </div>
 
-        <div className="divide-y divide-[#E5ECEE]">
+        <div className="divide-y divide-[#E1E5DF]">
           {overview.rules.map((rule) => {
             const draft = ruleDrafts[rule.id] ?? {
               dayOffset: String(rule.dayOffset),
@@ -924,16 +924,16 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                 className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
               >
                 <div className="space-y-0.5 min-w-0">
-                  <div className="text-sm font-bold text-[#172A35]">
+                  <div className="text-sm font-bold text-[#182E2A]">
                     {RULE_EVENT_LABELS[rule.eventType]}
                   </div>
-                  <div className="text-xs text-[#4D606A]">
+                  <div className="text-xs text-[#586B65]">
                     القناة: إشعار داخل التطبيق • الإصدار {rule.version}
                   </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
-                  <label className="flex items-center gap-1.5 text-xs font-medium text-[#172A35]">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-[#182E2A]">
                     <span>قبل الموعد بـ</span>
                     <input
                       type="text"
@@ -949,13 +949,13 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                           },
                         }))
                       }
-                      className="w-20 min-h-[44px] px-2 py-1 border border-[#D5DFE3] rounded-[4px] text-sm text-[#172A35] bg-white"
+                      className="w-20 min-h-[44px] px-2 py-1 border border-[#E1E5DF] rounded-[9px] text-sm text-[#182E2A] bg-white"
                       aria-label={`عدد الأيام قبل الموعد (${RULE_EVENT_LABELS[rule.eventType]})`}
                     />
                     <span>يوم</span>
                   </label>
 
-                  <label className="flex items-center gap-1.5 text-xs font-medium text-[#172A35]">
+                  <label className="flex items-center gap-1.5 text-xs font-medium text-[#182E2A]">
                     <span>الساعة</span>
                     <input
                       type="time"
@@ -970,12 +970,12 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                           },
                         }))
                       }
-                      className="min-h-[44px] px-2 py-1 border border-[#D5DFE3] rounded-[4px] text-sm text-[#172A35] bg-white"
+                      className="min-h-[44px] px-2 py-1 border border-[#E1E5DF] rounded-[9px] text-sm text-[#182E2A] bg-white"
                       aria-label={`ساعة التذكير (${RULE_EVENT_LABELS[rule.eventType]})`}
                     />
                   </label>
 
-                  <label className="inline-flex items-center gap-2 min-h-[44px] px-1 text-xs font-semibold text-[#172A35] cursor-pointer">
+                  <label className="inline-flex items-center gap-2 min-h-[44px] px-1 text-xs font-semibold text-[#182E2A] cursor-pointer">
                     <input
                       type="checkbox"
                       checked={draft.enabled}
@@ -988,7 +988,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                           },
                         }))
                       }
-                      className="w-4 h-4 accent-[#14566B]"
+                      className="w-4 h-4 accent-[#15594B]"
                     />
                     <span>مفعّلة</span>
                   </label>
@@ -1003,7 +1003,7 @@ export function InboxView({ initialOverview, initialError }: InboxViewProps) {
                         draft.enabled === rule.enabled)
                     }
                     onClick={() => handleSaveRule(rule)}
-                    className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#E9F2F5] text-[#14566B] border border-[#14566B] rounded-[6px] text-xs font-bold transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                    className="min-h-[44px] px-3.5 py-2 bg-white hover:bg-[#E8F2ED] text-[#15594B] border border-[#15594B] rounded-[9px] text-xs font-bold transition-colors disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                   >
                     {savingRuleId === rule.id ? 'جارٍ الحفظ...' : 'حفظ السياسة'}
                   </button>

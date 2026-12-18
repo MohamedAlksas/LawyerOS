@@ -61,7 +61,7 @@ export default async function PartyEditPage({ params }: PartyEditPageProps) {
             action={
               <Link
                 href="/parties"
-                className="px-4 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] flex items-center justify-center"
+                className="px-4 py-2 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] min-h-[44px] flex items-center justify-center"
               >
                 العودة لدليل الأطراف
               </Link>
@@ -85,7 +85,7 @@ export default async function PartyEditPage({ params }: PartyEditPageProps) {
           action={
             <Link
               href={`/parties/${party.id}`}
-              className="px-4 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] flex items-center justify-center"
+              className="px-4 py-2 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] min-h-[44px] flex items-center justify-center"
             >
               العودة لصفحة الطرف
             </Link>
@@ -98,22 +98,22 @@ export default async function PartyEditPage({ params }: PartyEditPageProps) {
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       {/* Header & Breadcrumb */}
-      <div className="space-y-1 pb-4 border-b border-[#D5DFE3]">
-        <nav aria-label="مسار التصفح" className="text-xs text-[#4D606A] flex items-center gap-1.5">
-          <Link href="/parties" className="hover:text-[#14566B] hover:underline">
+      <div className="space-y-1 pb-4 border-b border-[#E1E5DF]">
+        <nav aria-label="مسار التصفح" className="text-xs text-[#586B65] flex items-center gap-1.5">
+          <Link href="/parties" className="hover:text-[#15594B] hover:underline">
             دليل الأطراف
           </Link>
           <span aria-hidden="true">/</span>
-          <Link href={`/parties/${party.id}`} className="hover:text-[#14566B] hover:underline">
+          <Link href={`/parties/${party.id}`} className="hover:text-[#15594B] hover:underline">
             {party.name}
           </Link>
           <span aria-hidden="true">/</span>
-          <span className="text-[#172A35] font-medium">تعديل البيانات</span>
+          <span className="text-[#182E2A] font-medium">تعديل البيانات</span>
         </nav>
-        <h1 className="text-2xl font-bold text-[#172A35] tracking-tight">
+        <h1 className="text-2xl font-bold text-[#182E2A] tracking-tight">
           تعديل بيانات: {party.name}
         </h1>
-        <p className="text-sm text-[#4D606A]">
+        <p className="text-sm text-[#586B65]">
           تحديث معلومات الاتصال، أو العنوان، أو الملاحظات مع الحماية ضد التضارب المتزامن
         </p>
       </div>

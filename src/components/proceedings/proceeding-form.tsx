@@ -622,23 +622,23 @@ export function ProceedingForm({
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       {/* Header */}
-      <div className="pb-4 border-b border-[#D5DFE3]">
-        <nav aria-label="مسار التنقل" className="text-xs text-[#4D606A] mb-1">
-          <Link href="/matters" className="hover:text-[#14566B] hover:underline">
+      <div className="pb-4 border-b border-[#E1E5DF]">
+        <nav aria-label="مسار التنقل" className="text-xs text-[#586B65] mb-1">
+          <Link href="/matters" className="hover:text-[#15594B] hover:underline">
             ملفات القضايا
           </Link>
           <span aria-hidden="true" className="mx-1.5">/</span>
-          <Link href={`/matters/${matter.id}`} className="hover:text-[#14566B] hover:underline">
+          <Link href={`/matters/${matter.id}`} className="hover:text-[#15594B] hover:underline">
             {matter.title} (<bdi dir="ltr" className="font-mono">{matter.fileCode}</bdi>)
           </Link>
           <span aria-hidden="true" className="mx-1.5">/</span>
           <span>{isEdit ? 'تعديل القيد القضائي' : 'إضافة قيد قضائي جديد'}</span>
         </nav>
-        <h1 className="text-2xl font-bold text-[#172A35]">
+        <h1 className="text-2xl font-bold text-[#182E2A]">
           {isEdit ? 'تعديل بيانات القيد القضائي' : 'تسجيل قيد قضائي جديد'}
         </h1>
-        <p className="text-xs text-[#4D606A] mt-1">
-          الملف التابع له: <span className="font-bold text-[#172A35]">{matter.title}</span> (
+        <p className="text-xs text-[#586B65] mt-1">
+          الملف التابع له: <span className="font-bold text-[#182E2A]">{matter.title}</span> (
           <bdi dir="ltr" className="font-mono">{matter.fileCode}</bdi>)
         </p>
       </div>
@@ -648,7 +648,7 @@ export function ProceedingForm({
         <div
           role="alert"
           data-testid="lookup-read-error-banner"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-950 space-y-2 text-xs"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-950 space-y-2 text-xs"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>تعذر تحميل قائمة المحاكم بالكامل</span>
@@ -659,7 +659,7 @@ export function ProceedingForm({
           <button
             type="button"
             onClick={() => router.refresh()}
-            className="inline-flex items-center justify-center px-3 py-1.5 bg-[#14566B] text-white rounded font-semibold text-xs min-h-[44px]"
+            className="inline-flex items-center justify-center px-3 py-1.5 bg-[#15594B] text-white rounded font-semibold text-xs min-h-[44px]"
           >
             إعادة تحميل الصفحة
           </button>
@@ -671,7 +671,7 @@ export function ProceedingForm({
         <div
           role="alert"
           data-testid="concurrency-conflict-alert"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-900 space-y-2 text-xs"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-2 text-xs"
         >
           <span className="font-bold block text-sm">تعارض في التعديل المتزامن</span>
           <p>تم تعديل هذا القيد من مستخدم آخر أثناء تحريرك. تم الاحتفاظ ببياناتك المدخلة في الذاكرة. يرجى تحديث الصفحة للحصول على أحدث إصدار ثم إعادة الحفظ.</p>
@@ -688,7 +688,7 @@ export function ProceedingForm({
                 router.refresh();
               }}
               data-testid="conflict-reload-button"
-              className="px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-semibold rounded-[6px] transition-colors min-h-[44px]"
+              className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-semibold rounded-[9px] transition-colors min-h-[44px]"
             >
               تحديث الصفحة واسترجاع أحدث نسخة
             </button>
@@ -699,7 +699,7 @@ export function ProceedingForm({
                 setConcurrencyConflict(false);
               }}
               data-testid="conflict-dismiss-button"
-              className="px-3 py-1.5 bg-white border border-amber-400 text-amber-900 font-semibold rounded-[6px] hover:bg-amber-100 transition-colors min-h-[44px]"
+              className="px-3 py-1.5 bg-white border border-amber-400 text-amber-900 font-semibold rounded-[9px] hover:bg-amber-100 transition-colors min-h-[44px]"
             >
               إخفاء التنبيه
             </button>
@@ -712,7 +712,7 @@ export function ProceedingForm({
         <div
           role="alert"
           data-testid="session-expired-recovery-alert"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-900 space-y-3 text-xs"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-3 text-xs"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق أثناء تحرير القيد</span>
@@ -728,7 +728,7 @@ export function ProceedingForm({
               target="_blank"
               rel="noopener noreferrer"
               data-testid="session-recovery-login-link"
-              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
+              className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
             >
               فتح شاشة تسجيل الدخول في نافذة جديدة ↗
             </a>
@@ -738,7 +738,7 @@ export function ProceedingForm({
               disabled={isSaving}
               aria-busy={isSaving}
               data-testid="session-recovery-retry-button"
-              className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px] disabled:opacity-50"
+              className="px-3 py-1.5 border border-[#15594B] text-[#15594B] bg-white text-xs font-semibold rounded-[9px] hover:bg-[#F7F8F5] transition-colors min-h-[44px] disabled:opacity-50"
             >
               {isSaving ? 'جارٍ إعادة المحاولة...' : 'إعادة محاولة الحفظ'}
             </button>
@@ -751,7 +751,7 @@ export function ProceedingForm({
         <div
           role="alert"
           data-testid="operation-pending-banner"
-          className="p-4 bg-sky-50 border border-sky-300 rounded-[6px] text-sky-950 space-y-3"
+          className="p-4 bg-sky-50 border border-sky-300 rounded-[9px] text-sky-950 space-y-3"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>العملية الأصلية معلّقة بانتظار نتيجة مؤكدة</span>
@@ -768,7 +768,7 @@ export function ProceedingForm({
               disabled={isSaving}
               aria-busy={isSaving}
               data-testid="operation-retry-button"
-              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50"
+              className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50"
             >
               {isSaving ? 'جارٍ إعادة المحاولة...' : 'إعادة محاولة العملية الأصلية'}
             </button>
@@ -777,7 +777,7 @@ export function ProceedingForm({
                 type="button"
                 onClick={handleStartNewEdit}
                 data-testid="operation-start-new-button"
-                className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px]"
+                className="px-3 py-1.5 bg-white border border-[#15594B] text-[#15594B] text-xs font-semibold rounded-[9px] min-h-[44px]"
               >
                 بدء تعديل جديد (يتخلى عن العملية المعلّقة)
               </button>
@@ -791,7 +791,7 @@ export function ProceedingForm({
         <div
           role="alert"
           data-testid="proceeding-error-banner"
-          className="p-4 bg-red-50 border border-red-200 rounded-[6px] text-[#A4262C] space-y-1 text-xs"
+          className="p-4 bg-red-50 border border-red-200 rounded-[9px] text-[#A4262C] space-y-1 text-xs"
         >
           <span className="font-bold block text-sm">تعذر حفظ القيد القضائي</span>
           <p>{generalError}</p>
@@ -811,7 +811,7 @@ export function ProceedingForm({
         <div
           role="alert"
           data-testid="similarity-lookup-error"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-900 space-y-1 text-xs"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-1 text-xs"
         >
           <span className="font-bold block text-sm">تعذر إكمال فحص التشابه</span>
           <p className="leading-relaxed">
@@ -821,7 +821,7 @@ export function ProceedingForm({
             type="button"
             onClick={() => setSimilarRetryNonce((n) => n + 1)}
             data-testid="similarity-retry-button"
-            className="px-3 py-1.5 bg-white border border-amber-400 text-amber-900 font-semibold rounded-[6px] min-h-[44px]"
+            className="px-3 py-1.5 bg-white border border-amber-400 text-amber-900 font-semibold rounded-[9px] min-h-[44px]"
           >
             إعادة محاولة الفحص
           </button>
@@ -832,7 +832,7 @@ export function ProceedingForm({
         <p
           role="status"
           data-testid="similarity-lookup-pending"
-          className="text-xs text-[#4D606A]"
+          className="text-xs text-[#586B65]"
         >
           جارٍ فحص أرقام القيد المتشابهة في نفس المحكمة...
         </p>
@@ -843,7 +843,7 @@ export function ProceedingForm({
           role="status"
           aria-live="polite"
           data-testid="similarity-warning-banner"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-900 space-y-2 text-xs shadow-xs"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-2 text-xs shadow-xs"
         >
           <span className="font-bold block text-sm">أرقام قيد متشابهة في نفس المحكمة</span>
           <p className="leading-relaxed">
@@ -857,7 +857,7 @@ export function ProceedingForm({
                   href={`/matters/${candidate.matterId}/proceedings/${candidate.id}`}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-[#14566B] font-bold underline inline-flex items-center min-h-[44px]"
+                  className="text-[#15594B] font-bold underline inline-flex items-center min-h-[44px]"
                 >
                   <span className="font-mono">
                     <bdi dir="ltr">{candidate.numberText || '—'}</bdi> لسنة <bdi dir="ltr">{candidate.yearLabel || '—'}</bdi>
@@ -882,7 +882,7 @@ export function ProceedingForm({
                 }}
                 disabled={candidateSnapshotKey !== currentSnapshotKey}
                 data-testid="confirm-distinct-save-button"
-                className="px-3 py-1.5 bg-[#14566B] hover:bg-[#114252] text-white font-semibold rounded-[6px] transition-colors disabled:opacity-50 min-h-[44px]"
+                className="px-3 py-1.5 bg-[#15594B] hover:bg-[#114252] text-white font-semibold rounded-[9px] transition-colors disabled:opacity-50 min-h-[44px]"
               >
                 متابعة الحفظ كقيد منفصل (تأكيد التشابه)
               </button>
@@ -904,15 +904,15 @@ export function ProceedingForm({
       >
       <fieldset disabled={operationPending || isSaving} className="space-y-6 border-0 p-0 m-0 min-w-0">
         {/* Section 1: Court & Instance */}
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 shadow-xs space-y-4">
-          <h2 className="text-base font-bold text-[#172A35] pb-2 border-b border-[#E8EEF1]">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 sm:p-6 shadow-xs space-y-4">
+          <h2 className="text-base font-bold text-[#182E2A] pb-2 border-b border-[#E8F2ED]">
             المحكمة والدرجة القضائية
           </h2>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Court (C19) */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-court`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-court`} className="block text-xs font-bold text-[#182E2A]">
                 المحكمة أو الجهة القضائية <span className="text-red-600">*</span>
               </label>
               <select
@@ -929,7 +929,7 @@ export function ProceedingForm({
                 }}
                 data-testid="proceeding-court-select"
                 {...fieldErrorProps('courtId')}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 <option value="">— اختر المحكمة —</option>
                 {courts.map((c) => {
@@ -950,14 +950,14 @@ export function ProceedingForm({
                 })}
               </select>
               {renderFieldError('courtId')}
-              <p className="text-[11px] text-[#4D606A]">
+              <p className="text-[11px] text-[#586B65]">
                 المحكمة إلزامية حتى في المسودات لتحديد مقر انعقاد الجلسة.
               </p>
             </div>
 
             {/* Instance */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-instance`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-instance`} className="block text-xs font-bold text-[#182E2A]">
                 درجة التقاضي <span className="text-red-600">*</span>
               </label>
               <select
@@ -965,7 +965,7 @@ export function ProceedingForm({
                 value={instance}
                 onChange={(e) => setInstance(e.target.value as ProceedingInstance)}
                 data-testid="proceeding-instance-select"
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 {(['FIRST_INSTANCE', 'APPEAL', 'CASSATION', 'OTHER'] as ProceedingInstance[]).map((inst) => (
                   <option key={inst} value={inst}>
@@ -978,7 +978,7 @@ export function ProceedingForm({
 
           {/* Parent Proceeding (Appeal linkage) */}
           <div className="space-y-1 pt-2">
-            <label htmlFor={`${formId}-parent`} className="block text-xs font-bold text-[#172A35]">
+            <label htmlFor={`${formId}-parent`} className="block text-xs font-bold text-[#182E2A]">
               الدعوى الابتدائية أو القيد السابق المرتبط (اختياري)
             </label>
             <select
@@ -986,7 +986,7 @@ export function ProceedingForm({
               value={parentProceedingId}
               onChange={(e) => setParentProceedingId(e.target.value)}
               data-testid="proceeding-parent-select"
-              className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+              className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
             >
               <option value="">— بدون ارتباط (دعوى مستقلة) —</option>
               {candidateParents.map((cp) => {
@@ -1008,16 +1008,16 @@ export function ProceedingForm({
                 );
               })}
             </select>
-            <p className="text-[11px] text-[#4D606A]">
+            <p className="text-[11px] text-[#586B65]">
               عند استئناف دعوى، اختر الحكم الابتدائي السابق لربط التسلسل القضائي ومنع الحلقات الدائرية.
             </p>
           </div>
         </div>
 
         {/* Section 2: Docket Registration Details */}
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 shadow-xs space-y-4">
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-2 border-b border-[#E8EEF1]">
-            <h2 className="text-base font-bold text-[#172A35]">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 sm:p-6 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-2 border-b border-[#E8F2ED]">
+            <h2 className="text-base font-bold text-[#182E2A]">
               بيانات القيد ورقم الدعوى
             </h2>
             <div className="flex flex-wrap items-center gap-2 sm:gap-3">
@@ -1030,7 +1030,7 @@ export function ProceedingForm({
                 </span>
               )}
               <div className="flex items-center gap-2">
-                <label htmlFor={`${formId}-status`} className="text-xs font-bold text-[#172A35]">
+                <label htmlFor={`${formId}-status`} className="text-xs font-bold text-[#182E2A]">
                   حالة القيد:
                 </label>
                 <select
@@ -1041,7 +1041,7 @@ export function ProceedingForm({
                     setIncompleteDraftAcknowledged(false);
                   }}
                   data-testid="proceeding-status-select"
-                  className="px-2.5 py-1 text-base sm:text-xs font-semibold bg-white border border-[#D5DFE3] rounded-[6px] text-[#14566B] min-h-[44px] focus:outline-none focus:ring-1 focus:ring-[#14566B]"
+                  className="px-2.5 py-1 text-base sm:text-xs font-semibold bg-white border border-[#E1E5DF] rounded-[9px] text-[#15594B] min-h-[44px] focus:outline-none focus:ring-1 focus:ring-[#15594B]"
                 >
                   <option value="ACTIVE">قيد نشط بالمحكمة</option>
                   <option value="AWAITING_JUDGMENT">حجز للحكم</option>
@@ -1054,7 +1054,7 @@ export function ProceedingForm({
           </div>
 
           {isDocketIncomplete && status !== 'DRAFT' && (
-            <div className="p-3 bg-amber-50 border border-amber-200 rounded-[6px] space-y-1">
+            <div className="p-3 bg-amber-50 border border-amber-200 rounded-[9px] space-y-1">
               <label
                 htmlFor={`${formId}-incompleteAck`}
                 className="flex items-start gap-2 text-xs text-amber-950 min-h-[44px] py-2 cursor-pointer"
@@ -1065,7 +1065,7 @@ export function ProceedingForm({
                   checked={incompleteDraftAcknowledged}
                   onChange={(e) => setIncompleteDraftAcknowledged(e.target.checked)}
                   data-testid="incomplete-draft-acknowledgement"
-                  className="mt-0.5 h-4 w-4 accent-[#14566B]"
+                  className="mt-0.5 h-4 w-4 accent-[#15594B]"
                 />
                 <span>
                   أوافق صراحةً على حفظ هذا القيد كمسودة لأن رقم الدعوى أو السنة أو نوع الجدول غير
@@ -1080,7 +1080,7 @@ export function ProceedingForm({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             {/* Number Text */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-numberText`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-numberText`} className="block text-xs font-bold text-[#182E2A]">
                 رقم الدعوى بالمحكمة
               </label>
               <input
@@ -1099,15 +1099,15 @@ export function ProceedingForm({
                 placeholder="مثال: 1234 أو 0045/ب"
                 data-testid="proceeding-number-input"
                 {...fieldErrorProps('numberText')}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
               {renderFieldError('numberText')}
-              <p className="text-[10px] text-[#4D606A]">يحتفظ بالأصفار والحروف</p>
+              <p className="text-[10px] text-[#586B65]">يحتفظ بالأصفار والحروف</p>
             </div>
 
             {/* Year Label */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-yearLabel`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-yearLabel`} className="block text-xs font-bold text-[#182E2A]">
                 سنة الدعوى القضائية
               </label>
               <input
@@ -1126,14 +1126,14 @@ export function ProceedingForm({
                 placeholder="مثال: 2026 أو 1447هـ"
                 data-testid="proceeding-year-input"
                 {...fieldErrorProps('yearLabel')}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
               {renderFieldError('yearLabel')}
             </div>
 
             {/* Register / Docket Type */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-registerType`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-registerType`} className="block text-xs font-bold text-[#182E2A]">
                 نوع الجدول / القيد
               </label>
               <input
@@ -1147,7 +1147,7 @@ export function ProceedingForm({
                 placeholder="مثال: مدني كلي، جنح، عمالي"
                 data-testid="proceeding-register-type-input"
                 {...fieldErrorProps('registerType')}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
               {renderFieldError('registerType')}
             </div>
@@ -1156,7 +1156,7 @@ export function ProceedingForm({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             {/* Circuit */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-circuit`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-circuit`} className="block text-xs font-bold text-[#182E2A]">
                 الدائرة القضائية
               </label>
               <input
@@ -1167,14 +1167,14 @@ export function ProceedingForm({
                 placeholder="مثال: الدائرة 7 إيجارات"
                 data-testid="proceeding-circuit-input"
                 {...fieldErrorProps('circuit')}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
               {renderFieldError('circuit')}
             </div>
 
             {/* Filing Date */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-filingDate`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-filingDate`} className="block text-xs font-bold text-[#182E2A]">
                 تاريخ رفع الدعوى
               </label>
               <input
@@ -1185,14 +1185,14 @@ export function ProceedingForm({
                 onChange={(e) => setFilingDate(e.target.value)}
                 data-testid="proceeding-filing-date-input"
                 {...fieldErrorProps('filingDate')}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
               {renderFieldError('filingDate')}
             </div>
 
             {/* Claim Amount */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-claimAmount`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-claimAmount`} className="block text-xs font-bold text-[#182E2A]">
                 قيمة المطالبة (ج.م)
               </label>
               <input
@@ -1204,7 +1204,7 @@ export function ProceedingForm({
                 placeholder="مثال: 50000"
                 data-testid="proceeding-claim-amount-input"
                 {...fieldErrorProps('claimAmount')}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
               {renderFieldError('claimAmount')}
             </div>
@@ -1212,25 +1212,25 @@ export function ProceedingForm({
         </div>
 
         {/* Section 3: Legal Capacities in this Proceeding (C12) */}
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 shadow-xs space-y-4">
-          <div className="pb-2 border-b border-[#E8EEF1]">
-            <h2 className="text-base font-bold text-[#172A35]">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 sm:p-6 shadow-xs space-y-4">
+          <div className="pb-2 border-b border-[#E8F2ED]">
+            <h2 className="text-base font-bold text-[#182E2A]">
               الصفات القانونية للأطراف في هذا القيد
             </h2>
-            <p className="text-xs text-[#4D606A] mt-1 leading-relaxed">
+            <p className="text-xs text-[#586B65] mt-1 leading-relaxed">
               تحدد صفة كل طرف في هذه الدرجة القضائية (مثلاً: الموكل مدعي أو مستأنف ضده). يتم الحفاظ على الروابط القائمة، مع إمكانية إدراج أو استبعاد أي طرف بقرار صريح دون استنتاج تلقائي للصفة.
             </p>
           </div>
 
           {(matter.parties || []).length === 0 ? (
-            <p className="text-xs text-[#4D606A] italic">
+            <p className="text-xs text-[#586B65] italic">
               لا توجد أطراف مسجلة في هذا الملف بعد لتعيين صفاتهم القضائية.
             </p>
           ) : (
             <div className="space-y-4">
               {/* Included Parties */}
               <div className="space-y-3">
-                <span className="text-xs font-bold text-[#172A35] block">
+                <span className="text-xs font-bold text-[#182E2A] block">
                   الأطراف المقيدة بصفات إجرائية في هذا القيد:
                 </span>
                 {(matter.parties || []).filter((mp) => includedPartyIds.has(mp.id)).length === 0 ? (
@@ -1249,13 +1249,13 @@ export function ProceedingForm({
                       return (
                         <div
                           key={mp.id}
-                          className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 p-3.5 bg-[#F9FBFC] rounded-[6px] border border-[#E8EEF1] text-xs"
+                          className="flex flex-col md:flex-row md:items-center md:justify-between gap-3 p-3.5 bg-[#F9FBFC] rounded-[9px] border border-[#E8F2ED] text-xs"
                         >
                           <div className="space-y-0.5 min-w-[140px]">
-                            <span className="font-bold text-sm text-[#172A35] block">
+                            <span className="font-bold text-sm text-[#182E2A] block">
                               {mp.partyName}
                             </span>
-                            <span className="text-[#4D606A]">
+                            <span className="text-[#586B65]">
                               صفته بالملف: {mp.role === 'CLIENT' ? 'موكل' : mp.role === 'OPPONENT' ? 'خصم' : 'طرف آخر'}
                             </span>
                           </div>
@@ -1263,7 +1263,7 @@ export function ProceedingForm({
                           <div className="flex flex-col sm:flex-row items-stretch sm:items-start gap-2.5 flex-1 max-w-lg">
                             <div className="space-y-1 sm:w-1/2">
                               <div className="flex items-center gap-1.5">
-                                <label htmlFor={`capacity-${mp.id}`} className="font-semibold text-[#172A35] shrink-0">
+                                <label htmlFor={`capacity-${mp.id}`} className="font-semibold text-[#182E2A] shrink-0">
                                   الصفة القانونية:
                                 </label>
                                 <select
@@ -1280,7 +1280,7 @@ export function ProceedingForm({
                                   }
                                   data-testid={`capacity-select-${mp.id}`}
                                   {...fieldErrorProps(`capacity_${mp.id}`)}
-                                  className="w-full px-2.5 py-1.5 text-base sm:text-xs bg-white border border-[#D5DFE3] rounded-[6px] font-semibold text-[#14566B] min-h-[44px] focus:outline-none focus:ring-1 focus:ring-[#14566B]"
+                                  className="w-full px-2.5 py-1.5 text-base sm:text-xs bg-white border border-[#E1E5DF] rounded-[9px] font-semibold text-[#15594B] min-h-[44px] focus:outline-none focus:ring-1 focus:ring-[#15594B]"
                                 >
                                   <option value="">-- اختر الصفة القانونية صراحةً --</option>
                                   {(['PLAINTIFF', 'DEFENDANT', 'APPELLANT', 'APPELLEE', 'INTERVENOR', 'OTHER'] as ProceedingLegalCapacity[]).map((cap) => (
@@ -1294,7 +1294,7 @@ export function ProceedingForm({
                             </div>
 
                             <div className="flex items-center gap-1.5 sm:w-1/2">
-                              <label htmlFor={`capacity-text-${mp.id}`} className="font-semibold text-[#172A35] shrink-0">
+                              <label htmlFor={`capacity-text-${mp.id}`} className="font-semibold text-[#182E2A] shrink-0">
                                 المسمى الإجرائي:
                               </label>
                               <input
@@ -1313,7 +1313,7 @@ export function ProceedingForm({
                                 }
                                 placeholder="مثال: مدعي، بصفته..."
                                 data-testid={`capacity-text-${mp.id}`}
-                                className="w-full px-2.5 py-1.5 text-base sm:text-xs bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] min-h-[44px] focus:outline-none focus:ring-1 focus:ring-[#14566B]"
+                                className="w-full px-2.5 py-1.5 text-base sm:text-xs bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-1 focus:ring-[#15594B]"
                               />
                             </div>
                           </div>
@@ -1337,8 +1337,8 @@ export function ProceedingForm({
 
               {/* Unlinked Candidate Parties */}
               {(matter.parties || []).filter((mp) => !includedPartyIds.has(mp.id)).length > 0 && (
-                <div className="pt-3 border-t border-[#E8EEF1] space-y-2">
-                  <span className="text-xs font-bold text-[#4D606A] block">
+                <div className="pt-3 border-t border-[#E8F2ED] space-y-2">
+                  <span className="text-xs font-bold text-[#586B65] block">
                     أطراف القضية غير المدرجة في هذا القيد (مرشحون للإدراج):
                   </span>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1347,11 +1347,11 @@ export function ProceedingForm({
                       .map((mp) => (
                         <div
                           key={mp.id}
-                          className="flex items-center justify-between p-2.5 bg-[#F4F6F7] rounded-[6px] border border-dashed border-[#D5DFE3] text-xs"
+                          className="flex items-center justify-between p-2.5 bg-[#F7F8F5] rounded-[9px] border border-dashed border-[#E1E5DF] text-xs"
                         >
                           <div className="space-y-0.5">
-                            <span className="font-semibold text-[#172A35] block">{mp.partyName}</span>
-                            <span className="text-[11px] text-[#4D606A]">
+                            <span className="font-semibold text-[#182E2A] block">{mp.partyName}</span>
+                            <span className="text-[11px] text-[#586B65]">
                               {mp.role === 'CLIENT' ? 'موكل' : mp.role === 'OPPONENT' ? 'خصم' : 'طرف آخر'}
                             </span>
                           </div>
@@ -1359,7 +1359,7 @@ export function ProceedingForm({
                             type="button"
                             data-testid={`add-party-to-proceeding-${mp.id}`}
                             onClick={() => togglePartyInclusion(mp.id, true)}
-                            className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#14566B] text-xs font-bold rounded border border-[#14566B]/30 transition-colors min-h-[44px]"
+                            className="px-3 py-1.5 bg-white hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded border border-[#15594B]/30 transition-colors min-h-[44px]"
                           >
                             + إدراج بالدعوى
                           </button>
@@ -1385,7 +1385,7 @@ export function ProceedingForm({
               draft.clear();
               setIsDirty(false);
             }}
-            className="w-full sm:w-auto px-5 py-2.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] text-center min-h-[44px] flex items-center justify-center transition-colors"
+            className="w-full sm:w-auto px-5 py-2.5 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] text-center min-h-[44px] flex items-center justify-center transition-colors"
           >
             إلغاء والعودة للملف
           </Link>
@@ -1394,7 +1394,7 @@ export function ProceedingForm({
             type="submit"
             disabled={isSaving || operationPending || !courtId}
             data-testid="proceeding-submit-button"
-            className="w-full sm:w-auto px-8 py-2.5 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-sm font-bold rounded-[6px] shadow-xs min-h-[44px] flex items-center justify-center gap-2 transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+            className="w-full sm:w-auto px-8 py-2.5 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-sm font-bold rounded-[9px] shadow-xs min-h-[44px] flex items-center justify-center gap-2 transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
           >
             {isSaving ? (
               <span>جارٍ الحفظ...</span>

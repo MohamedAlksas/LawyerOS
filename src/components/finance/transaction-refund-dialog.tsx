@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import NextLink from 'next/link';
@@ -435,17 +435,17 @@ export function TransactionRefundDialog({
       ariaLabelledBy="transaction-refund-dialog-title"
       initialFocusRef={closeBtnRef}
       returnFocusRef={returnFocusRef}
-      contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-xl p-5 sm:p-6 shadow-xl space-y-4 text-right max-h-[90vh] overflow-y-auto"
+      contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] max-w-xl p-5 sm:p-6 shadow-xl space-y-4 text-right max-h-[90vh] overflow-y-auto"
     >
-      <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
+      <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8F2ED]">
         <div className="space-y-1 min-w-0">
           <AccessibleDialogTitle
             id="transaction-refund-dialog-title"
-            className="text-base font-bold text-[#172A35]"
+            className="text-base font-bold text-[#182E2A]"
           >
             رد مبلغ فعلي (صرف نقدي حقيقي للموكل)
           </AccessibleDialogTitle>
-          <AccessibleDialogDescription className="text-sm text-[#4D606A]">
+          <AccessibleDialogDescription className="text-sm text-[#586B65]">
             {transactionKindLabel} — {transaction.description}
           </AccessibleDialogDescription>
         </div>
@@ -455,7 +455,7 @@ export function TransactionRefundDialog({
           data-testid="close-refund-dialog-button"
           disabled={isSubmitting}
           onClick={handleRequestClose}
-          className="px-3 py-2 text-sm text-[#4D606A] hover:text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+          className="px-3 py-2 text-sm text-[#586B65] hover:text-[#182E2A] border border-[#E1E5DF] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
         >
           <span aria-hidden="true">✕</span> إغلاق
         </button>
@@ -463,7 +463,7 @@ export function TransactionRefundDialog({
 
       <div
         data-testid="refund-cash-disbursement-notice"
-        className="p-3 rounded-[6px] bg-sky-50 border border-sky-200 text-sky-950 text-sm space-y-1"
+        className="p-3 rounded-[9px] bg-sky-50 border border-sky-200 text-sky-950 text-sm space-y-1"
       >
         <p className="font-bold flex items-center gap-1.5">
           <IconWarning className="w-4 h-4 shrink-0" />
@@ -475,13 +475,13 @@ export function TransactionRefundDialog({
       </div>
 
       {previewLoading ? (
-        <div className="p-4 rounded-[6px] border border-[#E8EEF1] bg-[#F9FBFC] text-sm text-[#4D606A]">
+        <div className="p-4 rounded-[9px] border border-[#E8F2ED] bg-[#F9FBFC] text-sm text-[#586B65]">
           جارٍ تحميل الرصيد القابل للاسترداد ومعاينة الأثر المالي...
         </div>
       ) : previewError ? (
         <div
           role="alert"
-          className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm space-y-2"
+          className="p-3 rounded-[9px] bg-rose-50 border border-rose-200 text-rose-900 text-sm space-y-2"
         >
           <p>{previewError}</p>
           {sessionExpired && (
@@ -489,7 +489,7 @@ export function TransactionRefundDialog({
               href="/login"
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center px-3 py-2 rounded-[6px] bg-[#14566B] text-white text-xs font-bold hover:bg-[#0F4354] min-h-[44px]"
+              className="inline-flex items-center px-3 py-2 rounded-[9px] bg-[#15594B] text-white text-xs font-bold hover:bg-[#0E4338] min-h-[44px]"
             >
               تسجيل الدخول في نافذة جديدة
             </NextLink>
@@ -497,14 +497,14 @@ export function TransactionRefundDialog({
         </div>
       ) : preview ? (
         <>
-          <dl className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1] text-sm">
+          <dl className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 p-3 rounded-[9px] bg-[#F9FBFC] border border-[#E8F2ED] text-sm">
             <div>
-              <dt className="text-xs text-[#4D606A]">
+              <dt className="text-xs text-[#586B65]">
                 {activePreviewLine && activePreviewLine.amountPiastres !== preview.originalAmountPiastres
                   ? 'مبلغ البند الأصلي'
                   : 'المبلغ الأصلي'}
               </dt>
-              <dd className="font-bold text-[#172A35]">
+              <dd className="font-bold text-[#182E2A]">
                 <EgpReadOnly
                   piastres={
                     activePreviewLine && activePreviewLine.amountPiastres !== preview.originalAmountPiastres
@@ -515,8 +515,8 @@ export function TransactionRefundDialog({
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-[#4D606A]">المسترد سابقاً</dt>
-              <dd className="font-semibold text-[#172A35]">
+              <dt className="text-xs text-[#586B65]">المسترد سابقاً</dt>
+              <dd className="font-semibold text-[#182E2A]">
                 <EgpReadOnly
                   piastres={
                     activePreviewLine
@@ -527,14 +527,14 @@ export function TransactionRefundDialog({
               </dd>
             </div>
             <div>
-              <dt className="text-xs text-[#4D606A]">
+              <dt className="text-xs text-[#586B65]">
                 {preview.refundableLines && preview.refundableLines.length > 1
                   ? 'المتاح للبند المحدد'
                   : 'المتاح للاسترداد'}
               </dt>
               <dd
                 data-testid="refund-remaining-limit"
-                className="font-bold text-[#14566B]"
+                className="font-bold text-[#15594B]"
               >
                 <EgpReadOnly piastres={effectiveLimitPiastres} />
               </dd>
@@ -545,7 +545,7 @@ export function TransactionRefundDialog({
             <div
               role="alert"
               data-testid="refund-blocker-alert"
-              className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm font-medium"
+              className="p-3 rounded-[9px] bg-rose-50 border border-rose-200 text-rose-900 text-sm font-medium"
             >
               {preview.blockerMessage}
             </div>
@@ -555,7 +555,7 @@ export function TransactionRefundDialog({
                 <div>
                   <label
                     htmlFor="refund-source-line"
-                    className="block text-sm font-semibold text-[#172A35] mb-1"
+                    className="block text-sm font-semibold text-[#182E2A] mb-1"
                   >
                     البند المستهدف للاسترداد <span className="text-rose-700">*</span>
                   </label>
@@ -576,7 +576,7 @@ export function TransactionRefundDialog({
                         setAmountEgp(nextStr);
                       }
                     }}
-                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                   >
                     {preview.refundableLines.map((line) => {
                       const typeLabel =
@@ -599,7 +599,7 @@ export function TransactionRefundDialog({
                 <div>
                   <label
                     htmlFor="refund-amount-egp"
-                    className="block text-sm font-semibold text-[#172A35] mb-1"
+                    className="block text-sm font-semibold text-[#182E2A] mb-1"
                   >
                     مبلغ الرد الفعلي (جنيه مصري) <span className="text-rose-700">*</span>
                   </label>
@@ -620,7 +620,7 @@ export function TransactionRefundDialog({
                       aria-invalid={Boolean(fieldErrors.amount)}
                       aria-describedby={fieldErrors.amount ? 'refund-amount-error' : undefined}
                       placeholder="1000"
-                      className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                      className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                     />
                     <button
                       type="button"
@@ -630,7 +630,7 @@ export function TransactionRefundDialog({
                         setFieldErrors((p) => ({ ...p, amount: undefined }));
                         setSubmitError(null);
                       }}
-                      className="px-2.5 py-2 text-xs font-semibold text-[#14566B] border border-[#D5DFE3] rounded-[6px] hover:bg-[#F2F7F9] whitespace-nowrap min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-50"
+                      className="px-2.5 py-2 text-xs font-semibold text-[#15594B] border border-[#E1E5DF] rounded-[9px] hover:bg-[#F2F7F9] whitespace-nowrap min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-50"
                     >
                       كامل المتاح
                     </button>
@@ -645,7 +645,7 @@ export function TransactionRefundDialog({
                 <div>
                   <label
                     htmlFor="refund-payment-method"
-                    className="block text-sm font-semibold text-[#172A35] mb-1"
+                    className="block text-sm font-semibold text-[#182E2A] mb-1"
                   >
                     طريقة الصرف <span className="text-rose-700">*</span>
                   </label>
@@ -655,7 +655,7 @@ export function TransactionRefundDialog({
                     disabled={isSubmitting || frozenPayload !== null}
                     value={paymentMethod}
                     onChange={(e) => setPaymentMethod(e.target.value as PaymentMethod)}
-                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                   >
                     {Object.entries(PAYMENT_METHOD_LABELS).map(([val, label]) => (
                       <option key={val} value={val}>
@@ -670,7 +670,7 @@ export function TransactionRefundDialog({
                 <div>
                   <label
                     htmlFor="refund-date"
-                    className="block text-sm font-semibold text-[#172A35] mb-1"
+                    className="block text-sm font-semibold text-[#182E2A] mb-1"
                   >
                     تاريخ الصرف <span className="text-rose-700">*</span>
                   </label>
@@ -690,7 +690,7 @@ export function TransactionRefundDialog({
                     }}
                     aria-invalid={Boolean(fieldErrors.transactionDate)}
                     aria-describedby={fieldErrors.transactionDate ? 'refund-date-error' : undefined}
-                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                   />
                   {fieldErrors.transactionDate && (
                     <p id="refund-date-error" role="alert" className="text-xs text-rose-700 mt-1">
@@ -702,7 +702,7 @@ export function TransactionRefundDialog({
                   <div>
                     <label
                       htmlFor="refund-payee-party"
-                      className="block text-sm font-semibold text-[#172A35] mb-1"
+                      className="block text-sm font-semibold text-[#182E2A] mb-1"
                     >
                       المستفيد من الرد
                     </label>
@@ -712,7 +712,7 @@ export function TransactionRefundDialog({
                       disabled={isSubmitting || frozenPayload !== null}
                       value={payeePartyId}
                       onChange={(e) => setPayeePartyId(e.target.value)}
-                      className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                      className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">— اختر المستفيد —</option>
                       {payeeOptions.map((party) => (
@@ -723,7 +723,7 @@ export function TransactionRefundDialog({
                     </select>
                   </div>
                 ) : (
-                  <div className="flex flex-col justify-end text-xs text-[#4D606A] pb-2">
+                  <div className="flex flex-col justify-end text-xs text-[#586B65] pb-2">
                     <span>تاريخ المعاملة الأصلية: {formatCairoDateArabic(preview.originalDate)}</span>
                     {preview.receiptNumber && (
                       <span>
@@ -735,7 +735,7 @@ export function TransactionRefundDialog({
               </div>
 
               {payeeOptions.length > 0 && (
-                <div className="flex flex-wrap items-center gap-3 text-xs text-[#4D606A]">
+                <div className="flex flex-wrap items-center gap-3 text-xs text-[#586B65]">
                   <span>تاريخ المعاملة الأصلية: {formatCairoDateArabic(preview.originalDate)}</span>
                   {preview.receiptNumber && (
                     <span>
@@ -748,7 +748,7 @@ export function TransactionRefundDialog({
               <div>
                 <label
                   htmlFor="refund-reason"
-                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                  className="block text-sm font-semibold text-[#182E2A] mb-1"
                 >
                   سبب الرد الفعلي <span className="text-rose-700">*</span>
                 </label>
@@ -767,7 +767,7 @@ export function TransactionRefundDialog({
                   aria-invalid={Boolean(fieldErrors.reason)}
                   aria-describedby={fieldErrors.reason ? 'refund-reason-error' : undefined}
                   placeholder="مثال: رد جزء من الأتعاب بالاتفاق مع الموكل..."
-                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                 />
                 {fieldErrors.reason && (
                   <p id="refund-reason-error" role="alert" className="text-xs text-rose-700 mt-1">
@@ -779,12 +779,12 @@ export function TransactionRefundDialog({
               {/* Pre-posting effect preview */}
               <div
                 data-testid="refund-effect-preview"
-                className="p-3 rounded-[6px] bg-[#F9FBFC] border border-[#D5DFE3] text-sm space-y-1.5"
+                className="p-3 rounded-[9px] bg-[#F9FBFC] border border-[#E1E5DF] text-sm space-y-1.5"
               >
-                <p className="font-bold text-[#172A35]">معاينة الأثر قبل الترحيل</p>
-                <p className="text-[#4D606A] leading-relaxed">{preview.effectSummaryAr}</p>
+                <p className="font-bold text-[#182E2A]">معاينة الأثر قبل الترحيل</p>
+                <p className="text-[#586B65] leading-relaxed">{preview.effectSummaryAr}</p>
                 {parsedAmountPiastres !== null && (
-                  <div className="space-y-1.5 pt-1 border-t border-[#E8EEF1] text-xs">
+                  <div className="space-y-1.5 pt-1 border-t border-[#E8F2ED] text-xs">
                     {parsedAmountPiastres > BigInt(effectiveLimitPiastres) && (
                       <p role="alert" className="text-rose-700 font-semibold">
                         تنبيه: المبلغ المدخل يتجاوز المتاح للاسترداد (<EgpReadOnly piastres={effectiveLimitPiastres} />).
@@ -792,13 +792,13 @@ export function TransactionRefundDialog({
                     )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div>
-                        <span className="text-[#4D606A]">صرف نقدي فعلي (خروج نقدية): </span>
+                        <span className="text-[#586B65]">صرف نقدي فعلي (خروج نقدية): </span>
                         <span className="font-bold text-rose-800">
                           <EgpReadOnly piastres={(-parsedAmountPiastres).toString()} />
                         </span>
                       </div>
                       <div>
-                        <span className="text-[#4D606A]">
+                        <span className="text-[#586B65]">
                           {(() => {
                             if (activePreviewLine?.accountType === 'FEE_RECEIVABLE') {
                               return 'إعادة فتح مديونية الأتعاب: ';
@@ -816,15 +816,15 @@ export function TransactionRefundDialog({
                                 : 'تخفيض رصيد الدفعة المقدمة: ';
                           })()}
                         </span>
-                        <span className="font-bold text-[#172A35]">
+                        <span className="font-bold text-[#182E2A]">
                           <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
                         </span>
                       </div>
                     </div>
                     {parsedAmountPiastres <= BigInt(effectiveLimitPiastres) && (
-                      <div className="text-[#4D606A]">
+                      <div className="text-[#586B65]">
                         المتبقي القابل للاسترداد بعد العملية:{' '}
-                        <span className="font-semibold text-[#172A35]">
+                        <span className="font-semibold text-[#182E2A]">
                           <EgpReadOnly piastres={effectiveLimitPiastres} /> ←{' '}
                           <EgpReadOnly
                             piastres={(BigInt(effectiveLimitPiastres) - parsedAmountPiastres).toString()}
@@ -842,7 +842,7 @@ export function TransactionRefundDialog({
                   tabIndex={-1}
                   role="alert"
                   data-testid="refund-submit-error"
-                  className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm space-y-2 focus:outline-none"
+                  className="p-3 rounded-[9px] bg-rose-50 border border-rose-200 text-rose-900 text-sm space-y-2 focus:outline-none"
                 >
                   <p>{submitError}</p>
                   {sessionExpired && (
@@ -850,7 +850,7 @@ export function TransactionRefundDialog({
                       href="/login"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center px-3 py-2 rounded-[6px] bg-[#14566B] text-white text-xs font-bold hover:bg-[#0F4354] min-h-[44px]"
+                      className="inline-flex items-center px-3 py-2 rounded-[9px] bg-[#15594B] text-white text-xs font-bold hover:bg-[#0E4338] min-h-[44px]"
                     >
                       تسجيل الدخول في نافذة جديدة
                     </NextLink>
@@ -861,7 +861,7 @@ export function TransactionRefundDialog({
               {confirmDiscardFrozen && frozenPayload !== null && (
                 <div
                   role="alert"
-                  className="p-3 rounded-[6px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
+                  className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
                 >
                   <p className="font-bold">
                     تنبيه: قد يكون الخادم قد سجّل هذا الرد الفعلي أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
@@ -870,7 +870,7 @@ export function TransactionRefundDialog({
                     <button
                       type="button"
                       onClick={() => setConfirmDiscardFrozen(false)}
-                      className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[6px] font-semibold min-h-[44px]"
+                      className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[9px] font-semibold min-h-[44px]"
                     >
                       الاحتفاظ بالمفتاح
                     </button>
@@ -882,7 +882,7 @@ export function TransactionRefundDialog({
                         setSubmitError(null);
                         setSessionExpired(false);
                       }}
-                      className="px-3 py-1.5 bg-amber-800 text-white rounded-[6px] font-bold min-h-[44px]"
+                      className="px-3 py-1.5 bg-amber-800 text-white rounded-[9px] font-bold min-h-[44px]"
                     >
                       تأكيد إلغاء المحاولة
                     </button>
@@ -892,7 +892,7 @@ export function TransactionRefundDialog({
                         setConfirmDiscardFrozen(false);
                         onClose();
                       }}
-                      className="px-3 py-1.5 bg-red-700 text-white rounded-[6px] font-bold min-h-[44px]"
+                      className="px-3 py-1.5 bg-red-700 text-white rounded-[9px] font-bold min-h-[44px]"
                     >
                       إغلاق النافذة وتجاهل المفتاح
                     </button>
@@ -900,13 +900,13 @@ export function TransactionRefundDialog({
                 </div>
               )}
 
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-[#E8F2ED]">
                 {frozenPayload !== null && !confirmDiscardFrozen && (
                   <button
                     type="button"
                     disabled={isSubmitting}
                     onClick={() => setConfirmDiscardFrozen(true)}
-                    className="px-3 py-2 text-xs font-semibold text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] hover:bg-[#F9FBFC] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
+                    className="px-3 py-2 text-xs font-semibold text-[#182E2A] border border-[#E1E5DF] rounded-[9px] min-h-[44px] hover:bg-[#F9FBFC] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] disabled:opacity-50"
                   >
                     إلغاء المحاولة وتعديل البيانات
                   </button>
@@ -915,7 +915,7 @@ export function TransactionRefundDialog({
                   type="button"
                   disabled={isSubmitting}
                   onClick={handleRequestClose}
-                  className="px-4 py-2 text-sm font-medium text-[#4D606A] border border-[#D5DFE3] rounded-[6px] min-h-[44px] hover:bg-[#F9FBFC] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
+                  className="px-4 py-2 text-sm font-medium text-[#586B65] border border-[#E1E5DF] rounded-[9px] min-h-[44px] hover:bg-[#F9FBFC] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] disabled:opacity-50"
                 >
                   إلغاء
                 </button>
@@ -924,7 +924,7 @@ export function TransactionRefundDialog({
                   data-testid="submit-refund-button"
                   disabled={!canSubmit}
                   aria-busy={isSubmitting}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-bold text-white bg-[#14566B] hover:bg-[#0F4354] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
+                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-bold text-white bg-[#15594B] hover:bg-[#0E4338] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] disabled:opacity-50"
                 >
                   {frozenPayload ? (
                     <>

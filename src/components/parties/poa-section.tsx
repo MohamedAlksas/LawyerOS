@@ -307,14 +307,14 @@ export function PoaSection({
     <section
       aria-labelledby="poa-heading"
       data-testid="poa-section"
-      className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 space-y-4 shadow-xs"
+      className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 sm:p-6 space-y-4 shadow-xs"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[#E8F2ED]">
         <div>
-          <h2 id="poa-heading" className="text-lg font-bold text-[#172A35]">
+          <h2 id="poa-heading" className="text-lg font-bold text-[#182E2A]">
             سجلات التوكيلات الرسمية
           </h2>
-          <p className="text-xs text-[#4D606A] mt-0.5">
+          <p className="text-xs text-[#586B65] mt-0.5">
             توثيق أرقام وسنوات ومكاتب الشهر العقاري وحالات المراجعة البشرية المعتمدة
           </p>
         </div>
@@ -325,7 +325,7 @@ export function PoaSection({
             data-testid="add-poa-button"
             onClick={() => (isFormOpen ? closeForm() : openForm(null))}
             disabled={isSubmitting || !!pending}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#E8EEF1] hover:bg-[#D5DFE3] text-[#14566B] rounded-[6px] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#E8F2ED] hover:bg-[#E1E5DF] text-[#15594B] rounded-[9px] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <span>{isFormOpen ? 'إلغاء' : '＋ إضافة توكيل رسمي'}</span>
           </button>
@@ -339,9 +339,9 @@ export function PoaSection({
           noValidate
           onChange={() => setIsDirty(true)}
           data-testid="add-poa-form"
-          className="p-4 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] space-y-4"
+          className="p-4 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF] space-y-4"
         >
-          <h3 className="text-sm font-bold text-[#172A35]">{editing ? 'تعديل بيانات التوكيل ومراجعته' : 'تسجيل توكيل رسمي جديد'}</h3>
+          <h3 className="text-sm font-bold text-[#182E2A]">{editing ? 'تعديل بيانات التوكيل ومراجعته' : 'تسجيل توكيل رسمي جديد'}</h3>
 
           <fieldset disabled={isSubmitting || !!pending} className="min-w-0 space-y-4">
           {error && (
@@ -369,7 +369,7 @@ export function PoaSection({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label htmlFor="poaNumberText" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="poaNumberText" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 رقم التوكيل (مع الأصفار) <span className="text-red-600">*</span>
               </label>
               <input
@@ -386,12 +386,12 @@ export function PoaSection({
                 aria-describedby={errorField === 'poaNumberText' ? 'poa-form-error' : undefined}
                 placeholder="0045"
                 dir="ltr"
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right font-mono"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] text-right font-mono"
               />
             </div>
 
             <div>
-              <label htmlFor="poaYearLabel" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="poaYearLabel" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 سنة التوكيل <span className="text-red-600">*</span>
               </label>
               <input
@@ -408,12 +408,12 @@ export function PoaSection({
                 aria-describedby={errorField === 'poaYearLabel' ? 'poa-form-error' : undefined}
                 placeholder="2026"
                 dir="ltr"
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] text-right font-mono"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] text-right font-mono"
               />
             </div>
 
             <div>
-              <label htmlFor="poaType" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="poaType" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 نوع التوكيل <span className="text-red-600">*</span>
               </label>
               <select
@@ -421,7 +421,7 @@ export function PoaSection({
                 data-testid="poa-type-select"
                 value={poaType}
                 onChange={(e) => setPoaType(e.target.value as PoAType)}
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 <option value="GENERAL">{POA_TYPE_LABELS.GENERAL}</option>
                 <option value="SPECIAL">{POA_TYPE_LABELS.SPECIAL}</option>
@@ -434,7 +434,7 @@ export function PoaSection({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="sm:col-span-2">
-              <label htmlFor="notarizationOffice" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="notarizationOffice" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 مكتب التوثيق (الشهر العقاري) <span className="text-red-600">*</span>
               </label>
               <input
@@ -450,12 +450,12 @@ export function PoaSection({
                 aria-invalid={errorField === 'notarizationOffice'}
                 aria-describedby={errorField === 'notarizationOffice' ? 'poa-form-error' : undefined}
                 placeholder="مثال: مكتب توثيق الأهرام النموذجي"
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
             </div>
 
             <div>
-              <label htmlFor="issueDate" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="issueDate" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 تاريخ الإصدار (اختياري)
               </label>
               <input
@@ -465,14 +465,14 @@ export function PoaSection({
                 dir="ltr"
                 value={issueDate}
                 onChange={(e) => setIssueDate(e.target.value)}
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
             </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label htmlFor="humanReviewStatus" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="humanReviewStatus" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 حالة الفحص والمراجعة البشرية <span className="text-red-600">*</span>
               </label>
               <select
@@ -480,7 +480,7 @@ export function PoaSection({
                 data-testid="poa-status-select"
                 value={humanReviewStatus}
                 onChange={(e) => setHumanReviewStatus(e.target.value as PoAReviewStatus)}
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 <option value="UNREVIEWED">{POA_REVIEW_STATUS_CONFIG.UNREVIEWED.label}</option>
                 <option value="VALID">{POA_REVIEW_STATUS_CONFIG.VALID.label}</option>
@@ -488,13 +488,13 @@ export function PoaSection({
                 <option value="REVOKED">{POA_REVIEW_STATUS_CONFIG.REVOKED.label}</option>
                 <option value="DEFECTIVE">{POA_REVIEW_STATUS_CONFIG.DEFECTIVE.label}</option>
               </select>
-              <p className="text-[11px] text-[#4D606A] mt-1">
+              <p className="text-[11px] text-[#586B65] mt-1">
                 {POA_REVIEW_STATUS_CONFIG[humanReviewStatus].description}
               </p>
             </div>
 
             <div>
-              <label htmlFor="poaNotes" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="poaNotes" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 ملاحظات حول التوكيل (اختياري)
               </label>
               <input
@@ -504,14 +504,14 @@ export function PoaSection({
                 value={notes}
                 onChange={(e) => setNotes(e.target.value)}
                 placeholder="حدود الوكالة، أية شروط خاصة، رقم الحفظ..."
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
             </div>
           </div>
 
           {canReadDocuments && (
             <div>
-              <label htmlFor="poaDocumentId" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="poaDocumentId" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 مستند التوكيل المرفوع (اختياري)
               </label>
               <select
@@ -519,7 +519,7 @@ export function PoaSection({
                 data-testid="poa-document-select"
                 value={documentId}
                 onChange={(e) => setDocumentId(e.target.value)}
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 <option value="">بدون ربط بمستند مرفوع (اختياري)</option>
                 {selectableDocuments.map((doc) => {
@@ -537,30 +537,30 @@ export function PoaSection({
                 <div
                   role="alert"
                   data-testid="poa-documents-load-error"
-                  className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
+                  className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
                 >
                   <span>{documentsLoadError}</span>
                   <button
                     type="button"
                     onClick={() => router.refresh()}
-                    className="px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-semibold rounded-[6px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-semibold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     إعادة المحاولة
                   </button>
                 </div>
               )}
-              <p className="text-[11px] text-[#4D606A] mt-1">
+              <p className="text-[11px] text-[#586B65] mt-1">
                 يرفق المستند الجاهز كمرجع للتوكيل فقط؛ وتظل حالة الفحص والمراجعة البشرية مستقلة ولا تتغير تلقائياً.
               </p>
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-[#D5DFE3]">
+          <div className="flex justify-end gap-2 pt-2 border-t border-[#E1E5DF]">
             <button
               type="button"
               disabled={isSubmitting || !!pending}
               onClick={closeForm}
-              className="px-4 py-2 text-xs font-medium text-[#4D606A] hover:bg-slate-200 rounded min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-4 py-2 text-xs font-medium text-[#586B65] hover:bg-slate-200 rounded min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               إلغاء
             </button>
@@ -568,7 +568,7 @@ export function PoaSection({
               type="submit"
               data-testid="save-poa-button"
               disabled={isSubmitting || hasConcurrencyConflict}
-              className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-xs font-bold rounded min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+              className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-xs font-bold rounded min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
             >
               {isSubmitting ? 'جارٍ الحفظ...' : editing ? 'حفظ التعديلات' : 'حفظ بيانات التوكيل'}
             </button>
@@ -582,14 +582,14 @@ export function PoaSection({
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="poa-session-login-link"
-                  className="min-h-[44px] inline-flex items-center px-3 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="min-h-[44px] inline-flex items-center px-3 py-2 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] hover:bg-[#114252] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                 </a>
               )}
               <button
                 type="submit"
-                className="min-h-[44px] px-3 font-semibold text-[#14566B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="min-h-[44px] px-3 font-semibold text-[#15594B] rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 إعادة محاولة الحفظ
               </button>
@@ -597,7 +597,7 @@ export function PoaSection({
                 type="button"
                 onClick={handleStartNewRequest}
                 data-testid="poa-start-new-button"
-                className="min-h-[44px] px-3 bg-white border border-[#D5DFE3] text-[#172A35] text-xs font-semibold rounded-[6px] hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="min-h-[44px] px-3 bg-white border border-[#E1E5DF] text-[#182E2A] text-xs font-semibold rounded-[9px] hover:bg-slate-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 بدء طلب جديد
               </button>
@@ -609,7 +609,7 @@ export function PoaSection({
       {/* POAs List */}
       <div data-testid="poa-list" className="space-y-3 pt-1">
         {poas.length === 0 ? (
-          <p className="text-xs text-[#4D606A] text-center py-6 bg-[#F9FBFC] rounded border border-dashed border-[#D5DFE3]">
+          <p className="text-xs text-[#586B65] text-center py-6 bg-[#F9FBFC] rounded border border-dashed border-[#E1E5DF]">
             لا توجد توكيلات رسمية مسجلة لهذا الطرف حتى الآن.
           </p>
         ) : (
@@ -619,21 +619,21 @@ export function PoaSection({
               <article
                 key={poa.id}
                 data-testid="poa-item"
-                className="p-4 bg-[#F9FBFC] hover:bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] space-y-2 transition-colors"
+                className="p-4 bg-[#F9FBFC] hover:bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF] space-y-2 transition-colors"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
-                      <span className="font-bold text-sm text-[#172A35]">
+                      <span className="font-bold text-sm text-[#182E2A]">
                         توكيل رقم <bdi dir="ltr" className="font-mono">{poa.poaNumberText}</bdi> لسنة{' '}
                         <bdi dir="ltr" className="font-mono">{poa.poaYearLabel}</bdi>
                       </span>
-                      <span className="text-xs text-[#4D606A]">({POA_TYPE_LABELS[poa.poaType]})</span>
+                      <span className="text-xs text-[#586B65]">({POA_TYPE_LABELS[poa.poaType]})</span>
                     </div>
 
-                    <div className="text-xs text-[#4D606A] mt-1">
+                    <div className="text-xs text-[#586B65] mt-1">
                       <span>مكتب التوثيق: </span>
-                      <span className="font-medium text-[#172A35]">{poa.notarizationOffice}</span>
+                      <span className="font-medium text-[#182E2A]">{poa.notarizationOffice}</span>
                       {poa.issueDate && (
                         <span className="ms-3">
                           تاريخ الإصدار: {formatCairoDateOnly(poa.issueDate)}
@@ -654,7 +654,7 @@ export function PoaSection({
                         type="button"
                         onClick={() => openForm(poa)}
                         disabled={isFormOpen}
-                        className="ms-2 min-h-[44px] px-2 text-sm font-semibold text-[#14566B] rounded-[6px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        className="ms-2 min-h-[44px] px-2 text-sm font-semibold text-[#15594B] rounded-[9px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                       >
                         تعديل التوكيل
                       </button>
@@ -663,19 +663,19 @@ export function PoaSection({
                 </div>
 
                 {canReadDocuments && poa.documentId && (
-                  <div className="pt-1 border-t border-[#E8EEF1] flex flex-wrap items-center gap-2 text-xs">
-                    <span className="font-semibold text-[#4D606A]">مستند التوكيل:</span>
+                  <div className="pt-1 border-t border-[#E8F2ED] flex flex-wrap items-center gap-2 text-xs">
+                    <span className="font-semibold text-[#586B65]">مستند التوكيل:</span>
                     <Link
                       href={`/documents/${poa.documentId}`}
                       data-testid={`poa-linked-document-${poa.id}`}
-                      className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-[6px] bg-white border border-[#D5DFE3] text-[#14566B] hover:bg-[#E8EEF1] font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1.5 rounded-[9px] bg-white border border-[#E1E5DF] text-[#15594B] hover:bg-[#E8F2ED] font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     >
                       <bdi className="[overflow-wrap:anywhere]">
                         {poa.linkedDocument?.title ?? 'عرض المستند المرتبط'}
                       </bdi>
                       {poa.linkedDocument?.scanStatusLabel && (
                         <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded-[4px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(poa.linkedDocument)}`}
+                          className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-[11px] font-semibold border ${getLinkableDocumentScanBadgeClass(poa.linkedDocument)}`}
                         >
                           {poa.linkedDocument.scanStatusLabel}
                         </span>
@@ -685,7 +685,7 @@ export function PoaSection({
                 )}
 
                 {poa.notes && (
-                  <p className="text-xs text-[#4D606A] pt-1 border-t border-[#E8EEF1] leading-relaxed">
+                  <p className="text-xs text-[#586B65] pt-1 border-t border-[#E8F2ED] leading-relaxed">
                     ملاحظات: {poa.notes}
                   </p>
                 )}

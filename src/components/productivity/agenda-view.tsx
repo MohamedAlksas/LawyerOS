@@ -232,11 +232,11 @@ export function AgendaView({
         <article
           key={`hearing-${h.id}`}
           data-testid={`agenda-item-hearing-${h.id}`}
-          className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-2"
+          className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-2"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-0.5 rounded bg-[#E9F2F5] text-[#14566B] border border-[#C2D9E2]">
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-0.5 rounded bg-[#E8F2ED] text-[#15594B] border border-[#206452/20]">
                 <IconGavel className="w-3.5 h-3.5" />
                 <span>جلسة قضائية</span>
               </span>
@@ -247,30 +247,30 @@ export function AgendaView({
               </span>
               <Link
                 href={`/matters/${h.matterId}`}
-                className="text-base font-bold text-[#172A35] hover:text-[#14566B] hover:underline [overflow-wrap:anywhere]"
+                className="text-base font-bold text-[#182E2A] hover:text-[#15594B] hover:underline [overflow-wrap:anywhere]"
               >
                 {h.matterTitle}
               </Link>
-              <bdi dir="ltr" className="text-xs font-mono text-[#14566B] bg-[#F8FAFB] px-2 py-0.5 rounded border border-[#D5DFE3]">
+              <bdi dir="ltr" className="text-xs font-mono text-[#15594B] bg-[#F7F8F5] px-2 py-0.5 rounded border border-[#E1E5DF]">
                 {h.matterFileCode}
               </bdi>
             </div>
 
             {h.hearingTime ? (
-              <span className="text-xs font-bold px-2.5 py-1 rounded bg-[#E9F2F5] text-[#14566B] border border-[#C2D9E2]">
+              <span className="text-xs font-bold px-2.5 py-1 rounded bg-[#E8F2ED] text-[#15594B] border border-[#206452/20]">
                 {renderArabicTimeLabel(h.timeLabel)}
               </span>
             ) : (
               <span
                 data-testid={`hearing-unknown-time-${h.id}`}
-                className="text-xs font-semibold px-2.5 py-1 rounded bg-[#FFF7E6] text-[#7A4A00] border border-[#E0B46A]"
+                className="text-xs font-semibold px-2.5 py-1 rounded bg-[#FBF3DF] text-[#805C24] border border-[#EACA88]"
               >
                 {h.timeLabel}
               </span>
             )}
           </div>
 
-          <div className="text-sm text-[#4D606A] flex flex-wrap items-center gap-2">
+          <div className="text-sm text-[#586B65] flex flex-wrap items-center gap-2">
             <span>{h.courtName}</span>
             {h.circuit && <span>• {h.circuit}</span>}
             <span>• {h.proceedingLabel}</span>
@@ -280,7 +280,7 @@ export function AgendaView({
           <div className="flex flex-wrap gap-2 print:hidden">
             <Link
               href={`/hearings/${h.id}/result`}
-              className="text-sm font-bold text-[#14566B] hover:underline min-h-[44px] inline-flex items-center"
+              className="text-sm font-bold text-[#15594B] hover:underline min-h-[44px] inline-flex items-center"
             >
               تسجيل النتيجة ←
             </Link>
@@ -295,8 +295,8 @@ export function AgendaView({
         <article
           key={`deadline-${d.id}`}
           data-testid={`agenda-item-deadline-${d.id}`}
-          className={`bg-white rounded-[6px] border p-4 shadow-xs space-y-2 ${
-            d.isOverdue ? 'border-[#A4262C]' : d.status === 'DRAFT' ? 'border-[#E0B46A]' : 'border-[#D5DFE3]'
+          className={`bg-white rounded-[9px] border p-4 shadow-xs space-y-2 ${
+            d.isOverdue ? 'border-[#A4262C]' : d.status === 'DRAFT' ? 'border-[#EACA88]' : 'border-[#E1E5DF]'
           }`}
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -313,15 +313,15 @@ export function AgendaView({
                   متأخر
                 </span>
               )}
-              <span className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">{d.title}</span>
+              <span className="text-base font-bold text-[#182E2A] [overflow-wrap:anywhere]">{d.title}</span>
             </div>
-            <span className="text-xs font-medium text-[#4D606A]">
+            <span className="text-xs font-medium text-[#586B65]">
               {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
             </span>
           </div>
 
-          <div className="text-sm text-[#4D606A] flex flex-wrap items-center gap-2">
-            <Link href={`/matters/${d.matterId}`} className="text-[#14566B] font-semibold hover:underline">
+          <div className="text-sm text-[#586B65] flex flex-wrap items-center gap-2">
+            <Link href={`/matters/${d.matterId}`} className="text-[#15594B] font-semibold hover:underline">
               ملف <bdi dir="ltr">{d.matterFileCode}</bdi> — {d.matterTitle}
             </Link>
             {d.dueDate && (
@@ -333,7 +333,7 @@ export function AgendaView({
           </div>
 
           <div className="print:hidden">
-            <Link href={`/deadlines?review=${d.id}`} className="text-sm font-bold text-[#14566B] hover:underline min-h-[44px] inline-flex items-center">
+            <Link href={`/deadlines?review=${d.id}`} className="text-sm font-bold text-[#15594B] hover:underline min-h-[44px] inline-flex items-center">
               فتح شاشة المواعيد القانونية ←
             </Link>
           </div>
@@ -346,14 +346,14 @@ export function AgendaView({
       <article
         key={`task-${t.id}`}
         data-testid={`agenda-item-task-${t.id}`}
-        className={`bg-white rounded-[6px] border p-4 shadow-xs space-y-2 ${
-          t.isOverdue ? 'border-[#A4262C]/60' : 'border-[#D5DFE3]'
+        className={`bg-white rounded-[9px] border p-4 shadow-xs space-y-2 ${
+          t.isOverdue ? 'border-[#A4262C]/60' : 'border-[#E1E5DF]'
         }`}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-0.5 rounded border bg-[#F8FAFB] text-[#172A35] border-[#D5DFE3]">
-              <IconTask className="w-3.5 h-3.5 text-[#14566B]" />
+            <span className="inline-flex items-center gap-1.5 text-xs font-bold px-2.5 py-0.5 rounded border bg-[#F7F8F5] text-[#182E2A] border-[#E1E5DF]">
+              <IconTask className="w-3.5 h-3.5 text-[#15594B]" />
               <span>مهمة إجرائية • {TASK_STATUS_LABELS[t.status]}</span>
             </span>
             {t.isOverdue && (
@@ -361,16 +361,16 @@ export function AgendaView({
                 متأخرة
               </span>
             )}
-            <span className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">{t.title}</span>
+            <span className="text-base font-bold text-[#182E2A] [overflow-wrap:anywhere]">{t.title}</span>
           </div>
-          <span className="text-xs text-[#4D606A]">
+          <span className="text-xs text-[#586B65]">
             {t.dueDate ? (t.dueTime ? renderArabicTimeLabel(t.timeLabel) : t.timeLabel) : 'بدون تاريخ'} • {TASK_PRIORITY_LABELS[t.priority]}
           </span>
         </div>
 
-        <div className="text-sm text-[#4D606A] flex flex-wrap items-center gap-2">
+        <div className="text-sm text-[#586B65] flex flex-wrap items-center gap-2">
           {t.matterId && t.matterTitle ? (
-            <Link href={`/matters/${t.matterId}`} className="text-[#14566B] font-semibold hover:underline">
+            <Link href={`/matters/${t.matterId}`} className="text-[#15594B] font-semibold hover:underline">
               ملف <bdi dir="ltr">{t.matterFileCode}</bdi> — {t.matterTitle}
             </Link>
           ) : (
@@ -448,10 +448,10 @@ export function AgendaView({
       {bucket.untimed.length > 0 && (
         <div
           data-testid={useUnknownGroupTestId ? 'agenda-unknown-time-group' : undefined}
-          className="space-y-2.5 bg-[#FAFBFD] p-3.5 rounded-[6px] border border-[#D5DFE3]"
+          className="space-y-2.5 bg-[#F7F8F5] p-3.5 rounded-[9px] border border-[#E1E5DF]"
         >
-          <h3 className="text-sm font-bold text-[#172A35] flex items-center gap-2">
-            <IconClock className="w-4 h-4 text-[#7A4A00]" />
+          <h3 className="text-sm font-bold text-[#182E2A] flex items-center gap-2">
+            <IconClock className="w-4 h-4 text-[#805C24]" />
             <span>مواعيد وجلسات بدون ساعة محددة — {formatCairoDateArabic(dateStr)} ({bucket.untimed.length})</span>
           </h3>
           <div className="space-y-2.5">{bucket.untimed.map(renderAgendaItemCard)}</div>
@@ -717,18 +717,18 @@ export function AgendaView({
       )}
 
       {/* Stitch S07 Screen Header */}
-      <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs print:hidden">
+      <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs print:hidden">
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-[#14566B] bg-[#E9F2F5] px-2.5 py-0.5 rounded-[4px] border border-[#C2D9E2]">
+            <span className="text-xs font-semibold text-[#15594B] bg-[#E8F2ED] px-2.5 py-0.5 rounded-[9px] border border-[#206452/20]">
               رول الجلسات والأجندة الموحدة
             </span>
-            <span className="text-xs font-medium text-[#176449] bg-emerald-50 px-2.5 py-0.5 rounded-[4px] border border-emerald-200">
+            <span className="text-xs font-medium text-[#206452] bg-emerald-50 px-2.5 py-0.5 rounded-[9px] border border-emerald-200">
               توقيت القاهرة الرسمي
             </span>
           </div>
-          <h1 className="text-2xl font-bold text-[#172A35]">جدول الجلسات والمواعيد الإجرائية</h1>
-          <p className="text-sm text-[#4D606A]">
+          <h1 className="text-2xl font-bold text-[#182E2A]">جدول الجلسات والمواعيد الإجرائية</h1>
+          <p className="text-sm text-[#586B65]">
             جميع الأيام محسوبة بتوقيت القاهرة (<bdi dir="ltr">Africa/Cairo</bdi>) — الجلسات والمواعيد القانونية والمهام مفصولة بوضوح.
           </p>
         </div>
@@ -739,9 +739,9 @@ export function AgendaView({
             data-testid="agenda-refresh-button"
             onClick={handleRetry}
             disabled={isLoading}
-            className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
-            <IconRefresh className="w-4 h-4 text-[#14566B]" />
+            <IconRefresh className="w-4 h-4 text-[#15594B]" />
             <span>تحديث</span>
           </button>
           <button
@@ -749,7 +749,7 @@ export function AgendaView({
             data-testid="agenda-print-button"
             disabled={isLoading || !agenda || Boolean(loadError)}
             onClick={() => window.print()}
-            className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-sm font-bold rounded-[6px] min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+            className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-sm font-bold rounded-[9px] min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
           >
             <IconPrint className="w-4 h-4" />
             <span>طباعة كشف الأجندة</span>
@@ -761,7 +761,7 @@ export function AgendaView({
                 : '/reports?reportType=HEARING_LIST'
             }
             data-testid="agenda-export-pdf-link"
-            className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-sm font-bold rounded-[6px] border border-[#14566B]/40 min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#15594B] text-sm font-bold rounded-[9px] border border-[#15594B]/40 min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <IconPrint className="w-4 h-4" />
             <span>تصدير PDF / CSV</span>
@@ -770,7 +770,7 @@ export function AgendaView({
       </div>
 
       {/* Controls Bar */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-4 print:hidden">
+      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-4 print:hidden">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="طريقة عرض الأجندة">
             {(
@@ -789,10 +789,10 @@ export function AgendaView({
                 data-testid={opt.testId}
                 aria-pressed={isSelected}
                 onClick={() => applyFilterChange({ view: opt.id })}
-                className={`px-4 py-2 rounded-[6px] text-sm font-bold border transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+                className={`px-4 py-2 rounded-[9px] text-sm font-bold border transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
                   isSelected
-                    ? 'bg-[#14566B] text-white border-[#14566B]'
-                    : 'bg-white text-[#172A35] border-[#D5DFE3] hover:bg-[#F4F6F7]'
+                    ? 'bg-[#15594B] text-white border-[#15594B]'
+                    : 'bg-white text-[#182E2A] border-[#E1E5DF] hover:bg-[#F7F8F5]'
                 }`}
               >
                 {opt.label}
@@ -806,7 +806,7 @@ export function AgendaView({
               type="button"
               data-testid="agenda-prev-period"
               onClick={() => stepPeriod(-1)}
-              className="px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               → السابق
             </button>
@@ -822,13 +822,13 @@ export function AgendaView({
               onChange={(e) => {
                 if (e.target.value) applyFilterChange({ anchorDate: e.target.value });
               }}
-              className="px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+              className="px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
             />
             <button
               type="button"
               data-testid="agenda-next-period"
               onClick={() => stepPeriod(1)}
-              className="px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               التالي ←
             </button>
@@ -836,7 +836,7 @@ export function AgendaView({
               <button
                 type="button"
                 onClick={() => applyFilterChange({ anchorDate: agenda.cairoToday })}
-                className="px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-sm font-bold rounded-[6px] border border-[#14566B]/40 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#15594B] text-sm font-bold rounded-[9px] border border-[#15594B]/40 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 اليوم
               </button>
@@ -845,9 +845,9 @@ export function AgendaView({
         </div>
 
         {/* Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-[#E8EEF1]">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-[#E8F2ED]">
           <div className="space-y-1">
-            <label htmlFor="agenda-filter-court" className="block text-sm font-bold text-[#172A35]">
+            <label htmlFor="agenda-filter-court" className="block text-sm font-bold text-[#182E2A]">
               المحكمة
             </label>
             <select
@@ -855,7 +855,7 @@ export function AgendaView({
               data-testid="agenda-filter-court"
               value={courtId}
               onChange={(e) => applyFilterChange({ courtId: e.target.value })}
-              className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px]"
+              className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px]"
             >
               <option value="">كل المحاكم</option>
               {(agenda?.availableCourts ?? []).map((c) => (
@@ -867,7 +867,7 @@ export function AgendaView({
           </div>
 
           <div className="space-y-1">
-            <label htmlFor="agenda-filter-type" className="block text-sm font-bold text-[#172A35]">
+            <label htmlFor="agenda-filter-type" className="block text-sm font-bold text-[#182E2A]">
               النوع
             </label>
             <select
@@ -877,7 +877,7 @@ export function AgendaView({
               onChange={(e) =>
                 applyFilterChange({ itemType: e.target.value as 'ALL' | AgendaItemType })
               }
-              className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px]"
+              className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px]"
             >
               <option value="ALL">الكل (جلسات ومواعيد ومهام)</option>
               <option value="HEARING">الجلسات فقط</option>
@@ -892,9 +892,9 @@ export function AgendaView({
                 type="checkbox"
                 checked={includeCompleted}
                 onChange={(e) => applyFilterChange({ includeCompleted: e.target.checked })}
-                className="w-5 h-5 text-[#14566B] rounded border-[#7B909B]"
+                className="w-5 h-5 text-[#15594B] rounded border-[#7B909B]"
               />
-              <span className="text-sm font-semibold text-[#172A35]">إظهار العناصر المنتهية</span>
+              <span className="text-sm font-semibold text-[#182E2A]">إظهار العناصر المنتهية</span>
             </label>
           </div>
         </div>
@@ -903,7 +903,7 @@ export function AgendaView({
       {/* Body States (Screen-only; print uses the dedicated Word-style roll above) */}
       <div className="print:hidden">
         {isLoading ? (
-          <div data-testid="agenda-loading-state" className="bg-white rounded-[6px] border border-[#D5DFE3] p-8">
+          <div data-testid="agenda-loading-state" className="bg-white rounded-[9px] border border-[#E1E5DF] p-8">
             <LoadingIndicator label="جارٍ تحميل الأجندة..." />
           </div>
         ) : loadError || !agenda ? (
@@ -911,17 +911,17 @@ export function AgendaView({
             <div
               role="alert"
               data-testid="error-container"
-              className="bg-white rounded-[6px] border border-red-200 p-6 sm:p-8 text-center space-y-4 shadow-xs"
+              className="bg-white rounded-[9px] border border-red-200 p-6 sm:p-8 text-center space-y-4 shadow-xs"
             >
               <div
-                className="w-12 h-12 mx-auto rounded-[6px] bg-red-50 border border-red-200 flex items-center justify-center text-[#A4262C] select-none"
+                className="w-12 h-12 mx-auto rounded-[9px] bg-red-50 border border-red-200 flex items-center justify-center text-[#A4262C] select-none"
                 aria-hidden="true"
               >
                 <IconWarning className="w-6 h-6" />
               </div>
               <div className="space-y-1">
-                <h2 className="text-base font-bold text-[#172A35]">تعذر تحميل الأجندة</h2>
-                <p className="text-sm text-[#4D606A] max-w-md mx-auto leading-relaxed">
+                <h2 className="text-base font-bold text-[#182E2A]">تعذر تحميل الأجندة</h2>
+                <p className="text-sm text-[#586B65] max-w-md mx-auto leading-relaxed">
                   {loadError || 'حدث خطأ أثناء الاتصال بالخادم. يرجى المحاولة مجدداً.'}
                 </p>
               </div>
@@ -930,7 +930,7 @@ export function AgendaView({
                   type="button"
                   data-testid="agenda-error-retry-button"
                   onClick={handleRetry}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-medium text-sm rounded-[6px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] min-w-[44px]"
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-medium text-sm rounded-[9px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 min-h-[44px] min-w-[44px]"
                 >
                   إعادة المحاولة
                 </button>
@@ -955,7 +955,7 @@ export function AgendaView({
                         includeCompleted: false,
                       })
                     }
-                    className="px-4 py-2 bg-[#14566B] text-white text-sm font-bold rounded-[6px] min-h-[44px]"
+                    className="px-4 py-2 bg-[#15594B] text-white text-sm font-bold rounded-[9px] min-h-[44px]"
                   >
                     غيّر الفلاتر
                   </button>
@@ -1024,7 +1024,7 @@ function AgendaResultsSection({
             <div
               key={`${c.date}-${c.courtIds.join(',')}`}
               role="alert"
-              className="p-3.5 bg-[#FFF7E6] border border-[#E0B46A] text-[#7A4A00] rounded-[6px] text-sm font-semibold flex items-center gap-2"
+              className="p-3.5 bg-[#FBF3DF] border border-[#EACA88] text-[#805C24] rounded-[9px] text-sm font-semibold flex items-center gap-2"
             >
               <IconWarning className="w-4 h-4 shrink-0" />
               <span>{c.message}</span>
@@ -1037,7 +1037,7 @@ function AgendaResultsSection({
         <div
           role="alert"
           data-testid="agenda-truncated-warning"
-          className="p-3.5 bg-[#FFF7E6] border border-[#E0B46A] text-[#7A4A00] rounded-[6px] text-sm font-semibold flex items-center gap-2"
+          className="p-3.5 bg-[#FBF3DF] border border-[#EACA88] text-[#805C24] rounded-[9px] text-sm font-semibold flex items-center gap-2"
         >
           <IconWarning className="w-4 h-4 shrink-0" />
           <span>
@@ -1046,17 +1046,17 @@ function AgendaResultsSection({
         </div>
       )}
 
-      <div className="text-sm font-semibold text-[#4D606A] flex flex-wrap items-center gap-2 bg-white px-4 py-2.5 rounded-[6px] border border-[#D5DFE3]">
-        <IconCalendar className="w-4 h-4 text-[#14566B]" />
+      <div className="text-sm font-semibold text-[#586B65] flex flex-wrap items-center gap-2 bg-white px-4 py-2.5 rounded-[9px] border border-[#E1E5DF]">
+        <IconCalendar className="w-4 h-4 text-[#15594B]" />
         <span>{view === 'list' ? 'النطاق المعروض (قائمة الأعمال القادمة):' : 'النطاق المعروض:'}</span>
-        <span className="text-[#172A35]">
+        <span className="text-[#182E2A]">
           {view === 'list' ? 'بدايةً من ' : ''}
           {formatCairoDateArabic(agenda.rangeStart)} (<bdi dir="ltr">{agenda.rangeStart}</bdi>)
         </span>
         {agenda.rangeEnd !== agenda.rangeStart && (
           <>
             <span aria-hidden="true">—</span>
-            <span className="text-[#172A35]">
+            <span className="text-[#182E2A]">
               {formatCairoDateArabic(agenda.rangeEnd)} (<bdi dir="ltr">{agenda.rangeEnd}</bdi>)
             </span>
           </>
@@ -1066,7 +1066,7 @@ function AgendaResultsSection({
       {(outsideOverdueDeadlines.length > 0 || outsideOverdueTasks.length > 0) && (
         <section
           aria-label="أعمال متأخرة عن تاريخها"
-          className="bg-red-50/60 border border-[#A4262C]/40 rounded-[6px] p-4 space-y-3"
+          className="bg-red-50/60 border border-[#A4262C]/40 rounded-[9px] p-4 space-y-3"
         >
           <h2 className="text-lg font-bold text-[#A4262C] flex items-center gap-2">
             <IconWarning className="w-5 h-5" />
@@ -1085,11 +1085,11 @@ function AgendaResultsSection({
 
       {(view === 'day' || view === 'today') && (
         <section className="space-y-4" aria-label="عرض اليوم">
-          <h2 className="text-lg font-bold text-[#172A35] pb-2 border-b border-[#D5DFE3]">
+          <h2 className="text-lg font-bold text-[#182E2A] pb-2 border-b border-[#E1E5DF]">
             {formatCairoDateArabic(agenda.anchorDate)} (<bdi dir="ltr">{agenda.anchorDate}</bdi>)
           </h2>
           {!dayBucket || (dayBucket.timed.length === 0 && dayBucket.untimed.length === 0) ? (
-            <p className="text-sm text-[#4D606A] bg-white p-5 rounded-[6px] border border-[#D5DFE3]">
+            <p className="text-sm text-[#586B65] bg-white p-5 rounded-[9px] border border-[#E1E5DF]">
               لا توجد جلسات أو بنود مؤرخة في هذا اليوم.
             </p>
           ) : (
@@ -1101,7 +1101,7 @@ function AgendaResultsSection({
       {view === 'list' && (
         <section className="space-y-6" aria-label="عرض القائمة">
           {sortedListDates.length === 0 ? (
-            <p className="text-sm text-[#4D606A] bg-white p-5 rounded-[6px] border border-[#D5DFE3]">
+            <p className="text-sm text-[#586B65] bg-white p-5 rounded-[9px] border border-[#E1E5DF]">
               لا توجد بنود مؤرخة في القائمة القادمة.
             </p>
           ) : (
@@ -1114,13 +1114,13 @@ function AgendaResultsSection({
                   data-testid={`agenda-day-group-${dateStr}`}
                   className="space-y-3"
                 >
-                  <h2 className="text-lg font-bold text-[#172A35] pb-1.5 border-b border-[#D5DFE3] flex flex-wrap items-center gap-2">
+                  <h2 className="text-lg font-bold text-[#182E2A] pb-1.5 border-b border-[#E1E5DF] flex flex-wrap items-center gap-2">
                     <span>{formatCairoDateArabic(dateStr)}</span>
-                    <bdi dir="ltr" className="text-sm font-mono text-[#4D606A]">
+                    <bdi dir="ltr" className="text-sm font-mono text-[#586B65]">
                       ({dateStr})
                     </bdi>
                     {isToday && (
-                      <span className="text-xs font-bold px-2.5 py-0.5 rounded bg-[#14566B] text-white">
+                      <span className="text-xs font-bold px-2.5 py-0.5 rounded bg-[#15594B] text-white">
                         اليوم
                       </span>
                     )}
@@ -1143,25 +1143,25 @@ function AgendaResultsSection({
                 <section
                   key={dateStr}
                   data-testid={`agenda-week-day-${dateStr}`}
-                  className={`bg-white rounded-[6px] border p-4 space-y-3 ${
-                    isToday ? 'border-[#14566B] ring-1 ring-[#14566B]/30' : 'border-[#D5DFE3]'
+                  className={`bg-white rounded-[9px] border p-4 space-y-3 ${
+                    isToday ? 'border-[#15594B] ring-1 ring-[#15594B]/30' : 'border-[#E1E5DF]'
                   }`}
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
-                    <h2 className="text-base font-bold text-[#172A35] flex items-center gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8F2ED]">
+                    <h2 className="text-base font-bold text-[#182E2A] flex items-center gap-2">
                       <span>{formatCairoDateArabic(dateStr)}</span>
-                      <bdi dir="ltr" className="text-sm font-mono text-[#4D606A]">
+                      <bdi dir="ltr" className="text-sm font-mono text-[#586B65]">
                         ({dateStr})
                       </bdi>
                     </h2>
                     {isToday && (
-                      <span className="text-xs font-bold px-2.5 py-0.5 rounded bg-[#14566B] text-white">
+                      <span className="text-xs font-bold px-2.5 py-0.5 rounded bg-[#15594B] text-white">
                         اليوم
                       </span>
                     )}
                   </div>
                   {bucket.timed.length === 0 && bucket.untimed.length === 0 ? (
-                    <p className="text-sm text-[#4D606A]">لا توجد بنود مجدولة في هذا اليوم.</p>
+                    <p className="text-sm text-[#586B65]">لا توجد بنود مجدولة في هذا اليوم.</p>
                   ) : (
                     renderDayBucketContent(dateStr, bucket, true)
                   )}
@@ -1174,9 +1174,9 @@ function AgendaResultsSection({
 
       {view === 'month' && (
         <section className="space-y-4" aria-label="عرض الشهر">
-          <div className="hidden md:grid md:grid-cols-7 gap-2 text-center text-sm font-bold text-[#4D606A]">
+          <div className="hidden md:grid md:grid-cols-7 gap-2 text-center text-sm font-bold text-[#586B65]">
             {WEEKDAY_NAMES_SAT_FIRST.map((dayName) => (
-              <div key={dayName} className="py-1.5 bg-[#E8EEF1] rounded-[6px]">
+              <div key={dayName} className="py-1.5 bg-[#E8F2ED] rounded-[9px]">
                 {dayName}
               </div>
             ))}
@@ -1184,7 +1184,7 @@ function AgendaResultsSection({
 
           <div className="grid grid-cols-1 md:grid-cols-7 gap-2">
             {Array.from({ length: monthLeadingPad }).map((_, idx) => (
-              <div key={`pad-${idx}`} className="hidden md:block bg-slate-50/60 rounded-[6px] border border-dashed border-[#D5DFE3] min-h-[96px]" aria-hidden="true" />
+              <div key={`pad-${idx}`} className="hidden md:block bg-slate-50/60 rounded-[9px] border border-dashed border-[#E1E5DF] min-h-[96px]" aria-hidden="true" />
             ))}
 
             {monthDates.map((dateStr) => {
@@ -1197,8 +1197,8 @@ function AgendaResultsSection({
                 <div
                   key={dateStr}
                   data-testid={`agenda-month-day-${dateStr}`}
-                  className={`bg-white rounded-[6px] border p-2.5 space-y-2 min-h-[96px] ${
-                    isToday ? 'border-[#14566B] ring-1 ring-[#14566B]/30' : 'border-[#D5DFE3]'
+                  className={`bg-white rounded-[9px] border p-2.5 space-y-2 min-h-[96px] ${
+                    isToday ? 'border-[#15594B] ring-1 ring-[#15594B]/30' : 'border-[#E1E5DF]'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-1">
@@ -1206,15 +1206,15 @@ function AgendaResultsSection({
                       type="button"
                       aria-label={formatCairoDateArabic(dateStr)}
                       onClick={() => onSelectDay(dateStr)}
-                      className={`text-sm font-bold px-2 py-1 rounded-[6px] min-h-[44px] min-w-[44px] hover:bg-[#E8EEF1] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
-                        isToday ? 'bg-[#14566B] text-white hover:bg-[#0F4354]' : 'text-[#172A35]'
+                      className={`text-sm font-bold px-2 py-1 rounded-[9px] min-h-[44px] min-w-[44px] hover:bg-[#E8F2ED] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
+                        isToday ? 'bg-[#15594B] text-white hover:bg-[#0E4338]' : 'text-[#182E2A]'
                       }`}
                     >
                       <span className="md:hidden">{formatCairoDateArabic(dateStr)}</span>
                       <span className="hidden md:inline">{dayNum}</span>
                     </button>
                     {allDayItems.length > 0 && (
-                      <span className="text-xs font-bold text-[#14566B] bg-[#E9F2F5] px-1.5 py-0.5 rounded">
+                      <span className="text-xs font-bold text-[#15594B] bg-[#E8F2ED] px-1.5 py-0.5 rounded">
                         {allDayItems.length}
                       </span>
                     )}
@@ -1229,10 +1229,10 @@ function AgendaResultsSection({
                             <div
                               key={`m-h-${h.id}`}
                               data-testid={`agenda-item-hearing-${h.id}`}
-                              className="text-xs p-1.5 rounded bg-[#E9F2F5] border border-[#C2D9E2] text-[#172A35] space-y-0.5"
+                              className="text-xs p-1.5 rounded bg-[#E8F2ED] border border-[#206452/20] text-[#182E2A] space-y-0.5"
                             >
                               <div className="font-bold [overflow-wrap:anywhere]">جلسة: {h.matterTitle}</div>
-                              <div className="text-[#4D606A]">
+                              <div className="text-[#586B65]">
                                 {h.hearingTime ? (
                                   renderArabicTimeLabel(h.timeLabel)
                                 ) : (
@@ -1250,7 +1250,7 @@ function AgendaResultsSection({
                             <div
                               key={`m-d-${d.id}`}
                               data-testid={`agenda-item-deadline-${d.id}`}
-                              className="text-xs p-1.5 rounded bg-[#FFF7E6] border border-[#E0B46A] text-[#172A35] space-y-0.5"
+                              className="text-xs p-1.5 rounded bg-[#FBF3DF] border border-[#EACA88] text-[#182E2A] space-y-0.5"
                             >
                               <div className="font-bold [overflow-wrap:anywhere]">موعد: {d.title}</div>
                               {d.isOverdue && (
@@ -1269,7 +1269,7 @@ function AgendaResultsSection({
                           <div
                             key={`m-t-${t.id}`}
                             data-testid={`agenda-item-task-${t.id}`}
-                            className="text-xs p-1.5 rounded bg-[#F8FAFB] border border-[#D5DFE3] text-[#172A35] [overflow-wrap:anywhere]"
+                            className="text-xs p-1.5 rounded bg-[#F7F8F5] border border-[#E1E5DF] text-[#182E2A] [overflow-wrap:anywhere]"
                           >
                             مهمة: {t.title}
                           </div>
@@ -1287,9 +1287,9 @@ function AgendaResultsSection({
       {agenda.draftDeadlines.length > 0 && (
         <section
           aria-label="مواعيد قانونية مسودة تحتاج مراجعة"
-          className="bg-[#FFFDF9] border border-[#E0B46A] rounded-[6px] p-4 space-y-3"
+          className="bg-[#FFFDF9] border border-[#EACA88] rounded-[9px] p-4 space-y-3"
         >
-          <h2 className="text-lg font-bold text-[#7A4A00] flex items-center gap-2">
+          <h2 className="text-lg font-bold text-[#805C24] flex items-center gap-2">
             <IconWarning className="w-5 h-5" />
             <span>مواعيد قانونية مسودة تحتاج مراجعة واعتماد ({agenda.draftDeadlines.length})</span>
           </h2>
@@ -1305,10 +1305,10 @@ function AgendaResultsSection({
         <section
           data-testid="agenda-undated-tasks-group"
           aria-label="مهام بدون تاريخ محدد"
-          className="bg-[#F8FAFB] border border-[#D5DFE3] rounded-[6px] p-4 space-y-3"
+          className="bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] p-4 space-y-3"
         >
-          <h2 className="text-lg font-bold text-[#172A35] flex items-center gap-2">
-            <IconTask className="w-5 h-5 text-[#14566B]" />
+          <h2 className="text-lg font-bold text-[#182E2A] flex items-center gap-2">
+            <IconTask className="w-5 h-5 text-[#15594B]" />
             <span>مهام بدون تاريخ محدد ({agenda.undatedTasks.length})</span>
           </h2>
           <div className="space-y-2.5">
