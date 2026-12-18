@@ -675,7 +675,10 @@ async function main() {
     dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-c', seedSql]);
 
     // Upload private PDF via HTTP (T18-TC-03 on release stack)
-    const uploadPdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'utf8');
+    const uploadPdfBytes = Buffer.from(
+      '%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Marker (R08 synthetic legal brief) >>\nendobj\n\ntrailer\n<< /Root 1 0 R >>\nstartxref\n9\n%%EOF\n',
+      'ascii'
+    );
     const uploadSha256 = crypto.createHash('sha256').update(uploadPdfBytes).digest('hex');
     const beginUpRes = await fetch(`${baseUrl}/api/documents/uploads`, {
       method: 'POST',
@@ -703,7 +706,7 @@ async function main() {
       headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieHeader(jar) },
       body: JSON.stringify({}),
     });
-    if (finUpRes.status !== 200) throw new Error(`Upload finalize failed: ${finUpRes.status}`);
+    if (finUpRes.status !== 200) throw new Error(`Upload finalize failed: ${finUpRes.status} ${await finUpRes.text()}`);
     const uploadedDocId = (await finUpRes.json()).data.id;
 
     // Enqueue HEARING_LIST PDF export and wait for worker container to complete it

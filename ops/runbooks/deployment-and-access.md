@@ -49,7 +49,7 @@
    ```
 6. Provision the initial `OWNER` account (public registration remains disabled):
    ```bash
-   docker compose -f ops/docker-compose.prod.yml exec app node dist/provision-owner.cjs
+   docker compose -f ops/docker-compose.prod.yml exec app /app/ops/docker/entrypoint.sh node dist/provision-owner.cjs
    ```
 
 ## 5. External Verification Checklist (`T18-TC-06`)
