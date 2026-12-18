@@ -135,9 +135,7 @@ function setLinuxOwnership(filePath, uid, gid) {
   }
 }
 
-function buildAndLoadTarget(target, tag, tmpRoot, platform, contextDir = REPO_ROOT, buildArgsExtra = {}) {
-  const tarName = `${target}-${platform.replace(/\//g, '-')}-${Date.now()}.tar`;
-  const tarPath = path.join(tmpRoot, tarName);
+function buildAndLoadTarget(target, tag, _tmpRoot, platform, contextDir = REPO_ROOT, buildArgsExtra = {}) {
   const buildArgs = [
     'buildx',
     'build',
@@ -153,14 +151,8 @@ function buildAndLoadTarget(target, tag, tmpRoot, platform, contextDir = REPO_RO
   for (const [k, v] of Object.entries(buildArgsExtra)) {
     buildArgs.push('--build-arg', `${k}=${v}`);
   }
-  buildArgs.push('--output', `type=docker,dest=${tarPath}`, '-f', path.join(contextDir, 'Dockerfile'), contextDir);
-
-  try {
-    runCmd('docker', buildArgs, { cwd: contextDir, timeoutMs: 1_800_000 });
-    runCmd('docker', ['load', '-i', tarPath], { timeoutMs: 600_000 });
-  } finally {
-    fs.rmSync(tarPath, { force: true });
-  }
+  buildArgs.push('--load', '-f', path.join(contextDir, 'Dockerfile'), contextDir);
+  runCmd('docker', buildArgs, { cwd: contextDir, timeoutMs: 1_800_000 });
 }
 
 function parseSetCookies(res, jar) {
@@ -463,6 +455,9 @@ async function main() {
     dc(['up', '-d', '--no-build', 'postgres']);
     dc(['--profile', 'ops', 'run', '--rm', 'migrate']);
 
+    const CLOUDFLARED_IMAGE =
+      'docker.io/cloudflare/cloudflared:2026.11.0@sha256:b94b96edf2c9c4360f8879c8580cfaa99077f19c849ec595ca2f711b27d4f344';
+
     // R01: Negative tests (root-owned 0400 unreadable by 10001/65532, empty required secret, offline cloudflared token probe)
     logStep('R01: Running secret ownership, empty-secret fail-fast, cross-service isolation & offline cloudflared probes...');
     if (process.platform === 'linux') {
@@ -490,7 +485,7 @@ async function main() {
           '65532:65532',
           '-v',
           `${rootSecret}:/run/secrets/tunnel_token:ro`,
-          'docker.io/cloudflare/cloudflared:2026.11.0@sha256:b94b96edf2c9c4360f8879c8580cfaa99077f19c849ec595ca2f711b27d4f344',
+          CLOUDFLARED_IMAGE,
           'tunnel',
           '--no-autoupdate',
           'run',
@@ -533,8 +528,24 @@ async function main() {
       throw new Error(`R01 FAILED: Expected entrypoint fail-fast on empty better_auth_secret, got status=${emptySecretRes.status} stderr=${emptySecretRes.stderr}`);
     }
 
-    const cfOfflineProbe = dc(
-      ['run', '--rm', '--network', 'none', 'cloudflared', 'tunnel', '--no-autoupdate', 'run', '--token-file', '/run/secrets/tunnel_token'],
+    const cfOfflineProbe = runCmd(
+      'docker',
+      [
+        'run',
+        '--rm',
+        '--network',
+        'none',
+        '--user',
+        '65532:65532',
+        '-v',
+        `${secretFiles.tunnel_token}:/run/secrets/tunnel_token:ro`,
+        CLOUDFLARED_IMAGE,
+        'tunnel',
+        '--no-autoupdate',
+        'run',
+        '--token-file',
+        '/run/secrets/tunnel_token',
+      ],
       { allowFailure: true }
     );
     const cfOfflineOut = `${cfOfflineProbe.stdout}\n${cfOfflineProbe.stderr}`;
