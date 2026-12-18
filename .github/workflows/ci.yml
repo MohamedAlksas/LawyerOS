@@ -294,6 +294,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 26 LTS
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -309,6 +311,7 @@ jobs:
         env:
           APP_RELEASE_VERSION: ${{ github.sha }}
           GIT_REVISION: ${{ github.sha }}
+          PRIOR_RELEASE_REF: 6aa090e6234fcf4ac8cb7775e8546c27591418ff
 
   release-verify-arm64:
     name: Release Verify (linux/arm64)
@@ -318,6 +321,8 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Setup Node.js 26 LTS
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -333,6 +338,7 @@ jobs:
         env:
           APP_RELEASE_VERSION: ${{ github.sha }}
           GIT_REVISION: ${{ github.sha }}
+          PRIOR_RELEASE_REF: 6aa090e6234fcf4ac8cb7775e8546c27591418ff
 
   test-and-build:
     name: Lint, Test, and Build

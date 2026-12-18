@@ -115,6 +115,7 @@ export interface BackupStatusEvaluation {
   lastAttemptAt: string | null;
   lastHealthyBackupAt: string | null;
   ageHours: number | null;
+  maxAgeHours: number;
   backupId: string | null;
   repository: 'r2' | 'usb' | 'local' | null;
   errorCode: string | null;
@@ -296,7 +297,8 @@ export function evaluateWorkerHeartbeat(
 
 function emptyBackupEvaluation(
   status: BackupHealthStatus,
-  reasonCode: BackupReasonCode
+  reasonCode: BackupReasonCode,
+  maxAgeHours: number = DEFAULT_MAX_BACKUP_AGE_HOURS
 ): BackupStatusEvaluation {
   return {
     status,
@@ -305,6 +307,7 @@ function emptyBackupEvaluation(
     lastAttemptAt: null,
     lastHealthyBackupAt: null,
     ageHours: null,
+    maxAgeHours: Math.max(1, maxAgeHours),
     backupId: null,
     repository: null,
     errorCode: null,
@@ -315,15 +318,15 @@ export function evaluateBackupStatus(
   input: unknown,
   options: { now?: Date; maxAgeHours?: number } = {}
 ): BackupStatusEvaluation {
+  const maxAgeHours = Math.max(1, options.maxAgeHours ?? DEFAULT_MAX_BACKUP_AGE_HOURS);
   const parsed = backupMarkerSchema.safeParse(input);
   if (!parsed.success) {
-    return emptyBackupEvaluation('invalid', 'MARKER_INVALID');
+    return emptyBackupEvaluation('invalid', 'MARKER_INVALID', maxAgeHours);
   }
 
   const data = parsed.data;
   const now = options.now ?? new Date();
   const nowMs = now.getTime();
-  const maxAgeHours = Math.max(1, options.maxAgeHours ?? DEFAULT_MAX_BACKUP_AGE_HOURS);
   const maxAgeMs = maxAgeHours * 3_600_000;
 
   const lastAttemptMs = Date.parse(data.lastAttemptAt);
@@ -334,7 +337,7 @@ export function evaluateBackupStatus(
     Number.isNaN(lastAttemptMs) ||
     (lastHealthyMs !== null && Number.isNaN(lastHealthyMs))
   ) {
-    return emptyBackupEvaluation('invalid', 'MARKER_INVALID');
+    return emptyBackupEvaluation('invalid', 'MARKER_INVALID', maxAgeHours);
   }
 
   if (
@@ -348,6 +351,7 @@ export function evaluateBackupStatus(
       lastAttemptAt: data.lastAttemptAt,
       lastHealthyBackupAt: data.lastHealthyBackupAt,
       ageHours: null,
+      maxAgeHours,
       backupId: data.backupId ?? null,
       repository: data.repository ?? null,
       errorCode: data.errorCode ?? null,
@@ -383,6 +387,7 @@ export function evaluateBackupStatus(
     lastAttemptAt: data.lastAttemptAt,
     lastHealthyBackupAt: data.lastHealthyBackupAt,
     ageHours,
+    maxAgeHours,
     backupId: data.backupId ?? null,
     repository: data.repository ?? null,
     errorCode: data.errorCode ?? null,
@@ -393,13 +398,14 @@ export async function readAndEvaluateBackupMarker(
   markerPath?: string | null,
   options: { now?: Date; maxAgeHours?: number } = {}
 ): Promise<BackupStatusEvaluation> {
+  const maxAgeHours = Math.max(1, options.maxAgeHours ?? DEFAULT_MAX_BACKUP_AGE_HOURS);
   if (!markerPath || markerPath.trim().length === 0) {
-    return emptyBackupEvaluation('unknown', 'NOT_CONFIGURED');
+    return emptyBackupEvaluation('unknown', 'NOT_CONFIGURED', maxAgeHours);
   }
 
   const trimmed = markerPath.trim();
   if (trimmed.includes('\0')) {
-    return emptyBackupEvaluation('invalid', 'MARKER_INVALID');
+    return emptyBackupEvaluation('invalid', 'MARKER_INVALID', maxAgeHours);
   }
 
   let lstatResult: fs.Stats;
@@ -408,12 +414,12 @@ export async function readAndEvaluateBackupMarker(
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') {
-      return emptyBackupEvaluation('unknown', 'MARKER_MISSING');
+      return emptyBackupEvaluation('unknown', 'MARKER_MISSING', maxAgeHours);
     }
     if (code === 'EACCES' || code === 'EPERM') {
-      return emptyBackupEvaluation('invalid', 'MARKER_UNREADABLE');
+      return emptyBackupEvaluation('invalid', 'MARKER_UNREADABLE', maxAgeHours);
     }
-    return emptyBackupEvaluation('invalid', 'MARKER_INVALID');
+    return emptyBackupEvaluation('invalid', 'MARKER_INVALID', maxAgeHours);
   }
 
   if (
@@ -421,7 +427,7 @@ export async function readAndEvaluateBackupMarker(
     !lstatResult.isFile() ||
     lstatResult.size > MAX_MARKER_BYTES
   ) {
-    return emptyBackupEvaluation('invalid', 'MARKER_INVALID');
+    return emptyBackupEvaluation('invalid', 'MARKER_INVALID', maxAgeHours);
   }
 
   let handle: fs.promises.FileHandle | undefined;
@@ -429,23 +435,23 @@ export async function readAndEvaluateBackupMarker(
     handle = await fs.promises.open(trimmed, READ_OPEN_FLAGS);
     const stat = await handle.stat();
     if (!stat.isFile() || stat.size > MAX_MARKER_BYTES) {
-      return emptyBackupEvaluation('invalid', 'MARKER_INVALID');
+      return emptyBackupEvaluation('invalid', 'MARKER_INVALID', maxAgeHours);
     }
     const raw = await handle.readFile({ encoding: 'utf8' });
     if (Buffer.byteLength(raw, 'utf8') > MAX_MARKER_BYTES) {
-      return emptyBackupEvaluation('invalid', 'MARKER_INVALID');
+      return emptyBackupEvaluation('invalid', 'MARKER_INVALID', maxAgeHours);
     }
     const parsed: unknown = JSON.parse(raw);
-    return evaluateBackupStatus(parsed, options);
+    return evaluateBackupStatus(parsed, { ...options, maxAgeHours });
   } catch (err) {
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
     if (code === 'ENOENT') {
-      return emptyBackupEvaluation('unknown', 'MARKER_MISSING');
+      return emptyBackupEvaluation('unknown', 'MARKER_MISSING', maxAgeHours);
     }
     if (code === 'EACCES' || code === 'EPERM') {
-      return emptyBackupEvaluation('invalid', 'MARKER_UNREADABLE');
+      return emptyBackupEvaluation('invalid', 'MARKER_UNREADABLE', maxAgeHours);
     }
-    return emptyBackupEvaluation('invalid', 'MARKER_INVALID');
+    return emptyBackupEvaluation('invalid', 'MARKER_INVALID', maxAgeHours);
   } finally {
     await handle?.close().catch(() => {});
   }
@@ -567,6 +573,7 @@ function readOpsConfigSafely() {
     return {
       staleThresholdMs: env.WORKER_HEARTBEAT_STALE_MS,
       backupMarkerPath: resolveBackupMarkerPath(env),
+      backupMaxAgeHours: DEFAULT_MAX_BACKUP_AGE_HOURS,
       warnPercent: env.DISK_WARN_PERCENT,
       urgentPercent: env.DISK_URGENT_PERCENT,
       releaseVersion: env.APP_RELEASE_VERSION ?? null,
@@ -599,6 +606,7 @@ function readOpsConfigSafely() {
         DEFAULT_STALE_THRESHOLD_MS
       ),
       backupMarkerPath: resolveBackupMarkerPath(process.env),
+      backupMaxAgeHours: DEFAULT_MAX_BACKUP_AGE_HOURS,
       warnPercent,
       urgentPercent,
       releaseVersion: process.env.APP_RELEASE_VERSION?.trim() || null,
@@ -662,7 +670,7 @@ function computeOverallOperationalStatus(
     disk.status === 'warning' ||
     disk.status === 'unknown' ||
     backup.status === 'stale' ||
-    backup.reasonCode === 'MARKER_MISSING'
+    backup.status === 'unknown'
   ) {
     return 'degraded';
   }
@@ -675,7 +683,10 @@ export async function getSanitizedReadinessSummary(): Promise<SanitizedReadiness
 
   const [heartbeatRecord, backup, disk] = await Promise.all([
     fetchWorkerHeartbeatBounded(),
-    readAndEvaluateBackupMarker(config.backupMarkerPath, { now }),
+    readAndEvaluateBackupMarker(config.backupMarkerPath, {
+      now,
+      maxAgeHours: config.backupMaxAgeHours,
+    }),
     measureDiskVolumes(buildDiskTargets(config.backupMarkerPath), {
       warnPercent: config.warnPercent,
       urgentPercent: config.urgentPercent,

@@ -20,6 +20,7 @@ import { runReminderWorkerTick } from '@/worker/reminder-worker';
 import { createSyntheticActor, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
 import { runHealthCheck } from '../../ops/cloudflare/health-monitor-worker/src/index.mjs';
+import { parseRunbookBackupMarkerExamples } from '../../ops/scripts/t18-verify-helpers.mjs';
 
 async function clearGlobalSingletons(): Promise<void> {
   const g = globalThis as Record<string, unknown> & {
@@ -472,8 +473,21 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         },
       });
 
-      // 1. Test LAWOFFICE_OPS_DIR-only derivation (WITHOUT BACKUP_STATUS_MARKER_PATH)
+      const runbookExamples = parseRunbookBackupMarkerExamples(
+        fs.readFileSync(path.resolve(process.cwd(), 'ops/runbooks/operations-upgrade-rollback.md'), 'utf8')
+      );
+
+      // 0. Unconfigured (neither LAWOFFICE_OPS_DIR nor BACKUP_STATUS_MARKER_PATH) -> NOT_CONFIGURED + degraded
       delete process.env.BACKUP_STATUS_MARKER_PATH;
+      delete process.env.LAWOFFICE_OPS_DIR;
+      getEnv(true);
+      const unconfiguredRes = await (await healthReadyGET()).json();
+      expect(unconfiguredRes.operationalStatus).toBe('degraded');
+      expect(unconfiguredRes.checks.backup).toMatchObject({ status: 'unknown', reasonCode: 'NOT_CONFIGURED' });
+      expect(unconfiguredRes.checks.disk).toMatchObject({ warnPercent: 98, urgentPercent: 99 });
+      expect(typeof unconfiguredRes.checks.worker.staleThresholdSeconds).toBe('number');
+
+      // 1. Test LAWOFFICE_OPS_DIR-only derivation (WITHOUT BACKUP_STATUS_MARKER_PATH)
       process.env.LAWOFFICE_OPS_DIR = opsTmpDir;
       getEnv(true);
 
@@ -525,23 +539,36 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
       expect(missingRes.readyJson.checks.backup).toMatchObject({ status: 'unknown', reasonCode: 'MARKER_MISSING' });
       expect(missingRes.monitorResult).toMatchObject({ ok: false, components: ['backup:unknown'], alertSent: true });
 
-      // Recent success
+      // Recent success (from runbook example)
       const now = new Date();
       fs.writeFileSync(
         derivedMarkerPath,
         JSON.stringify({
-          schemaVersion: 1,
-          lastAttemptStatus: 'SUCCESS',
+          ...runbookExamples.success,
           lastAttemptAt: now.toISOString(),
           lastHealthyBackupAt: now.toISOString(),
-          backupId: 'r04-ok-1',
-          repository: 'r2',
         }),
         'utf8'
       );
       const okRes = await probeWithRealReady(1_700_000_010_000);
       expect(okRes.readyJson.checks.backup).toMatchObject({ status: 'healthy', reasonCode: 'OK' });
+      expect(okRes.readyJson.checks.disk).toMatchObject({ warnPercent: 98, urgentPercent: 99 });
       expect(okRes.monitorResult).toMatchObject({ ok: true, event: 'RECOVERY', alertSent: true });
+
+      // Lowercase negative control on documented example -> MARKER_INVALID
+      fs.writeFileSync(
+        derivedMarkerPath,
+        JSON.stringify({
+          ...runbookExamples.failedWithHealthy,
+          lastAttemptStatus: 'failed',
+          lastAttemptAt: now.toISOString(),
+          lastHealthyBackupAt: now.toISOString(),
+        }),
+        'utf8'
+      );
+      const lowercaseRes = await probeWithRealReady(1_700_000_015_000);
+      expect(lowercaseRes.readyJson.checks.backup).toMatchObject({ status: 'invalid', reasonCode: 'MARKER_INVALID' });
+      expect(lowercaseRes.monitorResult).toMatchObject({ ok: false, severity: 'critical', components: ['backup:invalid'] });
 
       // Malformed JSON
       fs.writeFileSync(derivedMarkerPath, '{corrupt', 'utf8');
@@ -563,15 +590,13 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
       const futureRes = await probeWithRealReady(1_700_000_030_000);
       expect(futureRes.readyJson.checks.backup).toMatchObject({ status: 'invalid', reasonCode: 'FUTURE_TIMESTAMP' });
 
-      // Failed latest despite earlier healthy
+      // Failed latest despite earlier healthy (from runbook example)
       fs.writeFileSync(
         derivedMarkerPath,
         JSON.stringify({
-          schemaVersion: 1,
-          lastAttemptStatus: 'FAILED',
+          ...runbookExamples.failedWithHealthy,
           lastAttemptAt: now.toISOString(),
           lastHealthyBackupAt: now.toISOString(),
-          errorCode: 'R2_ERR',
         }),
         'utf8'
       );

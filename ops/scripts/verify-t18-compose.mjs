@@ -4,31 +4,52 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import zlib from 'node:zlib';
 import { spawn, spawnSync } from 'node:child_process';
+import { verifyPdfContent } from './pdf-verify.mjs';
+import {
+  assertDistinctReleaseArtifacts,
+  parseRunbookBackupMarkerExamples,
+  verifySingleExportCompletion,
+} from './t18-verify-helpers.mjs';
+import {
+  runHealthCheck,
+  validateReadinessPayload,
+} from '../cloudflare/health-monitor-worker/src/index.mjs';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const PROD_COMPOSE = path.join(REPO_ROOT, 'ops/docker-compose.prod.yml');
 const TEST_COMPOSE = path.join(REPO_ROOT, 'ops/docker-compose.prod.local-test.yml');
 const ENV_EXAMPLE = path.join(REPO_ROOT, 'ops/env/prod.env.example');
+const RUNBOOK_PATH = path.join(REPO_ROOT, 'ops/runbooks/operations-upgrade-rollback.md');
+const DEFAULT_PRIOR_REF = '6aa090e6234fcf4ac8cb7775e8546c27591418ff';
 const PROJECT_NAME = `lawoffice-t18-verify-${process.pid}-${Date.now()}`;
 
-function parsePlatformArg(argv) {
+function parseCliArgs(argv) {
   if (argv.includes('--skip-arm64')) {
     throw new Error('--skip-arm64 is no longer supported; pass --platform=linux/amd64 or --platform=linux/arm64 explicitly.');
   }
   const flag = argv.find((a) => a.startsWith('--platform='));
+  let platform;
   if (!flag) {
-    return process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64';
+    platform = process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64';
+  } else {
+    const value = flag.slice('--platform='.length).trim();
+    if (value !== 'linux/amd64' && value !== 'linux/arm64') {
+      throw new Error(`Unsupported --platform=${value}. Expected linux/amd64 or linux/arm64.`);
+    }
+    platform = value;
   }
-  const value = flag.slice('--platform='.length).trim();
-  if (value !== 'linux/amd64' && value !== 'linux/arm64') {
-    throw new Error(`Unsupported --platform=${value}. Expected linux/amd64 or linux/arm64.`);
-  }
-  return value;
+
+  const priorFlag = argv.find((a) => a.startsWith('--prior-ref='));
+  const priorRef =
+    (priorFlag ? priorFlag.slice('--prior-ref='.length).trim() : '') ||
+    process.env.PRIOR_RELEASE_REF?.trim() ||
+    DEFAULT_PRIOR_REF;
+
+  return { platform, priorRef };
 }
 
-const TARGET_PLATFORM = parsePlatformArg(process.argv.slice(2));
+const { platform: TARGET_PLATFORM, priorRef: PRIOR_RELEASE_REF } = parseCliArgs(process.argv.slice(2));
 const EXPECTED_UNAME_M = TARGET_PLATFORM === 'linux/arm64' ? 'aarch64' : 'x86_64';
 
 function logStep(msg) {
@@ -155,6 +176,18 @@ function buildAndLoadTarget(target, tag, _tmpRoot, platform, contextDir = REPO_R
   runCmd('docker', buildArgs, { cwd: contextDir, timeoutMs: 1_800_000 });
 }
 
+function inspectImageMetadata(tag) {
+  const raw = runCmd('docker', ['image', 'inspect', '--format', '{{json .}}', tag]).stdout.trim();
+  const parsed = JSON.parse(raw);
+  const labels = parsed.Config?.Labels ?? {};
+  return {
+    imageId: parsed.Id,
+    labels,
+    version: labels['org.opencontainers.image.version'] ?? '',
+    revision: labels['org.opencontainers.image.revision'] ?? '',
+  };
+}
+
 function parseSetCookies(res, jar) {
   const rawCookies =
     typeof res.headers.getSetCookie === 'function'
@@ -176,43 +209,50 @@ function cookieHeader(jar) {
   return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
 }
 
-function verifyPdfBuffer(pdfBuf, expectedArabicHints = []) {
-  const header = pdfBuf.subarray(0, 8).toString('latin1');
-  if (!header.startsWith('%PDF-')) {
-    throw new Error(`Invalid PDF header: ${header}`);
-  }
-  const tail = pdfBuf.subarray(Math.max(0, pdfBuf.length - 64)).toString('latin1');
-  if (!tail.includes('%%EOF')) {
-    throw new Error('PDF missing %%EOF trailer');
-  }
-
-  const rawLatin = pdfBuf.toString('latin1');
-  const decompressedChunks = [rawLatin];
-  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
-  let match;
-  while ((match = streamRegex.exec(rawLatin)) !== null) {
-    const chunkBuf = Buffer.from(match[1], 'latin1');
-    try {
-      const inflated = zlib.inflateSync(chunkBuf);
-      decompressedChunks.push(inflated.toString('utf8'));
-      decompressedChunks.push(inflated.toString('latin1'));
-    } catch {
-      // Not all streams are FlateDecode
+async function runHealthProbeAgainstApp(baseUrl, kvState) {
+  const kv = {
+    get: async (k) => (k === 'lawoffice:health:last_state' ? kvState.value : null),
+    put: async (k, v) => {
+      if (k === 'lawoffice:health:last_state') kvState.value = v;
+    },
+  };
+  const capturedWebhooks = [];
+  const res = await fetch(`${baseUrl}/api/health/ready`, { redirect: 'manual' });
+  const bodyText = await res.text();
+  const fakeFetch = async (input, init) => {
+    const url = String(input);
+    if (url.endsWith('/api/health/ready')) {
+      return new Response(bodyText, {
+        status: res.status,
+        headers: { 'Content-Type': 'application/json' },
+      });
     }
-  }
-
-  const combined = decompressedChunks.join('\n');
-  if (!combined.includes('NotoSansArabic') && !combined.includes('Noto Sans Arabic')) {
-    throw new Error('Generated PDF does not embed NotoSansArabic font');
-  }
-  if (!combined.includes('ToUnicode') && !combined.includes('beginbfchar') && !combined.includes('beginbfrange')) {
-    throw new Error('Generated PDF missing ToUnicode glyph mapping');
-  }
-  for (const hint of expectedArabicHints) {
-    if (!combined.includes(hint)) {
-      logStep(`Note: PDF stream check did not find literal UTF-8 hint "${hint}" (may be CID-encoded); ToUnicode & NotoSansArabic verified.`);
+    if (url.endsWith('/webhook') && init?.body) {
+      capturedWebhooks.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
     }
-  }
+    return new Response('not found', { status: 404 });
+  };
+
+  const monitorResult = await runHealthCheck(
+    {
+      READINESS_URL: `${baseUrl}/api/health/ready`,
+      ACCESS_CLIENT_ID: 'synthetic-compose-id',
+      ACCESS_CLIENT_SECRET: 'synthetic-compose-secret',
+      ALERT_WEBHOOK_URL: `${baseUrl}/webhook`,
+      ALLOW_INSECURE_LOCAL_TEST_URL: 'true',
+      STATE_KV: kv,
+    },
+    fakeFetch,
+    () => Date.now()
+  );
+
+  return {
+    httpStatus: res.status,
+    readyJson: JSON.parse(bodyText),
+    monitorResult,
+    capturedWebhooks,
+  };
 }
 
 async function provisionOwnerInteractive({ composeArgs, env, name, email, password }) {
@@ -360,6 +400,45 @@ async function main() {
   const envFile = path.join(tmpRoot, 'local-test.env');
   fs.writeFileSync(envFile, baseEnvLines.join('\n') + '\n', 'utf8');
 
+  const priorSha = runCmd('git', ['rev-parse', '--verify', `${PRIOR_RELEASE_REF}^{commit}`]).stdout.trim();
+  const candSha = runCmd('git', ['rev-parse', 'HEAD']).stdout.trim();
+  if (priorSha === candSha) {
+    throw new Error(`R08 FAILED: priorSha (${priorSha}) equals candidateSha (${candSha}); cannot run distinct B->A->B transition`);
+  }
+  const diffCheck = runCmd('git', ['diff', '--quiet', priorSha, 'HEAD', '--', 'src/', 'ops/'], { allowFailure: true });
+  if (diffCheck.status === 0) {
+    throw new Error(`R08 FAILED: zero source delta between ${priorSha} and HEAD under src/ ops/`);
+  }
+
+  const priorShort = priorSha.slice(0, 7);
+  const candShort = candSha.slice(0, 7);
+  const priorTreeHash = runCmd('git', ['rev-parse', `${priorSha}^{tree}`]).stdout.trim();
+  const candTreeHash = runCmd('git', ['rev-parse', 'HEAD^{tree}']).stdout.trim();
+
+  const releaseASrcDir = path.join(tmpRoot, 'release-a-src');
+  fs.mkdirSync(releaseASrcDir, { recursive: true });
+  const releaseATar = path.join(tmpRoot, 'release-a.tar');
+  runCmd('git', ['archive', '--format=tar', '-o', releaseATar, priorSha]);
+  runCmd('tar', ['-xf', releaseATar, '-C', releaseASrcDir]);
+
+  const releaseA = {
+    tag: `${PROJECT_NAME}-runtime:rel-a-${priorShort}`,
+    versionLabel: `rel-a-${priorShort}`,
+    gitRevision: priorSha,
+    sourceTreeHash: priorTreeHash,
+    imageId: '',
+  };
+  const releaseB = {
+    tag: `${PROJECT_NAME}-runtime:rel-b-${candShort}`,
+    versionLabel: `rel-b-${candShort}`,
+    gitRevision: candSha,
+    sourceTreeHash: candTreeHash,
+    imageId: '',
+  };
+  const migrateImageTag = `${PROJECT_NAME}-migrator:rel-b-${candShort}`;
+  const r02ImageTag = `${PROJECT_NAME}-r02-canary:latest`;
+  const createdImageTags = [];
+
   const composeEnv = {
     ...process.env,
     COMPOSE_BAKE: 'false',
@@ -368,20 +447,15 @@ async function main() {
     LOCAL_TEST_SECRETS_DIR: secretsDir,
     LOCAL_TEST_ENV_FILE: envFile,
     LOCAL_TEST_APP_PORT: String(port),
+    LAWOFFICE_RUNTIME_IMAGE: releaseB.tag,
+    LAWOFFICE_MIGRATOR_IMAGE: migrateImageTag,
+    APP_RELEASE_VERSION: releaseB.versionLabel,
+    GIT_REVISION: releaseB.gitRevision,
   };
 
   const composeBaseArgs = ['compose', '-p', PROJECT_NAME, '-f', PROD_COMPOSE, '-f', TEST_COMPOSE];
   const dc = (args, opts = {}) =>
-    runCmd('docker', [...composeBaseArgs, ...args], { env: composeEnv, ...opts });
-
-  const releaseVersion = `t18-verify-${Date.now()}`;
-  const gitRevision = runCmd('git', ['rev-parse', '--short', 'HEAD']).stdout.trim();
-  const appImageTag = `${PROJECT_NAME}-app:latest`;
-  const workerImageTag = `${PROJECT_NAME}-worker:latest`;
-  const migrateImageTag = `${PROJECT_NAME}-migrate:latest`;
-  const rollbackPrevTag = `${PROJECT_NAME}-rollback-prev:latest`;
-  const r02ImageTag = `${PROJECT_NAME}-r02-canary:latest`;
-  const createdImageTags = [];
+    runCmd('docker', [...composeBaseArgs, ...args], { env: opts.env ?? composeEnv, ...opts });
 
   try {
     // T18-TC-01: Static compose invariants
@@ -393,29 +467,46 @@ async function main() {
       throw new Error('ops/docker-compose.prod.yml must not include ClamAV/freshclam in V1');
     }
 
-    logStep(`Preparing ${TARGET_PLATFORM} images for isolated Compose project ${PROJECT_NAME} on loopback port ${port}...`);
-    buildAndLoadTarget('runtime', appImageTag, tmpRoot, TARGET_PLATFORM, REPO_ROOT, {
-      APP_RELEASE_VERSION: releaseVersion,
-      GIT_REVISION: gitRevision,
+    logStep(`Building Release A (${releaseA.versionLabel} @ ${priorShort}) and Release B (${releaseB.versionLabel} @ ${candShort}) for ${TARGET_PLATFORM}...`);
+    buildAndLoadTarget('runtime', releaseA.tag, tmpRoot, TARGET_PLATFORM, releaseASrcDir, {
+      APP_RELEASE_VERSION: releaseA.versionLabel,
+      GIT_REVISION: releaseA.gitRevision,
     });
-    createdImageTags.push(appImageTag);
-    runCmd('docker', ['tag', appImageTag, workerImageTag]);
-    createdImageTags.push(workerImageTag);
-    runCmd('docker', ['tag', appImageTag, rollbackPrevTag]);
-    createdImageTags.push(rollbackPrevTag);
+    createdImageTags.push(releaseA.tag);
 
-    buildAndLoadTarget('migrator', migrateImageTag, tmpRoot, TARGET_PLATFORM, REPO_ROOT);
+    buildAndLoadTarget('runtime', releaseB.tag, tmpRoot, TARGET_PLATFORM, REPO_ROOT, {
+      APP_RELEASE_VERSION: releaseB.versionLabel,
+      GIT_REVISION: releaseB.gitRevision,
+    });
+    createdImageTags.push(releaseB.tag);
+
+    buildAndLoadTarget('migrator', migrateImageTag, tmpRoot, TARGET_PLATFORM, REPO_ROOT, {
+      APP_RELEASE_VERSION: releaseB.versionLabel,
+      GIT_REVISION: releaseB.gitRevision,
+    });
     createdImageTags.push(migrateImageTag);
 
-    // Verify app and worker share exact image ID and target architecture
-    const appImgId = runCmd('docker', ['inspect', '--format', '{{.Id}}', appImageTag]).stdout.trim();
-    const workerImgId = runCmd('docker', ['inspect', '--format', '{{.Id}}', workerImageTag]).stdout.trim();
-    if (appImgId !== workerImgId) {
-      throw new Error(`Expected app and worker to share exact image ID, got ${appImgId} vs ${workerImgId}`);
+    const metaA = inspectImageMetadata(releaseA.tag);
+    const metaB = inspectImageMetadata(releaseB.tag);
+    if (metaA.version !== releaseA.versionLabel || metaA.revision !== releaseA.gitRevision) {
+      throw new Error(
+        `Release A OCI label mismatch: version=${metaA.version} (expected ${releaseA.versionLabel}), revision=${metaA.revision} (expected ${releaseA.gitRevision})`
+      );
     }
-    const unameM = runCmd('docker', ['run', '--rm', '--platform', TARGET_PLATFORM, '--entrypoint', 'uname', appImageTag, '-m']).stdout.trim();
-    if (unameM !== EXPECTED_UNAME_M) {
-      throw new Error(`Expected runtime uname -m=${EXPECTED_UNAME_M}, got ${unameM}`);
+    if (metaB.version !== releaseB.versionLabel || metaB.revision !== releaseB.gitRevision) {
+      throw new Error(
+        `Release B OCI label mismatch: version=${metaB.version} (expected ${releaseB.versionLabel}), revision=${metaB.revision} (expected ${releaseB.gitRevision})`
+      );
+    }
+    releaseA.imageId = metaA.imageId;
+    releaseB.imageId = metaB.imageId;
+    assertDistinctReleaseArtifacts(releaseA, releaseB);
+
+    for (const rel of [releaseA, releaseB]) {
+      const unameM = runCmd('docker', ['run', '--rm', '--platform', TARGET_PLATFORM, '--entrypoint', 'uname', rel.tag, '-m']).stdout.trim();
+      if (unameM !== EXPECTED_UNAME_M) {
+        throw new Error(`Expected runtime uname -m=${EXPECTED_UNAME_M} for ${rel.versionLabel}, got ${unameM}`);
+      }
     }
 
     // R02: Disposable repo copy with canary secrets -> buildx -> zero canaries in history/layers
@@ -430,7 +521,10 @@ async function main() {
     fs.mkdirSync(path.join(r02Repo, 'ops/env'), { recursive: true });
     fs.writeFileSync(path.join(r02Repo, 'ops/secrets/app_database_url.txt'), r02Canary, 'utf8');
     fs.writeFileSync(path.join(r02Repo, 'ops/env/prod.env'), `BETTER_AUTH_SECRET=${r02Canary}\n`, 'utf8');
-    buildAndLoadTarget('runtime', r02ImageTag, tmpRoot, TARGET_PLATFORM, r02Repo);
+    buildAndLoadTarget('runtime', r02ImageTag, tmpRoot, TARGET_PLATFORM, r02Repo, {
+      APP_RELEASE_VERSION: `r02-${candShort}`,
+      GIT_REVISION: candSha,
+    });
     createdImageTags.push(r02ImageTag);
 
     const historyOut = runCmd('docker', ['history', '--no-trunc', r02ImageTag]).stdout;
@@ -467,7 +561,7 @@ async function main() {
       for (const uid of ['10001:10001', '65532:65532']) {
         const denyRes = runCmd(
           'docker',
-          ['run', '--rm', '--user', uid, '--entrypoint', 'cat', '-v', `${rootSecret}:/run/secrets/test_secret:ro`, appImageTag, '/run/secrets/test_secret'],
+          ['run', '--rm', '--user', uid, '--entrypoint', 'cat', '-v', `${rootSecret}:/run/secrets/test_secret:ro`, releaseB.tag, '/run/secrets/test_secret'],
           { allowFailure: true }
         );
         if (denyRes.status === 0) {
@@ -518,7 +612,7 @@ async function main() {
         `${secretFiles.party_identity_encryption_key}:/run/secrets/party_identity_encryption_key:ro`,
         '-v',
         `${secretFiles.party_idempotency_secret}:/run/secrets/party_idempotency_secret:ro`,
-        appImageTag,
+        releaseB.tag,
         'node',
         '-e',
         'process.exit(0)',
@@ -554,13 +648,22 @@ async function main() {
       throw new Error(`R01 FAILED: cloudflared offline token readability probe unexpected output: ${cfOfflineOut}`);
     }
 
-    logStep('Starting app, worker, and offline cloudflared --version check...');
+    logStep('Starting Release B app, worker, and offline cloudflared --version check...');
     dc(['up', '-d', '--no-build', 'app', 'worker']);
     const cfRes = dc(['run', '--rm', 'cloudflared', '--version']);
     logStep(`cloudflared --version: ${cfRes.stdout.trim()}`);
 
     await waitForHttp(`${baseUrl}/api/health/live`, 200);
     await waitForHttp(`${baseUrl}/api/health/ready`, 200);
+
+    const containersB1 = {};
+    for (const svc of ['app', 'worker']) {
+      const runningImage = runCmd('docker', ['inspect', '-f', '{{.Image}}', `${PROJECT_NAME}-${svc}-1`]).stdout.trim();
+      if (runningImage !== releaseB.imageId) {
+        throw new Error(`Expected ${svc} container image ${releaseB.imageId}, got ${runningImage}`);
+      }
+      containersB1[svc] = runningImage;
+    }
 
     // Cross-service isolation on app: cannot see tunnel_token; lawoffice_ops mounted :ro
     const appRoCheck = dc(
@@ -580,49 +683,7 @@ async function main() {
       throw new Error(`R01 FAILED: Expected 'permission denied for schema public', got: ${ddlRes.stderr}`);
     }
 
-    // R04: Backup marker transitions via helper container (10001:10001)
-    logStep('R04: Testing backup marker transitions on read-only ops mount...');
-    const writeMarkerInVolume = (payloadObj) => {
-      const jsonStr = JSON.stringify(payloadObj);
-      runCmd('docker', [
-        'run',
-        '--rm',
-        '--user',
-        '10001:10001',
-        '--entrypoint',
-        'node',
-        '-v',
-        `${PROJECT_NAME}_lawoffice_ops:/var/lib/lawoffice/ops`,
-        appImageTag,
-        '-e',
-        `require('fs').writeFileSync('/var/lib/lawoffice/ops/backup-status.json', ${JSON.stringify(jsonStr)}, 'utf8')`,
-      ]);
-    };
-
-    const r04Missing = await (await fetch(`${baseUrl}/api/health/ready`)).json();
-    if (r04Missing?.checks?.backup?.reasonCode !== 'MARKER_MISSING') {
-      throw new Error(`Expected MARKER_MISSING, got ${JSON.stringify(r04Missing)}`);
-    }
-
-    const nowIso = new Date().toISOString();
-    writeMarkerInVolume({ schemaVersion: 1, lastAttemptStatus: 'SUCCESS', lastAttemptAt: nowIso, lastHealthyBackupAt: nowIso, repository: 'r2' });
-    const r04Ok1 = await (await fetch(`${baseUrl}/api/health/ready`)).json();
-    if (r04Ok1?.checks?.backup?.reasonCode !== 'OK') throw new Error(`Expected OK, got ${JSON.stringify(r04Ok1)}`);
-
-    writeMarkerInVolume({ schemaVersion: 1, lastAttemptStatus: 'FAILED', lastAttemptAt: nowIso, lastHealthyBackupAt: nowIso, errorCode: 'R2_ERR' });
-    const r04Failed = await (await fetch(`${baseUrl}/api/health/ready`)).json();
-    if (r04Failed?.checks?.backup?.reasonCode !== 'LAST_ATTEMPT_FAILED') throw new Error(`Expected LAST_ATTEMPT_FAILED, got ${JSON.stringify(r04Failed)}`);
-
-    const overdueIso = new Date(Date.now() - 25 * 3_600_000).toISOString();
-    writeMarkerInVolume({ schemaVersion: 1, lastAttemptStatus: 'SUCCESS', lastAttemptAt: nowIso, lastHealthyBackupAt: overdueIso });
-    const r04Overdue = await (await fetch(`${baseUrl}/api/health/ready`)).json();
-    if (r04Overdue?.checks?.backup?.reasonCode !== 'BACKUP_OVERDUE_24H') throw new Error(`Expected BACKUP_OVERDUE_24H, got ${JSON.stringify(r04Overdue)}`);
-
-    writeMarkerInVolume({ schemaVersion: 1, lastAttemptStatus: 'SUCCESS', lastAttemptAt: nowIso, lastHealthyBackupAt: nowIso, repository: 'r2' });
-    const r04Ok2 = await (await fetch(`${baseUrl}/api/health/ready`)).json();
-    if (r04Ok2?.checks?.backup?.reasonCode !== 'OK') throw new Error(`Expected recovery OK, got ${JSON.stringify(r04Ok2)}`);
-
-    // R08: Provision OWNER via interactive TTY, sign in with TOTP, upload PDF, export HEARING_LIST PDF, fault injection & rollback
+    // R08: Provision OWNER via interactive TTY, sign in with TOTP
     logStep('R08: Provisioning OWNER via dist/provision-owner.cjs with real PTY...');
     const ownerEmail = `owner.r08.${Date.now()}@office.test`;
     const ownerPass = `R08OwnerPass!${crypto.randomBytes(6).toString('hex')}`;
@@ -651,6 +712,112 @@ async function main() {
     if (!totpRes.ok) throw new Error(`TOTP verify failed (${totpRes.status}): ${await totpRes.text()}`);
     parseSetCookies(totpRes, jar);
 
+    const opsStatusB = await (
+      await fetch(`${baseUrl}/api/operations/status`, {
+        headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+      })
+    ).json();
+    if (opsStatusB.releaseVersion !== releaseB.versionLabel) {
+      throw new Error(`Expected Release B releaseVersion=${releaseB.versionLabel}, got ${opsStatusB.releaseVersion}`);
+    }
+    const readyPolicyB = await (await fetch(`${baseUrl}/api/health/ready`)).json();
+    if (typeof readyPolicyB?.checks?.disk?.warnPercent !== 'number') {
+      throw new Error(`Expected Release B /api/health/ready to emit checks.disk.warnPercent, got ${JSON.stringify(readyPolicyB)}`);
+    }
+
+    // R04: Parse documented JSON examples directly from ops/runbooks/operations-upgrade-rollback.md
+    logStep('R04: Testing runbook backup marker examples on read-only ops mount across /api/health/ready, /api/operations/status, SSR & runHealthCheck...');
+    const runbookExamples = parseRunbookBackupMarkerExamples(fs.readFileSync(RUNBOOK_PATH, 'utf8'));
+    const writeMarkerInVolume = (payloadObj) => {
+      const jsonStr = JSON.stringify(payloadObj);
+      runCmd('docker', [
+        'run',
+        '--rm',
+        '--user',
+        '10001:10001',
+        '--entrypoint',
+        'node',
+        '-v',
+        `${PROJECT_NAME}_lawoffice_ops:/var/lib/lawoffice/ops`,
+        releaseB.tag,
+        '-e',
+        `require('fs').writeFileSync('/var/lib/lawoffice/ops/backup-status.json', ${JSON.stringify(jsonStr)}, 'utf8')`,
+      ]);
+    };
+
+    const kvState = { value: null };
+    const r04Missing = await runHealthProbeAgainstApp(baseUrl, kvState);
+    if (r04Missing.readyJson?.checks?.backup?.reasonCode !== 'MARKER_MISSING') {
+      throw new Error(`R04 expected MARKER_MISSING, got ${JSON.stringify(r04Missing.readyJson)}`);
+    }
+    if (!r04Missing.monitorResult.components.includes('backup:unknown')) {
+      throw new Error(`R04 expected backup:unknown from runHealthCheck, got ${JSON.stringify(r04Missing.monitorResult)}`);
+    }
+
+    const nowIso = new Date().toISOString();
+    const successDoc = {
+      ...runbookExamples.success,
+      lastAttemptAt: nowIso,
+      lastHealthyBackupAt: nowIso,
+    };
+    writeMarkerInVolume(successDoc);
+    const r04Ok = await runHealthProbeAgainstApp(baseUrl, kvState);
+    if (r04Ok.readyJson?.checks?.backup?.reasonCode !== 'OK' || !r04Ok.monitorResult.ok) {
+      throw new Error(`R04 expected OK/healthy, got ${JSON.stringify(r04Ok)}`);
+    }
+    const ssrOkRes = await fetch(`${baseUrl}/settings/operations`, {
+      headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+    });
+    if (ssrOkRes.status !== 200) throw new Error(`R04 SSR /settings/operations returned ${ssrOkRes.status}`);
+
+    const failedWithHealthyDoc = {
+      ...runbookExamples.failedWithHealthy,
+      lastAttemptAt: nowIso,
+      lastHealthyBackupAt: nowIso,
+    };
+    writeMarkerInVolume(failedWithHealthyDoc);
+    const r04Failed = await runHealthProbeAgainstApp(baseUrl, kvState);
+    if (
+      r04Failed.readyJson?.checks?.backup?.reasonCode !== 'LAST_ATTEMPT_FAILED' ||
+      !r04Failed.monitorResult.components.includes('backup:failed')
+    ) {
+      throw new Error(`R04 expected LAST_ATTEMPT_FAILED, got ${JSON.stringify(r04Failed)}`);
+    }
+    const opsFailed = await (
+      await fetch(`${baseUrl}/api/operations/status`, {
+        headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+      })
+    ).json();
+    if (opsFailed.backup?.reasonCode !== 'LAST_ATTEMPT_FAILED') {
+      throw new Error(`R04 /api/operations/status expected LAST_ATTEMPT_FAILED, got ${JSON.stringify(opsFailed.backup)}`);
+    }
+
+    const failedNoHealthyDoc = {
+      ...runbookExamples.failedNoHealthy,
+      lastAttemptStatus: 'SUCCESS',
+      lastAttemptAt: nowIso,
+    };
+    writeMarkerInVolume(failedNoHealthyDoc);
+    const r04NoHealthy = await runHealthProbeAgainstApp(baseUrl, kvState);
+    if (r04NoHealthy.readyJson?.checks?.backup?.reasonCode !== 'NO_HEALTHY_BACKUP') {
+      throw new Error(`R04 expected NO_HEALTHY_BACKUP, got ${JSON.stringify(r04NoHealthy.readyJson)}`);
+    }
+
+    writeMarkerInVolume({ ...failedWithHealthyDoc, lastAttemptStatus: 'failed' });
+    const r04Lowercase = await runHealthProbeAgainstApp(baseUrl, kvState);
+    if (
+      r04Lowercase.readyJson?.checks?.backup?.reasonCode !== 'MARKER_INVALID' ||
+      !r04Lowercase.monitorResult.components.includes('backup:invalid')
+    ) {
+      throw new Error(`R04 lowercase negative control expected MARKER_INVALID, got ${JSON.stringify(r04Lowercase)}`);
+    }
+
+    writeMarkerInVolume(successDoc);
+    const r04Recovered = await runHealthProbeAgainstApp(baseUrl, kvState);
+    if (r04Recovered.readyJson?.checks?.backup?.reasonCode !== 'OK' || !r04Recovered.monitorResult.ok) {
+      throw new Error(`R04 expected recovery OK, got ${JSON.stringify(r04Recovered)}`);
+    }
+
     // Seed synthetic Arabic party + matter + court + proceeding + hearing
     const partyId = crypto.randomUUID();
     const matterId = crypto.randomUUID();
@@ -673,6 +840,23 @@ async function main() {
       SELECT '${hearingId}', '${proceedingId}', '${todayIso}', '09:30', 'SCHEDULED', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
     `;
     dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-c', seedSql]);
+
+    const eligibleRows = dc([
+      'exec',
+      '-T',
+      'postgres',
+      'psql',
+      '-U',
+      'lawoffice_owner',
+      '-d',
+      'lawoffice_prod',
+      '-At',
+      '-c',
+      `SELECT COUNT(*) || '|' || MIN(m."fileCode") FROM "hearing" h JOIN "proceeding" p ON p.id = h.proceeding_id JOIN "matter" m ON m.id = p."matterId" WHERE m.id = '${matterId}' AND h.hearing_date >= '${todayIso}' AND h.hearing_date <= '${todayIso}';`,
+    ]).stdout.trim();
+    if (eligibleRows !== '1|R08-2026-01') {
+      throw new Error(`HEARING_LIST fixture eligibility check failed: got "${eligibleRows}"`);
+    }
 
     // Upload private PDF via HTTP (T18-TC-03 on release stack)
     const uploadPdfBytes = Buffer.from(
@@ -710,7 +894,7 @@ async function main() {
     const uploadedDocId = (await finUpRes.json()).data.id;
 
     // Enqueue HEARING_LIST PDF export and wait for worker container to complete it
-    const enqueueExport = async () => {
+    const enqueueExport = async (targetMatterId = matterId) => {
       const idempotencyKey = crypto.randomUUID();
       const res = await fetch(`${baseUrl}/api/exports`, {
         method: 'POST',
@@ -720,12 +904,54 @@ async function main() {
           format: 'PDF',
           dateFrom: todayIso,
           dateTo: todayIso,
-          matterId,
+          matterId: targetMatterId,
           idempotencyKey,
         }),
       });
       if (res.status !== 202) throw new Error(`Export enqueue failed (${res.status}): ${await res.text()}`);
       return (await res.json()).job.id;
+    };
+
+    const inspectExportCompletion = (exportJobId, downloadedBuf) => {
+      const jobSql = `SELECT json_build_object('id', id, 'status', status, 'storageKey', storage_key, 'sha256', sha256) FROM "export_job" WHERE id='${exportJobId}';`;
+      const runSql = `SELECT json_build_object('id', id, 'status', status, 'attemptCount', attempt_count) FROM "job_run" WHERE source_type='ExportJob' AND source_id='${exportJobId}' ORDER BY created_at DESC LIMIT 1;`;
+      const auditSql = `SELECT COALESCE(json_agg(json_build_object('id', id, 'action', action)), '[]'::json) FROM "audit_event" WHERE "entityType"='ExportJob' AND "entityId"='${exportJobId}' AND action='COMPLETE_EXPORT';`;
+
+      const jobRow = JSON.parse(dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', jobSql]).stdout.trim());
+      const jobRunRow = JSON.parse(dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', runSql]).stdout.trim());
+      const completeAuditEvents = JSON.parse(dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', auditSql]).stdout.trim());
+
+      const storageScan = runCmd('docker', [
+        'run',
+        '--rm',
+        '--user',
+        '10001:10001',
+        '--entrypoint',
+        'node',
+        '-v',
+        `${PROJECT_NAME}_lawoffice_storage:/var/lib/lawoffice/storage:ro`,
+        releaseB.tag,
+        '-e',
+        `const fs=require('fs'),path=require('path'),crypto=require('crypto'); const root='/var/lib/lawoffice/storage/exports/ready'; const files=[]; function walk(d){ if(!fs.existsSync(d)) return; for(const e of fs.readdirSync(d,{withFileTypes:true})){ const p=path.join(d,e.name); if(e.isDirectory()) walk(p); else if(e.isFile()&&e.name.startsWith('${exportJobId}-')) files.push({relativePath:path.relative(root,p).replace(/\\\\/g,'/'),sha256:crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex')}); } } walk(root); console.log(JSON.stringify(files));`,
+      ]);
+      const matchingStorageFiles = JSON.parse(storageScan.stdout.trim());
+      const downloadedSha256 = crypto.createHash('sha256').update(downloadedBuf).digest('hex');
+
+      return {
+        jobRow,
+        jobRunRow,
+        completeAuditEvents,
+        matchingStorageFiles,
+        downloadedSha256,
+        verified: verifySingleExportCompletion({
+          exportJobId,
+          jobRow,
+          jobRunRow,
+          completeAuditEvents,
+          matchingStorageFiles,
+          downloadedSha256,
+        }),
+      };
     };
 
     const waitForExport = async (jobId) => {
@@ -754,8 +980,55 @@ async function main() {
     });
     if (dlExport1.status !== 200) throw new Error(`Export download failed: ${dlExport1.status}`);
     const pdfBuf1 = Buffer.from(await dlExport1.arrayBuffer());
-    verifyPdfBuffer(pdfBuf1, ['R08-2026-01']);
-    logStep(`Verified real worker PDF export (${pdfBuf1.length} bytes, NotoSansArabic + ToUnicode).`);
+    verifyPdfContent(pdfBuf1, {
+      expectedIdentifiers: ['R08-2026-01'],
+      expectedArabicTokens: ['كشف الجلسات', 'القاهرة', 'تعويض', 'أحمد'],
+    });
+    logStep(`Verified real worker PDF export (${pdfBuf1.length} bytes, NotoSansArabic + ToUnicode + Arabic/LTR content).`);
+
+    // Wrong-content negative control: seed second matter R08-OTHER-99 and verify cross-mismatch throws
+    const otherMatterId = crypto.randomUUID();
+    const otherCourtId = crypto.randomUUID();
+    const otherProcId = crypto.randomUUID();
+    const otherHearingId = crypto.randomUUID();
+    const otherSeedSql = `
+      INSERT INTO "matter" (id, "fileCode", title, "titleNormalized", kind, "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${otherMatterId}', 'R08-OTHER-99', 'دعوى إيجار مغايرة', 'دعوى ايجار مغايرة', 'LITIGATION', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "matter_party" (id, "matterId", "partyId", role, "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${crypto.randomUUID()}', '${otherMatterId}', '${partyId}', 'CLIENT', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "court" (id, name, "nameNormalized", "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${otherCourtId}', 'محكمة الإسكندرية الابتدائية', 'محكمة الاسكندرية الابتدائية', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "proceeding" (id, "matterId", "courtId", instance, "numberText", "yearLabel", status, "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${otherProcId}', '${otherMatterId}', '${otherCourtId}', 'FIRST_INSTANCE', '9999', '2026', 'ACTIVE', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "hearing" (id, proceeding_id, hearing_date, hearing_time, status, created_by_id, updated_by_id, created_at, updated_at)
+      SELECT '${otherHearingId}', '${otherProcId}', '${todayIso}', '11:00', 'SCHEDULED', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+    `;
+    dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-c', otherSeedSql]);
+    const otherExportId = await enqueueExport(otherMatterId);
+    await waitForExport(otherExportId);
+    const otherPdfBuf = Buffer.from(
+      await (
+        await fetch(`${baseUrl}/api/exports/${otherExportId}/download`, {
+          headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+        })
+      ).arrayBuffer()
+    );
+    verifyPdfContent(otherPdfBuf, {
+      expectedIdentifiers: ['R08-OTHER-99'],
+      expectedArabicTokens: ['إيجار', 'الإسكندرية'],
+    });
+    let wrongContentThrew = false;
+    try {
+      verifyPdfContent(otherPdfBuf, {
+        expectedIdentifiers: ['R08-2026-01'],
+        expectedArabicTokens: ['دعوى تعويض تجريبية', 'القاهرة'],
+      });
+    } catch {
+      wrongContentThrew = true;
+    }
+    if (!wrongContentThrew) {
+      throw new Error('Wrong-content PDF negative control FAILED: verifyPdfContent did not throw for R08-OTHER-99 checked against R08-2026-01');
+    }
 
     // Fault 1: stop postgres -> 503 ready / 200 live / RestartCount == 0 -> start postgres -> 200 ready
     logStep('Fault 1: stopping postgres...');
@@ -786,11 +1059,10 @@ async function main() {
     }
     if (!staleObserved) throw new Error('Fault 2 FAILED: worker did not naturally transition to stale');
 
-    // Negative control: while worker is stopped, recovery check MUST fail even though HTTP ready is 200
     const negRes = await fetch(`${baseUrl}/api/health/ready`);
     const negBody = await negRes.json();
-    if (negRes.status === 200 && negBody?.checks?.worker?.status === 'healthy') {
-      throw new Error('Negative control FAILED: worker reported healthy while stopped');
+    if (validateReadinessPayload(negRes.status, negBody).ok !== false) {
+      throw new Error('Negative control FAILED: validateReadinessPayload accepted stale worker as ok');
     }
 
     // Queue a second PDF export while worker is stopped; wait 500ms and assert it stays QUEUED
@@ -810,12 +1082,9 @@ async function main() {
     if (completedJob2.status !== 'READY') {
       throw new Error(`Fault 2 FAILED: expected READY status for exportId2, got ${completedJob2.status}`);
     }
-    const readyCount2 = dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', `SELECT COUNT(*) FROM "export_job" WHERE id='${exportId2}' AND status='READY' AND storage_key IS NOT NULL;`]).stdout.trim();
-    if (readyCount2 !== '1') {
-      throw new Error(`Fault 2 FAILED: expected exactly 1 READY export_job artifact for ${exportId2}, got ${readyCount2}`);
-    }
     const t1Str = dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', "SELECT last_poll_at FROM worker_heartbeat WHERE id='reminder-worker';"]).stdout.trim();
-    if (!(Date.parse(t1Str) > t0Ms)) {
+    const t1Ms = Date.parse(t1Str);
+    if (!(t1Ms > t0Ms)) {
       throw new Error(`Fault 2 FAILED: expected strictly newer lastPollAt (${t1Str} > ${t0Str})`);
     }
     const postRecovery = await (await fetch(`${baseUrl}/api/health/ready`)).json();
@@ -825,11 +1094,76 @@ async function main() {
     const dlExport2 = await fetch(`${baseUrl}/api/exports/${exportId2}/download`, {
       headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
     });
-    verifyPdfBuffer(Buffer.from(await dlExport2.arrayBuffer()), ['R08-2026-01']);
+    const pdfBuf2 = Buffer.from(await dlExport2.arrayBuffer());
+    verifyPdfContent(pdfBuf2, {
+      expectedIdentifiers: ['R08-2026-01'],
+      expectedArabicTokens: ['كشف الجلسات', 'القاهرة', 'تعويض', 'أحمد'],
+    });
+    const snap1 = inspectExportCompletion(exportId2, pdfBuf2);
+
+    // Wait for subsequent natural poll (t2 > t1) and re-verify single completion
+    let t2Ms = t1Ms;
+    const t2Deadline = Date.now() + 15_000;
+    while (Date.now() < t2Deadline) {
+      const s = dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', "SELECT last_poll_at FROM worker_heartbeat WHERE id='reminder-worker';"]).stdout.trim();
+      if (Date.parse(s) > t1Ms) {
+        t2Ms = Date.parse(s);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!(t2Ms > t1Ms)) throw new Error('Fault 2 FAILED: worker did not advance to t2 > t1');
+    inspectExportCompletion(exportId2, pdfBuf2);
+
+    // Restart worker and verify t3 > t2 + single completion
+    dc(['restart', 'worker']);
+    let t3Ms = t2Ms;
+    const t3Deadline = Date.now() + 20_000;
+    while (Date.now() < t3Deadline) {
+      const s = dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', "SELECT last_poll_at FROM worker_heartbeat WHERE id='reminder-worker';"]).stdout.trim();
+      if (Date.parse(s) > t2Ms) {
+        t3Ms = Date.parse(s);
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!(t3Ms > t2Ms)) throw new Error('Fault 2 FAILED: worker did not advance to t3 > t2 after restart');
+    inspectExportCompletion(exportId2, pdfBuf2);
+
+    // Duplicate-detector negative controls
+    let dupEventThrew = false;
+    try {
+      verifySingleExportCompletion({
+        exportJobId: exportId2,
+        jobRow: snap1.jobRow,
+        jobRunRow: snap1.jobRunRow,
+        completeAuditEvents: [{ id: 'a1' }, { id: 'a2' }],
+        matchingStorageFiles: snap1.matchingStorageFiles,
+        downloadedSha256: snap1.downloadedSha256,
+      });
+    } catch (e) {
+      if (String(e).includes('DUPLICATE_COMPLETION_EVENT')) dupEventThrew = true;
+    }
+    if (!dupEventThrew) throw new Error('Duplicate completion event negative control failed to throw');
+
+    let dupFileThrew = false;
+    try {
+      verifySingleExportCompletion({
+        exportJobId: exportId2,
+        jobRow: snap1.jobRow,
+        jobRunRow: snap1.jobRunRow,
+        completeAuditEvents: snap1.completeAuditEvents,
+        matchingStorageFiles: [snap1.matchingStorageFiles[0], { ...snap1.matchingStorageFiles[0], relativePath: 'e/2026/12/dup.pdf' }],
+        downloadedSha256: snap1.downloadedSha256,
+      });
+    } catch (e) {
+      if (String(e).includes('DUPLICATE_EXPORT_ARTIFACT')) dupFileThrew = true;
+    }
+    if (!dupFileThrew) throw new Error('Duplicate export artifact negative control failed to throw');
 
     // Fault 3: Recreate app + worker -> verify DB matter row, uploaded document SHA-256 on storage, and HTTP download match
     logStep('Fault 3: recreating app and worker against existing volumes...');
-    dc(['up', '-d', '--force-recreate', '--no-deps', 'app', 'worker']);
+    dc(['up', '-d', '--no-build', '--force-recreate', '--no-deps', 'app', 'worker']);
     await waitForHttp(`${baseUrl}/api/health/ready`, 200, 60_000);
 
     const matterCount = dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', `SELECT COUNT(*) FROM "matter" WHERE id='${matterId}';`]).stdout.trim();
@@ -844,13 +1178,145 @@ async function main() {
       throw new Error(`Fault 3 FAILED: document SHA-256 mismatch (${dlDocSha256} vs ${uploadSha256})`);
     }
 
-    // Rollback rehearsal: switch app/worker to rollbackPrevTag -> verify ready 200 -> switch back
-    logStep('R08: Executing rollback rehearsal...');
-    runCmd('docker', ['tag', rollbackPrevTag, appImageTag]);
-    runCmd('docker', ['tag', rollbackPrevTag, workerImageTag]);
-    dc(['up', '-d', '--force-recreate', '--no-deps', 'app', 'worker']);
+    // R08 B -> A -> B compatibility check & real rollback/forward transition
+    logStep('R08: Checking schema compatibility with Release A and executing B -> A -> B transition...');
+    const appliedMigrations = dc([
+      'exec',
+      '-T',
+      'postgres',
+      'psql',
+      '-U',
+      'lawoffice_owner',
+      '-d',
+      'lawoffice_prod',
+      '-At',
+      '-c',
+      'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;',
+    ])
+      .stdout.trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    const releaseAMigrationsDir = path.join(releaseASrcDir, 'prisma/migrations');
+    for (const mig of appliedMigrations) {
+      if (!fs.existsSync(path.join(releaseAMigrationsDir, mig, 'migration.sql'))) {
+        throw new Error(`R08 compatibility check FAILED: migration ${mig} is absent in Release A (${releaseA.versionLabel})`);
+      }
+    }
+
+    // B -> A
+    const envA = {
+      ...composeEnv,
+      LAWOFFICE_RUNTIME_IMAGE: releaseA.tag,
+      APP_RELEASE_VERSION: releaseA.versionLabel,
+      GIT_REVISION: releaseA.gitRevision,
+    };
+    const tBeforeA = Date.parse(
+      dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', "SELECT last_poll_at FROM worker_heartbeat WHERE id='reminder-worker';"]).stdout.trim()
+    );
+    dc(['up', '-d', '--no-build', '--force-recreate', '--no-deps', 'app', 'worker'], { env: envA });
     await waitForHttp(`${baseUrl}/api/health/ready`, 200, 60_000);
 
+    const containersA = {};
+    for (const svc of ['app', 'worker']) {
+      const img = runCmd('docker', ['inspect', '-f', '{{.Image}}', `${PROJECT_NAME}-${svc}-1`]).stdout.trim();
+      if (img !== releaseA.imageId) throw new Error(`B->A FAILED: ${svc} image=${img}, expected ${releaseA.imageId}`);
+      containersA[svc] = img;
+    }
+    const opsStatusA = await (
+      await fetch(`${baseUrl}/api/operations/status`, {
+        headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+      })
+    ).json();
+    if (opsStatusA.releaseVersion !== releaseA.versionLabel) {
+      throw new Error(`B->A FAILED: expected releaseVersion=${releaseA.versionLabel}, got ${opsStatusA.releaseVersion}`);
+    }
+    const readyA = await (await fetch(`${baseUrl}/api/health/ready`)).json();
+    if (readyA?.checks?.disk?.warnPercent !== undefined) {
+      throw new Error(`B->A FAILED: Release A unexpectedly emitted B-only warnPercent: ${JSON.stringify(readyA)}`);
+    }
+    let hbAdvancedA = false;
+    for (let i = 0; i < 10; i++) {
+      const cur = Date.parse(
+        dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', "SELECT last_poll_at FROM worker_heartbeat WHERE id='reminder-worker';"]).stdout.trim()
+      );
+      if (cur > tBeforeA) {
+        hbAdvancedA = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!hbAdvancedA) throw new Error('B->A FAILED: worker heartbeat did not advance on Release A');
+    const docShaA = crypto.createHash('sha256').update(
+      Buffer.from(
+        await (
+          await fetch(`${baseUrl}/api/documents/${uploadedDocId}/content`, {
+            headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+          })
+        ).arrayBuffer()
+      )
+    ).digest('hex');
+    if (docShaA !== uploadSha256) throw new Error('B->A FAILED: document SHA-256 mismatch');
+
+    // A -> B
+    const tBeforeB = Date.parse(
+      dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', "SELECT last_poll_at FROM worker_heartbeat WHERE id='reminder-worker';"]).stdout.trim()
+    );
+    dc(['up', '-d', '--no-build', '--force-recreate', '--no-deps', 'app', 'worker'], { env: composeEnv });
+    await waitForHttp(`${baseUrl}/api/health/ready`, 200, 60_000);
+
+    const containersB2 = {};
+    for (const svc of ['app', 'worker']) {
+      const img = runCmd('docker', ['inspect', '-f', '{{.Image}}', `${PROJECT_NAME}-${svc}-1`]).stdout.trim();
+      if (img !== releaseB.imageId) throw new Error(`A->B FAILED: ${svc} image=${img}, expected ${releaseB.imageId}`);
+      containersB2[svc] = img;
+    }
+    const opsStatusB2 = await (
+      await fetch(`${baseUrl}/api/operations/status`, {
+        headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+      })
+    ).json();
+    if (opsStatusB2.releaseVersion !== releaseB.versionLabel) {
+      throw new Error(`A->B FAILED: expected releaseVersion=${releaseB.versionLabel}, got ${opsStatusB2.releaseVersion}`);
+    }
+    const readyB2 = await (await fetch(`${baseUrl}/api/health/ready`)).json();
+    if (typeof readyB2?.checks?.disk?.warnPercent !== 'number') {
+      throw new Error(`A->B FAILED: expected warnPercent on Release B, got ${JSON.stringify(readyB2)}`);
+    }
+    let hbAdvancedB = false;
+    for (let i = 0; i < 10; i++) {
+      const cur = Date.parse(
+        dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', "SELECT last_poll_at FROM worker_heartbeat WHERE id='reminder-worker';"]).stdout.trim()
+      );
+      if (cur > tBeforeB) {
+        hbAdvancedB = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!hbAdvancedB) throw new Error('A->B FAILED: worker heartbeat did not advance on Release B');
+    const docShaB = crypto.createHash('sha256').update(
+      Buffer.from(
+        await (
+          await fetch(`${baseUrl}/api/documents/${uploadedDocId}/content`, {
+            headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+          })
+        ).arrayBuffer()
+      )
+    ).digest('hex');
+    if (docShaB !== uploadSha256) throw new Error('A->B FAILED: document SHA-256 mismatch');
+
+    const transitionSummary = {
+      platform: TARGET_PLATFORM,
+      releaseA,
+      releaseB,
+      containersB1,
+      containersA,
+      containersB2,
+      transitions: ['initial:B', 'rollback:B->A', 'forward:A->B'],
+      singleCompletionExportId: exportId2,
+      uploadSha256Verified: true,
+    };
+    logStep(`RELEASE_TRANSITION_SUMMARY ${JSON.stringify(transitionSummary)}`);
     logStep('ALL T18 COMPOSE CHECKS (R01, R02, R04, R08) PASSED.');
   } catch (err) {
     const logs = dc(['logs', '--tail=40', 'app', 'worker'], { allowFailure: true });

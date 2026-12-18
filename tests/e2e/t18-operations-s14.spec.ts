@@ -18,6 +18,7 @@ import { expectNoPageOverflow, expectTouchTarget, expectVisibleFocus } from '../
 import { snapshotStorage } from '../helpers/t04-storage';
 import { buildSyntheticPdf } from '../helpers/synthetic-files';
 import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
+import { parseRunbookBackupMarkerExamples } from '../../ops/scripts/t18-verify-helpers.mjs';
 
 const EVIDENCE_DIR = path.resolve(process.cwd(), 'test-results/t18/evidence');
 
@@ -574,6 +575,58 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
       expect(p).not.toBe('/imports');
       expect(p).not.toBe('/settings/operations');
       expect(p.startsWith('/api/')).toBe(false);
+    }
+  });
+
+  test('T18-R04 S14: renders runbook backup marker transitions on SSR & refresh (MARKER_MISSING -> SUCCESS -> FAILED -> recovered SUCCESS)', async ({
+    page,
+  }) => {
+    const opsDir = process.env.T18_E2E_OPS_DIR || process.env.LAWOFFICE_OPS_DIR;
+    expect(opsDir, 'Expected isolated T18_E2E_OPS_DIR / LAWOFFICE_OPS_DIR').toBeTruthy();
+    const markerPath = path.join(opsDir!, 'backup-status.json');
+    const runbookExamples = parseRunbookBackupMarkerExamples(
+      fs.readFileSync(path.resolve(process.cwd(), 'ops/runbooks/operations-upgrade-rollback.md'), 'utf8')
+    );
+
+    const writeMarker = (obj: Record<string, unknown>) => {
+      fs.mkdirSync(opsDir!, { recursive: true });
+      fs.writeFileSync(markerPath, JSON.stringify(obj), 'utf8');
+    };
+
+    try {
+      await signInWithTotp(page, owner);
+
+      // 1. MARKER_MISSING on initial SSR
+      fs.rmSync(markerPath, { force: true });
+      await page.goto('/settings/operations');
+      await expect(page.getByTestId('ops-backup-badge')).toContainText('بانتظار أول نسخة');
+
+      // 2. Documented SUCCESS example -> refresh button
+      const nowIso = new Date().toISOString();
+      writeMarker({ ...runbookExamples.success, lastAttemptAt: nowIso, lastHealthyBackupAt: nowIso });
+      const okRespPromise = page.waitForResponse(
+        (res) => res.url().includes('/api/operations/status') && res.request().method() === 'GET'
+      );
+      await page.getByTestId('ops-refresh-button').click();
+      await okRespPromise;
+      await expect(page.getByTestId('ops-backup-badge')).toContainText('سليم');
+
+      // 3. Documented FAILED example -> SSR reload & refresh
+      writeMarker({ ...runbookExamples.failedWithHealthy, lastAttemptAt: nowIso, lastHealthyBackupAt: nowIso });
+      await page.goto('/settings/operations');
+      await expect(page.getByTestId('ops-backup-badge')).toContainText('حرج');
+
+      // 4. Recovered SUCCESS example -> refresh
+      const recIso = new Date().toISOString();
+      writeMarker({ ...runbookExamples.success, lastAttemptAt: recIso, lastHealthyBackupAt: recIso });
+      const recRespPromise = page.waitForResponse(
+        (res) => res.url().includes('/api/operations/status') && res.request().method() === 'GET'
+      );
+      await page.getByTestId('ops-refresh-button').click();
+      await recRespPromise;
+      await expect(page.getByTestId('ops-backup-badge')).toContainText('سليم');
+    } finally {
+      fs.rmSync(markerPath, { force: true });
     }
   });
 });

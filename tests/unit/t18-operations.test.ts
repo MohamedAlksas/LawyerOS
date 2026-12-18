@@ -20,10 +20,19 @@ import {
   readAndEvaluateBackupMarker,
 } from '@/modules/operations/ops-health';
 import { shouldUseInProcessExportDispatch } from '@/modules/operations/export-service';
+import { renderHtmlToPdfBuffer } from '@/modules/operations/pdf-renderer';
+import { renderPrintHtmlDocument } from '@/modules/operations/print-templates';
 import healthMonitorWorker, {
   runHealthCheck,
+  validateReadinessPayload,
 } from '../../ops/cloudflare/health-monitor-worker/src/index.mjs';
 import { evaluateOciStorageBudget } from '../../ops/scripts/check-oci-storage-budget.mjs';
+import { extractPdfText, verifyPdfContent } from '../../ops/scripts/pdf-verify.mjs';
+import {
+  assertDistinctReleaseArtifacts,
+  parseRunbookBackupMarkerExamples,
+  verifySingleExportCompletion,
+} from '../../ops/scripts/t18-verify-helpers.mjs';
 
 function parseEnvFile(filePath: string): Record<string, string> {
   const out: Record<string, string> = {};
@@ -604,13 +613,8 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
               JSON.stringify({
                 status: 'fail',
                 check: 'readiness',
-                database: { status: 'disconnected' },
-                operationalStatus: 'critical',
-                checks: {
-                  worker: { status: 'unknown' },
-                  disk: { status: 'unknown' },
-                  backup: { status: 'unknown' },
-                },
+                timestamp: '2026-12-18T12:00:00.000Z',
+                database: { status: 'disconnected', latencyMs: 0 },
               })
             );
             return;
@@ -810,14 +814,14 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
 
       // Invalid payload shapes & error responses
       const invalidCases: Array<[() => void, string, number]> = [
-        [() => { readinessMode = 'custom'; customStatus = 200; customPayload = { status: 'pass', operationalStatus: 'ok', checks: {} }; }, 'MISSING_CHECKS_OBJECT', 200],
+        [() => { readinessMode = 'custom'; customStatus = 200; customPayload = { status: 'pass', check: 'readiness', timestamp: '2026-12-18T12:00:00.000Z', database: { status: 'connected', latencyMs: 1 }, operationalStatus: 'ok', checks: {} }; }, 'MISSING_CHECKS_OBJECT', 200],
         [() => { readinessMode = 'custom'; customStatus = 200; customPayload = buildReadyPayload({ checks: { worker: { status: 'healthy' } } }); }, 'MISSING_REQUIRED_CHECKS', 200],
         [() => { readinessMode = 'custom'; customStatus = 200; customPayload = ['not', 'object']; }, 'INVALID_JSON_SHAPE', 200],
         [() => { readinessMode = 'invalid-json'; }, 'INVALID_JSON_RESPONSE', 200],
         [() => { readinessMode = 'html'; }, 'UNEXPECTED_HTML_RESPONSE', 200],
         [() => { readinessMode = '401'; }, 'ACCESS_DENIED', 401],
         [() => { readinessMode = '403'; }, 'ACCESS_DENIED', 403],
-        [() => { readinessMode = 'custom'; customStatus = 503; customPayload = { status: 'fail', database: { status: 'disconnected' } }; }, 'READINESS_UNAVAILABLE', 503],
+        [() => { readinessMode = 'custom'; customStatus = 503; customPayload = { status: 'fail', check: 'readiness', timestamp: '2026-12-18T12:00:00.000Z', database: { status: 'disconnected', latencyMs: 0 } }; }, 'READINESS_UNAVAILABLE', 503],
         [() => { readinessMode = 'timeout'; }, 'TIMEOUT', 0],
       ];
 
@@ -1051,10 +1055,15 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
       // No ClamAV/freshclam in V1
       expect(raw.toLowerCase()).not.toContain('clamav');
       expect(raw.toLowerCase()).not.toContain('freshclam');
-      // Pinned @sha256: digests for all external images
+      // Pinned @sha256: digests for external images & shared ${LAWOFFICE_RUNTIME_IMAGE}
+      expect(raw).toContain('${LAWOFFICE_RUNTIME_IMAGE');
+      expect(raw).toContain('${LAWOFFICE_MIGRATOR_IMAGE');
+      expect(raw).toContain('APP_RELEASE_VERSION:');
+      expect(raw).toContain('GIT_REVISION:');
       const imageLines = raw.match(/^\s*image:\s*.+$/gm) ?? [];
-      expect(imageLines.length).toBeGreaterThanOrEqual(2);
-      for (const line of imageLines) {
+      const externalImages = imageLines.filter((l) => !l.includes('${LAWOFFICE_'));
+      expect(externalImages.length).toBeGreaterThanOrEqual(2);
+      for (const line of externalImages) {
         expect(line).toMatch(/@sha256:[a-f0-9]{64}/);
       }
     });
@@ -1283,44 +1292,53 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
   });
 
   describe('T18-R09: OCI Always Free 200 GB storage budget validator', () => {
-    it('validates 50+150+0 pass, 50+151+0 fail, 50+200+0 fail, non-zero existingUsageGb, and invalid inputs', () => {
-      expect(evaluateOciStorageBudget({ bootGb: 50, dataGb: 150, existingUsageGb: 0 })).toMatchObject({
-        ok: true,
-        reason: 'WITHIN_ALLOWANCE',
-        totalGb: 200,
-        remainingGb: 0,
-      });
+    it('validates direct evaluateOciStorageBudget edge cases and subprocess CLI matrix', () => {
+      const cliScript = path.resolve(process.cwd(), 'ops/scripts/check-oci-storage-budget.mjs');
+      const cliMatrix: Array<{
+        args: string[];
+        exitCode: number;
+        ok: boolean;
+        reason: string;
+        totalGb?: number | null;
+        remainingGb?: number | null;
+      }> = [
+        { args: ['--boot=50', '--data=150', '--existing=0'], exitCode: 0, ok: true, reason: 'WITHIN_ALLOWANCE', totalGb: 200, remainingGb: 0 },
+        { args: ['--boot=50', '--data=140', '--existing=0'], exitCode: 0, ok: true, reason: 'WITHIN_ALLOWANCE', totalGb: 190, remainingGb: 10 },
+        { args: ['--boot=50', '--data=151', '--existing=0'], exitCode: 1, ok: false, reason: 'EXCEEDS_ALLOWANCE', totalGb: 201, remainingGb: -1 },
+        { args: ['--boot=50', '--data=200', '--existing=0'], exitCode: 1, ok: false, reason: 'EXCEEDS_ALLOWANCE', totalGb: 250, remainingGb: -50 },
+        { args: ['--boot=50', '--data=120', '--existing=30'], exitCode: 0, ok: true, reason: 'WITHIN_ALLOWANCE', totalGb: 200, remainingGb: 0 },
+        { args: ['--boot=50', '--data=120', '--existing=31'], exitCode: 1, ok: false, reason: 'EXCEEDS_ALLOWANCE', totalGb: 201, remainingGb: -1 },
+        { args: ['--boot=50', '--data=100', '--existing=0', '--allowance=150'], exitCode: 0, ok: true, reason: 'WITHIN_ALLOWANCE', totalGb: 150, remainingGb: 0 },
+        { args: ['--boot=50', '--data=101', '--existing=0', '--allowance=150'], exitCode: 1, ok: false, reason: 'EXCEEDS_ALLOWANCE', totalGb: 151, remainingGb: -1 },
+        { args: ['--boot=50', '--data=100'], exitCode: 1, ok: false, reason: 'INVALID_INPUT', totalGb: null, remainingGb: null },
+        { args: ['--boot=50', '--data=-1', '--existing=0'], exitCode: 1, ok: false, reason: 'INVALID_INPUT', totalGb: null, remainingGb: null },
+        { args: ['--boot=50', '--data=abc', '--existing=0'], exitCode: 1, ok: false, reason: 'INVALID_INPUT', totalGb: null, remainingGb: null },
+        { args: ['--boot=50', '--data=100', '--existing=0', '--allowance=0'], exitCode: 1, ok: false, reason: 'INVALID_INPUT', totalGb: null, remainingGb: null },
+      ];
 
-      expect(evaluateOciStorageBudget({ bootGb: 50, dataGb: 151, existingUsageGb: 0 })).toMatchObject({
-        ok: false,
-        reason: 'EXCEEDS_ALLOWANCE',
-        totalGb: 201,
-        remainingGb: -1,
-      });
-
-      expect(evaluateOciStorageBudget({ bootGb: 50, dataGb: 200, existingUsageGb: 0 })).toMatchObject({
-        ok: false,
-        reason: 'EXCEEDS_ALLOWANCE',
-        totalGb: 250,
-        remainingGb: -50,
-      });
-
-      expect(evaluateOciStorageBudget({ bootGb: 50, dataGb: 120, existingUsageGb: 30 })).toMatchObject({
-        ok: true,
-        totalGb: 200,
-        remainingGb: 0,
-      });
-
-      expect(evaluateOciStorageBudget({ bootGb: 50, dataGb: 120, existingUsageGb: 31 })).toMatchObject({
-        ok: false,
-        reason: 'EXCEEDS_ALLOWANCE',
-      });
+      for (const tc of cliMatrix) {
+        const res = spawnSync(process.execPath, [cliScript, ...tc.args], { encoding: 'utf8' });
+        expect(res.status, `CLI args ${tc.args.join(' ')} stderr=${res.stderr}`).toBe(tc.exitCode);
+        const parsed = JSON.parse(res.stdout.trim()) as Record<string, unknown>;
+        expect(parsed.ok).toBe(tc.ok);
+        expect(parsed.reason).toBe(tc.reason);
+        expect(typeof parsed.message).toBe('string');
+        if (tc.totalGb !== undefined) expect(parsed.totalGb).toBe(tc.totalGb);
+        if (tc.remainingGb !== undefined) expect(parsed.remainingGb).toBe(tc.remainingGb);
+      }
 
       for (const bad of [
+        null,
+        undefined,
         {},
-        { bootGb: Number.NaN, dataGb: 100 },
-        { bootGb: 50, dataGb: -1 },
+        { bootGb: '50', dataGb: 100, existingUsageGb: 0 },
+        { bootGb: Number.NaN, dataGb: 100, existingUsageGb: 0 },
+        { bootGb: Number.POSITIVE_INFINITY, dataGb: 100, existingUsageGb: 0 },
+        { bootGb: Number.NEGATIVE_INFINITY, dataGb: 100, existingUsageGb: 0 },
+        { bootGb: 50, dataGb: -1, existingUsageGb: 0 },
         { bootGb: 50, dataGb: 100, existingUsageGb: -5 },
+        { bootGb: 50, dataGb: 100, existingUsageGb: 0, allowanceGb: 0 },
+        { bootGb: 50, dataGb: 100, existingUsageGb: 0, allowanceGb: -10 },
       ]) {
         expect(evaluateOciStorageBudget(bad as never)).toMatchObject({
           ok: false,
@@ -1328,6 +1346,335 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
         });
       }
     });
+  });
+
+  describe('T18-R04, R05, R06 & R08 Round 2 Regressions', () => {
+    it('T18-R04: parses runbook marker examples directly and enforces frozen-clock + lowercase negative control', async () => {
+      const runbookMd = fs.readFileSync(
+        path.resolve(process.cwd(), 'ops/runbooks/operations-upgrade-rollback.md'),
+        'utf8'
+      );
+      const examples = parseRunbookBackupMarkerExamples(runbookMd);
+      const frozenNow = new Date('2026-12-18T12:00:00.000Z');
+
+      expect(evaluateBackupStatus(examples.success, { now: frozenNow })).toMatchObject({
+        status: 'healthy',
+        reasonCode: 'OK',
+      });
+      expect(evaluateBackupStatus(examples.failedWithHealthy, { now: frozenNow })).toMatchObject({
+        status: 'failed',
+        reasonCode: 'LAST_ATTEMPT_FAILED',
+      });
+      expect(evaluateBackupStatus(examples.failedNoHealthy, { now: frozenNow })).toMatchObject({
+        status: 'failed',
+        reasonCode: 'LAST_ATTEMPT_FAILED',
+      });
+      expect(
+        evaluateBackupStatus({ ...examples.failedNoHealthy, lastAttemptStatus: 'SUCCESS' }, { now: frozenNow })
+      ).toMatchObject({
+        status: 'failed',
+        reasonCode: 'NO_HEALTHY_BACKUP',
+      });
+
+      // Lowercase status strings must fail closed as MARKER_INVALID
+      for (const badStatus of ['ok', 'success', 'failed']) {
+        expect(
+          evaluateBackupStatus({ ...examples.success, lastAttemptStatus: badStatus }, { now: frozenNow })
+        ).toMatchObject({
+          status: 'invalid',
+          reasonCode: 'MARKER_INVALID',
+        });
+      }
+    });
+
+    it('T18-R05: rejects every malformed/contradictory readiness payload via validateReadinessPayload AND scheduled() without firing HEALTH_RECOVERY', async () => {
+      const baseValid = buildReadyPayload({
+        checks: {
+          worker: { status: 'healthy', restoreMode: false, ageSeconds: 10, staleThresholdSeconds: 180, lastErrorCode: null },
+          disk: { status: 'ok', maxUsedPercent: 32.5, warnPercent: 75, urgentPercent: 85 },
+          backup: { status: 'healthy', reasonCode: 'OK', ageHours: 2.5, maxAgeHours: 24 },
+        },
+      });
+      expect(validateReadinessPayload(200, baseValid).ok).toBe(true);
+
+      const badMutations: Array<[string, Record<string, unknown>]> = [
+        ['invalid timestamp', { ...baseValid, timestamp: 'not-iso' }],
+        ['non-pass 200', { ...baseValid, status: 'fail' }],
+        ['missing checks', { ...baseValid, checks: undefined }],
+        ['worker healthy with restoreMode=true', { ...baseValid, checks: { ...baseValid.checks, worker: { ...(baseValid.checks.worker as Record<string, unknown>), restoreMode: true } } }],
+        ['worker healthy with ageSeconds > staleThresholdSeconds', { ...baseValid, checks: { ...baseValid.checks, worker: { ...baseValid.checks, ageSeconds: 181 } } }],
+        ['worker degraded without lastErrorCode', { ...baseValid, operationalStatus: 'degraded', checks: { ...baseValid.checks, worker: { status: 'degraded', restoreMode: false, ageSeconds: 10, staleThresholdSeconds: 180, lastErrorCode: null } } }],
+        ['disk ok with maxUsedPercent >= warnPercent', { ...baseValid, checks: { ...baseValid.checks, disk: { status: 'ok', maxUsedPercent: 75, warnPercent: 75, urgentPercent: 85 } } }],
+        ['disk warning with maxUsedPercent >= urgentPercent', { ...baseValid, operationalStatus: 'degraded', checks: { ...baseValid.checks, disk: { status: 'warning', maxUsedPercent: 85, warnPercent: 75, urgentPercent: 85 } } }],
+        ['backup healthy with ageHours > maxAgeHours', { ...baseValid, checks: { ...baseValid.checks, backup: { status: 'healthy', reasonCode: 'OK', ageHours: 25, maxAgeHours: 24 } } }],
+        ['contradictory operationalStatus=ok when backup=failed', { ...baseValid, operationalStatus: 'ok', checks: { ...baseValid.checks, backup: { status: 'failed', reasonCode: 'LAST_ATTEMPT_FAILED', ageHours: 1, maxAgeHours: 24 } } }],
+        ['invalid policy metadata urgent<=warn', { ...baseValid, checks: { ...baseValid.checks, disk: { status: 'ok', maxUsedPercent: 20, warnPercent: 80, urgentPercent: 80 } } }],
+      ];
+
+      for (const [label, mutated] of badMutations) {
+        const res = validateReadinessPayload(200, mutated);
+        expect(res.ok, `Expected ${label} to fail validation`).toBe(false);
+      }
+
+      // Exercise healthMonitorWorker.scheduled against real HTTP server + persistent KV:
+      // Start from delivered incident, send mutated payload, assert ZERO HEALTH_RECOVERY
+      const alerts: Array<Record<string, unknown>> = [];
+      let currentStatus = 503;
+      let currentBody: unknown = {
+        status: 'fail',
+        check: 'readiness',
+        timestamp: '2026-12-18T12:00:00.000Z',
+        database: { status: 'disconnected', latencyMs: 0 },
+      };
+
+      const srv = http.createServer((req, res) => {
+        if (req.url === '/api/health/ready') {
+          res.writeHead(currentStatus, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify(currentBody));
+          return;
+        }
+        if (req.url === '/webhook' && req.method === 'POST') {
+          const chunks: Buffer[] = [];
+          req.on('data', (c) => chunks.push(c));
+          req.on('end', () => {
+            alerts.push(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ ok: true }));
+          });
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+
+      await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', () => resolve()));
+      try {
+        const port = (srv.address() as { port: number }).port;
+        const kvMap = new Map<string, string>();
+        const env = {
+          READINESS_URL: `http://127.0.0.1:${port}/api/health/ready`,
+          ACCESS_CLIENT_ID: 'r05-id',
+          ACCESS_CLIENT_SECRET: 'r05-secret',
+          ALERT_WEBHOOK_URL: `http://127.0.0.1:${port}/webhook`,
+          ALLOW_INSECURE_LOCAL_TEST_URL: 'true',
+          STATE_KV: {
+            get: async (k: string) => kvMap.get(k) ?? null,
+            put: async (k: string, v: string) => { kvMap.set(k, v); },
+          },
+        };
+
+        const runScheduled = async () => {
+          const tasks: Promise<unknown>[] = [];
+          await healthMonitorWorker.scheduled({} as never, env, { waitUntil: (p: Promise<unknown>) => tasks.push(p) });
+          await Promise.all(tasks);
+        };
+
+        // Poll 1: 503 incident delivered
+        await runScheduled();
+        expect(alerts.filter((a) => a.event === 'HEALTH_ALERT')).toHaveLength(1);
+
+        // Poll 2: Contradictory 200 payload -> must NOT send HEALTH_RECOVERY
+        currentStatus = 200;
+        currentBody = { ...baseValid, operationalStatus: 'ok', checks: { ...baseValid.checks, disk: { status: 'ok', maxUsedPercent: 90, warnPercent: 75, urgentPercent: 85 } } };
+        await runScheduled();
+        expect(alerts.filter((a) => a.event === 'HEALTH_RECOVERY')).toHaveLength(0);
+        expect(JSON.parse(kvMap.get('lawoffice:health:last_state')!).ok).toBe(false);
+
+        // Poll 3: Genuine healthy 200 -> sends single HEALTH_RECOVERY
+        currentBody = baseValid;
+        await runScheduled();
+        expect(alerts.filter((a) => a.event === 'HEALTH_RECOVERY')).toHaveLength(1);
+
+        // Non-default policy thresholds & boundary checks
+        const customPolicyOk = buildReadyPayload({
+          checks: {
+            worker: { status: 'healthy', restoreMode: false, ageSeconds: 60, staleThresholdSeconds: 60, lastErrorCode: null },
+            disk: { status: 'warning', maxUsedPercent: 60, warnPercent: 60, urgentPercent: 80 },
+            backup: { status: 'healthy', reasonCode: 'OK', ageHours: 12, maxAgeHours: 12 },
+          },
+          operationalStatus: 'degraded',
+        });
+        expect(validateReadinessPayload(200, customPolicyOk)).toMatchObject({
+          ok: false,
+          operationalStatus: 'degraded',
+          components: ['disk:warning'],
+        });
+        const customPolicyContradictory = {
+          ...customPolicyOk,
+          checks: {
+            ...customPolicyOk.checks,
+            worker: { ...(customPolicyOk.checks.worker as Record<string, unknown>), ageSeconds: 61 },
+          },
+        };
+        expect(validateReadinessPayload(200, customPolicyContradictory).ok).toBe(false);
+
+        // v1 -> v2 KV state migration preserves pendingNotification
+        const v1KvMap = new Map<string, string>([
+          [
+            'lawoffice:health:last_state',
+            JSON.stringify({
+              ok: false,
+              lastObservedSignature: 'READINESS_UNAVAILABLE|critical|database:unavailable|503',
+              lastObservedAtMs: 1_700_000_000_000,
+              pendingNotification: {
+                kind: 'INCIDENT',
+                signature: 'READINESS_UNAVAILABLE|critical|database:unavailable|503',
+                severity: 'critical',
+                reason: 'READINESS_UNAVAILABLE',
+                components: ['database:unavailable'],
+                httpStatus: 503,
+                attempts: 1,
+              },
+            }),
+          ],
+        ]);
+        const v1Env = {
+          ...env,
+          STATE_KV: {
+            get: async (k: string) => v1KvMap.get(k) ?? null,
+            put: async (k: string, v: string) => { v1KvMap.set(k, v); },
+          },
+        };
+        const alertsBeforeV1 = alerts.length;
+        const v1Tasks: Promise<unknown>[] = [];
+        await healthMonitorWorker.scheduled({} as never, v1Env, { waitUntil: (p: Promise<unknown>) => v1Tasks.push(p) });
+        await Promise.all(v1Tasks);
+        const v1NewAlerts = alerts.slice(alertsBeforeV1);
+        expect(v1NewAlerts.some((a) => a.event === 'HEALTH_ALERT')).toBe(true);
+        expect(v1NewAlerts.some((a) => a.event === 'HEALTH_RECOVERY')).toBe(true);
+        expect(JSON.parse(v1KvMap.get('lawoffice:health:last_state')!).schemaVersion).toBe(2);
+      } finally {
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+      }
+    });
+
+    it('T18-R08: validates release-distinctness, single-completion, and real Chromium-rendered Arabic PDF verification', async () => {
+      // 1. assertDistinctReleaseArtifacts
+      const relA = { gitRevision: 'aaa1111', sourceTreeHash: 'tree-a', versionLabel: 'rel-a-aaa1111', imageId: 'sha256:1111' };
+      const relB = { gitRevision: 'bbb2222', sourceTreeHash: 'tree-b', versionLabel: 'rel-b-bbb2222', imageId: 'sha256:2222' };
+      expect(() => assertDistinctReleaseArtifacts(relA, relB)).not.toThrow();
+      expect(() => assertDistinctReleaseArtifacts(relA, { ...relB, imageId: relA.imageId })).toThrow();
+      expect(() => assertDistinctReleaseArtifacts(relA, { ...relB, versionLabel: 'dev' })).toThrow();
+
+      // 2. verifySingleExportCompletion
+      const okArgs = {
+        exportJobId: 'exp-1',
+        jobRow: { id: 'exp-1', status: 'READY', storageKey: 'exports/ready/exp-1-out.pdf', sha256: 'abc123' },
+        jobRunRow: { id: 'run-1', status: 'SUCCEEDED', attemptCount: 2 },
+        completeAuditEvents: [{ id: 'aud-1', action: 'COMPLETE_EXPORT' }],
+        matchingStorageFiles: [{ relativePath: 'exports/ready/exp-1-out.pdf', sha256: 'abc123' }],
+        downloadedSha256: 'abc123',
+      };
+      expect(verifySingleExportCompletion(okArgs).ok).toBe(true);
+      expect(() => verifySingleExportCompletion({ ...okArgs, completeAuditEvents: [{ id: 'a1' }, { id: 'a2' }] })).toThrow(/DUPLICATE_COMPLETION_EVENT/);
+      expect(() => verifySingleExportCompletion({ ...okArgs, matchingStorageFiles: [okArgs.matchingStorageFiles[0], okArgs.matchingStorageFiles[0]] })).toThrow(/DUPLICATE_EXPORT_ARTIFACT/);
+
+      // 3. Real Chromium-rendered Arabic PDF verification via renderHtmlToPdfBuffer
+      const htmlValid = renderPrintHtmlDocument({
+        kind: 'HEARING_LIST',
+        meta: {
+          reportType: 'HEARING_LIST',
+          titleAr: 'كشف الجلسات — R08-2026-01',
+          office: { officeName: 'مكتب المحاماة التجريبي', contactLine: null, address: null },
+          generatedById: 'u-1',
+          generatedByName: 'الأستاذ أحمد المالك التجريبي',
+          generatedAtIso: '2026-12-18T12:00:00.000Z',
+          generatedAtArabic: '2026-12-18 12:00',
+          filterSummary: 'ملف R08-2026-01',
+        },
+        dateFrom: '2026-12-18',
+        dateTo: '2026-12-18',
+        courtName: 'محكمة القاهرة الابتدائية',
+        matterFileCode: 'R08-2026-01',
+        rows: [
+          {
+            hearingId: 'h-1',
+            hearingDate: '2026-12-18',
+            hearingDateArabic: '2026-12-18',
+            hearingTime: '09:30',
+            hearingTimeDisplay: '09:30 ص',
+            status: 'SCHEDULED',
+            matterId: 'm-1',
+            matterFileCode: 'R08-2026-01',
+            matterTitle: 'دعوى تعويض تجريبية R08',
+            clientNames: 'أحمد محمود التجريبي',
+            courtName: 'محكمة القاهرة الابتدائية',
+            circuitName: null,
+            caseNumberLabel: '1234 / 2026',
+            paperLocationName: null,
+            purpose: 'مرافعة',
+            resultSummary: null,
+          },
+        ],
+        truncated: false,
+        totalRowCount: 1,
+      });
+
+      const pdfValid = await renderHtmlToPdfBuffer(htmlValid);
+      const extractedValid = verifyPdfContent(pdfValid, {
+        expectedIdentifiers: ['R08-2026-01'],
+        expectedArabicTokens: ['كشف الجلسات', 'القاهرة', 'تعويض', 'أحمد'],
+      });
+      expect(extractedValid.normalizedText).toContain('R08-2026-01');
+
+      // Wrong-content valid PDF with same NotoSansArabic font must THROW for R08-2026-01
+      const htmlOther = renderPrintHtmlDocument({
+        kind: 'HEARING_LIST',
+        meta: {
+          reportType: 'HEARING_LIST',
+          titleAr: 'كشف الجلسات — R08-OTHER-99',
+          office: { officeName: 'مكتب المحاماة التجريبي', contactLine: null, address: null },
+          generatedById: 'u-1',
+          generatedByName: 'الأستاذ محمود التجريبي',
+          generatedAtIso: '2026-12-18T12:00:00.000Z',
+          generatedAtArabic: '2026-12-18 12:00',
+          filterSummary: 'ملف R08-OTHER-99',
+        },
+        dateFrom: '2026-12-18',
+        dateTo: '2026-12-18',
+        courtName: 'محكمة الإسكندرية الابتدائية',
+        matterFileCode: 'R08-OTHER-99',
+        rows: [
+          {
+            hearingId: 'h-2',
+            hearingDate: '2026-12-18',
+            hearingDateArabic: '2026-12-18',
+            hearingTime: '11:00',
+            hearingTimeDisplay: '11:00 ص',
+            status: 'SCHEDULED',
+            matterId: 'm-2',
+            matterFileCode: 'R08-OTHER-99',
+            matterTitle: 'دعوى إيجار مغايرة',
+            clientNames: 'سعيد محمود التجريبي',
+            courtName: 'محكمة الإسكندرية الابتدائية',
+            circuitName: null,
+            caseNumberLabel: '9999 / 2026',
+            paperLocationName: null,
+            purpose: 'تقديم مستندات',
+            resultSummary: null,
+          },
+        ],
+        truncated: false,
+        totalRowCount: 1,
+      });
+      const pdfOther = await renderHtmlToPdfBuffer(htmlOther);
+      expect(() =>
+        verifyPdfContent(pdfOther, {
+          expectedIdentifiers: ['R08-2026-01'],
+          expectedArabicTokens: ['دعوى تعويض تجريبية', 'القاهرة'],
+        })
+      ).toThrow();
+
+      // Save sanitized rendered sample PDF & extracted text summary under test-results/t18/evidence/
+      const evidenceDir = path.resolve(process.cwd(), 'test-results/t18/evidence');
+      fs.mkdirSync(evidenceDir, { recursive: true });
+      fs.writeFileSync(path.join(evidenceDir, 'r08-sample-hearing-list.pdf'), pdfValid);
+      fs.writeFileSync(
+        path.join(evidenceDir, 'r08-sample-hearing-list.extracted.txt'),
+        `fonts=${extractPdfText(pdfValid).fontNames.join(',')}\nnormalizedText=${extractedValid.normalizedText}\n`,
+        'utf8'
+      );
+    }, 60_000);
   });
 
   describe('T18-R08: Export in-process dispatch role guard', () => {

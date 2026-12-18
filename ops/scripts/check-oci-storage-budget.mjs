@@ -2,6 +2,12 @@
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
+const STRICT_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
+
+function isPlainObject(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 function validateNonNegativeFinite(value, name) {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
     return `${name} must be a non-negative finite number`;
@@ -10,14 +16,23 @@ function validateNonNegativeFinite(value, name) {
 }
 
 /**
- * @param {{ bootGb?: number; dataGb?: number; existingUsageGb?: number; allowanceGb?: number }} [input]
+ * @param {{ bootGb: number; dataGb: number; existingUsageGb: number; allowanceGb?: number }} input
  */
-export function evaluateOciStorageBudget({
-  bootGb,
-  dataGb,
-  existingUsageGb = 0,
-  allowanceGb = 200,
-} = {}) {
+export function evaluateOciStorageBudget(input) {
+  if (!isPlainObject(input)) {
+    return {
+      ok: false,
+      reason: 'INVALID_INPUT',
+      message: 'input must be a plain object',
+      totalGb: null,
+      allowanceGb: null,
+      remainingGb: null,
+    };
+  }
+
+  const { bootGb, dataGb, existingUsageGb } = input;
+  const allowanceGb = input.allowanceGb === undefined ? 200 : input.allowanceGb;
+
   const errors = [
     validateNonNegativeFinite(bootGb, 'bootGb'),
     validateNonNegativeFinite(dataGb, 'dataGb'),
@@ -55,20 +70,73 @@ export function evaluateOciStorageBudget({
   };
 }
 
-function parseCliArgs(argv) {
-  const opts = { existingUsageGb: 0, allowanceGb: 200 };
-  for (const arg of argv) {
-    if (arg.startsWith('--boot=')) opts.bootGb = Number(arg.slice('--boot='.length));
-    else if (arg.startsWith('--data=')) opts.dataGb = Number(arg.slice('--data='.length));
-    else if (arg.startsWith('--existing=')) opts.existingUsageGb = Number(arg.slice('--existing='.length));
-    else if (arg.startsWith('--allowance=')) opts.allowanceGb = Number(arg.slice('--allowance='.length));
+export function parseCliArgs(argv) {
+  if (!Array.isArray(argv)) {
+    throw new Error('argv must be an array');
   }
+
+  const seen = new Set();
+  const opts = {};
+
+  for (const arg of argv) {
+    if (typeof arg !== 'string' || !arg.startsWith('--')) {
+      throw new Error(`Unexpected positional or invalid argument: ${String(arg)}`);
+    }
+
+    const eqIdx = arg.indexOf('=');
+    if (eqIdx === -1) {
+      throw new Error(`Flag must use --key=<value> syntax: ${arg}`);
+    }
+
+    const key = arg.slice(2, eqIdx);
+    const rawValue = arg.slice(eqIdx + 1).trim();
+
+    if (key !== 'boot' && key !== 'data' && key !== 'existing' && key !== 'allowance') {
+      throw new Error(`Unknown flag: --${key}`);
+    }
+
+    if (seen.has(key)) {
+      throw new Error(`Duplicate flag: --${key}`);
+    }
+    seen.add(key);
+
+    if (!rawValue || !STRICT_DECIMAL_RE.test(rawValue)) {
+      throw new Error(`Invalid decimal value for --${key}: ${arg.slice(eqIdx + 1)}`);
+    }
+
+    const num = Number(rawValue);
+    if (!Number.isFinite(num)) {
+      throw new Error(`Non-finite value for --${key}`);
+    }
+
+    if (key === 'boot') opts.bootGb = num;
+    else if (key === 'data') opts.dataGb = num;
+    else if (key === 'existing') opts.existingUsageGb = num;
+    else if (key === 'allowance') opts.allowanceGb = num;
+  }
+
+  if (!seen.has('boot') || !seen.has('data') || !seen.has('existing')) {
+    throw new Error('Missing required flags: --boot=<gb>, --data=<gb>, and --existing=<gb> are all required');
+  }
+
   return opts;
 }
 
 const isMain = process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
 if (isMain) {
-  const result = evaluateOciStorageBudget(parseCliArgs(process.argv.slice(2)));
+  let result;
+  try {
+    result = evaluateOciStorageBudget(parseCliArgs(process.argv.slice(2)));
+  } catch (err) {
+    result = {
+      ok: false,
+      reason: 'INVALID_INPUT',
+      message: err instanceof Error ? err.message : String(err),
+      totalGb: null,
+      allowanceGb: null,
+      remainingGb: null,
+    };
+  }
   process.stdout.write(`${JSON.stringify(result)}\n`);
   process.exit(result.ok ? 0 : 1);
 }

@@ -17,7 +17,7 @@ ALERT_COOLDOWN_SECONDS = "1800"
 REQUEST_TIMEOUT_MS = "10000"
 WEBHOOK_TIMEOUT_MS = "5000"
 
-# Recommended KV namespace for alert deduplication, delivery-retry tracking, and recovery notifications.
+# Recommended KV namespace for alert deduplication, ordered pending-incident delivery before recovery, and recovery notifications.
 # Without STATE_KV (stateless mode), every failing 5-minute poll dispatches an alert,
 # no deduplication/cooldown applies, and recovery notifications are not emitted.
 # [[kv_namespaces]]

@@ -83,9 +83,15 @@ ENTRYPOINT ["/app/ops/docker/entrypoint.sh"]
 CMD ["npm", "run", "start"]
 
 FROM base AS migrator
+ARG APP_RELEASE_VERSION=dev
+ARG GIT_REVISION=unknown
+LABEL org.opencontainers.image.title="LawOffice OS Migrator" \
+      org.opencontainers.image.version="${APP_RELEASE_VERSION}" \
+      org.opencontainers.image.revision="${GIT_REVISION}"
 ENV NODE_ENV=production \
     TZ=UTC \
-    HOME=/tmp
+    HOME=/tmp \
+    APP_RELEASE_VERSION=${APP_RELEASE_VERSION}
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates openssl \
   && rm -rf /var/lib/apt/lists/* \

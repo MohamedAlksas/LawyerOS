@@ -19,7 +19,10 @@ const T18_E2E_STORAGE_ROOT = (process.env.T18_E2E_STORAGE_ROOT ??= path.join(
   os.tmpdir(),
   `lawoffice-t18-e2e-${process.pid}-${Date.now()}`
 ));
+const T18_E2E_OPS_DIR = (process.env.T18_E2E_OPS_DIR ??= path.join(T18_E2E_STORAGE_ROOT, 'ops'));
+fs.mkdirSync(T18_E2E_OPS_DIR, { recursive: true });
 process.env.LAWOFFICE_E2E_STORAGE_ROOT = T18_E2E_STORAGE_ROOT;
+process.env.LAWOFFICE_OPS_DIR = T18_E2E_OPS_DIR;
 
 const env = validateTestEnvironment();
 Object.assign(process.env, {
@@ -89,6 +92,7 @@ export default defineConfig({
         '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
       PARTY_IDENTITY_KEY_ID: process.env.PARTY_IDENTITY_KEY_ID || 'k2026_01',
       DOCUMENTS_STORAGE_ROOT: T18_E2E_STORAGE_ROOT,
+      LAWOFFICE_OPS_DIR: T18_E2E_OPS_DIR,
       DOCUMENT_SCAN_POLICY_MODE: 'INITIAL_DEFERRED',
       IMPORT_STAGING_RETENTION_DAYS: '7',
     },
