@@ -6,6 +6,28 @@ const MAX_PENDING_INCIDENTS = 5;
 
 export const MAX_OBSERVATION_AGE_MS = 180_000;
 export const MAX_OBSERVATION_FUTURE_SKEW_MS = 60_000;
+export const MAX_VALID_ISO_EPOCH_MS = Date.UTC(9999, 11, 31, 23, 59, 59, 999);
+
+export function isValidRepresentableEpochMs(val) {
+  return (
+    typeof val === 'number' &&
+    Number.isFinite(val) &&
+    val >= 0 &&
+    val <= MAX_VALID_ISO_EPOCH_MS
+  );
+}
+
+export function safeEpochMsToIso(val, fallbackIso) {
+  if (!isValidRepresentableEpochMs(val) || val === 0) {
+    return fallbackIso;
+  }
+  try {
+    const iso = new Date(val).toISOString();
+    return isValidIsoTimestamp(iso) ? iso : fallbackIso;
+  } catch {
+    return fallbackIso;
+  }
+}
 
 const ISO_WITH_TZ_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
@@ -946,25 +968,62 @@ function normalizeState(raw, fallbackIso) {
   if (!isPlainObject(raw)) return null;
 
   if (raw.schemaVersion === 2) {
+    if (typeof raw.ok !== 'boolean') return null;
+    if (!Array.isArray(raw.pendingIncidents)) return null;
+    if (
+      raw.activeIncidentDelivered !== undefined &&
+      typeof raw.activeIncidentDelivered !== 'boolean'
+    ) {
+      return null;
+    }
+    if (
+      raw.pendingOverflow !== undefined &&
+      raw.pendingOverflow !== null &&
+      !isPlainObject(raw.pendingOverflow)
+    ) {
+      return null;
+    }
+    if (
+      raw.pendingRecovery !== undefined &&
+      raw.pendingRecovery !== null &&
+      !isPlainObject(raw.pendingRecovery)
+    ) {
+      return null;
+    }
+
+    const activeIncidentDelivered =
+      raw.activeIncidentDelivered !== undefined ? raw.activeIncidentDelivered : false;
+
     let queue = [];
     let pendingOverflow = normalizePendingOverflow(raw.pendingOverflow, fallbackIso);
-    if (Array.isArray(raw.pendingIncidents)) {
-      for (const entry of raw.pendingIncidents) {
-        const normalized = normalizePendingIncident(entry, fallbackIso);
-        const enqueued = enqueuePendingIncident(queue, pendingOverflow, normalized);
-        queue = enqueued.queue;
-        pendingOverflow = enqueued.pendingOverflow;
+    for (const entry of raw.pendingIncidents) {
+      const normalized = normalizePendingIncident(entry, fallbackIso);
+      const enqueued = enqueuePendingIncident(queue, pendingOverflow, normalized);
+      queue = enqueued.queue;
+      pendingOverflow = enqueued.pendingOverflow;
+    }
+
+    let pendingRecovery = null;
+    if (raw.pendingRecovery !== undefined && raw.pendingRecovery !== null) {
+      const hasCredibleJustification =
+        activeIncidentDelivered || queue.length > 0 || pendingOverflow !== null;
+      if (!hasCredibleJustification) {
+        return null;
+      }
+      pendingRecovery = normalizePendingRecovery(raw.pendingRecovery, fallbackIso);
+      if (!pendingRecovery) {
+        return null;
       }
     }
-    const pendingRecovery = normalizePendingRecovery(raw.pendingRecovery, fallbackIso);
+
     return {
       schemaVersion: 2,
-      ok: Boolean(raw.ok) && queue.length === 0 && pendingOverflow === null,
-      activeIncidentDelivered: Boolean(raw.activeIncidentDelivered),
+      ok: raw.ok && queue.length === 0 && pendingOverflow === null,
+      activeIncidentDelivered,
       lastObservedSignature: sanitizeCanonicalSignature(raw.lastObservedSignature),
-      lastObservedAtMs: isFiniteNonNegative(raw.lastObservedAtMs) ? raw.lastObservedAtMs : 0,
+      lastObservedAtMs: isValidRepresentableEpochMs(raw.lastObservedAtMs) ? raw.lastObservedAtMs : 0,
       lastDeliveredSignature: sanitizeCanonicalSignature(raw.lastDeliveredSignature),
-      lastDeliveredAtMs: isFiniteNonNegative(raw.lastDeliveredAtMs) ? raw.lastDeliveredAtMs : 0,
+      lastDeliveredAtMs: isValidRepresentableEpochMs(raw.lastDeliveredAtMs) ? raw.lastDeliveredAtMs : 0,
       pendingIncidents: queue,
       pendingOverflow,
       pendingRecovery,
@@ -979,11 +1038,19 @@ function normalizeState(raw, fallbackIso) {
       'lastObservedSignature' in raw ||
       'lastDeliveredSignature' in raw;
     if (!hasKnownV1Key) return null;
+    if ('ok' in raw && typeof raw.ok !== 'boolean') return null;
 
-    const v1FallbackIso =
-      isFiniteNonNegative(raw.lastObservedAtMs) && raw.lastObservedAtMs > 0
-        ? new Date(raw.lastObservedAtMs).toISOString()
-        : fallbackIso;
+    if (raw.pendingNotification !== undefined && raw.pendingNotification !== null) {
+      if (
+        !isPlainObject(raw.pendingNotification) ||
+        (raw.pendingNotification.kind !== 'INCIDENT' &&
+          raw.pendingNotification.kind !== 'RECOVERY')
+      ) {
+        return null;
+      }
+    }
+
+    const v1FallbackIso = safeEpochMsToIso(raw.lastObservedAtMs, fallbackIso);
 
     const pendingIncidents = [];
     let pendingRecovery = null;
@@ -1022,14 +1089,19 @@ function normalizeState(raw, fallbackIso) {
     }
 
     const lastDeliveredSignature = sanitizeCanonicalSignature(raw.lastDeliveredSignature);
+    const activeIncidentDelivered =
+      Boolean(pendingRecovery) ||
+      (raw.ok === false &&
+        Boolean(lastDeliveredSignature) &&
+        lastDeliveredSignature !== 'OK|info||200');
     return {
       schemaVersion: 2,
       ok: Boolean(raw.ok) && pendingIncidents.length === 0,
-      activeIncidentDelivered: Boolean(pendingRecovery) || (!raw.ok && Boolean(lastDeliveredSignature)),
+      activeIncidentDelivered,
       lastObservedSignature: sanitizeCanonicalSignature(raw.lastObservedSignature),
-      lastObservedAtMs: isFiniteNonNegative(raw.lastObservedAtMs) ? raw.lastObservedAtMs : 0,
+      lastObservedAtMs: isValidRepresentableEpochMs(raw.lastObservedAtMs) ? raw.lastObservedAtMs : 0,
       lastDeliveredSignature,
-      lastDeliveredAtMs: isFiniteNonNegative(raw.lastDeliveredAtMs) ? raw.lastDeliveredAtMs : 0,
+      lastDeliveredAtMs: isValidRepresentableEpochMs(raw.lastDeliveredAtMs) ? raw.lastDeliveredAtMs : 0,
       pendingIncidents,
       pendingOverflow: null,
       pendingRecovery,
@@ -1070,7 +1142,12 @@ async function readState(env, fallbackIso) {
   ) {
     return { status: 'corrupt', state: null, errorCode: 'UNKNOWN_STATE_SCHEMA' };
   }
-  const state = normalizeState(parsed, fallbackIso);
+  let state;
+  try {
+    state = normalizeState(parsed, fallbackIso);
+  } catch {
+    return { status: 'corrupt', state: null, errorCode: 'STATE_CORRUPT' };
+  }
   if (!state) {
     return { status: 'corrupt', state: null, errorCode: 'STATE_CORRUPT' };
   }
@@ -1477,6 +1554,7 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
       !prevState.ok &&
       activeIncidentDelivered &&
       lastDeliveredSignature === signature &&
+      timestampMs >= lastDeliveredAtMs &&
       timestampMs - lastDeliveredAtMs < cooldownMs;
 
     if (withinCooldown) {
@@ -1589,7 +1667,7 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
     } else if (
       pendingIncidents.length === 0 &&
       pendingOverflow === null &&
-      ((prevState && !prevState.ok) || activeIncidentDelivered || prevState?.pendingRecovery)
+      activeIncidentDelivered
     ) {
       const recoveryObservedAt = prevState?.pendingRecovery?.observedAt ?? timestampIso;
       eventType = 'RECOVERY';

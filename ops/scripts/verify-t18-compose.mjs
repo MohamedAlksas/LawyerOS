@@ -12,6 +12,7 @@ import {
 import {
   DEFAULT_BASELINE_MANIFEST,
   resolveAndMaterializeBaseline,
+  verifyMigrationCompatibility,
 } from './release-baseline.mjs';
 import { verifyPdfContent } from './pdf-verify.mjs';
 import {
@@ -420,7 +421,6 @@ async function main() {
     targetDir: releaseASrcDir,
     candidateSha: candSha,
   });
-  const baselineManifest = JSON.parse(fs.readFileSync(baselineInfo.manifestPath, 'utf8'));
   const priorSha = baselineInfo.gitRevision;
   const priorShort = priorSha.slice(0, 7);
 
@@ -1224,7 +1224,7 @@ async function main() {
 
     // R08 B -> A -> B compatibility check & real rollback/forward transition
     logStep('R08: Checking schema compatibility with Release A and executing B -> A -> B transition...');
-    const appliedMigrations = dc([
+    const appliedMigrationRows = dc([
       'exec',
       '-T',
       'postgres',
@@ -1235,16 +1235,59 @@ async function main() {
       'lawoffice_prod',
       '-At',
       '-c',
-      'SELECT migration_name FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;',
+      'SELECT migration_name || \'|\' || checksum FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY migration_name;',
     ])
       .stdout.trim()
       .split(/\r?\n/)
       .filter(Boolean);
-    const releaseAMigrationsDir = path.join(releaseASrcDir, 'prisma/migrations');
-    for (const mig of appliedMigrations) {
-      if (!fs.existsSync(path.join(releaseAMigrationsDir, mig, 'migration.sql'))) {
-        throw new Error(`R08 compatibility check FAILED: migration ${mig} is absent in Release A (${releaseA.versionLabel})`);
+    const appliedMigrations = appliedMigrationRows.map((row) => {
+      const [name, checksum] = row.split('|');
+      if (!name || !checksum) {
+        throw new Error(`R08 compatibility check FAILED: malformed _prisma_migrations row "${row}"`);
       }
+      return { name, checksum };
+    });
+
+    const migrationCompatibility = verifyMigrationCompatibility({
+      baselineInfo,
+      appliedMigrations,
+    });
+
+    let absentMigThrew = false;
+    try {
+      verifyMigrationCompatibility({
+        baselineInfo,
+        appliedMigrations: [
+          ...appliedMigrations,
+          { name: '20990101000100_candidate_only', checksum: '0'.repeat(64) },
+        ],
+      });
+    } catch (err) {
+      if (String(err).includes('INCOMPATIBLE_MIGRATION_ABSENT')) {
+        absentMigThrew = true;
+      }
+    }
+    if (!absentMigThrew) {
+      throw new Error('R08 negative control FAILED: verifyMigrationCompatibility did not throw INCOMPATIBLE_MIGRATION_ABSENT');
+    }
+
+    let checksumMigThrew = false;
+    try {
+      const tamperedFirst = {
+        ...appliedMigrations[0],
+        checksum: appliedMigrations[0].checksum === 'a'.repeat(64) ? 'b'.repeat(64) : 'a'.repeat(64),
+      };
+      verifyMigrationCompatibility({
+        baselineInfo,
+        appliedMigrations: [tamperedFirst, ...appliedMigrations.slice(1)],
+      });
+    } catch (err) {
+      if (String(err).includes('INCOMPATIBLE_MIGRATION_CHECKSUM')) {
+        checksumMigThrew = true;
+      }
+    }
+    if (!checksumMigThrew) {
+      throw new Error('R08 negative control FAILED: verifyMigrationCompatibility did not throw INCOMPATIBLE_MIGRATION_CHECKSUM');
     }
 
     // B -> A
@@ -1353,14 +1396,12 @@ async function main() {
       platform: TARGET_PLATFORM,
       baselineProvenance: {
         baselineId: baselineInfo.baselineId,
-        sourceKind: baselineManifest.sourceKind,
+        sourceKind: baselineInfo.sourceKind,
         manifestPath: path.relative(REPO_ROOT, baselineInfo.manifestPath).split(path.sep).join('/'),
-        overlayDigests: baselineManifest.overlays.map((o) => ({
-          targetPath: o.targetPath,
-          sha256: o.sha256,
-          gitBlobSha: o.gitBlobSha,
-        })),
+        archiveSha256: baselineInfo.archiveSha256,
+        fileCount: baselineInfo.fileCount,
       },
+      migrationCompatibility,
       releaseA,
       releaseB,
       containersB1,

@@ -1,5 +1,4 @@
 ﻿import { spawnSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -17,6 +16,7 @@ import {
   validateComposeConfig,
 } from '../../ops/scripts/first-boot-helpers.mjs';
 import {
+  BUILD_INPUT_SCOPE,
   DEFAULT_BASELINE_MANIFEST,
   resolveAndMaterializeBaseline,
 } from '../../ops/scripts/release-baseline.mjs';
@@ -46,13 +46,16 @@ const resolveBaselineTyped = resolveAndMaterializeBaseline as unknown as (opts: 
   candidateSha?: string;
 }) => {
   baselineId: string;
+  sourceKind: string;
   versionLabel: string;
   gitRevision: string;
   sourceTreeHash: string;
   candidateTreeHash: string;
   manifestPath: string;
+  archiveSha256: string;
+  fileCount: number;
+  migrations: Array<{ name: string; path: string; sha256: string; gitBlobSha: string }>;
   targetDir: string;
-  appliedOverlays: string[];
 };
 
 function buildHealthyReady(timestamp = isoAt(0), overrides: Record<string, unknown> = {}) {
@@ -878,7 +881,7 @@ describe('T18 Round 3 Permanent Regressions (R05, R06a/b/c, R10, R11)', () => {
   });
 
   describe('R11: Post-Squash Clean-Clone Baseline Materialization & Negative Controls', () => {
-    it('proves old SHA fails in a post-squash clone while resolveAndMaterializeBaseline succeeds and fails closed on tampering/identity', () => {
+    it('proves divergent squash vs two-parent merge topology and self-contained baseline materialization with fail-closed negative controls', () => {
       const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-r11-'));
       try {
         const cleanGitEnv: NodeJS.ProcessEnv = { ...process.env };
@@ -898,73 +901,107 @@ describe('T18 Round 3 Permanent Regressions (R05, R06a/b/c, R10, R11)', () => {
           return res;
         };
 
-        // Build a synthetic two-commit history in a seed repo so we have a real prior commit SHA
+        // Common base commit containing complete BUILD_INPUT_SCOPE + ops/release-baselines/t18-r1-6aa090e + release-baseline.mjs
         const seedRepo = path.join(tmpRoot, 'seed-repo');
         fs.mkdirSync(seedRepo, { recursive: true });
         runGit(['init', '-b', 'main'], seedRepo);
         runGit(['config', 'user.email', 'r11@office.test'], seedRepo);
         runGit(['config', 'user.name', 'R11 Test'], seedRepo);
 
-        // Copy required buildable tree & baseline manifest from REPO_ROOT
-        for (const item of [
-          'package.json',
-          'package-lock.json',
-          'next.config.ts',
-          'tsconfig.json',
-          'Dockerfile',
-          'prisma',
-          'src',
-          'ops',
-        ]) {
-          fs.cpSync(path.join(REPO_ROOT, item), path.join(seedRepo, item), { recursive: true });
+        for (const item of BUILD_INPUT_SCOPE) {
+          const srcPath = path.join(REPO_ROOT, item);
+          if (fs.existsSync(srcPath)) {
+            const destPath = path.join(seedRepo, item);
+            fs.mkdirSync(path.dirname(destPath), { recursive: true });
+            fs.cpSync(srcPath, destPath, { recursive: true });
+          }
         }
-        // Commit 1 (prior feature commit)
-        fs.writeFileSync(path.join(seedRepo, 'README.r11.txt'), 'prior\n', 'utf8');
+        fs.mkdirSync(path.join(seedRepo, 'ops/release-baselines'), { recursive: true });
+        fs.cpSync(
+          path.join(REPO_ROOT, 'ops/release-baselines/t18-r1-6aa090e'),
+          path.join(seedRepo, 'ops/release-baselines/t18-r1-6aa090e'),
+          { recursive: true }
+        );
+        fs.mkdirSync(path.join(seedRepo, 'ops/scripts'), { recursive: true });
+        fs.copyFileSync(
+          path.join(REPO_ROOT, 'ops/scripts/release-baseline.mjs'),
+          path.join(seedRepo, 'ops/scripts/release-baseline.mjs')
+        );
+
         runGit(['add', '-A'], seedRepo);
-        runGit(['commit', '-m', 'prior feature commit'], seedRepo);
-        const syntheticPriorSha = runGit(['rev-parse', 'HEAD'], seedRepo).stdout.trim();
+        runGit(['commit', '-m', 'base commit with complete build scope and baseline'], seedRepo);
+        const baseSha = runGit(['rev-parse', 'HEAD'], seedRepo).stdout.trim();
 
-        // Commit 2 (candidate)
-        fs.writeFileSync(path.join(seedRepo, 'README.r11.txt'), 'candidate\n', 'utf8');
-        runGit(['add', 'README.r11.txt'], seedRepo);
-        runGit(['commit', '-m', 'candidate commit'], seedRepo);
+        // Divergent feature/t18-sim branch: featureOnlySha -> featureTipSha
+        runGit(['checkout', '-b', 'feature/t18-sim', baseSha], seedRepo);
+        fs.writeFileSync(path.join(seedRepo, 'README.r11-feature.txt'), 'feature step 1\n', 'utf8');
+        runGit(['add', 'README.r11-feature.txt'], seedRepo);
+        runGit(['commit', '-m', 'feature-only intermediate commit'], seedRepo);
+        const featureOnlySha = runGit(['rev-parse', 'HEAD'], seedRepo).stdout.trim();
 
-        // Two-parent merge control remote -> resolves syntheticPriorSha
-        const mergeBare = path.join(tmpRoot, 'merge-control.git');
+        fs.writeFileSync(path.join(seedRepo, 'README.r11-feature.txt'), 'feature step 2\n', 'utf8');
+        runGit(['add', 'README.r11-feature.txt'], seedRepo);
+        runGit(['commit', '-m', 'feature tip commit'], seedRepo);
+        const featureTipSha = runGit(['rev-parse', 'HEAD'], seedRepo).stdout.trim();
+
+        // Divergent main branch: mainTipSha touching a different file
+        runGit(['checkout', 'main'], seedRepo);
+        fs.writeFileSync(path.join(seedRepo, 'README.r11-main.txt'), 'main divergent commit\n', 'utf8');
+        runGit(['add', 'README.r11-main.txt'], seedRepo);
+        runGit(['commit', '-m', 'main divergent commit'], seedRepo);
+        const mainTipSha = runGit(['rev-parse', 'HEAD'], seedRepo).stdout.trim();
+
+        // 1. Real two-parent merge (--no-ff) on merge-main
+        runGit(['checkout', '-b', 'merge-main', mainTipSha], seedRepo);
+        runGit(['merge', '--no-ff', 'feature/t18-sim', '-m', 'merge feature/t18-sim'], seedRepo);
+        const mergeHeadSha = runGit(['rev-parse', 'HEAD'], seedRepo).stdout.trim();
+        const mergeParentsLine = runGit(['rev-list', '--parents', '-n', '1', mergeHeadSha], seedRepo).stdout.trim();
+        const mergeParts = mergeParentsLine.split(/\s+/);
+        expect(mergeParts).toEqual([mergeHeadSha, mainTipSha, featureTipSha]);
+
+        const mergeBare = path.join(tmpRoot, 'merge-remote.git');
         runGit(['init', '--bare', '-b', 'main', mergeBare], tmpRoot);
         runGit(['remote', 'add', 'merge-origin', mergeBare], seedRepo);
-        runGit(['push', '--no-verify', 'merge-origin', 'main'], seedRepo);
+        runGit(['push', '--no-verify', 'merge-origin', 'merge-main:refs/heads/main'], seedRepo);
+
         const mergeClone = path.join(tmpRoot, 'merge-clone');
-        runGit(['clone', '--branch', 'main', '--no-local', mergeBare, mergeClone], tmpRoot);
-        expect(runGit(['rev-parse', '--verify', `${syntheticPriorSha}^{commit}`], mergeClone, true).status).toBe(0);
+        runGit(['clone', '--single-branch', '--branch', 'main', '--no-local', mergeBare, mergeClone], tmpRoot);
+        expect(runGit(['rev-parse', '--verify', `${featureOnlySha}^{commit}`], mergeClone, true).status).toBe(0);
+        expect(runGit(['archive', '--format=tar', featureOnlySha], mergeClone, true).status).toBe(0);
 
-        // Throwaway bare squash-only remote (single-parent orphan commit on main, no feature refs, no tags)
-        const squashWork = path.join(tmpRoot, 'squash-work');
-        fs.cpSync(seedRepo, squashWork, { recursive: true });
-        fs.rmSync(path.join(squashWork, '.git'), { recursive: true, force: true });
-        runGit(['init', '-b', 'main'], squashWork);
-        runGit(['config', 'user.email', 'r11@office.test'], squashWork);
-        runGit(['config', 'user.name', 'R11 Test'], squashWork);
-        runGit(['add', '-A'], squashWork);
-        runGit(['commit', '-m', 'squashed main'], squashWork);
+        // 2. Real one-parent squash (--squash + commit) on squash-main from exact same base history
+        runGit(['checkout', '-b', 'squash-main', mainTipSha], seedRepo);
+        runGit(['merge', '--squash', 'feature/t18-sim'], seedRepo);
+        runGit(['commit', '-m', 'squash feature/t18-sim'], seedRepo);
+        const squashHeadInSeed = runGit(['rev-parse', 'HEAD'], seedRepo).stdout.trim();
+        const squashParentsLine = runGit(['rev-list', '--parents', '-n', '1', squashHeadInSeed], seedRepo).stdout.trim();
+        const squashParts = squashParentsLine.split(/\s+/);
+        expect(squashParts).toEqual([squashHeadInSeed, mainTipSha]);
 
-        const squashBare = path.join(tmpRoot, 'squash-only.git');
+        const mergeTreeHash = runGit(['rev-parse', `${mergeHeadSha}^{tree}`], seedRepo).stdout.trim();
+        const squashTreeHash = runGit(['rev-parse', `${squashHeadInSeed}^{tree}`], seedRepo).stdout.trim();
+        expect(squashTreeHash).toBe(mergeTreeHash);
+
+        const squashBare = path.join(tmpRoot, 'squash-remote.git');
         runGit(['init', '--bare', '-b', 'main', squashBare], tmpRoot);
-        runGit(['remote', 'add', 'origin', squashBare], squashWork);
-        runGit(['push', '--no-verify', 'origin', 'main'], squashWork);
+        runGit(['remote', 'add', 'squash-origin', squashBare], seedRepo);
+        runGit(['push', '--no-verify', 'squash-origin', 'squash-main:refs/heads/main'], seedRepo);
 
         const squashClone = path.join(tmpRoot, 'squash-clone');
-        runGit(['clone', '--branch', 'main', '--no-local', squashBare, squashClone], tmpRoot);
+        runGit(['clone', '--single-branch', '--branch', 'main', '--no-local', squashBare, squashClone], tmpRoot);
         const squashHeadSha = runGit(['rev-parse', 'HEAD'], squashClone).stdout.trim();
 
-        // Prove old SHA and synthetic prior SHA fail rev-parse & git archive (exit 128)
+        // Prove featureOnlySha AND old historical SHA fail rev-parse & git archive (exit 128) in squashClone
         const oldSha = '6aa090e6234fcf4ac8cb7775e8546c27591418ff';
-        for (const missingSha of [oldSha, syntheticPriorSha]) {
+        for (const missingSha of [featureOnlySha, oldSha]) {
           expect(runGit(['rev-parse', '--verify', `${missingSha}^{commit}`], squashClone, true).status).toBe(128);
           expect(runGit(['archive', '--format=tar', missingSha], squashClone, true).status).toBe(128);
         }
 
         // Real resolveAndMaterializeBaseline inside the fresh post-squash clone
+        const manifestJson = JSON.parse(
+          fs.readFileSync(path.join(squashClone, DEFAULT_BASELINE_MANIFEST), 'utf8')
+        );
         const materializedDir = path.join(tmpRoot, 'materialized-rel-a');
         const resolved = resolveBaselineTyped({
           repoRoot: squashClone,
@@ -974,6 +1011,9 @@ describe('T18 Round 3 Permanent Regressions (R05, R06a/b/c, R10, R11)', () => {
         });
 
         expect(resolved.baselineId).toBe('t18-r1-6aa090e');
+        expect(resolved.sourceKind).toBe('self-contained-archive');
+        expect(resolved.fileCount).toBe(324);
+        expect(resolved.sourceTreeHash).toBe(manifestJson.canonicalTreeHash);
         expect(resolved.sourceTreeHash).not.toBe(resolved.candidateTreeHash);
         const materializedReady = fs.readFileSync(
           path.join(materializedDir, 'src/app/api/health/ready/route.ts'),
@@ -1008,14 +1048,16 @@ describe('T18 Round 3 Permanent Regressions (R05, R06a/b/c, R10, R11)', () => {
           })
         ).toThrow(/MISSING_BASELINE_MANIFEST/);
 
-        // 2. 1-byte tampered overlay file
+        // 2. 1-byte in-place tampered source.tar.gz -> BASELINE_ARCHIVE_SHA256_MISMATCH
         const tamperedClone = path.join(tmpRoot, 'tampered-clone');
         fs.cpSync(squashClone, tamperedClone, { recursive: true });
-        const overlayFile = path.join(
+        const archivePath = path.join(
           tamperedClone,
-          'ops/release-baselines/t18-r1-6aa090e/files/src/app/api/health/ready/route.ts.baseline'
+          'ops/release-baselines/t18-r1-6aa090e/source.tar.gz'
         );
-        fs.appendFileSync(overlayFile, ' ', 'utf8');
+        const archiveBytes = fs.readFileSync(archivePath);
+        archiveBytes[archiveBytes.length - 1] ^= 0xff;
+        fs.writeFileSync(archivePath, archiveBytes);
         expect(() =>
           resolveBaselineTyped({
             repoRoot: tamperedClone,
@@ -1023,26 +1065,25 @@ describe('T18 Round 3 Permanent Regressions (R05, R06a/b/c, R10, R11)', () => {
             targetDir: path.join(tmpRoot, 'neg-tampered'),
             candidateSha: squashHeadSha,
           })
-        ).toThrow(/BASELINE_SHA256_MISMATCH/);
+        ).toThrow(/BASELINE_ARCHIVE_SHA256_MISMATCH/);
 
-        // 3. Identical-to-HEAD overlay (materialize fails closed when baseline tree == candidate tree)
+        // 3. Identical-to-candidate tree -> IDENTICAL_BASELINE_TREE
         const identicalClone = path.join(tmpRoot, 'identical-clone');
-        fs.cpSync(squashClone, identicalClone, { recursive: true });
-        const manifest = JSON.parse(
-          fs.readFileSync(path.join(identicalClone, DEFAULT_BASELINE_MANIFEST), 'utf8')
-        );
-        for (const overlay of manifest.overlays) {
-          const headFileBuf = fs.readFileSync(path.join(identicalClone, overlay.targetPath));
-          const ovPath = path.join(identicalClone, 'ops/release-baselines/t18-r1-6aa090e', overlay.overlayFile);
-          fs.writeFileSync(ovPath, headFileBuf);
-          overlay.sha256 = crypto.createHash('sha256').update(headFileBuf).digest('hex');
-          overlay.gitBlobSha = crypto
-            .createHash('sha1')
-            .update(Buffer.from(`blob ${headFileBuf.length}\0`, 'utf8'))
-            .update(headFileBuf)
-            .digest('hex');
+        fs.mkdirSync(identicalClone, { recursive: true });
+        for (const item of BUILD_INPUT_SCOPE) {
+          const matItem = path.join(materializedDir, item);
+          if (fs.existsSync(matItem)) {
+            const destItem = path.join(identicalClone, item);
+            fs.mkdirSync(path.dirname(destItem), { recursive: true });
+            fs.cpSync(matItem, destItem, { recursive: true });
+          }
         }
-        fs.writeFileSync(path.join(identicalClone, DEFAULT_BASELINE_MANIFEST), JSON.stringify(manifest, null, 2), 'utf8');
+        fs.mkdirSync(path.join(identicalClone, 'ops/release-baselines'), { recursive: true });
+        fs.cpSync(
+          path.join(squashClone, 'ops/release-baselines/t18-r1-6aa090e'),
+          path.join(identicalClone, 'ops/release-baselines/t18-r1-6aa090e'),
+          { recursive: true }
+        );
         expect(() =>
           resolveBaselineTyped({
             repoRoot: identicalClone,
