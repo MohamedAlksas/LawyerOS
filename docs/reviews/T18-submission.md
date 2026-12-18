@@ -6,7 +6,10 @@
 - **Draft PR:** `https://github.com/MohamedAlksas/LawyerOS/pull/37` (Draft)
 - **Reviewed Historical Round 1 Baseline (Superseded):** `6aa090e6234fcf4ac8cb7775e8546c27591418ff` (CI [`50297397417`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50297397417), Planning [`50297397534`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50297397534); historical baseline 15/15 checks, 562 unit + 477 integration + 231 browser = 1,270 total; independent review at `work/T18-PR37-review-6aa090e.md` held merge on R04, R05, R06, R08, R09).
 - **Reviewed Historical Round 2 Baseline (Superseded):** `cce7026698b2a2d10d6eb3ff0992d9b6a7bab060` (CI [`50319453637`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50319453637), Planning [`50319453752`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50319453752); 15/15 checks, 565 unit + 478 integration + 232 browser = 1,275 total; independent review at `work/T18-PR37-review-cce7026.md` held merge on R05, R06a, R06b, R06c, R10, R11).
-- **Round 3 Frozen Code/Test/Ops Checkpoint:**
+- **Reviewed Historical Round 3 Baseline (Superseded):** `2a17f94ed8acc114f7060858c615f3dc49c42cf0` (CI [`50341556987`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50341556987), Planning [`50341556916`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50341556916); 15/15 checks, 575 unit + 478 integration + 232 browser = 1,285 total; independent review at `work/T18-PR37-review-2a17f94.md` held merge on R11a, R06a, R06c).
+- **Round 4 Frozen Code/Test/Ops Checkpoint:**
+  - `bec1ecea143782de3bf5702548962110df726e70` — Round 4 R11a, R06a, and R06c self-contained archive baseline, strict v2 state/recovery validation, bounded legacy timestamp handling, and permanent regression suite (`APPROVED` by `agency-security-architect` and `agency-devops-automator` with 0 findings)
+- **Round 3 Frozen Code/Test/Ops Checkpoint (Historical):**
   - `c004be7d433a0fe5aa569f870949cc98aa4f3669` — Round 3 R05, R06a, R06b, R06c, R10, and R11 code, ops, baseline manifest, CI, and permanent regression suite (`APPROVED` by `agency-security-architect` and `agency-devops-automator` with 0 findings)
 - **Round 2 Frozen Code/Test/Ops Checkpoints (Historical):**
   - `ef32e2376483b3b73ea117767a9e21f8fa2e66a5` — Round 2 R04, R05, R06, R08, R09 code, ops, and test fixes (`APPROVED` by `agency-backend-architect`, `agency-devops-automator`, and `agency-security-architect` with 0 findings)
@@ -34,14 +37,13 @@
 - `ops/docker/entrypoint.sh`
 - `ops/env/prod.env.example`
 - `ops/postgres/init/01-init-roles.sh`
-- `ops/release-baselines/t18-r1-6aa090e/files/Dockerfile.baseline`
-- `ops/release-baselines/t18-r1-6aa090e/files/src/app/api/health/ready/route.ts.baseline`
-- `ops/release-baselines/t18-r1-6aa090e/files/src/modules/operations/ops-health.ts.baseline`
 - `ops/release-baselines/t18-r1-6aa090e/manifest.json`
+- `ops/release-baselines/t18-r1-6aa090e/source.tar.gz`
 - `ops/runbooks/deployment-and-access.md`
 - `ops/runbooks/operations-upgrade-rollback.md`
 - `ops/scripts/check-oci-storage-budget.mjs`
 - `ops/scripts/first-boot-helpers.mjs`
+- `ops/scripts/generate-release-baseline.mjs`
 - `ops/scripts/pdf-verify.mjs`
 - `ops/scripts/release-baseline.mjs`
 - `ops/scripts/t18-verify-helpers.mjs`
@@ -69,6 +71,7 @@
 - `tests/integration/t18-operations.test.ts`
 - `tests/unit/t18-operations.test.ts`
 - `tests/unit/t18-round3-regressions.test.ts`
+- `tests/unit/t18-round4-regressions.test.ts`
 
 ## Skills Loaded
 
@@ -81,6 +84,22 @@
 - `d:\Lawyer\.agents\skills\testing-test-automation-engineer\SKILL.md` — Resilient E2E selectors, isolated test data, and CI shard integration.
 - `d:\Lawyer\.agents\skills\engineering-backend-architect\SKILL.md` — Module health/status service boundaries and closed error-code DTO design.
 - `d:\Lawyer\.agents\skills\engineering-frontend-developer\SKILL.md` — Accessible React/Next.js App Router RTL UI and role-scoped navigation.
+
+## Round 4 Remediation Summary (`T18-R11a`, `T18-R06a`, `T18-R06c`)
+
+| Finding | Root Cause & Changed Files | Before-Fix Reproduction (`2a17f94`) | Fix, Regression Tests & After-Fix Evidence | Checkpoint | Verdict |
+|---|---|---|---|---|---|
+| `T18-R11a` | `ops/scripts/release-baseline.mjs` copied the candidate working tree and overlaid only 3 files, allowing candidate source edits and candidate-only migrations to leak into Release A; `t18-round3-regressions.test.ts` also used linear commits rather than a divergent 2-parent merge vs 1-parent squash. Changed: `ops/scripts/generate-release-baseline.mjs`, `ops/release-baselines/t18-r1-6aa090e/source.tar.gz`, `ops/release-baselines/t18-r1-6aa090e/manifest.json` (removed `files/*.baseline`), `ops/scripts/release-baseline.mjs`, `ops/scripts/verify-t18-compose.mjs`, `.gitattributes`, `ops/runbooks/operations-upgrade-rollback.md`, `tests/unit/t18-round3-regressions.test.ts`, `tests/unit/t18-round4-regressions.test.ts`. | `work/T18-2a17f94-probes.mjs` test 4 failed (`Candidate-only migration silently present in prior release A`, `inherited: true`). | Generated deterministic pure-Node POSIX USTAR `source.tar.gz` (`324` files, `1,199,624` bytes, `50` pinned migrations, `canonicalTreeHash: 8510b838e7e1508540164bd8b3bed35dce34744d3db8dae1a77c1ca7f35eb374`) strictly from `6aa090e6234fcf4ac8cb7775e8546c27591418ff` via `generate-release-baseline.mjs`. Rewrote `release-baseline.mjs` with a fail-closed USTAR parser (zero bytes copied from `repoRoot`, rejecting symlinks/hardlinks/traversal/extra/missing/tampered files and non-empty targets) + `verifyMigrationCompatibility` (verifying migration names & SHA-256 checksums). Replaced Git topology test with real divergent-branch 2-parent `merge --no-ff` vs 1-parent `merge --squash`. Verified via `work/T18-2a17f94-probes.mjs` test 4 (`inherited: false`, `sameTree: true`) and `t18-round4-regressions.test.ts`. | `bec1ece` | Closed (pending final CI release job verification on push) |
+| `T18-R06a` | `normalizeState` (`schemaVersion: 2`) in `ops/cloudflare/health-monitor-worker/src/index.mjs` accepted non-array `pendingIncidents` (e.g. `{"malformed": true}`) as empty and `runHealthCheck` emitted `HEALTH_RECOVERY` when `prevState.ok === false` without credible incident delivery. Changed: `ops/cloudflare/health-monitor-worker/src/index.mjs`, `ops/runbooks/operations-upgrade-rollback.md`, `tests/unit/t18-round4-regressions.test.ts`. | `work/T18-2a17f94-probes.mjs` test 3 failed (`recovery emitted without any delivered alert or valid queue`). | Enforced strict v2 container validation (`boolean` `ok` and `activeIncidentDelivered`, `Array` `pendingIncidents`, plain-object `pendingOverflow`/`pendingRecovery`, credible justification for `pendingRecovery`) and gated `HEALTH_RECOVERY` on `pendingIncidents.length === 0 && pendingOverflow === null && activeIncidentDelivered`. Verified via `work/T18-2a17f94-probes.mjs` test 3 & 16 wrong-shape/type tests in `t18-round4-regressions.test.ts`. | `bec1ece` | Closed |
+| `T18-R06c` | `normalizeState` (`schemaVersion: 1` / unversioned) in `ops/cloudflare/health-monitor-worker/src/index.mjs` passed `lastObservedAtMs: 1e20` to `new Date(...).toISOString()`, throwing `RangeError: Invalid time value` before delivering an urgent `disk:urgent` alert. Changed: `ops/cloudflare/health-monitor-worker/src/index.mjs`, `ops/runbooks/operations-upgrade-rollback.md`, `tests/unit/t18-round4-regressions.test.ts`. | `work/T18-2a17f94-probes.mjs` test 2 threw `RangeError: Invalid time value` at `index.mjs:985:42` and delivered 0 alerts. | Exported `MAX_VALID_ISO_EPOCH_MS`, `isValidRepresentableEpochMs`, and `safeEpochMsToIso`; validated legacy `ok`/`pendingNotification`/timestamps safely, wrapped `normalizeState` in `try/catch` in `readState` (`STATE_CORRUPT`), and guarded `withinCooldown` against future `lastDeliveredAtMs`. Verified via `work/T18-2a17f94-probes.mjs` test 2 (`disk:urgent` delivered) & `t18-round4-regressions.test.ts`. | `bec1ece` | Closed |
+
+## Round 4 Native Agency Agent Evidence (`2a17f94` -> `bec1ece`)
+
+| Role | Specialist | Native Conversation ID | Definition Path | Loaded Profile Path & SHA-256 | Owned / Examined Scope | Inspected SHAs | Findings & Dispositions | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| Round 4 Lead (Phase 1) & Harness Reviewer | `agency-devops-automator` | `1794f280-6d8a-4bde-9ea5-042d1a8e6f13` | `D:/Lawyer/.agents/agents/agency-devops-automator.md` | `D:/Lawyer/.agents/skills/engineering-devops-automator/SKILL.md` (`90538C1E472410EEB408B3AB99ACCFA3AA6FF723F4AF2CB2BCB0BB59F98E209E`, no drift) | Phase 1 (`generate-release-baseline.mjs`, `ops/release-baselines/t18-r1-6aa090e/*`, `release-baseline.mjs`, `.gitattributes`, `index.mjs`, `operations-upgrade-rollback.md`) + independent review of Phase 2 (`verify-t18-compose.mjs`, `t18-round3-regressions.test.ts`, `t18-round4-regressions.test.ts`) | `2a17f94`, `bec1ece` | Delivered Phase 1 (`source.tar.gz` 324 files/50 migrations + R06a/R06c fixes); independently reviewed Phase 2 harness, divergent Git topology, and migration negative controls at `bec1ece` with 0 findings (`21/21` tests passed) | `APPROVED` |
+| Test Automation (Phase 2) | `agency-test-automation-engineer` | `c27bdf2e-2c86-4879-86b8-d0ca0e22110d` | `D:/Lawyer/.agents/agents/agency-test-automation-engineer.md` | `D:/Lawyer/.agents/skills/testing-test-automation-engineer/SKILL.md` (`AF5A9B7EF8ECEDF45988AE39EE169050B036037466A4D7FC4BF476FAD847CAB4`, no drift) | Phase 2 (`verify-t18-compose.mjs`, `tests/unit/t18-round3-regressions.test.ts`, `tests/unit/t18-round4-regressions.test.ts`) | `2a17f94` + Phase 1 | Delivered `verifyMigrationCompatibility` + inline negative controls in `verify-t18-compose.mjs`, genuine divergent 2-parent merge vs 1-parent squash test, and 11-test Round 4 suite (3 consecutive deterministic runs `42/42` passed) | `DELIVERED` |
+| Independent Security | `agency-security-architect` | `b017cba8-771e-4e97-83a8-959b64d83901` | `D:/Lawyer/.agents/agents/agency-security-architect.md` | `D:/Lawyer/.agents/skills/security-architect/SKILL.md` (`16DBBF9883BD0766F9A865271A4210E01C6F3EEE7678640F0355DAB93F35CB85`, no drift) | Read-only frozen-checkpoint security & test-harness audit of all Round 4 changes (`generate-release-baseline.mjs`, `release-baseline.mjs`, `manifest.json`, `index.mjs`, `operations-upgrade-rollback.md`, `verify-t18-compose.mjs`, `t18-round3/4-regressions.test.ts`) | `bec1ece` | Verified pure-Node USTAR tar parser (checksum, symlink/hardlink/traversal/duplicate/extra rejection), `canonicalTreeHash`, `verifyMigrationCompatibility`, strict v2/v1 state & bounded timestamp handling, and zero canary/`CF-Access-*` leakage with 0 findings (`21/21` tests passed) | `APPROVED` |
 
 ## Round 3 Remediation Summary (`T18-R05`, `T18-R06a`, `T18-R06b`, `T18-R06c`, `T18-R10`, `T18-R11`)
 
@@ -163,7 +182,26 @@
 - **Cloudflare Ruleset Engine Operators** ([Cloudflare Docs](https://developers.cloudflare.com/ruleset-engine/rules-language/operators/#regular-expression-matching)): Verified `matches` regex operator is restricted to Business/Enterprise plans, while `eq` and `starts_with` are supported on Free plans.
 - **Docker Compose Secrets** ([Docker Docs](https://docs.docker.com/compose/how-tos/use-secrets/)) & **Docker `.dockerignore`** ([Docker Docs](https://docs.docker.com/build/concepts/context/#dockerignore-files)): Verified standalone Compose bind-mounts host files with host UID/GID/mode preserved, and `.dockerignore` excludes sensitive paths from the build context.
 
-## Local Verification Results (`c004be7d433a0fe5aa569f870949cc98aa4f3669`) vs CI & `NOT RUN` Limits
+## Local Verification Results (`bec1ecea143782de3bf5702548962110df726e70`) vs CI & `NOT RUN` Limits
+
+- **Executed Locally (`x86_64` Windows host + disposable PostgreSQL 16.8 `lawoffice-t18-r4-pg` on `127.0.0.1:15434`, removed after run):**
+  - `node --test --test-reporter=tap work/T18-cce7026-probes.mjs` (`SHA256: 2679F6F286FF493E432B9E3E3D9EA9321AB451940D71A3E4CEEADB6C37EB9EE8`) -> `7/7` passed, exit `0`
+  - `node --test --test-reporter=tap work/T18-2a17f94-probes.mjs` (`SHA256: 95A1474C16CD0C3CFE0909FDE05EA95C4680FE883B0AEF3D282E51B277E6430E`) -> `4/4` passed, exit `0` (before-fix baseline on `2a17f94`: `1/4` passed, `3/4` failed, exit `1`)
+  - `npx.cmd vitest run tests/unit/t18-operations.test.ts tests/unit/t18-round3-regressions.test.ts tests/unit/t18-round4-regressions.test.ts` (3 consecutive deterministic runs) -> `3/3` files, `42/42` tests passed on all 3 runs, exit `0`
+  - `npm.cmd run lint` -> `0` errors (`4` warnings: 3 pre-existing + 1 unused `_bytes` param in `generate-release-baseline.mjs`), exit `0`
+  - `npm.cmd run typecheck` -> exit `0`
+  - `npm.cmd test` -> `38/38` files, `586/586` tests passed (`145.09s`), exit `0` (+11 new Round 4 unit tests vs `575` Round 3)
+  - `npm.cmd run build` -> `39/39` routes, exit `0`
+  - `npx.cmd vitest run tests/integration/t18-operations.test.ts` -> `1/1` file, `6/6` tests passed (`26.98s`, real PG 16.8 + Chromium PDF), exit `0`
+  - `npm.cmd run test:e2e:t18` -> `8/8` tests passed (`1.2m`, `desktop-1440`, `tablet-768`, `mobile-390`), exit `0`
+  - `powershell -ExecutionPolicy Bypass -File scripts/Validate-AntigravityKit.ps1` -> `23` TaskCards, `7` ProjectSkills, `PASS` (`0` issues), exit `0`
+- **Deferred / Blocked Locally (Executed in Linux CI):**
+  - `npm run ops:verify:t18` locally on Windows: `NOT RUN` (full Linux `buildx`/Compose stack delegated to CI `Release Verify (linux/amd64)` and `Release Verify (linux/arm64)`).
+  - Full `t03..t17` E2E & non-T18 integration shards: `NOT RUN` locally; executed in CI shards.
+  - `Validate-AgencyAgentRouting.ps1 -VerifyInstalled`: `NOT RUN` locally (`pwsh` not installed); executed in CI `validate-planning`.
+  - `T18-TC-06` external OCI/Cloudflare/alerting checks & production cutover: **`NOT RUN` / `NOT APPROVED`**.
+
+## Historical Local Verification Results (`c004be7d433a0fe5aa569f870949cc98aa4f3669`) vs CI & `NOT RUN` Limits
 
 - **Executed Locally (`x86_64` Windows host):**
   - `node --test --test-reporter=tap work/T18-cce7026-probes.mjs` -> `7/7` passed, exit `0` (before-fix baseline on `cce7026`: `2/7` passed, `5/7` failed, exit `1`)
