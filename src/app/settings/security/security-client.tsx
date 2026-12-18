@@ -349,12 +349,12 @@ export default function SecurityClient({ initialSessions, actor }: SecurityClien
                 }`}
               >
                 <div className="space-y-1 min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2 min-w-0">
                     <span className="text-sm font-semibold text-[#182E2A]">
                       {session.isCurrent ? 'الجلسة الحالية' : 'جلسة متصلة'}
                     </span>
                     {session.isCurrent && (
-                      <span className="text-xs px-2 py-0.5 bg-[#15594B] text-white rounded font-medium">
+                      <span className="text-xs px-2 py-0.5 bg-[#15594B] text-white rounded font-medium max-w-full">
                         هذا الجهاز
                       </span>
                     )}

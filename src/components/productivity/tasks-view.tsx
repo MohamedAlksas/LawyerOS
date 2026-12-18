@@ -112,7 +112,12 @@ export function TasksView({
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
 
   // Create / Edit Modal State
-  const [isCreateOpen, setIsCreateOpen] = useState(Boolean(createDraft.restored));
+  const [isCreateOpen, setIsCreateOpen] = useState(
+    () =>
+      Boolean(createDraft.restored) ||
+      (typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('create') === '1'),
+  );
   const [editingTask, setEditingTask] = useState<TaskItemDTO | null>(null);
   const [title, setTitle] = useState(createDraft.restored?.title ?? '');
   const [details, setDetails] = useState(createDraft.restored?.details ?? '');

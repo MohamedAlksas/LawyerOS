@@ -428,15 +428,15 @@ export function DocumentsView({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           <button
             type="button"
             data-testid="documents-refresh-button"
             onClick={() => void fetchDocuments(appliedFilters, page)}
             disabled={isLoading}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-sm font-medium rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-sm font-medium rounded-[9px] min-h-[44px] max-w-full disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
           >
-            <IconRefresh className="w-4 h-4 text-[#15594B]" />
+            <IconRefresh className="w-4 h-4 text-[#15594B] shrink-0" />
             <span>تحديث</span>
           </button>
 
@@ -447,9 +447,9 @@ export function DocumentsView({
               aria-expanded={isUploadOpen}
               aria-controls={isUploadOpen ? 'document-upload-section' : undefined}
               onClick={handleToggleUpload}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-semibold rounded-[9px] shadow-xs min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-semibold rounded-[9px] shadow-xs min-h-[44px] max-w-full focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
             >
-              <IconPlus className="w-4 h-4" />
+              <IconPlus className="w-4 h-4 shrink-0" />
               <span>{isUploadOpen ? 'إخفاء نموذج الرفع' : 'رفع مستند جديد'}</span>
             </button>
           )}

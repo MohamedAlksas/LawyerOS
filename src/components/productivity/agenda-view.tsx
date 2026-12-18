@@ -801,7 +801,7 @@ export function AgendaView({
             })}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             <button
               type="button"
               data-testid="agenda-prev-period"
@@ -822,7 +822,7 @@ export function AgendaView({
               onChange={(e) => {
                 if (e.target.value) applyFilterChange({ anchorDate: e.target.value });
               }}
-              className="px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+              className="px-3 py-2 text-base bg-white border border-[#74877E] rounded-[9px] min-h-[44px] min-w-0 max-w-full w-full sm:w-auto focus:outline-none focus:ring-2 focus:ring-[#15594B]"
             />
             <button
               type="button"

@@ -69,6 +69,7 @@ export function MatterListClient({
   const appliedQueryRef = useRef('');
   const [selectedClient, setSelectedClient] = useState<ClientOption>();
   const selectedClientId = selectedClient?.id;
+  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [view, setView] = useState<MatterView>({
     kind: initialKind,
     status: initialStatus,
@@ -454,9 +455,9 @@ export function MatterListClient({
       </div>
 
       {/* Search and Filters Bar */}
-      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-4 print:hidden">
-        <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-3">
-          <div className="relative flex-1">
+      <div className="bg-white rounded-[15px] border border-[#E1E5DF] p-3.5 sm:p-4 shadow-xs space-y-3 print:hidden min-w-0 max-w-full">
+        <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 min-w-0">
+          <div className="relative flex-1 min-w-0">
             <input
               type="search"
               value={query}
@@ -464,11 +465,11 @@ export function MatterListClient({
               placeholder="ابحث بالعنوان أو كود الملف (مثال: 2026/0001)..."
               aria-label="البحث في ملفات القضايا"
               data-testid="matters-search-input"
-              className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent min-h-[44px]"
+              className="w-full px-3 py-2 text-base sm:text-sm bg-white border border-[#74877E] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent min-h-[44px]"
             />
-            </div>
+          </div>
 
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2 shrink-0">
             <button
               type="submit"
               data-testid="matters-search-submit"
@@ -489,9 +490,69 @@ export function MatterListClient({
           </div>
         </form>
 
+        {/* Always-visible count + mobile filter disclosure toggle (V03) */}
+        {(() => {
+          const activeFilterLabels: string[] = [];
+          if (selectedKind) activeFilterLabels.push(`النوع: ${MATTER_KIND_LABELS[selectedKind]}`);
+          if (selectedStatus) activeFilterLabels.push(`الحالة: ${MATTER_STATUS_LABELS[selectedStatus]}`);
+          if (includeArchived) activeFilterLabels.push('تضمين المؤرشفة');
+          if (selectedCourtId) {
+            const courtName = courts.find((c) => c.id === selectedCourtId)?.name ?? selectedCourtId;
+            activeFilterLabels.push(`المحكمة: ${courtName}`);
+          }
+          if (selectedClientId) {
+            activeFilterLabels.push(`الموكل: ${selectedClient?.name ?? selectedClientId}`);
+          }
+          if (incompleteData) activeFilterLabels.push('بيانات غير مكتملة');
+
+          return (
+            <div className="space-y-2 pt-2 border-t border-[#E8F2ED] min-w-0 max-w-full">
+              <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+                <button
+                  type="button"
+                  data-testid="toggle-advanced-filters"
+                  aria-expanded={mobileFiltersOpen}
+                  aria-controls="matters-advanced-filters"
+                  onClick={() => setMobileFiltersOpen((prev) => !prev)}
+                  className="sm:hidden inline-flex items-center gap-2 px-3 py-2 rounded-[9px] border border-[#E1E5DF] bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                >
+                  <span>{mobileFiltersOpen ? 'إخفاء الفلاتر' : 'الفلاتر المتقدمة'}</span>
+                  {activeFilterLabels.length > 0 && (
+                    <span className="px-2 py-0.5 text-xs font-bold rounded-full bg-[#15594B] text-white">
+                      <bdi dir="ltr">{activeFilterLabels.length}</bdi>
+                    </span>
+                  )}
+                </button>
+
+                <div role="status" aria-live="polite" className="text-xs sm:text-sm font-medium text-[#586B65]" data-testid="matters-total-count">
+                  إجمالي الملفات: <span className="font-bold text-[#182E2A]">{totalCount}</span>
+                </div>
+              </div>
+
+              {activeFilterLabels.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full" data-testid="matters-active-filters-summary">
+                  {activeFilterLabels.map((lbl, idx) => (
+                    <span
+                      key={idx}
+                      className="px-2.5 py-1 rounded-[9px] bg-[#E8F2ED] border border-[#206452]/20 text-[#15594B] text-xs font-semibold max-w-full [overflow-wrap:anywhere]"
+                    >
+                      {lbl}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Advanced Filters (collapsed on < 640px by default, always visible on >= 640px) */}
+        <div
+          id="matters-advanced-filters"
+          className={`${mobileFiltersOpen ? 'block' : 'hidden'} sm:block space-y-3 pt-2 border-t border-[#E8F2ED] min-w-0 max-w-full`}
+        >
         {/* Filter Pills */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8F2ED]">
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="تصفية حسب طبيعة الملف">
+        <div className="flex flex-wrap items-center justify-between gap-3 min-w-0 max-w-full">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0" role="group" aria-label="تصفية حسب طبيعة الملف">
             <span className="text-xs font-semibold text-[#586B65] me-1">النوع:</span>
             <button
               type="button"
@@ -524,7 +585,7 @@ export function MatterListClient({
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="تصفية حسب الحالة">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0" role="group" aria-label="تصفية حسب الحالة">
             <span className="text-xs font-semibold text-[#586B65] me-1">الحالة:</span>
             <button
               type="button"
@@ -558,36 +619,32 @@ export function MatterListClient({
           </div>
 
           {/* Include Archived Toggle */}
-          <div className="flex items-center gap-2">
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#182E2A] py-1 px-2 rounded hover:bg-[#F7F8F5] min-h-[44px]">
+          <div className="flex items-center gap-2 min-w-0">
+            <label className="inline-flex flex-wrap items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#182E2A] py-1 px-2 rounded-[9px] hover:bg-[#F7F8F5] min-h-[44px]">
               <input
                 type="checkbox"
                 data-testid="include-archived-checkbox"
                 checked={includeArchived}
                 onChange={(e) => handleIncludeArchivedChange(e.target.checked)}
-                className="w-4 h-4 rounded text-[#15594B] focus:ring-[#15594B] border-[#E1E5DF]"
+                className="w-4 h-4 rounded text-[#15594B] focus:ring-[#15594B] border-[#74877E]"
               />
               <span>تضمين الملفات المؤرشفة</span>
             </label>
           </div>
-
-          <div role="status" aria-live="polite" className="text-xs font-medium text-[#586B65]" data-testid="matters-total-count">
-            إجمالي الملفات: <span className="font-bold text-[#182E2A]">{totalCount}</span>
-          </div>
         </div>
 
         {/* Extended Filters: Court, Client, Incomplete Data */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8F2ED]">
-          <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8F2ED] min-w-0 max-w-full">
+          <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full w-full sm:w-auto">
             {/* Court Filter */}
-            <div className="flex items-center gap-1.5">
-              <label htmlFor="filter-court" className="text-xs font-semibold text-[#586B65]">المحكمة:</label>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 min-w-0 max-w-full w-full sm:w-auto">
+              <label htmlFor="filter-court" className="text-xs font-semibold text-[#586B65] shrink-0">المحكمة:</label>
               <select
                 id="filter-court"
                 data-testid="filter-court-select"
                 value={selectedCourtId || ''}
                 onChange={(e) => handleCourtChange(e.target.value || undefined)}
-                className="text-base sm:text-xs py-1.5 px-2.5 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                className="w-full min-w-0 max-w-full sm:max-w-[260px] text-base sm:text-xs py-1.5 px-2.5 border border-[#74877E] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
               >
                 <option value="">كل المحاكم</option>
                 {courts.map((c) => (
@@ -597,40 +654,42 @@ export function MatterListClient({
             </div>
 
             {/* Client Filter */}
-            <div className="flex items-center gap-1.5 relative" ref={clientPickerRef}>
-              <label htmlFor="filter-client" className="text-xs font-semibold text-[#586B65]">الموكل:</label>
-              <select
-                id="filter-client"
-                data-testid="filter-client-select"
-                value={selectedClientId || ''}
-                onChange={(e) => handleClientChange(clientSelectOptions.find(({ id }) => id === e.target.value))}
-                className="text-base sm:text-xs py-1.5 px-2.5 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
-              >
-                <option value="">كل الموكلين</option>
-                {clientSelectOptions.map((cl) => (
-                  <option key={cl.id} value={cl.id}>{cl.name}</option>
-                ))}
-              </select>
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 relative min-w-0 max-w-full w-full sm:w-auto" ref={clientPickerRef}>
+              <label htmlFor="filter-client" className="text-xs font-semibold text-[#586B65] shrink-0">الموكل:</label>
+              <div className="flex items-center gap-1.5 min-w-0 max-w-full w-full sm:w-auto">
+                <select
+                  id="filter-client"
+                  data-testid="filter-client-select"
+                  value={selectedClientId || ''}
+                  onChange={(e) => handleClientChange(clientSelectOptions.find(({ id }) => id === e.target.value))}
+                  className="flex-1 w-full min-w-0 max-w-full sm:max-w-[260px] text-base sm:text-xs py-1.5 px-2.5 border border-[#74877E] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                >
+                  <option value="">كل الموكلين</option>
+                  {clientSelectOptions.map((cl) => (
+                    <option key={cl.id} value={cl.id}>{cl.name}</option>
+                  ))}
+                </select>
 
-              <button
-                type="button"
-                data-testid="open-client-picker-button"
-                ref={clientPickerTrigger}
-                aria-expanded={isClientPickerOpen}
-                aria-controls={isClientPickerOpen ? 'matter-client-picker' : undefined}
-                onClick={() => {
-                  if (isClientPickerOpen) {
-                    closeClientPicker();
-                  } else {
-                    setIsClientPickerOpen(true);
-                    void fetchClientOptions(clientPickerQuery, 1, includesArchivedClients(view));
-                  }
-                }}
-                className="px-3 py-1.5 text-xs bg-[#F7F8F5] hover:bg-[#E8F2ED] border border-[#E1E5DF] rounded-[9px] text-[#15594B] font-medium min-h-[44px] min-w-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B]"
-                title="بحث موسع في الموكلين"
-              >
-                بحث
-              </button>
+                <button
+                  type="button"
+                  data-testid="open-client-picker-button"
+                  ref={clientPickerTrigger}
+                  aria-expanded={isClientPickerOpen}
+                  aria-controls={isClientPickerOpen ? 'matter-client-picker' : undefined}
+                  onClick={() => {
+                    if (isClientPickerOpen) {
+                      closeClientPicker();
+                    } else {
+                      setIsClientPickerOpen(true);
+                      void fetchClientOptions(clientPickerQuery, 1, includesArchivedClients(view));
+                    }
+                  }}
+                  className="shrink-0 px-3 py-1.5 text-xs bg-[#F7F8F5] hover:bg-[#E8F2ED] border border-[#E1E5DF] rounded-[9px] text-[#15594B] font-medium min-h-[44px] min-w-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B]"
+                  title="بحث موسع في الموكلين"
+                >
+                  بحث
+                </button>
+              </div>
 
               {isClientPickerOpen && (
                 <div
@@ -749,17 +808,18 @@ export function MatterListClient({
             </div>
 
             {/* Incomplete Data Toggle */}
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#182E2A] py-1 px-2 rounded hover:bg-[#F7F8F5] min-h-[44px]">
+            <label className="inline-flex flex-wrap items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#182E2A] py-1 px-2 rounded-[9px] hover:bg-[#F7F8F5] min-h-[44px] min-w-0 max-w-full">
               <input
                 type="checkbox"
                 data-testid="incomplete-data-checkbox"
                 checked={incompleteData}
                 onChange={(e) => handleIncompleteDataChange(e.target.checked)}
-                className="w-4 h-4 rounded text-[#15594B] focus:ring-[#15594B] border-[#E1E5DF]"
+                className="w-4 h-4 rounded text-[#15594B] focus:ring-[#15594B] border-[#74877E]"
               />
               <span>بيانات غير مكتملة</span>
             </label>
           </div>
+        </div>
         </div>
       </div>
 

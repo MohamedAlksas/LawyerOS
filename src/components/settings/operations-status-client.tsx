@@ -41,7 +41,7 @@ function StatusBadge({
   return (
     <span
       data-testid={testId}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] border text-xs font-bold shrink-0 ${styles[tone]}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] border text-xs font-bold whitespace-normal break-words max-w-full ${styles[tone]}`}
     >
       {tone === 'healthy' && <IconCheck className="w-3.5 h-3.5 shrink-0" />}
       {(tone === 'warning' || tone === 'critical') && (
