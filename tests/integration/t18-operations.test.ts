@@ -17,9 +17,12 @@ import { AuthorizationError } from '@/modules/identity/types';
 import { searchMatters } from '@/modules/matters/matter-service';
 import { saveParty } from '@/modules/parties/service';
 import { runReminderWorkerTick } from '@/worker/reminder-worker';
+import { renderHtmlToPdfBuffer } from '@/modules/operations/pdf-renderer';
+import { renderPrintHtmlDocument } from '@/modules/operations/print-templates';
 import { createSyntheticActor, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
 import { runHealthCheck } from '../../ops/cloudflare/health-monitor-worker/src/index.mjs';
+import { extractPdfText, verifyPdfContent } from '../../ops/scripts/pdf-verify.mjs';
 import { parseRunbookBackupMarkerExamples } from '../../ops/scripts/t18-verify-helpers.mjs';
 
 async function clearGlobalSingletons(): Promise<void> {
@@ -793,4 +796,111 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
       await upgradeDb.drop();
     }
   }, 90_000);
+
+  it('T18-R08: verifies real Chromium-rendered Arabic PDF content (HEARING_LIST R08-2026-01 pass + wrong-content fail) and saves evidence', async () => {
+    const htmlValid = renderPrintHtmlDocument({
+      kind: 'HEARING_LIST',
+      meta: {
+        reportType: 'HEARING_LIST',
+        titleAr: 'كشف الجلسات — R08-2026-01',
+        office: { officeName: 'مكتب المحاماة التجريبي', contactLine: null, address: null },
+        generatedById: 'u-1',
+        generatedByName: 'الأستاذ أحمد المالك التجريبي',
+        generatedAtIso: '2026-12-18T12:00:00.000Z',
+        generatedAtArabic: '2026-12-18 12:00',
+        filterSummary: 'ملف R08-2026-01',
+      },
+      dateFrom: '2026-12-18',
+      dateTo: '2026-12-18',
+      courtName: 'محكمة القاهرة الابتدائية',
+      matterFileCode: 'R08-2026-01',
+      rows: [
+        {
+          hearingId: 'h-1',
+          hearingDate: '2026-12-18',
+          hearingDateArabic: '2026-12-18',
+          hearingTime: '09:30',
+          hearingTimeDisplay: '09:30 ص',
+          status: 'SCHEDULED',
+          matterId: 'm-1',
+          matterFileCode: 'R08-2026-01',
+          matterTitle: 'دعوى تعويض تجريبية R08',
+          clientNames: 'أحمد محمود التجريبي',
+          courtName: 'محكمة القاهرة الابتدائية',
+          circuitName: null,
+          caseNumberLabel: '1234 / 2026',
+          paperLocationName: null,
+          purpose: 'مرافعة',
+          resultSummary: null,
+        },
+      ],
+      truncated: false,
+      totalRowCount: 1,
+    });
+
+    const pdfValid = await renderHtmlToPdfBuffer(htmlValid);
+    const extractedValid = verifyPdfContent(pdfValid, {
+      expectedIdentifiers: ['R08-2026-01'],
+      expectedArabicTokens: ['كشف الجلسات', 'القاهرة', 'تعويض', 'أحمد'],
+    });
+    expect(extractedValid.normalizedText).toContain('R08-2026-01');
+
+    // Wrong-content valid PDF with same NotoSansArabic font must THROW for R08-2026-01
+    const htmlOther = renderPrintHtmlDocument({
+      kind: 'HEARING_LIST',
+      meta: {
+        reportType: 'HEARING_LIST',
+        titleAr: 'كشف الجلسات — R08-OTHER-99',
+        office: { officeName: 'مكتب المحاماة التجريبي', contactLine: null, address: null },
+        generatedById: 'u-1',
+        generatedByName: 'الأستاذ محمود التجريبي',
+        generatedAtIso: '2026-12-18T12:00:00.000Z',
+        generatedAtArabic: '2026-12-18 12:00',
+        filterSummary: 'ملف R08-OTHER-99',
+      },
+      dateFrom: '2026-12-18',
+      dateTo: '2026-12-18',
+      courtName: 'محكمة الإسكندرية الابتدائية',
+      matterFileCode: 'R08-OTHER-99',
+      rows: [
+        {
+          hearingId: 'h-2',
+          hearingDate: '2026-12-18',
+          hearingDateArabic: '2026-12-18',
+          hearingTime: '11:00',
+          hearingTimeDisplay: '11:00 ص',
+          status: 'SCHEDULED',
+          matterId: 'm-2',
+          matterFileCode: 'R08-OTHER-99',
+          matterTitle: 'دعوى إيجار مغايرة',
+          clientNames: 'سعيد محمود التجريبي',
+          courtName: 'محكمة الإسكندرية الابتدائية',
+          circuitName: null,
+          caseNumberLabel: '9999 / 2026',
+          paperLocationName: null,
+          purpose: 'تقديم مستندات',
+          resultSummary: null,
+        },
+      ],
+      truncated: false,
+      totalRowCount: 1,
+    });
+    const pdfOther = await renderHtmlToPdfBuffer(htmlOther);
+    expect(() =>
+      verifyPdfContent(pdfOther, {
+        expectedIdentifiers: ['R08-2026-01'],
+        expectedArabicTokens: ['دعوى تعويض تجريبية', 'القاهرة'],
+      })
+    ).toThrow();
+
+    // Save sanitized rendered sample PDF & extracted text summary under test-results/t18/evidence/
+    const evidenceDir = path.resolve(process.cwd(), 'test-results/t18/evidence');
+    fs.mkdirSync(evidenceDir, { recursive: true });
+    fs.writeFileSync(path.join(evidenceDir, 'r08-sample-hearing-list.pdf'), pdfValid);
+    fs.writeFileSync(
+      path.join(evidenceDir, 'r08-sample-hearing-list.extracted.txt'),
+      `fonts=${extractPdfText(pdfValid).fontNames.join(',')}\nnormalizedText=${extractedValid.normalizedText}\n`,
+      'utf8'
+    );
+  }, 60_000);
 });

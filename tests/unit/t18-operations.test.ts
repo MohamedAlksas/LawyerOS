@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import zlib from 'node:zlib';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   addCairoDays,
@@ -20,14 +21,12 @@ import {
   readAndEvaluateBackupMarker,
 } from '@/modules/operations/ops-health';
 import { shouldUseInProcessExportDispatch } from '@/modules/operations/export-service';
-import { renderHtmlToPdfBuffer } from '@/modules/operations/pdf-renderer';
-import { renderPrintHtmlDocument } from '@/modules/operations/print-templates';
 import healthMonitorWorker, {
   runHealthCheck,
   validateReadinessPayload,
 } from '../../ops/cloudflare/health-monitor-worker/src/index.mjs';
 import { evaluateOciStorageBudget } from '../../ops/scripts/check-oci-storage-budget.mjs';
-import { extractPdfText, verifyPdfContent } from '../../ops/scripts/pdf-verify.mjs';
+import { normalizePdfText, verifyPdfContent } from '../../ops/scripts/pdf-verify.mjs';
 import {
   assertDistinctReleaseArtifacts,
   parseRunbookBackupMarkerExamples,
@@ -1548,7 +1547,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
       }
     });
 
-    it('T18-R08: validates release-distinctness, single-completion, and real Chromium-rendered Arabic PDF verification', async () => {
+    it('T18-R08: validates release-distinctness, single-completion, and zero-dependency pdf-verify (ToUnicode, ActualText, RTL/LTR & normalization)', () => {
       // 1. assertDistinctReleaseArtifacts
       const relA = { gitRevision: 'aaa1111', sourceTreeHash: 'tree-a', versionLabel: 'rel-a-aaa1111', imageId: 'sha256:1111' };
       const relB = { gitRevision: 'bbb2222', sourceTreeHash: 'tree-b', versionLabel: 'rel-b-bbb2222', imageId: 'sha256:2222' };
@@ -1569,112 +1568,87 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
       expect(() => verifySingleExportCompletion({ ...okArgs, completeAuditEvents: [{ id: 'a1' }, { id: 'a2' }] })).toThrow(/DUPLICATE_COMPLETION_EVENT/);
       expect(() => verifySingleExportCompletion({ ...okArgs, matchingStorageFiles: [okArgs.matchingStorageFiles[0], okArgs.matchingStorageFiles[0]] })).toThrow(/DUPLICATE_EXPORT_ARTIFACT/);
 
-      // 3. Real Chromium-rendered Arabic PDF verification via renderHtmlToPdfBuffer
-      const htmlValid = renderPrintHtmlDocument({
-        kind: 'HEARING_LIST',
-        meta: {
-          reportType: 'HEARING_LIST',
-          titleAr: 'كشف الجلسات — R08-2026-01',
-          office: { officeName: 'مكتب المحاماة التجريبي', contactLine: null, address: null },
-          generatedById: 'u-1',
-          generatedByName: 'الأستاذ أحمد المالك التجريبي',
-          generatedAtIso: '2026-12-18T12:00:00.000Z',
-          generatedAtArabic: '2026-12-18 12:00',
-          filterSummary: 'ملف R08-2026-01',
-        },
-        dateFrom: '2026-12-18',
-        dateTo: '2026-12-18',
-        courtName: 'محكمة القاهرة الابتدائية',
-        matterFileCode: 'R08-2026-01',
-        rows: [
-          {
-            hearingId: 'h-1',
-            hearingDate: '2026-12-18',
-            hearingDateArabic: '2026-12-18',
-            hearingTime: '09:30',
-            hearingTimeDisplay: '09:30 ص',
-            status: 'SCHEDULED',
-            matterId: 'm-1',
-            matterFileCode: 'R08-2026-01',
-            matterTitle: 'دعوى تعويض تجريبية R08',
-            clientNames: 'أحمد محمود التجريبي',
-            courtName: 'محكمة القاهرة الابتدائية',
-            circuitName: null,
-            caseNumberLabel: '1234 / 2026',
-            paperLocationName: null,
-            purpose: 'مرافعة',
-            resultSummary: null,
-          },
-        ],
-        truncated: false,
-        totalRowCount: 1,
-      });
+      // 3. normalizePdfText: Arabic-Indic digits, bidi marks, diacritics & tatweel
+      expect(normalizePdfText('\u200fكشف\u0640 الجَلسات\u202a ٠١٢٣\u2069')).toBe('كشف الجلسات 0123');
 
-      const pdfValid = await renderHtmlToPdfBuffer(htmlValid);
-      const extractedValid = verifyPdfContent(pdfValid, {
-        expectedIdentifiers: ['R08-2026-01'],
-        expectedArabicTokens: ['كشف الجلسات', 'القاهرة', 'تعويض', 'أحمد'],
-      });
-      expect(extractedValid.normalizedText).toContain('R08-2026-01');
+      // 4. Synthetic FlateDecode PDF with NotoSansArabic + ToUnicode (bfchar + bfrange) + ActualText (no Chromium)
+      const buildSyntheticNotoPdf = ({
+        fontName = 'AAAAAA+NotoSansArabic',
+        includeToUnicode = true,
+        contentOp = 'BT /F1 12 Tf <000100020003000400050006000700080009000A000B000C> Tj /Span << /ActualText <FEFF0627064406420627064706310629> >> BDC <0001> Tj EMC ET',
+      } = {}) => {
+        const cmapStream = zlib.deflateSync(
+          Buffer.from(
+            [
+              '/CIDInit /ProcSet findresource begin 12 dict begin begincmap',
+              '1 begincodespacerange <0000> <FFFF> endcodespacerange',
+              '11 beginbfchar',
+              '<0001> <0052>', // R
+              '<0002> <0030>', // 0
+              '<0003> <0038>', // 8
+              '<0004> <002D>', // -
+              '<0005> <0032>', // 2
+              '<0006> <0036>', // 6
+              '<0007> <0031>', // 1
+              '<0008> <0020>', // space
+              '<0009> <064306340641>', // كشف (multi-codepoint)
+              '<000A> <062A06390648064A0636>', // تعويض
+              '<000B> <0623062D0645062F>', // أحمد
+              'endbfchar',
+              '1 beginbfrange',
+              '<000C> <000C> <0020>',
+              'endbfrange',
+              'endcmap',
+            ].join('\n'),
+            'latin1'
+          )
+        );
+        const contentStream = zlib.deflateSync(Buffer.from(contentOp, 'latin1'));
+        const objs = [
+          `1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj`,
+          `2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj`,
+          `3 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>\nendobj`,
+          `4 0 obj\n<< /Type /Font /Subtype /Type0 /BaseFont /${fontName}${includeToUnicode ? ' /ToUnicode 6 0 R' : ''} >>\nendobj`,
+          `5 0 obj\n<< /Filter /FlateDecode /Length ${contentStream.length} >>\nstream\n__CONTENT__\nendstream\nendobj`,
+          ...(includeToUnicode
+            ? [`6 0 obj\n<< /Filter /FlateDecode /Length ${cmapStream.length} >>\nstream\n__CMAP__\nendstream\nendobj`]
+            : []),
+        ];
+        const raw = '%PDF-1.4\n' + objs.join('\n') + '\n%%EOF\n';
+        const buf = Buffer.from(
+          raw
+            .replace('__CONTENT__', contentStream.toString('latin1'))
+            .replace('__CMAP__', cmapStream.toString('latin1')),
+          'latin1'
+        );
+        return buf;
+      };
 
-      // Wrong-content valid PDF with same NotoSansArabic font must THROW for R08-2026-01
-      const htmlOther = renderPrintHtmlDocument({
-        kind: 'HEARING_LIST',
-        meta: {
-          reportType: 'HEARING_LIST',
-          titleAr: 'كشف الجلسات — R08-OTHER-99',
-          office: { officeName: 'مكتب المحاماة التجريبي', contactLine: null, address: null },
-          generatedById: 'u-1',
-          generatedByName: 'الأستاذ محمود التجريبي',
-          generatedAtIso: '2026-12-18T12:00:00.000Z',
-          generatedAtArabic: '2026-12-18 12:00',
-          filterSummary: 'ملف R08-OTHER-99',
-        },
-        dateFrom: '2026-12-18',
-        dateTo: '2026-12-18',
-        courtName: 'محكمة الإسكندرية الابتدائية',
-        matterFileCode: 'R08-OTHER-99',
-        rows: [
-          {
-            hearingId: 'h-2',
-            hearingDate: '2026-12-18',
-            hearingDateArabic: '2026-12-18',
-            hearingTime: '11:00',
-            hearingTimeDisplay: '11:00 ص',
-            status: 'SCHEDULED',
-            matterId: 'm-2',
-            matterFileCode: 'R08-OTHER-99',
-            matterTitle: 'دعوى إيجار مغايرة',
-            clientNames: 'سعيد محمود التجريبي',
-            courtName: 'محكمة الإسكندرية الابتدائية',
-            circuitName: null,
-            caseNumberLabel: '9999 / 2026',
-            paperLocationName: null,
-            purpose: 'تقديم مستندات',
-            resultSummary: null,
-          },
-        ],
-        truncated: false,
-        totalRowCount: 1,
+      const validPdf = buildSyntheticNotoPdf();
+      const extracted = verifyPdfContent(validPdf, {
+        expectedIdentifiers: ['R08-261'],
+        expectedArabicTokens: ['كشف', 'القاهرة', 'تعويض', 'أحمد'],
       });
-      const pdfOther = await renderHtmlToPdfBuffer(htmlOther);
+      expect(extracted.normalizedText).toContain('R08-261');
+      expect(extracted.normalizedText).toContain('القاهرة');
+
+      // Reversed LTR identifier must fail
       expect(() =>
-        verifyPdfContent(pdfOther, {
-          expectedIdentifiers: ['R08-2026-01'],
-          expectedArabicTokens: ['دعوى تعويض تجريبية', 'القاهرة'],
-        })
+        verifyPdfContent(validPdf, { expectedIdentifiers: ['162-80R'] })
       ).toThrow();
-
-      // Save sanitized rendered sample PDF & extracted text summary under test-results/t18/evidence/
-      const evidenceDir = path.resolve(process.cwd(), 'test-results/t18/evidence');
-      fs.mkdirSync(evidenceDir, { recursive: true });
-      fs.writeFileSync(path.join(evidenceDir, 'r08-sample-hearing-list.pdf'), pdfValid);
-      fs.writeFileSync(
-        path.join(evidenceDir, 'r08-sample-hearing-list.extracted.txt'),
-        `fonts=${extractPdfText(pdfValid).fontNames.join(',')}\nnormalizedText=${extractedValid.normalizedText}\n`,
-        'utf8'
-      );
-    }, 60_000);
+      // Missing Arabic token must fail
+      expect(() =>
+        verifyPdfContent(validPdf, { expectedArabicTokens: ['الإسكندرية'] })
+      ).toThrow();
+      // Missing NotoSansArabic font must fail
+      expect(() =>
+        verifyPdfContent(buildSyntheticNotoPdf({ fontName: 'AAAAAA+ArialMT' }), { expectedIdentifiers: ['R08-261'] })
+      ).toThrow(/NotoSansArabic/);
+      // Missing ToUnicode must fail
+      expect(() =>
+        verifyPdfContent(buildSyntheticNotoPdf({ includeToUnicode: false }), { expectedIdentifiers: ['R08-261'] })
+      ).toThrow(/ToUnicode/);
+    });
   });
 
   describe('T18-R08: Export in-process dispatch role guard', () => {
