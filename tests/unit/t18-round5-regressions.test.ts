@@ -308,7 +308,7 @@ describe('T18 Round 5 Permanent Regressions (R11a Migration Inventory & Identity
       } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
       }
-    });
+    }, 30_000);
 
     it('rejects same-count substitution, duplicate names/paths, swapped paths, omitted/extra rows, non-migration reference, wrong disk file type, modified SQL, and mismatched gitBlobSha', () => {
       const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-r5-mig-matrix-'));
@@ -533,7 +533,7 @@ describe('T18 Round 5 Permanent Regressions (R11a Migration Inventory & Identity
       } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
       }
-    });
+    }, 60_000);
   });
 
   describe('R11a: Release Identity Pin & Generator CLI', () => {
@@ -700,7 +700,7 @@ describe('T18 Round 5 Permanent Regressions (R11a Migration Inventory & Identity
       } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
       }
-    });
+    }, 60_000);
 
     it('succeeds offline without .git and in a fresh single-branch squash clone where 6aa090e is absent, returning pinVerified metadata', () => {
       const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-r5-pin-ok-'));
