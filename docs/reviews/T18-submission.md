@@ -5,7 +5,9 @@
 - **Branch / Upstream:** `feature/t18-restricted-deployment` / `origin/feature/t18-restricted-deployment`
 - **Draft PR:** `https://github.com/MohamedAlksas/LawyerOS/pull/37` (Draft)
 - **Reviewed Historical Round 1 Baseline (Superseded):** `6aa090e6234fcf4ac8cb7775e8546c27591418ff` (CI [`50297397417`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50297397417), Planning [`50297397534`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50297397534); historical baseline 15/15 checks, 562 unit + 477 integration + 231 browser = 1,270 total; independent review at `work/T18-PR37-review-6aa090e.md` held merge on R04, R05, R06, R08, R09).
-- **Round 2 Frozen Code/Test/Ops Checkpoint:** `ef32e2376483b3b73ea117767a9e21f8fa2e66a5` (`APPROVED` by `agency-backend-architect`, `agency-devops-automator`, and `agency-security-architect` with 0 findings)
+- **Round 2 Frozen Code/Test/Ops Checkpoints:**
+  - `ef32e2376483b3b73ea117767a9e21f8fa2e66a5` — Round 2 R04, R05, R06, R08, R09 code, ops, and test fixes (`APPROVED` by `agency-backend-architect`, `agency-devops-automator`, and `agency-security-architect` with 0 findings)
+  - `95b5ad8c76e2202e45aca278e830c3e8444c5bd0` — Moved Chromium `renderHtmlToPdfBuffer` PDF test from unit suite to `tests/integration/t18-operations.test.ts` so `quality-and-build` CI runs without Playwright Chromium while preserving real-Chromium Arabic PDF verification in integration (`APPROVED` by `agency-devops-automator` and `agency-security-architect` with 0 findings)
 - **Round 1 Code Checkpoints (Historical):**
   - `abbec751858d9d7ae62ab6b95fde7fa2468e0266` — Round 1 R01–R09 fixes + permanent regression suite (`APPROVED` by `agency-security-architect` and `agency-devops-automator`)
   - `61d44f9b0dc09a47cb38017044cb3b4f870f33f4` — `ops/scripts/verify-t18-compose.mjs` distroless `cloudflared`, Prisma `court`/`proceeding`/`hearing` columns, `idempotencyKey`, and `READY` export status fixes (`APPROVED` by `agency-security-architect` and `agency-devops-automator`)
@@ -136,8 +138,8 @@
   - `npm.cmd run typecheck` -> exit `0`
   - `npm.cmd run test` -> `36/36` files, `565/565` tests passed (`51.71s`), exit `0` (+3 new Round 2 unit regression blocks vs `562` Round 1)
   - `npm.cmd run build` -> `39/39` routes, exit `0`
-  - `npx.cmd vitest run tests/integration/t18-operations.test.ts` -> `1/1` file, `5/5` tests passed (`21.74s`), exit `0`
-  - `npm.cmd run test:integration` -> `47/48` files (`476/477` tests) passed on first pass (1 OOM exit `134` in `tests/integration/migration-upgrade.test.ts` under concurrent `eslint`/`tsc` CPU load), followed by isolated `npx.cmd vitest run tests/integration/migration-upgrade.test.ts` -> `40/40` passed (`586.55s`), exit `0` (`48/48` files, `477/477` integration tests verified locally)
+  - `npx.cmd vitest run tests/integration/t18-operations.test.ts` -> `1/1` file, `6/6` tests passed (`24.49s`, including real-Chromium Arabic PDF verification on `95b5ad8`), exit `0`
+  - `npm.cmd run test:integration` -> `47/48` files (`476/477` tests) passed on `ef32e23` first pass (1 OOM exit `134` in `tests/integration/migration-upgrade.test.ts` under concurrent `eslint`/`tsc` CPU load), followed by isolated `npx.cmd vitest run tests/integration/migration-upgrade.test.ts` -> `40/40` passed (`586.55s`), exit `0` (`48/48` files, `477/477` integration tests on `ef32e23`, plus `6/6` T18 integration on `95b5ad8` = `478` total integration tests)
   - `npm.cmd run test:e2e:t18` -> `8/8` tests passed (`53.9s`, across `desktop-1440`, `tablet-768`, `mobile-390`), exit `0` (+1 new Round 2 S14 runbook marker E2E test vs `7` Round 1)
   - `powershell -ExecutionPolicy Bypass -File scripts/Validate-AntigravityKit.ps1` -> `23` TaskCards, `7` ProjectSkills, `PASS` (`0` issues), exit `0`
   - `git diff --check` & `git diff --check origin/main...HEAD` -> exit `0`
