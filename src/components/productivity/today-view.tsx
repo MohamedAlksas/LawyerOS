@@ -826,7 +826,7 @@ export function TodayView({ initialOverview, initialError }: TodayViewProps) {
                 <Link
                   href="/tasks"
                   aria-label="عرض جميع المهام"
-                  className="text-xs font-semibold text-[#15594B] hover:underline min-h-[44px] inline-flex items-center px-1"
+                  className="text-xs font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-2"
                 >
                   الكل
                 </Link>
