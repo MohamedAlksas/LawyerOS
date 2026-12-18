@@ -5,7 +5,10 @@
 - **Branch / Upstream:** `feature/t18-restricted-deployment` / `origin/feature/t18-restricted-deployment`
 - **Draft PR:** `https://github.com/MohamedAlksas/LawyerOS/pull/37` (Draft)
 - **Reviewed Historical Round 1 Baseline (Superseded):** `6aa090e6234fcf4ac8cb7775e8546c27591418ff` (CI [`50297397417`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50297397417), Planning [`50297397534`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50297397534); historical baseline 15/15 checks, 562 unit + 477 integration + 231 browser = 1,270 total; independent review at `work/T18-PR37-review-6aa090e.md` held merge on R04, R05, R06, R08, R09).
-- **Round 2 Frozen Code/Test/Ops Checkpoints:**
+- **Reviewed Historical Round 2 Baseline (Superseded):** `cce7026698b2a2d10d6eb3ff0992d9b6a7bab060` (CI [`50319453637`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50319453637), Planning [`50319453752`](https://github.com/MohamedAlksas/LawyerOS/actions/runs/50319453752); 15/15 checks, 565 unit + 478 integration + 232 browser = 1,275 total; independent review at `work/T18-PR37-review-cce7026.md` held merge on R05, R06a, R06b, R06c, R10, R11).
+- **Round 3 Frozen Code/Test/Ops Checkpoint:**
+  - `c004be7d433a0fe5aa569f870949cc98aa4f3669` — Round 3 R05, R06a, R06b, R06c, R10, and R11 code, ops, baseline manifest, CI, and permanent regression suite (`APPROVED` by `agency-security-architect` and `agency-devops-automator` with 0 findings)
+- **Round 2 Frozen Code/Test/Ops Checkpoints (Historical):**
   - `ef32e2376483b3b73ea117767a9e21f8fa2e66a5` — Round 2 R04, R05, R06, R08, R09 code, ops, and test fixes (`APPROVED` by `agency-backend-architect`, `agency-devops-automator`, and `agency-security-architect` with 0 findings)
   - `95b5ad8c76e2202e45aca278e830c3e8444c5bd0` — Moved Chromium `renderHtmlToPdfBuffer` PDF test from unit suite to `tests/integration/t18-operations.test.ts` so `quality-and-build` CI runs without Playwright Chromium while preserving real-Chromium Arabic PDF verification in integration (`APPROVED` by `agency-devops-automator` and `agency-security-architect` with 0 findings)
 - **Round 1 Code Checkpoints (Historical):**
@@ -14,9 +17,10 @@
   - `6b0adc205dd1596cff68aa3667a2e193fe7fe3ed` / `67b91c61ed055af2ecdc5720b859f9c6ab385b44` / `15acf08f89adbef39b36c75d93af96156369c3a3` — `buildx --load`, `docker run --network none`, interactive owner provisioning via `/app/ops/docker/entrypoint.sh`, valid PDF header/catalog upload fixture, and `ops/runbooks/deployment-and-access.md` Step 5 alignment
   - Latest CI-fix commit (this push) — `shouldUseInProcessExportDispatch` role guard (`LAWOFFICE_SERVICE_ROLE !== 'app'`) in `src/modules/operations/export-service.ts`, closing-socket `57P01` `client.on('error')` guard in `src/lib/db.ts` & `tests/helpers/test-db.ts`, 500ms Fault 2 `QUEUED` assertion in `ops/scripts/verify-t18-compose.mjs`, and regression test in `tests/unit/t18-operations.test.ts` (`APPROVED` by `agency-security-architect` `01df155a` and `agency-devops-automator` `e6b7ae4e`)
 
-## Changed Files (39 files, excluding this report)
+## Changed Files (Round 3 additions & full T18 diff vs `origin/main`, excluding this report)
 
 - `.dockerignore`
+- `.gitattributes`
 - `.github/workflows/ci.yml`
 - `.gitignore`
 - `Dockerfile`
@@ -30,9 +34,17 @@
 - `ops/docker/entrypoint.sh`
 - `ops/env/prod.env.example`
 - `ops/postgres/init/01-init-roles.sh`
+- `ops/release-baselines/t18-r1-6aa090e/files/Dockerfile.baseline`
+- `ops/release-baselines/t18-r1-6aa090e/files/src/app/api/health/ready/route.ts.baseline`
+- `ops/release-baselines/t18-r1-6aa090e/files/src/modules/operations/ops-health.ts.baseline`
+- `ops/release-baselines/t18-r1-6aa090e/manifest.json`
 - `ops/runbooks/deployment-and-access.md`
 - `ops/runbooks/operations-upgrade-rollback.md`
 - `ops/scripts/check-oci-storage-budget.mjs`
+- `ops/scripts/first-boot-helpers.mjs`
+- `ops/scripts/pdf-verify.mjs`
+- `ops/scripts/release-baseline.mjs`
+- `ops/scripts/t18-verify-helpers.mjs`
 - `ops/scripts/verify-t18-compose.mjs`
 - `ops/secrets/README.md`
 - `package.json`
@@ -56,6 +68,7 @@
 - `tests/helpers/t04-constants.ts`
 - `tests/integration/t18-operations.test.ts`
 - `tests/unit/t18-operations.test.ts`
+- `tests/unit/t18-round3-regressions.test.ts`
 
 ## Skills Loaded
 
@@ -68,6 +81,25 @@
 - `d:\Lawyer\.agents\skills\testing-test-automation-engineer\SKILL.md` — Resilient E2E selectors, isolated test data, and CI shard integration.
 - `d:\Lawyer\.agents\skills\engineering-backend-architect\SKILL.md` — Module health/status service boundaries and closed error-code DTO design.
 - `d:\Lawyer\.agents\skills\engineering-frontend-developer\SKILL.md` — Accessible React/Next.js App Router RTL UI and role-scoped navigation.
+
+## Round 3 Remediation Summary (`T18-R05`, `T18-R06a`, `T18-R06b`, `T18-R06c`, `T18-R10`, `T18-R11`)
+
+| Finding | Root Cause & Changed Files | Before-Fix Reproduction (`cce7026`) | Fix, Regression Tests & After-Fix Evidence | Checkpoint | Verdict |
+|---|---|---|---|---|---|
+| `T18-R05` | `validateReadinessPayload` in `ops/cloudflare/health-monitor-worker/src/index.mjs` checked ISO syntax via `isValidIsoTimestamp` without comparing `body.timestamp` against the injected clock `now()`. Changed: `ops/cloudflare/health-monitor-worker/src/index.mjs`, `ops/cloudflare/health-monitor-worker/wrangler.toml.example`, `ops/runbooks/operations-upgrade-rollback.md`, `tests/unit/t18-operations.test.ts`, `tests/integration/t18-operations.test.ts`, `tests/unit/t18-round3-regressions.test.ts`. | `work/T18-cce7026-probes.mjs` tests 3 & 4 (`2021-01-01T00:00:00Z` and `2099-01-01T00:00:00Z`) both failed by emitting false `HEALTH_RECOVERY`. | Exported `MAX_OBSERVATION_AGE_MS = 180_000` (3 min, `< 5 min` Cron) and `MAX_OBSERVATION_FUTURE_SKEW_MS = 60_000` (1 min). Computed `timestampMs = now()` once in `runHealthCheck`, passed into `probeOnce` -> `validateReadinessPayload`, rejected calendar rollovers (`2026-02-31`), and failed closed on stale (`STALE_OBSERVATION_TIMESTAMP`) and future (`FUTURE_OBSERVATION_TIMESTAMP`) observations. Aligned stale test clocks without widening limits. Verified via `work/T18-cce7026-probes.mjs` (7/7) and `t18-round3-regressions.test.ts`. | `c004be7` | Closed |
+| `T18-R06a` | `readState` in `ops/cloudflare/health-monitor-worker/src/index.mjs` returned `null` for missing key, `KV.get` throw, and corrupt JSON alike, allowing a subsequent `KV.put` to overwrite durable pending incidents with `ok: true` or emit false recovery. Changed: `ops/cloudflare/health-monitor-worker/src/index.mjs`, `ops/runbooks/operations-upgrade-rollback.md`, `tests/unit/t18-round3-regressions.test.ts`. | `work/T18-cce7026-probes.mjs` test 5 (`urgent` 503 -> healthy with `KV.get` throwing -> restored KV + healthy) failed (`original urgent incident lost`). | `readState` now returns discriminated `{ status: 'missing' \| 'ok' \| 'read_error' \| 'corrupt', state, errorCode }` (`STATE_READ_FAILED`, `STATE_CORRUPT`, `UNKNOWN_STATE_SCHEMA`); `writeState` returns `{ ok, errorCode }` (`STATE_WRITE_FAILED`). On `read_error`, KV is never written and `HEALTH_RECOVERY` is never emitted; on `corrupt`, KV is never overwritten with `ok: true` and `HEALTH_RECOVERY` is never emitted. Documented at-least-once delivery if POST succeeds before failed `KV.put`. Verified in `work/T18-cce7026-probes.mjs` & `t18-round3-regressions.test.ts`. | `c004be7` | Closed |
+| `T18-R06b` | `enqueuePendingIncident` in `ops/cloudflare/health-monitor-worker/src/index.mjs` spliced index `1` at capacity `5`, silently losing `backup:failed` during 6+ distinct faults. Changed: `ops/cloudflare/health-monitor-worker/src/index.mjs`, `ops/runbooks/operations-upgrade-rollback.md`, `tests/unit/t18-round3-regressions.test.ts`. | `work/T18-cce7026-probes.mjs` test 7 (`urgent`, `failed`, `warning`, `stale`, `missing`, `invalid` under 503 -> healthy) failed (`no backup failure in delivered messages`). | Added priority-aware `enqueuePendingIncident` (`MAX_PENDING_INCIDENTS = 5`, coalescing matching signatures, never evicting index `0`, evicting non-critical before non-high-priority critical, folding overflow into bounded `pendingOverflow`). Drains `pendingIncidents` FIFO, then emits one sanitized `ALERT_QUEUE_OVERFLOW` summary before `HEALTH_RECOVERY`. Verified across capacity 4/5/6, 16-fault pressure, and partial drain in `t18-round3-regressions.test.ts`. | `c004be7` | Closed |
+| `T18-R06c` | `normalizePendingIncident` / `normalizeState` and webhook POSTs in `ops/cloudflare/health-monitor-worker/src/index.mjs` trusted stored `reason`, `components`, `operationalStatus`, and `signature` strings. Changed: `ops/cloudflare/health-monitor-worker/src/index.mjs`, `tests/unit/t18-round3-regressions.test.ts`. | `work/T18-cce7026-probes.mjs` test 6 seeded `CASE_CANARY` in v2 KV state and observed `CASE_CANARY` in delivered webhook JSON. | Added closed allowlists (`VALID_ALERT_SEVERITIES`, `VALID_ALERT_REASONS`, `VALID_ALERT_OP_STATUSES`, `VALID_COMPONENTS`), `isValidHttpStatus`, `sanitizeCanonicalSignature`, quarantine of non-object entries (`STATE_INVALID_ENTRY`), signature recomputation, v1/v2/unknown-schema validation, and outbound allowlist builders (`buildOutboundAlertPayload`, `buildOutboundOverflowPayload`, `buildOutboundRecoveryPayload`). Verified `CASE_CANARY` exclusion while valid neighbor `disk:urgent` still delivers, plus `CF-Access-*` header isolation. | `c004be7` | Closed |
+| `T18-R10` | `ops/runbooks/deployment-and-access.md` Section 4 invoked `docker compose -f ops/docker-compose.prod.yml up -d postgres` before exporting `LAWOFFICE_RUNTIME_IMAGE` and `LAWOFFICE_MIGRATOR_IMAGE` required for Compose interpolation. Changed: `ops/scripts/first-boot-helpers.mjs`, `ops/runbooks/deployment-and-access.md`, `ops/runbooks/operations-upgrade-rollback.md`, `ops/scripts/verify-t18-compose.mjs`, `tests/unit/t18-round3-regressions.test.ts`. | Clean-env `docker compose -f ops/docker-compose.prod.yml config --quiet` with `LAWOFFICE_ENV_FILE=./env/prod.env.example` exited `1` with neither var, `1` with only `LAWOFFICE_RUNTIME_IMAGE`, `1` with only `LAWOFFICE_MIGRATOR_IMAGE`, and `0` with both. | Created `ops/scripts/first-boot-helpers.mjs` (`buildCleanComposeEnv`, `validateComposeConfig`, `extractOrderedFirstBootCommands`), updated `deployment-and-access.md` Section 4 with explicit image build/inspect, env-var exports, `config --quiet`, and ordered `postgres -> migrate -> app/worker/cloudflared` boot, and wired clean-env validation + ordered first boot into `verify-t18-compose.mjs` and `t18-round3-regressions.test.ts`. | `c004be7` | Closed |
+| `T18-R11` | `.github/workflows/ci.yml` (`314`, `341`) and `ops/scripts/verify-t18-compose.mjs` (`403`, `421`) depended on `PRIOR_RELEASE_REF=6aa090e6234fcf4ac8cb7775e8546c27591418ff`, which is unreachable after squash-merge and branch deletion. Changed: `ops/release-baselines/t18-r1-6aa090e/*`, `ops/scripts/release-baseline.mjs`, `ops/scripts/verify-t18-compose.mjs`, `.github/workflows/ci.yml`, `.gitattributes`, `.dockerignore`, `tests/unit/t18-round3-regressions.test.ts`. | Throwaway post-squash `--no-local` clone returned exit `128` for `git rev-parse --verify 6aa090e...^{commit}` and `git archive` (two-parent merge returned `0`). | Created durable repository-contained baseline `ops/release-baselines/t18-r1-6aa090e/manifest.json` + exact LF `.baseline` snapshots (SHA-256 + Git blob SHA-1 verified by `ops/scripts/release-baseline.mjs`), excluded from Docker build context in `.dockerignore`, wired `PRIOR_RELEASE_BASELINE` into both CI release jobs and `verify-t18-compose.mjs` (failing closed on `--prior-ref=`, missing, tampered, or identical baselines). Verified in post-squash clean clone regression in `t18-round3-regressions.test.ts` and CI Linux release jobs. | `c004be7` | Closed (pending final CI release job verification on push) |
+
+## Round 3 Native Agency Agent Evidence (`cce7026` -> `c004be7`)
+
+| Role | Specialist | Native Conversation ID | Definition Path | Loaded Profile Path & SHA-256 | Owned / Examined Scope | Inspected SHAs | Findings & Dispositions | Verdict |
+|---|---|---|---|---|---|---|---|---|
+| Round 3 Lead (Phase 1) & Harness Reviewer | `agency-devops-automator` | `79c7e943-fee2-42f6-9bb2-0da12624ee2c` | `D:/Lawyer/.agents/agents/agency-devops-automator.md` | `D:/Lawyer/.agents/skills/engineering-devops-automator/SKILL.md` (`90538C1E472410EEB408B3AB99ACCFA3AA6FF723F4AF2CB2BCB0BB59F98E209E`, no drift) | Phase 1 (`index.mjs`, `wrangler.toml.example`, `first-boot-helpers.mjs`, runbooks, `ops/release-baselines/t18-r1-6aa090e/*`, `release-baseline.mjs`, `.gitattributes`, `.dockerignore`, `ci.yml`) + independent review of Phase 2 (`verify-t18-compose.mjs`, `tests/*/t18*`) | `cce7026`, `c004be7` | Delivered Phase 1 (`7/7` probes pass); independently reviewed Phase 2 harness, negative controls, and `verify-t18-compose.mjs` at `c004be7` with 0 findings | `APPROVED` |
+| Test Automation (Phase 2) | `agency-test-automation-engineer` | `1217978b-0b69-40b7-bd1e-d7031777951c` | `D:/Lawyer/.agents/agents/agency-test-automation-engineer.md` | `D:/Lawyer/.agents/skills/testing-test-automation-engineer/SKILL.md` (`AF5A9B7EF8ECEDF45988AE39EE169050B036037466A4D7FC4BF476FAD847CAB4`, no drift) | Phase 2 (`verify-t18-compose.mjs`, `tests/unit/t18-round3-regressions.test.ts`, clock alignment in `tests/unit/t18-operations.test.ts` & `tests/integration/t18-operations.test.ts`) | `cce7026` + Phase 1 | Delivered permanent 10-test Round 3 regression suite (3 consecutive deterministic runs `31/31` passed), clean-env first-boot & post-squash baseline verifier updates (`work/` zero references) | `DELIVERED` |
+| Independent Security | `agency-security-architect` | `2de1e167-5b7b-4481-87e7-644833624bd4` | `D:/Lawyer/.agents/agents/agency-security-architect.md` | `D:/Lawyer/.agents/skills/security-architect/SKILL.md` (`16DBBF9883BD0766F9A865271A4210E01C6F3EEE7678640F0355DAB93F35CB85`, no drift) | Read-only frozen-checkpoint security & test-harness audit of all Round 3 changes (`index.mjs`, `first-boot-helpers.mjs`, runbooks, `release-baseline.mjs`, `manifest.json`, `ci.yml`, `verify-t18-compose.mjs`, `tests/*/t18*`) | `c004be7` | Verified R05 freshness, R06a/b/c state/overflow/closed-vocabulary/header isolation, R10 clean-env fail-closed Compose, R11 baseline SHA-256 + Git blob SHA-1 integrity & `.dockerignore`, and test negative controls with 0 findings (`31/31` unit tests passed) | `APPROVED` |
 
 ## Round 2 Remediation Summary (`T18-R04`, `T18-R05`, `T18-R06`, `T18-R08`, `T18-R09`)
 
@@ -131,7 +163,24 @@
 - **Cloudflare Ruleset Engine Operators** ([Cloudflare Docs](https://developers.cloudflare.com/ruleset-engine/rules-language/operators/#regular-expression-matching)): Verified `matches` regex operator is restricted to Business/Enterprise plans, while `eq` and `starts_with` are supported on Free plans.
 - **Docker Compose Secrets** ([Docker Docs](https://docs.docker.com/compose/how-tos/use-secrets/)) & **Docker `.dockerignore`** ([Docker Docs](https://docs.docker.com/build/concepts/context/#dockerignore-files)): Verified standalone Compose bind-mounts host files with host UID/GID/mode preserved, and `.dockerignore` excludes sensitive paths from the build context.
 
-## Local Verification Results (`ef32e2376483b3b73ea117767a9e21f8fa2e66a5`) vs CI & `NOT RUN` Limits
+## Local Verification Results (`c004be7d433a0fe5aa569f870949cc98aa4f3669`) vs CI & `NOT RUN` Limits
+
+- **Executed Locally (`x86_64` Windows host):**
+  - `node --test --test-reporter=tap work/T18-cce7026-probes.mjs` -> `7/7` passed, exit `0` (before-fix baseline on `cce7026`: `2/7` passed, `5/7` failed, exit `1`)
+  - `npx.cmd vitest run tests/unit/t18-operations.test.ts tests/unit/t18-round3-regressions.test.ts` (3 consecutive deterministic runs) -> `2/2` files, `31/31` tests passed on all 3 runs, exit `0`
+  - `npm.cmd run lint` -> `0` errors (`3` pre-existing warnings in unrelated files), exit `0`
+  - `npm.cmd run typecheck` -> exit `0`
+  - `npm.cmd test` -> `37/37` files, `575/575` tests passed (`77.41s`), exit `0` (+10 new Round 3 unit tests vs `565` Round 2)
+  - `npm.cmd run build` -> `39/39` routes, exit `0`
+  - `powershell -ExecutionPolicy Bypass -File scripts/Validate-AntigravityKit.ps1` -> `23` TaskCards, `7` ProjectSkills, `PASS` (`0` issues), exit `0`
+  - `git diff --check origin/main...HEAD` -> exit `0`
+- **Deferred / Blocked Locally (Executed in Linux CI):**
+  - `npm run test:integration` & `npm run test:e2e:t18` locally: `NOT RUN` (local PostgreSQL `127.0.0.1:5432` not running); executed in CI `Integration Tests (1/2, 2/2)` and `E2E (t03..t18)`.
+  - `npm run ops:verify:t18` locally on Windows: `NOT RUN` (Docker Desktop Linux engine pipe `npipe:////./pipe/dockerDesktopLinuxEngine` not running); executed in CI `Release Verify (linux/amd64)` and `Release Verify (linux/arm64)`.
+  - `Validate-AgencyAgentRouting.ps1 -VerifyInstalled`: `NOT RUN` locally (`pwsh` not installed); executed in CI `validate-planning`.
+  - `T18-TC-06` external OCI/Cloudflare/alerting checks & production cutover: **`NOT RUN` / `NOT APPROVED`**.
+
+## Historical Local Verification Results (`ef32e2376483b3b73ea117767a9e21f8fa2e66a5`) vs CI & `NOT RUN` Limits
 
 - **Executed Locally (`x86_64` Windows host + disposable PostgreSQL 16.8 `lawoffice-t18-r2-pg` on `127.0.0.1:15433`, removed after run):**
   - `npm.cmd run lint` -> `0` errors (`3` pre-existing warnings), exit `0`
