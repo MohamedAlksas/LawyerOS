@@ -19,6 +19,7 @@ import { saveParty } from '@/modules/parties/service';
 import { runReminderWorkerTick } from '@/worker/reminder-worker';
 import { createSyntheticActor, setupTestEncryptionKeys } from '../helpers/party-test-helper';
 import { createDedicatedTestDatabase } from '../helpers/test-db';
+import { runHealthCheck } from '../../ops/cloudflare/health-monitor-worker/src/index.mjs';
 
 async function clearGlobalSingletons(): Promise<void> {
   const g = globalThis as Record<string, unknown> & {
@@ -371,6 +372,289 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
       if (prevDiskUrgent === undefined) delete process.env.DISK_URGENT_PERCENT;
       else process.env.DISK_URGENT_PERCENT = prevDiskUrgent;
       getEnv(true);
+    }
+  });
+
+  it('T18-R03: redacts worker_heartbeat.last_error canaries in /api/health/ready and /api/operations/status (OWNER & MAINTAINER)', async () => {
+    const prisma = getPrismaClient();
+    const now = new Date();
+    const caseCanary = 'CASE-CANARY-18';
+    const arabicClientCanary = 'أحمد محمود القصاص التجريبي';
+    const pathCanary = '/var/lib/lawoffice/storage/client folder/confidential brief name.pdf';
+    const bearerCanary = 'Bearer sk_canary_int_token_98765';
+    const urlCanary = 'https://user:intsecret@internal.office.local/case?token=abc';
+    const rawCanaryError = `ECONNREFUSED ${urlCanary} ${caseCanary} ${arabicClientCanary} ${pathCanary} ${bearerCanary}`;
+
+    await prisma.workerHeartbeat.upsert({
+      where: { id: 'reminder-worker' },
+      create: {
+        id: 'reminder-worker',
+        workerId: 't18-r03-worker',
+        lastPollAt: now,
+        lastSuccessAt: new Date(now.getTime() - 30_000),
+        lastErrorAt: now,
+        lastError: rawCanaryError,
+        restoreMode: false,
+      },
+      update: {
+        workerId: 't18-r03-worker',
+        lastPollAt: now,
+        lastSuccessAt: new Date(now.getTime() - 30_000),
+        lastErrorAt: now,
+        lastError: rawCanaryError,
+        restoreMode: false,
+      },
+    });
+
+    const readyRes = await healthReadyGET();
+    expect(readyRes.status).toBe(200);
+    const readyBody = await readyRes.json();
+    expect(readyBody.checks.worker.status).toBe('degraded');
+    expect(readyBody.checks.worker.lastErrorCode).toBe('DATABASE_UNAVAILABLE');
+
+    const ownerBody = await (await opsStatusGET(buildApiRequest('/api/operations/status', { cookie: ownerCookie }))).json();
+    const maintBody = await (await opsStatusGET(buildApiRequest('/api/operations/status', { cookie: maintainerCookie }))).json();
+
+    expect(ownerBody.worker.lastErrorCode).toBe('DATABASE_UNAVAILABLE');
+    expect(maintBody.worker.lastErrorCode).toBe('DATABASE_UNAVAILABLE');
+
+    for (const payload of [readyBody, ownerBody, maintBody]) {
+      const serialized = JSON.stringify(payload);
+      expect(serialized).not.toContain(caseCanary);
+      expect(serialized).not.toContain(arabicClientCanary);
+      expect(serialized).not.toContain(pathCanary);
+      expect(serialized).not.toContain(bearerCanary);
+      expect(serialized).not.toContain(urlCanary);
+      expect(serialized).not.toContain('intsecret');
+      expect(serialized).not.toContain('sanitizedLastError');
+    }
+  });
+
+  it('T18-R04: verifies prod.env.example backup marker derivation, disk marker transitions across /api/health/ready & /api/operations/status, and feeds real JSON into runHealthCheck', async () => {
+    const prisma = getPrismaClient();
+    const prevOpsDir = process.env.LAWOFFICE_OPS_DIR;
+    const prevMarkerPath = process.env.BACKUP_STATUS_MARKER_PATH;
+    const prevDiskWarn = process.env.DISK_WARN_PERCENT;
+    const prevDiskUrgent = process.env.DISK_URGENT_PERCENT;
+
+    const opsTmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lawoffice-r04-ops-'));
+    const derivedMarkerPath = path.join(opsTmpDir, 'backup-status.json');
+    const explicitMarkerPath = path.join(opsTmpDir, 'explicit-marker.json');
+
+    try {
+      // Parse ops/env/prod.env.example directly
+      const envExampleRaw = fs.readFileSync(path.resolve(process.cwd(), 'ops/env/prod.env.example'), 'utf8');
+      expect(envExampleRaw).toContain('LAWOFFICE_OPS_DIR=/var/lib/lawoffice/ops');
+      expect(envExampleRaw).toContain('BACKUP_STATUS_MARKER_PATH=/var/lib/lawoffice/ops/backup-status.json');
+
+      process.env.DISK_WARN_PERCENT = '98';
+      process.env.DISK_URGENT_PERCENT = '99';
+
+      // Keep worker healthy
+      await prisma.workerHeartbeat.upsert({
+        where: { id: 'reminder-worker' },
+        create: {
+          id: 'reminder-worker',
+          workerId: 't18-r04-worker',
+          lastPollAt: new Date(),
+          lastSuccessAt: new Date(),
+          lastErrorAt: null,
+          lastError: null,
+          restoreMode: false,
+        },
+        update: {
+          workerId: 't18-r04-worker',
+          lastPollAt: new Date(),
+          lastSuccessAt: new Date(),
+          lastErrorAt: null,
+          lastError: null,
+          restoreMode: false,
+        },
+      });
+
+      // 1. Test LAWOFFICE_OPS_DIR-only derivation (WITHOUT BACKUP_STATUS_MARKER_PATH)
+      delete process.env.BACKUP_STATUS_MARKER_PATH;
+      process.env.LAWOFFICE_OPS_DIR = opsTmpDir;
+      getEnv(true);
+
+      const kvStore = new Map<string, string>();
+      const kv = {
+        get: async (k: string) => kvStore.get(k) ?? null,
+        put: async (k: string, v: string) => {
+          kvStore.set(k, v);
+        },
+      };
+      const capturedWebhooks: Array<Record<string, unknown>> = [];
+
+      const probeWithRealReady = async (tsMs: number) => {
+        const res = await healthReadyGET();
+        const bodyText = await res.text();
+        const fakeFetch: typeof fetch = async (input, init) => {
+          const url = String(input);
+          if (url.endsWith('/api/health/ready')) {
+            return new Response(bodyText, {
+              status: res.status,
+              headers: { 'Content-Type': 'application/json' },
+            });
+          }
+          if (url.endsWith('/webhook') && init?.body) {
+            capturedWebhooks.push(JSON.parse(String(init.body)));
+            return new Response(JSON.stringify({ ok: true }), { status: 200 });
+          }
+          return new Response('not found', { status: 404 });
+        };
+
+        return {
+          readyJson: JSON.parse(bodyText),
+          monitorResult: await runHealthCheck(
+            {
+              READINESS_URL: 'https://office.example.com/api/health/ready',
+              ACCESS_CLIENT_ID: 'synthetic-id',
+              ACCESS_CLIENT_SECRET: 'synthetic-secret',
+              ALERT_WEBHOOK_URL: 'https://hooks.example.com/webhook',
+              STATE_KV: kv,
+            },
+            fakeFetch,
+            () => tsMs
+          ),
+        };
+      };
+
+      // Missing marker
+      const missingRes = await probeWithRealReady(1_700_000_000_000);
+      expect(missingRes.readyJson.checks.backup).toMatchObject({ status: 'unknown', reasonCode: 'MARKER_MISSING' });
+      expect(missingRes.monitorResult).toMatchObject({ ok: false, components: ['backup:unknown'], alertSent: true });
+
+      // Recent success
+      const now = new Date();
+      fs.writeFileSync(
+        derivedMarkerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          lastAttemptStatus: 'SUCCESS',
+          lastAttemptAt: now.toISOString(),
+          lastHealthyBackupAt: now.toISOString(),
+          backupId: 'r04-ok-1',
+          repository: 'r2',
+        }),
+        'utf8'
+      );
+      const okRes = await probeWithRealReady(1_700_000_010_000);
+      expect(okRes.readyJson.checks.backup).toMatchObject({ status: 'healthy', reasonCode: 'OK' });
+      expect(okRes.monitorResult).toMatchObject({ ok: true, event: 'RECOVERY', alertSent: true });
+
+      // Malformed JSON
+      fs.writeFileSync(derivedMarkerPath, '{corrupt', 'utf8');
+      const invalidRes = await probeWithRealReady(1_700_000_020_000);
+      expect(invalidRes.readyJson.checks.backup).toMatchObject({ status: 'invalid', reasonCode: 'MARKER_INVALID' });
+      expect(invalidRes.monitorResult).toMatchObject({ ok: false, severity: 'critical', components: ['backup:invalid'] });
+
+      // Future timestamp
+      fs.writeFileSync(
+        derivedMarkerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          lastAttemptStatus: 'SUCCESS',
+          lastAttemptAt: new Date(Date.now() + 600_000).toISOString(),
+          lastHealthyBackupAt: now.toISOString(),
+        }),
+        'utf8'
+      );
+      const futureRes = await probeWithRealReady(1_700_000_030_000);
+      expect(futureRes.readyJson.checks.backup).toMatchObject({ status: 'invalid', reasonCode: 'FUTURE_TIMESTAMP' });
+
+      // Failed latest despite earlier healthy
+      fs.writeFileSync(
+        derivedMarkerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          lastAttemptStatus: 'FAILED',
+          lastAttemptAt: now.toISOString(),
+          lastHealthyBackupAt: now.toISOString(),
+          errorCode: 'R2_ERR',
+        }),
+        'utf8'
+      );
+      const failedRes = await probeWithRealReady(1_700_000_040_000);
+      expect(failedRes.readyJson.checks.backup).toMatchObject({ status: 'failed', reasonCode: 'LAST_ATTEMPT_FAILED' });
+      expect(failedRes.monitorResult).toMatchObject({ ok: false, severity: 'critical', components: ['backup:failed'] });
+
+      // Exact 24h (within 24h boundary -> OK; use 23h59m50s so test execution ms doesn't cross 24h+1ms)
+      const within24h = new Date(Date.now() - (24 * 3_600_000 - 10_000)).toISOString();
+      fs.writeFileSync(
+        derivedMarkerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          lastAttemptStatus: 'SUCCESS',
+          lastAttemptAt: now.toISOString(),
+          lastHealthyBackupAt: within24h,
+        }),
+        'utf8'
+      );
+      const exact24Res = await probeWithRealReady(1_700_000_050_000);
+      expect(exact24Res.readyJson.checks.backup).toMatchObject({ status: 'healthy', reasonCode: 'OK' });
+
+      // > 24h -> BACKUP_OVERDUE_24H
+      const over24h = new Date(Date.now() - (24 * 3_600_000 + 5_000)).toISOString();
+      fs.writeFileSync(
+        derivedMarkerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          lastAttemptStatus: 'SUCCESS',
+          lastAttemptAt: now.toISOString(),
+          lastHealthyBackupAt: over24h,
+        }),
+        'utf8'
+      );
+      const overdueRes = await probeWithRealReady(1_700_000_060_000);
+      expect(overdueRes.readyJson.checks.backup).toMatchObject({ status: 'stale', reasonCode: 'BACKUP_OVERDUE_24H' });
+      expect(overdueRes.monitorResult).toMatchObject({ ok: false, components: ['backup:stale'] });
+
+      // Recovery & verify /api/operations/status matches
+      fs.writeFileSync(
+        derivedMarkerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          lastAttemptStatus: 'SUCCESS',
+          lastAttemptAt: new Date().toISOString(),
+          lastHealthyBackupAt: new Date().toISOString(),
+        }),
+        'utf8'
+      );
+      const recoveredRes = await probeWithRealReady(1_700_000_070_000);
+      expect(recoveredRes.readyJson.checks.backup).toMatchObject({ status: 'healthy', reasonCode: 'OK' });
+      expect(recoveredRes.monitorResult).toMatchObject({ ok: true, event: 'RECOVERY', alertSent: true });
+
+      const opsBody = await (await opsStatusGET(buildApiRequest('/api/operations/status', { cookie: ownerCookie }))).json();
+      expect(opsBody.backup).toMatchObject({ status: 'healthy', reasonCode: 'OK' });
+
+      // 2. Test explicit BACKUP_STATUS_MARKER_PATH precedence over LAWOFFICE_OPS_DIR
+      process.env.BACKUP_STATUS_MARKER_PATH = explicitMarkerPath;
+      getEnv(true);
+      fs.writeFileSync(
+        explicitMarkerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          lastAttemptStatus: 'FAILED',
+          lastAttemptAt: new Date().toISOString(),
+          lastHealthyBackupAt: new Date().toISOString(),
+        }),
+        'utf8'
+      );
+      const explicitRes = await (await healthReadyGET()).json();
+      expect(explicitRes.checks.backup).toMatchObject({ status: 'failed', reasonCode: 'LAST_ATTEMPT_FAILED' });
+      expect(capturedWebhooks.length).toBeGreaterThanOrEqual(3);
+    } finally {
+      if (prevOpsDir === undefined) delete process.env.LAWOFFICE_OPS_DIR;
+      else process.env.LAWOFFICE_OPS_DIR = prevOpsDir;
+      if (prevMarkerPath === undefined) delete process.env.BACKUP_STATUS_MARKER_PATH;
+      else process.env.BACKUP_STATUS_MARKER_PATH = prevMarkerPath;
+      if (prevDiskWarn === undefined) delete process.env.DISK_WARN_PERCENT;
+      else process.env.DISK_WARN_PERCENT = prevDiskWarn;
+      if (prevDiskUrgent === undefined) delete process.env.DISK_URGENT_PERCENT;
+      else process.env.DISK_URGENT_PERCENT = prevDiskUrgent;
+      getEnv(true);
+      fs.rmSync(opsTmpDir, { recursive: true, force: true });
     }
   });
 

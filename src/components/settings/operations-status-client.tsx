@@ -7,6 +7,7 @@ import type {
   BackupReasonCode,
   DiskHealthStatus,
   OperationalOverallStatus,
+  WorkerErrorCode,
   WorkerHeartbeatStatus,
 } from '@/modules/operations/ops-health';
 import { formatCairoInstantArabic } from '@/lib/cairo-date';
@@ -79,49 +80,88 @@ function workerBadge(status: WorkerHeartbeatStatus): { tone: BadgeTone; label: s
   }
 }
 
+function workerErrorDetails(code: WorkerErrorCode): string {
+  switch (code) {
+    case 'DATABASE_UNAVAILABLE':
+      return 'تعذر الاتصال بقاعدة البيانات أثناء تنفيذ دورة عامل الخلفية.';
+    case 'DATABASE_TIMEOUT':
+      return 'انتهت مهلة الاستعلام من قاعدة البيانات أثناء عمل عامل الخلفية.';
+    case 'STORAGE_IO_ERROR':
+      return 'حدث خطأ في قراءة أو كتابة ملفات التخزين على الخادم.';
+    case 'EXPORT_RENDER_ERROR':
+      return 'تعذر تجهيز أو توليد ملف التصدير المطلوب.';
+    case 'PDF_ENGINE_ERROR':
+      return 'تعذر تشغيل أو إتمام مهمة محرك طباعة ملفات PDF.';
+    case 'REMINDER_TICK_ERROR':
+      return 'تعذر تنفيذ دورة فحص وإرسال التذكيرات.';
+    case 'CONFIGURATION_ERROR':
+      return 'يوجد نقص أو خطأ في إعدادات بيئة التشغيل الخاصة بعامل الخلفية.';
+    case 'WORKER_TICK_FAILED':
+      return 'فشلت دورة التنفيذ الأخيرة لعامل الخلفية؛ يرجى مراجعة سجلات الخادم.';
+  }
+}
+
 function backupBadge(
   status: BackupHealthStatus,
   reasonCode: BackupReasonCode
 ): { tone: BadgeTone; label: string; detail: string } {
-  if (reasonCode === 'NOT_CONFIGURED' || reasonCode === 'MARKER_MISSING') {
-    return {
-      tone: 'unknown',
-      label: 'غير مهيأ',
-      detail: 'غير مهيأ قبل T19 — لم يتم ربط مؤشر النسخ الاحتياطي بعد.',
-    };
-  }
-  switch (status) {
-    case 'healthy':
+  switch (reasonCode) {
+    case 'NOT_CONFIGURED':
       return {
-        tone: 'healthy',
-        label: 'سليم',
-        detail: 'آخر نسخة احتياطية سليمة ضمن حد 24 ساعة.',
+        tone: 'unknown',
+        label: 'غير مهيأ',
+        detail: 'مسار مؤشر النسخ الاحتياطي غير مضبوط بعد (قبل تفعيل T19).',
       };
-    case 'stale':
+    case 'MARKER_MISSING':
+      return {
+        tone: 'unknown',
+        label: 'بانتظار أول نسخة',
+        detail: 'مسار المؤشر مضبوط، ولكن لم يُكتب ملف مؤشر النسخ الاحتياطي بعد (قبل أول تشغيل في T19).',
+      };
+    case 'MARKER_UNREADABLE':
+      return {
+        tone: 'critical',
+        label: 'حرج — تعذر القراءة',
+        detail: 'تعذر قراءة ملف مؤشر النسخ الاحتياطي بسبب صلاحيات الملف على الخادم.',
+      };
+    case 'MARKER_INVALID':
+      return {
+        tone: 'critical',
+        label: 'حرج — بيانات غير صالحة',
+        detail: 'محتوى ملف مؤشر النسخ الاحتياطي تالف أو لا يطابق الصيغة المعتمدة.',
+      };
+    case 'FUTURE_TIMESTAMP':
+      return {
+        tone: 'critical',
+        label: 'حرج — بيانات غير صالحة',
+        detail: 'يحتوي ملف مؤشر النسخ الاحتياطي على طابع زمني مستقبلي غير صالح.',
+      };
+    case 'LAST_ATTEMPT_FAILED':
+      return {
+        tone: 'critical',
+        label: 'حرج',
+        detail: 'فشلت محاولة النسخ الاحتياطي الأخيرة.',
+      };
+    case 'NO_HEALTHY_BACKUP':
+      return {
+        tone: 'critical',
+        label: 'حرج',
+        detail: 'لا توجد نسخة احتياطية سليمة مسجلة.',
+      };
+    case 'BACKUP_OVERDUE_24H':
       return {
         tone: 'warning',
         label: 'تحذير',
         detail: 'تجاوز عمر آخر نسخة احتياطية سليمة حد 24 ساعة.',
       };
-    case 'failed':
-      return {
-        tone: 'critical',
-        label: 'حرج',
-        detail:
-          reasonCode === 'NO_HEALTHY_BACKUP'
-            ? 'لا توجد نسخة احتياطية سليمة مسجلة.'
-            : 'فشلت محاولة النسخ الاحتياطي الأخيرة.',
-      };
-    case 'invalid':
-      return {
-        tone: 'critical',
-        label: 'حرج — بيانات غير صالحة',
-        detail:
-          reasonCode === 'FUTURE_TIMESTAMP'
-            ? 'بيانات غير صالحة: طابع زمني مستقبلي في مؤشر النسخ الاحتياطي.'
-            : 'بيانات غير صالحة في ملف مؤشر النسخ الاحتياطي.',
-      };
-    case 'unknown':
+    case 'OK':
+      if (status === 'healthy') {
+        return {
+          tone: 'healthy',
+          label: 'سليم',
+          detail: 'آخر نسخة احتياطية سليمة ضمن حد 24 ساعة.',
+        };
+      }
       return {
         tone: 'unknown',
         label: 'غير معروف',
@@ -458,14 +498,30 @@ export function OperationsStatusClient({
                 {status.worker.restoreMode ? 'مفعّل' : 'غير مفعّل'}
               </dd>
             </div>
-            {status.worker.sanitizedLastError && (
-              <div className="p-3 rounded-[4px] border border-[#F2D09B] bg-[#FFF4E5] text-[#7A4A00] space-y-1 min-w-0">
-                <dt className="text-xs font-bold">آخر خطأ منقح</dt>
-                <dd className="text-xs break-words">
-                  <bdi dir="ltr" className="font-mono break-all">
-                    {status.worker.sanitizedLastError}
+            {status.worker.lastErrorCode && (
+              <div
+                data-testid="ops-worker-error-box"
+                className="p-3 rounded-[4px] border border-[#F2D09B] bg-[#FFF4E5] text-[#7A4A00] space-y-1.5 min-w-0"
+              >
+                <dt className="text-xs font-bold flex flex-wrap items-center gap-2">
+                  <span>آخر رمز خطأ</span>
+                  <bdi
+                    dir="ltr"
+                    data-testid="ops-worker-error-code"
+                    className="font-mono px-1.5 py-0.5 rounded bg-white/80 border border-[#F2D09B] break-all"
+                  >
+                    {status.worker.lastErrorCode}
                   </bdi>
+                </dt>
+                <dd className="text-xs leading-relaxed break-words">
+                  {workerErrorDetails(status.worker.lastErrorCode)}
                 </dd>
+                {status.worker.lastErrorAt && (
+                  <dd className="text-xs break-words">
+                    <span className="font-medium">وقت الخطأ: </span>
+                    {formatInstantPair(status.worker.lastErrorAt)}
+                  </dd>
+                )}
               </div>
             )}
           </dl>

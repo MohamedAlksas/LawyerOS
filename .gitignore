@@ -7,6 +7,15 @@ graphify-out/
 .env.*
 !.env.example
 !**/.env.example
+ops/secrets/*
+!ops/secrets/README.md
+ops/env/*
+!ops/env/*.example
+ops/cloudflare/tunnel-config.yml
+ops/cloudflare/access-policies.json
+ops/cloudflare/cache-rules.json
+ops/cloudflare/health-monitor-worker/wrangler.toml
+ops/cloudflare/health-monitor-worker/.dev.vars
 *.pem
 *.key
 *.p12

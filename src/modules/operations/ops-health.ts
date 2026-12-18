@@ -4,7 +4,11 @@ import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import { CAIRO_TIMEZONE, formatCairoInstantArabic } from '@/lib/cairo-date';
 import { checkDatabaseReadiness } from '@/lib/db';
-import { getEnv, isWorkerDispatchDisabled, redactErrorMessage } from '@/lib/env';
+import {
+  getEnv,
+  isWorkerDispatchDisabled,
+  resolveBackupMarkerPath,
+} from '@/lib/env';
 import { resolveSafeStorageRoot } from '@/modules/documents/document-storage';
 import { evaluateDocumentScanPolicy } from '@/modules/documents/scan-policy';
 import { assertAuthorized } from '@/modules/identity/authorize';
@@ -26,6 +30,60 @@ export interface WorkerHeartbeatRecord {
   restoreMode?: boolean | null;
 }
 
+export type WorkerErrorCode =
+  | 'DATABASE_UNAVAILABLE'
+  | 'DATABASE_TIMEOUT'
+  | 'STORAGE_IO_ERROR'
+  | 'EXPORT_RENDER_ERROR'
+  | 'PDF_ENGINE_ERROR'
+  | 'REMINDER_TICK_ERROR'
+  | 'CONFIGURATION_ERROR'
+  | 'WORKER_TICK_FAILED';
+
+const KNOWN_WORKER_ERROR_CODES = new Set<WorkerErrorCode>([
+  'DATABASE_UNAVAILABLE',
+  'DATABASE_TIMEOUT',
+  'STORAGE_IO_ERROR',
+  'EXPORT_RENDER_ERROR',
+  'PDF_ENGINE_ERROR',
+  'REMINDER_TICK_ERROR',
+  'CONFIGURATION_ERROR',
+  'WORKER_TICK_FAILED',
+]);
+
+export function classifyWorkerErrorCode(
+  rawError: string | null | undefined
+): WorkerErrorCode {
+  if (!rawError) return 'WORKER_TICK_FAILED';
+  const trimmed = rawError.trim();
+  if (!trimmed) return 'WORKER_TICK_FAILED';
+
+  if (KNOWN_WORKER_ERROR_CODES.has(trimmed as WorkerErrorCode)) {
+    return trimmed as WorkerErrorCode;
+  }
+
+  if (/\b(?:ETIMEDOUT|P1008)\b|timeout/i.test(trimmed)) {
+    return 'DATABASE_TIMEOUT';
+  }
+  if (/\b(?:ECONNREFUSED|ENOTFOUND|P1001|P1002)\b|database/i.test(trimmed)) {
+    return 'DATABASE_UNAVAILABLE';
+  }
+  if (/\b(?:ENOSPC|EACCES|ENOENT|EISDIR)\b|storage/i.test(trimmed)) {
+    return 'STORAGE_IO_ERROR';
+  }
+  if (/playwright|chromium|pdf/i.test(trimmed)) {
+    return 'PDF_ENGINE_ERROR';
+  }
+  if (/export/i.test(trimmed)) {
+    return 'EXPORT_RENDER_ERROR';
+  }
+  if (/EnvironmentValidationError|config/i.test(trimmed)) {
+    return 'CONFIGURATION_ERROR';
+  }
+
+  return 'WORKER_TICK_FAILED';
+}
+
 export interface WorkerHeartbeatEvaluation {
   status: WorkerHeartbeatStatus;
   restoreMode: boolean;
@@ -34,7 +92,7 @@ export interface WorkerHeartbeatEvaluation {
   lastErrorAt: string | null;
   ageSeconds: number | null;
   staleThresholdSeconds: number;
-  sanitizedLastError: string | null;
+  lastErrorCode: WorkerErrorCode | null;
 }
 
 export type BackupHealthStatus = 'healthy' | 'stale' | 'failed' | 'invalid' | 'unknown';
@@ -43,6 +101,7 @@ export type BackupReasonCode =
   | 'OK'
   | 'NOT_CONFIGURED'
   | 'MARKER_MISSING'
+  | 'MARKER_UNREADABLE'
   | 'MARKER_INVALID'
   | 'FUTURE_TIMESTAMP'
   | 'LAST_ATTEMPT_FAILED'
@@ -179,7 +238,7 @@ export function evaluateWorkerHeartbeat(
       lastErrorAt: null,
       ageSeconds: null,
       staleThresholdSeconds,
-      sanitizedLastError: null,
+      lastErrorCode: null,
     };
   }
 
@@ -193,7 +252,7 @@ export function evaluateWorkerHeartbeat(
       lastErrorAt: null,
       ageSeconds: null,
       staleThresholdSeconds,
-      sanitizedLastError: null,
+      lastErrorCode: null,
     };
   }
 
@@ -229,8 +288,8 @@ export function evaluateWorkerHeartbeat(
     lastErrorAt: lastErrorAtDate ? lastErrorAtDate.toISOString() : null,
     ageSeconds,
     staleThresholdSeconds,
-    sanitizedLastError: hasUnresolvedError
-      ? redactErrorMessage(record.lastError ?? 'Worker error')
+    lastErrorCode: hasUnresolvedError
+      ? classifyWorkerErrorCode(record.lastError)
       : null,
   };
 }
@@ -347,8 +406,12 @@ export async function readAndEvaluateBackupMarker(
   try {
     lstatResult = await fs.promises.lstat(trimmed);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') {
       return emptyBackupEvaluation('unknown', 'MARKER_MISSING');
+    }
+    if (code === 'EACCES' || code === 'EPERM') {
+      return emptyBackupEvaluation('invalid', 'MARKER_UNREADABLE');
     }
     return emptyBackupEvaluation('invalid', 'MARKER_INVALID');
   }
@@ -374,7 +437,14 @@ export async function readAndEvaluateBackupMarker(
     }
     const parsed: unknown = JSON.parse(raw);
     return evaluateBackupStatus(parsed, options);
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    if (code === 'ENOENT') {
+      return emptyBackupEvaluation('unknown', 'MARKER_MISSING');
+    }
+    if (code === 'EACCES' || code === 'EPERM') {
+      return emptyBackupEvaluation('invalid', 'MARKER_UNREADABLE');
+    }
     return emptyBackupEvaluation('invalid', 'MARKER_INVALID');
   } finally {
     await handle?.close().catch(() => {});
@@ -496,7 +566,7 @@ function readOpsConfigSafely() {
     const env = getEnv();
     return {
       staleThresholdMs: env.WORKER_HEARTBEAT_STALE_MS,
-      backupMarkerPath: env.BACKUP_STATUS_MARKER_PATH,
+      backupMarkerPath: resolveBackupMarkerPath(env),
       warnPercent: env.DISK_WARN_PERCENT,
       urgentPercent: env.DISK_URGENT_PERCENT,
       releaseVersion: env.APP_RELEASE_VERSION ?? null,
@@ -528,7 +598,7 @@ function readOpsConfigSafely() {
         86_400_000,
         DEFAULT_STALE_THRESHOLD_MS
       ),
-      backupMarkerPath: process.env.BACKUP_STATUS_MARKER_PATH?.trim() || undefined,
+      backupMarkerPath: resolveBackupMarkerPath(process.env),
       warnPercent,
       urgentPercent,
       releaseVersion: process.env.APP_RELEASE_VERSION?.trim() || null,

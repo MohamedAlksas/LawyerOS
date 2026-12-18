@@ -10,9 +10,19 @@
 
 - **Liveness vs. Readiness:**
   - Docker `app` healthcheck probes `http://127.0.0.1:3000/api/health/live` so transient PostgreSQL outages do not trigger restart loops.
-  - External Cloudflare Worker (`ops/cloudflare/health-monitor-worker/`) polls `/api/health/ready` every 5 minutes using a dedicated Access Service Token (`redirect: 'manual'`), alerting only on redacted technical status/identifiers.
+  - External Cloudflare Worker (`ops/cloudflare/health-monitor-worker/`) polls `/api/health/ready` every 5 minutes using a dedicated Access Service Token (`redirect: 'manual'`), validating a closed schema and alerting only on redacted technical status/identifiers/components.
+  - **Worker KV State vs. Stateless Mode:** When `STATE_KV` is bound, the worker separates observed state from confirmed webhook delivery (`pendingNotification` retries on the next 5-minute poll if webhook delivery fails) and applies component-aware cooldown deduplication. If `STATE_KV` is omitted (stateless mode), every failing poll dispatches an alert without cooldown deduplication or recovery notifications.
 - **Disk Thresholds:** `75%` used -> `warning` (`degraded`); `85%` used -> `urgent`/`critical`.
-- **T19 Backup-Marker Boundary:** `T18` reads and surfaces sanitized operational/backup-age status markers from `lawoffice_ops` (`/var/lib/lawoffice/ops`), while `T19` owns `restic` backup execution, R2 offsite replication, disconnected USB copies, and full restore drills.
+- **T19 Backup-Marker Boundary & Schema:** `T18` reads and surfaces sanitized operational/backup-age status markers from `lawoffice_ops` (`/var/lib/lawoffice/ops`), while `T19` owns `restic` backup execution, R2 offsite replication, disconnected USB copies, and full restore drills.
+  - **Marker Path Precedence:** `BACKUP_STATUS_MARKER_PATH` overrides the default `${LAWOFFICE_OPS_DIR}/backup-status.json` (both default to `/var/lib/lawoffice/ops/backup-status.json` in `ops/env/prod.env.example`).
+  - **Ownership & Mount:** Host/backup tooling writes the marker on `lawoffice_ops` with `10001:10001` ownership; `app` and `worker` mount `lawoffice_ops:/var/lib/lawoffice/ops:ro`.
+  - **Marker JSON Schema (`schemaVersion: 1`):**
+    - `schemaVersion`: `1` (required)
+    - `lastAttemptStatus`: `'ok'` | `'success'` | `'failed'`
+    - `lastAttemptAt`: ISO-8601 UTC timestamp
+    - `lastHealthyBackupAt`: ISO-8601 UTC timestamp (or `null` if never healthy)
+    - `backupId`, `repository`, `errorCode`: optional sanitized metadata
+  - **Evaluation Rules:** `failed` if `lastAttemptStatus === 'failed'`; `stale` if `lastHealthyBackupAt` is older than 24 hours; `invalid` if JSON is malformed, `schemaVersion !== 1`, or timestamps are missing/in the future.
 
 ## 3. Safe Upgrade Procedure
 

@@ -9,25 +9,31 @@ if [ ! -r "${SECRET_FILE}" ]; then
   exit 1
 fi
 
-APP_PASSWORD="$(tr -d '\r\n' < "${SECRET_FILE}")"
-if [ -z "${APP_PASSWORD}" ]; then
+APP_PASSWORD_B64="$(tr -d '\r\n' < "${SECRET_FILE}" | base64 | tr -d '\n')"
+if [ -z "${APP_PASSWORD_B64}" ]; then
   echo "ERROR: App role password secret is empty" >&2
   exit 1
 fi
 
-psql -v ON_ERROR_STOP=1 --username "${POSTGRES_USER}" --dbname "${POSTGRES_DB}" \
-  --set=app_role="${APP_ROLE}" \
-  --set=app_password="${APP_PASSWORD}" \
-  --set=db_name="${POSTGRES_DB}" \
-  --set=owner_role="${POSTGRES_USER}" <<'EOSQL'
-SELECT format(
-  'CREATE ROLE %I WITH LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION',
-  :'app_role',
-  :'app_password'
-)
-WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'app_role')
-\gexec
-
+{
+  cat <<EOSQL
+CREATE TEMP TABLE _init_app_secret (pwd_b64 text NOT NULL);
+\\copy _init_app_secret (pwd_b64) FROM STDIN
+${APP_PASSWORD_B64}
+\\.
+DO \$\$
+DECLARE
+  v_pwd text;
+BEGIN
+  SELECT convert_from(decode(pwd_b64, 'base64'), 'UTF8') INTO v_pwd FROM _init_app_secret LIMIT 1;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '${APP_ROLE}') THEN
+    EXECUTE format('CREATE ROLE %I WITH LOGIN PASSWORD %L NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION', '${APP_ROLE}', v_pwd);
+  END IF;
+END
+\$\$;
+DROP TABLE _init_app_secret;
+EOSQL
+  cat <<'EOSQL'
 REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 
 SELECT format('GRANT CONNECT ON DATABASE %I TO %I', :'db_name', :'app_role')
@@ -50,5 +56,9 @@ SELECT format(
 )
 \gexec
 EOSQL
+} | psql -q -v ON_ERROR_STOP=1 --set=ECHO=none --username "${POSTGRES_USER}" --dbname "${POSTGRES_DB}" \
+  --set=app_role="${APP_ROLE}" \
+  --set=db_name="${POSTGRES_DB}" \
+  --set=owner_role="${POSTGRES_USER}"
 
-unset APP_PASSWORD
+unset APP_PASSWORD_B64

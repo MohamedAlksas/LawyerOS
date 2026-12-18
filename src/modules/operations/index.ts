@@ -13,3 +13,7 @@ export * from './import-storage';
 export * from './import-service';
 export * from './import-http';
 export * from './ops-health';
+export {
+  CANONICAL_BACKUP_MARKER_FILENAME,
+  resolveBackupMarkerPath,
+} from '@/lib/env';

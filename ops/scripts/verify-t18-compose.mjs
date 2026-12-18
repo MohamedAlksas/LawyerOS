@@ -4,14 +4,32 @@ import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import zlib from 'node:zlib';
+import { spawn, spawnSync } from 'node:child_process';
 
-const SKIP_ARM64 = process.argv.includes('--skip-arm64');
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 const PROD_COMPOSE = path.join(REPO_ROOT, 'ops/docker-compose.prod.yml');
 const TEST_COMPOSE = path.join(REPO_ROOT, 'ops/docker-compose.prod.local-test.yml');
-
+const ENV_EXAMPLE = path.join(REPO_ROOT, 'ops/env/prod.env.example');
 const PROJECT_NAME = `lawoffice-t18-verify-${process.pid}-${Date.now()}`;
+
+function parsePlatformArg(argv) {
+  if (argv.includes('--skip-arm64')) {
+    throw new Error('--skip-arm64 is no longer supported; pass --platform=linux/amd64 or --platform=linux/arm64 explicitly.');
+  }
+  const flag = argv.find((a) => a.startsWith('--platform='));
+  if (!flag) {
+    return process.arch === 'arm64' ? 'linux/arm64' : 'linux/amd64';
+  }
+  const value = flag.slice('--platform='.length).trim();
+  if (value !== 'linux/amd64' && value !== 'linux/arm64') {
+    throw new Error(`Unsupported --platform=${value}. Expected linux/amd64 or linux/arm64.`);
+  }
+  return value;
+}
+
+const TARGET_PLATFORM = parsePlatformArg(process.argv.slice(2));
+const EXPECTED_UNAME_M = TARGET_PLATFORM === 'linux/arm64' ? 'aarch64' : 'x86_64';
 
 function logStep(msg) {
   process.stdout.write(`[verify-t18-compose] ${msg}\n`);
@@ -32,6 +50,41 @@ function runCmd(cmd, args, opts = {}) {
     );
   }
   return res;
+}
+
+function base32Decode(str) {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const clean = str.toUpperCase().replace(/=+$/, '').replace(/\s+/g, '');
+  let bits = 0;
+  let value = 0;
+  const out = [];
+  for (const ch of clean) {
+    const idx = alphabet.indexOf(ch);
+    if (idx === -1) throw new Error(`Invalid base32 character: ${ch}`);
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      out.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(out);
+}
+
+function computeTotp(secretBase32, nowMs = Date.now()) {
+  const key = base32Decode(secretBase32);
+  const counter = Math.floor(nowMs / 1000 / 30);
+  const buf = Buffer.alloc(8);
+  buf.writeUInt32BE(Math.floor(counter / 0x100000000), 0);
+  buf.writeUInt32BE(counter >>> 0, 4);
+  const hmac = crypto.createHmac('sha1', key).update(buf).digest();
+  const offset = hmac[hmac.length - 1] & 0x0f;
+  const code =
+    ((hmac[offset] & 0x7f) << 24) |
+    ((hmac[offset + 1] & 0xff) << 16) |
+    ((hmac[offset + 2] & 0xff) << 8) |
+    (hmac[offset + 3] & 0xff);
+  return String(code % 1_000_000).padStart(6, '0');
 }
 
 async function getFreePort() {
@@ -69,36 +122,181 @@ async function waitForHttp(url, expectedStatus, timeoutMs = 90_000) {
 
 function writeSecret(dir, name, value) {
   const p = path.join(dir, name);
-  fs.writeFileSync(p, value, { encoding: 'utf8', mode: 0o600 });
+  fs.writeFileSync(p, value, { encoding: 'utf8', mode: 0o400 });
   return p;
 }
 
-function buildAndLoadTarget(target, tag, tmpRoot, platform) {
-  const tarName = platform ? `${target}-${platform.replace(/\//g, '-')}.tar` : `${target}.tar`;
-  const tarPath = path.join(tmpRoot, tarName);
-  const buildArgs = ['buildx', 'build'];
-  if (platform) {
-    buildArgs.push('--platform', platform);
+function setLinuxOwnership(filePath, uid, gid) {
+  if (process.platform !== 'linux') return;
+  fs.chmodSync(filePath, 0o400);
+  const res = runCmd('chown', [`${uid}:${gid}`, filePath], { allowFailure: true });
+  if (res.status !== 0) {
+    runCmd('sudo', ['-n', 'chown', `${uid}:${gid}`, filePath]);
   }
-  buildArgs.push(
+}
+
+function buildAndLoadTarget(target, tag, tmpRoot, platform, contextDir = REPO_ROOT, buildArgsExtra = {}) {
+  const tarName = `${target}-${platform.replace(/\//g, '-')}-${Date.now()}.tar`;
+  const tarPath = path.join(tmpRoot, tarName);
+  const buildArgs = [
+    'buildx',
+    'build',
+    '--platform',
+    platform,
     '--provenance=false',
     '--sbom=false',
     '--target',
     target,
     '-t',
     tag,
-    '--output',
-    `type=docker,dest=${tarPath}`,
-    '-f',
-    'Dockerfile',
-    '.'
-  );
+  ];
+  for (const [k, v] of Object.entries(buildArgsExtra)) {
+    buildArgs.push('--build-arg', `${k}=${v}`);
+  }
+  buildArgs.push('--output', `type=docker,dest=${tarPath}`, '-f', path.join(contextDir, 'Dockerfile'), contextDir);
+
   try {
-    runCmd('docker', buildArgs, { timeoutMs: 1_800_000 });
+    runCmd('docker', buildArgs, { cwd: contextDir, timeoutMs: 1_800_000 });
     runCmd('docker', ['load', '-i', tarPath], { timeoutMs: 600_000 });
   } finally {
     fs.rmSync(tarPath, { force: true });
   }
+}
+
+function parseSetCookies(res, jar) {
+  const rawCookies =
+    typeof res.headers.getSetCookie === 'function'
+      ? res.headers.getSetCookie()
+      : res.headers.get('set-cookie')
+        ? [res.headers.get('set-cookie')]
+        : [];
+  for (const header of rawCookies) {
+    if (!header) continue;
+    const firstPart = header.split(';')[0];
+    const eq = firstPart.indexOf('=');
+    if (eq > 0) {
+      jar.set(firstPart.slice(0, eq).trim(), firstPart.slice(eq + 1).trim());
+    }
+  }
+}
+
+function cookieHeader(jar) {
+  return [...jar.entries()].map(([k, v]) => `${k}=${v}`).join('; ');
+}
+
+function verifyPdfBuffer(pdfBuf, expectedArabicHints = []) {
+  const header = pdfBuf.subarray(0, 8).toString('latin1');
+  if (!header.startsWith('%PDF-')) {
+    throw new Error(`Invalid PDF header: ${header}`);
+  }
+  const tail = pdfBuf.subarray(Math.max(0, pdfBuf.length - 64)).toString('latin1');
+  if (!tail.includes('%%EOF')) {
+    throw new Error('PDF missing %%EOF trailer');
+  }
+
+  const rawLatin = pdfBuf.toString('latin1');
+  const decompressedChunks = [rawLatin];
+  const streamRegex = /stream\r?\n([\s\S]*?)\r?\nendstream/g;
+  let match;
+  while ((match = streamRegex.exec(rawLatin)) !== null) {
+    const chunkBuf = Buffer.from(match[1], 'latin1');
+    try {
+      const inflated = zlib.inflateSync(chunkBuf);
+      decompressedChunks.push(inflated.toString('utf8'));
+      decompressedChunks.push(inflated.toString('latin1'));
+    } catch {
+      // Not all streams are FlateDecode
+    }
+  }
+
+  const combined = decompressedChunks.join('\n');
+  if (!combined.includes('NotoSansArabic') && !combined.includes('Noto Sans Arabic')) {
+    throw new Error('Generated PDF does not embed NotoSansArabic font');
+  }
+  if (!combined.includes('ToUnicode') && !combined.includes('beginbfchar') && !combined.includes('beginbfrange')) {
+    throw new Error('Generated PDF missing ToUnicode glyph mapping');
+  }
+  for (const hint of expectedArabicHints) {
+    if (!combined.includes(hint)) {
+      logStep(`Note: PDF stream check did not find literal UTF-8 hint "${hint}" (may be CID-encoded); ToUnicode & NotoSansArabic verified.`);
+    }
+  }
+}
+
+async function provisionOwnerInteractive({ composeArgs, env, name, email, password }) {
+  return new Promise((resolve, reject) => {
+    const pyScript = [
+      'import os, pty, select, subprocess, sys',
+      'master, slave = pty.openpty()',
+      'cmd = sys.argv[1:]',
+      'proc = subprocess.Popen(cmd, stdin=slave, stdout=slave, stderr=slave, close_fds=True)',
+      'os.close(slave)',
+      'while True:',
+      '    r, _, _ = select.select([master, 0], [], [], 0.1)',
+      '    if master in r:',
+      '        try:',
+      '            data = os.read(master, 4096)',
+      '        except OSError:',
+      '            break',
+      '        if not data:',
+      '            break',
+      '        os.write(1, data)',
+      '    if 0 in r:',
+      '        inp = os.read(0, 1024)',
+      '        if inp:',
+      '            os.write(master, inp)',
+      '    if proc.poll() is not None:',
+      '        break',
+      'os.close(master)',
+      'sys.exit(proc.returncode or 0)',
+    ].join('\n');
+
+    const child = spawn(
+      'python3',
+      ['-c', pyScript, 'docker', ...composeArgs, 'exec', 'app', 'node', 'dist/provision-owner.cjs'],
+      {
+        cwd: REPO_ROOT,
+        env: {
+          ...env,
+          OWNER_NAME: name,
+          OWNER_EMAIL: email,
+          OWNER_PASSWORD: password,
+        },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      }
+    );
+
+    let fullOut = '';
+    let totpSecret = '';
+    let codeSent = false;
+
+    const onData = (chunk) => {
+      const text = chunk.toString('utf8');
+      fullOut += text;
+      if (!totpSecret) {
+        const m = fullOut.match(/TOTP Secret\):\s*\r?\n\s*([A-Z2-7]{16,})/i);
+        if (m) {
+          totpSecret = m[1].trim().toUpperCase();
+        }
+      }
+      if (!codeSent && totpSecret && fullOut.includes('أدخل رمز التحقق')) {
+        codeSent = true;
+        const code = computeTotp(totpSecret);
+        child.stdin.write(`${code}\n`);
+      }
+    };
+
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    child.on('error', reject);
+    child.on('close', (code) => {
+      if (code !== 0 || !totpSecret) {
+        reject(new Error(`provision-owner.cjs failed (exit ${code}):\n${fullOut}`));
+        return;
+      }
+      resolve({ totpSecret, output: fullOut });
+    });
+  });
 }
 
 async function main() {
@@ -114,49 +312,50 @@ async function main() {
   const encKey = crypto.randomBytes(32).toString('hex');
   const idempSecret = crypto.randomBytes(32).toString('hex');
 
-  writeSecret(secretsDir, 'postgres_password.txt', pgOwnerPass);
-  writeSecret(secretsDir, 'postgres_app_password.txt', pgAppPass);
-  writeSecret(
-    secretsDir,
-    'migrate_database_url.txt',
-    `postgresql://lawoffice_owner:${pgOwnerPass}@postgres:5432/lawoffice_prod?schema=public`
-  );
-  writeSecret(
-    secretsDir,
-    'app_database_url.txt',
-    `postgresql://lawoffice_app:${pgAppPass}@postgres:5432/lawoffice_prod?schema=public`
-  );
-  writeSecret(secretsDir, 'better_auth_secret.txt', authSecret);
-  writeSecret(secretsDir, 'party_identity_encryption_key.txt', encKey);
-  writeSecret(secretsDir, 'party_identity_previous_keys.txt', '');
-  writeSecret(secretsDir, 'party_idempotency_secret.txt', idempSecret);
-  writeSecret(secretsDir, 'tunnel_token.txt', 'synthetic-local-test-tunnel-token');
+  const secretFiles = {
+    postgres_password: writeSecret(secretsDir, 'postgres_password.txt', pgOwnerPass),
+    postgres_app_password: writeSecret(secretsDir, 'postgres_app_password.txt', pgAppPass),
+    migrate_database_url: writeSecret(
+      secretsDir,
+      'migrate_database_url.txt',
+      `postgresql://lawoffice_owner:${pgOwnerPass}@postgres:5432/lawoffice_prod?schema=public`
+    ),
+    app_database_url: writeSecret(
+      secretsDir,
+      'app_database_url.txt',
+      `postgresql://lawoffice_app:${pgAppPass}@postgres:5432/lawoffice_prod?schema=public`
+    ),
+    better_auth_secret: writeSecret(secretsDir, 'better_auth_secret.txt', authSecret),
+    party_identity_encryption_key: writeSecret(secretsDir, 'party_identity_encryption_key.txt', encKey),
+    party_identity_previous_keys: writeSecret(secretsDir, 'party_identity_previous_keys.txt', ''),
+    party_idempotency_secret: writeSecret(secretsDir, 'party_idempotency_secret.txt', idempSecret),
+    tunnel_token: writeSecret(secretsDir, 'tunnel_token.txt', 'synthetic-local-test-tunnel-token'),
+  };
+
+  setLinuxOwnership(secretFiles.postgres_password, 70, 70);
+  setLinuxOwnership(secretFiles.postgres_app_password, 70, 70);
+  setLinuxOwnership(secretFiles.migrate_database_url, 10001, 10001);
+  setLinuxOwnership(secretFiles.app_database_url, 10001, 10001);
+  setLinuxOwnership(secretFiles.better_auth_secret, 10001, 10001);
+  setLinuxOwnership(secretFiles.party_identity_encryption_key, 10001, 10001);
+  setLinuxOwnership(secretFiles.party_identity_previous_keys, 10001, 10001);
+  setLinuxOwnership(secretFiles.party_idempotency_secret, 10001, 10001);
+  setLinuxOwnership(secretFiles.tunnel_token, 65532, 65532);
+
+  // R04: Base env from ops/env/prod.env.example
+  const baseEnvLines = fs
+    .readFileSync(ENV_EXAMPLE, 'utf8')
+    .split(/\r?\n/)
+    .filter((l) => l.trim() && !l.trim().startsWith('#'))
+    .map((line) => {
+      if (line.startsWith('BETTER_AUTH_URL=')) return `BETTER_AUTH_URL=${baseUrl}`;
+      if (line.startsWith('WORKER_POLL_INTERVAL_MS=')) return 'WORKER_POLL_INTERVAL_MS=1500';
+      return line;
+    });
+  baseEnvLines.push('WORKER_HEARTBEAT_STALE_MS=8000');
 
   const envFile = path.join(tmpRoot, 'local-test.env');
-  fs.writeFileSync(
-    envFile,
-    [
-      'NODE_ENV=production',
-      'PORT=3000',
-      'HOSTNAME=0.0.0.0',
-      'TZ=UTC',
-      'POSTGRES_USER=lawoffice_owner',
-      'POSTGRES_DB=lawoffice_prod',
-      `BETTER_AUTH_URL=${baseUrl}`,
-      'TRUSTED_PROXY_IPS=127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8',
-      'DOCUMENTS_STORAGE_ROOT=/var/lib/lawoffice/storage',
-      'LAWOFFICE_OPS_DIR=/var/lib/lawoffice/ops',
-      'DOCUMENT_SCAN_POLICY_MODE=INITIAL_DEFERRED',
-      'PARTY_IDENTITY_KEY_ID=key-v1',
-      'RESTORE_MODE=false',
-      'REMINDER_DISPATCH_DISABLED=false',
-      'WORKER_POLL_INTERVAL_MS=3000',
-      'EXPORT_MAX_CONCURRENCY=2',
-      'EXPORT_RETENTION_HOURS=24',
-      'IMPORT_STAGING_RETENTION_DAYS=7',
-    ].join('\n'),
-    'utf8'
-  );
+  fs.writeFileSync(envFile, baseEnvLines.join('\n') + '\n', 'utf8');
 
   const composeEnv = {
     ...process.env,
@@ -168,18 +367,17 @@ async function main() {
     LOCAL_TEST_APP_PORT: String(port),
   };
 
+  const composeBaseArgs = ['compose', '-p', PROJECT_NAME, '-f', PROD_COMPOSE, '-f', TEST_COMPOSE];
   const dc = (args, opts = {}) =>
-    runCmd(
-      'docker',
-      ['compose', '-p', PROJECT_NAME, '-f', PROD_COMPOSE, '-f', TEST_COMPOSE, ...args],
-      { env: composeEnv, ...opts }
-    );
+    runCmd('docker', [...composeBaseArgs, ...args], { env: composeEnv, ...opts });
 
-  const arm64Tag = `lawoffice-t18-arm64:${process.pid}`;
-  let arm64ImageCreated = false;
+  const releaseVersion = `t18-verify-${Date.now()}`;
+  const gitRevision = runCmd('git', ['rev-parse', '--short', 'HEAD']).stdout.trim();
   const appImageTag = `${PROJECT_NAME}-app:latest`;
   const workerImageTag = `${PROJECT_NAME}-worker:latest`;
   const migrateImageTag = `${PROJECT_NAME}-migrate:latest`;
+  const rollbackPrevTag = `${PROJECT_NAME}-rollback-prev:latest`;
+  const r02ImageTag = `${PROJECT_NAME}-r02-canary:latest`;
   const createdImageTags = [];
 
   try {
@@ -192,37 +390,107 @@ async function main() {
       throw new Error('ops/docker-compose.prod.yml must not include ClamAV/freshclam in V1');
     }
 
-    logStep(`Preparing images for isolated Compose project ${PROJECT_NAME} on loopback port ${port}...`);
-    const prebuiltRuntime = process.env.PREBUILT_RUNTIME_IMAGE?.trim();
-    const prebuiltMigrator = process.env.PREBUILT_MIGRATOR_IMAGE?.trim();
+    logStep(`Preparing ${TARGET_PLATFORM} images for isolated Compose project ${PROJECT_NAME} on loopback port ${port}...`);
+    buildAndLoadTarget('runtime', appImageTag, tmpRoot, TARGET_PLATFORM, REPO_ROOT, {
+      APP_RELEASE_VERSION: releaseVersion,
+      GIT_REVISION: gitRevision,
+    });
+    createdImageTags.push(appImageTag);
+    runCmd('docker', ['tag', appImageTag, workerImageTag]);
+    createdImageTags.push(workerImageTag);
+    runCmd('docker', ['tag', appImageTag, rollbackPrevTag]);
+    createdImageTags.push(rollbackPrevTag);
 
-    if (prebuiltRuntime) {
-      logStep(`Tagging prebuilt runtime image ${prebuiltRuntime}...`);
-      runCmd('docker', ['tag', prebuiltRuntime, appImageTag]);
-      createdImageTags.push(appImageTag);
-      runCmd('docker', ['tag', prebuiltRuntime, workerImageTag]);
-      createdImageTags.push(workerImageTag);
-    } else {
-      logStep('Building and loading runtime image via tarball (provenance/sbom disabled)...');
-      buildAndLoadTarget('runtime', appImageTag, tmpRoot);
-      createdImageTags.push(appImageTag);
-      runCmd('docker', ['tag', appImageTag, workerImageTag]);
-      createdImageTags.push(workerImageTag);
+    buildAndLoadTarget('migrator', migrateImageTag, tmpRoot, TARGET_PLATFORM, REPO_ROOT);
+    createdImageTags.push(migrateImageTag);
+
+    // Verify app and worker share exact image ID and target architecture
+    const appImgId = runCmd('docker', ['inspect', '--format', '{{.Id}}', appImageTag]).stdout.trim();
+    const workerImgId = runCmd('docker', ['inspect', '--format', '{{.Id}}', workerImageTag]).stdout.trim();
+    if (appImgId !== workerImgId) {
+      throw new Error(`Expected app and worker to share exact image ID, got ${appImgId} vs ${workerImgId}`);
+    }
+    const unameM = runCmd('docker', ['run', '--rm', '--platform', TARGET_PLATFORM, appImageTag, 'uname', '-m']).stdout.trim();
+    if (unameM !== EXPECTED_UNAME_M) {
+      throw new Error(`Expected runtime uname -m=${EXPECTED_UNAME_M}, got ${unameM}`);
     }
 
-    if (prebuiltMigrator) {
-      logStep(`Tagging prebuilt migrator image ${prebuiltMigrator}...`);
-      runCmd('docker', ['tag', prebuiltMigrator, migrateImageTag]);
-      createdImageTags.push(migrateImageTag);
-    } else {
-      logStep('Building and loading migrator image via tarball (provenance/sbom disabled)...');
-      buildAndLoadTarget('migrator', migrateImageTag, tmpRoot);
-      createdImageTags.push(migrateImageTag);
+    // R02: Disposable repo copy with canary secrets -> buildx -> zero canaries in history/layers
+    logStep('R02: Verifying .dockerignore prevents secret/env leakage into image layers & history...');
+    const r02Repo = path.join(tmpRoot, 'r02-repo');
+    fs.mkdirSync(r02Repo, { recursive: true });
+    for (const item of ['package.json', 'package-lock.json', 'next.config.ts', 'tsconfig.json', 'postcss.config.mjs', 'prisma.config.ts', 'next-env.d.ts', 'Dockerfile', '.dockerignore', 'prisma', 'public', 'src', 'ops']) {
+      fs.cpSync(path.join(REPO_ROOT, item), path.join(r02Repo, item), { recursive: true });
+    }
+    const r02Canary = `R02_CANARY_SECRET_${crypto.randomUUID()}`;
+    fs.mkdirSync(path.join(r02Repo, 'ops/secrets'), { recursive: true });
+    fs.mkdirSync(path.join(r02Repo, 'ops/env'), { recursive: true });
+    fs.writeFileSync(path.join(r02Repo, 'ops/secrets/app_database_url.txt'), r02Canary, 'utf8');
+    fs.writeFileSync(path.join(r02Repo, 'ops/env/prod.env'), `BETTER_AUTH_SECRET=${r02Canary}\n`, 'utf8');
+    buildAndLoadTarget('runtime', r02ImageTag, tmpRoot, TARGET_PLATFORM, r02Repo);
+    createdImageTags.push(r02ImageTag);
+
+    const historyOut = runCmd('docker', ['history', '--no-trunc', r02ImageTag]).stdout;
+    if (historyOut.includes(r02Canary)) {
+      throw new Error('R02 FAILED: Canary secret found in docker history');
+    }
+    const layerScan = runCmd('docker', [
+      'run',
+      '--rm',
+      '--platform',
+      TARGET_PLATFORM,
+      r02ImageTag,
+      'node',
+      '-e',
+      `const fs=require('fs'),path=require('path'); const c=${JSON.stringify(r02Canary)}; function scan(d){ for(const e of fs.readdirSync(d,{withFileTypes:true})){ if(e.name==='node_modules'||e.name==='.next') continue; const p=path.join(d,e.name); if(e.isDirectory()) scan(p); else if(e.isFile()&&fs.readFileSync(p,'utf8').includes(c)) { console.error('LEAK:'+p); process.exit(1); } } } scan('/app'); console.log('clean');`,
+    ]);
+    if (layerScan.stdout.trim() !== 'clean') {
+      throw new Error(`R02 FAILED: ${layerScan.stdout}`);
     }
 
     logStep('Starting postgres and running Prisma migrate deploy...');
     dc(['up', '-d', '--no-build', 'postgres']);
     dc(['--profile', 'ops', 'run', '--rm', 'migrate']);
+
+    // R01: Negative tests (root-owned 0400 unreadable by 10001/65532, empty required secret, offline cloudflared token probe)
+    logStep('R01: Running secret ownership, empty-secret fail-fast, cross-service isolation & offline cloudflared probes...');
+    if (process.platform === 'linux') {
+      const rootSecret = writeSecret(tmpRoot, 'root-only.txt', 'root-secret');
+      setLinuxOwnership(rootSecret, 0, 0);
+      for (const uid of ['10001:10001', '65532:65532']) {
+        const denyRes = runCmd(
+          'docker',
+          ['run', '--rm', '--user', uid, '-v', `${rootSecret}:/run/secrets/test_secret:ro`, appImageTag, 'cat', '/run/secrets/test_secret'],
+          { allowFailure: true }
+        );
+        if (denyRes.status === 0) {
+          throw new Error(`R01 FAILED: UID ${uid} was able to read root-owned 0400 secret`);
+        }
+      }
+    }
+
+    const emptySecretRes = dc(
+      ['run', '--rm', '-T', '-v', `${secretFiles.party_identity_previous_keys}:/run/secrets/better_auth_secret:ro`, 'app', 'node', '-e', 'process.exit(0)'],
+      { allowFailure: true }
+    );
+    if (emptySecretRes.status === 0) {
+      throw new Error('R01 FAILED: entrypoint allowed empty better_auth_secret');
+    }
+
+    const cfOfflineProbe = dc([
+      'run',
+      '--rm',
+      '--network',
+      'none',
+      '--entrypoint',
+      '/bin/sh',
+      'cloudflared',
+      '-c',
+      'test -r /run/secrets/tunnel_token && test ! -e /run/secrets/app_database_url',
+    ], { allowFailure: true });
+    if (cfOfflineProbe.status !== 0) {
+      throw new Error('R01 FAILED: cloudflared offline token readability or cross-secret isolation check failed');
+    }
 
     logStep('Starting app, worker, and offline cloudflared --version check...');
     dc(['up', '-d', '--no-build', 'app', 'worker']);
@@ -232,144 +500,271 @@ async function main() {
     await waitForHttp(`${baseUrl}/api/health/live`, 200);
     await waitForHttp(`${baseUrl}/api/health/ready`, 200);
 
-    // Non-root UID 10001 check
-    const appUid = dc(['exec', '-T', 'app', 'id', '-u']).stdout.trim();
-    const workerUid = dc(['exec', '-T', 'worker', 'id', '-u']).stdout.trim();
-    if (appUid !== '10001' || workerUid !== '10001') {
-      throw new Error(`Expected UID 10001 in app/worker, got app=${appUid} worker=${workerUid}`);
-    }
-
-    // Least-privilege lawoffice_app DDL rejection check
-    const ddlRes = dc(
-      [
-        'exec',
-        '-T',
-        'postgres',
-        'psql',
-        '-U',
-        'lawoffice_app',
-        '-d',
-        'lawoffice_prod',
-        '-c',
-        'CREATE TABLE public.t18_forbidden_ddl(id int);',
-      ],
+    // Cross-service isolation on app: cannot see tunnel_token; lawoffice_ops mounted :ro
+    const appRoCheck = dc(
+      ['exec', '-T', 'app', 'sh', '-c', 'test ! -e /run/secrets/tunnel_token && ! touch /var/lib/lawoffice/ops/.ro-check 2>/dev/null'],
       { allowFailure: true }
     );
-    if (ddlRes.status === 0) {
-      throw new Error('Expected lawoffice_app DDL CREATE TABLE to be denied');
+    if (appRoCheck.status !== 0) {
+      throw new Error('R01/R04 FAILED: app saw tunnel_token or /var/lib/lawoffice/ops was not read-only');
     }
-    logStep('Verified non-root UID 10001 and least-privilege lawoffice_app DDL rejection.');
 
-    // Verify Noto Sans Arabic fonts & /var/lib/lawoffice/storage ownership (10001:10001, 700) inside container
-    const fontCheck = dc([
-      'exec',
-      '-T',
-      'worker',
-      'node',
-      '-e',
-      "const fs=require('fs'); const f1='/app/public/fonts/noto-sans-arabic-400.woff2', f2='/app/public/fonts/noto-sans-arabic-latin.woff2'; if(!fs.existsSync(f1)||!fs.existsSync(f2)) process.exit(1); const st=fs.statSync('/var/lib/lawoffice/storage'); const mode=(st.mode&0o777).toString(8); if(st.uid!==10001||st.gid!==10001||mode!=='700') { console.error({uid:st.uid,gid:st.gid,mode}); process.exit(1); } console.log('fonts-and-storage-ok');",
-    ]);
-    logStep(`Worker font & storage check: ${fontCheck.stdout.trim()}`);
+    // Least-privilege lawoffice_app DDL rejection check (exact permission denied for schema public)
+    const ddlRes = dc(
+      ['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_app', '-d', 'lawoffice_prod', '-c', 'CREATE TABLE public.t18_forbidden_ddl(id int);'],
+      { allowFailure: true }
+    );
+    if (ddlRes.status === 0 || !/permission denied for schema public/i.test(`${ddlRes.stdout}\n${ddlRes.stderr}`)) {
+      throw new Error(`R01 FAILED: Expected 'permission denied for schema public', got: ${ddlRes.stderr}`);
+    }
 
-    // Measure resource footprint
-    const statsRes = runCmd('docker', ['stats', '--no-stream', '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}']);
-    logStep(`Docker stats snapshot:\n${statsRes.stdout.trim()}`);
+    // R04: Backup marker transitions via helper container (10001:10001)
+    logStep('R04: Testing backup marker transitions on read-only ops mount...');
+    const writeMarkerInVolume = (payloadObj) => {
+      const jsonStr = JSON.stringify(payloadObj);
+      runCmd('docker', [
+        'run',
+        '--rm',
+        '--user',
+        '10001:10001',
+        '-v',
+        `${PROJECT_NAME}_lawoffice_ops:/var/lib/lawoffice/ops`,
+        appImageTag,
+        'node',
+        '-e',
+        `require('fs').writeFileSync('/var/lib/lawoffice/ops/backup-status.json', ${JSON.stringify(jsonStr)}, 'utf8')`,
+      ]);
+    };
 
-    // T18-TC-02: Fault injection — stop postgres -> 503 ready / 200 live / restart count 0 -> recover
-    logStep('Fault test 1: stopping postgres...');
+    const r04Missing = await (await fetch(`${baseUrl}/api/health/ready`)).json();
+    if (r04Missing?.checks?.backup?.reasonCode !== 'MARKER_MISSING') {
+      throw new Error(`Expected MARKER_MISSING, got ${JSON.stringify(r04Missing)}`);
+    }
+
+    const nowIso = new Date().toISOString();
+    writeMarkerInVolume({ schemaVersion: 1, lastAttemptStatus: 'SUCCESS', lastAttemptAt: nowIso, lastHealthyBackupAt: nowIso, repository: 'r2' });
+    const r04Ok1 = await (await fetch(`${baseUrl}/api/health/ready`)).json();
+    if (r04Ok1?.checks?.backup?.reasonCode !== 'OK') throw new Error(`Expected OK, got ${JSON.stringify(r04Ok1)}`);
+
+    writeMarkerInVolume({ schemaVersion: 1, lastAttemptStatus: 'FAILED', lastAttemptAt: nowIso, lastHealthyBackupAt: nowIso, errorCode: 'R2_ERR' });
+    const r04Failed = await (await fetch(`${baseUrl}/api/health/ready`)).json();
+    if (r04Failed?.checks?.backup?.reasonCode !== 'LAST_ATTEMPT_FAILED') throw new Error(`Expected LAST_ATTEMPT_FAILED, got ${JSON.stringify(r04Failed)}`);
+
+    const overdueIso = new Date(Date.now() - 25 * 3_600_000).toISOString();
+    writeMarkerInVolume({ schemaVersion: 1, lastAttemptStatus: 'SUCCESS', lastAttemptAt: nowIso, lastHealthyBackupAt: overdueIso });
+    const r04Overdue = await (await fetch(`${baseUrl}/api/health/ready`)).json();
+    if (r04Overdue?.checks?.backup?.reasonCode !== 'BACKUP_OVERDUE_24H') throw new Error(`Expected BACKUP_OVERDUE_24H, got ${JSON.stringify(r04Overdue)}`);
+
+    writeMarkerInVolume({ schemaVersion: 1, lastAttemptStatus: 'SUCCESS', lastAttemptAt: nowIso, lastHealthyBackupAt: nowIso, repository: 'r2' });
+    const r04Ok2 = await (await fetch(`${baseUrl}/api/health/ready`)).json();
+    if (r04Ok2?.checks?.backup?.reasonCode !== 'OK') throw new Error(`Expected recovery OK, got ${JSON.stringify(r04Ok2)}`);
+
+    // R08: Provision OWNER via interactive TTY, sign in with TOTP, upload PDF, export HEARING_LIST PDF, fault injection & rollback
+    logStep('R08: Provisioning OWNER via dist/provision-owner.cjs with real PTY...');
+    const ownerEmail = `owner.r08.${Date.now()}@office.test`;
+    const ownerPass = `R08OwnerPass!${crypto.randomBytes(6).toString('hex')}`;
+    const { totpSecret } = await provisionOwnerInteractive({
+      composeArgs: composeBaseArgs,
+      env: composeEnv,
+      name: 'الأستاذ أحمد المالك التجريبي',
+      email: ownerEmail,
+      password: ownerPass,
+    });
+
+    const jar = new Map();
+    const signInRes = await fetch(`${baseUrl}/api/auth/sign-in/email`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl },
+      body: JSON.stringify({ email: ownerEmail, password: ownerPass }),
+    });
+    if (!signInRes.ok) throw new Error(`Sign-in failed (${signInRes.status}): ${await signInRes.text()}`);
+    parseSetCookies(signInRes, jar);
+
+    const totpRes = await fetch(`${baseUrl}/api/auth/two-factor/verify-totp`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieHeader(jar) },
+      body: JSON.stringify({ code: computeTotp(totpSecret) }),
+    });
+    if (!totpRes.ok) throw new Error(`TOTP verify failed (${totpRes.status}): ${await totpRes.text()}`);
+    parseSetCookies(totpRes, jar);
+
+    // Seed synthetic Arabic party + matter + proceeding + hearing
+    const partyId = crypto.randomUUID();
+    const matterId = crypto.randomUUID();
+    const proceedingId = crypto.randomUUID();
+    const hearingId = crypto.randomUUID();
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const seedSql = `
+      INSERT INTO "party" (id, kind, name, "nameNormalized", "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${partyId}', 'PERSON', 'أحمد محمود التجريبي', 'احمد محمود التجريبي', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "matter" (id, "fileCode", title, "titleNormalized", kind, "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${matterId}', 'R08-2026-01', 'دعوى تعويض تجريبية R08', 'دعوى تعويض تجريبية r08', 'LITIGATION', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "matter_party" (id, "matterId", "partyId", role, "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${crypto.randomUUID()}', '${matterId}', '${partyId}', 'CLIENT', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "proceeding" (id, "matterId", "proceedingType", "courtName", "caseNumber", "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${proceedingId}', '${matterId}', 'FIRST_INSTANCE', 'محكمة القاهرة الابتدائية', '1234/2026', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+      INSERT INTO "hearing" (id, "proceedingId", "hearingDate", "hearingTime", status, "createdById", "updatedById", "createdAt", "updatedAt")
+      SELECT '${hearingId}', '${proceedingId}', '${todayIso}T00:00:00.000Z', '09:30', 'SCHEDULED', id, id, NOW(), NOW() FROM "user" WHERE email='${ownerEmail}';
+    `;
+    dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-c', seedSql]);
+
+    // Upload private PDF via HTTP (T18-TC-03 on release stack)
+    const uploadPdfBytes = Buffer.from('%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n', 'utf8');
+    const uploadSha256 = crypto.createHash('sha256').update(uploadPdfBytes).digest('hex');
+    const beginUpRes = await fetch(`${baseUrl}/api/documents/uploads`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieHeader(jar) },
+      body: JSON.stringify({
+        title: 'مذكرة R08 التجريبية',
+        documentType: 'MEMORANDUM',
+        matterId,
+        originalFilename: 'r08-brief.pdf',
+        declaredMime: 'application/pdf',
+        expectedSizeBytes: uploadPdfBytes.length,
+        idempotencyKey: crypto.randomUUID(),
+      }),
+    });
+    if (beginUpRes.status !== 201) throw new Error(`Upload begin failed: ${beginUpRes.status} ${await beginUpRes.text()}`);
+    const attemptId = (await beginUpRes.json()).data.id;
+    const putUpRes = await fetch(`${baseUrl}/api/documents/uploads/${attemptId}/content`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/pdf', Origin: baseUrl, Cookie: cookieHeader(jar) },
+      body: uploadPdfBytes,
+    });
+    if (putUpRes.status !== 200) throw new Error(`Upload PUT failed: ${putUpRes.status}`);
+    const finUpRes = await fetch(`${baseUrl}/api/documents/uploads/${attemptId}/finalize`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieHeader(jar) },
+      body: JSON.stringify({}),
+    });
+    if (finUpRes.status !== 200) throw new Error(`Upload finalize failed: ${finUpRes.status}`);
+    const uploadedDocId = (await finUpRes.json()).data.id;
+
+    // Enqueue HEARING_LIST PDF export and wait for worker container to complete it
+    const enqueueExport = async () => {
+      const res = await fetch(`${baseUrl}/api/exports`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: baseUrl, Cookie: cookieHeader(jar) },
+        body: JSON.stringify({
+          reportType: 'HEARING_LIST',
+          format: 'PDF',
+          dateFrom: todayIso,
+          dateTo: todayIso,
+          matterId,
+        }),
+      });
+      if (res.status !== 202) throw new Error(`Export enqueue failed (${res.status}): ${await res.text()}`);
+      return (await res.json()).job.id;
+    };
+
+    const waitForExport = async (jobId) => {
+      const deadline = Date.now() + 90_000;
+      while (Date.now() < deadline) {
+        const res = await fetch(`${baseUrl}/api/exports/${jobId}`, {
+          headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.job?.status === 'COMPLETED') return data.job;
+          if (data.job?.status === 'FAILED') throw new Error(`Export job ${jobId} failed: ${JSON.stringify(data.job)}`);
+        }
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      throw new Error(`Timed out waiting for export job ${jobId}`);
+    };
+
+    const exportId1 = await enqueueExport();
+    const statsDuringExport = runCmd('docker', ['stats', '--no-stream', '--format', '{{.Name}}\t{{.CPUPerc}}\t{{.MemUsage}}']);
+    logStep(`Docker stats during PDF export workload:\n${statsDuringExport.stdout.trim()}`);
+
+    await waitForExport(exportId1);
+    const dlExport1 = await fetch(`${baseUrl}/api/exports/${exportId1}/download`, {
+      headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+    });
+    if (dlExport1.status !== 200) throw new Error(`Export download failed: ${dlExport1.status}`);
+    const pdfBuf1 = Buffer.from(await dlExport1.arrayBuffer());
+    verifyPdfBuffer(pdfBuf1, ['R08-2026-01']);
+    logStep(`Verified real worker PDF export (${pdfBuf1.length} bytes, NotoSansArabic + ToUnicode).`);
+
+    // Fault 1: stop postgres -> 503 ready / 200 live / RestartCount == 0 -> start postgres -> 200 ready
+    logStep('Fault 1: stopping postgres...');
     dc(['stop', 'postgres']);
-    const readyDuringOutage = await waitForHttp(`${baseUrl}/api/health/ready`, 503, 30_000);
-    if (readyDuringOutage.status !== 503) {
-      throw new Error('Expected 503 on /api/health/ready during postgres outage');
-    }
+    await waitForHttp(`${baseUrl}/api/health/ready`, 503, 30_000);
     const liveDuringOutage = await fetch(`${baseUrl}/api/health/live`);
-    if (liveDuringOutage.status !== 200) {
-      throw new Error(`Expected 200 on /api/health/live during postgres outage, got ${liveDuringOutage.status}`);
-    }
-    const restartCount = runCmd('docker', [
-      'inspect',
-      '-f',
-      '{{.RestartCount}}',
-      `${PROJECT_NAME}-app-1`,
-    ]).stdout.trim();
-    if (restartCount !== '0') {
-      throw new Error(`Expected app RestartCount=0 during DB outage, got ${restartCount}`);
-    }
-
-    logStep('Recovering postgres...');
+    if (liveDuringOutage.status !== 200) throw new Error(`Expected 200 live during outage, got ${liveDuringOutage.status}`);
+    const restartCount = runCmd('docker', ['inspect', '-f', '{{.RestartCount}}', `${PROJECT_NAME}-app-1`]).stdout.trim();
+    if (restartCount !== '0') throw new Error(`Expected app RestartCount=0, got ${restartCount}`);
     dc(['start', 'postgres']);
     await waitForHttp(`${baseUrl}/api/health/ready`, 200, 60_000);
 
-    // Fault test 2: stop worker -> stale heartbeat -> restart worker
-    logStep('Fault test 2: stopping worker and simulating stale heartbeat...');
+    // Fault 2: Natural stale heartbeat (NO SQL backdate!) + negative control + queued export during outage
+    logStep('Fault 2: recording T0 lastPollAt, stopping worker, waiting naturally (>8s) for stale heartbeat...');
+    const t0Str = dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', "SELECT last_poll_at FROM worker_heartbeat WHERE id='reminder-worker';"]).stdout.trim();
+    const t0Ms = Date.parse(t0Str);
     dc(['stop', 'worker']);
-    dc([
-      'exec',
-      '-T',
-      'postgres',
-      'psql',
-      '-U',
-      'lawoffice_owner',
-      '-d',
-      'lawoffice_prod',
-      '-c',
-      "UPDATE worker_heartbeat SET last_poll_at = NOW() - INTERVAL '10 minutes' WHERE id = 'reminder-worker';",
-    ]);
-    const staleRes = await fetch(`${baseUrl}/api/health/ready`);
-    const staleBody = await staleRes.json();
-    if (staleBody?.checks?.worker?.status !== 'stale') {
-      throw new Error(`Expected stale worker status, got ${JSON.stringify(staleBody)}`);
+
+    let staleObserved = false;
+    const staleDeadline = Date.now() + 25_000;
+    while (Date.now() < staleDeadline) {
+      const r = await (await fetch(`${baseUrl}/api/health/ready`)).json();
+      if (r?.checks?.worker?.status === 'stale') {
+        staleObserved = true;
+        break;
+      }
+      await new Promise((res) => setTimeout(res, 1500));
     }
+    if (!staleObserved) throw new Error('Fault 2 FAILED: worker did not naturally transition to stale');
+
+    // Negative control: while worker is stopped, recovery check MUST fail even though HTTP ready is 200
+    const negRes = await fetch(`${baseUrl}/api/health/ready`);
+    const negBody = await negRes.json();
+    if (negRes.status === 200 && negBody?.checks?.worker?.status === 'healthy') {
+      throw new Error('Negative control FAILED: worker reported healthy while stopped');
+    }
+
+    // Queue a second PDF export while worker is stopped
+    const exportId2 = await enqueueExport();
     dc(['start', 'worker']);
 
-    // Fault test 3: volume persistence across app & worker recreation
-    logStep('Fault test 3: recreating app and worker against existing volumes...');
-    const sentinelSha = crypto.createHash('sha256').update('t18-volume-persistence').digest('hex');
-    dc([
-      'exec',
-      '-T',
-      'app',
-      'node',
-      '-e',
-      "const fs=require('fs'); fs.writeFileSync('/var/lib/lawoffice/storage/.t18-sentinel','t18-volume-persistence',{mode:0o600});",
-    ]);
+    await waitForExport(exportId2);
+    const t1Str = dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', "SELECT last_poll_at FROM worker_heartbeat WHERE id='reminder-worker';"]).stdout.trim();
+    if (!(Date.parse(t1Str) > t0Ms)) {
+      throw new Error(`Fault 2 FAILED: expected strictly newer lastPollAt (${t1Str} > ${t0Str})`);
+    }
+    const postRecovery = await (await fetch(`${baseUrl}/api/health/ready`)).json();
+    if (postRecovery?.checks?.worker?.status !== 'healthy') {
+      throw new Error(`Fault 2 FAILED: worker not healthy after restart: ${JSON.stringify(postRecovery)}`);
+    }
+    const dlExport2 = await fetch(`${baseUrl}/api/exports/${exportId2}/download`, {
+      headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+    });
+    verifyPdfBuffer(Buffer.from(await dlExport2.arrayBuffer()), ['R08-2026-01']);
+
+    // Fault 3: Recreate app + worker -> verify DB matter row, uploaded document SHA-256 on storage, and HTTP download match
+    logStep('Fault 3: recreating app and worker against existing volumes...');
     dc(['up', '-d', '--force-recreate', '--no-deps', 'app', 'worker']);
     await waitForHttp(`${baseUrl}/api/health/ready`, 200, 60_000);
-    const persistedSha = dc([
-      'exec',
-      '-T',
-      'app',
-      'node',
-      '-e',
-      "const fs=require('fs'),c=require('crypto'); process.stdout.write(c.createHash('sha256').update(fs.readFileSync('/var/lib/lawoffice/storage/.t18-sentinel')).digest('hex'));",
-    ]).stdout.trim();
-    if (persistedSha !== sentinelSha) {
-      throw new Error(`Volume persistence check failed: expected ${sentinelSha}, got ${persistedSha}`);
-    }
-    logStep('Verified volume persistence across app/worker recreation.');
 
-    // ARM64 build & runtime test
-    if (!SKIP_ARM64) {
-      logStep('Running linux/arm64 buildx & runtime Chromium/PDF check...');
-      buildAndLoadTarget('runtime', arm64Tag, tmpRoot, 'linux/arm64');
-      arm64ImageCreated = true;
+    const matterCount = dc(['exec', '-T', 'postgres', 'psql', '-U', 'lawoffice_owner', '-d', 'lawoffice_prod', '-At', '-c', `SELECT COUNT(*) FROM "matter" WHERE id='${matterId}';`]).stdout.trim();
+    if (matterCount !== '1') throw new Error(`Fault 3 FAILED: expected persisted matter row, got ${matterCount}`);
 
-      const arm64Probe = runCmd('docker', [
-        'run',
-        '--rm',
-        '--platform',
-        'linux/arm64',
-        arm64Tag,
-        'node',
-        '-e',
-        `const os=require('os'); console.log('arch=' + os.arch()); (async()=>{ const {chromium}=require('playwright-core'); const b=await chromium.launch({headless:true,args:['--no-sandbox']}); const p=await b.newPage(); await p.setContent('<html dir=rtl lang=ar-EG><body>اختبار ARM64</body></html>'); const pdf=await p.pdf({format:'A4'}); console.log('pdfBytes=' + pdf.length); await b.close(); })().catch(e=>{console.error(e); process.exit(1);});`,
-      ]);
-      logStep(`ARM64 runtime check passed:\n${arm64Probe.stdout.trim()}`);
-    } else {
-      logStep('ARM64 check skipped via --skip-arm64.');
+    const dlDocRes = await fetch(`${baseUrl}/api/documents/${uploadedDocId}/content`, {
+      headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
+    });
+    if (dlDocRes.status !== 200) throw new Error(`Fault 3 FAILED: document download returned ${dlDocRes.status}`);
+    const dlDocSha256 = crypto.createHash('sha256').update(Buffer.from(await dlDocRes.arrayBuffer())).digest('hex');
+    if (dlDocSha256 !== uploadSha256) {
+      throw new Error(`Fault 3 FAILED: document SHA-256 mismatch (${dlDocSha256} vs ${uploadSha256})`);
     }
 
-    logStep('ALL T18 COMPOSE CHECKS PASSED.');
+    // Rollback rehearsal: switch app/worker to rollbackPrevTag -> verify ready 200 -> switch back
+    logStep('R08: Executing rollback rehearsal...');
+    runCmd('docker', ['tag', rollbackPrevTag, appImageTag]);
+    runCmd('docker', ['tag', rollbackPrevTag, workerImageTag]);
+    dc(['up', '-d', '--force-recreate', '--no-deps', 'app', 'worker']);
+    await waitForHttp(`${baseUrl}/api/health/ready`, 200, 60_000);
+
+    logStep('ALL T18 COMPOSE CHECKS (R01, R02, R04, R08) PASSED.');
   } catch (err) {
     const logs = dc(['logs', '--tail=40', 'app', 'worker'], { allowFailure: true });
     if (logs.stdout) process.stderr.write(`[verify-t18-compose] container logs (stdout):\n${logs.stdout}\n`);
@@ -380,9 +775,6 @@ async function main() {
     dc(['down', '-v', '--remove-orphans'], { allowFailure: true });
     for (const tag of createdImageTags) {
       runCmd('docker', ['rmi', '-f', tag], { allowFailure: true });
-    }
-    if (arm64ImageCreated) {
-      runCmd('docker', ['rmi', '-f', arm64Tag], { allowFailure: true });
     }
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

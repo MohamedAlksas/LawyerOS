@@ -349,4 +349,231 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
     await revokeAllSessionsForUser(owner.id);
     expect((await page.request.get(`/api/documents/${createdDocumentId}/content`)).status()).toBe(401);
   });
+
+  test('T18-R03: /settings/operations SSR HTML & post-refresh DOM render localized Arabic error + closed lastErrorCode for OWNER & MAINTAINER with zero canaries', async ({
+    page,
+  }) => {
+    const prisma = getPrismaClient();
+    const now = new Date();
+    const caseCanary = 'CASE-CANARY-18';
+    const arabicClientCanary = 'أحمد محمود القصاص التجريبي';
+    const pathCanary = '/var/lib/lawoffice/storage/client folder/confidential brief name.pdf';
+    const bearerCanary = 'Bearer sk_e2e_canary_secret_4455';
+    const urlCanary = 'https://user:e2epass@internal.office.local/doc?token=xyz';
+    const rawError = `ECONNREFUSED ${urlCanary} ${caseCanary} ${arabicClientCanary} ${pathCanary} ${bearerCanary}`;
+
+    const previousHeartbeat = await prisma.workerHeartbeat.findUnique({ where: { id: 'reminder-worker' } });
+    await prisma.workerHeartbeat.upsert({
+      where: { id: 'reminder-worker' },
+      create: {
+        id: 'reminder-worker',
+        workerId: 't18-e2e-r03-worker',
+        lastPollAt: now,
+        lastSuccessAt: new Date(now.getTime() - 20_000),
+        lastErrorAt: now,
+        lastError: rawError,
+        restoreMode: false,
+      },
+      update: {
+        workerId: 't18-e2e-r03-worker',
+        lastPollAt: now,
+        lastSuccessAt: new Date(now.getTime() - 20_000),
+        lastErrorAt: now,
+        lastError: rawError,
+        restoreMode: false,
+      },
+    });
+
+    try {
+      const assertNoCanaries = (text: string) => {
+        expect(text).not.toContain(caseCanary);
+        expect(text).not.toContain(arabicClientCanary);
+        expect(text).not.toContain(pathCanary);
+        expect(text).not.toContain(bearerCanary);
+        expect(text).not.toContain(urlCanary);
+        expect(text).not.toContain('e2epass');
+      };
+
+      // 1. OWNER: SSR HTML + post-refresh DOM
+      await signInWithTotp(page, owner);
+      const ownerSsrRes = await page.request.get('/settings/operations');
+      expect(ownerSsrRes.status()).toBe(200);
+      expect(ownerSsrRes.headers()['cache-control'] ?? '').toContain('no-store');
+      const ownerSsrHtml = await ownerSsrRes.text();
+      expect(ownerSsrHtml).toContain('DATABASE_UNAVAILABLE');
+      expect(ownerSsrHtml).toContain('تعذر الاتصال بقاعدة البيانات أثناء تنفيذ دورة عامل الخلفية.');
+      assertNoCanaries(ownerSsrHtml);
+
+      await page.goto('/settings/operations');
+      const refreshBtn = page.getByTestId('ops-refresh-button');
+      const statusRespPromise = page.waitForResponse(
+        (res) => res.url().includes('/api/operations/status') && res.request().method() === 'GET'
+      );
+      await refreshBtn.click();
+      const statusResp = await statusRespPromise;
+      const statusText = await statusResp.text();
+      assertNoCanaries(statusText);
+
+      await expect(page.getByTestId('ops-worker-error-code')).toHaveText('DATABASE_UNAVAILABLE');
+      await expect(page.getByTestId('ops-worker-error-box')).toContainText(
+        'تعذر الاتصال بقاعدة البيانات أثناء تنفيذ دورة عامل الخلفية.'
+      );
+      assertNoCanaries(await page.content());
+      const ownerStorage = await snapshotStorage(page);
+      assertNoCanaries(JSON.stringify(ownerStorage));
+
+      // Sign out OWNER and verify MAINTAINER sees the same sanitized error
+      await page.context().clearCookies();
+      await page.goto('/login');
+      await page.locator('#email').fill(maintainer.email);
+      await page.locator('#password').fill(maintainer.password);
+      await page.locator('button[type="submit"]').click();
+      await expect(page).not.toHaveURL(/\/login/);
+
+      const maintSsrRes = await page.request.get('/settings/operations');
+      expect(maintSsrRes.status()).toBe(200);
+      const maintSsrHtml = await maintSsrRes.text();
+      expect(maintSsrHtml).toContain('DATABASE_UNAVAILABLE');
+      assertNoCanaries(maintSsrHtml);
+
+      await page.goto('/settings/operations');
+      await expect(page.getByTestId('ops-worker-error-code')).toHaveText('DATABASE_UNAVAILABLE');
+      await expect(page.getByTestId('ops-worker-error-box')).toContainText(
+        'تعذر الاتصال بقاعدة البيانات أثناء تنفيذ دورة عامل الخلفية.'
+      );
+      assertNoCanaries(await page.content());
+    } finally {
+      if (previousHeartbeat) {
+        await prisma.workerHeartbeat.update({
+          where: { id: 'reminder-worker' },
+          data: {
+            workerId: previousHeartbeat.workerId,
+            lastPollAt: previousHeartbeat.lastPollAt,
+            lastSuccessAt: previousHeartbeat.lastSuccessAt,
+            lastErrorAt: previousHeartbeat.lastErrorAt,
+            lastError: previousHeartbeat.lastError,
+            restoreMode: previousHeartbeat.restoreMode,
+          },
+        });
+      } else {
+        await prisma.workerHeartbeat.deleteMany({ where: { id: 'reminder-worker' } });
+      }
+    }
+  });
+
+  test('T18-R07: authenticated navigation across /imports, /settings/operations, document download, and logout enforces private no-store and zero confidential cache', async ({
+    page,
+  }) => {
+    const prisma = getPrismaClient();
+    const suffix = crypto.randomUUID().slice(0, 6);
+    const party = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `موكل كاش ${suffix}`,
+        nameNormalized: `موكل كاش ${suffix}`,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    createdPartyId = party.id;
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `R07-${suffix}`,
+        title: `قضية سرية ${suffix}`,
+        titleNormalized: `قضية سرية ${suffix}`,
+        kind: 'LITIGATION',
+        createdById: owner.id,
+        updatedById: owner.id,
+        parties: {
+          create: {
+            partyId: party.id,
+            role: 'CLIENT',
+            createdById: owner.id,
+            updatedById: owner.id,
+          },
+        },
+      },
+    });
+    createdMatterId = matter.id;
+
+    await signInWithTotp(page, owner);
+    const originHeader = new URL(page.url()).origin;
+    const pdfBytes = buildSyntheticPdf(`T18-R07 confidential ${suffix}`);
+
+    const beginRes = await page.request.post('/api/documents/uploads', {
+      headers: { Origin: originHeader },
+      data: {
+        title: `مستند سري ${suffix}`,
+        documentType: 'MEMORANDUM',
+        matterId: matter.id,
+        originalFilename: `r07-${suffix}.pdf`,
+        declaredMime: 'application/pdf',
+        expectedSizeBytes: pdfBytes.length,
+        idempotencyKey: crypto.randomUUID(),
+      },
+    });
+    expect(beginRes.status()).toBe(201);
+    const attemptId = (await beginRes.json()).data.id as string;
+
+    expect(
+      (
+        await page.request.put(`/api/documents/uploads/${attemptId}/content`, {
+          headers: { 'Content-Type': 'application/pdf', Origin: originHeader },
+          data: pdfBytes,
+        })
+      ).status()
+    ).toBe(200);
+
+    const finRes = await page.request.post(`/api/documents/uploads/${attemptId}/finalize`, {
+      headers: { Origin: originHeader },
+      data: {},
+    });
+    expect(finRes.status()).toBe(200);
+    createdDocumentId = (await finRes.json()).data.id as string;
+
+    // 1. /imports & /settings/operations Cache-Control: private, no-store
+    for (const route of ['/imports', '/settings/operations']) {
+      const resp = await page.goto(route);
+      expect(resp?.status()).toBe(200);
+      const cc = (resp?.headers()['cache-control'] ?? '').toLowerCase();
+      expect(cc).toContain('no-store');
+      expect(cc).toContain('private');
+    }
+
+    // 2. Document content download Cache-Control: private, no-store
+    const dlRes = await page.request.get(`/api/documents/${createdDocumentId}/content`);
+    expect(dlRes.status()).toBe(200);
+    const dlCc = (dlRes.headers()['cache-control'] ?? '').toLowerCase();
+    expect(dlCc).toContain('no-store');
+    expect(dlCc).toContain('private');
+
+    // 3. Logout & verify Cache Storage / localStorage / sessionStorage contain zero confidential data
+    await page.request.post('/api/auth/sign-out', { headers: { Origin: originHeader }, data: {} });
+    await page.goto('/login');
+
+    const storage = await snapshotStorage(page);
+    expect(JSON.stringify(storage.localStorage)).not.toContain(`مستند سري ${suffix}`);
+    expect(JSON.stringify(storage.sessionStorage)).not.toContain(`مستند سري ${suffix}`);
+
+    const cachedPaths = await page.evaluate(async () => {
+      if (!('caches' in window)) return [];
+      const names = await caches.keys();
+      const paths: string[] = [];
+      for (const name of names) {
+        const cache = await caches.open(name);
+        const reqs = await cache.keys();
+        for (const r of reqs) {
+          paths.push(new URL(r.url).pathname);
+        }
+      }
+      return paths;
+    });
+
+    for (const p of cachedPaths) {
+      expect(p).not.toBe('/imports');
+      expect(p).not.toBe('/settings/operations');
+      expect(p.startsWith('/api/')).toBe(false);
+    }
+  });
 });

@@ -4,6 +4,11 @@ import { getSanitizedReadinessSummary } from '@/modules/operations';
 
 export const dynamic = 'force-dynamic';
 
+const READY_HEADERS = {
+  'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+  'X-Content-Type-Options': 'nosniff',
+};
+
 export async function GET() {
   try {
     const readiness = await checkDatabaseReadiness(3000);
@@ -22,10 +27,7 @@ export async function GET() {
         },
         {
           status: 503,
-          headers: {
-            'Cache-Control': 'no-store, no-cache, must-revalidate',
-            'X-Content-Type-Options': 'nosniff',
-          },
+          headers: READY_HEADERS,
         }
       );
     }
@@ -47,6 +49,7 @@ export async function GET() {
             status: summary.worker.status,
             restoreMode: summary.worker.restoreMode,
             ageSeconds: summary.worker.ageSeconds,
+            lastErrorCode: summary.worker.lastErrorCode,
           },
           disk: {
             status: summary.disk.status,
@@ -61,10 +64,7 @@ export async function GET() {
       },
       {
         status: 200,
-        headers: {
-          'Cache-Control': 'private, no-store, no-cache, must-revalidate',
-          'X-Content-Type-Options': 'nosniff',
-        },
+        headers: READY_HEADERS,
       }
     );
   } catch (error: unknown) {
@@ -86,10 +86,7 @@ export async function GET() {
       },
       {
         status: 503,
-        headers: {
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
-          'X-Content-Type-Options': 'nosniff',
-        },
+        headers: READY_HEADERS,
       }
     );
   }

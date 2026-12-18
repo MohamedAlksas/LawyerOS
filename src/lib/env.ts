@@ -490,6 +490,10 @@ const baseEnvSchema = z.object({
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
     z.string().trim().min(1).optional()
   ),
+  LAWOFFICE_OPS_DIR: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().min(1).optional()
+  ),
   DISK_WARN_PERCENT: z.preprocess(
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
     z.coerce.number().int().min(1).max(98).default(75)
@@ -583,6 +587,22 @@ const baseEnvSchema = z.object({
         code: z.ZodIssueCode.custom,
         path: ['BACKUP_STATUS_MARKER_PATH'],
         message: 'BACKUP_STATUS_MARKER_PATH must not resolve inside public, .next, or src directories.',
+      });
+    }
+  }
+
+  if (env.LAWOFFICE_OPS_DIR !== undefined) {
+    if (env.LAWOFFICE_OPS_DIR.includes('\0')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['LAWOFFICE_OPS_DIR'],
+        message: 'LAWOFFICE_OPS_DIR must not contain null bytes.',
+      });
+    } else if (isPathInsideForbiddenAppDir(env.LAWOFFICE_OPS_DIR)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['LAWOFFICE_OPS_DIR'],
+        message: 'LAWOFFICE_OPS_DIR must not resolve inside public, .next, or src directories.',
       });
     }
   }
@@ -807,6 +827,35 @@ export function parseTrustedProxyIps(raw?: string): string[] {
     );
   }
   return entries;
+}
+
+export const CANONICAL_BACKUP_MARKER_FILENAME = 'backup-status.json';
+
+/**
+ * Resolves the backup status marker path from explicit marker path or LAWOFFICE_OPS_DIR.
+ * Precedence:
+ * 1) BACKUP_STATUS_MARKER_PATH (resolved)
+ * 2) <LAWOFFICE_OPS_DIR>/backup-status.json (resolved)
+ * 3) undefined (NOT_CONFIGURED)
+ */
+export function resolveBackupMarkerPath(
+  env: {
+    BACKUP_STATUS_MARKER_PATH?: string;
+    LAWOFFICE_OPS_DIR?: string;
+    [key: string]: unknown;
+  } = process.env
+): string | undefined {
+  const explicit = env.BACKUP_STATUS_MARKER_PATH?.trim();
+  if (explicit && explicit.length > 0) {
+    if (explicit.includes('\0')) return explicit;
+    return path.resolve(explicit);
+  }
+  const opsDir = env.LAWOFFICE_OPS_DIR?.trim();
+  if (opsDir && opsDir.length > 0) {
+    if (opsDir.includes('\0')) return opsDir;
+    return path.join(path.resolve(opsDir), CANONICAL_BACKUP_MARKER_FILENAME);
+  }
+  return undefined;
 }
 
 /**

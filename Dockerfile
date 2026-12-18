@@ -11,7 +11,10 @@ FROM base AS builder
 ENV NEXT_TELEMETRY_DISABLED=1 \
     NODE_OPTIONS="--max-old-space-size=2560"
 COPY --from=deps /app/node_modules ./node_modules
-COPY . .
+COPY package.json package-lock.json next.config.ts tsconfig.json postcss.config.mjs prisma.config.ts next-env.d.ts ./
+COPY prisma ./prisma
+COPY public ./public
+COPY src ./src
 RUN npx prisma generate \
   && npm run build \
   && mkdir -p dist \
@@ -54,13 +57,19 @@ RUN ./node_modules/.bin/playwright-core install --only-shell chromium \
   && chmod 0700 /var/lib/lawoffice/storage /var/lib/lawoffice/ops
 
 FROM chromium-base AS runtime
+ARG APP_RELEASE_VERSION=dev
+ARG GIT_REVISION=unknown
+LABEL org.opencontainers.image.title="LawOffice OS" \
+      org.opencontainers.image.version="${APP_RELEASE_VERSION}" \
+      org.opencontainers.image.revision="${GIT_REVISION}"
 ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     HOSTNAME=0.0.0.0 \
     PORT=3000 \
     TZ=UTC \
     HOME=/tmp \
-    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright \
+    APP_RELEASE_VERSION=${APP_RELEASE_VERSION}
 COPY --from=builder /app/.next ./.next
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/dist/worker.cjs ./dist/worker.cjs
