@@ -5,6 +5,14 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import {
+  buildCleanComposeEnv,
+  validateComposeConfig,
+} from './first-boot-helpers.mjs';
+import {
+  DEFAULT_BASELINE_MANIFEST,
+  resolveAndMaterializeBaseline,
+} from './release-baseline.mjs';
 import { verifyPdfContent } from './pdf-verify.mjs';
 import {
   assertDistinctReleaseArtifacts,
@@ -21,12 +29,14 @@ const PROD_COMPOSE = path.join(REPO_ROOT, 'ops/docker-compose.prod.yml');
 const TEST_COMPOSE = path.join(REPO_ROOT, 'ops/docker-compose.prod.local-test.yml');
 const ENV_EXAMPLE = path.join(REPO_ROOT, 'ops/env/prod.env.example');
 const RUNBOOK_PATH = path.join(REPO_ROOT, 'ops/runbooks/operations-upgrade-rollback.md');
-const DEFAULT_PRIOR_REF = '6aa090e6234fcf4ac8cb7775e8546c27591418ff';
 const PROJECT_NAME = `lawoffice-t18-verify-${process.pid}-${Date.now()}`;
 
 function parseCliArgs(argv) {
   if (argv.includes('--skip-arm64')) {
     throw new Error('--skip-arm64 is no longer supported; pass --platform=linux/amd64 or --platform=linux/arm64 explicitly.');
+  }
+  if (argv.some((a) => a === '--prior-ref' || a.startsWith('--prior-ref='))) {
+    throw new Error('--prior-ref is no longer supported; pass --prior-baseline=<manifest.json> or PRIOR_RELEASE_BASELINE instead.');
   }
   const flag = argv.find((a) => a.startsWith('--platform='));
   let platform;
@@ -40,16 +50,16 @@ function parseCliArgs(argv) {
     platform = value;
   }
 
-  const priorFlag = argv.find((a) => a.startsWith('--prior-ref='));
-  const priorRef =
-    (priorFlag ? priorFlag.slice('--prior-ref='.length).trim() : '') ||
-    process.env.PRIOR_RELEASE_REF?.trim() ||
-    DEFAULT_PRIOR_REF;
+  const baselineFlag = argv.find((a) => a.startsWith('--prior-baseline='));
+  const priorBaseline =
+    (baselineFlag ? baselineFlag.slice('--prior-baseline='.length).trim() : '') ||
+    process.env.PRIOR_RELEASE_BASELINE?.trim() ||
+    DEFAULT_BASELINE_MANIFEST;
 
-  return { platform, priorRef };
+  return { platform, priorBaseline };
 }
 
-const { platform: TARGET_PLATFORM, priorRef: PRIOR_RELEASE_REF } = parseCliArgs(process.argv.slice(2));
+const { platform: TARGET_PLATFORM, priorBaseline: PRIOR_RELEASE_BASELINE } = parseCliArgs(process.argv.slice(2));
 const EXPECTED_UNAME_M = TARGET_PLATFORM === 'linux/arm64' ? 'aarch64' : 'x86_64';
 
 function logStep(msg) {
@@ -400,58 +410,52 @@ async function main() {
   const envFile = path.join(tmpRoot, 'local-test.env');
   fs.writeFileSync(envFile, baseEnvLines.join('\n') + '\n', 'utf8');
 
-  const priorSha = runCmd('git', ['rev-parse', '--verify', `${PRIOR_RELEASE_REF}^{commit}`]).stdout.trim();
   const candSha = runCmd('git', ['rev-parse', 'HEAD']).stdout.trim();
-  if (priorSha === candSha) {
-    throw new Error(`R08 FAILED: priorSha (${priorSha}) equals candidateSha (${candSha}); cannot run distinct B->A->B transition`);
-  }
-  const diffCheck = runCmd('git', ['diff', '--quiet', priorSha, 'HEAD', '--', 'src/', 'ops/'], { allowFailure: true });
-  if (diffCheck.status === 0) {
-    throw new Error(`R08 FAILED: zero source delta between ${priorSha} and HEAD under src/ ops/`);
-  }
-
-  const priorShort = priorSha.slice(0, 7);
   const candShort = candSha.slice(0, 7);
-  const priorTreeHash = runCmd('git', ['rev-parse', `${priorSha}^{tree}`]).stdout.trim();
-  const candTreeHash = runCmd('git', ['rev-parse', 'HEAD^{tree}']).stdout.trim();
 
   const releaseASrcDir = path.join(tmpRoot, 'release-a-src');
-  fs.mkdirSync(releaseASrcDir, { recursive: true });
-  const releaseATar = path.join(tmpRoot, 'release-a.tar');
-  runCmd('git', ['archive', '--format=tar', '-o', releaseATar, priorSha]);
-  runCmd('tar', ['-xf', releaseATar, '-C', releaseASrcDir]);
+  const baselineInfo = resolveAndMaterializeBaseline({
+    repoRoot: REPO_ROOT,
+    manifestPath: PRIOR_RELEASE_BASELINE,
+    targetDir: releaseASrcDir,
+    candidateSha: candSha,
+  });
+  const baselineManifest = JSON.parse(fs.readFileSync(baselineInfo.manifestPath, 'utf8'));
+  const priorSha = baselineInfo.gitRevision;
+  const priorShort = priorSha.slice(0, 7);
 
   const releaseA = {
-    tag: `${PROJECT_NAME}-runtime:rel-a-${priorShort}`,
-    versionLabel: `rel-a-${priorShort}`,
+    tag: `${PROJECT_NAME}-runtime:${baselineInfo.versionLabel}`,
+    versionLabel: baselineInfo.versionLabel,
     gitRevision: priorSha,
-    sourceTreeHash: priorTreeHash,
+    sourceTreeHash: baselineInfo.sourceTreeHash,
     imageId: '',
   };
   const releaseB = {
     tag: `${PROJECT_NAME}-runtime:rel-b-${candShort}`,
     versionLabel: `rel-b-${candShort}`,
     gitRevision: candSha,
-    sourceTreeHash: candTreeHash,
+    sourceTreeHash: baselineInfo.candidateTreeHash,
     imageId: '',
   };
   const migrateImageTag = `${PROJECT_NAME}-migrator:rel-b-${candShort}`;
   const r02ImageTag = `${PROJECT_NAME}-r02-canary:latest`;
   const createdImageTags = [];
 
-  const composeEnv = {
-    ...process.env,
-    COMPOSE_BAKE: 'false',
-    LAWOFFICE_ENV_FILE: envFile,
-    LAWOFFICE_SECRETS_DIR: secretsDir,
-    LOCAL_TEST_SECRETS_DIR: secretsDir,
-    LOCAL_TEST_ENV_FILE: envFile,
-    LOCAL_TEST_APP_PORT: String(port),
-    LAWOFFICE_RUNTIME_IMAGE: releaseB.tag,
-    LAWOFFICE_MIGRATOR_IMAGE: migrateImageTag,
-    APP_RELEASE_VERSION: releaseB.versionLabel,
-    GIT_REVISION: releaseB.gitRevision,
-  };
+  const composeEnv = buildCleanComposeEnv({
+    runtimeImage: releaseB.tag,
+    migratorImage: migrateImageTag,
+    envFile,
+    secretsDir,
+    extraEnv: {
+      COMPOSE_BAKE: 'false',
+      LOCAL_TEST_SECRETS_DIR: secretsDir,
+      LOCAL_TEST_ENV_FILE: envFile,
+      LOCAL_TEST_APP_PORT: String(port),
+      APP_RELEASE_VERSION: releaseB.versionLabel,
+      GIT_REVISION: releaseB.gitRevision,
+    },
+  });
 
   const composeBaseArgs = ['compose', '-p', PROJECT_NAME, '-f', PROD_COMPOSE, '-f', TEST_COMPOSE];
   const dc = (args, opts = {}) =>
@@ -546,8 +550,48 @@ async function main() {
       throw new Error(`R02 FAILED: ${layerScan.stdout}`);
     }
 
-    logStep('Starting postgres and running Prisma migrate deploy...');
-    dc(['up', '-d', '--no-build', 'postgres']);
+    // R10: Clean-env Compose config negative & positive controls
+    logStep('R10: Verifying clean-env Compose config fails closed without image vars and passes with explicit exports...');
+    for (const [label, partialEnv] of [
+      ['both image vars omitted', buildCleanComposeEnv({ envFile, secretsDir })],
+      ['only LAWOFFICE_RUNTIME_IMAGE set', buildCleanComposeEnv({ runtimeImage: releaseB.tag, envFile, secretsDir })],
+      ['only LAWOFFICE_MIGRATOR_IMAGE set', buildCleanComposeEnv({ migratorImage: migrateImageTag, envFile, secretsDir })],
+    ]) {
+      const negRes = validateComposeConfig({
+        composeFiles: [PROD_COMPOSE],
+        env: partialEnv,
+        cwd: REPO_ROOT,
+      });
+      if (negRes.status === 0) {
+        throw new Error(`R10 FAILED: prod compose config succeeded when ${label}`);
+      }
+    }
+
+    const posProdRes = validateComposeConfig({
+      composeFiles: [PROD_COMPOSE],
+      env: buildCleanComposeEnv({
+        runtimeImage: releaseB.tag,
+        migratorImage: migrateImageTag,
+        envFile,
+        secretsDir,
+      }),
+      cwd: REPO_ROOT,
+    });
+    if (posProdRes.status !== 0) {
+      throw new Error(`R10 FAILED: clean-env prod compose config failed (${posProdRes.status}): ${posProdRes.stderr}`);
+    }
+
+    const posLocalRes = validateComposeConfig({
+      composeFiles: [PROD_COMPOSE, TEST_COMPOSE],
+      env: composeEnv,
+      cwd: REPO_ROOT,
+    });
+    if (posLocalRes.status !== 0) {
+      throw new Error(`R10 FAILED: clean-env local-test compose config failed (${posLocalRes.status}): ${posLocalRes.stderr}`);
+    }
+
+    logStep('Starting postgres (--wait) and running Prisma migrate deploy...');
+    dc(['up', '-d', '--no-build', '--wait', 'postgres']);
     dc(['--profile', 'ops', 'run', '--rm', 'migrate']);
 
     const CLOUDFLARED_IMAGE =
@@ -1307,6 +1351,16 @@ async function main() {
 
     const transitionSummary = {
       platform: TARGET_PLATFORM,
+      baselineProvenance: {
+        baselineId: baselineInfo.baselineId,
+        sourceKind: baselineManifest.sourceKind,
+        manifestPath: path.relative(REPO_ROOT, baselineInfo.manifestPath).split(path.sep).join('/'),
+        overlayDigests: baselineManifest.overlays.map((o) => ({
+          targetPath: o.targetPath,
+          sha256: o.sha256,
+          gitBlobSha: o.gitBlobSha,
+        })),
+      },
       releaseA,
       releaseB,
       containersB1,

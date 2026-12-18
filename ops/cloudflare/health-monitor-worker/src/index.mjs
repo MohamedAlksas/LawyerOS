@@ -4,9 +4,73 @@ const DEFAULT_COOLDOWN_SECONDS = 1800;
 const STATE_KEY = 'lawoffice:health:last_state';
 const MAX_PENDING_INCIDENTS = 5;
 
+export const MAX_OBSERVATION_AGE_MS = 180_000;
+export const MAX_OBSERVATION_FUTURE_SKEW_MS = 60_000;
+
 const ISO_WITH_TZ_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 const VALID_OP_STATUS = new Set(['ok', 'degraded', 'critical']);
+const VALID_ALERT_SEVERITIES = new Set(['warning', 'critical']);
+const VALID_ALERT_REASONS = new Set([
+  'INVALID_JSON_SHAPE',
+  'INVALID_TIMESTAMP',
+  'STALE_OBSERVATION_TIMESTAMP',
+  'FUTURE_OBSERVATION_TIMESTAMP',
+  'INVALID_STATUS_ENUM',
+  'INVALID_COMPONENT_STATUS',
+  'INVALID_DATABASE_CHECK',
+  'MISSING_CHECKS_OBJECT',
+  'MISSING_REQUIRED_CHECKS',
+  'INVALID_POLICY_METADATA',
+  'INVALID_METRIC_VALUE',
+  'CONTRADICTORY_PAYLOAD',
+  'READINESS_UNAVAILABLE',
+  'READINESS_FAILED',
+  'OPERATIONAL_CRITICAL',
+  'OPERATIONAL_DEGRADED',
+  'ACCESS_LOGIN_REDIRECT',
+  'ACCESS_DENIED',
+  'UNEXPECTED_HTML_RESPONSE',
+  'INVALID_JSON_RESPONSE',
+  'TIMEOUT',
+  'NETWORK_ERROR',
+  'ALERT_QUEUE_OVERFLOW',
+  'STATE_CORRUPT',
+  'STATE_INVALID_ENTRY',
+]);
+const VALID_ALERT_OP_STATUSES = new Set(['degraded', 'critical', 'unavailable', 'unknown']);
+const VALID_COMPONENTS = new Set([
+  'database:unavailable',
+  'worker:stale',
+  'worker:degraded',
+  'worker:unknown',
+  'worker:restore_mode',
+  'disk:warning',
+  'disk:urgent',
+  'disk:unknown',
+  'backup:stale',
+  'backup:failed',
+  'backup:invalid',
+  'backup:unknown',
+  'access:redirect',
+  'access:denied',
+  'readiness:html',
+  'readiness:invalid',
+  'readiness:failed',
+  'readiness:timeout',
+  'readiness:network',
+  'readiness:critical',
+  'readiness:degraded',
+  'monitor:queue_overflow',
+  'monitor:state_corrupt',
+  'monitor:state_unavailable',
+]);
+const HIGH_PRIORITY_CRITICAL_COMPONENTS = new Set([
+  'disk:urgent',
+  'backup:failed',
+  'database:unavailable',
+  'backup:invalid',
+]);
 const VALID_WORKER_STATUS = new Set(['healthy', 'degraded', 'stale', 'restore_mode', 'unknown']);
 const VALID_WORKER_ERROR_CODES = new Set([
   'DATABASE_UNAVAILABLE',
@@ -41,7 +105,42 @@ function isPlainObject(val) {
 }
 
 function isValidIsoTimestamp(val) {
-  return typeof val === 'string' && ISO_WITH_TZ_RE.test(val) && Number.isFinite(Date.parse(val));
+  if (typeof val !== 'string' || val.length > 40 || !ISO_WITH_TZ_RE.test(val)) {
+    return false;
+  }
+  const year = Number(val.slice(0, 4));
+  const month = Number(val.slice(5, 7));
+  const day = Number(val.slice(8, 10));
+  const hour = Number(val.slice(11, 13));
+  const minute = Number(val.slice(14, 16));
+  const second = Number(val.slice(17, 19));
+
+  const utcCheck = new Date(Date.UTC(year, month - 1, day, hour, minute, second));
+  if (
+    utcCheck.getUTCFullYear() !== year ||
+    utcCheck.getUTCMonth() !== month - 1 ||
+    utcCheck.getUTCDate() !== day ||
+    utcCheck.getUTCHours() !== hour ||
+    utcCheck.getUTCMinutes() !== minute ||
+    utcCheck.getUTCSeconds() !== second
+  ) {
+    return false;
+  }
+
+  if (!val.endsWith('Z')) {
+    const tzSignIdx = Math.max(val.lastIndexOf('+'), val.lastIndexOf('-'));
+    const tzHour = Number(val.slice(tzSignIdx + 1, tzSignIdx + 3));
+    const tzMin = Number(val.slice(tzSignIdx + 4, tzSignIdx + 6));
+    if (tzHour > 23 || tzMin > 59) {
+      return false;
+    }
+  }
+
+  return Number.isFinite(Date.parse(val));
+}
+
+function isValidHttpStatus(val) {
+  return typeof val === 'number' && Number.isInteger(val) && (val === 0 || (val >= 100 && val <= 599));
 }
 
 function isFiniteNonNegative(val) {
@@ -101,7 +200,7 @@ function buildFailureResult({
   };
 }
 
-export function validateReadinessPayload(httpStatus, body) {
+export function validateReadinessPayload(httpStatus, body, nowMs = Date.now()) {
   if (!isPlainObject(body) || body.check !== 'readiness') {
     return buildFailureResult({
       reason: 'INVALID_JSON_SHAPE',
@@ -111,9 +210,30 @@ export function validateReadinessPayload(httpStatus, body) {
     });
   }
 
-  if (!isValidIsoTimestamp(body.timestamp)) {
+  if (!Number.isFinite(nowMs) || !isValidIsoTimestamp(body.timestamp)) {
     return buildFailureResult({
       reason: 'INVALID_TIMESTAMP',
+      operationalStatus: 'unknown',
+      components: ['readiness:invalid'],
+      httpStatus,
+    });
+  }
+
+  const obsMs = Date.parse(body.timestamp);
+  const ageMs = nowMs - obsMs;
+  if (ageMs > MAX_OBSERVATION_AGE_MS) {
+    return buildFailureResult({
+      severity: 'critical',
+      reason: 'STALE_OBSERVATION_TIMESTAMP',
+      operationalStatus: 'unknown',
+      components: ['readiness:invalid'],
+      httpStatus,
+    });
+  }
+  if (ageMs < -MAX_OBSERVATION_FUTURE_SKEW_MS) {
+    return buildFailureResult({
+      severity: 'critical',
+      reason: 'FUTURE_OBSERVATION_TIMESTAMP',
       operationalStatus: 'unknown',
       components: ['readiness:invalid'],
       httpStatus,
@@ -524,7 +644,7 @@ export function validateReadinessPayload(httpStatus, body) {
   });
 }
 
-async function probeOnce(readinessUrl, clientId, clientSecret, timeoutMs, fetchImpl) {
+async function probeOnce(readinessUrl, clientId, clientSecret, timeoutMs, nowMs, fetchImpl) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -581,7 +701,7 @@ async function probeOnce(readinessUrl, clientId, clientSecret, timeoutMs, fetchI
       });
     }
 
-    return validateReadinessPayload(response.status, parsed);
+    return validateReadinessPayload(response.status, parsed, nowMs);
   } catch (err) {
     const isAbort = err && typeof err === 'object' && err.name === 'AbortError';
     return buildFailureResult({
@@ -596,116 +716,327 @@ async function probeOnce(readinessUrl, clientId, clientSecret, timeoutMs, fetchI
   }
 }
 
+function sanitizeCanonicalSignature(sig) {
+  if (typeof sig !== 'string' || sig.length === 0 || sig.length > 512) return null;
+  if (sig === 'OK|info||200') return 'OK|info||200';
+  const parts = sig.split('|');
+  if (parts.length !== 4) return null;
+  const [reason, severity, componentsStr, httpStatusStr] = parts;
+  if (!VALID_ALERT_REASONS.has(reason) || !VALID_ALERT_SEVERITIES.has(severity)) {
+    return null;
+  }
+  if (componentsStr.length === 0) return null;
+  const rawComponents = componentsStr.split(',');
+  if (rawComponents.some((c) => !VALID_COMPONENTS.has(c))) {
+    return null;
+  }
+  if (!/^(?:0|[1-5]\d{2})$/.test(httpStatusStr)) {
+    return null;
+  }
+  const httpStatus = Number(httpStatusStr);
+  if (!isValidHttpStatus(httpStatus)) {
+    return null;
+  }
+  const canonicalComponents = [...new Set(rawComponents)].sort().join(',');
+  return `${reason}|${severity}|${canonicalComponents}|${httpStatus}`;
+}
+
 function normalizePendingIncident(item, fallbackIso) {
-  if (!isPlainObject(item) || !isNonEmptyString(item.signature)) return null;
+  if (!isPlainObject(item)) {
+    const fixed = {
+      severity: 'warning',
+      reason: 'STATE_INVALID_ENTRY',
+      operationalStatus: 'unknown',
+      components: ['monitor:state_corrupt'],
+      httpStatus: 0,
+      observedAt: fallbackIso,
+      lastSeenAt: fallbackIso,
+      attempts: 0,
+    };
+    return { ...fixed, signature: buildSignature(fixed) };
+  }
+
+  const reason =
+    typeof item.reason === 'string' && VALID_ALERT_REASONS.has(item.reason)
+      ? item.reason
+      : 'STATE_INVALID_ENTRY';
+  const severity =
+    typeof item.severity === 'string' && VALID_ALERT_SEVERITIES.has(item.severity)
+      ? item.severity
+      : 'critical';
+  const operationalStatus =
+    typeof item.operationalStatus === 'string' && VALID_ALERT_OP_STATUSES.has(item.operationalStatus)
+      ? item.operationalStatus
+      : 'unknown';
+  const rawComponents = Array.isArray(item.components)
+    ? [...new Set(item.components.filter((c) => typeof c === 'string' && VALID_COMPONENTS.has(c)))].sort()
+    : [];
+  const components = rawComponents.length > 0 ? rawComponents : ['monitor:state_corrupt'];
+  const httpStatus = isValidHttpStatus(item.httpStatus) ? item.httpStatus : 0;
+  const observedAt = isValidIsoTimestamp(item.observedAt) ? item.observedAt : fallbackIso;
+  const lastSeenAt = isValidIsoTimestamp(item.lastSeenAt) ? item.lastSeenAt : fallbackIso;
+  const attempts = isIntInRange(item.attempts, 0, 1_000_000) ? item.attempts : 0;
+
   return {
-    signature: item.signature,
-    severity: isNonEmptyString(item.severity) ? item.severity : 'critical',
-    reason: isNonEmptyString(item.reason) ? item.reason : 'READINESS_FAILED',
-    operationalStatus: isNonEmptyString(item.operationalStatus) ? item.operationalStatus : 'unavailable',
-    components: Array.isArray(item.components) ? item.components.filter(isNonEmptyString) : [],
-    httpStatus: typeof item.httpStatus === 'number' && Number.isFinite(item.httpStatus) ? item.httpStatus : 0,
-    observedAt: isValidIsoTimestamp(item.observedAt) ? item.observedAt : fallbackIso,
-    lastSeenAt: isValidIsoTimestamp(item.lastSeenAt) ? item.lastSeenAt : fallbackIso,
-    attempts: typeof item.attempts === 'number' && Number.isFinite(item.attempts) && item.attempts >= 0 ? item.attempts : 0,
+    signature: buildSignature({ reason, severity, components, httpStatus }),
+    severity,
+    reason,
+    operationalStatus,
+    components,
+    httpStatus,
+    observedAt,
+    lastSeenAt,
+    attempts,
   };
 }
 
 function normalizePendingRecovery(item, fallbackIso) {
-  if (!isPlainObject(item) || !isNonEmptyString(item.signature)) return null;
+  if (!isPlainObject(item)) return null;
   return {
-    signature: item.signature,
-    operationalStatus: isNonEmptyString(item.operationalStatus) ? item.operationalStatus : 'ok',
-    httpStatus: typeof item.httpStatus === 'number' && Number.isFinite(item.httpStatus) ? item.httpStatus : 200,
+    signature: 'OK|info||200',
+    operationalStatus: 'ok',
+    httpStatus: 200,
     observedAt: isValidIsoTimestamp(item.observedAt) ? item.observedAt : fallbackIso,
-    attempts: typeof item.attempts === 'number' && Number.isFinite(item.attempts) && item.attempts >= 0 ? item.attempts : 0,
+    attempts: isIntInRange(item.attempts, 0, 1_000_000) ? item.attempts : 0,
   };
+}
+
+function normalizePendingOverflow(item, fallbackIso) {
+  if (item === null || item === undefined) return null;
+  if (!isPlainObject(item)) {
+    return {
+      droppedCount: 1,
+      firstDroppedAt: fallbackIso,
+      lastDroppedAt: fallbackIso,
+      highestSeverity: 'warning',
+      reasons: ['STATE_INVALID_ENTRY'],
+      components: ['monitor:state_corrupt'],
+      attempts: 0,
+    };
+  }
+  const droppedCount = isIntInRange(item.droppedCount, 1, 1_000_000) ? item.droppedCount : 1;
+  const firstDroppedAt = isValidIsoTimestamp(item.firstDroppedAt) ? item.firstDroppedAt : fallbackIso;
+  const lastDroppedAt = isValidIsoTimestamp(item.lastDroppedAt) ? item.lastDroppedAt : fallbackIso;
+  const highestSeverity =
+    typeof item.highestSeverity === 'string' && VALID_ALERT_SEVERITIES.has(item.highestSeverity)
+      ? item.highestSeverity
+      : 'warning';
+  const rawReasons = Array.isArray(item.reasons)
+    ? [...new Set(item.reasons.filter((r) => typeof r === 'string' && VALID_ALERT_REASONS.has(r)))].sort()
+    : [];
+  const reasons = rawReasons.length > 0 ? rawReasons : ['STATE_INVALID_ENTRY'];
+  const rawComponents = Array.isArray(item.components)
+    ? [...new Set(item.components.filter((c) => typeof c === 'string' && VALID_COMPONENTS.has(c)))].sort()
+    : [];
+  const components = rawComponents.length > 0 ? rawComponents : ['monitor:state_corrupt'];
+  const attempts = isIntInRange(item.attempts, 0, 1_000_000) ? item.attempts : 0;
+
+  return {
+    droppedCount,
+    firstDroppedAt,
+    lastDroppedAt,
+    highestSeverity,
+    reasons,
+    components,
+    attempts,
+  };
+}
+
+function foldIntoOverflow(overflow, droppedItem) {
+  const droppedObserved = isValidIsoTimestamp(droppedItem.observedAt)
+    ? droppedItem.observedAt
+    : droppedItem.lastSeenAt;
+  const droppedLastSeen = isValidIsoTimestamp(droppedItem.lastSeenAt)
+    ? droppedItem.lastSeenAt
+    : droppedObserved;
+
+  if (!overflow) {
+    return {
+      droppedCount: 1,
+      firstDroppedAt: droppedObserved,
+      lastDroppedAt: droppedLastSeen,
+      highestSeverity: droppedItem.severity === 'critical' ? 'critical' : 'warning',
+      reasons: [droppedItem.reason],
+      components: [...droppedItem.components],
+      attempts: 0,
+    };
+  }
+
+  const firstDroppedAt =
+    Date.parse(overflow.firstDroppedAt) <= Date.parse(droppedObserved)
+      ? overflow.firstDroppedAt
+      : droppedObserved;
+  const lastDroppedAt =
+    Date.parse(overflow.lastDroppedAt) >= Date.parse(droppedLastSeen)
+      ? overflow.lastDroppedAt
+      : droppedLastSeen;
+
+  return {
+    droppedCount: Math.min(1_000_000, overflow.droppedCount + 1),
+    firstDroppedAt,
+    lastDroppedAt,
+    highestSeverity:
+      overflow.highestSeverity === 'critical' || droppedItem.severity === 'critical'
+        ? 'critical'
+        : 'warning',
+    reasons: [...new Set([...overflow.reasons, droppedItem.reason])].sort(),
+    components: [...new Set([...overflow.components, ...droppedItem.components])].sort(),
+    attempts: overflow.attempts,
+  };
+}
+
+function enqueuePendingIncident(queue, pendingOverflow, item) {
+  const next = queue.map((entry) => ({
+    ...entry,
+    components: [...entry.components],
+  }));
+  let nextOverflow = pendingOverflow
+    ? {
+        ...pendingOverflow,
+        reasons: [...pendingOverflow.reasons],
+        components: [...pendingOverflow.components],
+      }
+    : null;
+
+  const existingIdx = next.findIndex((entry) => entry.signature === item.signature);
+  if (existingIdx !== -1) {
+    if (Date.parse(item.lastSeenAt) >= Date.parse(next[existingIdx].lastSeenAt)) {
+      next[existingIdx].lastSeenAt = item.lastSeenAt;
+    }
+    return { queue: next, pendingOverflow: nextOverflow };
+  }
+
+  if (next.length < MAX_PENDING_INCIDENTS) {
+    next.push({ ...item, components: [...item.components] });
+    return { queue: next, pendingOverflow: nextOverflow };
+  }
+
+  // Never evict index 0 (earliest preserved incident). Search indices 1..end.
+  let evictIdx = -1;
+  for (let i = 1; i < next.length; i += 1) {
+    if (next[i].severity !== 'critical') {
+      evictIdx = i;
+      break;
+    }
+  }
+
+  if (evictIdx === -1) {
+    if (item.severity !== 'critical') {
+      nextOverflow = foldIntoOverflow(nextOverflow, item);
+      return { queue: next, pendingOverflow: nextOverflow };
+    }
+    for (let i = 1; i < next.length; i += 1) {
+      if (!next[i].components.some((c) => HIGH_PRIORITY_CRITICAL_COMPONENTS.has(c))) {
+        evictIdx = i;
+        break;
+      }
+    }
+    if (evictIdx === -1) {
+      evictIdx = 1;
+    }
+  }
+
+  const [evicted] = next.splice(evictIdx, 1);
+  nextOverflow = foldIntoOverflow(nextOverflow, evicted);
+  next.push({ ...item, components: [...item.components] });
+  return { queue: next, pendingOverflow: nextOverflow };
 }
 
 function normalizeState(raw, fallbackIso) {
   if (!isPlainObject(raw)) return null;
 
   if (raw.schemaVersion === 2) {
-    const pendingIncidents = Array.isArray(raw.pendingIncidents)
-      ? raw.pendingIncidents.map((item) => normalizePendingIncident(item, fallbackIso)).filter(Boolean).slice(0, MAX_PENDING_INCIDENTS)
-      : [];
+    let queue = [];
+    let pendingOverflow = normalizePendingOverflow(raw.pendingOverflow, fallbackIso);
+    if (Array.isArray(raw.pendingIncidents)) {
+      for (const entry of raw.pendingIncidents) {
+        const normalized = normalizePendingIncident(entry, fallbackIso);
+        const enqueued = enqueuePendingIncident(queue, pendingOverflow, normalized);
+        queue = enqueued.queue;
+        pendingOverflow = enqueued.pendingOverflow;
+      }
+    }
     const pendingRecovery = normalizePendingRecovery(raw.pendingRecovery, fallbackIso);
     return {
       schemaVersion: 2,
-      ok: Boolean(raw.ok) && pendingIncidents.length === 0,
+      ok: Boolean(raw.ok) && queue.length === 0 && pendingOverflow === null,
       activeIncidentDelivered: Boolean(raw.activeIncidentDelivered),
-      lastObservedSignature: isNonEmptyString(raw.lastObservedSignature) ? raw.lastObservedSignature : null,
-      lastObservedAtMs: typeof raw.lastObservedAtMs === 'number' && Number.isFinite(raw.lastObservedAtMs) ? raw.lastObservedAtMs : 0,
-      lastDeliveredSignature: isNonEmptyString(raw.lastDeliveredSignature) ? raw.lastDeliveredSignature : null,
-      lastDeliveredAtMs: typeof raw.lastDeliveredAtMs === 'number' && Number.isFinite(raw.lastDeliveredAtMs) ? raw.lastDeliveredAtMs : 0,
-      pendingIncidents,
+      lastObservedSignature: sanitizeCanonicalSignature(raw.lastObservedSignature),
+      lastObservedAtMs: isFiniteNonNegative(raw.lastObservedAtMs) ? raw.lastObservedAtMs : 0,
+      lastDeliveredSignature: sanitizeCanonicalSignature(raw.lastDeliveredSignature),
+      lastDeliveredAtMs: isFiniteNonNegative(raw.lastDeliveredAtMs) ? raw.lastDeliveredAtMs : 0,
+      pendingIncidents: queue,
+      pendingOverflow,
       pendingRecovery,
     };
   }
 
-  // Transparent backward-compatible normalization of v1 state
-  const v1FallbackIso =
-    typeof raw.lastObservedAtMs === 'number' && Number.isFinite(raw.lastObservedAtMs) && raw.lastObservedAtMs > 0
-      ? new Date(raw.lastObservedAtMs).toISOString()
-      : fallbackIso;
+  if (raw.schemaVersion === undefined || raw.schemaVersion === 1) {
+    const hasKnownV1Key =
+      'ok' in raw ||
+      'pendingNotification' in raw ||
+      'lastObservedAtMs' in raw ||
+      'lastObservedSignature' in raw ||
+      'lastDeliveredSignature' in raw;
+    if (!hasKnownV1Key) return null;
 
-  const pendingIncidents = [];
-  let pendingRecovery = null;
+    const v1FallbackIso =
+      isFiniteNonNegative(raw.lastObservedAtMs) && raw.lastObservedAtMs > 0
+        ? new Date(raw.lastObservedAtMs).toISOString()
+        : fallbackIso;
 
-  if (isPlainObject(raw.pendingNotification)) {
-    const pn = raw.pendingNotification;
-    if (pn.kind === 'INCIDENT') {
-      const migrated = normalizePendingIncident(
-        {
-          signature: pn.signature,
-          severity: pn.severity,
-          reason: pn.reason,
-          operationalStatus: 'unavailable',
-          components: pn.components,
-          httpStatus: pn.httpStatus,
-          observedAt: v1FallbackIso,
-          lastSeenAt: v1FallbackIso,
-          attempts: pn.attempts,
-        },
-        v1FallbackIso
-      );
-      if (migrated) pendingIncidents.push(migrated);
-    } else if (pn.kind === 'RECOVERY') {
-      pendingRecovery = normalizePendingRecovery(
-        {
-          signature: pn.signature,
-          operationalStatus: 'ok',
-          httpStatus: pn.httpStatus,
-          observedAt: v1FallbackIso,
-          attempts: pn.attempts,
-        },
-        v1FallbackIso
-      );
+    const pendingIncidents = [];
+    let pendingRecovery = null;
+
+    if (isPlainObject(raw.pendingNotification)) {
+      const pn = raw.pendingNotification;
+      if (pn.kind === 'INCIDENT') {
+        pendingIncidents.push(
+          normalizePendingIncident(
+            {
+              signature: pn.signature,
+              severity: pn.severity,
+              reason: pn.reason,
+              operationalStatus: 'unavailable',
+              components: pn.components,
+              httpStatus: pn.httpStatus,
+              observedAt: v1FallbackIso,
+              lastSeenAt: v1FallbackIso,
+              attempts: pn.attempts,
+            },
+            v1FallbackIso
+          )
+        );
+      } else if (pn.kind === 'RECOVERY') {
+        pendingRecovery = normalizePendingRecovery(
+          {
+            signature: pn.signature,
+            operationalStatus: 'ok',
+            httpStatus: pn.httpStatus,
+            observedAt: v1FallbackIso,
+            attempts: pn.attempts,
+          },
+          v1FallbackIso
+        );
+      }
     }
+
+    const lastDeliveredSignature = sanitizeCanonicalSignature(raw.lastDeliveredSignature);
+    return {
+      schemaVersion: 2,
+      ok: Boolean(raw.ok) && pendingIncidents.length === 0,
+      activeIncidentDelivered: Boolean(pendingRecovery) || (!raw.ok && Boolean(lastDeliveredSignature)),
+      lastObservedSignature: sanitizeCanonicalSignature(raw.lastObservedSignature),
+      lastObservedAtMs: isFiniteNonNegative(raw.lastObservedAtMs) ? raw.lastObservedAtMs : 0,
+      lastDeliveredSignature,
+      lastDeliveredAtMs: isFiniteNonNegative(raw.lastDeliveredAtMs) ? raw.lastDeliveredAtMs : 0,
+      pendingIncidents,
+      pendingOverflow: null,
+      pendingRecovery,
+    };
   }
 
-  const hasDelivered = isNonEmptyString(raw.lastDeliveredSignature);
-  return {
-    schemaVersion: 2,
-    ok: Boolean(raw.ok) && pendingIncidents.length === 0,
-    activeIncidentDelivered: Boolean(pendingRecovery) || (!raw.ok && hasDelivered),
-    lastObservedSignature: isNonEmptyString(raw.lastObservedSignature) ? raw.lastObservedSignature : null,
-    lastObservedAtMs: typeof raw.lastObservedAtMs === 'number' && Number.isFinite(raw.lastObservedAtMs) ? raw.lastObservedAtMs : 0,
-    lastDeliveredSignature: hasDelivered ? raw.lastDeliveredSignature : null,
-    lastDeliveredAtMs: typeof raw.lastDeliveredAtMs === 'number' && Number.isFinite(raw.lastDeliveredAtMs) ? raw.lastDeliveredAtMs : 0,
-    pendingIncidents,
-    pendingRecovery,
-  };
-}
-
-function enqueuePendingIncident(queue, item) {
-  const next = queue.map((entry) => ({ ...entry }));
-  if (next.length >= MAX_PENDING_INCIDENTS) {
-    // Drop oldest middle entry (index 1) to preserve earliest incident and newest tail
-    next.splice(1, 1);
-  }
-  next.push(item);
-  return next;
+  return null;
 }
 
 function hasKvBinding(env) {
@@ -713,24 +1044,129 @@ function hasKvBinding(env) {
 }
 
 async function readState(env, fallbackIso) {
-  if (!env?.STATE_KV?.get) return null;
-  try {
-    const raw = await env.STATE_KV.get(STATE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    return normalizeState(parsed, fallbackIso);
-  } catch {
-    return null;
+  if (!env?.STATE_KV?.get) {
+    return { status: 'missing', state: null, errorCode: null };
   }
+  let raw;
+  try {
+    raw = await env.STATE_KV.get(STATE_KEY);
+  } catch {
+    return { status: 'read_error', state: null, errorCode: 'STATE_READ_FAILED' };
+  }
+  if (raw === null || raw === undefined) {
+    return { status: 'missing', state: null, errorCode: null };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { status: 'corrupt', state: null, errorCode: 'STATE_CORRUPT' };
+  }
+  if (
+    isPlainObject(parsed) &&
+    parsed.schemaVersion !== undefined &&
+    parsed.schemaVersion !== 1 &&
+    parsed.schemaVersion !== 2
+  ) {
+    return { status: 'corrupt', state: null, errorCode: 'UNKNOWN_STATE_SCHEMA' };
+  }
+  const state = normalizeState(parsed, fallbackIso);
+  if (!state) {
+    return { status: 'corrupt', state: null, errorCode: 'STATE_CORRUPT' };
+  }
+  return { status: 'ok', state, errorCode: null };
 }
 
 async function writeState(env, state) {
-  if (!env?.STATE_KV?.put) return;
+  if (!env?.STATE_KV?.put) {
+    return { ok: false, errorCode: 'STATE_WRITE_FAILED' };
+  }
   try {
     await env.STATE_KV.put(STATE_KEY, JSON.stringify(state));
+    return { ok: true, errorCode: null };
   } catch {
-    // Non-fatal state persistence error
+    return { ok: false, errorCode: 'STATE_WRITE_FAILED' };
   }
+}
+
+function buildOutboundAlertPayload(item, timestampIso) {
+  const severity = VALID_ALERT_SEVERITIES.has(item?.severity) ? item.severity : 'warning';
+  const reason = VALID_ALERT_REASONS.has(item?.reason) ? item.reason : 'STATE_INVALID_ENTRY';
+  const operationalStatus = VALID_ALERT_OP_STATUSES.has(item?.operationalStatus)
+    ? item.operationalStatus
+    : 'unknown';
+  const validComponents = Array.isArray(item?.components)
+    ? [...new Set(item.components.filter((c) => typeof c === 'string' && VALID_COMPONENTS.has(c)))].sort()
+    : [];
+  const components = validComponents.length > 0 ? validComponents : ['monitor:state_corrupt'];
+  const httpStatus = isValidHttpStatus(item?.httpStatus) ? item.httpStatus : 0;
+  const observedAt = isValidIsoTimestamp(item?.observedAt) ? item.observedAt : timestampIso;
+
+  return {
+    service: 'lawoffice-os',
+    event: 'HEALTH_ALERT',
+    severity,
+    reason,
+    operationalStatus,
+    components,
+    httpStatus,
+    observedAt,
+    timestamp: timestampIso,
+  };
+}
+
+function buildOutboundOverflowPayload(overflow, timestampIso) {
+  const severity = VALID_ALERT_SEVERITIES.has(overflow?.highestSeverity)
+    ? overflow.highestSeverity
+    : 'warning';
+  const operationalStatus = severity === 'critical' ? 'critical' : 'degraded';
+  const validComponents = Array.isArray(overflow?.components)
+    ? overflow.components.filter((c) => typeof c === 'string' && VALID_COMPONENTS.has(c))
+    : [];
+  const components = [...new Set([...validComponents, 'monitor:queue_overflow'])].sort();
+  const validReasons = Array.isArray(overflow?.reasons)
+    ? [...new Set(overflow.reasons.filter((r) => typeof r === 'string' && VALID_ALERT_REASONS.has(r)))].sort()
+    : [];
+  const reasons = validReasons.length > 0 ? validReasons : ['STATE_INVALID_ENTRY'];
+  const droppedCount = isIntInRange(overflow?.droppedCount, 1, 1_000_000) ? overflow.droppedCount : 1;
+  const firstDroppedAt = isValidIsoTimestamp(overflow?.firstDroppedAt)
+    ? overflow.firstDroppedAt
+    : timestampIso;
+  const lastDroppedAt = isValidIsoTimestamp(overflow?.lastDroppedAt)
+    ? overflow.lastDroppedAt
+    : firstDroppedAt;
+
+  return {
+    service: 'lawoffice-os',
+    event: 'HEALTH_ALERT',
+    severity,
+    reason: 'ALERT_QUEUE_OVERFLOW',
+    operationalStatus,
+    components,
+    httpStatus: 0,
+    overflow: {
+      droppedCount,
+      reasons,
+      firstDroppedAt,
+      lastDroppedAt,
+    },
+    observedAt: firstDroppedAt,
+    timestamp: timestampIso,
+  };
+}
+
+function buildOutboundRecoveryPayload(operationalStatus, httpStatus, observedAt, timestampIso) {
+  return {
+    service: 'lawoffice-os',
+    event: 'HEALTH_RECOVERY',
+    severity: 'info',
+    reason: 'RECOVERED',
+    operationalStatus: VALID_OP_STATUS.has(operationalStatus) ? operationalStatus : 'ok',
+    components: [],
+    httpStatus: isValidHttpStatus(httpStatus) ? httpStatus : 200,
+    observedAt: isValidIsoTimestamp(observedAt) ? observedAt : timestampIso,
+    timestamp: timestampIso,
+  };
 }
 
 async function sendSanitizedAlertOnce(webhookUrl, payload, timeoutMs, fetchImpl) {
@@ -763,9 +1199,79 @@ function buildSignature(result) {
   return `${result.reason}|${result.severity}|${result.components.join(',')}|${result.httpStatus}`;
 }
 
+async function drainPendingQueue({
+  env,
+  pendingIncidents,
+  pendingOverflow,
+  activeIncidentDelivered,
+  lastDeliveredSignature,
+  lastDeliveredAtMs,
+  timestampIso,
+  timestampMs,
+  webhookTimeoutMs,
+  fetchImpl,
+}) {
+  let deliveredAny = false;
+  let flushFailed = false;
+  let nextOverflow = pendingOverflow;
+  let nextDelivered = activeIncidentDelivered;
+  let nextDeliveredSig = lastDeliveredSignature;
+  let nextDeliveredAtMs = lastDeliveredAtMs;
+
+  while (pendingIncidents.length > 0) {
+    const item = pendingIncidents[0];
+    const sent = await sendSanitizedAlert(
+      env.ALERT_WEBHOOK_URL,
+      buildOutboundAlertPayload(item, timestampIso),
+      webhookTimeoutMs,
+      fetchImpl
+    );
+    if (sent) {
+      pendingIncidents.shift();
+      deliveredAny = true;
+      nextDelivered = true;
+      nextDeliveredSig = item.signature;
+      nextDeliveredAtMs = timestampMs;
+    } else {
+      item.attempts += 1;
+      flushFailed = true;
+      break;
+    }
+  }
+
+  if (!flushFailed && pendingIncidents.length === 0 && nextOverflow !== null) {
+    const sent = await sendSanitizedAlert(
+      env.ALERT_WEBHOOK_URL,
+      buildOutboundOverflowPayload(nextOverflow, timestampIso),
+      webhookTimeoutMs,
+      fetchImpl
+    );
+    if (sent) {
+      nextOverflow = null;
+      deliveredAny = true;
+      nextDelivered = true;
+      nextDeliveredAtMs = timestampMs;
+    } else {
+      nextOverflow.attempts += 1;
+      flushFailed = true;
+    }
+  }
+
+  return {
+    pendingOverflow: nextOverflow,
+    deliveredAny,
+    flushFailed,
+    activeIncidentDelivered: nextDelivered,
+    lastDeliveredSignature: nextDeliveredSig,
+    lastDeliveredAtMs: nextDeliveredAtMs,
+  };
+}
+
 export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.now()) {
   const timestampMs = now();
-  const timestampIso = new Date(timestampMs).toISOString();
+  const timestampIso = Number.isFinite(timestampMs)
+    ? new Date(timestampMs).toISOString()
+    : new Date(0).toISOString();
 
   if (
     !isNonEmptyString(env?.READINESS_URL) ||
@@ -806,6 +1312,7 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
     env.ACCESS_CLIENT_ID,
     env.ACCESS_CLIENT_SECRET,
     timeoutMs,
+    timestampMs,
     fetchImpl
   );
 
@@ -815,12 +1322,12 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
       env.ACCESS_CLIENT_ID,
       env.ACCESS_CLIENT_SECRET,
       timeoutMs,
+      timestampMs,
       fetchImpl
     );
   }
 
   const kvEnabled = hasKvBinding(env);
-  const prevState = kvEnabled ? await readState(env, timestampIso) : null;
   const signature = buildSignature(result);
   let alertSent = false;
   let eventType = result.ok ? 'OK' : 'INCIDENT';
@@ -829,17 +1336,7 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
     if (!result.ok) {
       alertSent = await sendSanitizedAlert(
         env.ALERT_WEBHOOK_URL,
-        {
-          service: 'lawoffice-os',
-          event: 'HEALTH_ALERT',
-          severity: result.severity,
-          reason: result.reason,
-          operationalStatus: result.operationalStatus,
-          components: result.components,
-          httpStatus: result.httpStatus,
-          observedAt: timestampIso,
-          timestamp: timestampIso,
-        },
+        buildOutboundAlertPayload(result, timestampIso),
         webhookTimeoutMs,
         fetchImpl
       );
@@ -860,16 +1357,122 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
     };
   }
 
-  let pendingIncidents = prevState ? prevState.pendingIncidents.map((item) => ({ ...item })) : [];
+  const readResult = await readState(env, timestampIso);
+
+  if (readResult.status === 'read_error') {
+    if (!result.ok) {
+      alertSent = await sendSanitizedAlert(
+        env.ALERT_WEBHOOK_URL,
+        buildOutboundAlertPayload(result, timestampIso),
+        webhookTimeoutMs,
+        fetchImpl
+      );
+      return {
+        ok: false,
+        event: alertSent ? 'INCIDENT' : 'ALERT_DELIVERY_FAILED',
+        severity: result.severity,
+        reason: result.reason,
+        operationalStatus: result.operationalStatus,
+        components: result.components,
+        httpStatus: result.httpStatus,
+        alertSent,
+        stateError: 'STATE_READ_FAILED',
+        statePersisted: false,
+        timestamp: timestampIso,
+      };
+    }
+
+    return {
+      ok: false,
+      event: 'STATE_READ_FAILED',
+      severity: 'warning',
+      reason: 'STATE_READ_FAILED',
+      operationalStatus: 'unknown',
+      components: ['monitor:state_unavailable'],
+      httpStatus: result.httpStatus,
+      alertSent: false,
+      stateError: 'STATE_READ_FAILED',
+      statePersisted: false,
+      timestamp: timestampIso,
+    };
+  }
+
+  if (readResult.status === 'corrupt') {
+    if (!result.ok) {
+      alertSent = await sendSanitizedAlert(
+        env.ALERT_WEBHOOK_URL,
+        buildOutboundAlertPayload(result, timestampIso),
+        webhookTimeoutMs,
+        fetchImpl
+      );
+      return {
+        ok: false,
+        event: alertSent ? 'INCIDENT' : 'ALERT_DELIVERY_FAILED',
+        severity: result.severity,
+        reason: result.reason,
+        operationalStatus: result.operationalStatus,
+        components: result.components,
+        httpStatus: result.httpStatus,
+        alertSent,
+        stateError: readResult.errorCode,
+        statePersisted: false,
+        timestamp: timestampIso,
+      };
+    }
+
+    alertSent = await sendSanitizedAlert(
+      env.ALERT_WEBHOOK_URL,
+      buildOutboundAlertPayload(
+        {
+          severity: 'warning',
+          reason: 'STATE_CORRUPT',
+          operationalStatus: 'unknown',
+          components: ['monitor:state_corrupt'],
+          httpStatus: 0,
+          observedAt: timestampIso,
+        },
+        timestampIso
+      ),
+      webhookTimeoutMs,
+      fetchImpl
+    );
+    return {
+      ok: false,
+      event: 'STATE_CORRUPT',
+      severity: 'warning',
+      reason: 'STATE_CORRUPT',
+      operationalStatus: 'unknown',
+      components: ['monitor:state_corrupt'],
+      httpStatus: result.httpStatus,
+      alertSent,
+      stateError: readResult.errorCode,
+      statePersisted: false,
+      timestamp: timestampIso,
+    };
+  }
+
+  const prevState = readResult.state;
+  let pendingIncidents = prevState
+    ? prevState.pendingIncidents.map((item) => ({ ...item, components: [...item.components] }))
+    : [];
+  let pendingOverflow = prevState?.pendingOverflow
+    ? {
+        ...prevState.pendingOverflow,
+        reasons: [...prevState.pendingOverflow.reasons],
+        components: [...prevState.pendingOverflow.components],
+      }
+    : null;
   let activeIncidentDelivered = prevState ? prevState.activeIncidentDelivered : false;
   let lastDeliveredSignature = prevState?.lastDeliveredSignature || null;
   let lastDeliveredAtMs = prevState?.lastDeliveredAtMs || 0;
+  let writeResult = { ok: true, errorCode: null };
 
   if (!result.ok) {
     const existingIdx = pendingIncidents.findIndex((item) => item.signature === signature);
     const withinCooldown =
       existingIdx === -1 &&
       pendingIncidents.length === 0 &&
+      pendingOverflow === null &&
       prevState &&
       !prevState.ok &&
       activeIncidentDelivered &&
@@ -878,7 +1481,7 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
 
     if (withinCooldown) {
       eventType = 'DEDUPLICATED';
-      await writeState(env, {
+      writeResult = await writeState(env, {
         schemaVersion: 2,
         ok: false,
         activeIncidentDelivered,
@@ -887,67 +1490,50 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
         lastDeliveredSignature,
         lastDeliveredAtMs,
         pendingIncidents,
+        pendingOverflow: null,
         pendingRecovery: null,
       });
     } else {
-      if (existingIdx !== -1) {
-        pendingIncidents[existingIdx].lastSeenAt = timestampIso;
-      } else {
-        pendingIncidents = enqueuePendingIncident(pendingIncidents, {
-          signature,
-          severity: result.severity,
-          reason: result.reason,
-          operationalStatus: result.operationalStatus,
-          components: result.components,
-          httpStatus: result.httpStatus,
-          observedAt: timestampIso,
-          lastSeenAt: timestampIso,
-          attempts: 0,
-        });
-      }
+      const enqueued = enqueuePendingIncident(pendingIncidents, pendingOverflow, {
+        signature,
+        severity: result.severity,
+        reason: result.reason,
+        operationalStatus: result.operationalStatus,
+        components: result.components,
+        httpStatus: result.httpStatus,
+        observedAt: timestampIso,
+        lastSeenAt: timestampIso,
+        attempts: 0,
+      });
+      pendingIncidents = enqueued.queue;
+      pendingOverflow = enqueued.pendingOverflow;
 
-      let deliveredAny = false;
-      let flushFailed = false;
-      while (pendingIncidents.length > 0) {
-        const item = pendingIncidents[0];
-        const sent = await sendSanitizedAlert(
-          env.ALERT_WEBHOOK_URL,
-          {
-            service: 'lawoffice-os',
-            event: 'HEALTH_ALERT',
-            severity: item.severity,
-            reason: item.reason,
-            operationalStatus: item.operationalStatus,
-            components: item.components,
-            httpStatus: item.httpStatus,
-            observedAt: item.observedAt,
-            timestamp: timestampIso,
-          },
-          webhookTimeoutMs,
-          fetchImpl
-        );
-        if (sent) {
-          pendingIncidents.shift();
-          deliveredAny = true;
-          activeIncidentDelivered = true;
-          lastDeliveredSignature = item.signature;
-          lastDeliveredAtMs = timestampMs;
-        } else {
-          item.attempts += 1;
-          flushFailed = true;
-          break;
-        }
-      }
+      const drained = await drainPendingQueue({
+        env,
+        pendingIncidents,
+        pendingOverflow,
+        activeIncidentDelivered,
+        lastDeliveredSignature,
+        lastDeliveredAtMs,
+        timestampIso,
+        timestampMs,
+        webhookTimeoutMs,
+        fetchImpl,
+      });
+      pendingOverflow = drained.pendingOverflow;
+      activeIncidentDelivered = drained.activeIncidentDelivered;
+      lastDeliveredSignature = drained.lastDeliveredSignature;
+      lastDeliveredAtMs = drained.lastDeliveredAtMs;
 
-      if (flushFailed) {
+      if (drained.flushFailed) {
         eventType = 'ALERT_DELIVERY_FAILED';
         alertSent = false;
       } else {
         eventType = 'INCIDENT';
-        alertSent = deliveredAny;
+        alertSent = drained.deliveredAny;
       }
 
-      await writeState(env, {
+      writeResult = await writeState(env, {
         schemaVersion: 2,
         ok: false,
         activeIncidentDelivered,
@@ -956,52 +1542,39 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
         lastDeliveredSignature,
         lastDeliveredAtMs,
         pendingIncidents,
+        pendingOverflow,
         pendingRecovery: null,
       });
     }
   } else {
-    let flushFailed = false;
-    while (pendingIncidents.length > 0) {
-      const item = pendingIncidents[0];
-      const sent = await sendSanitizedAlert(
-        env.ALERT_WEBHOOK_URL,
-        {
-          service: 'lawoffice-os',
-          event: 'HEALTH_ALERT',
-          severity: item.severity,
-          reason: item.reason,
-          operationalStatus: item.operationalStatus,
-          components: item.components,
-          httpStatus: item.httpStatus,
-          observedAt: item.observedAt,
-          timestamp: timestampIso,
-        },
-        webhookTimeoutMs,
-        fetchImpl
-      );
-      if (sent) {
-        pendingIncidents.shift();
-        activeIncidentDelivered = true;
-        lastDeliveredSignature = item.signature;
-        lastDeliveredAtMs = timestampMs;
-      } else {
-        item.attempts += 1;
-        flushFailed = true;
-        break;
-      }
-    }
+    const drained = await drainPendingQueue({
+      env,
+      pendingIncidents,
+      pendingOverflow,
+      activeIncidentDelivered,
+      lastDeliveredSignature,
+      lastDeliveredAtMs,
+      timestampIso,
+      timestampMs,
+      webhookTimeoutMs,
+      fetchImpl,
+    });
+    pendingOverflow = drained.pendingOverflow;
+    activeIncidentDelivered = drained.activeIncidentDelivered;
+    lastDeliveredSignature = drained.lastDeliveredSignature;
+    lastDeliveredAtMs = drained.lastDeliveredAtMs;
 
-    if (flushFailed) {
+    if (drained.flushFailed) {
       eventType = 'ALERT_DELIVERY_FAILED';
       alertSent = false;
       const pendingRecovery = {
-        signature,
-        operationalStatus: result.operationalStatus,
-        httpStatus: result.httpStatus,
+        signature: 'OK|info||200',
+        operationalStatus: 'ok',
+        httpStatus: 200,
         observedAt: prevState?.pendingRecovery?.observedAt ?? timestampIso,
         attempts: prevState?.pendingRecovery?.attempts ?? 0,
       };
-      await writeState(env, {
+      writeResult = await writeState(env, {
         schemaVersion: 2,
         ok: false,
         activeIncidentDelivered,
@@ -1010,30 +1583,25 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
         lastDeliveredSignature,
         lastDeliveredAtMs,
         pendingIncidents,
+        pendingOverflow,
         pendingRecovery,
       });
-    } else if ((prevState && !prevState.ok) || activeIncidentDelivered || prevState?.pendingRecovery) {
+    } else if (
+      pendingIncidents.length === 0 &&
+      pendingOverflow === null &&
+      ((prevState && !prevState.ok) || activeIncidentDelivered || prevState?.pendingRecovery)
+    ) {
       const recoveryObservedAt = prevState?.pendingRecovery?.observedAt ?? timestampIso;
       eventType = 'RECOVERY';
       alertSent = await sendSanitizedAlert(
         env.ALERT_WEBHOOK_URL,
-        {
-          service: 'lawoffice-os',
-          event: 'HEALTH_RECOVERY',
-          severity: 'info',
-          reason: 'RECOVERED',
-          operationalStatus: result.operationalStatus,
-          components: [],
-          httpStatus: result.httpStatus,
-          observedAt: recoveryObservedAt,
-          timestamp: timestampIso,
-        },
+        buildOutboundRecoveryPayload(result.operationalStatus, result.httpStatus, recoveryObservedAt, timestampIso),
         webhookTimeoutMs,
         fetchImpl
       );
 
       if (alertSent) {
-        await writeState(env, {
+        writeResult = await writeState(env, {
           schemaVersion: 2,
           ok: true,
           activeIncidentDelivered: false,
@@ -1042,11 +1610,12 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
           lastDeliveredSignature: signature,
           lastDeliveredAtMs: timestampMs,
           pendingIncidents: [],
+          pendingOverflow: null,
           pendingRecovery: null,
         });
       } else {
         eventType = 'RECOVERY_DELIVERY_FAILED';
-        await writeState(env, {
+        writeResult = await writeState(env, {
           schemaVersion: 2,
           ok: true,
           activeIncidentDelivered: true,
@@ -1055,17 +1624,18 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
           lastDeliveredSignature,
           lastDeliveredAtMs,
           pendingIncidents: [],
+          pendingOverflow: null,
           pendingRecovery: {
-            signature,
-            operationalStatus: result.operationalStatus,
-            httpStatus: result.httpStatus,
+            signature: 'OK|info||200',
+            operationalStatus: 'ok',
+            httpStatus: 200,
             observedAt: recoveryObservedAt,
             attempts: (prevState?.pendingRecovery?.attempts ?? 0) + 1,
           },
         });
       }
     } else {
-      await writeState(env, {
+      writeResult = await writeState(env, {
         schemaVersion: 2,
         ok: true,
         activeIncidentDelivered: false,
@@ -1074,6 +1644,7 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
         lastDeliveredSignature,
         lastDeliveredAtMs,
         pendingIncidents: [],
+        pendingOverflow: null,
         pendingRecovery: null,
       });
     }
@@ -1088,6 +1659,8 @@ export async function runHealthCheck(env, fetchImpl = fetch, now = () => Date.no
     components: result.components,
     httpStatus: result.httpStatus,
     alertSent,
+    statePersisted: writeResult.ok,
+    ...(writeResult.errorCode ? { stateError: writeResult.errorCode } : {}),
     timestamp: timestampIso,
   };
 }

@@ -311,7 +311,7 @@ jobs:
         env:
           APP_RELEASE_VERSION: ${{ github.sha }}
           GIT_REVISION: ${{ github.sha }}
-          PRIOR_RELEASE_REF: 6aa090e6234fcf4ac8cb7775e8546c27591418ff
+          PRIOR_RELEASE_BASELINE: ops/release-baselines/t18-r1-6aa090e/manifest.json
 
   release-verify-arm64:
     name: Release Verify (linux/arm64)
@@ -338,7 +338,7 @@ jobs:
         env:
           APP_RELEASE_VERSION: ${{ github.sha }}
           GIT_REVISION: ${{ github.sha }}
-          PRIOR_RELEASE_REF: 6aa090e6234fcf4ac8cb7775e8546c27591418ff
+          PRIOR_RELEASE_BASELINE: ops/release-baselines/t18-r1-6aa090e/manifest.json
 
   test-and-build:
     name: Lint, Test, and Build

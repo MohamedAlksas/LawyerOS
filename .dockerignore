@@ -20,6 +20,7 @@ ops/runbooks
 ops/scripts
 ops/postgres
 ops/docker-compose*.yml
+ops/release-baselines
 **/*.env
 **/*.env.*
 .env*

@@ -562,6 +562,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
       | 'retry-recover' = 'custom';
     let customStatus = 200;
     let customPayload: unknown = buildReadyPayload();
+    let serverClockMs: number | null = null;
     let probeCount = 0;
     let redirectTargetHit = false;
     let capturedProbeHeaders: http.IncomingHttpHeaders[] = [];
@@ -601,7 +602,12 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
             setTimeout(() => {
               if (!res.writableEnded) {
                 res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(buildReadyPayload()));
+                res.end(
+                  JSON.stringify({
+                    ...buildReadyPayload(),
+                    timestamp: new Date(serverClockMs ?? Date.now()).toISOString(),
+                  })
+                );
               }
             }, 250);
             return;
@@ -612,7 +618,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
               JSON.stringify({
                 status: 'fail',
                 check: 'readiness',
-                timestamp: '2026-12-18T12:00:00.000Z',
+                timestamp: new Date(serverClockMs ?? Date.now()).toISOString(),
                 database: { status: 'disconnected', latencyMs: 0 },
               })
             );
@@ -620,7 +626,15 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           }
 
           const statusToSend = readinessMode === 'retry-recover' ? 200 : customStatus;
-          const payloadToSend = readinessMode === 'retry-recover' ? buildReadyPayload() : customPayload;
+          const rawPayload =
+            readinessMode === 'retry-recover' ? buildReadyPayload() : customPayload;
+          const payloadToSend =
+            rawPayload && typeof rawPayload === 'object' && !Array.isArray(rawPayload) && 'timestamp' in rawPayload
+              ? {
+                  ...(rawPayload as Record<string, unknown>),
+                  timestamp: new Date(serverClockMs ?? Date.now()).toISOString(),
+                }
+              : rawPayload;
           res.writeHead(statusToSend, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify(payloadToSend));
           return;
@@ -726,6 +740,13 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
         alertSent: false,
       });
 
+      const BASE_NOW_MS = Date.parse('2026-12-17T12:00:00.000Z');
+      const runAt = (envArg: Record<string, unknown>, offsetMs: number) => {
+        const ts = BASE_NOW_MS + offsetMs;
+        serverClockMs = ts;
+        return runHealthCheck(envArg, fetch, () => ts);
+      };
+
       // Valid healthy 200 (real /api/health/ready contract)
       probeCount = 0;
       capturedProbeHeaders = [];
@@ -735,7 +756,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
       customStatus = 200;
       customPayload = buildReadyPayload();
 
-      const okRes = await runHealthCheck(baseEnv, fetch, () => 1_700_000_000_000);
+      const okRes = await runAt(baseEnv, 0);
       expect(okRes).toMatchObject({ ok: true, event: 'OK', reason: 'OK', httpStatus: 200, alertSent: false });
       expect(capturedProbeHeaders[0]['cf-access-client-id']).toBe('cf-client-id-synthetic');
       expect(capturedProbeHeaders[0]['cf-access-client-secret']).toBe(canaryTokenSecret);
@@ -749,7 +770,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           backup: { status: 'healthy', reasonCode: 'OK', ageHours: 1 },
         },
       });
-      expect(await runHealthCheck(makeEnv(), fetch, () => 1_700_000_001_000)).toMatchObject({
+      expect(await runAt(makeEnv(), 1_000)).toMatchObject({
         ok: true,
         event: 'OK',
         httpStatus: 200,
@@ -763,7 +784,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           backup: { status: 'unknown', reasonCode: 'NOT_CONFIGURED', ageHours: null },
         },
       });
-      expect(await runHealthCheck(makeEnv(), fetch, () => 1_700_000_002_000)).toMatchObject({
+      expect(await runAt(makeEnv(), 2_000)).toMatchObject({
         ok: false,
         event: 'INCIDENT',
         reason: 'OPERATIONAL_DEGRADED',
@@ -780,7 +801,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           backup: { status: 'failed', reasonCode: 'LAST_ATTEMPT_FAILED', ageHours: 25 },
         },
       });
-      expect(await runHealthCheck(makeEnv(), fetch, () => 1_700_000_003_000)).toMatchObject({
+      expect(await runAt(makeEnv(), 3_000)).toMatchObject({
         ok: false,
         event: 'INCIDENT',
         severity: 'critical',
@@ -791,7 +812,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
       // 302 redirect -> manual redirect, no token forwarding
       redirectTargetHit = false;
       readinessMode = 'redirect';
-      expect(await runHealthCheck(makeEnv(), fetch, () => 1_700_000_005_000)).toMatchObject({
+      expect(await runAt(makeEnv(), 5_000)).toMatchObject({
         ok: false,
         event: 'INCIDENT',
         reason: 'ACCESS_LOGIN_REDIRECT',
@@ -803,7 +824,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
       // Transient 503 followed by retry recovery -> single OK without incident alert
       probeCount = 0;
       readinessMode = 'retry-recover';
-      expect(await runHealthCheck(makeEnv(), fetch, () => 1_700_000_010_000)).toMatchObject({
+      expect(await runAt(makeEnv(), 10_000)).toMatchObject({
         ok: true,
         event: 'OK',
         httpStatus: 200,
@@ -813,20 +834,20 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
 
       // Invalid payload shapes & error responses
       const invalidCases: Array<[() => void, string, number]> = [
-        [() => { readinessMode = 'custom'; customStatus = 200; customPayload = { status: 'pass', check: 'readiness', timestamp: '2026-12-18T12:00:00.000Z', database: { status: 'connected', latencyMs: 1 }, operationalStatus: 'ok', checks: {} }; }, 'MISSING_CHECKS_OBJECT', 200],
+        [() => { readinessMode = 'custom'; customStatus = 200; customPayload = { status: 'pass', check: 'readiness', timestamp: '2026-12-17T12:00:00.000Z', database: { status: 'connected', latencyMs: 1 }, operationalStatus: 'ok', checks: {} }; }, 'MISSING_CHECKS_OBJECT', 200],
         [() => { readinessMode = 'custom'; customStatus = 200; customPayload = buildReadyPayload({ checks: { worker: { status: 'healthy' } } }); }, 'MISSING_REQUIRED_CHECKS', 200],
         [() => { readinessMode = 'custom'; customStatus = 200; customPayload = ['not', 'object']; }, 'INVALID_JSON_SHAPE', 200],
         [() => { readinessMode = 'invalid-json'; }, 'INVALID_JSON_RESPONSE', 200],
         [() => { readinessMode = 'html'; }, 'UNEXPECTED_HTML_RESPONSE', 200],
         [() => { readinessMode = '401'; }, 'ACCESS_DENIED', 401],
         [() => { readinessMode = '403'; }, 'ACCESS_DENIED', 403],
-        [() => { readinessMode = 'custom'; customStatus = 503; customPayload = { status: 'fail', check: 'readiness', timestamp: '2026-12-18T12:00:00.000Z', database: { status: 'disconnected', latencyMs: 0 } }; }, 'READINESS_UNAVAILABLE', 503],
+        [() => { readinessMode = 'custom'; customStatus = 503; customPayload = { status: 'fail', check: 'readiness', timestamp: '2026-12-17T12:00:00.000Z', database: { status: 'disconnected', latencyMs: 0 } }; }, 'READINESS_UNAVAILABLE', 503],
         [() => { readinessMode = 'timeout'; }, 'TIMEOUT', 0],
       ];
 
       for (const [setup, expectedReason, expectedStatus] of invalidCases) {
         setup();
-        const res = await runHealthCheck(makeEnv(), fetch, () => 1_700_000_020_000);
+        const res = await runAt(makeEnv(), 20_000);
         expect(res).toMatchObject({
           ok: false,
           reason: expectedReason,
@@ -848,7 +869,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           backup: { status: 'healthy', reasonCode: 'OK', ageHours: 1 },
         },
       });
-      const canaryRes = await runHealthCheck(makeEnv(canaryKv), fetch, () => 1_700_000_030_000);
+      const canaryRes = await runAt(makeEnv(canaryKv), 30_000);
       expect(canaryRes).toMatchObject({
         ok: false,
         reason: 'INVALID_COMPONENT_STATUS',
@@ -867,6 +888,13 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
     });
 
     it('handles webhook 503 retry within cooldown, recovery retry, timeout, escalation, partial recovery, new incident, and KV edge cases', async () => {
+      const BASE_NOW_MS = Date.parse('2026-12-17T12:00:00.000Z');
+      const runAt = (envArg: Record<string, unknown>, offsetMs: number) => {
+        const ts = BASE_NOW_MS + offsetMs;
+        serverClockMs = ts;
+        return runHealthCheck(envArg, fetch, () => ts);
+      };
+
       const kv = createMemoryKv();
       const env = makeEnv(kv);
       readinessMode = 'custom';
@@ -883,16 +911,16 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           backup: { status: 'healthy', reasonCode: 'OK', ageHours: 1 },
         },
       });
-      const failedWebhookRes = await runHealthCheck(env, fetch, () => 1_700_000_000_000);
+      const failedWebhookRes = await runAt(env, 0);
       expect(failedWebhookRes).toMatchObject({ ok: false, event: 'ALERT_DELIVERY_FAILED', alertSent: false });
 
       webhookMode = '200';
-      const retriedWebhookRes = await runHealthCheck(env, fetch, () => 1_700_000_300_000); // +5m (<30m cooldown)
+      const retriedWebhookRes = await runAt(env, 300_000); // +5m (<30m cooldown)
       expect(retriedWebhookRes).toMatchObject({ ok: false, event: 'INCIDENT', alertSent: true });
       expect(capturedAlerts).toHaveLength(1);
 
       // 2. Repeated identical alert deduplicated after confirmed delivery
-      const dedupRes = await runHealthCheck(env, fetch, () => 1_700_000_600_000); // +10m
+      const dedupRes = await runAt(env, 600_000); // +10m
       expect(dedupRes).toMatchObject({ ok: false, event: 'DEDUPLICATED', alertSent: false });
 
       // 3. Concurrent disk warning + worker stale -> NOT suppressed!
@@ -904,7 +932,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           backup: { status: 'healthy', reasonCode: 'OK', ageHours: 1 },
         },
       });
-      const concurrentRes = await runHealthCheck(env, fetch, () => 1_700_000_660_000);
+      const concurrentRes = await runAt(env, 660_000);
       expect(concurrentRes).toMatchObject({
         ok: false,
         event: 'INCIDENT',
@@ -921,7 +949,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           backup: { status: 'healthy', reasonCode: 'OK', ageHours: 1 },
         },
       });
-      const escalatedRes = await runHealthCheck(env, fetch, () => 1_700_000_720_000);
+      const escalatedRes = await runAt(env, 720_000);
       expect(escalatedRes).toMatchObject({
         ok: false,
         event: 'INCIDENT',
@@ -939,7 +967,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           backup: { status: 'healthy', reasonCode: 'OK', ageHours: 1 },
         },
       });
-      const partialRes = await runHealthCheck(env, fetch, () => 1_700_000_780_000);
+      const partialRes = await runAt(env, 780_000);
       expect(partialRes).toMatchObject({
         ok: false,
         event: 'INCIDENT',
@@ -950,11 +978,11 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
       // 6. Failed recovery retried on next poll -> RECOVERY_DELIVERY_FAILED then RECOVERY
       customPayload = buildReadyPayload();
       webhookMode = '503';
-      const failedRecovery = await runHealthCheck(env, fetch, () => 1_700_000_840_000);
+      const failedRecovery = await runAt(env, 840_000);
       expect(failedRecovery).toMatchObject({ ok: true, event: 'RECOVERY_DELIVERY_FAILED', alertSent: false });
 
       webhookMode = '200';
-      const retriedRecovery = await runHealthCheck(env, fetch, () => 1_700_000_900_000);
+      const retriedRecovery = await runAt(env, 900_000);
       expect(retriedRecovery).toMatchObject({ ok: true, event: 'RECOVERY', alertSent: true });
 
       // 7. New incident after recovery -> fires immediately
@@ -966,18 +994,18 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           backup: { status: 'healthy', reasonCode: 'OK', ageHours: 1 },
         },
       });
-      const newIncident = await runHealthCheck(env, fetch, () => 1_700_000_960_000);
+      const newIncident = await runAt(env, 960_000);
       expect(newIncident).toMatchObject({ ok: false, event: 'INCIDENT', alertSent: true });
 
       // 8. Webhook timeout -> ALERT_DELIVERY_FAILED
       webhookMode = 'timeout';
-      const timeoutWebhook = await runHealthCheck(makeEnv(), fetch, () => 1_700_001_000_000);
+      const timeoutWebhook = await runAt(makeEnv(), 1_000_000);
       expect(timeoutWebhook).toMatchObject({ ok: false, event: 'ALERT_DELIVERY_FAILED', alertSent: false });
       webhookMode = '200';
 
       // 9. Missing KV (stateless), throwing KV, and malformed KV JSON
       const noKvEnv = { ...makeEnv(), STATE_KV: undefined };
-      expect(await runHealthCheck(noKvEnv, fetch, () => 1_700_001_020_000)).toMatchObject({
+      expect(await runAt(noKvEnv, 1_020_000)).toMatchObject({
         ok: false,
         event: 'INCIDENT',
         alertSent: true,
@@ -990,20 +1018,21 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           put: async () => { throw new Error('KV write error'); },
         },
       };
-      expect(await runHealthCheck(throwingKvEnv, fetch, () => 1_700_001_030_000)).toMatchObject({
+      expect(await runAt(throwingKvEnv, 1_030_000)).toMatchObject({
         ok: false,
         event: 'INCIDENT',
         alertSent: true,
       });
 
       const malformedKvEnv = makeEnv(createMemoryKv({ 'lawoffice:health:last_state': '{bad-json' }));
-      expect(await runHealthCheck(malformedKvEnv, fetch, () => 1_700_001_040_000)).toMatchObject({
+      expect(await runAt(malformedKvEnv, 1_040_000)).toMatchObject({
         ok: false,
         event: 'INCIDENT',
         alertSent: true,
       });
 
       // 10. Exercise healthMonitorWorker.scheduled with ctx.waitUntil and without ctx
+      serverClockMs = null;
       customPayload = buildReadyPayload();
       const scheduledTasks: Promise<unknown>[] = [];
       await healthMonitorWorker.scheduled(
@@ -1394,7 +1423,8 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           backup: { status: 'healthy', reasonCode: 'OK', ageHours: 2.5, maxAgeHours: 24 },
         },
       });
-      expect(validateReadinessPayload(200, baseValid).ok).toBe(true);
+      const baseNowMs = Date.parse(baseValid.timestamp);
+      expect(validateReadinessPayload(200, baseValid, baseNowMs).ok).toBe(true);
 
       const badMutations: Array<[string, Record<string, unknown>]> = [
         ['invalid timestamp', { ...baseValid, timestamp: 'not-iso' }],
@@ -1411,7 +1441,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
       ];
 
       for (const [label, mutated] of badMutations) {
-        const res = validateReadinessPayload(200, mutated);
+        const res = validateReadinessPayload(200, mutated, baseNowMs);
         expect(res.ok, `Expected ${label} to fail validation`).toBe(false);
       }
 
@@ -1422,14 +1452,18 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
       let currentBody: unknown = {
         status: 'fail',
         check: 'readiness',
-        timestamp: '2026-12-18T12:00:00.000Z',
+        timestamp: new Date().toISOString(),
         database: { status: 'disconnected', latencyMs: 0 },
       };
 
       const srv = http.createServer((req, res) => {
         if (req.url === '/api/health/ready') {
+          const bodyOut =
+            currentBody && typeof currentBody === 'object' && !Array.isArray(currentBody)
+              ? { ...(currentBody as Record<string, unknown>), timestamp: new Date().toISOString() }
+              : currentBody;
           res.writeHead(currentStatus, { 'Content-Type': 'application/json' });
-          res.end(JSON.stringify(currentBody));
+          res.end(JSON.stringify(bodyOut));
           return;
         }
         if (req.url === '/webhook' && req.method === 'POST') {
@@ -1493,7 +1527,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           },
           operationalStatus: 'degraded',
         });
-        expect(validateReadinessPayload(200, customPolicyOk)).toMatchObject({
+        expect(validateReadinessPayload(200, customPolicyOk, baseNowMs)).toMatchObject({
           ok: false,
           operationalStatus: 'degraded',
           components: ['disk:warning'],
@@ -1505,7 +1539,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
             worker: { ...(customPolicyOk.checks.worker as Record<string, unknown>), ageSeconds: 61 },
           },
         };
-        expect(validateReadinessPayload(200, customPolicyContradictory).ok).toBe(false);
+        expect(validateReadinessPayload(200, customPolicyContradictory, baseNowMs).ok).toBe(false);
 
         // v1 -> v2 KV state migration preserves pendingNotification
         const v1KvMap = new Map<string, string>([
@@ -1514,7 +1548,7 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
             JSON.stringify({
               ok: false,
               lastObservedSignature: 'READINESS_UNAVAILABLE|critical|database:unavailable|503',
-              lastObservedAtMs: 1_700_000_000_000,
+              lastObservedAtMs: Date.now() - 60_000,
               pendingNotification: {
                 kind: 'INCIDENT',
                 signature: 'READINESS_UNAVAILABLE|critical|database:unavailable|503',

@@ -31,24 +31,40 @@
 ## 4. Secrets, Least Privilege & First-Boot Steps
 
 1. Prepare `/etc/lawoffice/prod.env` from `ops/env/prod.env.example` (`chown root:root /etc/lawoffice/prod.env && chmod 0644 /etc/lawoffice/prod.env`) and create `/etc/lawoffice/secrets` (`chown root:root /etc/lawoffice/secrets && chmod 0700 /etc/lawoffice/secrets`).
+   - **Important distinction:** `/etc/lawoffice/prod.env` is loaded into containers as `env_file`, **not** read by `docker compose` for host-shell `${...}` interpolation. Compose interpolation variables (`LAWOFFICE_RUNTIME_IMAGE`, `LAWOFFICE_MIGRATOR_IMAGE`, `LAWOFFICE_ENV_FILE`, `LAWOFFICE_SECRETS_DIR`) must be exported in the operator shell before running any `docker compose` command.
 2. Populate each secret file under `/etc/lawoffice/secrets/` with `chmod 0400` and per-service Linux ownership (see `ops/secrets/README.md`):
    - `postgres_password.txt`, `postgres_app_password.txt` -> `chown 70:70` (`postgres` in Alpine) + `chmod 0400`
    - `migrate_database_url.txt`, `app_database_url.txt`, `better_auth_secret.txt`, `party_identity_encryption_key.txt`, `party_identity_previous_keys.txt`, `party_idempotency_secret.txt` -> `chown 10001:10001` (`lawoffice`) + `chmod 0400`
    - `tunnel_token.txt` -> `chown 65532:65532` (`cloudflared`) + `chmod 0400`
-3. Start PostgreSQL and wait for healthy state (runs `ops/postgres/init/01-init-roles.sh` on fresh initdb to create least-privilege `lawoffice_app`):
+3. Build (or pull) and inspect verified immutable `runtime` and `migrator` release images, then export `LAWOFFICE_RUNTIME_IMAGE` and `LAWOFFICE_MIGRATOR_IMAGE` before the first `docker compose` call:
    ```bash
-   docker compose -f ops/docker-compose.prod.yml up -d postgres
+   export APP_RELEASE_VERSION="rel-20261218-01"
+   export GIT_REVISION="$(git rev-parse HEAD)"
+   docker build --target runtime --build-arg APP_RELEASE_VERSION="$APP_RELEASE_VERSION" --build-arg GIT_REVISION="$GIT_REVISION" -t "lawoffice-os/runtime:${APP_RELEASE_VERSION}" .
+   docker build --target migrator --build-arg APP_RELEASE_VERSION="$APP_RELEASE_VERSION" --build-arg GIT_REVISION="$GIT_REVISION" -t "lawoffice-os/migrator:${APP_RELEASE_VERSION}" .
+   docker image inspect --format '{{.Id}} {{json .Config.Labels}}' "lawoffice-os/runtime:${APP_RELEASE_VERSION}" "lawoffice-os/migrator:${APP_RELEASE_VERSION}"
+   export LAWOFFICE_RUNTIME_IMAGE="lawoffice-os/runtime:${APP_RELEASE_VERSION}"
+   export LAWOFFICE_MIGRATOR_IMAGE="lawoffice-os/migrator:${APP_RELEASE_VERSION}"
    ```
-4. Run schema migrations as the schema-owner role (`migrate` profile):
+4. Validate the resolved Compose configuration without printing secrets:
+   ```bash
+   docker compose -f ops/docker-compose.prod.yml config --quiet
+   ```
+5. Start PostgreSQL and wait for healthy state (runs `ops/postgres/init/01-init-roles.sh` on fresh initdb to create least-privilege `lawoffice_app`):
+   ```bash
+   docker compose -f ops/docker-compose.prod.yml up -d --wait postgres
+   ```
+6. Run schema migrations as the schema-owner role (`migrate` profile):
    ```bash
    docker compose -f ops/docker-compose.prod.yml --profile ops run --rm migrate
    ```
-5. Start `app`, `worker`, and `cloudflared`:
+7. Start `app`, `worker`, and `cloudflared` from the verified images without rebuilding:
    ```bash
-   docker compose -f ops/docker-compose.prod.yml up -d app worker cloudflared
+   docker compose -f ops/docker-compose.prod.yml up -d --no-build app worker cloudflared
    ```
-6. Provision the initial `OWNER` account (public registration remains disabled):
+8. Verify readiness and provision the initial `OWNER` account (public registration remains disabled):
    ```bash
+   docker compose -f ops/docker-compose.prod.yml exec app node -e "fetch('http://127.0.0.1:3000/api/health/ready').then(r => process.exit(r.ok ? 0 : 1))"
    docker compose -f ops/docker-compose.prod.yml exec app /app/ops/docker/entrypoint.sh node dist/provision-owner.cjs
    ```
 

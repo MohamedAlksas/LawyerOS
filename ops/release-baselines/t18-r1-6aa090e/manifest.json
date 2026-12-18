@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 1,
+  "baselineId": "t18-r1-6aa090e",
+  "sourceKind": "reproducible-overlay",
+  "provenance": {
+    "extractedFromCommit": "6aa090e6234fcf4ac8cb7775e8546c27591418ff",
+    "prNumber": 37,
+    "description": "T18 Round 1 baseline snapshot before Round 2/3 health-readiness, ops-health, and Dockerfile hardening"
+  },
+  "versionLabel": "rel-a-6aa090e",
+  "gitRevision": "6aa090e6234fcf4ac8cb7775e8546c27591418ff",
+  "requiredBuildInputs": [
+    "package.json",
+    "package-lock.json",
+    "prisma/schema.prisma",
+    "next.config.ts",
+    "tsconfig.json"
+  ],
+  "overlays": [
+    {
+      "targetPath": "Dockerfile",
+      "overlayFile": "files/Dockerfile.baseline",
+      "sha256": "8ba8d69f4620d12fd66d0a666778b80e521dcd5cca3f8fec68136b5ba16426b9",
+      "gitBlobSha": "e8ab9cf49973590e74de83d20ea604ade97405a2"
+    },
+    {
+      "targetPath": "src/app/api/health/ready/route.ts",
+      "overlayFile": "files/src/app/api/health/ready/route.ts.baseline",
+      "sha256": "8fed5868a34cbc75887cbab4edb74de5a0642ba9f5e176cb4a8fdc60a0065b06",
+      "gitBlobSha": "b00cfd139c24e2bc175fa65f114c51145993d584"
+    },
+    {
+      "targetPath": "src/modules/operations/ops-health.ts",
+      "overlayFile": "files/src/modules/operations/ops-health.ts.baseline",
+      "sha256": "e5e386bec8c20cf45d93447d62eb463354cbc78e9cf69e979e5b0287c942e385",
+      "gitBlobSha": "422f3e5936b3e04bbaa2aba7b7609f0989ceeace"
+    }
+  ],
+  "schemaCompatibility": {
+    "requiredMigrations": [
+      "20261111000000_init_auth",
+      "20261210010000_t17_csv_import",
+      "20261211000000_audit_review_hardening"
+    ],
+    "rotationPolicy": "Rotate after a major release or schema-breaking migration once verified on main; retain at least the active prior baseline under ops/release-baselines/ and update PRIOR_RELEASE_BASELINE in .github/workflows/ci.yml."
+  }
+}

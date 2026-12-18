@@ -503,9 +503,14 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
       };
       const capturedWebhooks: Array<Record<string, unknown>> = [];
 
-      const probeWithRealReady = async (tsMs: number) => {
+      const probeWithRealReady = async () => {
         const res = await healthReadyGET();
         const bodyText = await res.text();
+        const readyJson = JSON.parse(bodyText);
+        const nowMs =
+          typeof readyJson?.timestamp === 'string' && Number.isFinite(Date.parse(readyJson.timestamp))
+            ? Date.parse(readyJson.timestamp)
+            : Date.now();
         const fakeFetch: typeof fetch = async (input, init) => {
           const url = String(input);
           if (url.endsWith('/api/health/ready')) {
@@ -522,7 +527,7 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         };
 
         return {
-          readyJson: JSON.parse(bodyText),
+          readyJson,
           monitorResult: await runHealthCheck(
             {
               READINESS_URL: 'https://office.example.com/api/health/ready',
@@ -532,13 +537,13 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
               STATE_KV: kv,
             },
             fakeFetch,
-            () => tsMs
+            () => nowMs
           ),
         };
       };
 
       // Missing marker
-      const missingRes = await probeWithRealReady(1_700_000_000_000);
+      const missingRes = await probeWithRealReady();
       expect(missingRes.readyJson.checks.backup).toMatchObject({ status: 'unknown', reasonCode: 'MARKER_MISSING' });
       expect(missingRes.monitorResult).toMatchObject({ ok: false, components: ['backup:unknown'], alertSent: true });
 
@@ -553,7 +558,7 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         }),
         'utf8'
       );
-      const okRes = await probeWithRealReady(1_700_000_010_000);
+      const okRes = await probeWithRealReady();
       expect(okRes.readyJson.checks.backup).toMatchObject({ status: 'healthy', reasonCode: 'OK' });
       expect(okRes.readyJson.checks.disk).toMatchObject({ warnPercent: 98, urgentPercent: 99 });
       expect(okRes.monitorResult).toMatchObject({ ok: true, event: 'RECOVERY', alertSent: true });
@@ -569,13 +574,13 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         }),
         'utf8'
       );
-      const lowercaseRes = await probeWithRealReady(1_700_000_015_000);
+      const lowercaseRes = await probeWithRealReady();
       expect(lowercaseRes.readyJson.checks.backup).toMatchObject({ status: 'invalid', reasonCode: 'MARKER_INVALID' });
       expect(lowercaseRes.monitorResult).toMatchObject({ ok: false, severity: 'critical', components: ['backup:invalid'] });
 
       // Malformed JSON
       fs.writeFileSync(derivedMarkerPath, '{corrupt', 'utf8');
-      const invalidRes = await probeWithRealReady(1_700_000_020_000);
+      const invalidRes = await probeWithRealReady();
       expect(invalidRes.readyJson.checks.backup).toMatchObject({ status: 'invalid', reasonCode: 'MARKER_INVALID' });
       expect(invalidRes.monitorResult).toMatchObject({ ok: false, severity: 'critical', components: ['backup:invalid'] });
 
@@ -590,7 +595,7 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         }),
         'utf8'
       );
-      const futureRes = await probeWithRealReady(1_700_000_030_000);
+      const futureRes = await probeWithRealReady();
       expect(futureRes.readyJson.checks.backup).toMatchObject({ status: 'invalid', reasonCode: 'FUTURE_TIMESTAMP' });
 
       // Failed latest despite earlier healthy (from runbook example)
@@ -603,7 +608,7 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         }),
         'utf8'
       );
-      const failedRes = await probeWithRealReady(1_700_000_040_000);
+      const failedRes = await probeWithRealReady();
       expect(failedRes.readyJson.checks.backup).toMatchObject({ status: 'failed', reasonCode: 'LAST_ATTEMPT_FAILED' });
       expect(failedRes.monitorResult).toMatchObject({ ok: false, severity: 'critical', components: ['backup:failed'] });
 
@@ -619,7 +624,7 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         }),
         'utf8'
       );
-      const exact24Res = await probeWithRealReady(1_700_000_050_000);
+      const exact24Res = await probeWithRealReady();
       expect(exact24Res.readyJson.checks.backup).toMatchObject({ status: 'healthy', reasonCode: 'OK' });
 
       // > 24h -> BACKUP_OVERDUE_24H
@@ -634,7 +639,7 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         }),
         'utf8'
       );
-      const overdueRes = await probeWithRealReady(1_700_000_060_000);
+      const overdueRes = await probeWithRealReady();
       expect(overdueRes.readyJson.checks.backup).toMatchObject({ status: 'stale', reasonCode: 'BACKUP_OVERDUE_24H' });
       expect(overdueRes.monitorResult).toMatchObject({ ok: false, components: ['backup:stale'] });
 
@@ -649,7 +654,7 @@ describe('T18 Integration: Restricted Deployment Readiness, Auth Boundaries, Hea
         }),
         'utf8'
       );
-      const recoveredRes = await probeWithRealReady(1_700_000_070_000);
+      const recoveredRes = await probeWithRealReady();
       expect(recoveredRes.readyJson.checks.backup).toMatchObject({ status: 'healthy', reasonCode: 'OK' });
       expect(recoveredRes.monitorResult).toMatchObject({ ok: true, event: 'RECOVERY', alertSent: true });
 

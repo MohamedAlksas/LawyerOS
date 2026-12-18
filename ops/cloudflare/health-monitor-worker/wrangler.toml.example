@@ -17,7 +17,10 @@ ALERT_COOLDOWN_SECONDS = "1800"
 REQUEST_TIMEOUT_MS = "10000"
 WEBHOOK_TIMEOUT_MS = "5000"
 
-# Recommended KV namespace for alert deduplication, ordered pending-incident delivery before recovery, and recovery notifications.
+# Recommended KV namespace (schemaVersion 2) for alert deduplication, bounded priority-aware pending-incident queue
+# (MAX_PENDING_INCIDENTS = 5 + ALERT_QUEUE_OVERFLOW summary), closed-vocabulary sanitization, and recovery notifications.
+# Enforces observation timestamp freshness (180s max age, 60s max future skew), preserves KV state on read errors,
+# and fails closed on corrupt/unknown state schemas. Delivery is at-least-once if webhook POST succeeds before a failed KV.put.
 # Without STATE_KV (stateless mode), every failing 5-minute poll dispatches an alert,
 # no deduplication/cooldown applies, and recovery notifications are not emitted.
 # [[kv_namespaces]]
