@@ -6,6 +6,7 @@ import { GuardedLink as Link, useCanLeavePage } from './navigation-guard';
 import { usePathname } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
 import { ConfirmModal } from './confirm-modal';
+import { DiwanMark } from './diwan-artwork';
 import {
   IconCalendar,
   IconDashboard,
@@ -73,26 +74,42 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
   const isOperationsActive = pathname === '/settings/operations';
 
   const navItemClass = (active: boolean) =>
-    `flex items-center gap-2.5 px-3 py-2.5 text-sm transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1 ${
+    `flex items-center gap-2.5 px-3 py-2 text-sm transition-colors min-h-[44px] rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1] focus-visible:ring-offset-1 focus-visible:ring-offset-[#102F2B] ${
       active
-        ? 'bg-[#E9F2F5] text-[#14566B] border-s-4 border-[#14566B] font-bold rounded-e-[4px]'
-        : 'text-[#4D606A] hover:bg-[#F4F6F7] hover:text-[#172A35] font-medium rounded-[4px]'
+        ? 'bg-[#25554B] text-white font-bold shadow-xs'
+        : 'text-[#D4E3DD] hover:bg-[#174C41]/70 hover:text-white font-medium'
     }`;
+
+  const iconClass = (active: boolean) =>
+    `w-5 h-5 shrink-0 ${active ? 'text-[#EACA88]' : 'text-[#A2BDB2]'}`;
 
   return (
     <aside
       data-testid="desktop-sidebar"
-      className="hidden lg:flex flex-col justify-between w-[232px] shrink-0 fixed top-[var(--shell-top-height,4rem)] start-0 bottom-0 overflow-y-auto bg-white border-e border-[#D5DFE3] select-none z-10"
+      className="hidden lg:flex flex-col justify-between w-[232px] shrink-0 fixed top-0 start-0 bottom-0 overflow-y-auto bg-[#102F2B] text-[#D4E3DD] border-e border-[#1E473F] select-none z-30"
     >
-      <div className="p-3 space-y-5">
+      <div className="p-3.5 space-y-4">
+        {/* Diwan Brand Header */}
+        <Link
+          href="/"
+          className="flex items-center gap-2.5 px-2 py-2 rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1]"
+        >
+          <DiwanMark className="w-8 h-8 shrink-0 text-[#EACA88]" />
+          <div className="min-w-0">
+            <div className="text-lg font-bold text-white leading-tight">ديوان</div>
+            <div className="text-[11px] text-[#A2BDB2] leading-tight mt-0.5">لإدارة مكتب المحاماة</div>
+          </div>
+        </Link>
+
         <nav aria-label="التنقل الرئيسي" data-testid="desktop-nav" className="flex flex-col gap-1">
+          <div className="px-3 pt-1 pb-1 text-xs font-semibold text-[#A2BDB2]">المكتب</div>
           <Link
             href="/"
             data-testid="nav-link-home"
             aria-current={isHomeActive ? 'page' : undefined}
             className={navItemClass(isHomeActive)}
           >
-            <IconDashboard className={`w-5 h-5 shrink-0 ${isHomeActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+            <IconDashboard className={iconClass(isHomeActive)} />
             <span>الرئيسية</span>
           </Link>
 
@@ -104,7 +121,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
                 aria-current={isTodayActive ? 'page' : undefined}
                 className={navItemClass(isTodayActive)}
               >
-                <IconToday className={`w-5 h-5 shrink-0 ${isTodayActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <IconToday className={iconClass(isTodayActive)} />
                 <span>أجندة اليوم</span>
               </Link>
 
@@ -114,28 +131,8 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
                 aria-current={isAgendaActive ? 'page' : undefined}
                 className={navItemClass(isAgendaActive)}
               >
-                <IconCalendar className={`w-5 h-5 shrink-0 ${isAgendaActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <IconCalendar className={iconClass(isAgendaActive)} />
                 <span>جدول الجلسات والأجندة</span>
-              </Link>
-
-              <Link
-                href="/tasks"
-                data-testid="nav-link-tasks"
-                aria-current={isTasksActive ? 'page' : undefined}
-                className={navItemClass(isTasksActive)}
-              >
-                <IconTask className={`w-5 h-5 shrink-0 ${isTasksActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
-                <span>المهام الإجرائية</span>
-              </Link>
-
-              <Link
-                href="/deadlines"
-                data-testid="nav-link-deadlines"
-                aria-current={isDeadlinesActive ? 'page' : undefined}
-                className={navItemClass(isDeadlinesActive)}
-              >
-                <IconDeadline className={`w-5 h-5 shrink-0 ${isDeadlinesActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
-                <span>المواعيد القانونية</span>
               </Link>
 
               <Link
@@ -144,7 +141,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
                 aria-current={isMattersActive ? 'page' : undefined}
                 className={navItemClass(isMattersActive)}
               >
-                <IconFolder className={`w-5 h-5 shrink-0 ${isMattersActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <IconFolder className={iconClass(isMattersActive)} />
                 <span>ملفات القضايا</span>
               </Link>
 
@@ -154,8 +151,28 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
                 aria-current={isPartiesActive ? 'page' : undefined}
                 className={navItemClass(isPartiesActive)}
               >
-                <IconUsers className={`w-5 h-5 shrink-0 ${isPartiesActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <IconUsers className={iconClass(isPartiesActive)} />
                 <span>دليل الأطراف</span>
+              </Link>
+
+              <Link
+                href="/tasks"
+                data-testid="nav-link-tasks"
+                aria-current={isTasksActive ? 'page' : undefined}
+                className={navItemClass(isTasksActive)}
+              >
+                <IconTask className={iconClass(isTasksActive)} />
+                <span>المهام الإجرائية</span>
+              </Link>
+
+              <Link
+                href="/deadlines"
+                data-testid="nav-link-deadlines"
+                aria-current={isDeadlinesActive ? 'page' : undefined}
+                className={navItemClass(isDeadlinesActive)}
+              >
+                <IconDeadline className={iconClass(isDeadlinesActive)} />
+                <span>المواعيد القانونية</span>
               </Link>
 
               <Link
@@ -164,9 +181,21 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
                 aria-current={isDocumentsActive ? 'page' : undefined}
                 className={navItemClass(isDocumentsActive)}
               >
-                <IconDocument className={`w-5 h-5 shrink-0 ${isDocumentsActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <IconDocument className={iconClass(isDocumentsActive)} />
                 <span>المستندات</span>
               </Link>
+
+              <Link
+                href="/search"
+                data-testid="nav-link-search"
+                aria-current={isSearchActive ? 'page' : undefined}
+                className={navItemClass(isSearchActive)}
+              >
+                <IconSearch className={iconClass(isSearchActive)} />
+                <span>البحث الموحد</span>
+              </Link>
+
+              <div className="px-3 pt-3 pb-1 text-xs font-semibold text-[#A2BDB2]">الماليات والمتابعة</div>
 
               <Link
                 href="/finance"
@@ -174,7 +203,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
                 aria-current={isFinanceActive ? 'page' : undefined}
                 className={navItemClass(isFinanceActive)}
               >
-                <IconWallet className={`w-5 h-5 shrink-0 ${isFinanceActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <IconWallet className={iconClass(isFinanceActive)} />
                 <span>الحسابات</span>
               </Link>
 
@@ -184,7 +213,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
                 aria-current={isReportsActive ? 'page' : undefined}
                 className={navItemClass(isReportsActive)}
               >
-                <IconPrint className={`w-5 h-5 shrink-0 ${isReportsActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <IconPrint className={iconClass(isReportsActive)} />
                 <span>التقارير والطباعة</span>
               </Link>
 
@@ -194,28 +223,26 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
                 aria-current={isImportsActive ? 'page' : undefined}
                 className={navItemClass(isImportsActive)}
               >
-                <IconUpload className={`w-5 h-5 shrink-0 ${isImportsActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <IconUpload className={iconClass(isImportsActive)} />
                 <span>استيراد البيانات</span>
               </Link>
+            </>
+          )}
 
+          {(isOwner || canReadOperations) && (
+            <div className="px-3 pt-3 pb-1 text-xs font-semibold text-[#A2BDB2]">الإعدادات</div>
+          )}
+
+          {isOwner && (
+            <>
               <Link
                 href="/settings/security"
                 data-testid="nav-link-security"
                 aria-current={isSecurityActive ? 'page' : undefined}
                 className={navItemClass(isSecurityActive)}
               >
-                <IconShield className={`w-5 h-5 shrink-0 ${isSecurityActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <IconShield className={iconClass(isSecurityActive)} />
                 <span>إعدادات الأمان</span>
-              </Link>
-
-              <Link
-                href="/search"
-                data-testid="nav-link-search"
-                aria-current={isSearchActive ? 'page' : undefined}
-                className={navItemClass(isSearchActive)}
-              >
-                <IconSearch className={`w-5 h-5 shrink-0 ${isSearchActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
-                <span>البحث الموحد</span>
               </Link>
 
               <Link
@@ -224,7 +251,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
                 aria-current={isReferenceActive ? 'page' : undefined}
                 className={navItemClass(isReferenceActive)}
               >
-                <IconSettings className={`w-5 h-5 shrink-0 ${isReferenceActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+                <IconSettings className={iconClass(isReferenceActive)} />
                 <span>إعدادات المراجع</span>
               </Link>
             </>
@@ -237,18 +264,18 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
               aria-current={isOperationsActive ? 'page' : undefined}
               className={navItemClass(isOperationsActive)}
             >
-              <IconSettings className={`w-5 h-5 shrink-0 ${isOperationsActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+              <IconSettings className={iconClass(isOperationsActive)} />
               <span>حالة التشغيل</span>
             </Link>
           )}
         </nav>
       </div>
 
-      {/* Stitch Sidebar Footer / Practitioner Indicator & Logout */}
-      <div className="p-3 border-t border-[#D5DFE3] bg-[#F8FAFB] space-y-2">
-        <div className="flex items-center justify-between text-xs text-[#4D606A] px-1">
+      {/* Diwan Sidebar Footer / Practitioner Indicator & Logout */}
+      <div className="p-3 border-t border-[#1E473F] bg-[#0D2723] space-y-2">
+        <div className="flex items-center justify-between text-xs text-[#A2BDB2] px-1">
           <span className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-[#14566B]" aria-hidden="true" />
+            <span className="w-2 h-2 rounded-full bg-[#EACA88]" aria-hidden="true" />
             <span>يتطلب الاتصال بالنظام</span>
           </span>
         </div>
@@ -256,7 +283,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
           <div
             role="alert"
             data-testid="logout-error-alert"
-            className="p-2 text-xs text-[#A4262C] bg-red-50 border border-red-200 rounded leading-snug"
+            className="p-2 text-xs text-[#FCA5A5] bg-[#3B1518] border border-[#A4262C] rounded-[9px] leading-snug"
           >
             {logoutError}
           </div>
@@ -267,7 +294,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
           onClick={handleLogout}
           disabled={isLoggingOut}
           aria-busy={isLoggingOut}
-          className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[4px] text-sm font-medium text-[#A4262C] hover:bg-red-50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#A4262C] focus:ring-offset-1 transition-colors min-h-[44px]"
+          className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[9px] text-sm font-medium text-[#FCA5A5] hover:bg-[#A4262C]/25 hover:text-white disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1] transition-colors min-h-[44px]"
         >
           <IconLogout className="w-5 h-5 shrink-0" />
           <span>{isLoggingOut ? 'جارٍ تسجيل الخروج...' : 'تسجيل الخروج'}</span>

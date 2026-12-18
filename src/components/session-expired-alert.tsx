@@ -41,7 +41,7 @@ export function SessionExpiredAlert() {
       role="alert"
       data-testid="session-expired-alert"
       style={{ top: 'calc(max(var(--shell-top-height, 0px), var(--connectivity-banner-height, 0px)) + 1rem)' }}
-      className="fixed inset-x-4 max-w-md mx-auto z-50 p-3.5 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] shadow-md flex items-center justify-between gap-2 text-sm font-semibold"
+      className="fixed inset-x-4 max-w-md mx-auto z-50 p-3.5 bg-[#FBF3DF] border border-[#EACA88] text-[#805C24] rounded-[9px] shadow-md flex items-center justify-between gap-2 text-sm font-semibold"
     >
       <span>انتهت الجلسة. يرجى تسجيل الدخول مرة أخرى.</span>
       <button
@@ -49,7 +49,7 @@ export function SessionExpiredAlert() {
         data-testid="session-expired-dismiss-button"
         onClick={handleDismiss}
         aria-label="إغلاق التنبيه"
-        className="text-[#7A4A00] hover:text-[#5A3600] p-1 rounded focus:outline-none focus:ring-2 focus:ring-[#7A4A00] min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
+        className="text-[#805C24] hover:text-[#182E2A] p-1 rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#805C24] min-h-[44px] min-w-[44px] flex items-center justify-center shrink-0"
       >
         <svg aria-hidden="true" className="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
           <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />

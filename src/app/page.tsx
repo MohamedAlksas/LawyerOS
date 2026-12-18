@@ -35,16 +35,16 @@ export default async function HomePage() {
   return (
     <div className="max-w-4xl mx-auto space-y-6">
       {/* Dashboard Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-[#D5DFE3]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-[#E1E5DF]">
         <div>
-          <h1 className="text-2xl font-bold text-[#172A35] tracking-tight">
+          <h1 className="text-2xl font-bold text-[#182E2A] tracking-tight">
             مكتب المحامي — لوحة المتابعة
           </h1>
-          <p className="text-sm text-[#4D606A] mt-1 break-words">
-            أهلاً بك، <span className="font-semibold text-[#172A35] break-words">{actor.name}</span>
+          <p className="text-sm text-[#586B65] mt-1 break-words">
+            أهلاً بك، <span className="font-semibold text-[#182E2A] break-words">{actor.name}</span>
           </p>
         </div>
-        <div className="text-xs font-medium text-[#4D606A] bg-white border border-[#D5DFE3] px-3 py-1.5 rounded-[6px] self-start sm:self-auto shadow-xs">
+        <div className="text-xs font-medium text-[#586B65] bg-white border border-[#E1E5DF] px-3 py-1.5 rounded-[9px] self-start sm:self-auto shadow-xs">
           <time dateTime={now.toISOString()}>
             <bdi dir="rtl">{todayFormatted}</bdi>
           </time>

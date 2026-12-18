@@ -19,22 +19,72 @@
 }
 
 :root {
-  --background: #F4F6F7;
-  --foreground: #172A35;
+  --diwan-canvas: #f7f8f5;
+  --diwan-paper: #ffffff;
+  --diwan-ink: #182e2a;
+  --diwan-muted: #586b65;
+  --diwan-divider: #e1e5df;
+  --diwan-nav: #102f2b;
+  --diwan-active: #25554b;
+  --diwan-nav-text: #d4e3dd;
+  --diwan-nav-muted: #a2bdb2;
+  --diwan-action: #15594b;
+  --diwan-action-hover: #0e4338;
+  --diwan-accent: #eaca88;
+  --diwan-feature: #174c41;
+  --diwan-feature-text: #e6f0e9;
+  --diwan-feature-art: #e6cb8e;
+  --diwan-feature-button: #ffe6b1;
+  --diwan-feature-button-text: #203d34;
+  --diwan-positive: #206452;
+  --diwan-positive-bg: #e8f2ed;
+  --diwan-review: #944224;
+  --diwan-review-bg: #fff0e8;
+  --diwan-pending: #805c24;
+  --diwan-pending-bg: #fbf3df;
+  --diwan-danger: #a4262c;
+  --diwan-danger-bg: #fff4f4;
+  --diwan-input-border: #74877e;
+  --diwan-focus-light: #15594b;
+  --diwan-focus-dark: #ffe6b1;
+  --diwan-font: "Noto Sans Arabic", Tahoma, Arial, sans-serif;
+  --diwan-body: 1rem;
+  --diwan-support: .875rem;
+  --diwan-heading: 1.8rem;
+  --diwan-leading: 1.65;
+  --diwan-rail: 232px;
+  --diwan-header-min: 78px;
+  --diwan-touch: 44px;
+  --diwan-gap: 20px;
+  --diwan-panel-radius: 15px;
+  --diwan-control-radius: 9px;
+  --diwan-feedback: 160ms;
+
+  --background: #F7F8F5;
+  --foreground: #182E2A;
   --surface: #FFFFFF;
-  --muted: #4D606A;
-  --border: #D5DFE3;
-  --primary: #14566B;
-  --primary-hover: #0F4354;
+  --muted: #586B65;
+  --border: #E1E5DF;
+  --primary: #15594B;
+  --primary-hover: #0E4338;
   --danger: #A4262C;
-  --warning: #7A4A00;
-  --success: #176449;
-  --radius: 6px;
+  --warning: #805C24;
+  --success: #206452;
+  --radius: 9px;
+}
+
+@media (max-width: 639px) {
+  :root {
+    --diwan-heading: 1.44rem;
+    --diwan-header-min: 68px;
+    --diwan-gap: 14px;
+  }
 }
 
 @layer base {
   html {
-    font-family: "Noto Sans Arabic", Tahoma, Arial, sans-serif;
+    font-family: var(--diwan-font);
+    font-size: 16px;
     color: var(--foreground);
     background-color: var(--background);
     scroll-padding-top: var(--shell-top-height, 0px);
@@ -44,14 +94,23 @@
   body {
     color: var(--foreground);
     background-color: var(--background);
-    font-family: "Noto Sans Arabic", Tahoma, Arial, sans-serif;
+    font-family: var(--diwan-font);
+    font-size: 1rem;
     line-height: 1.65;
     min-height: 100vh;
+  }
+
+  input, select, textarea {
+    font-size: 1rem;
   }
 }
 
 /* Reduced motion preference */
 @media (prefers-reduced-motion: reduce) {
+  :root {
+    --diwan-feedback: 0ms;
+  }
+
   *, ::before, ::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
@@ -108,6 +167,7 @@
   [data-testid="connectivity-banner"],
   [data-testid="session-expired-alert"],
   [data-testid="skip-to-content"],
+  [data-decorative-art="true"],
   button:not(.print-visible) {
     display: none !important;
   }

@@ -181,7 +181,7 @@ export function AccessibleDialog({
             printable
               ? 'print:static print:inset-auto print:translate-x-0 print:translate-y-0 print:w-full print:max-w-none print:max-h-none print:overflow-visible print:shadow-none print:border-0 '
               : 'print:hidden '
-          }${contentClassName ?? 'bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-lg p-6 space-y-4 text-right'}`}
+          }${contentClassName ?? 'bg-white rounded-[15px] border border-[#E1E5DF] shadow-xl max-w-lg p-6 space-y-4 text-right'}`}
         >
           {children}
         </Dialog.Content>

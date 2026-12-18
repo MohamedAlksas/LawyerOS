@@ -279,7 +279,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
             }
             aria-expanded={isOpen}
             aria-controls={isOpen ? 'header-notifications-popover' : undefined}
-            className="relative flex items-center justify-center min-h-[44px] min-w-[44px] rounded-[6px] border border-[#D5DFE3] bg-[#F8FAFB] hover:bg-[#E9F2F5] text-[#172A35] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+            className="relative flex items-center justify-center min-h-[44px] min-w-[44px] rounded-[9px] border border-[#25554B] bg-[#174C41]/70 text-[#D4E3DD] hover:bg-[#25554B] lg:border-[#E1E5DF] lg:bg-[#F7F8F5] lg:hover:bg-[#E8F2ED] lg:text-[#182E2A] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1] lg:focus-visible:ring-[#15594B] lg:focus-visible:ring-offset-2"
           >
             <IconBell className="w-5 h-5" />
             {unreadCount > 0 && (
@@ -318,28 +318,28 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                 e.preventDefault();
               }
             }}
-            className="z-50 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#D5DFE3] rounded-[8px] shadow-xl overflow-hidden text-right focus:outline-none lo-animate-fade-in print:hidden"
+            className="z-50 w-[min(22rem,calc(100vw-1.5rem))] bg-white border border-[#E1E5DF] rounded-[15px] shadow-xl overflow-hidden text-right focus:outline-none lo-animate-fade-in print:hidden"
           >
           {/* Header */}
-          <div className="px-3.5 py-2.5 border-b border-[#D5DFE3] bg-[#F8FAFB] flex items-center justify-between gap-2">
+          <div className="px-3.5 py-2.5 border-b border-[#E1E5DF] bg-[#F7F8F5] flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
-              <h2 className="text-sm font-bold text-[#172A35]">التنبيهات</h2>
+              <h2 className="text-sm font-bold text-[#182E2A]">التنبيهات</h2>
               {unreadCount > 0 && (
-                <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+                <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-[#E8F2ED] text-[#15594B]">
                   {unreadCount === 1 ? 'تنبيه واحد غير مقروء' : `${unreadCount} غير مقروء`}
                 </span>
               )}
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
-              <div role="group" aria-label="تصفية التنبيهات" className="flex rounded-[6px] border border-[#D5DFE3] bg-white overflow-hidden">
+              <div role="group" aria-label="تصفية التنبيهات" className="flex rounded-[9px] border border-[#E1E5DF] bg-white overflow-hidden">
                 <button
                   type="button"
                   data-testid="header-notifications-filter-all"
                   aria-pressed={filter === 'all'}
                   onClick={() => setFilter('all')}
                   className={`px-2.5 py-1 text-[11px] font-semibold min-h-[44px] transition-colors ${
-                    filter === 'all' ? 'bg-[#14566B] text-white' : 'text-[#4D606A] hover:bg-[#F4F6F7]'
+                    filter === 'all' ? 'bg-[#15594B] text-white' : 'text-[#586B65] hover:bg-[#F7F8F5]'
                   }`}
                 >
                   الكل
@@ -350,7 +350,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                   aria-pressed={filter === 'unread'}
                   onClick={() => setFilter('unread')}
                   className={`px-2.5 py-1 text-[11px] font-semibold min-h-[44px] transition-colors ${
-                    filter === 'unread' ? 'bg-[#14566B] text-white' : 'text-[#4D606A] hover:bg-[#F4F6F7]'
+                    filter === 'unread' ? 'bg-[#15594B] text-white' : 'text-[#586B65] hover:bg-[#F7F8F5]'
                   }`}
                 >
                   غير مقروء
@@ -363,7 +363,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                 aria-label="تحديث التنبيهات"
                 disabled={loading}
                 onClick={triggerRefresh}
-                className="flex items-center justify-center min-h-[44px] min-w-[44px] rounded-[6px] border border-[#D5DFE3] bg-white hover:bg-[#F4F6F7] disabled:opacity-50 text-[#4D606A] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="flex items-center justify-center min-h-[44px] min-w-[44px] rounded-[9px] border border-[#E1E5DF] bg-white hover:bg-[#F7F8F5] disabled:opacity-50 text-[#586B65] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 <IconRefresh className={`w-3.5 h-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
               </button>
@@ -512,7 +512,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
           </div>
 
           {/* Footer */}
-          <div className="px-3.5 py-2.5 border-t border-[#D5DFE3] bg-[#F8FAFB] flex items-center justify-between">
+          <div className="px-3.5 py-2.5 border-t border-[#E1E5DF] bg-[#F7F8F5] flex items-center justify-between">
             <GuardedLink
               href="/inbox"
               data-testid="header-notifications-settings-link"
@@ -520,14 +520,14 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
                 closingForNavRef.current = true;
                 setOpen(false);
               }}
-              className="text-xs font-bold text-[#14566B] hover:text-[#0F4354] hover:underline focus:outline-none focus:ring-2 focus:ring-[#14566B] rounded px-2 py-1 min-h-[44px] inline-flex items-center"
+              className="text-xs font-bold text-[#15594B] hover:text-[#0E4338] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded-[9px] px-2 py-1 min-h-[44px] inline-flex items-center"
             >
               إعدادات وصندوق التنبيهات
             </GuardedLink>
             <Popover.Close asChild>
               <button
                 type="button"
-                className="text-xs font-medium text-[#4D606A] hover:text-[#172A35] px-2.5 py-1 min-h-[44px] inline-flex items-center rounded focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="text-xs font-medium text-[#586B65] hover:text-[#182E2A] px-2.5 py-1 min-h-[44px] inline-flex items-center rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 إغلاق
               </button>
