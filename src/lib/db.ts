@@ -58,6 +58,13 @@ export function getDbPool(): Pool {
     console.error('[Database Pool Error]:', redactErrorMessage(err));
   });
 
+  pool.on('connect', (client) => {
+    client.on('error', () => {
+      // Guard against unhandled EventEmitter crash on closing sockets (e.g. 57P01 during teardown/restart);
+      // active idle errors remain handled by pool.on('error') and in-flight query errors reject callers.
+    });
+  });
+
   singletonPool = pool;
   global.__lawoffice_pg_pool = pool;
 

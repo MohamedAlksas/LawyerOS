@@ -4,7 +4,7 @@ import React from 'react';
 import type { UserRole } from '@/modules/identity/types';
 import { GuardedLink as Link } from './navigation-guard';
 import { usePathname } from 'next/navigation';
-import { IconDashboard, IconFolder, IconSearch, IconShield, IconUsers } from './stitch-icons';
+import { IconDashboard, IconFolder, IconSearch, IconSettings, IconShield, IconUsers } from './stitch-icons';
 
 interface MobileBottomNavProps {
   navRef: React.Ref<HTMLElement>;
@@ -16,12 +16,14 @@ interface MobileBottomNavProps {
 export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }: MobileBottomNavProps) {
   const pathname = usePathname();
   const isOwner = userRole === 'OWNER';
+  const isMaintainer = userRole === 'MAINTAINER';
 
   const isHomeActive = pathname === '/';
   const isSearchActive = pathname === '/search' || pathname.startsWith('/search/');
   const isMattersActive = pathname === '/matters' || pathname.startsWith('/matters/');
   const isPartiesActive = pathname === '/parties' || pathname.startsWith('/parties/');
   const isSecurityActive = pathname === '/settings/security';
+  const isOperationsActive = pathname === '/settings/operations';
 
   return (
     <nav
@@ -98,6 +100,21 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
             <span className="text-[11px] leading-tight mt-0.5 truncate max-w-full">الأمان</span>
           </Link>
         </>
+      )}
+
+      {isMaintainer && (
+        <Link
+          href="/settings/operations"
+          data-testid="nav-link-operations-mobile"
+          aria-label="حالة التشغيل"
+          aria-current={isOperationsActive ? 'page' : undefined}
+          className={`flex flex-col items-center justify-center flex-1 py-1 px-[2px] min-h-[44px] min-w-[44px] rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+            isOperationsActive ? 'text-[#14566B] font-bold bg-[#E9F2F5]/60' : 'text-[#4D606A] hover:text-[#172A35]'
+          }`}
+        >
+          <IconSettings className="w-5 h-5" />
+          <span className="text-[11px] leading-tight mt-0.5 truncate max-w-full">التشغيل</span>
+        </Link>
       )}
 
       <button

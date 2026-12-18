@@ -5,6 +5,7 @@ import { isWorkerDispatchDisabled, redactErrorMessage, validateStartupEnv } from
 import { cleanupExpiredUploadAttempts, reconcileAndCleanupDocumentStorage } from '@/modules/documents/document-service';
 import { cleanupExpiredExports, runExportWorkerTick } from '@/modules/operations/export-service';
 import { cleanupExpiredImportStaging } from '@/modules/operations/import-service';
+import { classifyWorkerErrorCode } from '@/modules/operations/ops-health';
 import { runReminderWorkerTick } from './reminder-worker';
 
 const DEFAULT_POLL_INTERVAL_MS = 60_000;
@@ -96,6 +97,7 @@ async function main() {
       }
     } catch (error) {
       const redacted = redactErrorMessage(error);
+      const errorCode = classifyWorkerErrorCode(redacted);
       process.stderr.write(`[ReminderWorker] tick error: ${redacted}\n`);
       try {
         const now = new Date();
@@ -107,14 +109,14 @@ async function main() {
             workerId,
             lastPollAt: now,
             lastErrorAt: now,
-            lastError: redacted,
+            lastError: errorCode,
             restoreMode: currentRestoreMode,
           },
           update: {
             workerId,
             lastPollAt: now,
             lastErrorAt: now,
-            lastError: redacted,
+            lastError: errorCode,
             restoreMode: currentRestoreMode,
           },
         });

@@ -7,8 +7,10 @@
 *.yml text eol=lf
 *.ps1 text eol=lf
 *.sh text eol=lf
+*.baseline text eol=lf
 .githooks/pre-push text eol=lf
 *.zip binary
+*.tar.gz binary
 *.png binary
 *.jpg binary
 *.jpeg binary

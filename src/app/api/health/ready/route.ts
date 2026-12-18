@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server';
 import { checkDatabaseReadiness } from '@/lib/db';
+import { getSanitizedReadinessSummary } from '@/modules/operations';
 
 export const dynamic = 'force-dynamic';
+
+const READY_HEADERS = {
+  'Cache-Control': 'private, no-store, no-cache, must-revalidate',
+  'X-Content-Type-Options': 'nosniff',
+};
 
 export async function GET() {
   try {
@@ -21,13 +27,12 @@ export async function GET() {
         },
         {
           status: 503,
-          headers: {
-            'Cache-Control': 'no-store, no-cache, must-revalidate',
-            'X-Content-Type-Options': 'nosniff',
-          },
+          headers: READY_HEADERS,
         }
       );
     }
+
+    const summary = await getSanitizedReadinessSummary();
 
     return NextResponse.json(
       {
@@ -38,13 +43,32 @@ export async function GET() {
           status: 'connected',
           latencyMs: readiness.latencyMs,
         },
+        operationalStatus: summary.operationalStatus,
+        checks: {
+          worker: {
+            status: summary.worker.status,
+            restoreMode: summary.worker.restoreMode,
+            ageSeconds: summary.worker.ageSeconds,
+            staleThresholdSeconds: summary.worker.staleThresholdSeconds,
+            lastErrorCode: summary.worker.lastErrorCode,
+          },
+          disk: {
+            status: summary.disk.status,
+            maxUsedPercent: summary.disk.maxUsedPercent,
+            warnPercent: summary.disk.warnPercent,
+            urgentPercent: summary.disk.urgentPercent,
+          },
+          backup: {
+            status: summary.backup.status,
+            reasonCode: summary.backup.reasonCode,
+            ageHours: summary.backup.ageHours,
+            maxAgeHours: summary.backup.maxAgeHours,
+          },
+        },
       },
       {
         status: 200,
-        headers: {
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
-          'X-Content-Type-Options': 'nosniff',
-        },
+        headers: READY_HEADERS,
       }
     );
   } catch (error: unknown) {
@@ -66,10 +90,7 @@ export async function GET() {
       },
       {
         status: 503,
-        headers: {
-          'Cache-Control': 'no-store, no-cache, must-revalidate',
-          'X-Content-Type-Options': 'nosniff',
-        },
+        headers: READY_HEADERS,
       }
     );
   }

@@ -1,0 +1,725 @@
+'use client';
+
+import React, { useState, useCallback } from 'react';
+import type {
+  AuthorizedOperationalStatus,
+  BackupHealthStatus,
+  BackupReasonCode,
+  DiskHealthStatus,
+  OperationalOverallStatus,
+  WorkerErrorCode,
+  WorkerHeartbeatStatus,
+} from '@/modules/operations/ops-health';
+import { formatCairoInstantArabic } from '@/lib/cairo-date';
+import {
+  IconCheck,
+  IconClock,
+  IconRefresh,
+  IconShield,
+  IconWarning,
+} from '@/components/stitch-icons';
+
+type BadgeTone = 'healthy' | 'warning' | 'critical' | 'unknown' | 'restore';
+
+function StatusBadge({
+  tone,
+  label,
+  testId,
+}: {
+  tone: BadgeTone;
+  label: string;
+  testId?: string;
+}) {
+  const styles: Record<BadgeTone, string> = {
+    healthy: 'text-[#176449] bg-[#E8F5F0] border-[#B6DFD0]',
+    warning: 'text-[#7A4A00] bg-[#FFF4E5] border-[#F2D09B]',
+    critical: 'text-[#A4262C] bg-red-50 border-red-200',
+    unknown: 'text-[#4D606A] bg-[#F4F6F7] border-[#D5DFE3]',
+    restore: 'text-[#7A4A00] bg-[#FFF4E5] border-[#F2D09B]',
+  };
+
+  return (
+    <span
+      data-testid={testId}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] border text-xs font-bold shrink-0 ${styles[tone]}`}
+    >
+      {tone === 'healthy' && <IconCheck className="w-3.5 h-3.5 shrink-0" />}
+      {(tone === 'warning' || tone === 'critical') && (
+        <IconWarning className="w-3.5 h-3.5 shrink-0" />
+      )}
+      {tone === 'unknown' && <IconClock className="w-3.5 h-3.5 shrink-0" />}
+      {tone === 'restore' && <IconShield className="w-3.5 h-3.5 shrink-0" />}
+      <span>{label}</span>
+    </span>
+  );
+}
+
+function overallBadge(status: OperationalOverallStatus): { tone: BadgeTone; label: string } {
+  switch (status) {
+    case 'ok':
+      return { tone: 'healthy', label: 'سليم' };
+    case 'degraded':
+      return { tone: 'warning', label: 'تحذير' };
+    case 'critical':
+      return { tone: 'critical', label: 'حرج' };
+  }
+}
+
+function workerBadge(status: WorkerHeartbeatStatus): { tone: BadgeTone; label: string } {
+  switch (status) {
+    case 'healthy':
+      return { tone: 'healthy', label: 'سليم' };
+    case 'degraded':
+      return { tone: 'warning', label: 'تحذير' };
+    case 'stale':
+      return { tone: 'critical', label: 'حرج — نبضة متأخرة' };
+    case 'restore_mode':
+      return { tone: 'restore', label: 'وضع الاستعادة' };
+    case 'unknown':
+      return { tone: 'unknown', label: 'غير معروف' };
+  }
+}
+
+function workerErrorDetails(code: WorkerErrorCode): string {
+  switch (code) {
+    case 'DATABASE_UNAVAILABLE':
+      return 'تعذر الاتصال بقاعدة البيانات أثناء تنفيذ دورة عامل الخلفية.';
+    case 'DATABASE_TIMEOUT':
+      return 'انتهت مهلة الاستعلام من قاعدة البيانات أثناء عمل عامل الخلفية.';
+    case 'STORAGE_IO_ERROR':
+      return 'حدث خطأ في قراءة أو كتابة ملفات التخزين على الخادم.';
+    case 'EXPORT_RENDER_ERROR':
+      return 'تعذر تجهيز أو توليد ملف التصدير المطلوب.';
+    case 'PDF_ENGINE_ERROR':
+      return 'تعذر تشغيل أو إتمام مهمة محرك طباعة ملفات PDF.';
+    case 'REMINDER_TICK_ERROR':
+      return 'تعذر تنفيذ دورة فحص وإرسال التذكيرات.';
+    case 'CONFIGURATION_ERROR':
+      return 'يوجد نقص أو خطأ في إعدادات بيئة التشغيل الخاصة بعامل الخلفية.';
+    case 'WORKER_TICK_FAILED':
+      return 'فشلت دورة التنفيذ الأخيرة لعامل الخلفية؛ يرجى مراجعة سجلات الخادم.';
+  }
+}
+
+function backupBadge(
+  status: BackupHealthStatus,
+  reasonCode: BackupReasonCode
+): { tone: BadgeTone; label: string; detail: string } {
+  switch (reasonCode) {
+    case 'NOT_CONFIGURED':
+      return {
+        tone: 'unknown',
+        label: 'غير مهيأ',
+        detail: 'مسار مؤشر النسخ الاحتياطي غير مضبوط بعد (قبل تفعيل T19).',
+      };
+    case 'MARKER_MISSING':
+      return {
+        tone: 'unknown',
+        label: 'بانتظار أول نسخة',
+        detail: 'مسار المؤشر مضبوط، ولكن لم يُكتب ملف مؤشر النسخ الاحتياطي بعد (قبل أول تشغيل في T19).',
+      };
+    case 'MARKER_UNREADABLE':
+      return {
+        tone: 'critical',
+        label: 'حرج — تعذر القراءة',
+        detail: 'تعذر قراءة ملف مؤشر النسخ الاحتياطي بسبب صلاحيات الملف على الخادم.',
+      };
+    case 'MARKER_INVALID':
+      return {
+        tone: 'critical',
+        label: 'حرج — بيانات غير صالحة',
+        detail: 'محتوى ملف مؤشر النسخ الاحتياطي تالف أو لا يطابق الصيغة المعتمدة.',
+      };
+    case 'FUTURE_TIMESTAMP':
+      return {
+        tone: 'critical',
+        label: 'حرج — بيانات غير صالحة',
+        detail: 'يحتوي ملف مؤشر النسخ الاحتياطي على طابع زمني مستقبلي غير صالح.',
+      };
+    case 'LAST_ATTEMPT_FAILED':
+      return {
+        tone: 'critical',
+        label: 'حرج',
+        detail: 'فشلت محاولة النسخ الاحتياطي الأخيرة.',
+      };
+    case 'NO_HEALTHY_BACKUP':
+      return {
+        tone: 'critical',
+        label: 'حرج',
+        detail: 'لا توجد نسخة احتياطية سليمة مسجلة.',
+      };
+    case 'BACKUP_OVERDUE_24H':
+      return {
+        tone: 'warning',
+        label: 'تحذير',
+        detail: 'تجاوز عمر آخر نسخة احتياطية سليمة حد 24 ساعة.',
+      };
+    case 'OK':
+      if (status === 'healthy') {
+        return {
+          tone: 'healthy',
+          label: 'سليم',
+          detail: 'آخر نسخة احتياطية سليمة ضمن حد 24 ساعة.',
+        };
+      }
+      return {
+        tone: 'unknown',
+        label: 'غير معروف',
+        detail: 'حالة النسخ الاحتياطي غير معروفة.',
+      };
+  }
+}
+
+function diskBadge(status: DiskHealthStatus): { tone: BadgeTone; label: string } {
+  switch (status) {
+    case 'ok':
+      return { tone: 'healthy', label: 'سليم' };
+    case 'warning':
+      return { tone: 'warning', label: 'تحذير' };
+    case 'urgent':
+      return { tone: 'critical', label: 'حرج' };
+    case 'unknown':
+      return { tone: 'unknown', label: 'غير معروف' };
+  }
+}
+
+function formatBytes(bytes: number | null): string {
+  if (bytes === null || !Number.isFinite(bytes) || bytes < 0) return 'غير معروف';
+  if (bytes < 1024) return `${bytes} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let value = bytes / 1024;
+  let unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex += 1;
+  }
+  return `${value.toFixed(2)} ${units[unitIndex]}`;
+}
+
+function formatVolumeName(label: string): string {
+  if (label === 'private-storage') return 'مجلد المستندات الخاص';
+  if (label === 'backup-state') return 'مسار حالة النسخ الاحتياطي';
+  return label;
+}
+
+function formatInstantPair(iso: string | null) {
+  if (!iso) {
+    return <span className="text-[#4D606A]">غير متوفر</span>;
+  }
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+      <span className="text-[#172A35] font-medium">{formatCairoInstantArabic(iso)}</span>
+      <bdi dir="ltr" className="text-xs font-mono text-[#4D606A] break-all">
+        ({iso})
+      </bdi>
+    </span>
+  );
+}
+
+export function OperationsStatusClient({
+  initialStatus,
+}: {
+  initialStatus: AuthorizedOperationalStatus;
+}) {
+  const [status, setStatus] = useState<AuthorizedOperationalStatus>(initialStatus);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const [liveAnnouncement, setLiveAnnouncement] = useState<string>('');
+
+  const handleRefresh = useCallback(async () => {
+    if (isRefreshing) return;
+    setIsRefreshing(true);
+    setRefreshError(null);
+    setLiveAnnouncement('جارٍ تحديث حالة التشغيل...');
+
+    try {
+      const response = await fetch('/api/operations/status', {
+        method: 'GET',
+        cache: 'no-store',
+        headers: {
+          'Cache-Control': 'no-store',
+        },
+      });
+
+      if (!response.ok) {
+        let message = 'تعذر تحديث حالة التشغيل من الخادم.';
+        try {
+          const payload = (await response.json()) as { error?: { message?: string } };
+          if (payload?.error?.message) {
+            message = payload.error.message;
+          }
+        } catch {
+          // keep default Arabic error message
+        }
+        setRefreshError(message);
+        setLiveAnnouncement(message);
+        return;
+      }
+
+      const nextStatus = (await response.json()) as AuthorizedOperationalStatus;
+      setStatus(nextStatus);
+      setLiveAnnouncement(`تم تحديث الحالة التشغيلية عند ${nextStatus.cairoFormatted}`);
+    } catch {
+      const message = 'تعذر الاتصال بالخادم لتحديث حالة التشغيل. يرجى التحقق من الشبكة والمحاولة مجدداً.';
+      setRefreshError(message);
+      setLiveAnnouncement(message);
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [isRefreshing]);
+
+  const overall = overallBadge(status.operationalStatus);
+  const worker = workerBadge(status.worker.status);
+  const backup = backupBadge(status.backup.status, status.backup.reasonCode);
+  const disk = diskBadge(status.disk.status);
+  const isRestoreModeActive = status.restoreMode || status.worker.restoreMode;
+
+  return (
+    <div className="space-y-6 min-w-0" dir="rtl" lang="ar-EG">
+      <div className="sr-only" aria-live="polite" aria-atomic="true">
+        {liveAnnouncement}
+      </div>
+
+      {refreshError && (
+        <div
+          role="alert"
+          data-testid="ops-refresh-error"
+          className="p-4 rounded-[6px] border border-red-200 bg-red-50 text-[#A4262C] flex items-start gap-2.5 text-sm min-w-0"
+        >
+          <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
+          <div className="min-w-0 break-words">
+            <p className="font-bold">تعذر تحديث الحالة</p>
+            <p className="mt-0.5">{refreshError}</p>
+          </div>
+        </div>
+      )}
+
+      {isRestoreModeActive && (
+        <div
+          role="status"
+          data-testid="ops-restore-mode-banner"
+          className="p-4 rounded-[6px] border border-[#F2D09B] bg-[#FFF4E5] text-[#7A4A00] flex items-start gap-2.5 text-sm min-w-0"
+        >
+          <IconShield className="w-5 h-5 shrink-0 mt-0.5" />
+          <div className="min-w-0 break-words space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-bold">وضع الاستعادة نشط</span>
+              <bdi dir="ltr" className="font-mono text-xs font-bold px-1.5 py-0.5 rounded bg-white/80 border border-[#F2D09B]">
+                RESTORE_MODE
+              </bdi>
+            </div>
+            <p>
+              الخادم أو عامل الخلفية في وضع الصيانة والاستعادة. يتم إيقاف الإرسال التلقائي للتنبيهات أثناء هذه الحالة.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* 1. ملخص الحالة التشغيلية وآخر وقت فحص */}
+      <section
+        aria-labelledby="ops-summary-heading"
+        data-testid="ops-summary-section"
+        className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-[#D5DFE3] min-w-0">
+          <div className="space-y-1.5 min-w-0">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <h2 id="ops-summary-heading" className="text-lg font-bold text-[#172A35]">
+                ملخص الحالة التشغيلية
+              </h2>
+              <StatusBadge
+                tone={overall.tone}
+                label={overall.label}
+                testId="ops-overall-badge"
+              />
+              {isRestoreModeActive && (
+                <StatusBadge
+                  tone="restore"
+                  label="وضع الاستعادة (RESTORE_MODE)"
+                  testId="ops-restore-badge"
+                />
+              )}
+            </div>
+            <p className="text-xs text-[#4D606A] break-words">
+              تُعرض هذه البيانات للمراقبة فقط بدون أي محتوى سري للموكلين أو القضايا.
+            </p>
+          </div>
+
+          <button
+            type="button"
+            data-testid="ops-refresh-button"
+            onClick={() => void handleRefresh()}
+            disabled={isRefreshing}
+            aria-busy={isRefreshing}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] min-w-[44px] rounded-[6px] bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-60 text-white text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 self-start sm:self-auto shrink-0"
+          >
+            <IconRefresh className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+            <span>{isRefreshing ? 'جارٍ التحديث...' : 'تحديث الحالة'}</span>
+          </button>
+        </div>
+
+        <dl className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm min-w-0">
+          <div className="space-y-1 min-w-0">
+            <dt className="text-xs font-medium text-[#4D606A]">آخر وقت فحص (توقيت القاهرة)</dt>
+            <dd className="text-[#172A35] font-medium break-words" data-testid="ops-cairo-time">
+              {status.cairoFormatted}{' '}
+              <bdi dir="ltr" className="text-xs font-mono text-[#4D606A]">
+                ({status.timezone})
+              </bdi>
+            </dd>
+          </div>
+
+          <div className="space-y-1 min-w-0">
+            <dt className="text-xs font-medium text-[#4D606A]">الطابع الزمني العالمي (UTC)</dt>
+            <dd className="text-[#172A35] break-all" data-testid="ops-utc-time">
+              <bdi dir="ltr" className="font-mono text-xs">
+                {status.observedAtUtc}
+              </bdi>
+            </dd>
+          </div>
+
+          <div className="space-y-1 min-w-0">
+            <dt className="text-xs font-medium text-[#4D606A]">إصدار التطبيق</dt>
+            <dd className="text-[#172A35]">
+              {status.releaseVersion ? (
+                <bdi dir="ltr" className="font-mono text-xs break-all">
+                  {status.releaseVersion}
+                </bdi>
+              ) : (
+                <span className="text-[#4D606A]">غير محدد</span>
+              )}
+            </dd>
+          </div>
+
+          <div className="space-y-1 min-w-0">
+            <dt className="text-xs font-medium text-[#4D606A]">مدة تشغيل الخادم وإرسال التنبيهات</dt>
+            <dd className="text-[#172A35] flex flex-wrap items-center gap-2">
+              <span>
+                مدة التشغيل:{' '}
+                <bdi dir="ltr" className="font-mono text-xs">
+                  {status.runtime.uptimeSeconds}s
+                </bdi>
+              </span>
+              <span aria-hidden="true" className="text-[#D5DFE3]">•</span>
+              <span>
+                إرسال التذكيرات:{' '}
+                {status.reminderDispatchDisabled ? 'معطّل بالبيئة' : 'مفعّل'}
+              </span>
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 min-w-0">
+        {/* 2. قاعدة البيانات وجاهزية الاتصال */}
+        <section
+          aria-labelledby="ops-db-heading"
+          data-testid="ops-database-section"
+          className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
+            <h2 id="ops-db-heading" className="text-base font-bold text-[#172A35]">
+              قاعدة البيانات وجاهزية الاتصال
+            </h2>
+            <StatusBadge
+              tone={status.database.status === 'connected' ? 'healthy' : 'critical'}
+              label={status.database.status === 'connected' ? 'سليم — متصلة' : 'حرج — غير متصلة'}
+              testId="ops-db-badge"
+            />
+          </div>
+
+          <dl className="space-y-3 text-sm min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt className="text-[#4D606A]">حالة الاتصال</dt>
+              <dd className="font-medium text-[#172A35]">
+                {status.database.status === 'connected' ? 'متصلة وتستجيب' : 'تعذر الاتصال بقاعدة البيانات'}
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt className="text-[#4D606A]">زمن الاستجابة</dt>
+              <dd className="font-medium text-[#172A35]">
+                {status.database.latencyMs !== null ? (
+                  <bdi dir="ltr" className="font-mono text-xs">
+                    {status.database.latencyMs} ms
+                  </bdi>
+                ) : (
+                  <span className="text-[#4D606A]">غير متوفر</span>
+                )}
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        {/* 3. عامل الخلفية (Worker Heartbeat) */}
+        <section
+          aria-labelledby="ops-worker-heading"
+          data-testid="ops-worker-section"
+          className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
+            <h2 id="ops-worker-heading" className="text-base font-bold text-[#172A35]">
+              عامل الخلفية (<bdi dir="ltr">Worker Heartbeat</bdi>)
+            </h2>
+            <StatusBadge tone={worker.tone} label={worker.label} testId="ops-worker-badge" />
+          </div>
+
+          <dl className="space-y-3 text-sm min-w-0">
+            <div className="space-y-1 min-w-0">
+              <dt className="text-xs text-[#4D606A]">آخر دورة فحص</dt>
+              <dd className="break-words">{formatInstantPair(status.worker.lastPollAt)}</dd>
+            </div>
+            <div className="space-y-1 min-w-0">
+              <dt className="text-xs text-[#4D606A]">آخر نجاح</dt>
+              <dd className="break-words">{formatInstantPair(status.worker.lastSuccessAt)}</dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt className="text-[#4D606A]">عمر النبضة / مهلة التقادم</dt>
+              <dd className="text-[#172A35]">
+                {status.worker.ageSeconds !== null ? (
+                  <bdi dir="ltr" className="font-mono text-xs">
+                    {status.worker.ageSeconds}s / {status.worker.staleThresholdSeconds}s
+                  </bdi>
+                ) : (
+                  <span className="text-[#4D606A]">
+                    غير متوفر (المهلة{' '}
+                    <bdi dir="ltr" className="font-mono text-xs">
+                      {status.worker.staleThresholdSeconds}s
+                    </bdi>
+                    )
+                  </span>
+                )}
+              </dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt className="text-[#4D606A]">
+                حالة <bdi dir="ltr">RESTORE_MODE</bdi> في العامل
+              </dt>
+              <dd className="font-medium text-[#172A35]">
+                {status.worker.restoreMode ? 'مفعّل' : 'غير مفعّل'}
+              </dd>
+            </div>
+            {status.worker.lastErrorCode && (
+              <div
+                data-testid="ops-worker-error-box"
+                className="p-3 rounded-[4px] border border-[#F2D09B] bg-[#FFF4E5] text-[#7A4A00] space-y-1.5 min-w-0"
+              >
+                <dt className="text-xs font-bold flex flex-wrap items-center gap-2">
+                  <span>آخر رمز خطأ</span>
+                  <bdi
+                    dir="ltr"
+                    data-testid="ops-worker-error-code"
+                    className="font-mono px-1.5 py-0.5 rounded bg-white/80 border border-[#F2D09B] break-all"
+                  >
+                    {status.worker.lastErrorCode}
+                  </bdi>
+                </dt>
+                <dd className="text-xs leading-relaxed break-words">
+                  {workerErrorDetails(status.worker.lastErrorCode)}
+                </dd>
+                {status.worker.lastErrorAt && (
+                  <dd className="text-xs break-words">
+                    <span className="font-medium">وقت الخطأ: </span>
+                    {formatInstantPair(status.worker.lastErrorAt)}
+                  </dd>
+                )}
+              </div>
+            )}
+          </dl>
+        </section>
+
+        {/* 4. النسخ الاحتياطي (عقد T19 للقراءة فقط) */}
+        <section
+          aria-labelledby="ops-backup-heading"
+          data-testid="ops-backup-section"
+          className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
+            <h2 id="ops-backup-heading" className="text-base font-bold text-[#172A35]">
+              النسخ الاحتياطي (قراءة فقط)
+            </h2>
+            <StatusBadge tone={backup.tone} label={backup.label} testId="ops-backup-badge" />
+          </div>
+
+          <p className="text-xs text-[#4D606A] break-words">{backup.detail}</p>
+
+          <dl className="space-y-3 text-sm min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt className="text-[#4D606A]">حالة المحاولة الأخيرة</dt>
+              <dd className="font-medium text-[#172A35]">
+                {status.backup.lastAttemptStatus === 'SUCCESS' && 'ناجحة (SUCCESS)'}
+                {status.backup.lastAttemptStatus === 'FAILED' && 'فاشلة (FAILED)'}
+                {status.backup.lastAttemptStatus === null && 'غير متوفرة'}
+              </dd>
+            </div>
+            <div className="space-y-1 min-w-0">
+              <dt className="text-xs text-[#4D606A]">وقت آخر محاولة</dt>
+              <dd className="break-words">{formatInstantPair(status.backup.lastAttemptAt)}</dd>
+            </div>
+            <div className="space-y-1 min-w-0">
+              <dt className="text-xs text-[#4D606A]">آخر نسخة احتياطية سليمة</dt>
+              <dd className="break-words">{formatInstantPair(status.backup.lastHealthyBackupAt)}</dd>
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <dt className="text-[#4D606A]">عمر آخر نسخة سليمة (الحد: 24 ساعة)</dt>
+              <dd className="font-medium text-[#172A35]">
+                {status.backup.ageHours !== null ? (
+                  <span>
+                    <bdi dir="ltr" className="font-mono text-xs">
+                      {status.backup.ageHours}h
+                    </bdi>{' '}
+                    / <bdi dir="ltr" className="font-mono text-xs">24h</bdi>
+                  </span>
+                ) : (
+                  <span className="text-[#4D606A]">غير متوفر</span>
+                )}
+              </dd>
+            </div>
+            {(status.backup.backupId || status.backup.repository || status.backup.errorCode) && (
+              <div className="pt-2 border-t border-[#D5DFE3] flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#4D606A]">
+                {status.backup.repository && (
+                  <span>
+                    المستودع: <bdi dir="ltr" className="font-mono text-[#172A35]">{status.backup.repository}</bdi>
+                  </span>
+                )}
+                {status.backup.backupId && (
+                  <span>
+                    المعرف: <bdi dir="ltr" className="font-mono text-[#172A35] break-all">{status.backup.backupId}</bdi>
+                  </span>
+                )}
+                {status.backup.errorCode && (
+                  <span className="text-[#A4262C]">
+                    رمز الخطأ: <bdi dir="ltr" className="font-mono">{status.backup.errorCode}</bdi>
+                  </span>
+                )}
+              </div>
+            )}
+          </dl>
+        </section>
+
+        {/* 5. سعة التخزين والقرص */}
+        <section
+          aria-labelledby="ops-disk-heading"
+          data-testid="ops-disk-section"
+          className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
+            <h2 id="ops-disk-heading" className="text-base font-bold text-[#172A35]">
+              سعة التخزين والقرص
+            </h2>
+            <StatusBadge tone={disk.tone} label={disk.label} testId="ops-disk-badge" />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[#4D606A]">
+            <span>
+              عتبة التحذير:{' '}
+              <bdi dir="ltr" className="font-mono font-bold text-[#7A4A00]">
+                {status.disk.warnPercent}%
+              </bdi>
+            </span>
+            <span aria-hidden="true">•</span>
+            <span>
+              عتبة الاستعجال:{' '}
+              <bdi dir="ltr" className="font-mono font-bold text-[#A4262C]">
+                {status.disk.urgentPercent}%
+              </bdi>
+            </span>
+          </div>
+
+          {status.disk.volumes.length === 0 ? (
+            <p className="text-sm text-[#4D606A]">حالة سعة التخزين غير معروفة.</p>
+          ) : (
+            <ul className="space-y-3 min-w-0">
+              {status.disk.volumes.map((vol) => {
+                const volBadge = diskBadge(vol.status);
+                return (
+                  <li
+                    key={vol.label}
+                    className="p-3 rounded-[4px] border border-[#D5DFE3] bg-[#F8FAFB] space-y-1.5 min-w-0"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <span className="text-sm font-bold text-[#172A35]">
+                          {formatVolumeName(vol.label)}
+                        </span>{' '}
+                        <bdi dir="ltr" className="text-xs font-mono text-[#4D606A]">
+                          ({vol.label})
+                        </bdi>
+                      </div>
+                      <StatusBadge tone={volBadge.tone} label={volBadge.label} />
+                    </div>
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4D606A]">
+                      <span>
+                        نسبة الاستخدام:{' '}
+                        {vol.usedPercent !== null ? (
+                          <bdi dir="ltr" className="font-mono font-bold text-[#172A35]">
+                            {vol.usedPercent}%
+                          </bdi>
+                        ) : (
+                          'غير معروف'
+                        )}
+                      </span>
+                      {vol.totalBytes !== null && (
+                        <bdi dir="ltr" className="font-mono">
+                          {formatBytes(vol.usedBytes)} / {formatBytes(vol.totalBytes)} (متاح:{' '}
+                          {formatBytes(vol.availableBytes)})
+                        </bdi>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+
+          <div className="p-3 rounded-[4px] border border-[#D5DFE3] bg-[#F4F6F7] text-xs text-[#172A35] leading-relaxed">
+            <strong>تنبيه:</strong> لا يقوم النظام بأي حذف تلقائي للمستندات أو الملفات عند امتلاء القرص؛ يتطلب ارتفاع الاستخدام تدخلاً يدوياً من مسؤول التشغيل.
+          </div>
+        </section>
+      </div>
+
+      {/* 6. سياسة فحص المستندات (ADR 0003) */}
+      <section
+        aria-labelledby="ops-scan-policy-heading"
+        data-testid="ops-scan-policy-section"
+        className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-3 min-w-0"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
+          <h2 id="ops-scan-policy-heading" className="text-base font-bold text-[#172A35]">
+            سياسة فحص المستندات (<bdi dir="ltr">ADR 0003</bdi>)
+          </h2>
+          <StatusBadge tone="unknown" label="لم يُفحص ضد الفيروسات" testId="ops-scan-badge" />
+        </div>
+        <p className="text-sm text-[#172A35] leading-relaxed break-words">
+          الوضع الحالي:{' '}
+          <bdi dir="ltr" className="font-mono text-xs font-bold px-1.5 py-0.5 rounded bg-[#F4F6F7] border border-[#D5DFE3]">
+            {status.scanPolicy.policyCode ?? 'NOT_SCANNED_POLICY'}
+          </bdi>{' '}
+          — المستندات المرفوعة تحمل وسم «لم يُفحص ضد الفيروسات»، مع تعطيل محرك{' '}
+          <bdi dir="ltr" className="font-mono text-xs">
+            ClamAV
+          </bdi>{' '}
+          في الإصدار الأولي حسب قرار البنية المعتمد.
+        </p>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#4D606A]">
+          <span>
+            وضع السياسة: <bdi dir="ltr" className="font-mono">{status.scanPolicy.mode}</bdi>
+          </span>
+          {status.scanPolicy.policyVersion && (
+            <span>
+              الإصدار: <bdi dir="ltr" className="font-mono">{status.scanPolicy.policyVersion}</bdi>
+            </span>
+          )}
+        </div>
+      </section>
+
+      {/* 7. إشعار إجراءات التشغيل */}
+      <section
+        aria-label="إشعار إجراءات التشغيل"
+        data-testid="ops-manual-runbook-notice"
+        className="rounded-[6px] border border-[#C2D9E2] bg-[#E9F2F5] p-4 text-sm text-[#172A35] leading-relaxed"
+      >
+        <strong>ملاحظة تشغيلية:</strong> تُنفذ عمليات النسخ الاحتياطي واستعادة الخادم عبر إجراءات التشغيل المعتمدة على مستوى البنية التحتية فقط، وليست من الواجهة اليومية للنظام.
+      </section>
+    </div>
+  );
+}

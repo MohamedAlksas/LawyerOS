@@ -136,6 +136,13 @@ export const COMMAND_PALETTE_SCREENS: readonly CommandPaletteScreen[] = [
     keywords: 'اعدادات المراجع محاكم محكمة انواع القضايا اماكن الحفظ reference settings',
     href: '/settings/reference',
   },
+  {
+    id: 'screen-operations',
+    label: 'حالة التشغيل والنظام',
+    subtitle: 'مراقبة صحة قاعدة البيانات وعامل الخلفية والنسخ الاحتياطي والتخزين',
+    keywords: 'حالة التشغيل النظام صحة الخادم النسخ الاحتياطي التخزين القرص operations health status',
+    href: '/settings/operations',
+  },
 ] as const;
 
 export const ENTITY_BADGE_LABELS: Record<UnifiedSearchResultItem['entityType'], string> = {

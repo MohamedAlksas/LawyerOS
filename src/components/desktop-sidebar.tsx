@@ -31,6 +31,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
   const [logoutError, setLogoutError] = useState<string | null>(null);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const isOwner = userRole === 'OWNER';
+  const canReadOperations = userRole === 'OWNER' || userRole === 'MAINTAINER';
 
   const executeLogout = async () => {
     if (isLoggingOut) return;
@@ -69,6 +70,7 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
   const isImportsActive = pathname === '/imports' || pathname.startsWith('/imports/');
   const isSecurityActive = pathname === '/settings/security';
   const isReferenceActive = pathname === '/settings/reference';
+  const isOperationsActive = pathname === '/settings/operations';
 
   const navItemClass = (active: boolean) =>
     `flex items-center gap-2.5 px-3 py-2.5 text-sm transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1 ${
@@ -226,6 +228,18 @@ export function DesktopSidebar({ userRole }: { userRole?: UserRole }) {
                 <span>إعدادات المراجع</span>
               </Link>
             </>
+          )}
+
+          {canReadOperations && (
+            <Link
+              href="/settings/operations"
+              data-testid="nav-link-operations"
+              aria-current={isOperationsActive ? 'page' : undefined}
+              className={navItemClass(isOperationsActive)}
+            >
+              <IconSettings className={`w-5 h-5 shrink-0 ${isOperationsActive ? 'text-[#14566B]' : 'text-[#4D606A]'}`} />
+              <span>حالة التشغيل</span>
+            </Link>
           )}
         </nav>
       </div>

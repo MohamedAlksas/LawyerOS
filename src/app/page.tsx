@@ -30,6 +30,7 @@ export default async function HomePage() {
   const canReadClientData = authorize(actor, 'READ_CLIENT_DATA');
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   const canManageSecurity = authorize(actor, 'MANAGE_SECURITY');
+  const canReadOperations = authorize(actor, 'READ_OPERATIONS');
 
   return (
     <div className="max-w-4xl mx-auto space-y-6">
@@ -55,6 +56,7 @@ export default async function HomePage() {
         canReadClientData={canReadClientData}
         canReadDocuments={canReadDocuments}
         canManageSecurity={canManageSecurity}
+        canReadOperations={canReadOperations}
       />
     </div>
   );

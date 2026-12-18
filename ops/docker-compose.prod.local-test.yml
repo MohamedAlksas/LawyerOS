@@ -1,0 +1,48 @@
+# Isolated local synthetic test override for ops/docker-compose.prod.yml.
+# Never use this override in production.
+
+name: lawoffice-prod-local-test
+
+secrets:
+  postgres_password:
+    file: ${LOCAL_TEST_SECRETS_DIR}/postgres_password.txt
+  postgres_app_password:
+    file: ${LOCAL_TEST_SECRETS_DIR}/postgres_app_password.txt
+  migrate_database_url:
+    file: ${LOCAL_TEST_SECRETS_DIR}/migrate_database_url.txt
+  app_database_url:
+    file: ${LOCAL_TEST_SECRETS_DIR}/app_database_url.txt
+  better_auth_secret:
+    file: ${LOCAL_TEST_SECRETS_DIR}/better_auth_secret.txt
+  party_identity_encryption_key:
+    file: ${LOCAL_TEST_SECRETS_DIR}/party_identity_encryption_key.txt
+  party_identity_previous_keys:
+    file: ${LOCAL_TEST_SECRETS_DIR}/party_identity_previous_keys.txt
+  party_idempotency_secret:
+    file: ${LOCAL_TEST_SECRETS_DIR}/party_idempotency_secret.txt
+  tunnel_token:
+    file: ${LOCAL_TEST_SECRETS_DIR}/tunnel_token.txt
+
+services:
+  migrate:
+    env_file:
+      - ${LOCAL_TEST_ENV_FILE}
+
+  app:
+    env_file:
+      - ${LOCAL_TEST_ENV_FILE}
+    networks:
+      - lawoffice_internal
+      - lawoffice_egress
+    ports:
+      - "127.0.0.1:${LOCAL_TEST_APP_PORT:-13000}:3000"
+
+  worker:
+    env_file:
+      - ${LOCAL_TEST_ENV_FILE}
+
+  cloudflared:
+    restart: "no"
+    networks:
+      - lawoffice_internal
+    command: ["--version"]

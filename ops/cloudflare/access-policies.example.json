@@ -1,0 +1,55 @@
+{
+  "$schema": "https://developers.cloudflare.com/cloudflare-one/policies/access/",
+  "notes": "Keep human Zero Trust interactive login on /* strictly separate from the /api/health/ready-only Service Auth policy.",
+  "applications": [
+    {
+      "name": "LawOffice OS — Interactive Application",
+      "domain": "office.example.com",
+      "session_duration": "12h",
+      "app_launcher_visible": true,
+      "http_only_cookie_attribute": true,
+      "same_site_cookie_attribute": "strict",
+      "policies": [
+        {
+          "name": "Allow Authorized Law Office Users",
+          "precedence": 1,
+          "decision": "allow",
+          "include": [
+            {
+              "email": [
+                "owner@example.com"
+              ]
+            }
+          ],
+          "require": [
+            {
+              "auth_method": {
+                "auth_method": "mfa"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "LawOffice OS — External Readiness Probe Only",
+      "domain": "office.example.com/api/health/ready",
+      "session_duration": "0m",
+      "app_launcher_visible": false,
+      "policies": [
+        {
+          "name": "Allow Health Monitor Worker Service Token",
+          "precedence": 1,
+          "decision": "non_identity",
+          "include": [
+            {
+              "service_token": {
+                "token_id": "<CLOUDFLARE_ACCESS_SERVICE_TOKEN_ID>"
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
