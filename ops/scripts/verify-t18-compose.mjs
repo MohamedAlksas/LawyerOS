@@ -240,7 +240,7 @@ async function provisionOwnerInteractive({ composeArgs, env, name, email, passwo
       '    if proc.poll() is not None:',
       '        break',
       'os.close(master)',
-      'sys.exit(proc.returncode or 0)',
+      'sys.exit(proc.wait())',
     ].join('\n');
 
     const child = spawn(
@@ -258,6 +258,7 @@ async function provisionOwnerInteractive({ composeArgs, env, name, email, passwo
         '-e',
         `OWNER_PASSWORD=${password}`,
         'app',
+        '/app/ops/docker/entrypoint.sh',
         'node',
         'dist/provision-owner.cjs',
       ],
