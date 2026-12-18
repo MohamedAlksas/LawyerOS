@@ -191,7 +191,16 @@ function mapExportJobToDTO(row: {
   };
 }
 
+export function shouldUseInProcessExportDispatch(
+  serviceRole: string | undefined = process.env.LAWOFFICE_SERVICE_ROLE
+): boolean {
+  return serviceRole?.trim() !== 'app';
+}
+
 function scheduleAsyncExportDispatch(): void {
+  if (!shouldUseInProcessExportDispatch()) {
+    return;
+  }
   const timer = setTimeout(() => {
     void runExportWorkerTick({ maxJobs: 1 })
       .then(async (res) => {

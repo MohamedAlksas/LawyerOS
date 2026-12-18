@@ -141,6 +141,13 @@ export function validateTestEnvironment(
  * canonicalizes routing parameters to eliminate ambient driver fallback, and strips
  * individual routing fields so the driver adheres strictly to the validated URL.
  */
+function attachSafePoolErrorHandlers(pool: Pool): void {
+  pool.on('error', () => {});
+  pool.on('connect', (client) => {
+    client.on('error', () => {});
+  });
+}
+
 export function createValidatedTestPool(
   overrides: Record<string, string | undefined> = {},
   poolConfig: Partial<PoolConfig> = {}
@@ -198,6 +205,7 @@ export function createValidatedTestPool(
     ...safePoolConfig,
     connectionString: env.TEST_DATABASE_URL,
   });
+  attachSafePoolErrorHandlers(pool);
 
   return { pool, env };
 }
@@ -324,6 +332,7 @@ export async function createDedicatedTestDatabase(
       connectionString: dedicatedUrl,
       connectionTimeoutMillis: 5000,
     });
+    attachSafePoolErrorHandlers(dedicatedPool);
 
     const drop = async () => {
       // Teardown drops ONLY the exact database created and owned by this run

@@ -8,6 +8,8 @@
 - **Round 1 Code Checkpoints:**
   - `abbec751858d9d7ae62ab6b95fde7fa2468e0266` — Round 1 R01–R09 fixes + permanent regression suite (`APPROVED` by `agency-security-architect` and `agency-devops-automator`)
   - `61d44f9b0dc09a47cb38017044cb3b4f870f33f4` — `ops/scripts/verify-t18-compose.mjs` distroless `cloudflared`, Prisma `court`/`proceeding`/`hearing` columns, `idempotencyKey`, and `READY` export status fixes (`APPROVED` by `agency-security-architect` and `agency-devops-automator`)
+  - `6b0adc205dd1596cff68aa3667a2e193fe7fe3ed` / `67b91c61ed055af2ecdc5720b859f9c6ab385b44` / `15acf08f89adbef39b36c75d93af96156369c3a3` — `buildx --load`, `docker run --network none`, interactive owner provisioning via `/app/ops/docker/entrypoint.sh`, valid PDF header/catalog upload fixture, and `ops/runbooks/deployment-and-access.md` Step 5 alignment
+  - Latest CI-fix commit (this push) — `shouldUseInProcessExportDispatch` role guard (`LAWOFFICE_SERVICE_ROLE !== 'app'`) in `src/modules/operations/export-service.ts`, closing-socket `57P01` `client.on('error')` guard in `src/lib/db.ts` & `tests/helpers/test-db.ts`, 500ms Fault 2 `QUEUED` assertion in `ops/scripts/verify-t18-compose.mjs`, and regression test in `tests/unit/t18-operations.test.ts` (`APPROVED` by `agency-security-architect` `01df155a` and `agency-devops-automator` `e6b7ae4e`)
 
 ## Changed Files (39 files, excluding this report)
 
@@ -107,18 +109,18 @@
 - **Cloudflare Ruleset Engine Operators** ([Cloudflare Docs](https://developers.cloudflare.com/ruleset-engine/rules-language/operators/#regular-expression-matching)): Verified `matches` regex operator is restricted to Business/Enterprise plans, while `eq` and `starts_with` are supported on Free plans.
 - **Docker Compose Secrets** ([Docker Docs](https://docs.docker.com/compose/how-tos/use-secrets/)) & **Docker `.dockerignore`** ([Docker Docs](https://docs.docker.com/build/concepts/context/#dockerignore-files)): Verified standalone Compose bind-mounts host files with host UID/GID/mode preserved, and `.dockerignore` excludes sensitive paths from the build context.
 
-## Local Verification Results (`61d44f9`) vs CI & `NOT RUN` Limits
+## Local Verification Results (`61d44f9` + latest 5-file delta) vs CI & `NOT RUN` Limits
 
 - **Executed Locally (`x86_64` Windows host + disposable PostgreSQL 16.8 `lawoffice-t18-pg-r1`):**
-  - `npm.cmd run lint` -> `0` errors (`3` pre-existing warnings), exit `0`
-  - `npm.cmd run typecheck` -> exit `0`
-  - `npm.cmd run test` -> `36/36` files, `561/561` tests passed (`54.48s`), exit `0` (+8 new unit regression tests vs `553` baseline)
-  - `npm.cmd run build` -> `39/39` routes (`1m45s`), exit `0`
-  - `npm.cmd run test:integration` -> `48/48` files, `477/477` tests passed (`25m11s`, PostgreSQL 16.8 `UTF8`), exit `0` (+2 new integration tests in `t18-operations.test.ts` vs `475` baseline)
-  - `npm.cmd run test:e2e:t18` -> `7/7` tests passed (`53.0s`), exit `0` (+2 new E2E tests for R03 & R07 vs `5` baseline)
-  - `npm.cmd run test:e2e:t04` -> `47/47` tests passed (`1.4m`), exit `0`
+  - `npm.cmd run lint` -> `0` errors (`3` pre-existing warnings), exit `0` (re-verified on latest delta)
+  - `npm.cmd run typecheck` -> exit `0` (re-verified on latest delta)
+  - `npm.cmd run test` -> `36/36` files, `562/562` tests passed (`36.04s`), exit `0` (+9 new unit regression tests vs `553` baseline; re-verified on latest delta)
+  - `npm.cmd run build` -> `39/39` routes (`1m45s`, `61d44f9`), exit `0`
+  - `npm.cmd run test:integration` -> `48/48` files, `477/477` tests passed (`25m11s`, PostgreSQL 16.8 `UTF8`, `61d44f9`), exit `0` (+2 new integration tests in `t18-operations.test.ts` vs `475` baseline)
+  - `npm.cmd run test:e2e:t18` -> `7/7` tests passed (`53.0s`, `61d44f9`), exit `0` (+2 new E2E tests for R03 & R07 vs `5` baseline)
+  - `npm.cmd run test:e2e:t04` -> `47/47` tests passed (`1.4m`, `61d44f9`), exit `0`
   - `powershell -ExecutionPolicy Bypass -File scripts/Validate-AntigravityKit.ps1` -> `23` TaskCards, `7` ProjectSkills, `PASS` (`0` issues), exit `0`
-  - `git diff --check` & `git diff --check origin/main...HEAD` -> exit `0`
+  - `git diff --check` & `git diff --check origin/main...HEAD` -> exit `0` (re-verified on latest delta)
 - **Deferred / Blocked Locally:**
   - `npm run ops:verify:t18` locally on Windows: blocked by Docker Desktop containerd orphaned overlayfs snapshot `1486` (`snapshots/1486/fs: no such file or directory`) without running forbidden global Docker prune; delegated to clean CI runners (`Release Verify (linux/amd64)` and `Release Verify (linux/arm64)`).
   - `Validate-AgencyAgentRouting.ps1 -VerifyInstalled`: `NOT RUN` locally (`pwsh` not installed); executed in CI `validate-planning`.

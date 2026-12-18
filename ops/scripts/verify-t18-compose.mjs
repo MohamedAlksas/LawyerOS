@@ -793,8 +793,9 @@ async function main() {
       throw new Error('Negative control FAILED: worker reported healthy while stopped');
     }
 
-    // Queue a second PDF export while worker is stopped; assert it stays QUEUED
+    // Queue a second PDF export while worker is stopped; wait 500ms and assert it stays QUEUED
     const exportId2 = await enqueueExport();
+    await new Promise((r) => setTimeout(r, 500));
     const queuedCheckRes = await fetch(`${baseUrl}/api/exports/${exportId2}`, {
       headers: { Origin: baseUrl, Cookie: cookieHeader(jar) },
     });

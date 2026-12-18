@@ -19,6 +19,7 @@ import {
   measureDiskVolumes,
   readAndEvaluateBackupMarker,
 } from '@/modules/operations/ops-health';
+import { shouldUseInProcessExportDispatch } from '@/modules/operations/export-service';
 import healthMonitorWorker, {
   runHealthCheck,
 } from '../../ops/cloudflare/health-monitor-worker/src/index.mjs';
@@ -1326,6 +1327,15 @@ describe('T18 Unit: Operational Health, Worker Monitor, Cairo DST & Production C
           reason: 'INVALID_INPUT',
         });
       }
+    });
+  });
+
+  describe('T18-R08: Export in-process dispatch role guard', () => {
+    it('disables in-process export dispatch when LAWOFFICE_SERVICE_ROLE is app and enables it for worker/undefined', () => {
+      expect(shouldUseInProcessExportDispatch('app')).toBe(false);
+      expect(shouldUseInProcessExportDispatch(' app ')).toBe(false);
+      expect(shouldUseInProcessExportDispatch(undefined)).toBe(true);
+      expect(shouldUseInProcessExportDispatch('worker')).toBe(true);
     });
   });
 });
