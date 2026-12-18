@@ -12,7 +12,7 @@
   "brokenLinks": 0,
   "codeFences": "Balanced",
   "encoding": "UTF-8 checked",
-  "zipEntries": 360,
+  "zipEntries": 361,
   "zipSourceHashes": "All match",
   "outputs": [
     {
@@ -53,7 +53,7 @@
     },
     {
       "Name": "LawOffice-OS-Planning-Kit.zip",
-      "Length": 2032337
+      "Length": 2037910
     },
     {
       "Name": "LawOffice-OS-Start-Here.md",
