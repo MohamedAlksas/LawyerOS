@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
@@ -78,15 +78,17 @@ export default async function TasksPage({ searchParams }: TasksPageProps) {
 
   return (
     <div className="max-w-5xl mx-auto">
-      <TasksView
-        key={actor.id}
-        actorId={actor.id}
-        initialTasks={initialTasks}
-        initialTasksMeta={initialTasksMeta}
-        initialFilterMode={initialFilterMode}
-        selectableMatters={selectableMatters}
-        initialError={initialError}
-      />
+      <Suspense fallback={null}>
+        <TasksView
+          key={actor.id}
+          actorId={actor.id}
+          initialTasks={initialTasks}
+          initialTasksMeta={initialTasksMeta}
+          initialFilterMode={initialFilterMode}
+          selectableMatters={selectableMatters}
+          initialError={initialError}
+        />
+      </Suspense>
     </div>
   );
 }

@@ -3,7 +3,7 @@
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
 import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createTaskAction,
   updateTaskAction,
@@ -88,6 +88,8 @@ export function TasksView({
   onDataChanged,
 }: TasksViewProps) {
   const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
   const scopePath = lockedMatterId ? `/matters/${lockedMatterId}` : '/tasks';
   const createDraft = useFormDraft<CreateTaskInput>(`${actorId}:create-task:${lockedMatterId ?? 'all'}`, scopePath);
 
@@ -112,12 +114,17 @@ export function TasksView({
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
 
   // Create / Edit Modal State
-  const [isCreateOpen, setIsCreateOpen] = useState(
-    () =>
-      Boolean(createDraft.restored) ||
-      (typeof window !== 'undefined' &&
-        new URLSearchParams(window.location.search).get('create') === '1'),
-  );
+  const [isCreateOpen, setIsCreateOpen] = useState(() => Boolean(createDraft.restored));
+  const effectiveCreateOpen =
+    isCreateOpen || (!lockedMatterId && searchParams.get('create') === '1');
+
+  const clearCreateQueryParam = () => {
+    if (lockedMatterId || searchParams.get('create') !== '1') return;
+    const nextParams = new URLSearchParams(searchParams.toString());
+    nextParams.delete('create');
+    const nextQuery = nextParams.toString();
+    router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false });
+  };
   const [editingTask, setEditingTask] = useState<TaskItemDTO | null>(null);
   const [title, setTitle] = useState(createDraft.restored?.title ?? '');
   const [details, setDetails] = useState(createDraft.restored?.details ?? '');
@@ -189,7 +196,7 @@ export function TasksView({
     isFrozenCreateRetry ||
     Boolean(frozenUpdateTaskId) ||
     Boolean(frozenCancelRequest) ||
-    (isCreateOpen && isTaskModalDirty) ||
+    (effectiveCreateOpen && isTaskModalDirty) ||
     (Boolean(cancelTarget) && Boolean(cancelReason));
   const hasPendingOperations =
     isSubmittingCreate ||
@@ -201,6 +208,7 @@ export function TasksView({
   const closeCreateModal = () => {
     if (isSubmittingCreate) return;
     setIsCreateOpen(false);
+    clearCreateQueryParam();
     setEditingTask(null);
     if (!pendingCreateRef.current) {
       setIsFrozenCreateRetry(false);
@@ -693,6 +701,7 @@ export function TasksView({
       setIsFrozenCreateRetry(false);
       setCreateSessionExpired(false);
       setIsCreateOpen(false);
+      clearCreateQueryParam();
       setStatusNotice('تم حفظ المهمة بنجاح.');
       await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
@@ -1031,8 +1040,8 @@ export function TasksView({
         </div>
       )}
 
-      {((isFrozenCreateRetry && !isCreateOpen) ||
-        (Boolean(frozenUpdateTaskId) && !isCreateOpen) ||
+      {((isFrozenCreateRetry && !effectiveCreateOpen) ||
+        (Boolean(frozenUpdateTaskId) && !effectiveCreateOpen) ||
         (Boolean(frozenCancelRequest) && !cancelTarget) ||
         uncertainCompleteTaskIds.length > 0) && (
         <div
@@ -1348,7 +1357,7 @@ export function TasksView({
 
       {/* Create Task Modal */}
       <AccessibleDialog
-        isOpen={isCreateOpen}
+        isOpen={effectiveCreateOpen}
         onClose={closeCreateModal}
         isSubmitting={isSubmittingCreate}
         hasPending={isCurrentModalFrozen}

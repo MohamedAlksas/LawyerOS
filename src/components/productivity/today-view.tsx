@@ -503,11 +503,11 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 min-w-0 max-w-full">
           <Link
             href="/agenda"
             aria-label="طباعة الجدول"
-            className="min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] inline-flex items-center justify-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+            className="min-h-[44px] min-w-[44px] max-w-full px-2.5 sm:px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] inline-flex flex-wrap items-center justify-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <IconPrint className="w-4 h-4 text-[#15594B] shrink-0" />
             <span className="hidden sm:inline">طباعة الجدول</span>
@@ -519,7 +519,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
             onClick={refreshToday}
             disabled={isLoading}
             aria-busy={isLoading}
-            className="min-h-[44px] min-w-[44px] px-2.5 sm:px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-xs sm:text-sm font-semibold rounded-[9px] border border-[#E1E5DF] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+            className="min-h-[44px] min-w-[44px] max-w-full px-2.5 sm:px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-xs sm:text-sm font-semibold rounded-[9px] border border-[#E1E5DF] inline-flex flex-wrap items-center justify-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <IconRefresh className={`w-4 h-4 text-[#15594B] shrink-0 ${isLoading ? 'animate-spin motion-reduce:animate-none' : ''}`} />
             <span>{isLoading ? 'جارٍ التحديث...' : 'تحديث'}</span>
@@ -739,17 +739,17 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                     )}
                   </div>
 
-                  <div className="pt-1.5 flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0">
+                  <div className="pt-1.5 flex flex-wrap items-center gap-2 sm:gap-2.5 min-w-0 max-w-full">
                     <Link
                       href={`/hearings/${featuredHearing.id}/result`}
-                      className="min-h-[44px] px-4 py-2 rounded-[9px] bg-[#FFE6B1] hover:bg-[#EACA88] text-[#203D34] text-sm font-bold inline-flex items-center gap-2 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                      className="min-h-[44px] px-4 py-2 rounded-[9px] bg-[#FFE6B1] hover:bg-[#EACA88] text-[#203D34] text-sm font-bold inline-flex flex-wrap items-center justify-center text-center gap-2 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
                     >
                       <IconGavel className="w-4 h-4 shrink-0" />
                       <span>تسجيل النتيجة</span>
                     </Link>
                     <Link
                       href={`/matters/${featuredHearing.matterId}`}
-                      className="min-h-[44px] px-4 py-2 rounded-[9px] border border-[#E6F0E9]/35 bg-[#102F2B]/40 hover:bg-[#102F2B]/70 text-white text-sm font-semibold inline-flex items-center gap-2 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1]"
+                      className="min-h-[44px] px-4 py-2 rounded-[9px] border border-[#E6F0E9]/35 bg-[#102F2B]/40 hover:bg-[#102F2B]/70 text-white text-sm font-semibold inline-flex flex-wrap items-center justify-center text-center gap-2 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1]"
                     >
                       <IconFolder className="w-4 h-4 shrink-0" />
                       <span>فتح الملف</span>
