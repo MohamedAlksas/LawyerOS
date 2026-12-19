@@ -44,7 +44,7 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
         <div
           role="alert"
           data-testid="finance-forbidden"
-          className="max-w-4xl mx-auto p-6 bg-white rounded-[6px] border border-red-200 text-[#A4262C]"
+          className="max-w-4xl mx-auto p-6 bg-white rounded-[9px] border border-red-200 text-[#A4262C]"
         >
           <h1 className="text-xl font-bold mb-2">وصول مرفوض</h1>
           <p>لا تمتلك الصلاحيات الكافية لاستعراض الحسابات المالية للمكتب.</p>
@@ -86,12 +86,12 @@ export default async function FinancePage({ searchParams }: FinancePageProps) {
 
   return (
     <div className="space-y-6" dir="rtl" lang="ar-EG">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
         <div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#172A35]">
+          <h1 className="text-xl sm:text-2xl font-bold text-[#182E2A]">
             الحسابات المالية — الأتعاب ومصاريف القضايا وأموال الموكلين
           </h1>
-          <p className="text-xs sm:text-sm text-[#4D606A] mt-1">
+          <p className="text-xs sm:text-sm text-[#586B65] mt-1">
             اتفاقات الأتعاب، مصاريف القضايا المستردة والدفعات المقدمة، القيود المتوازنة بالجنيه المصري، إيصالات القبض الإدارية، وكشوف حساب الموكلين.
           </p>
         </div>

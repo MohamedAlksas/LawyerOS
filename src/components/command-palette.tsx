@@ -24,7 +24,7 @@ const ENTITY_BADGE_CLASSES: Record<UnifiedSearchResultItem['entityType'], string
   MATTER: 'bg-blue-50 text-blue-800 border-blue-200',
   PROCEEDING: 'bg-emerald-50 text-emerald-800 border-emerald-200',
   PARTY: 'bg-purple-50 text-purple-800 border-purple-200',
-  DOCUMENT: 'bg-[#FFF7E6] text-[#7A4A00] border-[#E0B46A]',
+  DOCUMENT: 'bg-[#FBF3DF] text-[#805C24] border-[#EACA88]',
 };
 
 function renderMixedSegment(text: string): React.ReactNode {
@@ -223,7 +223,7 @@ function CommandPaletteDialog({
       initialFocusRef={inputRef}
       returnFocusRef={triggerRef}
       shouldRestoreFocusRef={shouldRestoreFocusRef}
-      contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-2xl max-w-2xl overflow-hidden text-right p-0"
+      contentClassName="bg-white rounded-[15px] border border-[#E1E5DF] shadow-2xl max-w-2xl overflow-hidden text-right p-0"
     >
       <AccessibleDialogTitle className="sr-only">
         البحث السريع والانتقال بين الشاشات
@@ -233,8 +233,8 @@ function CommandPaletteDialog({
       </AccessibleDialogDescription>
 
       {/* Search Header */}
-      <div className="flex items-center gap-2.5 px-4 py-3 border-b border-[#D5DFE3] bg-[#F8FAFB]">
-        <IconSearch className="w-5 h-5 shrink-0 text-[#14566B]" />
+      <div className="flex items-center gap-2.5 px-4 py-3 border-b border-[#E1E5DF] bg-[#F7F8F5]">
+        <IconSearch className="w-5 h-5 shrink-0 text-[#15594B]" />
         <input
           ref={inputRef}
           type="search"
@@ -249,14 +249,14 @@ function CommandPaletteDialog({
           onChange={(e) => handleQueryChange(e.target.value)}
           onKeyDown={handleInputKeyDown}
           placeholder="ابحث باسم موكل، رقم قضية، مستند، أو اكتب اسم شاشة..."
-          className="w-full min-h-[44px] bg-transparent text-base text-[#172A35] placeholder:text-[#4D606A] focus:outline-none"
+          className="w-full min-h-[44px] bg-transparent text-base text-[#182E2A] placeholder:text-[#586B65] focus:outline-none"
         />
         <button
           type="button"
           onClick={handleClose}
           data-testid="command-palette-close"
           aria-label="إغلاق البحث السريع"
-          className="shrink-0 min-h-[44px] px-2.5 rounded-[6px] border border-[#D5DFE3] bg-white text-xs font-medium text-[#4D606A] hover:bg-[#E9F2F5] hover:text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] lo-pressable"
+          className="shrink-0 min-h-[44px] px-2.5 rounded-[9px] border border-[#E1E5DF] bg-white text-xs font-medium text-[#586B65] hover:bg-[#E8F2ED] hover:text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] lo-pressable"
         >
           إغلاق
         </button>
@@ -267,7 +267,7 @@ function CommandPaletteDialog({
           role="status"
           aria-live="polite"
           data-testid="command-palette-loading"
-          className="mx-2 mt-2 px-3 py-2 text-xs font-medium text-[#4D606A] bg-[#F4F6F7] rounded-[6px]"
+          className="mx-2 mt-2 px-3 py-2 text-xs font-medium text-[#586B65] bg-[#F7F8F5] rounded-[9px]"
         >
           جارٍ البحث في الملفات والأطراف والمستندات...
         </div>
@@ -277,7 +277,7 @@ function CommandPaletteDialog({
         <div
           role="alert"
           data-testid="command-palette-error"
-          className="mx-2 mt-2 px-3 py-2 text-xs font-medium text-[#A4262C] bg-red-50 border border-red-200 rounded-[6px]"
+          className="mx-2 mt-2 px-3 py-2 text-xs font-medium text-[#A4262C] bg-red-50 border border-red-200 rounded-[9px]"
         >
           {searchError}
         </div>
@@ -294,7 +294,7 @@ function CommandPaletteDialog({
 
         {entityOptions.length > 0 && (
           <div role="group" aria-labelledby="cmd-group-entities" className="space-y-1">
-            <div id="cmd-group-entities" className="px-2.5 py-1 text-xs font-bold text-[#4D606A]">
+            <div id="cmd-group-entities" className="px-2.5 py-1 text-xs font-bold text-[#586B65]">
               نتائج البحث المباشر
             </div>
             {entityOptions.map((opt) => {
@@ -314,10 +314,10 @@ function CommandPaletteDialog({
                     if (idx >= 0) setActiveIndex(idx);
                   }}
                   onClick={() => selectOption(opt)}
-                  className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2.5 rounded-[6px] text-right lo-pressable focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+                  className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2.5 rounded-[9px] text-right lo-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                     isSelected
-                      ? 'bg-[#E9F2F5] text-[#14566B] border border-[#14566B]/30'
-                      : 'text-[#172A35] hover:bg-[#F4F6F7] border border-transparent'
+                      ? 'bg-[#E8F2ED] text-[#15594B] border border-[#15594B]/30'
+                      : 'text-[#182E2A] hover:bg-[#F7F8F5] border border-transparent'
                   }`}
                 >
                   <div className="min-w-0 flex-1 space-y-0.5">
@@ -328,7 +328,7 @@ function CommandPaletteDialog({
                       {opt.code && (
                         <bdi
                           dir="ltr"
-                          className="text-xs font-mono px-1.5 py-0.5 rounded bg-white border border-[#D5DFE3] text-[#172A35]"
+                          className="text-xs font-mono px-1.5 py-0.5 rounded bg-white border border-[#E1E5DF] text-[#182E2A]"
                         >
                           {opt.code}
                         </bdi>
@@ -340,7 +340,7 @@ function CommandPaletteDialog({
                       )}
                     </div>
                     {opt.subtitle && (
-                      <div className="text-xs text-[#4D606A] truncate">
+                      <div className="text-xs text-[#586B65] truncate">
                         {renderMixedSegment(opt.subtitle)}
                       </div>
                     )}
@@ -358,7 +358,7 @@ function CommandPaletteDialog({
 
         {screenOptions.length > 0 && (
           <div role="group" aria-labelledby="cmd-group-screens" className="space-y-1">
-            <div id="cmd-group-screens" className="px-2.5 py-1 text-xs font-bold text-[#4D606A]">
+            <div id="cmd-group-screens" className="px-2.5 py-1 text-xs font-bold text-[#586B65]">
               الانتقال بين الشاشات
             </div>
             {screenOptions.map((opt) => {
@@ -378,17 +378,17 @@ function CommandPaletteDialog({
                     if (idx >= 0) setActiveIndex(idx);
                   }}
                   onClick={() => selectOption(opt)}
-                  className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2 rounded-[6px] text-right lo-pressable focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+                  className={`w-full min-h-[44px] flex items-center justify-between gap-3 px-3 py-2 rounded-[9px] text-right lo-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                     isSelected
-                      ? 'bg-[#E9F2F5] text-[#14566B] border border-[#14566B]/30'
-                      : 'text-[#172A35] hover:bg-[#F4F6F7] border border-transparent'
+                      ? 'bg-[#E8F2ED] text-[#15594B] border border-[#15594B]/30'
+                      : 'text-[#182E2A] hover:bg-[#F7F8F5] border border-transparent'
                   }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold text-sm">{opt.label}</div>
-                    <div className="text-xs text-[#4D606A] truncate">{opt.subtitle}</div>
+                    <div className="text-xs text-[#586B65] truncate">{opt.subtitle}</div>
                   </div>
-                  <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded border border-[#D5DFE3] bg-[#F8FAFB] text-[#4D606A]">
+                  <span className="shrink-0 text-[11px] font-medium px-2 py-0.5 rounded border border-[#E1E5DF] bg-[#F7F8F5] text-[#586B65]">
                     {opt.badge}
                   </span>
                 </button>
@@ -399,7 +399,7 @@ function CommandPaletteDialog({
 
         {!isSearching && options.length === 0 && (
           <div className="px-4 py-6 text-center space-y-3" data-testid="command-palette-empty">
-            <p className="text-sm text-[#4D606A]">
+            <p className="text-sm text-[#586B65]">
               لا توجد نتائج مطابقة لعبارة البحث الحالية.
             </p>
             <button
@@ -410,7 +410,7 @@ function CommandPaletteDialog({
                 handleClose();
                 router.push('/search');
               }}
-              className="inline-flex items-center justify-center min-h-[44px] px-4 py-2 rounded-[6px] bg-[#14566B] text-white text-sm font-semibold hover:bg-[#0F4354] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 lo-pressable"
+              className="inline-flex items-center justify-center min-h-[44px] px-4 py-2 rounded-[9px] bg-[#15594B] text-white text-sm font-semibold hover:bg-[#0E4338] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 lo-pressable"
             >
               فتح صفحة البحث الموحد
             </button>
@@ -419,18 +419,18 @@ function CommandPaletteDialog({
       </div>
 
       {/* Keyboard Hints Footer */}
-      <div className="hidden sm:flex items-center justify-between px-4 py-2 border-t border-[#D5DFE3] bg-[#F8FAFB] text-[11px] text-[#4D606A]">
+      <div className="hidden sm:flex items-center justify-between px-4 py-2 border-t border-[#E1E5DF] bg-[#F7F8F5] text-[11px] text-[#586B65]">
         <div className="flex items-center gap-3">
           <span>
-            <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white border border-[#D5DFE3] font-mono text-[#172A35]">↑↓</kbd>{' '}
+            <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white border border-[#E1E5DF] font-mono text-[#182E2A]">↑↓</kbd>{' '}
             للتنقل
           </span>
           <span>
-            <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white border border-[#D5DFE3] font-mono text-[#172A35]">Enter</kbd>{' '}
+            <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white border border-[#E1E5DF] font-mono text-[#182E2A]">Enter</kbd>{' '}
             للفتح
           </span>
           <span>
-            <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white border border-[#D5DFE3] font-mono text-[#172A35]">Esc</kbd>{' '}
+            <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white border border-[#E1E5DF] font-mono text-[#182E2A]">Esc</kbd>{' '}
             للإغلاق
           </span>
         </div>

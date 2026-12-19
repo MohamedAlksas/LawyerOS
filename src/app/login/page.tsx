@@ -4,6 +4,7 @@ import React, { useEffect, useState, useRef, Suspense } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { signIn } from '@/lib/auth-client';
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
+import { DiwanMark } from '@/components/diwan-artwork';
 
 function LoginForm() {
   const router = useRouter();
@@ -130,17 +131,16 @@ function LoginForm() {
   };
 
   return (
-    <div className="w-full max-w-md bg-white rounded-[6px] shadow-xs border border-[#D5DFE3] p-6 sm:p-8">
+    <div className="w-full max-w-md bg-white rounded-[15px] shadow-xs border border-[#E1E5DF] p-6 sm:p-8">
       <div className="text-center mb-6 space-y-2">
         <div
-          className="w-11 h-11 mx-auto rounded-[6px] bg-[#14566B] text-white font-bold text-sm tracking-wider flex items-center justify-center select-none"
+          className="w-12 h-12 mx-auto rounded-[9px] bg-[#102F2B] flex items-center justify-center select-none"
           aria-hidden="true"
-          dir="ltr"
         >
-          LO
+          <DiwanMark className="w-7 h-7 text-[#EACA88]" />
         </div>
-        <h1 className="text-2xl font-bold text-[#172A35]">تسجيل الدخول</h1>
-        <p className="text-sm text-[#4D606A]">نظام إدارة مكتب المحاماة — LawOffice OS</p>
+        <h1 className="text-2xl font-bold text-[#182E2A]">تسجيل الدخول</h1>
+        <p className="text-sm text-[#586B65]">ديوان لإدارة مكتب المحاماة</p>
       </div>
 
       {(error || sessionBannerMessage) && (
@@ -149,7 +149,7 @@ function LoginForm() {
           id="login-error-alert"
           role="alert"
           tabIndex={-1}
-          className="mb-4 p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+          className="mb-4 p-3 bg-[#FFF4F4] border border-[#A4262C]/30 text-[#A4262C] text-sm rounded-[9px] flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
         >
           <span>{error || sessionBannerMessage}</span>
         </div>
@@ -157,7 +157,7 @@ function LoginForm() {
 
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div>
-          <label htmlFor="email" className="block text-sm font-medium text-[#172A35] mb-1">
+          <label htmlFor="email" className="block text-sm font-medium text-[#182E2A] mb-1">
             البريد الإلكتروني
           </label>
           <input
@@ -174,7 +174,7 @@ function LoginForm() {
             }}
             aria-invalid={Boolean(fieldErrors.email || error)}
             aria-describedby={fieldErrors.email ? 'login-email-error' : error ? 'login-error-alert' : undefined}
-            className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] bg-white focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent text-left min-h-[44px]"
+            className="w-full px-3 py-2 border border-[#74877E] rounded-[9px] text-[#182E2A] text-base bg-white focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent text-left min-h-[44px]"
             placeholder="lawyer@example.com"
           />
           {fieldErrors.email && (
@@ -185,7 +185,7 @@ function LoginForm() {
         </div>
 
         <div>
-          <label htmlFor="password" className="block text-sm font-medium text-[#172A35] mb-1">
+          <label htmlFor="password" className="block text-sm font-medium text-[#182E2A] mb-1">
             كلمة المرور
           </label>
           <input
@@ -202,7 +202,7 @@ function LoginForm() {
             }}
             aria-invalid={Boolean(fieldErrors.password || error)}
             aria-describedby={fieldErrors.password ? 'login-password-error' : error ? 'login-error-alert' : undefined}
-            className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] bg-white focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent min-h-[44px]"
+            className="w-full px-3 py-2 border border-[#74877E] rounded-[9px] text-[#182E2A] text-base bg-white focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent min-h-[44px]"
           />
           {fieldErrors.password && (
             <p id="login-password-error" role="alert" className="mt-1 text-xs font-medium text-[#A4262C]">
@@ -214,13 +214,13 @@ function LoginForm() {
         <button
           type="submit"
           disabled={isLoading}
-          className="w-full py-2.5 px-4 bg-[#14566B] hover:bg-[#0f4354] disabled:opacity-50 text-white font-medium rounded transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px]"
+          className="w-full py-2.5 px-4 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white font-semibold rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 min-h-[44px]"
         >
           {isLoading ? 'جارٍ التحقق...' : 'تسجيل الدخول'}
         </button>
       </form>
 
-      <div className="mt-6 text-center text-xs text-[#4D606A]">
+      <div className="mt-6 text-center text-xs text-[#586B65]">
         تسجيل الدخول مخصص للمحامين والمساعدين المصرح لهم بمكتب المحاماة.
       </div>
     </div>
@@ -229,7 +229,7 @@ function LoginForm() {
 
 export default function LoginPage() {
   return (
-    <main className="min-h-screen bg-[#F4F6F7] flex items-center justify-center p-4" dir="rtl" lang="ar-EG">
+    <main className="min-h-screen bg-[#F7F8F5] flex items-center justify-center p-4" dir="rtl" lang="ar-EG">
       <Suspense fallback={null}>
         <LoginForm />
       </Suspense>

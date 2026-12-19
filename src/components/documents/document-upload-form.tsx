@@ -80,9 +80,9 @@ type LinkTargetMode = 'MATTER' | 'PARTY';
 type UploadOutcome = 'READY' | 'DUPLICATE_WARNING' | 'REJECTED' | 'INCOMPLETE';
 
 const INLINE_LINK_CLASS =
-  'font-semibold text-[#14566B] underline rounded-[4px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]';
+  'font-semibold text-[#15594B] underline rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]';
 const RADIO_LABEL_CLASS =
-  'inline-flex items-center gap-2 px-3 py-2 rounded-[6px] border border-[#D5DFE3] bg-[#F8FAFB] min-h-[44px] cursor-pointer focus-within:ring-2 focus-within:ring-[#14566B]';
+  'inline-flex items-center gap-2 px-3 py-2 rounded-[9px] border border-[#E1E5DF] bg-[#F7F8F5] min-h-[44px] cursor-pointer focus-within:ring-2 focus-within:ring-[#15594B]';
 
 const isPending = (item: QueueItem) => item.status !== 'READY' && item.status !== 'CANCELLED';
 const pendingOf = (items: QueueItem[]) => items.filter(isPending);
@@ -796,14 +796,14 @@ export function DocumentUploadForm({
       id="document-upload-section"
       aria-labelledby="upload-form-heading"
       data-testid="document-upload-section"
-      className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-5 min-w-0 max-w-full"
+      className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-5 min-w-0 max-w-full"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#D5DFE3]">
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E1E5DF]">
         <div className="space-y-1">
-          <h2 id="upload-form-heading" className="text-lg font-bold text-[#172A35]">
+          <h2 id="upload-form-heading" className="text-lg font-bold text-[#182E2A]">
             رفع مستند جديد
           </h2>
-          <p className="text-sm text-[#4D606A]">
+          <p className="text-sm text-[#586B65]">
             يُحفظ كل ملف في التخزين الخاص بعد التحقق من صيغته وبصمته دون دمج تلقائي بين الصور.
           </p>
         </div>
@@ -815,7 +815,7 @@ export function DocumentUploadForm({
             }}
             disabled={isUploading}
             data-testid="close-upload-form-button"
-            className="inline-flex items-center justify-center px-3 py-2 text-sm font-medium text-[#4D606A] hover:text-[#172A35] bg-[#F4F6F7] hover:bg-[#E8EEF1] border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+            className="inline-flex items-center justify-center px-3 py-2 text-sm font-medium text-[#586B65] hover:text-[#182E2A] bg-[#F7F8F5] hover:bg-[#E8F2ED] border border-[#E1E5DF] rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
           >
             إغلاق نموذج الرفع
           </button>
@@ -825,20 +825,20 @@ export function DocumentUploadForm({
       {/* Pre-selection format, size, and multi-file policy notice */}
       <div
         data-testid="upload-limits-notice"
-        className="rounded-[6px] bg-[#F8FAFB] border border-[#D5DFE3] p-3 sm:p-4 text-sm text-[#172A35] space-y-1.5"
+        className="rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] p-3 sm:p-4 text-sm text-[#182E2A] space-y-1.5"
       >
-        <p className="font-semibold text-[#14566B]">ضوابط وشروط الرفع:</p>
-        <ul className="list-disc list-inside space-y-1 text-sm text-[#4D606A]">
+        <p className="font-semibold text-[#15594B]">ضوابط وشروط الرفع:</p>
+        <ul className="list-disc list-inside space-y-1 text-sm text-[#586B65]">
           <li>
-            الصيغ المسموحة: <bdi dir="ltr" className="font-mono text-[#172A35]">PDF / JPEG / PNG</bdi>، والحد الأقصى{' '}
-            <strong className="text-[#172A35]">25 ميجابايت</strong> لكل ملف.
+            الصيغ المسموحة: <bdi dir="ltr" className="font-mono text-[#182E2A]">PDF / JPEG / PNG</bdi>، والحد الأقصى{' '}
+            <strong className="text-[#182E2A]">25 ميجابايت</strong> لكل ملف.
           </li>
           <li>
             الصور المتعددة تُرفع كمستندات منفصلة (بدون دمج تلقائي في ملف واحد).
           </li>
           <li>
             وفق سياسة المرحلة الأولى (<bdi dir="ltr">ADR 0003</bdi>)، لا يُجرى فحص تلقائي ضد الفيروسات وتُعرض حالة الملف بوضوح بعبارة:{' '}
-            <strong className="text-[#7A4A00]">{UNSCANNED_POLICY_NOTICE_AR}</strong>.
+            <strong className="text-[#805C24]">{UNSCANNED_POLICY_NOTICE_AR}</strong>.
           </li>
         </ul>
       </div>
@@ -847,7 +847,7 @@ export function DocumentUploadForm({
         <div
           role="alert"
           data-testid="upload-form-error"
-          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-sm text-[#A4262C] flex items-start gap-2"
+          className="p-3 rounded-[9px] bg-red-50 border border-red-200 text-sm text-[#A4262C] flex items-start gap-2"
         >
           <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
           <span className={MESSAGE_CLASS}>{formError}</span>
@@ -857,7 +857,7 @@ export function DocumentUploadForm({
       <form onSubmit={handleSubmit} noValidate className="space-y-5">
         {/* File selection area */}
         <div className="space-y-2 min-w-0">
-          <span className="block text-sm font-bold text-[#172A35]">
+          <span className="block text-sm font-bold text-[#182E2A]">
             اختيار الملفات أو الصور (أو الالتقاط بالكاميرا) *
           </span>
           <div className="flex flex-wrap items-center gap-3 min-w-0">
@@ -876,14 +876,14 @@ export function DocumentUploadForm({
             />
             <label
               htmlFor="document-files-input"
-              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[6px] border border-[#14566B] text-sm font-semibold bg-[#E9F2F5] text-[#14566B] hover:bg-[#DCEAF0] min-h-[44px] max-w-full cursor-pointer peer-focus:ring-2 peer-focus:ring-[#14566B] peer-focus:ring-offset-2 ${
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[9px] border border-[#15594B] text-sm font-semibold bg-[#E8F2ED] text-[#15594B] hover:bg-[#DCEAF0] min-h-[44px] max-w-full cursor-pointer peer-focus:ring-2 peer-focus:ring-[#15594B] peer-focus:ring-offset-2 ${
                 isUploading ? 'opacity-50 pointer-events-none' : ''
               }`}
             >
               <IconUpload className="w-4 h-4 shrink-0" />
               <span>اختيار ملفات أو صور</span>
             </label>
-            <span className="text-xs text-[#4D606A]">
+            <span className="text-xs text-[#586B65]">
               {queue.length > 0 ? `عدد الملفات المختارة: ${queue.length}` : 'لم يتم اختيار ملفات بعد'}
             </span>
             <input
@@ -907,7 +907,7 @@ export function DocumentUploadForm({
         {queue.length > 0 && (
           <div className="space-y-3" data-testid="upload-queue-list">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-bold text-[#172A35]">
+              <h3 className="text-sm font-bold text-[#182E2A]">
                 الملفات المحددة ({queue.length})
               </h3>
               {hasReadyOrCancelled && (
@@ -915,7 +915,7 @@ export function DocumentUploadForm({
                   type="button"
                   onClick={handleClearCompleted}
                   disabled={isUploading}
-                  className="text-xs font-semibold text-[#14566B] hover:underline min-h-[44px] px-2 rounded-[4px] disabled:opacity-50 disabled:no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="text-xs font-semibold text-[#15594B] hover:underline min-h-[44px] px-2 rounded-[9px] disabled:opacity-50 disabled:no-underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   إزالة المكتملة من القائمة
                 </button>
@@ -937,7 +937,7 @@ export function DocumentUploadForm({
                     key={item.queueId}
                     data-testid={`upload-queue-item-${idx}`}
                     data-filename={item.file.name}
-                    className="rounded-[6px] border border-[#D5DFE3] bg-[#F8FAFB] p-3 sm:p-4 space-y-3"
+                    className="rounded-[9px] border border-[#E1E5DF] bg-[#F7F8F5] p-3 sm:p-4 space-y-3"
                   >
                     <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 min-w-0">
                       <div className="flex flex-wrap items-start gap-3 min-w-0 flex-1">
@@ -950,11 +950,11 @@ export function DocumentUploadForm({
                             unoptimized
                             data-testid={`queue-image-preview-${idx}`}
                             onError={() => updateQueueItem(item.queueId, { previewError: true })}
-                            className="w-[72px] h-[72px] sm:w-[88px] sm:h-[88px] shrink-0 object-contain rounded-[4px] border border-[#D5DFE3] bg-white"
+                            className="w-[72px] h-[72px] sm:w-[88px] sm:h-[88px] shrink-0 object-contain rounded-[9px] border border-[#E1E5DF] bg-white"
                           />
                         ) : (
                           <div
-                            className="w-[64px] h-[64px] shrink-0 rounded-[4px] border border-[#D5DFE3] bg-white flex flex-col items-center justify-center text-[#14566B]"
+                            className="w-[64px] h-[64px] shrink-0 rounded-[9px] border border-[#E1E5DF] bg-white flex flex-col items-center justify-center text-[#15594B]"
                             aria-hidden="true"
                           >
                             <IconDocument className="w-6 h-6" />
@@ -965,18 +965,18 @@ export function DocumentUploadForm({
                         )}
 
                         <div className="min-w-0 flex-1 space-y-1">
-                          <p className="text-sm font-bold text-[#172A35] break-all">
+                          <p className="text-sm font-bold text-[#182E2A] break-all">
                             <bdi dir="ltr">{item.file.name}</bdi>
                           </p>
-                          <p className="text-xs text-[#4D606A]">
+                          <p className="text-xs text-[#586B65]">
                             الحجم: {formatFileSizeArabic(item.file.size)}
                             {item.previewError && (
-                              <span className="block text-[#7A4A00] mt-0.5">
+                              <span className="block text-[#805C24] mt-0.5">
                                 تعذر عرض معاينة محلية للصورة — قد لا يكون محتوى الملف صورة صالحة.
                               </span>
                             )}
                             {isPdfFile(item.file) && !clientRejection && item.status !== 'REJECTED' && (
-                              <span className="block text-[#176449] mt-0.5">
+                              <span className="block text-[#206452] mt-0.5">
                                 ملف <bdi dir="ltr">PDF</bdi> جاهز للإرسال والتحقق
                               </span>
                             )}
@@ -986,7 +986,7 @@ export function DocumentUploadForm({
                               data-testid={`queue-item-status-${idx}`}
                               role="status"
                               aria-live="polite"
-                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[4px] border ${statusMeta.badgeClass}`}
+                              className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[9px] border ${statusMeta.badgeClass}`}
                             >
                               {item.status === 'READY' && <IconCheck className="w-3.5 h-3.5" />}
                               {(item.status === 'REJECTED' || item.status === 'INCOMPLETE' || item.status === 'DUPLICATE_WARNING') && (
@@ -998,7 +998,7 @@ export function DocumentUploadForm({
                             {item.status === 'READY' && item.createdDocument?.currentVersion && (
                               <span
                                 data-testid={`queue-item-scan-badge-${idx}`}
-                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[4px] border ${SCAN_STATUS_BADGE_CLASSES[item.createdDocument.currentVersion.scanStatus]}`}
+                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[9px] border ${SCAN_STATUS_BADGE_CLASSES[item.createdDocument.currentVersion.scanStatus]}`}
                               >
                                 {item.createdDocument.currentVersion.scanStatus === 'CLEAN' ? (
                                   <IconCheck className="w-3.5 h-3.5" />
@@ -1020,7 +1020,7 @@ export function DocumentUploadForm({
                             type="button"
                             aria-label={`استبدال الملف ${item.file.name}`}
                             onClick={() => handleTriggerReplaceFile(item.queueId)}
-                            className="inline-flex items-center justify-center px-3 py-2 text-xs font-semibold text-[#14566B] bg-white hover:bg-[#E9F2F5] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                            className="inline-flex items-center justify-center px-3 py-2 text-xs font-semibold text-[#15594B] bg-white hover:bg-[#E8F2ED] border border-[#E1E5DF] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                           >
                             استبدال الملف
                           </button>
@@ -1029,7 +1029,7 @@ export function DocumentUploadForm({
                             data-testid={`queue-remove-${idx}`}
                             aria-label={`إزالة ${item.file.name}`}
                             onClick={() => handleRemoveQueueItem(item.queueId)}
-                            className="inline-flex items-center justify-center px-3 py-2 text-xs font-semibold text-[#A4262C] bg-white hover:bg-red-50 border border-red-200 rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+                            className="inline-flex items-center justify-center px-3 py-2 text-xs font-semibold text-[#A4262C] bg-white hover:bg-red-50 border border-red-200 rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
                           >
                             إزالة
                           </button>
@@ -1042,7 +1042,7 @@ export function DocumentUploadForm({
                       <div className="pt-1">
                         <label
                           htmlFor={`queue-title-${item.queueId}`}
-                          className="block text-xs font-semibold text-[#4D606A] mb-1"
+                          className="block text-xs font-semibold text-[#586B65] mb-1"
                         >
                           عنوان هذا المستند المنفصل
                         </label>
@@ -1073,7 +1073,7 @@ export function DocumentUploadForm({
                               itemTitleEdited: true,
                             });
                           }}
-                          className="w-full min-h-[44px] px-3 py-2 text-sm bg-white text-[#172A35] border border-[#6E828C] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F4F6F7] disabled:opacity-70"
+                          className="w-full min-h-[44px] px-3 py-2 text-sm bg-white text-[#182E2A] border border-[#6E828C] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F7F8F5] disabled:opacity-70"
                         />
                         {fieldErrors[`queue-title-${item.queueId}`] && (
                           <p
@@ -1092,7 +1092,7 @@ export function DocumentUploadForm({
                       <div
                         role="alert"
                         data-testid={`queue-item-error-${idx}`}
-                        className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-sm text-[#A4262C] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                        className="p-3 rounded-[9px] bg-red-50 border border-red-200 text-sm text-[#A4262C] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
                         <span className={MESSAGE_CLASS}>{item.errorMessage}</span>
                         {!clientRejection && (
@@ -1102,7 +1102,7 @@ export function DocumentUploadForm({
                             aria-label={`إعادة المحاولة للملف ${item.file.name}`}
                             onClick={() => handleRetryQueueItem(item.queueId)}
                             disabled={isUploading}
-                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] shrink-0 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] shrink-0 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                           >
                             <IconRefresh className="w-4 h-4" />
                             <span>إعادة المحاولة</span>
@@ -1116,11 +1116,11 @@ export function DocumentUploadForm({
                       <div
                         role="alert"
                         data-testid={`queue-duplicate-warning-${idx}`}
-                        className="p-3 rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] text-sm text-[#7A4A00] space-y-2.5"
+                        className="p-3 rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] text-sm text-[#805C24] space-y-2.5"
                       >
                         <p className={`font-bold ${MESSAGE_CLASS}`}>{item.errorMessage}</p>
                         {item.duplicateMatches.length > 0 && (
-                          <ul className="list-disc list-inside space-y-1 text-xs text-[#172A35]">
+                          <ul className="list-disc list-inside space-y-1 text-xs text-[#182E2A]">
                             {item.duplicateMatches.map((match) => (
                               <li key={match.versionId} className={MESSAGE_CLASS}>
                                 <Link href={`/documents/${match.documentId}`} className={INLINE_LINK_CLASS}>
@@ -1146,7 +1146,7 @@ export function DocumentUploadForm({
                             aria-label={`تأكيد رفع نسخة منفصلة من الملف ${item.file.name}`}
                             onClick={() => handleConfirmDuplicate(item.queueId)}
                             disabled={isUploading}
-                            className="inline-flex items-center justify-center px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                            className="inline-flex items-center justify-center px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                           >
                             تأكيد رفع نسخة منفصلة
                           </button>
@@ -1156,7 +1156,7 @@ export function DocumentUploadForm({
                             aria-label={`إلغاء رفع الملف ${item.file.name}`}
                             onClick={() => handleCancelDuplicate(item.queueId)}
                             disabled={isUploading}
-                            className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                            className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                           >
                             إلغاء
                           </button>
@@ -1170,7 +1170,7 @@ export function DocumentUploadForm({
                         data-testid={`queue-ready-summary-${idx}`}
                         role="status"
                         aria-live="polite"
-                        className="p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-sm text-[#176449] flex flex-wrap items-center justify-between gap-2"
+                        className="p-3 rounded-[9px] bg-emerald-50 border border-emerald-200 text-sm text-[#206452] flex flex-wrap items-center justify-between gap-2"
                       >
                         <span className={MESSAGE_CLASS}>
                           تم اعتماد المستند وحفظه في الأرشيف الخاص ({item.createdDocument.title}).
@@ -1178,7 +1178,7 @@ export function DocumentUploadForm({
                         <Link
                           href={`/documents/${item.createdDocument.id}`}
                           data-testid={`queue-ready-link-${idx}`}
-                          className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-[#E9F2F5] text-[#14566B] border border-[#14566B] text-xs font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                          className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-[#E8F2ED] text-[#15594B] border border-[#15594B] text-xs font-bold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                         >
                           فتح ومعاينة المستند
                         </Link>
@@ -1195,15 +1195,15 @@ export function DocumentUploadForm({
           <div
             role="status"
             data-testid="upload-metadata-locked-note"
-            className={`rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] px-3 py-2 text-xs text-[#7A4A00] ${MESSAGE_CLASS}`}
+            className={`rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] px-3 py-2 text-xs text-[#805C24] ${MESSAGE_CLASS}`}
           >
             البيانات الأساسية مقفلة مؤقتاً لوجود محاولة رفع تنتظر إعادة المحاولة أو تأكيد التطابق. أكمل الإجراء أو أزِل الملف لتعديل البيانات.
           </div>
         )}
 
         {/* Link Target Selection */}
-        <fieldset className="space-y-3 pt-2 border-t border-[#D5DFE3] min-w-0">
-          <legend className="text-sm font-bold text-[#172A35] px-1">
+        <fieldset className="space-y-3 pt-2 border-t border-[#E1E5DF] min-w-0">
+          <legend className="text-sm font-bold text-[#182E2A] px-1">
             ربط المستند بجهة محفوظة *
           </legend>
           <div className="flex flex-wrap gap-3">
@@ -1219,9 +1219,9 @@ export function DocumentUploadForm({
                   setPartyId('');
                   clearFieldError('partyId');
                 }}
-                className="w-4 h-4 accent-[#14566B]"
+                className="w-4 h-4 accent-[#15594B]"
               />
-              <span className="text-sm font-semibold text-[#172A35]">قضية</span>
+              <span className="text-sm font-semibold text-[#182E2A]">قضية</span>
             </label>
 
             <label className={RADIO_LABEL_CLASS}>
@@ -1237,9 +1237,9 @@ export function DocumentUploadForm({
                   setProceedingId('');
                   clearFieldError('matterId');
                 }}
-                className="w-4 h-4 accent-[#14566B]"
+                className="w-4 h-4 accent-[#15594B]"
               />
-              <span className="text-sm font-semibold text-[#172A35]">طرف / موكل</span>
+              <span className="text-sm font-semibold text-[#182E2A]">طرف / موكل</span>
             </label>
           </div>
 
@@ -1248,7 +1248,7 @@ export function DocumentUploadForm({
               <div className="min-w-0">
                 <label
                   htmlFor="upload-matter-select"
-                  className="block text-sm font-semibold text-[#172A35] mb-1.5"
+                  className="block text-sm font-semibold text-[#182E2A] mb-1.5"
                 >
                   ملف القضية *
                 </label>
@@ -1284,7 +1284,7 @@ export function DocumentUploadForm({
               <div className="min-w-0">
                 <label
                   htmlFor="upload-proceeding-select"
-                  className="block text-sm font-semibold text-[#172A35] mb-1.5"
+                  className="block text-sm font-semibold text-[#182E2A] mb-1.5"
                 >
                   القيد القضائي / الدرجة (اختياري)
                 </label>
@@ -1325,7 +1325,7 @@ export function DocumentUploadForm({
             <div>
               <label
                 htmlFor="upload-party-select"
-                className="block text-sm font-semibold text-[#172A35] mb-1.5"
+                className="block text-sm font-semibold text-[#182E2A] mb-1.5"
               >
                 الطرف / الموكل *
               </label>
@@ -1364,7 +1364,7 @@ export function DocumentUploadForm({
           <div className="min-w-0">
             <label
               htmlFor="upload-title-input"
-              className="block text-sm font-semibold text-[#172A35] mb-1.5"
+              className="block text-sm font-semibold text-[#182E2A] mb-1.5"
             >
               عنوان المستند {pendingQueue.length > 1 ? '(عنوان أساسي اختياري للدفعة)' : '*'}
             </label>
@@ -1400,7 +1400,7 @@ export function DocumentUploadForm({
           <div className="min-w-0">
             <label
               htmlFor="upload-type-select"
-              className="block text-sm font-semibold text-[#172A35] mb-1.5"
+              className="block text-sm font-semibold text-[#182E2A] mb-1.5"
             >
               نوع المستند *
             </label>
@@ -1433,7 +1433,7 @@ export function DocumentUploadForm({
           <div className="min-w-0">
             <label
               htmlFor="upload-date-input"
-              className="block text-sm font-semibold text-[#172A35] mb-1.5"
+              className="block text-sm font-semibold text-[#182E2A] mb-1.5"
             >
               تاريخ المستند (اختياري)
             </label>
@@ -1462,7 +1462,7 @@ export function DocumentUploadForm({
           <div className="min-w-0">
             <label
               htmlFor="upload-sensitivity-select"
-              className="block text-sm font-semibold text-[#172A35] mb-1.5"
+              className="block text-sm font-semibold text-[#182E2A] mb-1.5"
             >
               درجة السرية *
             </label>
@@ -1495,7 +1495,7 @@ export function DocumentUploadForm({
           <div className="min-w-0">
             <label
               htmlFor="upload-original-present-select"
-              className="block text-sm font-semibold text-[#172A35] mb-1.5"
+              className="block text-sm font-semibold text-[#182E2A] mb-1.5"
             >
               هل الأصل الورقي موجود بالمكتب؟
             </label>
@@ -1528,7 +1528,7 @@ export function DocumentUploadForm({
           <div className="min-w-0">
             <label
               htmlFor="upload-original-location-input"
-              className="block text-sm font-semibold text-[#172A35] mb-1.5"
+              className="block text-sm font-semibold text-[#182E2A] mb-1.5"
             >
               مكان حفظ الأصل الورقي (اختياري)
             </label>
@@ -1559,7 +1559,7 @@ export function DocumentUploadForm({
         <div>
           <label
             htmlFor="upload-description-input"
-            className="block text-sm font-semibold text-[#172A35] mb-1.5"
+            className="block text-sm font-semibold text-[#182E2A] mb-1.5"
           >
             وصف وملاحظات المستند (اختياري)
           </label>
@@ -1576,7 +1576,7 @@ export function DocumentUploadForm({
               setDescription(e.target.value);
               clearFieldError('description');
             }}
-            className="w-full max-w-full min-w-0 px-3 py-2 text-base bg-white text-[#172A35] border border-[#6E828C] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-[#14566B] disabled:bg-[#F4F6F7] disabled:opacity-70"
+            className="w-full max-w-full min-w-0 px-3 py-2 text-base bg-white text-[#182E2A] border border-[#6E828C] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-[#15594B] disabled:bg-[#F7F8F5] disabled:opacity-70"
           />
           {fieldErrors.description && (
             <p id="upload-description-error" className={FIELD_ERROR_CLASS}>
@@ -1585,12 +1585,12 @@ export function DocumentUploadForm({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-[#D5DFE3]">
+        <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-[#E1E5DF]">
           {onlyDuplicateWarnings && (
             <p
               role="status"
               data-testid="upload-duplicate-pending-note"
-              className={`text-xs text-[#7A4A00] me-auto ${MESSAGE_CLASS}`}
+              className={`text-xs text-[#805C24] me-auto ${MESSAGE_CLASS}`}
             >
               الملفات المتبقية بانتظار قرارك بشأن تطابق بصمة <bdi dir="ltr">SHA-256</bdi> أعلاه.
             </p>
@@ -1600,7 +1600,7 @@ export function DocumentUploadForm({
               type="button"
               data-testid="upload-abort-button"
               onClick={handleAbortUploads}
-              className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] border border-red-200 font-semibold text-sm rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+              className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] border border-red-200 font-semibold text-sm rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
             >
               إيقاف الرفع
             </button>
@@ -1610,7 +1610,7 @@ export function DocumentUploadForm({
             data-testid="upload-submit-button"
             disabled={isUploading || onlyDuplicateWarnings}
             aria-busy={isUploading}
-            className="inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-semibold text-sm rounded-[6px] shadow-xs transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+            className="inline-flex items-center justify-center gap-2 px-6 py-2.5 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white font-semibold text-sm rounded-[9px] shadow-xs transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
           >
             <IconUpload className="w-4 h-4" />
             <span>{isUploading ? 'جارٍ الرفع والتحقق...' : 'بدء الرفع والحفظ'}</span>

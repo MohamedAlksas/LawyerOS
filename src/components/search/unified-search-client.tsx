@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { GuardedLink as Link } from '@/components/navigation-guard';
@@ -55,7 +55,7 @@ const ENTITY_TYPE_CONFIG: Record<
   DOCUMENT: {
     label: 'مستند',
     icon: '',
-    badgeClass: 'bg-[#FFF7E6] text-[#7A4A00] border-[#E0B46A]',
+    badgeClass: 'bg-[#FBF3DF] text-[#805C24] border-[#EACA88]',
   },
 };
 
@@ -319,17 +319,17 @@ export function UnifiedSearchClient({
   return (
     <div className="space-y-6 min-w-0 max-w-full" dir="rtl" lang="ar-EG">
       {/* 1. Header */}
-      <div className="pb-4 border-b border-[#D5DFE3] space-y-1">
-        <h1 className="text-2xl font-bold text-[#172A35] tracking-tight">
+      <div className="pb-4 border-b border-[#E1E5DF] space-y-1">
+        <h1 className="text-2xl font-bold text-[#182E2A] tracking-tight">
           البحث الموحد الشامل
         </h1>
-        <p className="text-xs sm:text-sm text-[#4D606A] leading-relaxed">
+        <p className="text-xs sm:text-sm text-[#586B65] leading-relaxed">
           بحث فوري متكامل عبر ملفات القضايا، القيود والدعاوى القضائية بالمحاكم، دليل الأطراف والموكلين، والمستندات.
         </p>
       </div>
 
       {/* 2. Search & Filter Bar */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-4 print:hidden">
+      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-4 print:hidden">
         <form onSubmit={handleFormSubmit} className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1 min-w-0">
             <input
@@ -339,7 +339,7 @@ export function UnifiedSearchClient({
               placeholder="ابحث بالاسم، كود الملف، رقم الدعوى بالمحكمة، رقم الهاتف، أو عنوان المستند..."
               aria-label="البحث الموحد"
               data-testid="unified-search-input"
-              className="w-full px-3 py-2.5 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent min-h-[44px]"
+              className="w-full px-3 py-2.5 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent min-h-[44px]"
             />
             </div>
 
@@ -347,7 +347,7 @@ export function UnifiedSearchClient({
             <button
               type="submit"
               data-testid="search-submit-button"
-              className="px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-medium rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px]"
+              className="px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-medium rounded-[9px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 min-h-[44px]"
             >
               بحث
             </button>
@@ -356,7 +356,7 @@ export function UnifiedSearchClient({
                 type="button"
                 data-testid="search-clear-button"
                 onClick={handleClear}
-                className="px-4 py-2.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-medium rounded-[6px] border border-[#D5DFE3] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="px-4 py-2.5 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-medium rounded-[9px] border border-[#E1E5DF] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 مسح
               </button>
@@ -365,7 +365,7 @@ export function UnifiedSearchClient({
         </form>
 
         {/* Tabs Bar & Archive Toggle */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8EEF1]">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8F2ED]">
           {/* Type Filter Pills */}
           <div
             role="group"
@@ -377,16 +377,16 @@ export function UnifiedSearchClient({
               aria-pressed={searchType === 'ALL'}
               data-testid="tab-all"
               onClick={() => handleTypeChange('ALL')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                 searchType === 'ALL'
-                  ? 'bg-[#14566B] text-white shadow-xs'
-                  : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
               }`}
             >
               <span>الكل</span>
               <span
                 className={`text-[11px] px-1.5 py-0.5 rounded-full font-bold ${
-                  searchType === 'ALL' ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#172A35]'
+                  searchType === 'ALL' ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#182E2A]'
                 }`}
               >
                 {counts.all}
@@ -398,16 +398,16 @@ export function UnifiedSearchClient({
               aria-pressed={searchType === 'MATTER'}
               data-testid="tab-matter"
               onClick={() => handleTypeChange('MATTER')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                 searchType === 'MATTER'
-                  ? 'bg-[#14566B] text-white shadow-xs'
-                  : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
               }`}
             >
               <span>ملفات القضايا</span>
               <span
                 className={`text-[11px] px-1.5 py-0.5 rounded-full font-bold ${
-                  searchType === 'MATTER' ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#172A35]'
+                  searchType === 'MATTER' ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#182E2A]'
                 }`}
               >
                 {counts.matters}
@@ -419,16 +419,16 @@ export function UnifiedSearchClient({
               aria-pressed={searchType === 'PROCEEDING'}
               data-testid="tab-proceeding"
               onClick={() => handleTypeChange('PROCEEDING')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                 searchType === 'PROCEEDING'
-                  ? 'bg-[#14566B] text-white shadow-xs'
-                  : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
               }`}
             >
               <span>القيود القضائية</span>
               <span
                 className={`text-[11px] px-1.5 py-0.5 rounded-full font-bold ${
-                  searchType === 'PROCEEDING' ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#172A35]'
+                  searchType === 'PROCEEDING' ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#182E2A]'
                 }`}
               >
                 {counts.proceedings}
@@ -440,16 +440,16 @@ export function UnifiedSearchClient({
               aria-pressed={searchType === 'PARTY'}
               data-testid="tab-party"
               onClick={() => handleTypeChange('PARTY')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                 searchType === 'PARTY'
-                  ? 'bg-[#14566B] text-white shadow-xs'
-                  : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
               }`}
             >
               <span>دليل الأطراف</span>
               <span
                 className={`text-[11px] px-1.5 py-0.5 rounded-full font-bold ${
-                  searchType === 'PARTY' ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#172A35]'
+                  searchType === 'PARTY' ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#182E2A]'
                 }`}
               >
                 {counts.parties}
@@ -462,16 +462,16 @@ export function UnifiedSearchClient({
               aria-pressed={searchType === 'DOCUMENT'}
               data-testid="tab-document"
               onClick={() => handleTypeChange('DOCUMENT')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                 searchType === 'DOCUMENT'
-                  ? 'bg-[#14566B] text-white shadow-xs'
-                  : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
               }`}
             >
               <span>المستندات</span>
               <span
                 className={`text-[11px] px-1.5 py-0.5 rounded-full font-bold ${
-                  searchType === 'DOCUMENT' ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#172A35]'
+                  searchType === 'DOCUMENT' ? 'bg-white/20 text-white' : 'bg-slate-200 text-[#182E2A]'
                 }`}
               >
                 {counts.documents}
@@ -482,13 +482,13 @@ export function UnifiedSearchClient({
 
           {/* Include Archived Toggle */}
           <div className="flex items-center gap-2">
-            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#172A35] py-1 px-2 rounded hover:bg-[#F4F6F7] min-h-[44px]">
+            <label className="inline-flex items-center gap-2 cursor-pointer select-none text-xs font-medium text-[#182E2A] py-1 px-2 rounded hover:bg-[#F7F8F5] min-h-[44px]">
               <input
                 type="checkbox"
                 data-testid="include-archived-checkbox"
                 checked={includeArchived}
                 onChange={(e) => handleIncludeArchivedChange(e.target.checked)}
-                className="w-4 h-4 rounded text-[#14566B] focus:ring-[#14566B] border-[#D5DFE3]"
+                className="w-4 h-4 rounded text-[#15594B] focus:ring-[#15594B] border-[#E1E5DF]"
               />
               <span>تضمين السجلات المؤرشفة</span>
             </label>
@@ -500,14 +500,14 @@ export function UnifiedSearchClient({
       <div
         role="status"
         aria-live="polite"
-        className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4D606A] px-1"
+        className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#586B65] px-1"
       >
         <span>
-          نتائج البحث: <span className="font-bold text-[#172A35]">{totalCount}</span> نتيجة
+          نتائج البحث: <span className="font-bold text-[#182E2A]">{totalCount}</span> نتيجة
         </span>
         {appliedQuery.trim() && (
           <span>
-            البحث عن: &quot;<span className="font-bold text-[#14566B]"><bdi>{appliedQuery.trim()}</bdi></span>&quot;
+            البحث عن: &quot;<span className="font-bold text-[#15594B]"><bdi>{appliedQuery.trim()}</bdi></span>&quot;
           </span>
         )}
       </div>
@@ -532,7 +532,7 @@ export function UnifiedSearchClient({
               <button
                 type="button"
                 onClick={handleClear}
-                className="px-4 py-2 bg-[#14566B] text-white text-xs font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                className="px-4 py-2 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 مسح الفلاتر وإعادة البحث
               </button>
@@ -566,7 +566,7 @@ export function UnifiedSearchClient({
                 <article
                   key={`${item.entityType}-${item.id}`}
                   data-testid={`search-result-${item.id}`}
-                  className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-3 hover:border-[#14566B]/50 transition-colors"
+                  className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-3 hover:border-[#15594B]/50 transition-colors"
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                     <div className="space-y-1.5 min-w-0">
@@ -583,7 +583,7 @@ export function UnifiedSearchClient({
                         {item.code && (
                           <bdi
                             dir="ltr"
-                            className="font-mono text-xs text-[#14566B] font-bold bg-slate-50 px-2 py-0.5 rounded border border-slate-200"
+                            className="font-mono text-xs text-[#15594B] font-bold bg-slate-50 px-2 py-0.5 rounded border border-slate-200"
                           >
                             {item.code}
                           </bdi>
@@ -591,7 +591,7 @@ export function UnifiedSearchClient({
 
                         {/* Optional Badge */}
                         {item.badge && (!item.isArchived || item.badge !== 'مؤرشف') && (
-                          <span className="text-[11px] text-[#4D606A] bg-[#F4F6F7] px-2 py-0.5 rounded border border-[#E8EEF1]">
+                          <span className="text-[11px] text-[#586B65] bg-[#F7F8F5] px-2 py-0.5 rounded border border-[#E8F2ED]">
                             {item.badge}
                           </span>
                         )}
@@ -608,10 +608,10 @@ export function UnifiedSearchClient({
                       </div>
 
                       {/* Title */}
-                      <h2 className="text-base font-bold text-[#172A35] leading-snug break-words [overflow-wrap:anywhere]">
+                      <h2 className="text-base font-bold text-[#182E2A] leading-snug break-words [overflow-wrap:anywhere]">
                         <Link
                           href={item.href}
-                          className="inline-flex items-center max-w-full min-w-0 min-h-[44px] hover:text-[#14566B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded"
+                          className="inline-flex items-center max-w-full min-w-0 min-h-[44px] hover:text-[#15594B] hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded"
                         >
                           {item.title}
                         </Link>
@@ -619,7 +619,7 @@ export function UnifiedSearchClient({
 
                       {/* Subtitle / Details */}
                       {renderedSubtitle && (
-                        <p className="text-xs text-[#4D606A] leading-relaxed break-words [overflow-wrap:anywhere]">
+                        <p className="text-xs text-[#586B65] leading-relaxed break-words [overflow-wrap:anywhere]">
                           {renderedSubtitle}
                         </p>
                       )}
@@ -628,7 +628,7 @@ export function UnifiedSearchClient({
                     <div className="shrink-0 pt-1 sm:pt-0">
                       <Link
                         href={item.href}
-                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                       >
                         <span>عرض التفاصيل</span>
                         <span aria-hidden="true">&larr;</span>
@@ -636,7 +636,7 @@ export function UnifiedSearchClient({
                     </div>
                   </div>
 
-                  <div className="pt-2 border-t border-[#E8EEF1] flex items-center justify-between text-[11px] text-[#4D606A]">
+                  <div className="pt-2 border-t border-[#E8F2ED] flex items-center justify-between text-[11px] text-[#586B65]">
                     <span>آخر تحديث: {formatCairoDateOnly(item.updatedAt)}</span>
                   </div>
                 </article>
@@ -648,21 +648,21 @@ export function UnifiedSearchClient({
           {totalPages > 1 && (
             <div
               data-testid="pagination-controls"
-              className="flex items-center justify-between bg-white px-4 py-3 rounded-[6px] border border-[#D5DFE3] text-sm"
+              className="flex items-center justify-between bg-white px-4 py-3 rounded-[9px] border border-[#E1E5DF] text-sm"
             >
               <button
                 type="button"
                 data-testid="prev-page-button"
                 onClick={() => handlePageChange(page - 1)}
                 disabled={page <= 1}
-                className="px-3 py-1.5 text-xs font-medium rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-3 py-1.5 text-xs font-medium rounded-[9px] border border-[#E1E5DF] text-[#182E2A] hover:bg-[#E8F2ED] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 السابق
               </button>
 
-              <span className="text-xs text-[#4D606A]">
-                صفحة <span className="font-bold text-[#172A35]">{page}</span> من{' '}
-                <span className="font-bold text-[#172A35]">{totalPages}</span>
+              <span className="text-xs text-[#586B65]">
+                صفحة <span className="font-bold text-[#182E2A]">{page}</span> من{' '}
+                <span className="font-bold text-[#182E2A]">{totalPages}</span>
               </span>
 
               <button
@@ -670,7 +670,7 @@ export function UnifiedSearchClient({
                 data-testid="next-page-button"
                 onClick={() => handlePageChange(page + 1)}
                 disabled={page >= totalPages}
-                className="px-3 py-1.5 text-xs font-medium rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-3 py-1.5 text-xs font-medium rounded-[9px] border border-[#E1E5DF] text-[#182E2A] hover:bg-[#E8F2ED] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 التالي
               </button>

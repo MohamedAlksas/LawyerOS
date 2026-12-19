@@ -21,10 +21,10 @@ export function LoadingIndicator({
       className={`flex flex-col items-center justify-center p-8 text-center space-y-3 ${className}`}
     >
       <div
-        className="w-8 h-8 rounded-full border-3 border-[#D5DFE3] border-t-[#14566B] animate-spin motion-reduce:animate-none"
+        className="w-8 h-8 rounded-full border-3 border-[#E1E5DF] border-t-[#15594B] animate-spin motion-reduce:animate-none"
         aria-hidden="true"
       />
-      <span className="text-sm text-[#4D606A] font-medium">{label}</span>
+      <span className="text-sm text-[#586B65] font-medium">{label}</span>
     </div>
   );
 }
@@ -51,17 +51,17 @@ export function ErrorContainer({
     <div
       role="alert"
       data-testid="error-container"
-      className={`bg-white rounded-[6px] border border-red-200 p-6 sm:p-8 text-center space-y-4 shadow-xs ${className}`}
+      className={`bg-white rounded-[15px] border border-[#A4262C]/30 p-6 sm:p-8 text-center space-y-4 shadow-xs ${className}`}
     >
       <div
-        className="w-12 h-12 mx-auto rounded-[6px] bg-red-50 border border-red-200 flex items-center justify-center text-[#A4262C] select-none"
+        className="w-12 h-12 mx-auto rounded-[9px] bg-[#FFF4F4] border border-[#A4262C]/30 flex items-center justify-center text-[#A4262C] select-none"
         aria-hidden="true"
       >
         <IconWarning className="w-6 h-6" />
       </div>
       <div className="space-y-1">
-        <HeadingTag className="text-base font-bold text-[#172A35]">{title}</HeadingTag>
-        <p className="text-sm text-[#4D606A] max-w-md mx-auto leading-relaxed">{message}</p>
+        <HeadingTag className="text-base font-bold text-[#182E2A]">{title}</HeadingTag>
+        <p className="text-sm text-[#586B65] max-w-md mx-auto leading-relaxed">{message}</p>
       </div>
       {onRetry && (
         <div className="pt-2">
@@ -70,7 +70,7 @@ export function ErrorContainer({
             data-testid="error-retry-button"
             onClick={onRetry}
             disabled={isRetrying}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white font-medium text-sm rounded-[6px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] min-w-[44px]"
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white font-medium text-sm rounded-[9px] shadow-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 min-h-[44px] min-w-[44px]"
           >
             {isRetrying ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}
           </button>
@@ -109,17 +109,17 @@ export function EmptyStateContainer({
   return (
     <div
       data-testid={testId}
-      className={`bg-white rounded-[6px] border border-[#D5DFE3] p-8 sm:p-12 text-center shadow-xs space-y-6 ${className}`}
+      className={`bg-white rounded-[15px] border border-[#E1E5DF] p-8 sm:p-12 text-center shadow-xs space-y-6 ${className}`}
     >
       <div
-        className="w-14 h-14 mx-auto rounded-[6px] bg-[#E9F2F5] border border-[#C2D9E2] flex items-center justify-center text-[#14566B] select-none"
+        className="w-14 h-14 mx-auto rounded-[9px] bg-[#E8F2ED] border border-[#206452]/20 flex items-center justify-center text-[#15594B] select-none"
         aria-hidden="true"
       >
         {renderedIcon}
       </div>
       <div className="max-w-md mx-auto space-y-2">
-        <HeadingTag className="text-lg font-bold text-[#172A35]">{title}</HeadingTag>
-        <p className="text-sm text-[#4D606A] leading-relaxed">{description}</p>
+        <HeadingTag className="text-lg font-bold text-[#182E2A]">{title}</HeadingTag>
+        <p className="text-sm text-[#586B65] leading-relaxed">{description}</p>
       </div>
       {action && <div className="pt-2">{action}</div>}
       {children}

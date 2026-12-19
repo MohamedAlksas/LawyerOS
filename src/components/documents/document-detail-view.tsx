@@ -102,7 +102,7 @@ interface FrozenMetadataRequest {
 }
 
 const INLINE_LINK_CLASS =
-  'text-[#14566B] hover:underline rounded-[4px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]';
+  'text-[#15594B] hover:underline rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]';
 
 function snapshotFromDocument(doc: DocumentDetailDTO): MetadataSnapshot {
   return {
@@ -1045,12 +1045,12 @@ export function DocumentDetailView({
   return (
     <div className="space-y-6 min-w-0 max-w-full" data-testid="document-detail-view">
       {/* Top Breadcrumb & Title Header */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4">
+      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <Link
             href="/documents"
             data-testid="back-to-documents-link"
-            className="inline-flex items-center justify-center px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] border border-[#D5DFE3] text-sm font-medium rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+            className="inline-flex items-center justify-center px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] border border-[#E1E5DF] text-sm font-medium rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
           >
             العودة إلى أرشيف المستندات
           </Link>
@@ -1059,22 +1059,22 @@ export function DocumentDetailView({
             {currentVersion && (
               <span
                 data-testid="detail-current-version-badge"
-                className="inline-flex items-center px-2.5 py-1 rounded-[4px] border text-xs font-bold bg-[#F4F6F7] text-[#172A35] border-[#D5DFE3]"
+                className="inline-flex items-center px-2.5 py-1 rounded-[9px] border text-xs font-bold bg-[#F7F8F5] text-[#182E2A] border-[#E1E5DF]"
               >
                 الإصدار الحالي: {currentVersion.versionNumber}
               </span>
             )}
-            <span className="inline-flex items-center px-2.5 py-1 rounded-[4px] border text-xs font-semibold bg-[#E9F2F5] text-[#14566B] border-[#C2D9E2]">
+            <span className="inline-flex items-center px-2.5 py-1 rounded-[9px] border text-xs font-semibold bg-[#E8F2ED] text-[#15594B] border-[#206452/20]">
               {DOCUMENT_TYPE_LABELS_AR[docState.documentType]}
             </span>
             <span
-              className={`inline-flex items-center px-2.5 py-1 rounded-[4px] border text-xs font-semibold ${SENSITIVITY_BADGE_CLASSES[docState.sensitivity]}`}
+              className={`inline-flex items-center px-2.5 py-1 rounded-[9px] border text-xs font-semibold ${SENSITIVITY_BADGE_CLASSES[docState.sensitivity]}`}
             >
               {SENSITIVITY_LABELS[docState.sensitivity]}
             </span>
             <span
               data-testid="detail-scan-status-badge"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] border text-xs font-bold ${currentScanBadgeClass}`}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] border text-xs font-bold ${currentScanBadgeClass}`}
             >
               {currentVersion?.scanStatus === 'CLEAN' ? (
                 <IconCheck className="w-4 h-4 shrink-0" />
@@ -1089,16 +1089,16 @@ export function DocumentDetailView({
         </div>
 
         <div className="flex items-start gap-3 min-w-0">
-          <IconDocument className="w-7 h-7 text-[#14566B] shrink-0 mt-1" />
+          <IconDocument className="w-7 h-7 text-[#15594B] shrink-0 mt-1" />
           <div className="min-w-0 space-y-1">
             <h1
               data-testid="document-detail-title"
-              className="text-xl sm:text-2xl font-bold text-[#172A35] break-words [overflow-wrap:anywhere]"
+              className="text-xl sm:text-2xl font-bold text-[#182E2A] break-words [overflow-wrap:anywhere]"
             >
               {docState.title}
             </h1>
             {docState.description && (
-              <p className="text-sm text-[#4D606A] leading-relaxed whitespace-pre-line break-words [overflow-wrap:anywhere]">
+              <p className="text-sm text-[#586B65] leading-relaxed whitespace-pre-line break-words [overflow-wrap:anywhere]">
                 {docState.description}
               </p>
             )}
@@ -1109,7 +1109,7 @@ export function DocumentDetailView({
           <div
             role="alert"
             data-testid="detail-refresh-error"
-            className="rounded-[6px] bg-red-50 border border-red-200 p-3 text-sm text-[#A4262C] flex flex-wrap items-center justify-between gap-2"
+            className="rounded-[9px] bg-red-50 border border-red-200 p-3 text-sm text-[#A4262C] flex flex-wrap items-center justify-between gap-2"
           >
             <div className="flex items-start gap-2 min-w-0">
               <IconWarning className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1121,7 +1121,7 @@ export function DocumentDetailView({
                 data-testid="detail-refresh-retry"
                 disabled={isRefreshingDetail}
                 onClick={() => void refreshDocumentDetail(lastRefreshOptionsRef.current)}
-                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
               >
                 <IconRefresh className="w-4 h-4" />
                 <span>{isRefreshingDetail ? 'جارٍ التحديث...' : 'إعادة التحديث'}</span>
@@ -1132,7 +1132,7 @@ export function DocumentDetailView({
                   lastRefreshOptionsRef.current = undefined;
                   setRefreshError(null);
                 }}
-                className="text-xs font-semibold underline min-h-[44px] px-2 rounded-[4px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+                className="text-xs font-semibold underline min-h-[44px] px-2 rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
               >
                 إغلاق
               </button>
@@ -1144,7 +1144,7 @@ export function DocumentDetailView({
           <div
             role="status"
             data-testid="detail-archived-banner"
-            className="rounded-[6px] bg-stone-100 border border-stone-300 p-3 text-sm text-stone-800"
+            className="rounded-[9px] bg-stone-100 border border-stone-300 p-3 text-sm text-stone-800"
           >
             هذا المستند مؤرشف حالياً. يمكنك معاينة وتحميل الإصدارات المعتمدة، ولا يمكن إضافة إصدارات أو تعديل البيانات.
           </div>
@@ -1154,7 +1154,7 @@ export function DocumentDetailView({
           <div
             role="status"
             data-testid="detail-readonly-banner"
-            className="rounded-[6px] bg-stone-100 border border-stone-300 p-3 text-sm text-stone-800"
+            className="rounded-[9px] bg-stone-100 border border-stone-300 p-3 text-sm text-stone-800"
           >
             وضع القراءة فقط: لا تمتلك صلاحية تعديل بيانات المستند أو إضافة إصدارات جديدة.
           </div>
@@ -1163,7 +1163,7 @@ export function DocumentDetailView({
         {currentVersion?.scanStatus === 'NOT_SCANNED_POLICY' && (
           <div
             data-testid="detail-adr0003-notice"
-            className="rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] p-3.5 text-sm text-[#7A4A00] flex items-start gap-2.5"
+            className="rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] p-3.5 text-sm text-[#805C24] flex items-start gap-2.5"
           >
             <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
             <div className="space-y-1 min-w-0">
@@ -1179,16 +1179,16 @@ export function DocumentDetailView({
       {/* Metadata Card */}
       <section
         aria-labelledby="document-metadata-heading"
-        className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4"
+        className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4"
       >
-        <h2 id="document-metadata-heading" className="text-lg font-bold text-[#172A35]">
+        <h2 id="document-metadata-heading" className="text-lg font-bold text-[#182E2A]">
           البيانات القانونية والتقنية للمستند
         </h2>
 
         <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-sm min-w-0">
-          <div className="min-w-0 p-3 rounded-[6px] bg-[#F8FAFB] border border-[#E5ECEE] space-y-1">
-            <dt className="text-xs font-semibold text-[#4D606A]">الارتباط</dt>
-            <dd className="font-medium text-[#172A35] break-words [overflow-wrap:anywhere]">
+          <div className="min-w-0 p-3 rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] space-y-1">
+            <dt className="text-xs font-semibold text-[#586B65]">الارتباط</dt>
+            <dd className="font-medium text-[#182E2A] break-words [overflow-wrap:anywhere]">
               {docState.matterId ? (
                 <Link href={`/matters/${docState.matterId}`} className={INLINE_LINK_CLASS}>
                   <bdi dir="ltr">{docState.matterFileCode}</bdi> — {docState.matterTitle}
@@ -1201,7 +1201,7 @@ export function DocumentDetailView({
                 '—'
               )}
               {docState.matterId && docState.proceedingId && docState.proceedingLabel && (
-                <span className="block text-xs text-[#4D606A] mt-1">
+                <span className="block text-xs text-[#586B65] mt-1">
                   القيد:{' '}
                   <Link
                     href={`/matters/${docState.matterId}/proceedings/${docState.proceedingId}`}
@@ -1212,7 +1212,7 @@ export function DocumentDetailView({
                 </span>
               )}
               {docState.hearingId && (
-                <span className="block text-xs text-[#4D606A] mt-0.5">
+                <span className="block text-xs text-[#586B65] mt-0.5">
                   الجلسة:{' '}
                   <Link href={`/hearings/${docState.hearingId}`} className={INLINE_LINK_CLASS}>
                     <bdi>
@@ -1226,24 +1226,24 @@ export function DocumentDetailView({
             </dd>
           </div>
 
-          <div className="min-w-0 p-3 rounded-[6px] bg-[#F8FAFB] border border-[#E5ECEE] space-y-1">
-            <dt className="text-xs font-semibold text-[#4D606A]">تاريخ المستند</dt>
-            <dd className="font-medium text-[#172A35]">
+          <div className="min-w-0 p-3 rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] space-y-1">
+            <dt className="text-xs font-semibold text-[#586B65]">تاريخ المستند</dt>
+            <dd className="font-medium text-[#182E2A]">
               {docState.documentDate ? formatCairoDateArabic(docState.documentDate) : 'غير محدد'}
             </dd>
           </div>
 
-          <div className="min-w-0 p-3 rounded-[6px] bg-[#F8FAFB] border border-[#E5ECEE] space-y-1">
-            <dt className="text-xs font-semibold text-[#4D606A]">الأصل الورقي ومكانه</dt>
+          <div className="min-w-0 p-3 rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] space-y-1">
+            <dt className="text-xs font-semibold text-[#586B65]">الأصل الورقي ومكانه</dt>
             <dd
               data-testid="detail-original-presence"
-              className="font-medium text-[#172A35] break-words [overflow-wrap:anywhere]"
+              className="font-medium text-[#182E2A] break-words [overflow-wrap:anywhere]"
             >
               <span>{ORIGINAL_PRESENCE_LABELS[docState.originalPresent]}</span>
               {docState.originalLocation && (
                 <span
                   data-testid="detail-original-location"
-                  className="block text-xs text-[#4D606A] mt-1"
+                  className="block text-xs text-[#586B65] mt-1"
                 >
                   المكان: {docState.originalLocation}
                 </span>
@@ -1253,11 +1253,11 @@ export function DocumentDetailView({
 
           {currentVersion && (
             <>
-              <div className="min-w-0 p-3 rounded-[6px] bg-[#F8FAFB] border border-[#E5ECEE] space-y-1">
-                <dt className="text-xs font-semibold text-[#4D606A]">اسم الملف والصيغة المعتمدة</dt>
-                <dd className="font-medium text-[#172A35] break-all">
+              <div className="min-w-0 p-3 rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] space-y-1">
+                <dt className="text-xs font-semibold text-[#586B65]">اسم الملف والصيغة المعتمدة</dt>
+                <dd className="font-medium text-[#182E2A] break-all">
                   <bdi dir="ltr">{currentVersion.originalFilename}</bdi>
-                  <span className="block text-xs text-[#4D606A] mt-1">
+                  <span className="block text-xs text-[#586B65] mt-1">
                     <bdi dir="ltr">
                       {currentVersion.detectedMime ?? currentVersion.declaredMime ?? '—'}
                     </bdi>
@@ -1267,12 +1267,12 @@ export function DocumentDetailView({
                 </dd>
               </div>
 
-              <div className="min-w-0 p-3 rounded-[6px] bg-[#F8FAFB] border border-[#E5ECEE] space-y-1">
-                <dt className="text-xs font-semibold text-[#4D606A]">سياسة التحقق والفحص</dt>
-                <dd className="font-medium text-[#172A35] min-w-0">
+              <div className="min-w-0 p-3 rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] space-y-1">
+                <dt className="text-xs font-semibold text-[#586B65]">سياسة التحقق والفحص</dt>
+                <dd className="font-medium text-[#182E2A] min-w-0">
                   <span>{currentScanLabel}</span>
                   {currentVersion.scanPolicyCode && (
-                    <span className="block max-w-full break-all [overflow-wrap:anywhere] text-xs text-[#4D606A] mt-1">
+                    <span className="block max-w-full break-all [overflow-wrap:anywhere] text-xs text-[#586B65] mt-1">
                       <bdi dir="ltr">
                         {currentVersion.scanPolicyCode} ({currentVersion.scanPolicyVersion ?? '—'})
                       </bdi>
@@ -1281,20 +1281,20 @@ export function DocumentDetailView({
                 </dd>
               </div>
 
-              <div className="min-w-0 p-3 rounded-[6px] bg-[#F8FAFB] border border-[#E5ECEE] space-y-1">
-                <dt className="text-xs font-semibold text-[#4D606A]">تاريخ الرفع والاعتماد</dt>
-                <dd className="font-medium text-[#172A35]">
+              <div className="min-w-0 p-3 rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] space-y-1">
+                <dt className="text-xs font-semibold text-[#586B65]">تاريخ الرفع والاعتماد</dt>
+                <dd className="font-medium text-[#182E2A]">
                   {formatCairoInstantArabic(currentVersion.createdAt)}
                 </dd>
               </div>
 
-              <div className="sm:col-span-2 lg:col-span-3 min-w-0 p-3 rounded-[6px] bg-[#F8FAFB] border border-[#E5ECEE] space-y-1">
-                <dt className="text-xs font-semibold text-[#4D606A]">
+              <div className="sm:col-span-2 lg:col-span-3 min-w-0 p-3 rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] space-y-1">
+                <dt className="text-xs font-semibold text-[#586B65]">
                   البصمة الرقمية للسلامة (<bdi dir="ltr">SHA-256</bdi>)
                 </dt>
                 <dd
                   data-testid="detail-sha256"
-                  className="font-mono text-xs text-[#172A35] break-all select-all"
+                  className="font-mono text-xs text-[#182E2A] break-all select-all"
                 >
                   <bdi dir="ltr">{currentVersion.sha256 ?? '—'}</bdi>
                 </dd>
@@ -1307,21 +1307,21 @@ export function DocumentDetailView({
       {/* Authorized Preview & Download Section */}
       <section
         aria-labelledby="document-preview-heading"
-        className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4"
+        className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4"
       >
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="space-y-1 min-w-0">
-            <h2 id="document-preview-heading" className="text-lg font-bold text-[#172A35]">
+            <h2 id="document-preview-heading" className="text-lg font-bold text-[#182E2A]">
               المعاينة والتحميل المصرح به
             </h2>
             {previewVersion && (
               <div className="space-y-1">
                 <p
                   data-testid="preview-active-version-label"
-                  className="text-xs text-[#4D606A] break-words [overflow-wrap:anywhere]"
+                  className="text-xs text-[#586B65] break-words [overflow-wrap:anywhere]"
                 >
                   يتم عرض الإصدار رقم{' '}
-                  <strong className="text-[#172A35]">{previewVersion.versionNumber}</strong>{' '}
+                  <strong className="text-[#182E2A]">{previewVersion.versionNumber}</strong>{' '}
                   {previewVersion.id === docState.currentVersionId
                     ? '(الإصدار الحالي)'
                     : '(إصدار سابق)'}{' '}
@@ -1330,7 +1330,7 @@ export function DocumentDetailView({
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <span
                     data-testid="preview-version-scan-badge"
-                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] text-xs font-semibold border ${
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[9px] text-xs font-semibold border ${
                       SCAN_STATUS_BADGE_CLASSES[previewVersion.scanStatus]
                     }`}
                   >
@@ -1355,7 +1355,7 @@ export function DocumentDetailView({
                   type="button"
                   data-testid="preview-return-current-button"
                   onClick={() => handleSelectPreviewVersion(currentVersion)}
-                  className="inline-flex items-center justify-center px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] border border-[#D5DFE3] text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="inline-flex items-center justify-center px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] border border-[#E1E5DF] text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 >
                   العودة لمعاينة الإصدار الحالي
                 </button>
@@ -1366,9 +1366,9 @@ export function DocumentDetailView({
                   target="_blank"
                   rel="noopener noreferrer"
                   data-testid="document-open-inline-tab"
-                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                  className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
                 >
-                  <IconDocument className="w-4 h-4 text-[#14566B]" />
+                  <IconDocument className="w-4 h-4 text-[#15594B]" />
                   <span>فتح المعاينة في تبويب جديد</span>
                 </a>
               )}
@@ -1376,7 +1376,7 @@ export function DocumentDetailView({
                 href={downloadUrl}
                 download
                 data-testid="document-download-link"
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-semibold rounded-[6px] shadow-xs min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-semibold rounded-[9px] shadow-xs min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
               >
                 <IconDownload className="w-4 h-4" />
                 <span>تحميل النسخة الرقمية</span>
@@ -1388,7 +1388,7 @@ export function DocumentDetailView({
         <div
           role="note"
           data-testid="device-retention-notice"
-          className="rounded-[6px] bg-[#F8FAFB] border border-[#D5DFE3] p-3 text-xs sm:text-sm text-[#4D606A] min-w-0 break-words [overflow-wrap:anywhere]"
+          className="rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] p-3 text-xs sm:text-sm text-[#586B65] min-w-0 break-words [overflow-wrap:anywhere]"
         >
           {downloadNotice}
         </div>
@@ -1396,7 +1396,7 @@ export function DocumentDetailView({
         {!previewVersion || !previewVersion.isReady || !inlineUrl ? (
           <div
             role="alert"
-            className="p-4 rounded-[6px] bg-red-50 border border-red-200 text-sm text-[#A4262C] min-w-0 break-words [overflow-wrap:anywhere]"
+            className="p-4 rounded-[9px] bg-red-50 border border-red-200 text-sm text-[#A4262C] min-w-0 break-words [overflow-wrap:anywhere]"
           >
             المستند غير جاهز للمعاينة أو التحميل حالياً.
           </div>
@@ -1405,7 +1405,7 @@ export function DocumentDetailView({
             <div
               role="alert"
               data-testid="document-preview-image-error"
-              className="p-4 rounded-[6px] bg-red-50 border border-red-200 text-sm text-[#A4262C] space-y-3"
+              className="p-4 rounded-[9px] bg-red-50 border border-red-200 text-sm text-[#A4262C] space-y-3"
             >
               <p className={`font-semibold ${MESSAGE_CLASS}`}>
                 تعذّر تحميل معاينة الصورة. قد تكون الجلسة انتهت أو حدث انقطاع مؤقت في الاتصال.
@@ -1415,7 +1415,7 @@ export function DocumentDetailView({
                   type="button"
                   data-testid="document-preview-retry"
                   onClick={handleImageRetry}
-                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
                 >
                   <IconRefresh className="w-4 h-4" />
                   <span>إعادة محاولة المعاينة</span>
@@ -1424,16 +1424,16 @@ export function DocumentDetailView({
                   <a
                     href={downloadUrl}
                     download
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   >
-                    <IconDownload className="w-4 h-4 text-[#14566B]" />
+                    <IconDownload className="w-4 h-4 text-[#15594B]" />
                     <span>تحميل النسخة الرقمية</span>
                   </a>
                 )}
               </div>
             </div>
           ) : (
-            <div className="bg-[#F8FAFB] border border-[#D5DFE3] rounded-[6px] p-3 sm:p-4 flex justify-center">
+            <div className="bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] p-3 sm:p-4 flex justify-center">
               <Image
                 key={imageSrc ?? inlineUrl}
                 src={imageSrc ?? inlineUrl}
@@ -1443,7 +1443,7 @@ export function DocumentDetailView({
                 unoptimized
                 data-testid="document-preview-image"
                 onError={handleImageError}
-                className="w-auto h-auto max-w-full max-h-[540px] object-contain rounded-[4px]"
+                className="w-auto h-auto max-w-full max-h-[540px] object-contain rounded-[9px]"
               />
             </div>
           )
@@ -1455,9 +1455,9 @@ export function DocumentDetailView({
                 src={inlineUrl}
                 title={`معاينة مستند PDF: ${docState.title} — الإصدار ${previewVersion.versionNumber}`}
                 data-testid="document-preview-iframe"
-                className="w-full h-[360px] sm:h-[540px] max-h-[70vh] border border-[#D5DFE3] rounded-[6px] bg-white"
+                className="w-full h-[360px] sm:h-[540px] max-h-[70vh] border border-[#E1E5DF] rounded-[9px] bg-white"
               />
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4D606A]">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#586B65]">
                 <p>
                   في حال تعذر العرض داخل المتصفح يمكنك تحميل الملف مباشرة إلى جهازك.
                 </p>
@@ -1465,7 +1465,7 @@ export function DocumentDetailView({
                   <a
                     href={downloadUrl}
                     download
-                    className="inline-flex items-center gap-1 font-semibold text-[#14566B] hover:underline shrink-0"
+                    className="inline-flex items-center gap-1 font-semibold text-[#15594B] hover:underline shrink-0"
                   >
                     <IconDownload className="w-3.5 h-3.5" />
                     <span>فتح / تحميل مباشر</span>
@@ -1477,7 +1477,7 @@ export function DocumentDetailView({
             <div
               role="note"
               data-testid="document-preview-blocked-active-pdf"
-              className="rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] p-4 text-sm text-[#7A4A00] space-y-3"
+              className="rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] p-4 text-sm text-[#805C24] space-y-3"
             >
               <p className="font-semibold">
                 المعاينة المباشرة معطلة لهذا الملف لأنه يحتوي على خصائص <bdi dir="ltr">PDF</bdi> نشطة أو مضغوطة لحماية جلستك.
@@ -1486,7 +1486,7 @@ export function DocumentDetailView({
                 <a
                   href={downloadUrl}
                   download
-                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 >
                   <IconDownload className="w-4 h-4" />
                   <span>تنزيل آمن للملف</span>
@@ -1495,7 +1495,7 @@ export function DocumentDetailView({
             </div>
           )
         ) : (
-          <p className="text-sm text-[#4D606A]">
+          <p className="text-sm text-[#586B65]">
             المعاينة المباشرة غير متاحة لهذه الصيغة، ويمكنك تنزيل النسخة الرقمية عبر الزر أعلاه.
           </p>
         )}
@@ -1505,24 +1505,24 @@ export function DocumentDetailView({
       <section
         aria-labelledby="version-history-heading"
         data-testid="version-history-section"
-        className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0 max-w-full"
+        className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4 min-w-0 max-w-full"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E5ECEE]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
           <div className="space-y-0.5">
-            <h2 id="version-history-heading" className="text-lg font-bold text-[#172A35]">
+            <h2 id="version-history-heading" className="text-lg font-bold text-[#182E2A]">
               سجل الإصدارات
             </h2>
-            <p className="text-xs sm:text-sm text-[#4D606A]">
+            <p className="text-xs sm:text-sm text-[#586B65]">
               جميع الإصدارات محفوظة بشكل منفصل ولا يستبدل الإصدار الجديد النسخ السابقة.
             </p>
           </div>
-          <span className="text-xs font-semibold text-[#4D606A]">
+          <span className="text-xs font-semibold text-[#586B65]">
             إجمالي الإصدارات: {versions.length}
           </span>
         </div>
 
         {versions.length === 0 ? (
-          <p className="text-sm text-[#4D606A]">لا توجد إصدارات مسجلة لهذا المستند.</p>
+          <p className="text-sm text-[#586B65]">لا توجد إصدارات مسجلة لهذا المستند.</p>
         ) : (
           <ol className="space-y-3" data-testid="version-history-list">
             {versions.map((ver) => {
@@ -1536,22 +1536,22 @@ export function DocumentDetailView({
                 <li
                   key={ver.id}
                   data-testid={`version-row-${ver.versionNumber}`}
-                  className={`rounded-[6px] border p-3.5 sm:p-4 space-y-3 min-w-0 ${
+                  className={`rounded-[9px] border p-3.5 sm:p-4 space-y-3 min-w-0 ${
                     isCurrent
-                      ? 'bg-[#F8FAFB] border-[#14566B]/40'
-                      : 'bg-white border-[#D5DFE3]'
+                      ? 'bg-[#F7F8F5] border-[#15594B]/40'
+                      : 'bg-white border-[#E1E5DF]'
                   }`}
                 >
                   <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 min-w-0">
                     <div className="space-y-1.5 min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-[4px] border text-xs font-bold bg-[#E9F2F5] text-[#14566B] border-[#C2D9E2]">
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-[9px] border text-xs font-bold bg-[#E8F2ED] text-[#15594B] border-[#206452/20]">
                           الإصدار {ver.versionNumber}
                         </span>
                         {isCurrent && (
                           <span
                             data-testid={`version-current-badge-${ver.versionNumber}`}
-                            className="inline-flex items-center px-2.5 py-0.5 rounded-[4px] border text-xs font-bold bg-emerald-50 text-[#176449] border-emerald-300"
+                            className="inline-flex items-center px-2.5 py-0.5 rounded-[9px] border text-xs font-bold bg-emerald-50 text-[#206452] border-emerald-300"
                           >
                             الحالي
                           </span>
@@ -1559,14 +1559,14 @@ export function DocumentDetailView({
                         {isPreviewing && (
                           <span
                             data-testid={`version-previewing-badge-${ver.versionNumber}`}
-                            className="inline-flex items-center px-2 py-0.5 rounded-[4px] border text-xs font-semibold bg-slate-100 text-[#172A35] border-slate-300"
+                            className="inline-flex items-center px-2 py-0.5 rounded-[9px] border text-xs font-semibold bg-slate-100 text-[#182E2A] border-slate-300"
                           >
                             قيد المعاينة
                           </span>
                         )}
                         <span
                           data-testid={`version-scan-badge-${ver.versionNumber}`}
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[4px] border text-xs font-semibold ${verScanClass}`}
+                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-[9px] border text-xs font-semibold ${verScanClass}`}
                         >
                           {ver.scanStatus === 'CLEAN' ? (
                             <IconCheck className="w-3.5 h-3.5 shrink-0" />
@@ -1578,7 +1578,7 @@ export function DocumentDetailView({
                           <span>{ver.scanStatusLabel}</span>
                         </span>
                         {ver.scanPolicyCode && (
-                          <span className="max-w-full break-all [overflow-wrap:anywhere] text-[11px] text-[#4D606A] bg-[#F4F6F7] px-2 py-0.5 rounded border border-[#E5ECEE]">
+                          <span className="max-w-full break-all [overflow-wrap:anywhere] text-[11px] text-[#586B65] bg-[#F7F8F5] px-2 py-0.5 rounded border border-[#E1E5DF]">
                             <bdi dir="ltr">
                               {ver.scanPolicyCode} ({ver.scanPolicyVersion ?? '—'})
                             </bdi>
@@ -1586,11 +1586,11 @@ export function DocumentDetailView({
                         )}
                       </div>
 
-                      <p className="text-sm font-bold text-[#172A35] break-all">
+                      <p className="text-sm font-bold text-[#182E2A] break-all">
                         <bdi dir="ltr">{ver.originalFilename}</bdi>
                       </p>
 
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#4D606A]">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#586B65]">
                         <span>
                           <bdi dir="ltr">{ver.detectedMime ?? ver.declaredMime ?? '—'}</bdi>
                         </span>
@@ -1616,7 +1616,7 @@ export function DocumentDetailView({
                             aria-label={`معاينة الإصدار رقم ${ver.versionNumber}: ${ver.originalFilename}`}
                             aria-pressed={isPreviewing}
                             onClick={() => handleSelectPreviewVersion(ver)}
-                            className="inline-flex items-center justify-center px-3.5 py-2 bg-white hover:bg-[#E9F2F5] text-[#14566B] border border-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                            className="inline-flex items-center justify-center px-3.5 py-2 bg-white hover:bg-[#E8F2ED] text-[#15594B] border border-[#15594B] text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                           >
                             معاينة هذا الإصدار
                           </button>
@@ -1626,7 +1626,7 @@ export function DocumentDetailView({
                               target="_blank"
                               rel="noopener noreferrer"
                               aria-label={`فتح الإصدار رقم ${ver.versionNumber} في تبويب جديد: ${ver.originalFilename}`}
-                              className="inline-flex items-center justify-center px-3 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] border border-[#D5DFE3] text-xs font-medium rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                              className="inline-flex items-center justify-center px-3 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] border border-[#E1E5DF] text-xs font-medium rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                             >
                               تبويب جديد
                             </a>
@@ -1636,7 +1636,7 @@ export function DocumentDetailView({
                             download
                             data-testid={`version-download-link-${ver.versionNumber}`}
                             aria-label={`تحميل الإصدار رقم ${ver.versionNumber}: ${ver.originalFilename}`}
-                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                           >
                             <IconDownload className="w-4 h-4" />
                             <span>تحميل</span>
@@ -1661,14 +1661,14 @@ export function DocumentDetailView({
         <section
           aria-labelledby="add-version-heading"
           data-testid="add-version-section"
-          className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0 max-w-full"
+          className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4 min-w-0 max-w-full"
         >
-          <div className="space-y-1 pb-3 border-b border-[#E5ECEE]">
-            <h2 id="add-version-heading" className="text-lg font-bold text-[#172A35]">
+          <div className="space-y-1 pb-3 border-b border-[#E1E5DF]">
+            <h2 id="add-version-heading" className="text-lg font-bold text-[#182E2A]">
               إضافة إصدار جديد
             </h2>
-            <p className="text-xs sm:text-sm text-[#4D606A]">
-              الصيغ المسموحة: <bdi dir="ltr" className="font-mono text-[#172A35]">PDF / JPEG / PNG</bdi> بحد أقصى 25 ميجابايت. فشل التحقق لا يمس الإصدار الحالي المعتمد.
+            <p className="text-xs sm:text-sm text-[#586B65]">
+              الصيغ المسموحة: <bdi dir="ltr" className="font-mono text-[#182E2A]">PDF / JPEG / PNG</bdi> بحد أقصى 25 ميجابايت. فشل التحقق لا يمس الإصدار الحالي المعتمد.
             </p>
           </div>
 
@@ -1677,7 +1677,7 @@ export function DocumentDetailView({
               role="status"
               aria-live="polite"
               data-testid="version-upload-success"
-              className="p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-sm text-[#176449] flex flex-wrap items-center justify-between gap-2"
+              className="p-3 rounded-[9px] bg-emerald-50 border border-emerald-200 text-sm text-[#206452] flex flex-wrap items-center justify-between gap-2"
             >
             <div className="flex items-center gap-2 min-w-0">
               <IconCheck className="w-4 h-4 shrink-0" />
@@ -1686,7 +1686,7 @@ export function DocumentDetailView({
             <button
               type="button"
               onClick={() => setVersionSuccessMessage(null)}
-              className="text-xs font-semibold underline min-h-[44px] px-2 rounded-[4px] focus:outline-none focus:ring-2 focus:ring-[#176449]"
+              className="text-xs font-semibold underline min-h-[44px] px-2 rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#206452]"
             >
               إغلاق
             </button>
@@ -1706,14 +1706,14 @@ export function DocumentDetailView({
           />
           <label
             htmlFor="document-new-version-input"
-            className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[6px] border border-[#14566B] text-sm font-semibold bg-[#E9F2F5] text-[#14566B] hover:bg-[#DCEAF0] min-h-[44px] cursor-pointer peer-focus:ring-2 peer-focus:ring-[#14566B] peer-focus:ring-offset-2 ${
+            className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[9px] border border-[#15594B] text-sm font-semibold bg-[#E8F2ED] text-[#15594B] hover:bg-[#DCEAF0] min-h-[44px] cursor-pointer peer-focus:ring-2 peer-focus:ring-[#15594B] peer-focus:ring-offset-2 ${
               isUploadingVersion || isArchived ? 'opacity-50 pointer-events-none' : ''
             }`}
           >
             <IconUpload className="w-4 h-4 shrink-0" />
             <span>{candidate ? 'اختيار ملف آخر' : 'اختيار ملف الإصدار الجديد'}</span>
           </label>
-          <span className="text-xs text-[#4D606A] min-w-0 max-w-full break-all">
+          <span className="text-xs text-[#586B65] min-w-0 max-w-full break-all">
             {candidate ? (
               <>
                 الملف المختار:{' '}
@@ -1730,7 +1730,7 @@ export function DocumentDetailView({
         {candidate && candidateStatusMeta && (
           <div
             data-testid="version-candidate-card"
-            className="rounded-[6px] border border-[#D5DFE3] bg-[#F8FAFB] p-3.5 sm:p-4 space-y-3 min-w-0"
+            className="rounded-[9px] border border-[#E1E5DF] bg-[#F7F8F5] p-3.5 sm:p-4 space-y-3 min-w-0"
           >
             <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 min-w-0">
               <div className="flex flex-wrap items-start gap-3 min-w-0 flex-1">
@@ -1744,11 +1744,11 @@ export function DocumentDetailView({
                     onError={() =>
                       syncCandidate((prev) => (prev ? { ...prev, localPreviewError: true } : null))
                     }
-                    className="w-[72px] h-[72px] shrink-0 object-contain rounded-[4px] border border-[#D5DFE3] bg-white"
+                    className="w-[72px] h-[72px] shrink-0 object-contain rounded-[9px] border border-[#E1E5DF] bg-white"
                   />
                 ) : (
                   <div
-                    className="w-[64px] h-[64px] shrink-0 rounded-[4px] border border-[#D5DFE3] bg-white flex flex-col items-center justify-center text-[#14566B]"
+                    className="w-[64px] h-[64px] shrink-0 rounded-[9px] border border-[#E1E5DF] bg-white flex flex-col items-center justify-center text-[#15594B]"
                     aria-hidden="true"
                   >
                     <IconDocument className="w-6 h-6" />
@@ -1759,17 +1759,17 @@ export function DocumentDetailView({
                 )}
 
                 <div className="min-w-0 flex-1 space-y-1">
-                  <p className="text-sm font-bold text-[#172A35] break-all">
+                  <p className="text-sm font-bold text-[#182E2A] break-all">
                     <bdi dir="ltr">{candidate.file.name}</bdi>
                   </p>
-                  <p className="text-xs text-[#4D606A]">
+                  <p className="text-xs text-[#586B65]">
                     الحجم: {formatFileSizeArabic(candidate.file.size)}
                   </p>
                   <span
                     data-testid="version-candidate-status"
                     role="status"
                     aria-live="polite"
-                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[4px] border ${candidateStatusMeta.badgeClass}`}
+                    className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-semibold rounded-[9px] border ${candidateStatusMeta.badgeClass}`}
                   >
                     {(candidate.status === 'REJECTED' ||
                       candidate.status === 'INCOMPLETE' ||
@@ -1786,7 +1786,7 @@ export function DocumentDetailView({
                   type="button"
                   data-testid="version-candidate-clear"
                   onClick={handleClearCandidate}
-                  className="inline-flex items-center justify-center px-3 py-2 text-xs font-semibold text-[#A4262C] bg-white hover:bg-red-50 border border-red-200 rounded-[6px] min-h-[44px] shrink-0 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+                  className="inline-flex items-center justify-center px-3 py-2 text-xs font-semibold text-[#A4262C] bg-white hover:bg-red-50 border border-red-200 rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
                 >
                   إزالة الاختيار
                 </button>
@@ -1798,14 +1798,14 @@ export function DocumentDetailView({
                 <div
                   role="alert"
                   data-testid="version-candidate-error"
-                  className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-sm text-[#A4262C] space-y-2"
+                  className="p-3 rounded-[9px] bg-red-50 border border-red-200 text-sm text-[#A4262C] space-y-2"
                 >
                   <p className={`font-semibold ${MESSAGE_CLASS}`}>
                     تعذر اعتماد الملف (<bdi dir="ltr">{candidate.file.name}</bdi>):{' '}
                     {candidate.errorMessage}
                   </p>
                   {currentVersion && (
-                    <p className="text-xs text-[#172A35]">
+                    <p className="text-xs text-[#182E2A]">
                       لم يتم المساس بالإصدار الحالي المعتمد (الإصدار {currentVersion.versionNumber}) ويظل متاحاً للمعاينة والتحميل.
                     </p>
                   )}
@@ -1816,7 +1816,7 @@ export function DocumentDetailView({
                         data-testid="version-conflict-refresh"
                         disabled={isRefreshingDetail || isUploadingVersion}
                         onClick={() => void refreshDocumentDetail({ resetVersionConflict: true })}
-                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                       >
                         <IconRefresh className="w-4 h-4" />
                         <span>{isRefreshingDetail ? 'جارٍ التحديث...' : 'تحديث بيانات المستند'}</span>
@@ -1832,7 +1832,7 @@ export function DocumentDetailView({
                           onClick={() =>
                             void executeVersionUpload(candidate.status === 'INCOMPLETE')
                           }
-                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                         >
                           <IconRefresh className="w-4 h-4" />
                           <span>
@@ -1850,11 +1850,11 @@ export function DocumentDetailView({
               <div
                 role="alert"
                 data-testid="version-duplicate-warning"
-                className="p-3 rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] text-sm text-[#7A4A00] space-y-2.5"
+                className="p-3 rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] text-sm text-[#805C24] space-y-2.5"
               >
                 <p className={`font-bold ${MESSAGE_CLASS}`}>{candidate.errorMessage}</p>
                 {candidate.duplicateMatches.length > 0 && (
-                  <ul className="list-disc list-inside space-y-1 text-xs text-[#172A35]">
+                  <ul className="list-disc list-inside space-y-1 text-xs text-[#182E2A]">
                     {candidate.duplicateMatches.map((match) => (
                       <li key={match.versionId} className={MESSAGE_CLASS}>
                         <Link href={`/documents/${match.documentId}`} className={INLINE_LINK_CLASS}>
@@ -1871,7 +1871,7 @@ export function DocumentDetailView({
                     data-testid="version-confirm-duplicate"
                     disabled={isUploadingVersion}
                     onClick={() => void handleConfirmVersionDuplicate()}
-                    className="inline-flex items-center justify-center px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="inline-flex items-center justify-center px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   >
                     تأكيد إضافة هذا الإصدار
                   </button>
@@ -1880,7 +1880,7 @@ export function DocumentDetailView({
                     data-testid="version-cancel-duplicate"
                     disabled={isUploadingVersion}
                     onClick={handleClearCandidate}
-                    className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   >
                     إلغاء
                   </button>
@@ -1894,7 +1894,7 @@ export function DocumentDetailView({
                   type="button"
                   data-testid="version-upload-abort"
                   onClick={handleAbortVersionUpload}
-                  className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] border border-red-200 text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+                  className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] border border-red-200 text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
                 >
                   إيقاف الرفع
                 </button>
@@ -1909,7 +1909,7 @@ export function DocumentDetailView({
                   disabled={isUploadingVersion || isReadOnly}
                   aria-busy={isUploadingVersion}
                   onClick={() => void executeVersionUpload(false)}
-                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                  className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
                 >
                   <IconUpload className="w-4 h-4" />
                   <span>{isUploadingVersion ? 'جارٍ الرفع والتحقق...' : 'رفع واعتماد الإصدار الجديد'}</span>
@@ -1925,13 +1925,13 @@ export function DocumentDetailView({
       <section
         aria-labelledby="metadata-editor-heading"
         data-testid="document-metadata-editor-section"
-        className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0 max-w-full"
+        className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4 min-w-0 max-w-full"
       >
-        <div className="space-y-1 pb-3 border-b border-[#E5ECEE]">
-          <h2 id="metadata-editor-heading" className="text-lg font-bold text-[#172A35]">
+        <div className="space-y-1 pb-3 border-b border-[#E1E5DF]">
+          <h2 id="metadata-editor-heading" className="text-lg font-bold text-[#182E2A]">
             الأصل الورقي وبيانات المستند
           </h2>
-          <p className="text-xs sm:text-sm text-[#4D606A]">
+          <p className="text-xs sm:text-sm text-[#586B65]">
             تحديث حالة الأصل الورقي أو بيانات المستند لا يغيّر محتوى أو بصمة الإصدارات الرقمية المحفوظة.
           </p>
         </div>
@@ -1941,7 +1941,7 @@ export function DocumentDetailView({
             role="status"
             aria-live="polite"
             data-testid="metadata-save-success"
-            className="p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-sm text-[#176449] flex items-center gap-2"
+            className="p-3 rounded-[9px] bg-emerald-50 border border-emerald-200 text-sm text-[#206452] flex items-center gap-2"
           >
             <IconCheck className="w-4 h-4 shrink-0" />
             <span className={MESSAGE_CLASS}>{metadataSuccessMessage}</span>
@@ -1952,7 +1952,7 @@ export function DocumentDetailView({
           <div
             role="alert"
             data-testid="metadata-save-error"
-            className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-sm text-[#A4262C] space-y-2"
+            className="p-3 rounded-[9px] bg-red-50 border border-red-200 text-sm text-[#A4262C] space-y-2"
           >
             <div className="flex items-start gap-2">
               <IconWarning className="w-4 h-4 shrink-0 mt-0.5" />
@@ -1964,7 +1964,7 @@ export function DocumentDetailView({
                 data-testid="metadata-conflict-refresh"
                 disabled={isRefreshingDetail || isSavingMetadata}
                 onClick={() => void refreshDocumentDetail({ syncDraft: true })}
-                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
               >
                 <IconRefresh className="w-4 h-4" />
                 <span>{isRefreshingDetail ? 'جارٍ التحديث...' : 'تحديث بيانات المستند'}</span>
@@ -1978,7 +1978,7 @@ export function DocumentDetailView({
             <div className="min-w-0">
               <label
                 htmlFor="metadata-title-input"
-                className="block text-sm font-semibold text-[#172A35] mb-1.5"
+                className="block text-sm font-semibold text-[#182E2A] mb-1.5"
               >
                 عنوان المستند *
               </label>
@@ -2005,7 +2005,7 @@ export function DocumentDetailView({
             <div className="min-w-0">
               <label
                 htmlFor="metadata-type-select"
-                className="block text-sm font-semibold text-[#172A35] mb-1.5"
+                className="block text-sm font-semibold text-[#182E2A] mb-1.5"
               >
                 نوع المستند *
               </label>
@@ -2038,7 +2038,7 @@ export function DocumentDetailView({
             <div className="min-w-0">
               <label
                 htmlFor="metadata-date-input"
-                className="block text-sm font-semibold text-[#172A35] mb-1.5"
+                className="block text-sm font-semibold text-[#182E2A] mb-1.5"
               >
                 تاريخ المستند (اختياري)
               </label>
@@ -2067,7 +2067,7 @@ export function DocumentDetailView({
             <div className="min-w-0">
               <label
                 htmlFor="metadata-sensitivity-select"
-                className="block text-sm font-semibold text-[#172A35] mb-1.5"
+                className="block text-sm font-semibold text-[#182E2A] mb-1.5"
               >
                 درجة السرية *
               </label>
@@ -2102,7 +2102,7 @@ export function DocumentDetailView({
             <div className="min-w-0">
               <label
                 htmlFor="metadata-original-present-select"
-                className="block text-sm font-semibold text-[#172A35] mb-1.5"
+                className="block text-sm font-semibold text-[#182E2A] mb-1.5"
               >
                 حالة الأصل الورقي
               </label>
@@ -2139,7 +2139,7 @@ export function DocumentDetailView({
             <div className="min-w-0">
               <label
                 htmlFor="metadata-original-location-input"
-                className="block text-sm font-semibold text-[#172A35] mb-1.5"
+                className="block text-sm font-semibold text-[#182E2A] mb-1.5"
               >
                 مكان حفظ الأصل الورقي (اختياري)
               </label>
@@ -2172,7 +2172,7 @@ export function DocumentDetailView({
           <div className="min-w-0">
             <label
               htmlFor="metadata-description-input"
-              className="block text-sm font-semibold text-[#172A35] mb-1.5"
+              className="block text-sm font-semibold text-[#182E2A] mb-1.5"
             >
               وصف وملاحظات المستند (اختياري)
             </label>
@@ -2199,14 +2199,14 @@ export function DocumentDetailView({
           </div>
 
           {canWriteDocuments && (
-            <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-[#E5ECEE]">
+            <div className="flex flex-wrap items-center justify-end gap-3 pt-2 border-t border-[#E1E5DF]">
               {Boolean(frozenMetadataRequest) && !isReadOnly && (
                 <button
                   type="button"
                   data-testid="metadata-unlock-button"
                   disabled={isSavingMetadata}
                   onClick={handleUnlockFrozenMetadata}
-                  className="inline-flex items-center justify-center px-4 py-2 bg-amber-50 hover:bg-amber-100 text-[#7A4A00] border border-amber-300 text-sm font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="inline-flex items-center justify-center px-4 py-2 bg-amber-50 hover:bg-amber-100 text-[#805C24] border border-amber-300 text-sm font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 >
                   بدء طلب جديد
                 </button>
@@ -2217,7 +2217,7 @@ export function DocumentDetailView({
                   data-testid="metadata-reset-button"
                   disabled={isSavingMetadata}
                   onClick={handleResetMetadataDraft}
-                  className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-sm font-medium rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="inline-flex items-center justify-center px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-sm font-medium rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 >
                   تراجع عن التعديلات
                 </button>
@@ -2227,7 +2227,7 @@ export function DocumentDetailView({
                 data-testid="metadata-save-button"
                 disabled={isSavingMetadata || isReadOnly || (!isMetadataDirty && !frozenMetadataRequest)}
                 aria-busy={isSavingMetadata}
-                className="inline-flex items-center justify-center px-6 py-2.5 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-sm font-semibold rounded-[6px] shadow-xs min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                className="inline-flex items-center justify-center px-6 py-2.5 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-sm font-semibold rounded-[9px] shadow-xs min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
               >
                 {isSavingMetadata
                   ? 'جارٍ الحفظ...'

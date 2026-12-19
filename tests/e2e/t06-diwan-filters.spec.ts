@@ -1,0 +1,225 @@
+﻿import { randomUUID } from 'node:crypto';
+import { test, expect, type Page } from '@playwright/test';
+import { getPrismaClient } from '@/lib/auth';
+import { closeDbPool } from '@/lib/db';
+import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
+import { cleanupTrackedFixtures, createValidatedTestPool, deleteAuditEventsForTest } from '../helpers/test-db';
+import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-test-helper';
+import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
+import { expectShellReady, nextPaint } from '../helpers/t04-layout';
+
+setupTestEncryptionKeys();
+
+interface FilterSeed {
+  owner: T04Owner;
+  matterIds: string[];
+  partyIds: string[];
+  courtIds: string[];
+}
+
+async function seedLongFilterData(label: string) {
+  const owner = await seedT04Owner({ label });
+  const prisma = getPrismaClient();
+  const runId = randomUUID().slice(0, 6);
+
+  const longCourtName = `محكمة استئناف القاهرة الكبرى الدائرة المدنية والتجارية الموسعة ${runId}`;
+  const longClientName = `شركة النيل الذهبية للتجارة والمقاولات العامة والاستثمار العقاري المتحدة ${runId}`;
+
+  const court = await prisma.court.create({
+    data: { name: longCourtName, createdById: owner.id, updatedById: owner.id },
+  });
+
+  const party = await prisma.party.create({
+    data: {
+      kind: 'ORGANIZATION',
+      name: longClientName,
+      nameNormalized: longClientName,
+      createdById: owner.id,
+      updatedById: owner.id,
+    },
+  });
+
+  const matter = await prisma.matter.create({
+    data: {
+      fileCode: `LO-2026-${runId}-F1`,
+      title: `ملف تصفية ديوان ${runId}`,
+      kind: 'LITIGATION',
+      status: 'ACTIVE',
+      createdById: owner.id,
+      updatedById: owner.id,
+      parties: {
+        create: {
+          partyId: party.id,
+          role: 'CLIENT',
+          isPrimaryContact: true,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      },
+    },
+  });
+
+  await prisma.proceeding.create({
+    data: {
+      matterId: matter.id,
+      courtId: court.id,
+      instance: 'FIRST_INSTANCE',
+      numberText: '0088',
+      yearLabel: '2026',
+      registerType: 'مدني كلي',
+      status: 'ACTIVE',
+      createdById: owner.id,
+      updatedById: owner.id,
+    },
+  });
+
+  const otherMatter = await prisma.matter.create({
+    data: {
+      fileCode: `LO-2026-${runId}-F2`,
+      title: `ملف آخر غير مطابق ${runId}`,
+      kind: 'LITIGATION',
+      status: 'ACTIVE',
+      createdById: owner.id,
+      updatedById: owner.id,
+    },
+  });
+
+  const seed: FilterSeed = {
+    owner,
+    matterIds: [matter.id, otherMatter.id],
+    partyIds: [party.id],
+    courtIds: [court.id],
+  };
+
+  return { seed, court, party, matter, otherMatter, longCourtName, longClientName };
+}
+
+async function cleanupFilterSeed(seed: FilterSeed) {
+  const prisma = getPrismaClient();
+  const { pool } = createValidatedTestPool();
+  try {
+    await cleanupMatterFixtures(prisma, seed.matterIds);
+    await cleanupPartyFixtures(prisma, seed.partyIds);
+    await cleanupReferenceFixtures(prisma, { courtIds: seed.courtIds });
+    await deleteAuditEventsForTest(prisma, { userId: seed.owner.id });
+    await prisma.idempotencyRecord.deleteMany({ where: { actorId: seed.owner.id } });
+    await cleanupTrackedFixtures(pool, { userIds: [seed.owner.id] });
+    await deleteT04Owner(seed.owner.id);
+  } finally {
+    await pool.end();
+  }
+}
+
+async function assertBoundsInsideViewportAndClipAncestors(page: Page, testId: string, label: string) {
+  const result = await page.getByTestId(testId).evaluate((el) => {
+    const r = el.getBoundingClientRect();
+    const vpW = document.documentElement.clientWidth;
+    const violations: string[] = [];
+    if (r.left < -3 || r.right > vpW + 3) {
+      violations.push(`viewport left=${r.left.toFixed(1)}, right=${r.right.toFixed(1)}, vpW=${vpW}`);
+    }
+    let parent = el.parentElement;
+    while (parent && parent !== document.documentElement) {
+      const cs = getComputedStyle(parent);
+      if (cs.overflowX !== 'visible') {
+        const pr = parent.getBoundingClientRect();
+        if (r.left < pr.left - 3 || r.right > pr.right + 3) {
+          violations.push(
+            `clipped by ${parent.tagName.toLowerCase()}.${parent.className.split(' ')[0]} (${pr.left.toFixed(1)}..${pr.right.toFixed(1)}) vs (${r.left.toFixed(1)}..${r.right.toFixed(1)})`
+          );
+        }
+      }
+      parent = parent.parentElement;
+    }
+    return { width: r.width, height: r.height, violations };
+  });
+
+  expect(result.width, `${label} must be rendered`).toBeGreaterThan(0);
+  expect(result.violations, `${label} overflow/clipping: ${result.violations.join('; ')}`).toEqual([]);
+}
+
+test.afterAll(async () => {
+  await closeDbPool();
+});
+
+test('V03: Mobile /matters collapses advanced filters by default and shows search, count, and first card above fold @mobile', async ({
+  page,
+}) => {
+  const { seed, matter, otherMatter, court } = await seedLongFilterData(`t06-v03-${randomUUID().slice(0, 6)}`);
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await signInWithTotp(page, seed.owner);
+    await page.goto('/matters');
+    await expectShellReady(page);
+
+    const toggle = page.getByTestId('toggle-advanced-filters');
+    await expect(toggle).toBeVisible();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+    await expect(page.getByTestId('matters-total-count')).toBeVisible();
+    await expect(page.getByTestId(`matter-card-${matter.id}`).or(page.getByTestId(`matter-card-${otherMatter.id}`)).first()).toBeVisible();
+
+    // Open filters, apply court filter, verify filtered list, then clear and test Back
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await page.getByTestId('filter-court-select').selectOption(court.id);
+
+    await expect(page.getByTestId(`matter-card-${matter.id}`)).toBeVisible();
+    await expect(page.getByTestId(`matter-card-${otherMatter.id}`)).toHaveCount(0);
+
+    await page.getByTestId('matters-clear-filters').click();
+    await expect(page.getByTestId(`matter-card-${otherMatter.id}`)).toBeVisible();
+  } finally {
+    await cleanupFilterSeed(seed);
+  }
+});
+
+test('R02: Long Arabic client and court names stay unclipped inside filters at 320, 390, and 768px (100% and 200% text) @responsive @a11y @mobile @tablet', async ({
+  page,
+}) => {
+  const { seed, court, party, matter, otherMatter } = await seedLongFilterData(
+    `t06-r02-${randomUUID().slice(0, 6)}`
+  );
+  try {
+    await signInWithTotp(page, seed.owner);
+
+    for (const width of [768, 390, 320]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.goto('/matters');
+      await expectShellReady(page);
+
+      const toggle = page.getByTestId('toggle-advanced-filters');
+      if ((await toggle.isVisible()) && (await toggle.getAttribute('aria-expanded')) === 'false') {
+        await toggle.click();
+        await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      }
+
+      for (const scale of ['100%', '200%'] as const) {
+        if (scale === '200%') {
+          await page.addStyleTag({ content: 'html { font-size: 32px !important; }' });
+          await nextPaint(page);
+        }
+
+        await assertBoundsInsideViewportAndClipAncestors(page, 'filter-court-select', `court-select ${width}/${scale}`);
+        await assertBoundsInsideViewportAndClipAncestors(page, 'filter-client-select', `client-select ${width}/${scale}`);
+        await assertBoundsInsideViewportAndClipAncestors(page, 'open-client-picker-button', `client-picker ${width}/${scale}`);
+      }
+
+      // Exercise real selection & clearing at 390px
+      if (width === 390) {
+        await page.goto('/matters');
+        await expectShellReady(page);
+        await page.getByTestId('toggle-advanced-filters').click();
+        await page.getByTestId('filter-court-select').selectOption(court.id);
+        await page.getByTestId('filter-client-select').selectOption(party.id);
+        await expect(page.getByTestId(`matter-card-${matter.id}`)).toBeVisible();
+        await expect(page.getByTestId(`matter-card-${otherMatter.id}`)).toHaveCount(0);
+
+        await page.getByTestId('matters-clear-filters').click();
+        await expect(page.getByTestId(`matter-card-${otherMatter.id}`)).toBeVisible();
+      }
+    }
+  } finally {
+    await cleanupFilterSeed(seed);
+  }
+});

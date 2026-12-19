@@ -1711,21 +1711,21 @@ export function DeadlinesView({
     <article
       key={d.id}
       data-testid={`deadline-card-${d.id}`}
-      className={`bg-white rounded-[6px] border p-4 sm:p-5 shadow-xs space-y-3 ${
+      className={`bg-white rounded-[9px] border p-4 sm:p-5 shadow-xs space-y-3 ${
         d.isOverdue
           ? 'border-[#A4262C]/60'
           : d.status === 'DRAFT'
           ? 'border-amber-300'
-          : 'border-[#D5DFE3]'
+          : 'border-[#E1E5DF]'
       }`}
     >
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-2 border-b border-[#E8F2ED]">
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">{d.title}</h3>
+            <h3 className="text-base font-bold text-[#182E2A] [overflow-wrap:anywhere]">{d.title}</h3>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-sm text-[#4D606A]">
-            <Link href={`/matters/${d.matterId}`} className="text-[#14566B] font-semibold hover:underline">
+          <div className="flex flex-wrap items-center gap-2 text-sm text-[#586B65]">
+            <Link href={`/matters/${d.matterId}`} className="text-[#15594B] font-semibold hover:underline">
               ملف <bdi dir="ltr">{d.matterFileCode}</bdi> — {d.matterTitle}
             </Link>
             {d.proceedingLabel && <span>• {d.proceedingLabel}</span>}
@@ -1752,41 +1752,41 @@ export function DeadlinesView({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
         <div>
-          <span className="font-semibold text-[#4D606A]">التاريخ والوقت: </span>
+          <span className="font-semibold text-[#586B65]">التاريخ والوقت: </span>
           {d.dueDate ? (
-            <span className="font-bold text-[#172A35]">
+            <span className="font-bold text-[#182E2A]">
               {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
             </span>
           ) : (
-            <span className="font-semibold text-[#7A4A00]">لم يُحدد التاريخ بعد</span>
+            <span className="font-semibold text-[#805C24]">لم يُحدد التاريخ بعد</span>
           )}
         </div>
 
         <div>
-          <span className="font-semibold text-[#4D606A]">المصدر: </span>
-          <span className="text-[#172A35]">{d.source || 'غير محدد بعد'}</span>
+          <span className="font-semibold text-[#586B65]">المصدر: </span>
+          <span className="text-[#182E2A]">{d.source || 'غير محدد بعد'}</span>
         </div>
       </div>
 
       {canReadDocuments && d.sourceDocumentId && (
-        <div className="flex flex-wrap items-center gap-2 text-sm bg-[#F9FBFC] px-3 py-2 rounded-[6px] border border-[#E8EEF1]">
-          <span className="font-semibold text-[#4D606A]">المستند المصدري:</span>
+        <div className="flex flex-wrap items-center gap-2 text-sm bg-[#F9FBFC] px-3 py-2 rounded-[9px] border border-[#E8F2ED]">
+          <span className="font-semibold text-[#586B65]">المستند المصدري:</span>
           <Link
             href={`/documents/${d.sourceDocumentId}`}
             data-testid={`deadline-source-document-link-${d.id}`}
-            className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-[6px] bg-white border border-[#D5DFE3] text-[#14566B] hover:bg-[#E8EEF1] font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-[9px] bg-white border border-[#E1E5DF] text-[#15594B] hover:bg-[#E8F2ED] font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <bdi className="[overflow-wrap:anywhere]">
               {d.sourceDocument?.title ?? 'عرض المستند المصدري'}
             </bdi>
             {d.sourceDocument && (
-              <span className="text-xs text-[#4D606A]">
+              <span className="text-xs text-[#586B65]">
                 ({DOCUMENT_TYPE_LABELS_AR[d.sourceDocument.documentType]})
               </span>
             )}
             {d.sourceDocument?.scanStatusLabel && (
               <span
-                className={`inline-flex items-center px-2 py-0.5 rounded-[4px] text-xs font-semibold border ${getLinkableDocumentScanBadgeClass(d.sourceDocument)}`}
+                className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-xs font-semibold border ${getLinkableDocumentScanBadgeClass(d.sourceDocument)}`}
               >
                 {d.sourceDocument.scanStatusLabel}
               </span>
@@ -1796,14 +1796,14 @@ export function DeadlinesView({
       )}
 
       {d.basisNotes && (
-        <div className="text-sm bg-[#F9FBFC] p-3 rounded-[6px] border border-[#E8EEF1]">
-          <span className="font-semibold text-[#4D606A]">سند الاحتساب / ملاحظات المراجعة: </span>
-          <span className="text-[#172A35] whitespace-pre-wrap">{d.basisNotes}</span>
+        <div className="text-sm bg-[#F9FBFC] p-3 rounded-[9px] border border-[#E8F2ED]">
+          <span className="font-semibold text-[#586B65]">سند الاحتساب / ملاحظات المراجعة: </span>
+          <span className="text-[#182E2A] whitespace-pre-wrap">{d.basisNotes}</span>
         </div>
       )}
 
       {d.status === 'DRAFT' && (
-        <p className="text-sm text-[#7A4A00] bg-amber-50/70 px-3 py-2 rounded-[6px] border border-amber-200">
+        <p className="text-sm text-[#805C24] bg-amber-50/70 px-3 py-2 rounded-[9px] border border-amber-200">
           مسودة تحتاج مراجعة واعتماد المحامي — لا توجد تذكيرات مؤكدة قبل الاعتماد.
         </p>
       )}
@@ -1811,14 +1811,14 @@ export function DeadlinesView({
       {d.confirmedByName && d.confirmedAt && (
         <div
           data-testid={`deadline-reviewer-meta-${d.id}`}
-          className="text-sm text-[#176449] bg-emerald-50/60 px-3 py-2 rounded-[6px] border border-emerald-200 flex flex-wrap items-center justify-between gap-2"
+          className="text-sm text-[#206452] bg-emerald-50/60 px-3 py-2 rounded-[9px] border border-emerald-200 flex flex-wrap items-center justify-between gap-2"
         >
           <span>
             <span aria-hidden="true">✓</span> راجعه واعتمده: <strong>{d.confirmedByName}</strong> بتاريخ{' '}
             {formatCairoInstantArabic(d.confirmedAt)}
           </span>
           {d.pendingReminderCount > 0 && (
-            <span className="text-sm font-semibold text-[#14566B]">
+            <span className="text-sm font-semibold text-[#15594B]">
               تذكيرات مجدولة في الانتظار: {d.pendingReminderCount}
             </span>
           )}
@@ -1826,14 +1826,14 @@ export function DeadlinesView({
       )}
 
       {d.dateChangeReason && (
-        <div className="text-sm text-[#7A4A00] bg-amber-50 px-3 py-2 rounded-[6px] border border-amber-200">
+        <div className="text-sm text-[#805C24] bg-amber-50 px-3 py-2 rounded-[9px] border border-amber-200">
           <span className="font-bold">سبب تعديل التاريخ السابق: </span>
           <span>{d.dateChangeReason}</span>
         </div>
       )}
 
       {d.status === 'COMPLETED' && (
-        <div className="text-sm text-[#176449] bg-emerald-50 px-3 py-2 rounded-[6px] border border-emerald-200 space-y-1">
+        <div className="text-sm text-[#206452] bg-emerald-50 px-3 py-2 rounded-[9px] border border-emerald-200 space-y-1">
           <div>
             <strong>تاريخ التنفيذ:</strong> {d.completedDate ? formatCairoDateArabic(d.completedDate) : '—'}
           </div>
@@ -1846,19 +1846,19 @@ export function DeadlinesView({
       )}
 
       {d.status === 'CANCELLED' && d.cancellationReason && (
-        <div className="text-sm text-stone-800 bg-stone-100 px-3 py-2 rounded-[6px] border border-stone-300">
+        <div className="text-sm text-stone-800 bg-stone-100 px-3 py-2 rounded-[9px] border border-stone-300">
           <strong>سبب الإلغاء:</strong> {d.cancellationReason}
         </div>
       )}
 
       {!isReadOnly && (d.status === 'DRAFT' || d.status === 'CONFIRMED') && (
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E8EEF1]">
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E8F2ED]">
           {d.status === 'DRAFT' && (
             <button
               type="button"
               data-testid={`open-deadline-button-${d.id}`}
               onClick={() => openExistingDraftModal(d)}
-              className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+              className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
             >
               <span aria-hidden="true">✓</span> مراجعة واعتماد الموعد
             </button>
@@ -1869,7 +1869,7 @@ export function DeadlinesView({
               type="button"
               data-testid={`complete-deadline-button-${d.id}`}
               onClick={() => openCompleteModal(d)}
-              className="px-4 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#176449] focus:ring-offset-2"
+              className="px-4 py-2 bg-[#206452] hover:bg-[#114D38] text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#206452] focus:ring-offset-2"
             >
               <span aria-hidden="true">✓</span> تسجيل تمام الإجراء
             </button>
@@ -1879,7 +1879,7 @@ export function DeadlinesView({
             type="button"
             data-testid={`change-deadline-date-button-${d.id}`}
             onClick={() => openChangeDateModal(d)}
-            className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+            className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
           >
             تعديل التاريخ
           </button>
@@ -1888,7 +1888,7 @@ export function DeadlinesView({
             type="button"
             data-testid={`cancel-deadline-button-${d.id}`}
             onClick={() => openCancelModal(d)}
-            className="px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] text-sm font-semibold rounded-[6px] border border-red-200 min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+            className="px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] text-sm font-semibold rounded-[9px] border border-red-200 min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
           >
             إلغاء الموعد
           </button>
@@ -1900,23 +1900,23 @@ export function DeadlinesView({
   return (
     <div className="space-y-6" data-testid="deadlines-view">
       {/* Stitch S08b Header Card */}
-      <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+      <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-[#7A4A00] bg-[#FFF7E6] px-2.5 py-0.5 rounded-[4px] border border-[#E0B46A]">
+            <span className="text-xs font-semibold text-[#805C24] bg-[#FBF3DF] px-2.5 py-0.5 rounded-[9px] border border-[#EACA88]">
               بروتوكول التحقق البشري الإلزامي
             </span>
           </div>
           {lockedMatterId ? (
-            <h3 className="text-lg font-bold text-[#172A35]">
+            <h3 className="text-lg font-bold text-[#182E2A]">
               المواعيد القانونية الحرجة
             </h3>
           ) : (
-            <h1 className="text-2xl font-bold text-[#172A35]">
+            <h1 className="text-2xl font-bold text-[#182E2A]">
               المواعيد القانونية الحرجة
             </h1>
           )}
-          <p className="text-sm text-[#4D606A]">
+          <p className="text-sm text-[#586B65]">
             المواعيد القانونية تُحسب وتُعتمد يدوياً بواسطة المحامي ولا يُنشئها النظام أو يغلقها تلقائياً.
           </p>
         </div>
@@ -1927,7 +1927,7 @@ export function DeadlinesView({
             data-testid="deadlines-refresh-button"
             onClick={() => void refreshDeadlines()}
             disabled={isLoading}
-            className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             تحديث
           </button>
@@ -1936,7 +1936,7 @@ export function DeadlinesView({
               type="button"
               data-testid="new-deadline-button"
               onClick={openNewDeadlineModal}
-              className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] shadow-xs min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+              className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] shadow-xs min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
             >
               <span>موعد قانوني جديد</span>
             </button>
@@ -1945,19 +1945,19 @@ export function DeadlinesView({
       </div>
 
       {/* Stitch S08b Strict Procedural Rule Banner */}
-      <div className="bg-white border-s-4 border-s-[#14566B] border border-[#D5DFE3] rounded-[6px] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
+      <div className="bg-white border-s-4 border-s-[#15594B] border border-[#E1E5DF] rounded-[9px] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             {lockedMatterId ? (
-              <h4 className="text-sm font-bold text-[#14566B]">الضابط الإجرائي المُلزم للمكتب</h4>
+              <h4 className="text-sm font-bold text-[#15594B]">الضابط الإجرائي المُلزم للمكتب</h4>
             ) : (
-              <h2 className="text-sm font-bold text-[#14566B]">الضابط الإجرائي المُلزم للمكتب</h2>
+              <h2 className="text-sm font-bold text-[#15594B]">الضابط الإجرائي المُلزم للمكتب</h2>
             )}
             <span className="bg-red-50 text-[#A4262C] border border-red-200 px-2 py-0.5 rounded text-xs font-semibold">
               مبدأ حتمي
             </span>
           </div>
-          <p className="text-xs text-[#172A35] leading-relaxed">
+          <p className="text-xs text-[#182E2A] leading-relaxed">
             «لا يوجد احتساب تلقائي للمواعيد القانونية؛ يتطلب كل ميعاد إجرائي تدقيقاً بشرياً واعتماداً رسمياً من المحامي بناءً على إعلان رسمي أو حكم قضائي».
           </p>
         </div>
@@ -1965,25 +1965,25 @@ export function DeadlinesView({
 
       {/* Stitch S08b Metric Summary Tiles */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex items-center justify-between shadow-xs">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex items-center justify-between shadow-xs">
           <div>
-            <span className="text-xs font-semibold text-[#7A4A00] block">مسودات مقترحة تحتاج مراجعة</span>
+            <span className="text-xs font-semibold text-[#805C24] block">مسودات مقترحة تحتاج مراجعة</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#7A4A00]">{counts.draft}</strong>
-              <span className="text-xs text-[#4D606A]">معلقة الاعتماد</span>
+              <strong className="text-2xl font-bold text-[#805C24]">{counts.draft}</strong>
+              <span className="text-xs text-[#586B65]">معلقة الاعتماد</span>
             </div>
           </div>
-          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] flex items-center justify-center text-[#7A4A00] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] flex items-center justify-center text-[#805C24] font-bold text-sm">
             {counts.draft}
           </span>
         </div>
 
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex items-center justify-between shadow-xs">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex items-center justify-between shadow-xs">
           <div>
-            <span className="text-xs font-semibold text-[#14566B] block">مواعيد معتمدة رسمياً</span>
+            <span className="text-xs font-semibold text-[#15594B] block">مواعيد معتمدة رسمياً</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#14566B]">{counts.confirmed}</strong>
-              <span className="text-xs text-[#4D606A]">مواعيد حاسمة قيد السريان</span>
+              <strong className="text-2xl font-bold text-[#15594B]">{counts.confirmed}</strong>
+              <span className="text-xs text-[#586B65]">مواعيد حاسمة قيد السريان</span>
             </div>
             {counts.overdue > 0 && (
               <span className="inline-block mt-1 text-xs font-bold text-[#A4262C] bg-red-50 border border-red-200 px-2 py-0.5 rounded">
@@ -1991,20 +1991,20 @@ export function DeadlinesView({
               </span>
             )}
           </div>
-          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#E9F2F5] border border-[#C2D9E2] flex items-center justify-center text-[#14566B] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[9px] bg-[#E8F2ED] border border-[#206452/20] flex items-center justify-center text-[#15594B] font-bold text-sm">
             {counts.confirmed}
           </span>
         </div>
 
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex items-center justify-between shadow-xs">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex items-center justify-between shadow-xs">
           <div>
-            <span className="text-xs font-semibold text-[#176449] block">مواعيد موثقة ومنتهية</span>
+            <span className="text-xs font-semibold text-[#206452] block">مواعيد موثقة ومنتهية</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#176449]">{counts.closed}</strong>
-              <span className="text-xs text-[#4D606A]">مقيدة بمحاضر التنفيذ</span>
+              <strong className="text-2xl font-bold text-[#206452]">{counts.closed}</strong>
+              <span className="text-xs text-[#586B65]">مقيدة بمحاضر التنفيذ</span>
             </div>
           </div>
-          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#176449] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[9px] bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#206452] font-bold text-sm">
             {counts.closed}
           </span>
         </div>
@@ -2027,10 +2027,10 @@ export function DeadlinesView({
             data-testid={`deadlines-filter-${tabItem.key.toLowerCase()}`}
             aria-pressed={activeTab === tabItem.key}
             onClick={() => handleTabChange(tabItem.key)}
-            className={`px-3.5 py-2 rounded-[6px] text-sm font-semibold border transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+            className={`px-3.5 py-2 rounded-[9px] text-sm font-semibold border transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
               activeTab === tabItem.key
-                ? 'bg-[#14566B] text-white border-[#14566B]'
-                : 'bg-white text-[#172A35] border-[#D5DFE3] hover:bg-[#F4F6F7]'
+                ? 'bg-[#15594B] text-white border-[#15594B]'
+                : 'bg-white text-[#182E2A] border-[#E1E5DF] hover:bg-[#F7F8F5]'
             }`}
           >
             {tabItem.label}
@@ -2042,14 +2042,14 @@ export function DeadlinesView({
         <div
           role="status"
           data-testid="deadline-status-notice"
-          className="p-3 bg-emerald-50 border border-emerald-200 text-[#176449] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2"
+          className="p-3 bg-emerald-50 border border-emerald-200 text-[#206452] rounded-[9px] text-sm font-medium flex items-center justify-between gap-2"
         >
           <span><span aria-hidden="true">✓</span> {statusNotice}</span>
           <button
             type="button"
             onClick={() => setStatusNotice(null)}
             aria-label="إغلاق التنبيه"
-            className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#176449]"
+            className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#206452]"
           >
             <span aria-hidden="true">✕</span>
           </button>
@@ -2060,7 +2060,7 @@ export function DeadlinesView({
         <div
           role="alert"
           data-testid="deadline-action-error"
-          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2 print:hidden"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-sm font-medium flex items-center justify-between gap-2 print:hidden"
         >
           <span>{actionError}</span>
           <button
@@ -2082,7 +2082,7 @@ export function DeadlinesView({
           <div
             role="status"
             data-testid="deadline-frozen-fallback-banner"
-            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
+            className="p-3 bg-amber-50 border border-amber-300 text-[#805C24] rounded-[9px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
           >
             <span>
               توجد عملية مجمّدة لموعد قانوني لم يُحسم حفظها بعد. يمكنك فتح نافذة الموعد لإعادة المحاولة أو بدء طلب جديد.
@@ -2091,7 +2091,7 @@ export function DeadlinesView({
               type="button"
               data-testid="deadline-frozen-fallback-reset-button"
               onClick={clearAllFrozenDeadlineOps}
-              className="px-4 py-2 bg-white hover:bg-amber-100 text-[#7A4A00] font-bold rounded-[6px] border border-amber-300 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7A4A00]"
+              className="px-4 py-2 bg-white hover:bg-amber-100 text-[#805C24] font-bold rounded-[9px] border border-amber-300 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#805C24]"
             >
               بدء طلب جديد
             </button>
@@ -2104,14 +2104,14 @@ export function DeadlinesView({
           <div
             role="alert"
             data-testid="deadline-ssr-docs-warning"
-            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm font-medium print:hidden"
+            className="p-3 bg-amber-50 border border-amber-300 text-[#805C24] rounded-[9px] text-sm font-medium print:hidden"
           >
             {ssrDocsLoadError} سيتم إعادة محاولة تحميل مستندات الملف تلقائياً عند فتح نموذج الموعد.
           </div>
         )}
 
       {isLoading ? (
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-8">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-8">
           <LoadingIndicator label="جارٍ تحميل المواعيد القانونية..." />
         </div>
       ) : loadError ? (
@@ -2139,7 +2139,7 @@ export function DeadlinesView({
               <button
                 type="button"
                 onClick={() => handleTabChange('ALL')}
-                className="px-4 py-2 bg-[#14566B] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                className="px-4 py-2 bg-[#15594B] text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 عرض كل المواعيد
               </button>
@@ -2147,7 +2147,7 @@ export function DeadlinesView({
               <button
                 type="button"
                 onClick={openNewDeadlineModal}
-                className="px-4 py-2 bg-[#14566B] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                className="px-4 py-2 bg-[#15594B] text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 إضافة موعد قانوني
               </button>
@@ -2158,11 +2158,11 @@ export function DeadlinesView({
         <div className="space-y-8">
           {(activeTab === 'ALL' || activeTab === 'DRAFT') && (
             <section data-testid="deadlines-draft-section" className="space-y-3" aria-labelledby="draft-deadlines-heading">
-              <h2 id="draft-deadlines-heading" className="text-lg font-bold text-[#7A4A00] flex items-center gap-2">
+              <h2 id="draft-deadlines-heading" className="text-lg font-bold text-[#805C24] flex items-center gap-2">
                 <span>مواعيد تحتاج مراجعة واعتماد ({counts.draft})</span>
               </h2>
               {draftList.length === 0 ? (
-                <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
+                <p className="text-sm text-[#586B65] bg-white p-4 rounded-[9px] border border-[#E1E5DF]">
                   لا توجد مسودات مواعيد بانتظار المراجعة{totalPages > 1 ? ' في هذه الصفحة' : ''}.
                 </p>
               ) : (
@@ -2173,7 +2173,7 @@ export function DeadlinesView({
 
           {(activeTab === 'ALL' || activeTab === 'CONFIRMED' || activeTab === 'OVERDUE') && (
             <section data-testid="deadlines-confirmed-section" className="space-y-3" aria-labelledby="confirmed-deadlines-heading">
-              <h2 id="confirmed-deadlines-heading" className="text-lg font-bold text-[#14566B] flex items-center gap-2">
+              <h2 id="confirmed-deadlines-heading" className="text-lg font-bold text-[#15594B] flex items-center gap-2">
                 <span aria-hidden="true">✓</span>
                 <span>
                   {activeTab === 'OVERDUE'
@@ -2182,7 +2182,7 @@ export function DeadlinesView({
                 </span>
               </h2>
               {confirmedList.length === 0 ? (
-                <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
+                <p className="text-sm text-[#586B65] bg-white p-4 rounded-[9px] border border-[#E1E5DF]">
                   لا توجد مواعيد قانونية مؤكدة مفتوحة{totalPages > 1 ? ' في هذه الصفحة' : ' حالياً'}.
                 </p>
               ) : (
@@ -2193,11 +2193,11 @@ export function DeadlinesView({
 
           {(activeTab === 'ALL' || activeTab === 'CLOSED') && (
             <section data-testid="deadlines-completed-section" className="space-y-3" aria-labelledby="closed-deadlines-heading">
-              <h2 id="closed-deadlines-heading" className="text-lg font-bold text-[#172A35] flex items-center gap-2">
+              <h2 id="closed-deadlines-heading" className="text-lg font-bold text-[#182E2A] flex items-center gap-2">
                 <span>مواعيد منتهية أو ملغاة ({counts.closed})</span>
               </h2>
               {closedList.length === 0 ? (
-                <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
+                <p className="text-sm text-[#586B65] bg-white p-4 rounded-[9px] border border-[#E1E5DF]">
                   لا توجد مواعيد منتهية أو ملغاة مسجلة{totalPages > 1 ? ' في هذه الصفحة' : ''}.
                 </p>
               ) : (
@@ -2210,18 +2210,18 @@ export function DeadlinesView({
             <nav
               aria-label="ترقيم صفحات المواعيد القانونية"
               data-testid="deadlines-pagination"
-              className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#D5DFE3] rounded-[6px] p-3"
+              className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#E1E5DF] rounded-[9px] p-3"
             >
               <button
                 type="button"
                 data-testid="deadlines-prev-page"
                 disabled={page <= 1 || isLoading}
                 onClick={() => handlePageChange(page - 1)}
-                className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 الصفحة السابقة
               </button>
-              <span className="text-sm text-[#4D606A] font-medium">
+              <span className="text-sm text-[#586B65] font-medium">
                 صفحة {page} من {totalPages} — إجمالي {total}
               </span>
               <button
@@ -2229,7 +2229,7 @@ export function DeadlinesView({
                 data-testid="deadlines-next-page"
                 disabled={page >= totalPages || isLoading}
                 onClick={() => handlePageChange(page + 1)}
-                className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 الصفحة التالية
               </button>
@@ -2246,10 +2246,10 @@ export function DeadlinesView({
         hasPending={isFrozenDraftRetry}
         ariaLabelledBy="deadline-modal-title"
         initialFocusRef={titleInputRef}
-        contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-xl p-6 space-y-4 text-right"
+        contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-xl p-6 space-y-4 text-right"
       >
-              <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
-                <AccessibleDialogTitle id="deadline-modal-title" className="text-lg font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-3 border-b border-[#E8F2ED]">
+                <AccessibleDialogTitle id="deadline-modal-title" className="text-lg font-bold text-[#182E2A]">
                   {editingDeadline ? 'مراجعة واعتماد الموعد القانوني' : 'تسجيل موعد قانوني جديد'}
                 </AccessibleDialogTitle>
                 <AccessibleDialogDescription className="sr-only">
@@ -2260,20 +2260,20 @@ export function DeadlinesView({
                   onClick={closeDraftModal}
                   disabled={isSubmittingDraftModal}
                   aria-label="إغلاق النافذة"
-                  className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="p-2 text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
               {draftSessionExpired && (
-                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2">
                   <p className="font-bold">انتهت صلاحية الجلسة أو يلزم استكمال التحقق</p>
                   <a
                     href="/login"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="inline-flex items-center px-4 py-2 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
@@ -2284,7 +2284,7 @@ export function DeadlinesView({
                 <div
                   role="alert"
                   data-testid="deadline-conflict-banner"
-                  className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
                 >
                   <span>{draftConflictError}</span>
                   <button
@@ -2293,7 +2293,7 @@ export function DeadlinesView({
                       closeDraftModal();
                       void refreshDeadlines();
                     }}
-                    className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-3 py-2 bg-[#15594B] text-white font-bold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     تحديث البيانات
                   </button>
@@ -2304,7 +2304,7 @@ export function DeadlinesView({
                 <div
                   role="alert"
                   data-testid="deadline-form-error"
-                  className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] font-semibold"
+                  className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-sm text-[#A4262C] font-semibold"
                 >
                   {draftFormError}
                 </div>
@@ -2312,7 +2312,7 @@ export function DeadlinesView({
 
               <form onSubmit={(e) => e.preventDefault()} noValidate className="space-y-4">
                 <div className="space-y-1">
-                  <label htmlFor="deadline-title-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-title-input" className="block text-sm font-bold text-[#182E2A]">
                     وصف الإجراء / الموعد القانوني <span className="text-[#A4262C]">*</span>
                   </label>
                   <input
@@ -2326,7 +2326,7 @@ export function DeadlinesView({
                     aria-invalid={Boolean(draftFieldErrors.title)}
                     aria-describedby={draftFieldErrors.title ? 'deadline-title-error' : undefined}
                     placeholder="مثال: آخر ميعاد لإيداع صحيفة الاستئناف"
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   />
                   {draftFieldErrors.title && (
                     <p id="deadline-title-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -2337,7 +2337,7 @@ export function DeadlinesView({
 
                 {!lockedMatterId && (
                   <div className="space-y-1">
-                    <label htmlFor="deadline-matter-select" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="deadline-matter-select" className="block text-sm font-bold text-[#182E2A]">
                       ملف القضية <span className="text-[#A4262C]">*</span>
                     </label>
                     <select
@@ -2352,7 +2352,7 @@ export function DeadlinesView({
                       disabled={Boolean(editingDeadline) || isSubmittingDraftModal || isFrozenDraftRetry}
                       aria-invalid={Boolean(draftFieldErrors.matterId)}
                       aria-describedby={draftFieldErrors.matterId ? 'deadline-matter-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     >
                       <option value="">— اختر ملف القضية —</option>
                       {selectableMatters.map((m) => (
@@ -2371,7 +2371,7 @@ export function DeadlinesView({
 
                 {selectedMatterProceedings.length > 0 && (
                   <div className="space-y-1">
-                    <label htmlFor="deadline-proceeding-select" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="deadline-proceeding-select" className="block text-sm font-bold text-[#182E2A]">
                       القيد القضائي المرتبط (اختياري)
                     </label>
                     <select
@@ -2396,7 +2396,7 @@ export function DeadlinesView({
                         }
                       }}
                       disabled={isSubmittingDraftModal || isFrozenDraftRetry}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     >
                       <option value="">غير مرتبط بقيد محدد</option>
                       {selectedMatterProceedings.map((p) => (
@@ -2410,7 +2410,7 @@ export function DeadlinesView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label htmlFor="deadline-date-input" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="deadline-date-input" className="block text-sm font-bold text-[#182E2A]">
                       التاريخ النهائي للموعد (مطلوب للاعتماد)
                     </label>
                     <input
@@ -2424,7 +2424,7 @@ export function DeadlinesView({
                       disabled={isSubmittingDraftModal || isFrozenDraftRetry}
                       aria-invalid={Boolean(draftFieldErrors.dueDate)}
                       aria-describedby={draftFieldErrors.dueDate ? 'deadline-date-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     />
                     {draftFieldErrors.dueDate && (
                       <p id="deadline-date-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -2434,7 +2434,7 @@ export function DeadlinesView({
                   </div>
 
                   <div className="space-y-1">
-                    <label htmlFor="deadline-time-input" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="deadline-time-input" className="block text-sm font-bold text-[#182E2A]">
                       الوقت (اختياري)
                     </label>
                     <input
@@ -2447,7 +2447,7 @@ export function DeadlinesView({
                       disabled={isSubmittingDraftModal || isFrozenDraftRetry}
                       aria-invalid={Boolean(draftFieldErrors.dueTime)}
                       aria-describedby={draftFieldErrors.dueTime ? 'deadline-time-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     />
                     {draftFieldErrors.dueTime && (
                       <p id="deadline-time-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -2458,7 +2458,7 @@ export function DeadlinesView({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="deadline-source-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-source-input" className="block text-sm font-bold text-[#182E2A]">
                     مصدر الموعد القانوني (مطلوب للاعتماد)
                   </label>
                   <input
@@ -2472,7 +2472,7 @@ export function DeadlinesView({
                     aria-invalid={Boolean(draftFieldErrors.source)}
                     aria-describedby={draftFieldErrors.source ? 'deadline-source-error' : undefined}
                     placeholder="مثال: إعلان الحكم الصادر بجلسة ... / مادة 227 مرافعات"
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   />
                   {draftFieldErrors.source && (
                     <p id="deadline-source-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -2483,7 +2483,7 @@ export function DeadlinesView({
 
                 {canReadDocuments && (
                   <div className="space-y-1">
-                    <label htmlFor="deadline-source-document-select" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="deadline-source-document-select" className="block text-sm font-bold text-[#182E2A]">
                       المستند المصدري المرتبط (اختياري)
                     </label>
                     <select
@@ -2500,7 +2500,7 @@ export function DeadlinesView({
                           ? 'deadline-source-docs-error'
                           : undefined
                       }
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     >
                       <option value="">بدون مستند مصدري مرتبط (اختياري)</option>
                       {availableSourceDocs.map((doc) => {
@@ -2523,7 +2523,7 @@ export function DeadlinesView({
                       </p>
                     )}
                     {isLoadingMatterDocs && (
-                      <p role="status" aria-live="polite" className="text-xs text-[#4D606A]">
+                      <p role="status" aria-live="polite" className="text-xs text-[#586B65]">
                         جارٍ تحميل مستندات الملف الجاهزة...
                       </p>
                     )}
@@ -2532,7 +2532,7 @@ export function DeadlinesView({
                         id="deadline-source-docs-error"
                         role="alert"
                         data-testid="deadline-source-docs-error"
-                        className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
+                        className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
                       >
                         <span>{docsLoadError}</span>
                         <button
@@ -2547,7 +2547,7 @@ export function DeadlinesView({
                             });
                             setDocsFetchNonce((n) => n + 1);
                           }}
-                          className="px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-semibold rounded-[6px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                          className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-semibold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
                           إعادة المحاولة
                         </button>
@@ -2557,7 +2557,7 @@ export function DeadlinesView({
                 )}
 
                 <div className="space-y-1">
-                  <label htmlFor="deadline-basis-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-basis-input" className="block text-sm font-bold text-[#182E2A]">
                     سند الاحتساب وملاحظات المراجعة (مطلوب للاعتماد)
                   </label>
                   <textarea
@@ -2571,7 +2571,7 @@ export function DeadlinesView({
                     aria-invalid={Boolean(draftFieldErrors.basisNotes)}
                     aria-describedby={draftFieldErrors.basisNotes ? 'deadline-basis-error' : undefined}
                     placeholder="مثال: 40 يوماً من تاريخ صدور الحكم الحضوري مضافاً إليها مسافة..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   />
                   {draftFieldErrors.basisNotes && (
                     <p id="deadline-basis-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -2580,7 +2580,7 @@ export function DeadlinesView({
                   )}
                 </div>
 
-                <div className="p-3 bg-sky-50 border border-sky-200 rounded-[6px]">
+                <div className="p-3 bg-sky-50 border border-sky-200 rounded-[9px]">
                   <label className="flex items-center gap-3 cursor-pointer min-h-[44px]">
                     <input
                       ref={reviewCheckboxRef}
@@ -2591,9 +2591,9 @@ export function DeadlinesView({
                       disabled={isSubmittingDraftModal || isFrozenDraftRetry}
                       aria-invalid={Boolean(draftFieldErrors.confirmationAccepted)}
                       aria-describedby={draftFieldErrors.confirmationAccepted ? 'deadline-review-error' : undefined}
-                      className="w-5 h-5 text-[#14566B] rounded border-[#7B909B] focus:ring-[#14566B]"
+                      className="w-5 h-5 text-[#15594B] rounded border-[#7B909B] focus:ring-[#15594B]"
                     />
-                    <span className="text-sm font-bold text-[#172A35]">
+                    <span className="text-sm font-bold text-[#182E2A]">
                       راجعت الموعد واعتمدته يدوياً بعد التحقق من أوراق الدعوى
                     </span>
                   </label>
@@ -2610,7 +2610,7 @@ export function DeadlinesView({
                     (frozenDraftKind === 'createDraft' || frozenDraftKind === 'updateDraft');
                   const isFrozenConfirmOp = isFrozenDraftRetry && !isFrozenDraftSaveOp;
                   return (
-                    <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8EEF1]">
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8F2ED]">
                       {isFrozenDraftRetry && !isSubmittingDraftModal && (
                         <button
                           type="button"
@@ -2624,7 +2624,7 @@ export function DeadlinesView({
                             setDraftFieldErrors({});
                           }}
                           data-testid="deadline-draft-start-new-button"
-                          className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                          className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
                           بدء طلب جديد
                         </button>
@@ -2633,7 +2633,7 @@ export function DeadlinesView({
                         type="button"
                         onClick={closeDraftModal}
                         disabled={isSubmittingDraftModal}
-                        className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                       >
                         إلغاء
                       </button>
@@ -2644,7 +2644,7 @@ export function DeadlinesView({
                           data-modal-retry={isFrozenDraftSaveOp ? 'true' : undefined}
                           disabled={isSubmittingDraftModal}
                           onClick={handleSaveDraft}
-                          className="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-[#7A4A00] text-sm font-bold rounded-[6px] border border-amber-300 min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                          className="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-[#805C24] text-sm font-bold rounded-[9px] border border-amber-300 min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
                           {isSubmittingDraftModal
                             ? 'جارٍ الحفظ...'
@@ -2660,7 +2660,7 @@ export function DeadlinesView({
                           data-modal-retry={isFrozenConfirmOp ? 'true' : undefined}
                           disabled={isSubmittingDraftModal}
                           onClick={handleConfirmDeadline}
-                          className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                          className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                         >
                           {isSubmittingDraftModal
                             ? 'جارٍ الاعتماد...'
@@ -2684,10 +2684,10 @@ export function DeadlinesView({
           hasPending={isFrozenDateRetry}
           ariaLabelledBy="change-deadline-date-title"
           initialFocusRef={changeDateInputRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-md p-6 space-y-4 text-right"
         >
-              <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <AccessibleDialogTitle id="change-deadline-date-title" className="text-lg font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+                <AccessibleDialogTitle id="change-deadline-date-title" className="text-lg font-bold text-[#182E2A]">
                   تعديل تاريخ الموعد القانوني
                 </AccessibleDialogTitle>
                 <AccessibleDialogDescription className="sr-only">
@@ -2698,26 +2698,26 @@ export function DeadlinesView({
                   onClick={closeChangeDateModal}
                   disabled={isSubmittingDateChange}
                   aria-label="إغلاق النافذة"
-                  className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="p-2 text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
               {changeDateTarget.status === 'CONFIRMED' && (
-                <div className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00]">
+                <div className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24]">
                   تغيير تاريخ الموعد المؤكد سيعيده تلقائياً إلى <strong>«مسودة تحتاج مراجعة»</strong> ويلغي الاعتماد والتذكيرات السابقة لحين إعادة الاعتماد.
                 </div>
               )}
 
               {dateChangeSessionExpired && (
-                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2">
                   <p className="font-bold">انتهت صلاحية الجلسة أو يلزم التحقق</p>
                   <a
                     href="/login"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="inline-flex items-center px-4 py-2 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
@@ -2728,7 +2728,7 @@ export function DeadlinesView({
                 <div
                   role="alert"
                   data-testid="deadline-conflict-banner"
-                  className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] flex flex-col gap-2"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] flex flex-col gap-2"
                 >
                   <span>{dateChangeConflict}</span>
                   <button
@@ -2737,7 +2737,7 @@ export function DeadlinesView({
                       closeChangeDateModal();
                       void refreshDeadlines();
                     }}
-                    className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-3 py-2 bg-[#15594B] text-white font-bold rounded-[9px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     تحديث البيانات
                   </button>
@@ -2749,7 +2749,7 @@ export function DeadlinesView({
                   id="deadline-date-change-error"
                   role="alert"
                   data-testid="deadline-form-error"
-                  className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] font-semibold"
+                  className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-sm text-[#A4262C] font-semibold"
                 >
                   {dateChangeError}
                 </div>
@@ -2758,7 +2758,7 @@ export function DeadlinesView({
               <form onSubmit={handleSubmitDateChange} noValidate className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label htmlFor="change-dl-date" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="change-dl-date" className="block text-sm font-bold text-[#182E2A]">
                       التاريخ الجديد
                     </label>
                     <input
@@ -2772,11 +2772,11 @@ export function DeadlinesView({
                       disabled={isSubmittingDateChange || isFrozenDateRetry}
                       aria-invalid={dateChangeErrorField === 'dueDate'}
                       aria-describedby={dateChangeErrorField === 'dueDate' ? 'deadline-date-change-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label htmlFor="change-dl-time" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="change-dl-time" className="block text-sm font-bold text-[#182E2A]">
                       الوقت (اختياري)
                     </label>
                     <input
@@ -2789,13 +2789,13 @@ export function DeadlinesView({
                       disabled={isSubmittingDateChange || isFrozenDateRetry}
                       aria-invalid={dateChangeErrorField === 'dueTime'}
                       aria-describedby={dateChangeErrorField === 'dueTime' ? 'deadline-date-change-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     />
                   </div>
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="deadline-date-change-reason-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-date-change-reason-input" className="block text-sm font-bold text-[#182E2A]">
                     سبب تعديل التاريخ {changeDateTarget.status === 'CONFIRMED' && <span className="text-[#A4262C]">*</span>}
                   </label>
                   <textarea
@@ -2809,7 +2809,7 @@ export function DeadlinesView({
                     aria-invalid={dateChangeErrorField === 'reason'}
                     aria-describedby={dateChangeErrorField === 'reason' ? 'deadline-date-change-error' : undefined}
                     placeholder="اكتب سبب تعديل التاريخ..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   />
                 </div>
 
@@ -2826,7 +2826,7 @@ export function DeadlinesView({
                         setDateChangeErrorField(null);
                       }}
                       data-testid="deadline-date-start-new-button"
-                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     >
                       بدء طلب جديد
                     </button>
@@ -2835,7 +2835,7 @@ export function DeadlinesView({
                     type="button"
                     onClick={closeChangeDateModal}
                     disabled={isSubmittingDateChange}
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-4 py-2 bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     إلغاء
                   </button>
@@ -2843,7 +2843,7 @@ export function DeadlinesView({
                     type="submit"
                     data-testid="save-deadline-date-change-button"
                     disabled={isSubmittingDateChange}
-                    className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                    className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                   >
                     {isSubmittingDateChange
                       ? 'جارٍ الحفظ...'
@@ -2865,10 +2865,10 @@ export function DeadlinesView({
           hasPending={isFrozenCompleteRetry}
           ariaLabelledBy="complete-deadline-title"
           initialFocusRef={completionNotesInputRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-md p-6 space-y-4 text-right"
         >
-              <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <AccessibleDialogTitle id="complete-deadline-title" className="text-lg font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+                <AccessibleDialogTitle id="complete-deadline-title" className="text-lg font-bold text-[#182E2A]">
                   <span aria-hidden="true">✓</span> تسجيل تمام تنفيذ الموعد القانوني
                 </AccessibleDialogTitle>
                 <AccessibleDialogDescription className="sr-only">
@@ -2879,24 +2879,24 @@ export function DeadlinesView({
                   onClick={closeCompleteModal}
                   disabled={isSubmittingComplete}
                   aria-label="إغلاق النافذة"
-                  className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="p-2 text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
-              <p className="text-sm text-[#4D606A]">
-                الموعد: <strong className="text-[#172A35]">{completeTarget.title}</strong>
+              <p className="text-sm text-[#586B65]">
+                الموعد: <strong className="text-[#182E2A]">{completeTarget.title}</strong>
               </p>
 
               {completeSessionExpired && (
-                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2">
                   <p className="font-bold">انتهت صلاحية الجلسة أو يلزم التحقق</p>
                   <a
                     href="/login"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="inline-flex items-center px-4 py-2 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
@@ -2907,7 +2907,7 @@ export function DeadlinesView({
                 <div
                   role="alert"
                   data-testid="deadline-conflict-banner"
-                  className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] flex flex-col gap-2"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] flex flex-col gap-2"
                 >
                   <span>{completeConflict}</span>
                   <button
@@ -2916,7 +2916,7 @@ export function DeadlinesView({
                       closeCompleteModal();
                       void refreshDeadlines();
                     }}
-                    className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-3 py-2 bg-[#15594B] text-white font-bold rounded-[9px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     تحديث البيانات
                   </button>
@@ -2928,7 +2928,7 @@ export function DeadlinesView({
                   id="deadline-completion-error"
                   role="alert"
                   data-testid="deadline-completion-error"
-                  className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] font-semibold"
+                  className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-sm text-[#A4262C] font-semibold"
                 >
                   {completeError}
                 </div>
@@ -2936,7 +2936,7 @@ export function DeadlinesView({
 
               <form onSubmit={handleSubmitComplete} noValidate className="space-y-4">
                 <div className="space-y-1">
-                  <label htmlFor="deadline-completion-date-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-completion-date-input" className="block text-sm font-bold text-[#182E2A]">
                     تاريخ التنفيذ الفعلي <span className="text-[#A4262C]">*</span>
                   </label>
                   <input
@@ -2950,12 +2950,12 @@ export function DeadlinesView({
                     disabled={isSubmittingComplete || isFrozenCompleteRetry}
                     aria-invalid={completeErrorField === 'completionDate'}
                     aria-describedby={completeErrorField === 'completionDate' ? 'deadline-completion-error' : undefined}
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="deadline-completion-notes-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-completion-notes-input" className="block text-sm font-bold text-[#182E2A]">
                     وصف ما تم تنفيذه <span className="text-[#A4262C]">*</span>
                   </label>
                   <textarea
@@ -2969,7 +2969,7 @@ export function DeadlinesView({
                     aria-invalid={completeErrorField === 'completionNotes'}
                     aria-describedby={completeErrorField === 'completionNotes' ? 'deadline-completion-error' : undefined}
                     placeholder="مثال: تم إيداع صحيفة الاستئناف بقلم المحكمة برقم ..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   />
                 </div>
 
@@ -2986,7 +2986,7 @@ export function DeadlinesView({
                         setCompleteErrorField(null);
                       }}
                       data-testid="deadline-complete-start-new-button"
-                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     >
                       بدء طلب جديد
                     </button>
@@ -2995,7 +2995,7 @@ export function DeadlinesView({
                     type="button"
                     onClick={closeCompleteModal}
                     disabled={isSubmittingComplete}
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-4 py-2 bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     إلغاء
                   </button>
@@ -3003,7 +3003,7 @@ export function DeadlinesView({
                     type="submit"
                     data-testid="deadline-completion-submit-button"
                     disabled={isSubmittingComplete}
-                    className="px-5 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#176449] focus-visible:ring-offset-2"
+                    className="px-5 py-2 bg-[#206452] hover:bg-[#114D38] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#206452] focus-visible:ring-offset-2"
                   >
                     {isSubmittingComplete
                       ? 'جارٍ الحفظ...'
@@ -3025,10 +3025,10 @@ export function DeadlinesView({
           hasPending={Boolean(frozenCancelRequest)}
           ariaLabelledBy="cancel-deadline-title"
           initialFocusRef={cancelReasonInputRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-md p-6 space-y-4 text-right"
         >
-              <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <AccessibleDialogTitle id="cancel-deadline-title" className="text-lg font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+                <AccessibleDialogTitle id="cancel-deadline-title" className="text-lg font-bold text-[#182E2A]">
                   إلغاء الموعد القانوني
                 </AccessibleDialogTitle>
                 <AccessibleDialogDescription className="sr-only">
@@ -3039,24 +3039,24 @@ export function DeadlinesView({
                   onClick={closeCancelModal}
                   disabled={isSubmittingCancel}
                   aria-label="إغلاق النافذة"
-                  className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="p-2 text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
-              <p className="text-sm text-[#4D606A]">
-                إلغاء الموعد: <strong className="text-[#172A35]">{cancelTarget.title}</strong>
+              <p className="text-sm text-[#586B65]">
+                إلغاء الموعد: <strong className="text-[#182E2A]">{cancelTarget.title}</strong>
               </p>
 
               {cancelSessionExpired && (
-                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2">
                   <p className="font-bold">انتهت صلاحية الجلسة أو يلزم التحقق</p>
                   <a
                     href="/login"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="inline-flex items-center px-4 py-2 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
@@ -3067,7 +3067,7 @@ export function DeadlinesView({
                 <div
                   role="alert"
                   data-testid="deadline-conflict-banner"
-                  className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] flex flex-col gap-2"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] flex flex-col gap-2"
                 >
                   <span>{cancelConflict}</span>
                   <button
@@ -3076,7 +3076,7 @@ export function DeadlinesView({
                       closeCancelModal();
                       void refreshDeadlines();
                     }}
-                    className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-3 py-2 bg-[#15594B] text-white font-bold rounded-[9px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     تحديث البيانات
                   </button>
@@ -3084,14 +3084,14 @@ export function DeadlinesView({
               )}
 
               {cancelError && (
-                <div id="deadline-cancel-error" role="alert" data-testid="deadline-form-error" className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C]">
+                <div id="deadline-cancel-error" role="alert" data-testid="deadline-form-error" className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-sm text-[#A4262C]">
                   {cancelError}
                 </div>
               )}
 
               <form onSubmit={handleConfirmCancelDeadline} noValidate className="space-y-4">
                 <div className="space-y-1">
-                  <label htmlFor="deadline-cancel-reason-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-cancel-reason-input" className="block text-sm font-bold text-[#182E2A]">
                     سبب الإلغاء <span className="text-[#A4262C]">*</span>
                   </label>
                   <textarea
@@ -3105,7 +3105,7 @@ export function DeadlinesView({
                     aria-invalid={Boolean(cancelError)}
                     aria-describedby={cancelError ? 'deadline-cancel-error' : undefined}
                     placeholder="اكتب سبب إلغاء الموعد القانوني..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   />
                 </div>
 
@@ -3120,7 +3120,7 @@ export function DeadlinesView({
                         setCancelConflict(null);
                       }}
                       data-testid="deadline-cancel-start-new-button"
-                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     >
                       بدء طلب جديد
                     </button>
@@ -3129,7 +3129,7 @@ export function DeadlinesView({
                     type="button"
                     onClick={closeCancelModal}
                     disabled={isSubmittingCancel}
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-4 py-2 bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     رجوع
                   </button>
@@ -3137,7 +3137,7 @@ export function DeadlinesView({
                     type="submit"
                     data-testid="confirm-cancel-deadline-button"
                     disabled={isSubmittingCancel}
-                    className="px-5 py-2 bg-[#A4262C] hover:bg-[#881D22] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] focus-visible:ring-offset-2"
+                    className="px-5 py-2 bg-[#A4262C] hover:bg-[#881D22] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] focus-visible:ring-offset-2"
                   >
                     {isSubmittingCancel
                       ? 'جارٍ الإلغاء...'

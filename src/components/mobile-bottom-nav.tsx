@@ -31,19 +31,19 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
       role="navigation"
       aria-label="التنقل السفلي"
       data-testid="mobile-bottom-nav"
-      className="sm:hidden fixed bottom-0 inset-x-0 min-h-16 bg-white border-t border-[#D5DFE3] z-30 flex flex-nowrap items-stretch px-[4px] pb-[env(safe-area-inset-bottom)] shadow-lg"
+      className="sm:hidden fixed bottom-0 inset-x-0 min-h-16 bg-white border-t border-[#E1E5DF] z-30 flex flex-nowrap items-stretch px-[2px] pb-[env(safe-area-inset-bottom)] shadow-lg"
     >
       <Link
         href="/"
         data-testid="nav-link-home"
         aria-label="الرئيسية"
         aria-current={isHomeActive ? 'page' : undefined}
-        className={`flex flex-col items-center justify-center flex-1 py-1 px-[2px] min-h-[44px] min-w-[44px] rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
-          isHomeActive ? 'text-[#14566B] font-bold bg-[#E9F2F5]/60' : 'text-[#4D606A] hover:text-[#172A35]'
+        className={`flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-[2px] min-h-[44px] rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+          isHomeActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
         }`}
       >
-        <IconDashboard className="w-5 h-5" />
-        <span className="text-[11px] leading-tight mt-0.5 truncate max-w-full">الرئيسية</span>
+        <IconDashboard className="w-5 h-5 shrink-0" />
+        <span className="text-sm leading-tight mt-0.5 truncate max-w-full">الرئيسية</span>
       </Link>
 
       {isOwner && (
@@ -53,12 +53,12 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
             data-testid="nav-link-search-mobile"
             aria-label="البحث"
             aria-current={isSearchActive ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center flex-1 py-1 px-[2px] min-h-[44px] min-w-[44px] rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
-              isSearchActive ? 'text-[#14566B] font-bold bg-[#E9F2F5]/60' : 'text-[#4D606A] hover:text-[#172A35]'
+            className={`flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-[2px] min-h-[44px] rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+              isSearchActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
             }`}
           >
-            <IconSearch className="w-5 h-5" />
-            <span className="text-[11px] leading-tight mt-0.5 truncate max-w-full">البحث</span>
+            <IconSearch className="w-5 h-5 shrink-0" />
+            <span className="text-sm leading-tight mt-0.5 truncate max-w-full">البحث</span>
           </Link>
 
           <Link
@@ -66,12 +66,12 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
             data-testid="nav-link-matters"
             aria-label="الملفات القضائية"
             aria-current={isMattersActive ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center flex-1 py-1 px-[2px] min-h-[44px] min-w-[44px] rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
-              isMattersActive ? 'text-[#14566B] font-bold bg-[#E9F2F5]/60' : 'text-[#4D606A] hover:text-[#172A35]'
+            className={`flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-[2px] min-h-[44px] rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+              isMattersActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
             }`}
           >
-            <IconFolder className="w-5 h-5" />
-            <span className="text-[11px] leading-tight mt-0.5 truncate max-w-full">الملفات</span>
+            <IconFolder className="w-5 h-5 shrink-0" />
+            <span className="text-sm leading-tight mt-0.5 truncate max-w-full">الملفات</span>
           </Link>
 
           <Link
@@ -79,12 +79,12 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
             data-testid="nav-link-parties"
             aria-label="الأطراف"
             aria-current={isPartiesActive ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center flex-1 py-1 px-[2px] min-h-[44px] min-w-[44px] rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
-              isPartiesActive ? 'text-[#14566B] font-bold bg-[#E9F2F5]/60' : 'text-[#4D606A] hover:text-[#172A35]'
+            className={`flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-[2px] min-h-[44px] rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+              isPartiesActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
             }`}
           >
-            <IconUsers className="w-5 h-5" />
-            <span className="text-[11px] leading-tight mt-0.5 truncate max-w-full">الأطراف</span>
+            <IconUsers className="w-5 h-5 shrink-0" />
+            <span className="text-sm leading-tight mt-0.5 truncate max-w-full">الأطراف</span>
           </Link>
 
           <Link
@@ -92,12 +92,12 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
             data-testid="nav-link-security"
             aria-label="إعدادات الأمان"
             aria-current={isSecurityActive ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center flex-1 py-1 px-[2px] min-h-[44px] min-w-[44px] rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
-              isSecurityActive ? 'text-[#14566B] font-bold bg-[#E9F2F5]/60' : 'text-[#4D606A] hover:text-[#172A35]'
+            className={`flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-[2px] min-h-[44px] rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+              isSecurityActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
             }`}
           >
-            <IconShield className="w-5 h-5" />
-            <span className="text-[11px] leading-tight mt-0.5 truncate max-w-full">الأمان</span>
+            <IconShield className="w-5 h-5 shrink-0" />
+            <span className="text-sm leading-tight mt-0.5 truncate max-w-full">الأمان</span>
           </Link>
         </>
       )}
@@ -108,12 +108,12 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
           data-testid="nav-link-operations-mobile"
           aria-label="حالة التشغيل"
           aria-current={isOperationsActive ? 'page' : undefined}
-          className={`flex flex-col items-center justify-center flex-1 py-1 px-[2px] min-h-[44px] min-w-[44px] rounded-[6px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
-            isOperationsActive ? 'text-[#14566B] font-bold bg-[#E9F2F5]/60' : 'text-[#4D606A] hover:text-[#172A35]'
+          className={`flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-[2px] min-h-[44px] rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+            isOperationsActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
           }`}
         >
-          <IconSettings className="w-5 h-5" />
-          <span className="text-[11px] leading-tight mt-0.5 truncate max-w-full">التشغيل</span>
+          <IconSettings className="w-5 h-5 shrink-0" />
+          <span className="text-sm leading-tight mt-0.5 truncate max-w-full">التشغيل</span>
         </Link>
       )}
 
@@ -124,12 +124,12 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
         aria-controls="tablet-drawer"
         data-testid="mobile-nav-menu"
         onClick={(event) => onOpenDrawer(event.currentTarget)}
-        className="flex flex-col items-center justify-center flex-1 py-1 px-[2px] min-h-[44px] min-w-[44px] rounded-[6px] text-[#4D606A] hover:text-[#172A35] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+        className="flex flex-col items-center justify-center flex-1 min-w-0 py-1 px-[2px] min-h-[44px] rounded-[9px] text-[#586B65] hover:text-[#182E2A] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
       >
-        <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+        <svg className="w-5 h-5 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
         </svg>
-        <span className="text-[11px] leading-tight mt-0.5 truncate max-w-full">المزيد</span>
+        <span className="text-sm leading-tight mt-0.5 truncate max-w-full">المزيد</span>
       </button>
     </nav>
   );

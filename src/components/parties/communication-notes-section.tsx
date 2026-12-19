@@ -201,14 +201,14 @@ export function CommunicationNotesSection({
     <section
       aria-labelledby="communication-notes-heading"
       data-testid="communication-notes-section"
-      className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 space-y-4 shadow-xs"
+      className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 sm:p-6 space-y-4 shadow-xs"
     >
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-[#E8F2ED]">
         <div>
-          <h2 id="communication-notes-heading" className="text-lg font-bold text-[#172A35]">
+          <h2 id="communication-notes-heading" className="text-lg font-bold text-[#182E2A]">
             سجل التواصل والملاحظات
           </h2>
-          <p className="text-xs text-[#4D606A] mt-0.5">
+          <p className="text-xs text-[#586B65] mt-0.5">
             توثيق الاتصالات الهاتفية، والمقابلات، والمتابعات القضائية بتوقيت القاهرة
           </p>
         </div>
@@ -226,7 +226,7 @@ export function CommunicationNotesSection({
                 setIsFormOpen(true);
               }
             }}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#E8EEF1] hover:bg-[#D5DFE3] text-[#14566B] rounded-[6px] transition-colors min-h-[44px]"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#E8F2ED] hover:bg-[#E1E5DF] text-[#15594B] rounded-[9px] transition-colors min-h-[44px]"
           >
             <span>{isFormOpen ? 'إلغاء الإضافة' : '＋ إضافة ملاحظة تواصل'}</span>
           </button>
@@ -239,9 +239,9 @@ export function CommunicationNotesSection({
           onSubmit={handleSubmit}
           noValidate
           data-testid="add-note-form"
-          className="p-4 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] space-y-4"
+          className="p-4 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF] space-y-4"
         >
-          <h3 className="text-sm font-bold text-[#172A35]">تسجيل تواصل جديد</h3>
+          <h3 className="text-sm font-bold text-[#182E2A]">تسجيل تواصل جديد</h3>
 
           {error && (
             <div
@@ -257,7 +257,7 @@ export function CommunicationNotesSection({
           <fieldset disabled={isSubmitting || Boolean(pending)} className="min-w-0 space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label htmlFor="communicationAt" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="communicationAt" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 تاريخ وتوقيت التواصل <span className="text-red-600">*</span>
               </label>
               <input
@@ -274,12 +274,12 @@ export function CommunicationNotesSection({
                   setCommunicationAtEdited(true);
                   if (errorField === 'communicationAt') setErrorField(null);
                 }}
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
             </div>
 
             <div>
-              <label htmlFor="channel" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="channel" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 قناة التواصل <span className="text-red-600">*</span>
               </label>
               <select
@@ -287,7 +287,7 @@ export function CommunicationNotesSection({
                 data-testid="note-channel-select"
                 value={channel}
                 onChange={(e) => setChannel(e.target.value as CommunicationChannel)}
-                className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 <option value="PHONE">{COMMUNICATION_CHANNEL_LABELS.PHONE}</option>
                 <option value="IN_PERSON">{COMMUNICATION_CHANNEL_LABELS.IN_PERSON}</option>
@@ -299,7 +299,7 @@ export function CommunicationNotesSection({
           </div>
 
           <div>
-            <label htmlFor="summary" className="block text-xs font-semibold text-[#172A35] mb-1">
+            <label htmlFor="summary" className="block text-xs font-semibold text-[#182E2A] mb-1">
               ملخص المحادثة / الإجراء <span className="text-red-600">*</span>
             </label>
             <textarea
@@ -316,11 +316,11 @@ export function CommunicationNotesSection({
                 if (errorField === 'summary') setErrorField(null);
               }}
               placeholder="اكتب تفاصيل الاتصال، ما تم الاتفاق عليه، أو التوجيهات القانونية..."
-              className="w-full px-3 py-2 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+              className="w-full px-3 py-2 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
             />
           </div>
 
-          <div className="space-y-2 pt-1 border-t border-[#D5DFE3]">
+          <div className="space-y-2 pt-1 border-t border-[#E1E5DF]">
             <label className="flex items-center gap-2 cursor-pointer min-h-[44px]">
               <input
                 type="checkbox"
@@ -331,16 +331,16 @@ export function CommunicationNotesSection({
                   setFollowUpRequired(checked);
                   if (!checked) setFollowUpDate('');
                 }}
-                className="w-4 h-4 text-[#14566B] focus:ring-[#14566B] rounded"
+                className="w-4 h-4 text-[#15594B] focus:ring-[#15594B] rounded"
               />
-              <span className="text-xs font-medium text-[#172A35]">
+              <span className="text-xs font-medium text-[#182E2A]">
                 يتطلب هذا التواصل متابعة لاحقة في تاريخ محدد
               </span>
             </label>
 
             {followUpRequired && (
               <div className="pt-1">
-                <label htmlFor="followUpDate" className="block text-xs font-semibold text-[#172A35] mb-1">
+                <label htmlFor="followUpDate" className="block text-xs font-semibold text-[#182E2A] mb-1">
                   تاريخ المتابعة المطلوب
                 </label>
                 <input
@@ -350,7 +350,7 @@ export function CommunicationNotesSection({
                   dir="ltr"
                   value={followUpDate}
                   onChange={(e) => setFollowUpDate(e.target.value)}
-                  className="px-3 py-1.5 rounded-[6px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                  className="px-3 py-1.5 rounded-[9px] border border-[#A7B9C1] text-base sm:text-sm bg-white text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                 />
               </div>
             )}
@@ -364,7 +364,7 @@ export function CommunicationNotesSection({
                 target="_blank"
                 rel="noopener noreferrer"
                 data-testid="note-session-login-link"
-                className="min-h-[44px] inline-flex items-center px-3 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252]"
+                className="min-h-[44px] inline-flex items-center px-3 py-2 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] hover:bg-[#114252]"
               >
                 فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
               </a>
@@ -374,7 +374,7 @@ export function CommunicationNotesSection({
                 type="button"
                 onClick={handleStartNewRequest}
                 data-testid="note-start-new-button"
-                className="px-3 py-2 bg-white border border-[#D5DFE3] text-[#172A35] hover:bg-slate-100 text-xs font-semibold rounded min-h-[44px]"
+                className="px-3 py-2 bg-white border border-[#E1E5DF] text-[#182E2A] hover:bg-slate-100 text-xs font-semibold rounded min-h-[44px]"
               >
                 بدء طلب جديد
               </button>
@@ -383,7 +383,7 @@ export function CommunicationNotesSection({
               type="button"
               onClick={closeForm}
               disabled={isSubmitting || Boolean(pending)}
-              className="px-4 py-2 text-xs font-medium text-[#4D606A] hover:bg-slate-200 rounded min-h-[44px]"
+              className="px-4 py-2 text-xs font-medium text-[#586B65] hover:bg-slate-200 rounded min-h-[44px]"
             >
               إلغاء
             </button>
@@ -391,7 +391,7 @@ export function CommunicationNotesSection({
               type="submit"
               data-testid="save-note-button"
               disabled={isSubmitting}
-              className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-xs font-bold rounded min-h-[44px]"
+              className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-xs font-bold rounded min-h-[44px]"
             >
               {isSubmitting ? 'جارٍ الحفظ...' : pending ? 'إعادة محاولة الحفظ الأصلي' : 'حفظ الملاحظة'}
             </button>
@@ -402,7 +402,7 @@ export function CommunicationNotesSection({
       {/* Notes Timeline List */}
       <div data-testid="communication-notes-list" className="space-y-3 pt-1">
         {notes.length === 0 ? (
-          <p className="text-xs text-[#4D606A] text-center py-6 bg-[#F9FBFC] rounded border border-dashed border-[#D5DFE3]">
+          <p className="text-xs text-[#586B65] text-center py-6 bg-[#F9FBFC] rounded border border-dashed border-[#E1E5DF]">
             لا توجد ملاحظات تواصل مسجلة لهذا الطرف حتى الآن.
           </p>
         ) : (
@@ -410,11 +410,11 @@ export function CommunicationNotesSection({
             <article
               key={note.id}
               data-testid="communication-note-item"
-              className="p-3.5 bg-[#F9FBFC] hover:bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] space-y-2 transition-colors"
+              className="p-3.5 bg-[#F9FBFC] hover:bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF] space-y-2 transition-colors"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  <span className="inline-block px-2 py-0.5 rounded text-[11px] font-semibold bg-[#E8EEF1] text-[#14566B]">
+                  <span className="inline-block px-2 py-0.5 rounded text-[11px] font-semibold bg-[#E8F2ED] text-[#15594B]">
                     {COMMUNICATION_CHANNEL_LABELS[note.channel]}
                   </span>
                   {note.followUpRequired && (
@@ -428,13 +428,13 @@ export function CommunicationNotesSection({
                 <time
                   dateTime={note.communicationAt}
                   data-testid="note-cairo-timestamp"
-                  className="text-xs text-[#4D606A]"
+                  className="text-xs text-[#586B65]"
                 >
                   {formatCairoDateTime(note.communicationAt)}
                 </time>
               </div>
 
-              <p className="text-sm text-[#172A35] leading-relaxed whitespace-pre-wrap">
+              <p className="text-sm text-[#182E2A] leading-relaxed whitespace-pre-wrap">
                 {note.summary}
               </p>
             </article>

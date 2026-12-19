@@ -84,6 +84,7 @@ export default async function TasksPage({ searchParams }: TasksPageProps) {
         initialTasks={initialTasks}
         initialTasksMeta={initialTasksMeta}
         initialFilterMode={initialFilterMode}
+        initialCreateOpen={readParam(params, 'create') === '1'}
         selectableMatters={selectableMatters}
         initialError={initialError}
       />

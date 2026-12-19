@@ -8,6 +8,7 @@ import { GuardedLink as Link, useCanLeavePage } from './navigation-guard';
 import { usePathname } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
 import { ConfirmModal } from './confirm-modal';
+import { DiwanMark } from './diwan-artwork';
 import {
   IconCalendar,
   IconDashboard,
@@ -135,10 +136,10 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const isOperationsActive = pathname === '/settings/operations';
 
   const navItemClass = (active: boolean) =>
-    `flex items-center gap-2.5 px-3 py-2.5 text-sm transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1 ${
+    `flex items-center gap-2.5 px-3 py-2 text-sm transition-colors min-h-[44px] rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1] focus-visible:ring-offset-1 focus-visible:ring-offset-[#102F2B] ${
       active
-        ? 'bg-[#E9F2F5] text-[#14566B] border-s-4 border-[#14566B] font-bold rounded-e-[4px]'
-        : 'text-[#4D606A] hover:bg-[#F4F6F7] hover:text-[#172A35] font-medium rounded-[4px]'
+        ? 'bg-[#25554B] text-white font-bold shadow-xs'
+        : 'text-[#D4E3DD] hover:bg-[#174C41]/70 hover:text-white font-medium'
     }`;
 
   const portalContainer =
@@ -214,21 +215,18 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
             onInteractOutside={(e) => {
               if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
             }}
-            className="fixed inset-y-0 start-0 z-[51] lg:hidden w-full max-w-xs sm:w-80 bg-white h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none lo-animate-fade-in print:hidden"
+            className="fixed inset-y-0 start-0 z-[51] lg:hidden w-full max-w-xs sm:w-80 bg-[#102F2B] text-[#D4E3DD] h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none lo-animate-fade-in print:hidden"
           >
             <div>
-              <div className="flex items-center justify-between pb-4 border-b border-[#D5DFE3] mb-4">
+              <div className="flex items-center justify-between pb-4 border-b border-[#1E473F] mb-4">
                 <div className="flex items-center gap-2.5">
-                  <span
-                    className="w-8 h-8 rounded-[6px] bg-[#14566B] flex items-center justify-center text-white font-bold text-xs tracking-wider select-none"
-                    aria-hidden="true"
-                    dir="ltr"
-                  >
-                    LO
-                  </span>
-                  <Dialog.Title className="font-bold text-base text-[#172A35]">
-                    قائمة التنقل
-                  </Dialog.Title>
+                  <DiwanMark className="w-8 h-8 shrink-0 text-[#EACA88]" />
+                  <div>
+                    <Dialog.Title className="font-bold text-base text-white leading-tight">
+                      ديوان
+                    </Dialog.Title>
+                    <p className="text-[11px] text-[#A2BDB2] leading-tight">قائمة التنقل</p>
+                  </div>
                 </div>
 
                 <Dialog.Description className="sr-only">
@@ -241,7 +239,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
                   aria-label="إغلاق القائمة"
                   data-testid="drawer-close-button"
                   onClick={handleClose}
-                  className="flex items-center justify-center w-11 h-11 rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] min-w-[44px] transition-colors"
+                  className="flex items-center justify-center w-11 h-11 rounded-[9px] border border-[#25554B] bg-[#174C41]/70 text-[#D4E3DD] hover:bg-[#25554B] hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1] min-h-[44px] min-w-[44px] transition-colors"
                 >
                   <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -423,12 +421,12 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
           </nav>
         </div>
 
-        <div className="pt-4 border-t border-[#D5DFE3] space-y-2">
+        <div className="pt-4 border-t border-[#1E473F] space-y-2">
           {logoutError && (
             <div
               role="alert"
               data-testid="logout-error-alert"
-              className="p-2 text-xs text-[#A4262C] bg-red-50 border border-red-200 rounded leading-snug"
+              className="p-2 text-xs text-[#FCA5A5] bg-[#3B1518] border border-[#A4262C] rounded-[9px] leading-snug"
             >
               {logoutError}
             </div>
@@ -439,7 +437,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
             onClick={handleLogout}
             disabled={isLoggingOut}
             aria-busy={isLoggingOut}
-            className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[4px] text-sm font-medium text-[#A4262C] hover:bg-red-50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#A4262C] focus:ring-offset-1 transition-colors min-h-[44px]"
+            className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[9px] text-sm font-medium text-[#FCA5A5] hover:bg-[#A4262C]/25 hover:text-white disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1] transition-colors min-h-[44px]"
           >
             <IconLogout className="w-5 h-5 shrink-0" />
             <span>{isLoggingOut ? 'جارٍ تسجيل الخروج...' : 'تسجيل الخروج'}</span>

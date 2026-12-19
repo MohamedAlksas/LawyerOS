@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import NextLink from 'next/link';
@@ -365,21 +365,21 @@ export function FeeAdjustmentSection({
     <section
       data-testid="fee-adjustment-section"
       aria-labelledby="fee-adjustment-section-title"
-      className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-5 space-y-4"
+      className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-5 space-y-4"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8EEF1]">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8F2ED]">
         <div>
-          <SectionHeading id="fee-adjustment-section-title" className="text-base font-bold text-[#172A35]">
+          <SectionHeading id="fee-adjustment-section-title" className="text-base font-bold text-[#182E2A]">
             تسوية أتعاب أو إعادة تصنيف (قيد غير نقدي)
           </SectionHeading>
-          <p className="text-xs text-[#4D606A]">
+          <p className="text-xs text-[#586B65]">
             تخفيض أتعاب مستحقة أو إعادة تصنيف مبالغ محصلة إلى دفعة مقدمة — لا يترتب عليه أي صرف أو تحصيل نقدي.
           </p>
         </div>
         <div
           role="group"
           aria-label="نوع تسوية الأتعاب"
-          className="flex items-center gap-1.5 bg-[#F4F7F9] p-1 rounded-[6px] border border-[#E8EEF1]"
+          className="flex items-center gap-1.5 bg-[#F4F7F9] p-1 rounded-[9px] border border-[#E8F2ED]"
         >
           <button
             type="button"
@@ -396,10 +396,10 @@ export function FeeAdjustmentSection({
               setSessionExpired(false);
               setSuccessMessage(null);
             }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+            className={`px-3 py-1.5 text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
               adjustmentType === 'FEE_REDUCTION'
-                ? 'bg-[#14566B] text-white'
-                : 'text-[#4D606A] hover:text-[#172A35]'
+                ? 'bg-[#15594B] text-white'
+                : 'text-[#586B65] hover:text-[#182E2A]'
             }`}
           >
             تخفيض أتعاب
@@ -419,10 +419,10 @@ export function FeeAdjustmentSection({
               setSessionExpired(false);
               setSuccessMessage(null);
             }}
-            className={`px-3 py-1.5 text-xs font-semibold rounded-[4px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+            className={`px-3 py-1.5 text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
               adjustmentType === 'RECLASSIFY_FEE_TO_ADVANCE'
-                ? 'bg-[#14566B] text-white'
-                : 'text-[#4D606A] hover:text-[#172A35]'
+                ? 'bg-[#15594B] text-white'
+                : 'text-[#586B65] hover:text-[#182E2A]'
             }`}
           >
             إعادة تصنيف إلى دفعة مقدمة
@@ -437,7 +437,7 @@ export function FeeAdjustmentSection({
             tabIndex={-1}
             role="alert"
             data-testid="adj-error-alert"
-            className="p-3 rounded-[6px] bg-rose-50 border border-rose-200 text-rose-900 text-sm space-y-2 focus:outline-none"
+            className="p-3 rounded-[9px] bg-rose-50 border border-rose-200 text-rose-900 text-sm space-y-2 focus:outline-none"
           >
             <p>{errorMessage}</p>
             {sessionExpired && (
@@ -445,7 +445,7 @@ export function FeeAdjustmentSection({
                 href="/login"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center px-3 py-2 rounded-[6px] bg-[#14566B] text-white text-xs font-bold hover:bg-[#0F4354] min-h-[44px]"
+                className="inline-flex items-center px-3 py-2 rounded-[9px] bg-[#15594B] text-white text-xs font-bold hover:bg-[#0E4338] min-h-[44px]"
               >
                 تسجيل الدخول في نافذة جديدة
               </NextLink>
@@ -457,14 +457,14 @@ export function FeeAdjustmentSection({
           <div
             role="status"
             data-testid="adj-success-alert"
-            className="p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm"
+            className="p-3 rounded-[9px] bg-emerald-50 border border-emerald-200 text-emerald-900 text-sm"
           >
             {successMessage}
           </div>
         )}
         {adjustmentType === 'FEE_REDUCTION' ? (
           reducibleTargets.length === 0 ? (
-            <p className="text-sm text-[#4D606A] p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1]">
+            <p className="text-sm text-[#586B65] p-3 rounded-[9px] bg-[#F9FBFC] border border-[#E8F2ED]">
               لا توجد بنود أتعاب مفتوحة قابلة للتخفيض في هذا الملف حالياً.
             </p>
           ) : (
@@ -472,7 +472,7 @@ export function FeeAdjustmentSection({
               <div>
                 <label
                   htmlFor="adj-fee-charge"
-                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                  className="block text-sm font-semibold text-[#182E2A] mb-1"
                 >
                   بند الأتعاب المستحق <span className="text-rose-700">*</span>
                 </label>
@@ -482,7 +482,7 @@ export function FeeAdjustmentSection({
                   disabled={isSubmitting || frozenPayload !== null}
                   value={effectiveReductionKey}
                   onChange={(e) => setSelectedReductionKey(e.target.value)}
-                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                 >
                   {reducibleTargets.map((t) => (
                     <option key={t.key} value={t.key}>
@@ -494,7 +494,7 @@ export function FeeAdjustmentSection({
               <div>
                 <label
                   htmlFor="adj-amount-egp"
-                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                  className="block text-sm font-semibold text-[#182E2A] mb-1"
                 >
                   مبلغ التخفيض (جنيه مصري) <span className="text-rose-700">*</span>
                 </label>
@@ -509,7 +509,7 @@ export function FeeAdjustmentSection({
                     value={amountEgp}
                     onChange={(e) => setAmountEgp(e.target.value)}
                     placeholder="500"
-                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                    className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                   />
                   {selectedReductionTarget && (
                     <button
@@ -520,7 +520,7 @@ export function FeeAdjustmentSection({
                           piastresToEgpDecimalString(selectedReductionTarget.remainingPiastres)
                         )
                       }
-                      className="px-2.5 py-2 text-xs font-semibold text-[#14566B] border border-[#D5DFE3] rounded-[6px] whitespace-nowrap min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-50"
+                      className="px-2.5 py-2 text-xs font-semibold text-[#15594B] border border-[#E1E5DF] rounded-[9px] whitespace-nowrap min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-50"
                     >
                       كامل المتبقي
                     </button>
@@ -530,7 +530,7 @@ export function FeeAdjustmentSection({
             </div>
           )
         ) : eligibleFeeLines.length === 0 ? (
-          <p className="text-sm text-[#4D606A] p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1]">
+          <p className="text-sm text-[#586B65] p-3 rounded-[9px] bg-[#F9FBFC] border border-[#E8F2ED]">
             لا توجد دفعات تحصيل أتعاب مؤهلة لإعادة التصنيف في هذا الملف.
           </p>
         ) : (
@@ -539,7 +539,7 @@ export function FeeAdjustmentSection({
               <div>
                 <label
                   htmlFor="adj-source-tx"
-                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                  className="block text-sm font-semibold text-[#182E2A] mb-1"
                 >
                   معاملة التحصيل الأصلية <span className="text-rose-700">*</span>
                 </label>
@@ -549,7 +549,7 @@ export function FeeAdjustmentSection({
                   disabled={isSubmitting || frozenPayload !== null}
                   value={effectiveFeeLineKey}
                   onChange={(e) => setSelectedFeeLineKey(e.target.value)}
-                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                 >
                   {eligibleFeeLines.map((item) => (
                     <option key={item.key} value={item.key}>
@@ -563,7 +563,7 @@ export function FeeAdjustmentSection({
               <div>
                 <label
                   htmlFor="adj-amount-egp"
-                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                  className="block text-sm font-semibold text-[#182E2A] mb-1"
                 >
                   المبلغ المعاد تصنيفه (جنيه مصري) <span className="text-rose-700">*</span>
                 </label>
@@ -577,19 +577,19 @@ export function FeeAdjustmentSection({
                   value={amountEgp}
                   onChange={(e) => setAmountEgp(e.target.value)}
                   placeholder="1000"
-                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                 />
               </div>
             </div>
 
-            <label className="flex items-start gap-2.5 p-3 rounded-[6px] bg-amber-50 border border-amber-200 text-sm text-amber-950 cursor-pointer">
+            <label className="flex items-start gap-2.5 p-3 rounded-[9px] bg-amber-50 border border-amber-200 text-sm text-amber-950 cursor-pointer">
               <input
                 type="checkbox"
                 data-testid="adj-explicit-review-checkbox"
                 checked={explicitReviewConfirmed}
                 disabled={isSubmitting || frozenPayload !== null}
                 onChange={(e) => setExplicitReviewConfirmed(e.target.checked)}
-                className="mt-1 h-4 w-4 accent-[#14566B]"
+                className="mt-1 h-4 w-4 accent-[#15594B]"
               />
               <span>
                 أقرّ بمراجعة أثر إعادة التصنيف غير النقدية: سيزداد رصيد الدفعة المقدمة للموكل وتُعاد فتح مديونية الأتعاب المقابلة دون أي حركة نقدية في الخزينة.
@@ -604,7 +604,7 @@ export function FeeAdjustmentSection({
               <div>
                 <label
                   htmlFor="adj-date"
-                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                  className="block text-sm font-semibold text-[#182E2A] mb-1"
                 >
                   تاريخ التسوية <span className="text-rose-700">*</span>
                 </label>
@@ -616,13 +616,13 @@ export function FeeAdjustmentSection({
                   disabled={isSubmitting || frozenPayload !== null}
                   value={transactionDate}
                   onChange={(e) => setTransactionDate(e.target.value)}
-                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                 />
               </div>
               <div className="sm:col-span-2">
                 <label
                   htmlFor="adj-reason"
-                  className="block text-sm font-semibold text-[#172A35] mb-1"
+                  className="block text-sm font-semibold text-[#182E2A] mb-1"
                 >
                   سبب التسوية غير النقدية <span className="text-rose-700">*</span>
                 </label>
@@ -635,17 +635,17 @@ export function FeeAdjustmentSection({
                   value={reason}
                   onChange={(e) => setReason(e.target.value)}
                   placeholder="مثال: خصم ودي معتمد من المحامي..."
-                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-[#F3F6F8]"
+                  className="w-full px-3 py-2 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-[#F3F6F8]"
                 />
               </div>
             </div>
 
             <div
               data-testid="adj-effect-preview"
-              className="p-3 rounded-[6px] bg-[#F9FBFC] border border-[#E8EEF1] text-xs space-y-1"
+              className="p-3 rounded-[9px] bg-[#F9FBFC] border border-[#E8F2ED] text-xs space-y-1"
             >
-              <p className="font-bold text-[#172A35] flex items-center gap-1.5">
-                <IconWarning className="w-4 h-4 shrink-0 text-[#14566B]" />
+              <p className="font-bold text-[#182E2A] flex items-center gap-1.5">
+                <IconWarning className="w-4 h-4 shrink-0 text-[#15594B]" />
                 <span>
                   معاينة الأثر الدفتري (قيد غير نقدي — أثر النقدية ={' '}
                   <bdi dir="ltr">{formatEgpPiastres('0', { includeCurrency: false })}</bdi>{' '}
@@ -654,31 +654,31 @@ export function FeeAdjustmentSection({
               </p>
               {parsedAmountPiastres !== null ? (
                 adjustmentType === 'FEE_REDUCTION' ? (
-                  <p className="text-[#4D606A]">
+                  <p className="text-[#586B65]">
                     سيتم تخفيض الأتعاب المستحقة بمقدار{' '}
-                    <strong className="text-[#172A35]">
+                    <strong className="text-[#182E2A]">
                       <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
                     </strong>{' '}
                     مع بقاء إجمالي النقدية المحصلة دون أي تغيير.
                   </p>
                 ) : (
-                  <p className="text-[#4D606A]">
+                  <p className="text-[#586B65]">
                     سيتم نقل{' '}
-                    <strong className="text-[#172A35]">
+                    <strong className="text-[#182E2A]">
                       <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
                     </strong>{' '}
                     من تحصيلات الأتعاب إلى رصيد الدفعة المقدمة وإعادة فتح مديونية الأتعاب بنفس المبلغ مع بقاء إجمالي النقدية دون تغيير.
                   </p>
                 )
               ) : (
-                <p className="text-[#4D606A]">أدخل المبلغ لمعاينة الأثر الدفتري قبل الترحيل.</p>
+                <p className="text-[#586B65]">أدخل المبلغ لمعاينة الأثر الدفتري قبل الترحيل.</p>
               )}
             </div>
 
             {confirmDiscardFrozen && frozenPayload !== null && (
               <div
                 role="alert"
-                className="p-3 rounded-[6px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
+                className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
               >
                 <p className="font-bold">
                   تنبيه: قد يكون الخادم قد سجّل هذه التسوية أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
@@ -687,7 +687,7 @@ export function FeeAdjustmentSection({
                   <button
                     type="button"
                     onClick={() => setConfirmDiscardFrozen(false)}
-                    className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[6px] font-semibold min-h-[44px]"
+                    className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[9px] font-semibold min-h-[44px]"
                   >
                     الاحتفاظ بالمفتاح
                   </button>
@@ -699,7 +699,7 @@ export function FeeAdjustmentSection({
                       setErrorMessage(null);
                       setSessionExpired(false);
                     }}
-                    className="px-3 py-1.5 bg-amber-800 text-white rounded-[6px] font-bold min-h-[44px]"
+                    className="px-3 py-1.5 bg-amber-800 text-white rounded-[9px] font-bold min-h-[44px]"
                   >
                     تأكيد إلغاء المحاولة
                   </button>
@@ -713,7 +713,7 @@ export function FeeAdjustmentSection({
                   type="button"
                   disabled={isSubmitting}
                   onClick={() => setConfirmDiscardFrozen(true)}
-                  className="px-3 py-2 text-xs font-semibold text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] hover:bg-[#F9FBFC] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="px-3 py-2 text-xs font-semibold text-[#182E2A] border border-[#E1E5DF] rounded-[9px] min-h-[44px] hover:bg-[#F9FBFC] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 >
                   إلغاء المحاولة وتعديل البيانات
                 </button>
@@ -722,7 +722,7 @@ export function FeeAdjustmentSection({
                 type="submit"
                 data-testid="submit-fee-adjustment-button"
                 disabled={isSubmitting}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-bold text-white bg-[#14566B] hover:bg-[#0F4354] rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-bold text-white bg-[#15594B] hover:bg-[#0E4338] rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
               >
                 {frozenPayload ? (
                   <>

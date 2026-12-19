@@ -151,9 +151,28 @@ export interface AgendaDTO {
   truncated?: boolean;
 }
 
+export type TodayOperatingAlertKind =
+  | 'PAST_HEARINGS_UNRECORDED'
+  | 'DRAFT_DEADLINES'
+  | 'OVERDUE_DEADLINES'
+  | 'OVERDUE_TASKS'
+  | 'CONFLICT'
+  | 'FAILED_REMINDERS'
+  | 'UNREAD_REMINDERS';
+
+export interface TodayOperatingAlertItemDTO {
+  key: string;
+  kind: TodayOperatingAlertKind;
+  message: string;
+  count: number;
+  href?: string;
+  severity: 'warning' | 'danger' | 'info';
+}
+
 export interface TodayOverviewDTO {
   cairoToday: string;
   cairoTodayFormatted: string;
+  generatedAtIso?: string;
   agenda: AgendaDTO;
   operatingAlerts: {
     draftDeadlinesCount: number;
@@ -164,6 +183,7 @@ export interface TodayOverviewDTO {
     failedRemindersCount: number;
     workerStatus: WorkerHealthState;
     notes: string[];
+    alertItems?: TodayOperatingAlertItemDTO[];
     workerStatusNote: string;
   };
   weeklySummary: {

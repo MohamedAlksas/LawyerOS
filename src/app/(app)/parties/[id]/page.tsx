@@ -66,7 +66,7 @@ export default async function PartyDetailPage({ params }: PartyDetailPageProps) 
             action={
               <Link
                 href="/parties"
-                className="px-4 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] flex items-center justify-center"
+                className="px-4 py-2 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] min-h-[44px] flex items-center justify-center"
               >
                 العودة لدليل الأطراف
               </Link>

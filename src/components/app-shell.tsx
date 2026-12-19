@@ -321,7 +321,7 @@ export function AppShell({ children }: AppShellProps) {
     <>
       {viewLocked && <ConnectivityBanner />}
       {viewLocked && (
-        <main className="pointer-events-auto mx-auto max-w-xl space-y-3 p-6 text-[#172A35]" aria-live="polite" data-testid="protected-view-lock">
+        <main className="pointer-events-auto mx-auto max-w-xl space-y-3 p-6 text-[#182E2A]" aria-live="polite" data-testid="protected-view-lock">
           {sessionStatus === 'expired' ? (
             <>
               <p role="alert">انتهت الجلسة. يرجى تسجيل الدخول مرة أخرى.</p>
@@ -347,13 +347,13 @@ export function AppShell({ children }: AppShellProps) {
     <NavigationGuardProvider key={draftResetKey}>
       <div
         id="app-shell-content"
-        className="min-h-screen flex flex-col bg-[#F4F6F7] text-[#172A35] overflow-x-clip max-w-full"
+        className="min-h-screen flex flex-col bg-[#F7F8F5] text-[#182E2A] overflow-x-clip max-w-full"
       >
         {/* 1. Skip to Content Link */}
         <SkipLink />
 
         {/* 2-4. Sticky Top Bar (Accessible Header) */}
-        <div ref={topBarRef} className="sticky top-0 z-40">
+        <div ref={topBarRef} className="sticky top-0 z-40 lg:ms-[232px]">
           {!viewLocked && <ConnectivityBanner />}
           <AppHeader
             onToggleDrawer={() => {

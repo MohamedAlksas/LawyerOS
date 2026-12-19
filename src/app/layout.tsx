@@ -30,7 +30,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="ar-EG" dir="rtl">
-      <body className="min-h-screen bg-[#F4F6F7] text-[#172A35] antialiased">
+      <body className="min-h-screen bg-[#F7F8F5] text-[#182E2A] antialiased">
         <AppShell>
           {children}
         </AppShell>
