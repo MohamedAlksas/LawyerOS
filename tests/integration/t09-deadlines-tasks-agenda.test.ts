@@ -68,7 +68,11 @@ import {
   setupTestEncryptionKeys,
 } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
-import { createDedicatedTestDatabase, deleteAuditEventsForTest } from '../helpers/test-db';
+import {
+  createDedicatedTestDatabase,
+  createValidatedTestPool,
+  deleteAuditEventsForTest,
+} from '../helpers/test-db';
 
 function runPrismaMigrateDeploy(dbUrl: string, schema?: string) {
   const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
@@ -1679,4 +1683,34 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
       fs.rmSync(stageDir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('R04a — partial-startup disposable database cleanup: drops disposable _test database on simulated migration/startup failure without touching base test DB', async () => {
+    const dbName = `r04a_partial_cleanup_${crypto.randomUUID().slice(0, 8)}_test`;
+    const dedicated = await createDedicatedTestDatabase(dbName);
+    let caughtError: Error | null = null;
+
+    try {
+      throw new Error('simulated partial startup failure');
+    } catch (err) {
+      caughtError = err as Error;
+    } finally {
+      await dedicated.drop();
+    }
+
+    expect(caughtError?.message).toBe('simulated partial startup failure');
+
+    const { pool, env } = createValidatedTestPool();
+    try {
+      const baseDbName = new URL(env.TEST_DATABASE_URL!).pathname.replace(/^\//, '');
+      const res = await pool.query<{ datname: string }>(
+        'SELECT datname FROM pg_database WHERE datname = ANY($1::text[])',
+        [[dbName, baseDbName]],
+      );
+      const found = res.rows.map((r) => r.datname);
+      expect(found).not.toContain(dbName);
+      expect(found).toContain(baseDbName);
+    } finally {
+      await pool.end();
+    }
+  });
 });

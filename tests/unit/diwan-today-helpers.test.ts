@@ -1,9 +1,7 @@
 ﻿import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
-import { randomUUID } from 'node:crypto';
 import { cairoLocalToUtcMsStrict } from '../helpers/cairo-test-date';
-import { createDedicatedTestDatabase, createValidatedTestPool } from '../helpers/test-db';
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
@@ -582,38 +580,6 @@ describe('diwan-today-helpers', () => {
         date: '2027-01-01',
         minutes: 0,
       });
-    });
-  });
-
-  describe('R04a — partial-startup disposable database cleanup', () => {
-    it('drops disposable _test database on simulated migration/startup failure without touching base test DB', async () => {
-      const dbName = `r04a_partial_cleanup_${randomUUID().slice(0, 8)}_test`;
-      const dedicated = await createDedicatedTestDatabase(dbName);
-      let caughtError: Error | null = null;
-
-      try {
-        throw new Error('simulated partial startup failure');
-      } catch (err) {
-        caughtError = err as Error;
-      } finally {
-        await dedicated.drop();
-      }
-
-      expect(caughtError?.message).toBe('simulated partial startup failure');
-
-      const { pool, env } = createValidatedTestPool();
-      try {
-        const baseDbName = new URL(env.TEST_DATABASE_URL!).pathname.replace(/^\//, '');
-        const res = await pool.query<{ datname: string }>(
-          'SELECT datname FROM pg_database WHERE datname = ANY($1::text[])',
-          [[dbName, baseDbName]],
-        );
-        const found = res.rows.map((r) => r.datname);
-        expect(found).not.toContain(dbName);
-        expect(found).toContain(baseDbName);
-      } finally {
-        await pool.end();
-      }
     });
   });
 });
