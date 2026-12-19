@@ -373,25 +373,26 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
     dueAndOverdueTasks.length > 0 ||
     agenda.undatedTasks.length > 0;
 
-  const renderStaleActionContext = (id: string, testId: string) =>
+  const renderStaleActionBadge = (id: string, testId: string) =>
     isStaleDate ? (
-      <p
+      <span
         id={id}
         data-testid={testId}
-        className="w-full text-xs font-semibold text-[#A4262C] bg-[#FFF4F4] border border-[#A4262C]/30 rounded-[9px] px-2 py-1 leading-tight"
+        data-stale-action-context="true"
+        className="block w-full text-xs font-semibold text-[#A4262C] bg-[#FFF4F4] border border-[#A4262C]/30 rounded-[6px] px-[6px] py-[2px] leading-tight text-center sm:text-start"
       >
-        <IconWarning className="inline-block w-3.5 h-3.5 me-1.5 align-text-bottom shrink-0" aria-hidden="true" />
+        <IconWarning className="inline-block w-3.5 h-3.5 me-1 align-text-bottom shrink-0" aria-hidden="true" />
         <span>
           بيانات {loadedShortDate} — ليست أجندة اليوم
         </span>
-      </p>
+      </span>
     ) : null;
 
   const renderHearingRow = (h: AgendaHearingItemDTO) => (
     <article
       key={h.id}
       data-testid={`agenda-item-hearing-${h.id}`}
-      className="p-3 sm:p-5 hover:bg-[#F7F8F5]/70 transition-colors flex flex-col sm:flex-row gap-3.5 sm:gap-4"
+      className="p-[10px] sm:p-5 hover:bg-[#F7F8F5]/70 transition-colors flex flex-col sm:flex-row gap-3.5 sm:gap-4"
     >
       {/* Time Column */}
       <div className="sm:w-28 shrink-0 flex sm:flex-col items-center sm:items-start justify-between sm:justify-start gap-1 sm:pt-0.5 sm:border-e sm:border-[#E1E5DF] sm:pe-3">
@@ -476,22 +477,49 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
         )}
 
         <div className="pt-1 flex flex-wrap items-center gap-2 min-w-0 max-w-full">
-          {renderStaleActionContext(`hearing-stale-context-${h.id}`, `hearing-stale-context-${h.id}`)}
           <Link
             href={`/hearings/${h.id}/result`}
-            aria-describedby={isStaleDate ? `hearing-stale-context-${h.id}` : undefined}
-            className="min-h-[44px] px-3 py-1.5 leading-tight bg-[#15594B] hover:bg-[#0E4338] text-white rounded-[9px] text-sm font-semibold inline-flex flex-wrap items-center justify-center text-center gap-2 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
+            aria-labelledby={isStaleDate ? `hearing-result-label-${h.id}` : undefined}
+            aria-describedby={isStaleDate ? `hearing-stale-context-result-${h.id}` : undefined}
+            className={
+              isStaleDate
+                ? 'w-full sm:w-auto min-h-[44px] px-[10px] py-[6px] leading-tight bg-[#15594B] hover:bg-[#0E4338] text-white rounded-[9px] text-sm font-semibold inline-flex flex-col items-stretch sm:items-start justify-center gap-[4px] max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2'
+                : 'min-h-[44px] px-3 py-1.5 leading-tight bg-[#15594B] hover:bg-[#0E4338] text-white rounded-[9px] text-sm font-semibold inline-flex flex-wrap items-center justify-center text-center gap-2 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2'
+            }
           >
-            <IconGavel className="w-4 h-4 shrink-0" />
-            <span>تسجيل النتيجة</span>
+            <span
+              id={isStaleDate ? `hearing-result-label-${h.id}` : undefined}
+              className="inline-flex items-center justify-center gap-1.5"
+            >
+              <IconGavel className="w-4 h-4 shrink-0" />
+              <span>تسجيل النتيجة</span>
+            </span>
+            {renderStaleActionBadge(
+              `hearing-stale-context-result-${h.id}`,
+              `hearing-stale-context-result-${h.id}`
+            )}
           </Link>
           <Link
             href={`/matters/${h.matterId}`}
-            aria-describedby={isStaleDate ? `hearing-stale-context-${h.id}` : undefined}
-            className="min-h-[44px] px-3 py-1.5 leading-tight bg-white border border-[#E1E5DF] hover:bg-[#F7F8F5] text-[#182E2A] rounded-[9px] text-sm font-medium inline-flex flex-wrap items-center justify-center text-center gap-1.5 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
+            aria-labelledby={isStaleDate ? `hearing-matter-label-${h.id}` : undefined}
+            aria-describedby={isStaleDate ? `hearing-stale-context-matter-${h.id}` : undefined}
+            className={
+              isStaleDate
+                ? 'w-full sm:w-auto min-h-[44px] px-[10px] py-[6px] leading-tight bg-white border border-[#E1E5DF] hover:bg-[#F7F8F5] text-[#182E2A] rounded-[9px] text-sm font-medium inline-flex flex-col items-stretch sm:items-start justify-center gap-[4px] max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2'
+                : 'min-h-[44px] px-3 py-1.5 leading-tight bg-white border border-[#E1E5DF] hover:bg-[#F7F8F5] text-[#182E2A] rounded-[9px] text-sm font-medium inline-flex flex-wrap items-center justify-center text-center gap-1.5 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2'
+            }
           >
-            <IconFolder className="w-4 h-4 text-[#586B65] shrink-0" />
-            <span>فتح الملف</span>
+            <span
+              id={isStaleDate ? `hearing-matter-label-${h.id}` : undefined}
+              className="inline-flex items-center justify-center gap-1.5"
+            >
+              <IconFolder className="w-4 h-4 text-[#586B65] shrink-0" />
+              <span>فتح الملف</span>
+            </span>
+            {renderStaleActionBadge(
+              `hearing-stale-context-matter-${h.id}`,
+              `hearing-stale-context-matter-${h.id}`
+            )}
           </Link>
         </div>
       </div>
@@ -911,7 +939,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                   {agenda.untimedHearings.length > 0 && (
                     <div
                       data-testid="agenda-unknown-time-group"
-                      className="bg-[#F7F8F5] p-4 space-y-3"
+                      className="bg-[#F7F8F5] p-[8px] sm:p-4 space-y-2.5 sm:space-y-3"
                     >
                       <div className="flex items-center gap-2 px-1">
                         <IconClock className="w-4 h-4 text-[#805C24]" />
@@ -973,14 +1001,27 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                         </div>
                       </div>
                       <div className="flex flex-col items-stretch sm:items-end gap-1.5 shrink-0 max-w-full">
-                        {renderStaleActionContext(`deadline-stale-context-${d.id}`, `deadline-stale-context-${d.id}`)}
                         <Link
                           href={`/deadlines?review=${d.id}`}
+                          aria-labelledby={isStaleDate ? `deadline-review-label-${d.id}` : undefined}
                           aria-describedby={isStaleDate ? `deadline-stale-context-${d.id}` : undefined}
-                          className="shrink-0 min-h-[44px] px-3.5 py-2 bg-[#FFF0E8] hover:bg-[#FCE3D5] text-[#944224] text-xs font-bold rounded-[9px] inline-flex items-center justify-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#944224]"
+                          className={
+                            isStaleDate
+                              ? 'shrink-0 min-h-[44px] px-[10px] py-[6px] bg-[#FFF0E8] hover:bg-[#FCE3D5] text-[#944224] text-xs font-bold rounded-[9px] inline-flex flex-col items-stretch sm:items-start justify-center gap-[4px] max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#944224]'
+                              : 'shrink-0 min-h-[44px] px-3.5 py-2 bg-[#FFF0E8] hover:bg-[#FCE3D5] text-[#944224] text-xs font-bold rounded-[9px] inline-flex items-center justify-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#944224]'
+                          }
                         >
-                          <IconCheck className="w-4 h-4" />
-                          <span>يحتاج مراجعة</span>
+                          <span
+                            id={isStaleDate ? `deadline-review-label-${d.id}` : undefined}
+                            className="inline-flex items-center justify-center gap-1.5"
+                          >
+                            <IconCheck className="w-4 h-4" />
+                            <span>يحتاج مراجعة</span>
+                          </span>
+                          {renderStaleActionBadge(
+                            `deadline-stale-context-${d.id}`,
+                            `deadline-stale-context-${d.id}`
+                          )}
                         </Link>
                       </div>
                     </article>
@@ -1047,13 +1088,26 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                         </div>
                       </div>
                       <div className="flex flex-col items-stretch sm:items-end gap-1.5 shrink-0 max-w-full">
-                        {renderStaleActionContext(`deadline-stale-context-${d.id}`, `deadline-stale-context-${d.id}`)}
                         <Link
                           href="/deadlines"
+                          aria-labelledby={isStaleDate ? `deadline-manage-label-${d.id}` : undefined}
                           aria-describedby={isStaleDate ? `deadline-stale-context-${d.id}` : undefined}
-                          className="shrink-0 min-h-[44px] px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#E1E5DF] inline-flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                          className={
+                            isStaleDate
+                              ? 'shrink-0 min-h-[44px] px-[10px] py-[6px] bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#E1E5DF] inline-flex flex-col items-stretch sm:items-start justify-center gap-[4px] max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]'
+                              : 'shrink-0 min-h-[44px] px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#E1E5DF] inline-flex items-center justify-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]'
+                          }
                         >
-                          إدارة الموعد القانوني
+                          <span
+                            id={isStaleDate ? `deadline-manage-label-${d.id}` : undefined}
+                            className="inline-flex items-center justify-center"
+                          >
+                            إدارة الموعد القانوني
+                          </span>
+                          {renderStaleActionBadge(
+                            `deadline-stale-context-${d.id}`,
+                            `deadline-stale-context-${d.id}`
+                          )}
                         </Link>
                       </div>
                     </article>
@@ -1139,16 +1193,29 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                             </div>
                           )}
                         </div>
-                        {renderStaleActionContext(`task-stale-context-${t.id}`, `task-stale-context-${t.id}`)}
                         <button
                           type="button"
                           disabled={Boolean(completingTaskId)}
+                          aria-labelledby={isStaleDate ? `task-complete-label-${t.id}` : undefined}
                           aria-describedby={isStaleDate ? `task-stale-context-${t.id}` : undefined}
                           onClick={() => handleCompleteTask(t)}
-                          className="w-full px-3 py-2 bg-[#206452] hover:bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                          className={
+                            isStaleDate
+                              ? 'w-full px-[10px] py-[6px] bg-[#206452] hover:bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex flex-col items-stretch justify-center gap-[4px] disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]'
+                              : 'w-full px-3 py-2 bg-[#206452] hover:bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]'
+                          }
                         >
-                          <IconCheck className="w-4 h-4" />
-                          <span>{completingTaskId === t.id ? 'جارٍ التنفيذ...' : 'تمت'}</span>
+                          <span
+                            id={isStaleDate ? `task-complete-label-${t.id}` : undefined}
+                            className="inline-flex items-center justify-center gap-1.5"
+                          >
+                            <IconCheck className="w-4 h-4" />
+                            <span>{completingTaskId === t.id ? 'جارٍ التنفيذ...' : 'تمت'}</span>
+                          </span>
+                          {renderStaleActionBadge(
+                            `task-stale-context-${t.id}`,
+                            `task-stale-context-${t.id}`
+                          )}
                         </button>
                       </article>
                     ))}
@@ -1182,16 +1249,29 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                               )}
                             </p>
                           </div>
-                          {renderStaleActionContext(`task-stale-context-${t.id}`, `task-stale-context-${t.id}`)}
                           <button
                             type="button"
                             disabled={Boolean(completingTaskId)}
+                            aria-labelledby={isStaleDate ? `task-complete-label-${t.id}` : undefined}
                             aria-describedby={isStaleDate ? `task-stale-context-${t.id}` : undefined}
                             onClick={() => handleCompleteTask(t)}
-                            className="w-full px-3 py-2 bg-[#206452] hover:bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                            className={
+                              isStaleDate
+                                ? 'w-full px-[10px] py-[6px] bg-[#206452] hover:bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex flex-col items-stretch justify-center gap-[4px] disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]'
+                                : 'w-full px-3 py-2 bg-[#206452] hover:bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex items-center justify-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]'
+                            }
                           >
-                            <IconCheck className="w-4 h-4" />
-                            <span>{completingTaskId === t.id ? 'جارٍ التنفيذ...' : 'تمت'}</span>
+                            <span
+                              id={isStaleDate ? `task-complete-label-${t.id}` : undefined}
+                              className="inline-flex items-center justify-center gap-1.5"
+                            >
+                              <IconCheck className="w-4 h-4" />
+                              <span>{completingTaskId === t.id ? 'جارٍ التنفيذ...' : 'تمت'}</span>
+                            </span>
+                            {renderStaleActionBadge(
+                              `task-stale-context-${t.id}`,
+                              `task-stale-context-${t.id}`
+                            )}
                           </button>
                         </div>
                       ))}

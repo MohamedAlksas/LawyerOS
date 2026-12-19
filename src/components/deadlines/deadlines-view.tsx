@@ -6,12 +6,18 @@ import React, { Suspense, useState, useRef, useCallback, useEffect, useLayoutEff
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createDeadlineAction,
+  getDeadlineAction,
   updateDeadlineDraftAction,
   confirmDeadlineAction,
   changeDeadlineDateAction,
   completeDeadlineAction,
   cancelDeadlineAction,
 } from '@/modules/scheduling/deadline-actions';
+import {
+  type EditableDeadlineDraft,
+  revalidateCreateDraft,
+  revalidateReviewDraft,
+} from './deadline-draft-revalidation';
 import type {
   ActionResult,
   ChangeDeadlineDateInput,
@@ -85,21 +91,21 @@ type PendingChangeDateOp = ChangeDeadlineDateInput;
 type PendingCompleteOp = CompleteDeadlineInput;
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
-const EDITABLE_DRAFT_TTL_MS = 15 * 60_000;
 
-type EditableDeadlineDraft = {
-  deadlineId: string | null;
-  tab: DeadlineTab;
-  title: string;
-  matterId: string;
-  proceedingId: string;
-  dueDate: string;
-  dueTime: string;
-  source: string;
-  basisNotes: string;
-  sourceDocumentId: string;
-  savedAt: number;
-};
+function buildReviewConflictMessage(
+  reason: 'version_mismatch' | 'missing_base_version' | 'not_editable',
+  serverRecord: DeadlineDTO | null,
+  baseVersion: number | null
+): string {
+  if (reason === 'not_editable') {
+    const statusLabel = serverRecord ? DEADLINE_STATUS_LABELS[serverRecord.status] : 'غير متاح';
+    return `تم تعديل هذا الموعد أو تغيّرت حالته على الخادم (${statusLabel}) ولم يعد قابلاً للتعديل كمسودة. يمكنك مراجعة تعديلاتك المحلية المحفوظة مؤقتاً ثم تحديث البيانات وإغلاق النافذة.`;
+  }
+  if (reason === 'missing_base_version') {
+    return 'تعذر التحقق من رقم النسخة الأساسية للمسودة المحفوظة محلياً. يرجى تحميل أحدث نسخة من الخادم ومراجعتها قبل الحفظ.';
+  }
+  return `تم تعديل البيانات من شاشة أخرى. النسخة الحالية على الخادم (${serverRecord?.version ?? 'غير معروفة'}) تختلف عن النسخة التي بدأت تعديلها (${baseVersion ?? 'غير معروفة'}). يرجى تحميل أحدث نسخة ومراجعتها قبل الحفظ.`;
+}
 
 function computeFallbackDeadlineCounts(list: DeadlineDTO[]): DeadlineTabCountsDTO {
   return {
@@ -208,73 +214,14 @@ export function DeadlinesView({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const initialReviewTarget = initialReviewDeadlineId
-    ? initialDeadlines.find((d) => d.id === initialReviewDeadlineId && d.status === 'DRAFT') ??
-      (initialReviewDeadline &&
-      initialReviewDeadline.id === initialReviewDeadlineId &&
-      initialReviewDeadline.status === 'DRAFT'
+  const initialReviewRecord = initialReviewDeadlineId
+    ? initialDeadlines.find((d) => d.id === initialReviewDeadlineId) ??
+      (initialReviewDeadline && initialReviewDeadline.id === initialReviewDeadlineId
         ? initialReviewDeadline
         : null)
     : null;
-
-  const revalidateEditableDraft = useCallback(
-    (
-      draft: EditableDeadlineDraft | undefined,
-      opts: { tab: DeadlineTab; deadline?: DeadlineDTO | null }
-    ): EditableDeadlineDraft | null => {
-      if (!draft || typeof draft.savedAt !== 'number' || !Number.isFinite(draft.savedAt)) {
-        return null;
-      }
-      if (Date.now() - draft.savedAt >= EDITABLE_DRAFT_TTL_MS) {
-        return null;
-      }
-      if (opts.deadline) {
-        if (draft.deadlineId !== opts.deadline.id) return null;
-        const validMatterId = opts.deadline.matterId;
-        const proceedings = lockedMatterId
-          ? (lockedMatterProceedings ?? [])
-          : (selectableMatters.find((m) => m.id === validMatterId)?.proceedings ?? []);
-        const validProceedingId =
-          draft.proceedingId && proceedings.some((p) => p.id === draft.proceedingId)
-            ? draft.proceedingId
-            : '';
-        const validSourceDocumentId = canReadDocuments && validMatterId ? draft.sourceDocumentId : '';
-        return {
-          ...draft,
-          matterId: validMatterId,
-          proceedingId: validProceedingId,
-          sourceDocumentId: validSourceDocumentId,
-        };
-      }
-
-      if (draft.deadlineId !== null || draft.tab !== opts.tab) {
-        return null;
-      }
-      const validMatterId = lockedMatterId
-        ? lockedMatterId
-        : selectableMatters.some((m) => m.id === draft.matterId)
-        ? draft.matterId
-        : '';
-      const proceedings = lockedMatterId
-        ? (lockedMatterProceedings ?? [])
-        : validMatterId
-        ? (selectableMatters.find((m) => m.id === validMatterId)?.proceedings ?? [])
-        : [];
-      const validProceedingId =
-        validMatterId && draft.proceedingId && proceedings.some((p) => p.id === draft.proceedingId)
-          ? draft.proceedingId
-          : '';
-      const validSourceDocumentId =
-        canReadDocuments && validMatterId ? draft.sourceDocumentId : '';
-      return {
-        ...draft,
-        matterId: validMatterId,
-        proceedingId: validProceedingId,
-        sourceDocumentId: validSourceDocumentId,
-      };
-    },
-    [lockedMatterId, lockedMatterProceedings, selectableMatters, canReadDocuments]
-  );
+  const initialReviewTarget =
+    initialReviewRecord && initialReviewRecord.status === 'DRAFT' ? initialReviewRecord : null;
 
   const restoredDraftOp = draftModalDraft.restored;
   const restoredTargetId =
@@ -285,24 +232,48 @@ export function DeadlinesView({
       : restoredDraftOp?.kind === 'updateAndConfirm'
       ? restoredDraftOp.updatePayload.deadlineId
       : undefined;
+  const initialRevalidatedReview =
+    !restoredDraftOp && !isReadOnly && initialReviewDeadlineId
+      ? revalidateReviewDraft(editableReviewDraft.restored, {
+          targetDeadline: initialReviewRecord,
+          expectedDeadlineId: initialReviewDeadlineId,
+          lockedMatterId,
+          lockedMatterProceedings,
+          selectableMatters,
+          canReadDocuments,
+          isReadOnly,
+        })
+      : ({ status: 'none' } as const);
+  const initialReviewConflict =
+    initialRevalidatedReview.status === 'conflict' ? initialRevalidatedReview : null;
+  const initialMatchedReview =
+    initialRevalidatedReview.status === 'matched' ? initialRevalidatedReview : null;
   const initialDraftTarget = restoredTargetId
     ? initialDeadlines.find((d) => d.id === restoredTargetId) ?? null
     : restoredDraftOp
     ? null
+    : initialReviewConflict
+    ? (initialReviewRecord?.status === 'DRAFT' ? initialReviewRecord : null)
     : initialReviewTarget;
   const initialDraftMissing = Boolean(restoredTargetId && !initialDraftTarget);
   const restoredEditableCreate =
-    !restoredDraftOp && !lockedMatterId && !isReadOnly && initialCreateOpen && !initialReviewTarget
-      ? revalidateEditableDraft(editableCreateDraft.restored, { tab: initialTab })
-      : null;
-  const restoredEditableReview =
-    !restoredDraftOp && initialReviewTarget
-      ? revalidateEditableDraft(editableReviewDraft.restored, {
+    !restoredDraftOp &&
+    !lockedMatterId &&
+    !isReadOnly &&
+    !initialReviewDeadlineId &&
+    initialCreateOpen &&
+    !initialReviewTarget
+      ? revalidateCreateDraft(editableCreateDraft.restored, {
           tab: initialTab,
-          deadline: initialReviewTarget,
+          lockedMatterId,
+          lockedMatterProceedings,
+          selectableMatters,
+          canReadDocuments,
+          isReadOnly,
         })
       : null;
-  const initialEditableDraft = restoredEditableReview ?? restoredEditableCreate;
+  const initialEditableDraft =
+    initialMatchedReview?.draft ?? initialReviewConflict?.draft ?? restoredEditableCreate;
 
   // Draft / Confirm Modal State
   const [isDraftModalOpen, setIsDraftModalOpen] = useState(
@@ -311,7 +282,8 @@ export function DeadlinesView({
       : Boolean(
           restoredDraftOp ||
             initialReviewTarget ||
-            (!lockedMatterId && !isReadOnly && Boolean(initialCreateOpen))
+            initialReviewConflict ||
+            (!lockedMatterId && !isReadOnly && !initialReviewDeadlineId && Boolean(initialCreateOpen))
         )
   );
   const [editingDeadline, setEditingDeadline] = useState<DeadlineDTO | null>(
@@ -451,7 +423,42 @@ export function DeadlinesView({
       ? 'تعذر تأكيد العملية السابقة على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
       : null
   );
-  const [draftConflictError, setDraftConflictError] = useState<string | null>(null);
+  const [draftConflictError, setDraftConflictError] = useState<string | null>(
+    initialReviewConflict
+      ? buildReviewConflictMessage(
+          initialReviewConflict.reason,
+          initialReviewRecord,
+          initialReviewConflict.baseVersion
+        )
+      : null
+  );
+  const [draftBaseVersion, setDraftBaseVersion] = useState<number | null>(() => {
+    if (initialDraftMissing) return null;
+    if (restoredDraftOp) {
+      if (restoredDraftOp.kind === 'updateDraft' || restoredDraftOp.kind === 'confirm') {
+        return restoredDraftOp.payload.expectedVersion;
+      }
+      if (restoredDraftOp.kind === 'updateAndConfirm') {
+        return restoredDraftOp.updatePayload.expectedVersion;
+      }
+      return null;
+    }
+    if (initialMatchedReview) return initialMatchedReview.baseVersion;
+    if (initialReviewConflict) return initialReviewConflict.baseVersion;
+    return initialDraftTarget?.version ?? null;
+  });
+  const [staleConflictReason, setStaleConflictReason] = useState<
+    'version_mismatch' | 'missing_base_version' | 'not_editable' | null
+  >(initialReviewConflict?.reason ?? null);
+  const [staleConflictServerSnapshot, setStaleConflictServerSnapshot] = useState<DeadlineDTO | null>(
+    initialReviewConflict ? initialReviewRecord : null
+  );
+  const [preservedLocalDraft, setPreservedLocalDraft] = useState<EditableDeadlineDraft | null>(
+    initialReviewConflict ? initialReviewConflict.draft : null
+  );
+  const [reconciliationReferenceDraft, setReconciliationReferenceDraft] =
+    useState<EditableDeadlineDraft | null>(null);
+  const conflictPrimaryActionRef = useRef<HTMLButtonElement>(null);
   const [draftFieldErrors, setDraftFieldErrors] = useState<Record<string, string>>({});
   const pendingDraftOpRef = useRef<PendingDeadlineDraftOp | undefined>(
     initialDraftMissing ? undefined : draftModalDraft.restored
@@ -647,7 +654,7 @@ export function DeadlinesView({
 
   const closeDraftModal = useCallback(() => {
     if (isSubmittingDraftModal) return;
-    if (editingDeadline) {
+    if (editingDeadline || staleConflictReason) {
       editableReviewDraft.clear();
     } else {
       editableCreateDraft.clear();
@@ -655,6 +662,11 @@ export function DeadlinesView({
     setIsDraftModalOpen(false);
     if (!pendingDraftOpRef.current) {
       setEditingDeadline(null);
+      setDraftBaseVersion(null);
+      setStaleConflictReason(null);
+      setStaleConflictServerSnapshot(null);
+      setPreservedLocalDraft(null);
+      setReconciliationReferenceDraft(null);
       setTitle('');
       setMatterId(lockedMatterId ?? '');
       setProceedingId('');
@@ -669,7 +681,27 @@ export function DeadlinesView({
     setDraftConflictError(null);
     setDraftFieldErrors({});
     clearCreateQueryParam();
-  }, [isSubmittingDraftModal, editingDeadline, editableCreateDraft, editableReviewDraft, lockedMatterId, clearCreateQueryParam]);
+  }, [
+    isSubmittingDraftModal,
+    editingDeadline,
+    staleConflictReason,
+    editableCreateDraft,
+    editableReviewDraft,
+    lockedMatterId,
+    clearCreateQueryParam,
+    setIsDraftModalOpen,
+    setEditingDeadline,
+    setTitle,
+    setMatterId,
+    setProceedingId,
+    setDueDate,
+    setDueTime,
+    setSource,
+    setBasisNotes,
+    setSourceDocumentId,
+    setLawyerReviewed,
+    setDraftFormError,
+  ]);
 
   const closeChangeDateModal = useCallback(() => {
     if (isSubmittingDateChange) return;
@@ -809,7 +841,13 @@ export function DeadlinesView({
         }
       }
     },
-    [lockedMatterId, syncDeadlinesUrl]
+    [
+      lockedMatterId,
+      syncDeadlinesUrl,
+      setFetchedDocsByMatter,
+      setDocsLoadErrorByMatter,
+      setDocsFetchNonce,
+    ]
   );
 
   useEffect(() => {
@@ -844,26 +882,40 @@ export function DeadlinesView({
   };
 
   useEffect(() => {
+    if (isReadOnly) {
+      editableCreateDraft.clear();
+      editableReviewDraft.clear();
+    }
     if (initialDraftMissing) draftModalDraft.clear();
     if (initialChangeDateMissing) changeDateDraft.clear();
     if (initialCompleteMissing) completeDraft.clear();
     if (!restoredDraftOp && initialCreateOpen && !initialReviewTarget && editableCreateDraft.restored && !restoredEditableCreate) {
       editableCreateDraft.clear();
     }
-    if (!restoredDraftOp && initialReviewTarget && editableReviewDraft.restored && !restoredEditableReview) {
+    if (
+      !restoredDraftOp &&
+      initialReviewDeadlineId &&
+      initialRevalidatedReview.status === 'none' &&
+      editableReviewDraft.restored
+    ) {
       editableReviewDraft.clear();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useIsomorphicLayoutEffect(() => {
-    if (!isDraftModalOpen || pendingDraftOpRef.current || !editableCreateDraft.isCurrent()) {
+    if (isReadOnly || !isDraftModalOpen || pendingDraftOpRef.current || !editableCreateDraft.isCurrent()) {
+      return;
+    }
+    if (staleConflictReason && preservedLocalDraft) {
+      editableReviewDraft.keep(preservedLocalDraft);
       return;
     }
     if (!editingDeadline) {
       if (isDraftModalDirty) {
         editableCreateDraft.keep({
           deadlineId: null,
+          baseVersion: null,
           tab: activeTab,
           title,
           matterId,
@@ -883,6 +935,7 @@ export function DeadlinesView({
     if (isDraftModalDirty) {
       editableReviewDraft.keep({
         deadlineId: editingDeadline.id,
+        baseVersion: draftBaseVersion,
         tab: activeTab,
         title,
         matterId: editingDeadline.matterId,
@@ -898,8 +951,12 @@ export function DeadlinesView({
       editableReviewDraft.clear();
     }
   }, [
+    isReadOnly,
     isDraftModalOpen,
     editingDeadline,
+    draftBaseVersion,
+    staleConflictReason,
+    preservedLocalDraft,
     isDraftModalDirty,
     activeTab,
     title,
@@ -1085,6 +1142,11 @@ export function DeadlinesView({
       return;
     }
     setEditingDeadline(null);
+    setDraftBaseVersion(null);
+    setStaleConflictReason(null);
+    setStaleConflictServerSnapshot(null);
+    setPreservedLocalDraft(null);
+    setReconciliationReferenceDraft(null);
     pendingDraftOpRef.current = undefined;
     draftModalDraft.clear();
     setIsFrozenDraftRetry(false);
@@ -1095,8 +1157,13 @@ export function DeadlinesView({
     setDraftFieldErrors({});
 
     if (options?.restoreEditable) {
-      const restored = revalidateEditableDraft(editableCreateDraft.read(), {
+      const restored = revalidateCreateDraft(editableCreateDraft.read(), {
         tab: activeTabRef.current,
+        lockedMatterId,
+        lockedMatterProceedings,
+        selectableMatters,
+        canReadDocuments,
+        isReadOnly,
       });
       if (restored) {
         setTitle(restored.title);
@@ -1167,6 +1234,7 @@ export function DeadlinesView({
       isDraftModalOpen,
       isSubmittingDraftModal,
       isFrozenDraftRetry,
+      setIsDraftModalOpen,
     ]
   );
 
@@ -1227,6 +1295,15 @@ export function DeadlinesView({
           : deadline.sourceDocumentId ?? ''
       );
       setLawyerReviewed(pending.kind === 'confirm' || pending.kind === 'updateAndConfirm');
+      setDraftBaseVersion(
+        pending.kind === 'updateAndConfirm'
+          ? pending.updatePayload.expectedVersion
+          : pending.payload.expectedVersion
+      );
+      setStaleConflictReason(null);
+      setStaleConflictServerSnapshot(null);
+      setPreservedLocalDraft(null);
+      setReconciliationReferenceDraft(null);
       setIsFrozenDraftRetry(true);
       setFrozenDraftKind(pending.kind);
       setDraftConflictError(null);
@@ -1242,16 +1319,64 @@ export function DeadlinesView({
     setFrozenDraftKind(null);
     setDraftSessionExpired(false);
     setDraftFormError(null);
-    setDraftConflictError(null);
     setDraftFieldErrors({});
-    setTitle(deadline.title);
-    setMatterId(deadline.matterId);
-    setProceedingId(deadline.proceedingId ?? '');
-    setDueDate(deadline.dueDate ?? '');
-    setDueTime(deadline.dueTime ?? '');
-    setSource(deadline.source ?? '');
-    setBasisNotes(deadline.basisNotes ?? '');
-    setSourceDocumentId(deadline.sourceDocumentId ?? '');
+    setReconciliationReferenceDraft(null);
+
+    const revalidated = revalidateReviewDraft(editableReviewDraft.read(), {
+      targetDeadline: deadline,
+      expectedDeadlineId: deadline.id,
+      lockedMatterId,
+      lockedMatterProceedings,
+      selectableMatters,
+      canReadDocuments,
+      isReadOnly,
+    });
+
+    if (revalidated.status === 'matched') {
+      setDraftBaseVersion(revalidated.baseVersion);
+      setStaleConflictReason(null);
+      setStaleConflictServerSnapshot(null);
+      setPreservedLocalDraft(null);
+      setDraftConflictError(null);
+      setTitle(revalidated.draft.title);
+      setMatterId(revalidated.draft.matterId);
+      setProceedingId(revalidated.draft.proceedingId);
+      setDueDate(revalidated.draft.dueDate);
+      setDueTime(revalidated.draft.dueTime);
+      setSource(revalidated.draft.source);
+      setBasisNotes(revalidated.draft.basisNotes);
+      setSourceDocumentId(revalidated.draft.sourceDocumentId);
+    } else if (revalidated.status === 'conflict') {
+      setDraftBaseVersion(revalidated.baseVersion);
+      setStaleConflictReason(revalidated.reason);
+      setStaleConflictServerSnapshot(deadline);
+      setPreservedLocalDraft(revalidated.draft);
+      setDraftConflictError(
+        buildReviewConflictMessage(revalidated.reason, deadline, revalidated.baseVersion)
+      );
+      setTitle(revalidated.draft.title);
+      setMatterId(revalidated.draft.matterId);
+      setProceedingId(revalidated.draft.proceedingId);
+      setDueDate(revalidated.draft.dueDate);
+      setDueTime(revalidated.draft.dueTime);
+      setSource(revalidated.draft.source);
+      setBasisNotes(revalidated.draft.basisNotes);
+      setSourceDocumentId(revalidated.draft.sourceDocumentId);
+    } else {
+      setDraftBaseVersion(deadline.version);
+      setStaleConflictReason(null);
+      setStaleConflictServerSnapshot(null);
+      setPreservedLocalDraft(null);
+      setDraftConflictError(null);
+      setTitle(deadline.title);
+      setMatterId(deadline.matterId);
+      setProceedingId(deadline.proceedingId ?? '');
+      setDueDate(deadline.dueDate ?? '');
+      setDueTime(deadline.dueTime ?? '');
+      setSource(deadline.source ?? '');
+      setBasisNotes(deadline.basisNotes ?? '');
+      setSourceDocumentId(deadline.sourceDocumentId ?? '');
+    }
     setLawyerReviewed(false);
     setIsDraftModalOpen(true);
   };
@@ -1405,11 +1530,54 @@ export function DeadlinesView({
           draftModalDraft.clear();
         }
         if (res.code === 'CONCURRENCY_CONFLICT') {
-          setDraftConflictError(
-            createdDraftDuringCombined
-              ? 'تم حفظ الموعد كمسودة، لكن تعذر اعتماده بسبب تعارض متزامن. يرجى تحديث القائمة ومراجعة أحدث نسخة.'
-              : 'تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل الحفظ.'
-          );
+          setLawyerReviewed(false);
+          if (!createdDraftDuringCombined && editingDeadline) {
+            const localSnapshot: EditableDeadlineDraft = {
+              deadlineId: editingDeadline.id,
+              baseVersion: draftBaseVersion,
+              tab: activeTabRef.current,
+              title,
+              matterId: editingDeadline.matterId,
+              proceedingId,
+              dueDate,
+              dueTime,
+              source,
+              basisNotes,
+              sourceDocumentId,
+              savedAt: Date.now(),
+            };
+            setPreservedLocalDraft(localSnapshot);
+            setReconciliationReferenceDraft(null);
+            editableReviewDraft.keep(localSnapshot);
+            const latestRes = await getDeadlineAction(editingDeadline.id);
+            if (latestRes.success && latestRes.data.status === 'DRAFT') {
+              setStaleConflictServerSnapshot(latestRes.data);
+              setEditingDeadline(latestRes.data);
+              upsertDeadline(latestRes.data);
+              setStaleConflictReason('version_mismatch');
+              setDraftConflictError(
+                buildReviewConflictMessage('version_mismatch', latestRes.data, draftBaseVersion)
+              );
+            } else {
+              const serverSnap = latestRes.success ? latestRes.data : null;
+              setStaleConflictServerSnapshot(serverSnap);
+              if (serverSnap) {
+                setEditingDeadline(serverSnap);
+                upsertDeadline(serverSnap);
+              }
+              setStaleConflictReason('not_editable');
+              setDraftConflictError(
+                buildReviewConflictMessage('not_editable', serverSnap, draftBaseVersion)
+              );
+            }
+            requestAnimationFrame(() => conflictPrimaryActionRef.current?.focus());
+          } else {
+            setDraftConflictError(
+              createdDraftDuringCombined
+                ? 'تم حفظ الموعد كمسودة، لكن تعذر اعتماده بسبب تعارض متزامن. يرجى تحديث القائمة ومراجعة أحدث نسخة.'
+                : 'تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل الحفظ.'
+            );
+          }
         } else {
           const baseErr = res.error || 'تعذر تنفيذ العملية.';
           setDraftFormError(
@@ -1446,6 +1614,11 @@ export function DeadlinesView({
       setDraftSessionExpired(false);
       setIsDraftModalOpen(false);
       setEditingDeadline(null);
+      setDraftBaseVersion(null);
+      setStaleConflictReason(null);
+      setStaleConflictServerSnapshot(null);
+      setPreservedLocalDraft(null);
+      setReconciliationReferenceDraft(null);
       setTitle('');
       setMatterId(lockedMatterId ?? '');
       setProceedingId('');
@@ -1475,12 +1648,63 @@ export function DeadlinesView({
     }
   };
 
+  const handleLoadLatestForReconciliation = () => {
+    const latest = staleConflictServerSnapshot ?? editingDeadline;
+    if (!latest || latest.status !== 'DRAFT') return;
+    const priorLocal = preservedLocalDraft;
+    setEditingDeadline(latest);
+    setDraftBaseVersion(latest.version);
+    setTitle(latest.title);
+    setMatterId(latest.matterId);
+    setProceedingId(latest.proceedingId ?? '');
+    setDueDate(latest.dueDate ?? '');
+    setDueTime(latest.dueTime ?? '');
+    setSource(latest.source ?? '');
+    setBasisNotes(latest.basisNotes ?? '');
+    setSourceDocumentId(latest.sourceDocumentId ?? '');
+    setLawyerReviewed(false);
+    setStaleConflictReason(null);
+    setStaleConflictServerSnapshot(null);
+    setDraftConflictError(null);
+    setDraftFormError(null);
+    setDraftFieldErrors({});
+    setPreservedLocalDraft(null);
+    setReconciliationReferenceDraft(priorLocal);
+    editableReviewDraft.clear();
+    requestAnimationFrame(() => titleInputRef.current?.focus());
+  };
+
   const handleSaveDraft = async () => {
     if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
     setDraftFormError(null);
+    setDraftFieldErrors({});
+
+    if (editingDeadline || staleConflictReason !== null) {
+      if (
+        staleConflictReason !== null ||
+        !editingDeadline ||
+        editingDeadline.status !== 'DRAFT' ||
+        draftBaseVersion === null ||
+        !Number.isInteger(draftBaseVersion) ||
+        draftBaseVersion !== editingDeadline.version
+      ) {
+        setLawyerReviewed(false);
+        setDraftConflictError(
+          (prev) =>
+            prev ??
+            buildReviewConflictMessage(
+              staleConflictReason ?? 'version_mismatch',
+              staleConflictServerSnapshot ?? editingDeadline,
+              draftBaseVersion
+            )
+        );
+        requestAnimationFrame(() => conflictPrimaryActionRef.current?.focus());
+        return;
+      }
+    }
+
     setDraftConflictError(null);
     setDraftSessionExpired(false);
-    setDraftFieldErrors({});
 
     if (pendingDraftOpRef.current) {
       await executePendingDraftOp(pendingDraftOpRef.current);
@@ -1516,7 +1740,7 @@ export function DeadlinesView({
           kind: 'updateDraft',
           payload: {
             deadlineId: editingDeadline.id,
-            expectedVersion: editingDeadline.version,
+            expectedVersion: draftBaseVersion!,
             proceedingId: proceedingId ? proceedingId : null,
             title: trimmedTitle,
             dueDate: trimmedDate || null,
@@ -1551,9 +1775,34 @@ export function DeadlinesView({
   const handleConfirmDeadline = async () => {
     if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
     setDraftFormError(null);
+    setDraftFieldErrors({});
+
+    if (editingDeadline || staleConflictReason !== null) {
+      if (
+        staleConflictReason !== null ||
+        !editingDeadline ||
+        editingDeadline.status !== 'DRAFT' ||
+        draftBaseVersion === null ||
+        !Number.isInteger(draftBaseVersion) ||
+        draftBaseVersion !== editingDeadline.version
+      ) {
+        setLawyerReviewed(false);
+        setDraftConflictError(
+          (prev) =>
+            prev ??
+            buildReviewConflictMessage(
+              staleConflictReason ?? 'version_mismatch',
+              staleConflictServerSnapshot ?? editingDeadline,
+              draftBaseVersion
+            )
+        );
+        requestAnimationFrame(() => conflictPrimaryActionRef.current?.focus());
+        return;
+      }
+    }
+
     setDraftConflictError(null);
     setDraftSessionExpired(false);
-    setDraftFieldErrors({});
 
     if (pendingDraftOpRef.current) {
       await executePendingDraftOp(pendingDraftOpRef.current);
@@ -1629,7 +1878,7 @@ export function DeadlinesView({
         kind: 'updateAndConfirm',
         updatePayload: {
           deadlineId: editingDeadline.id,
-          expectedVersion: editingDeadline.version,
+          expectedVersion: draftBaseVersion!,
           title: trimmedTitle,
           proceedingId: proceedingId ? proceedingId : null,
           ...(canReadDocuments ? { sourceDocumentId: sourceDocumentId || null } : {}),
@@ -1652,7 +1901,7 @@ export function DeadlinesView({
         kind: 'confirm',
         payload: {
           deadlineId: editingDeadline.id,
-          expectedVersion: editingDeadline.version,
+          expectedVersion: draftBaseVersion!,
           dueDate: trimmedDate,
           dueTime: trimmedTime || null,
           source: trimmedSource,
@@ -2227,6 +2476,18 @@ export function DeadlinesView({
     </article>
   );
 
+  const hasStaleReviewConflict = Boolean(
+    staleConflictReason ||
+      (editingDeadline &&
+        (draftBaseVersion === null ||
+          draftBaseVersion !== editingDeadline.version ||
+          editingDeadline.status !== 'DRAFT'))
+  );
+  const conflictServerRecord = staleConflictServerSnapshot ?? editingDeadline;
+  const canLoadLatestDraft = conflictServerRecord?.status === 'DRAFT';
+  const isDraftFieldsDisabled =
+    isSubmittingDraftModal || isFrozenDraftRetry || hasStaleReviewConflict;
+
   return (
     <div className="space-y-6" data-testid="deadlines-view">
       {/* Stitch S08b Header Card */}
@@ -2585,7 +2846,7 @@ export function DeadlinesView({
         isSubmitting={isSubmittingDraftModal}
         hasPending={isFrozenDraftRetry}
         ariaLabelledBy="deadline-modal-title"
-        initialFocusRef={titleInputRef}
+        initialFocusRef={hasStaleReviewConflict ? conflictPrimaryActionRef : titleInputRef}
         returnFocusRef={newDeadlineButtonRef}
         contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-xl p-6 space-y-4 text-right"
       >
@@ -2621,23 +2882,171 @@ export function DeadlinesView({
                 </div>
               )}
 
-              {draftConflictError && (
+              {(hasStaleReviewConflict || draftConflictError) && (
                 <div
                   role="alert"
                   data-testid="deadline-conflict-banner"
-                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-3"
                 >
-                  <span>{draftConflictError}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      closeDraftModal();
-                      void refreshDeadlines();
-                    }}
-                    className="px-3 py-2 bg-[#15594B] text-white font-bold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-                  >
-                    تحديث البيانات
-                  </button>
+                  <p className="font-bold">
+                    {draftConflictError ??
+                      buildReviewConflictMessage(
+                        staleConflictReason ?? 'version_mismatch',
+                        conflictServerRecord,
+                        draftBaseVersion
+                      )}
+                  </p>
+
+                  {hasStaleReviewConflict && (
+                    <>
+                      <div
+                        data-testid="deadline-conflict-comparison"
+                        className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs"
+                      >
+                        <div className="p-2.5 bg-white border border-amber-200 rounded-[9px] space-y-1 text-[#182E2A]">
+                          <p className="font-bold text-[#15594B]">
+                            أحدث نسخة محفوظة على الخادم
+                          </p>
+                          {conflictServerRecord ? (
+                            <>
+                              <p>
+                                النسخة: <bdi dir="ltr">{conflictServerRecord.version}</bdi> — الحالة:{' '}
+                                {DEADLINE_STATUS_LABELS[conflictServerRecord.status]}
+                              </p>
+                              <p className="[overflow-wrap:anywhere]">
+                                <strong>العنوان:</strong> {conflictServerRecord.title}
+                              </p>
+                              <p>
+                                <strong>التاريخ:</strong>{' '}
+                                {conflictServerRecord.dueDate ? (
+                                  <bdi dir="ltr">{conflictServerRecord.dueDate}</bdi>
+                                ) : (
+                                  'غير محدد'
+                                )}
+                                {conflictServerRecord.dueTime ? (
+                                  <>
+                                    {' '}
+                                    (<bdi dir="ltr">{conflictServerRecord.dueTime}</bdi>)
+                                  </>
+                                ) : null}
+                              </p>
+                              {conflictServerRecord.source && (
+                                <p className="[overflow-wrap:anywhere]">
+                                  <strong>المصدر:</strong> {conflictServerRecord.source}
+                                </p>
+                              )}
+                              {conflictServerRecord.basisNotes && (
+                                <p className="[overflow-wrap:anywhere]">
+                                  <strong>سند الاحتساب:</strong> {conflictServerRecord.basisNotes}
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <p className="text-[#586B65]">السجل غير متاح على الخادم.</p>
+                          )}
+                        </div>
+
+                        <div className="p-2.5 bg-white border border-amber-200 rounded-[9px] space-y-1 text-[#182E2A]">
+                          <p className="font-bold text-[#805C24]">
+                            تعديلاتك المحلية المحفوظة مؤقتاً
+                          </p>
+                          <p className="[overflow-wrap:anywhere]">
+                            <strong>العنوان:</strong> {(preservedLocalDraft?.title ?? title) || '—'}
+                          </p>
+                          <p>
+                            <strong>التاريخ:</strong>{' '}
+                            {(preservedLocalDraft?.dueDate ?? dueDate) ? (
+                              <bdi dir="ltr">{preservedLocalDraft?.dueDate ?? dueDate}</bdi>
+                            ) : (
+                              'غير محدد'
+                            )}
+                          </p>
+                          <p className="[overflow-wrap:anywhere]">
+                            <strong>سند الاحتساب:</strong>{' '}
+                            {(preservedLocalDraft?.basisNotes ?? basisNotes) || '—'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canLoadLatestDraft && (
+                          <button
+                            ref={conflictPrimaryActionRef}
+                            type="button"
+                            data-testid="deadline-conflict-load-latest-button"
+                            onClick={handleLoadLatestForReconciliation}
+                            className="px-3 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                          >
+                            تحميل أحدث نسخة للمتابعة
+                          </button>
+                        )}
+                        <button
+                          ref={!canLoadLatestDraft ? conflictPrimaryActionRef : undefined}
+                          type="button"
+                          data-testid="deadline-conflict-refresh-close-button"
+                          onClick={() => {
+                            closeDraftModal();
+                            void refreshDeadlines();
+                          }}
+                          className="px-3 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] font-bold rounded-[9px] border border-amber-300 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                        >
+                          تحديث البيانات وإغلاق
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {!hasStaleReviewConflict && reconciliationReferenceDraft && (
+                <div
+                  data-testid="deadline-preserved-local-draft"
+                  className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] text-xs text-[#182E2A] space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-bold text-[#15594B]">
+                      مرجع تعديلاتك المحلية السابقة (غير مدموج تلقائياً)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setReconciliationReferenceDraft(null)}
+                      className="px-2 py-1 text-xs font-semibold text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[36px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                    >
+                      إخفاء
+                    </button>
+                  </div>
+                  {reconciliationReferenceDraft.title !== title && (
+                    <p className="[overflow-wrap:anywhere]">
+                      <strong>العنوان السابق:</strong> {reconciliationReferenceDraft.title || '—'}
+                    </p>
+                  )}
+                  {reconciliationReferenceDraft.dueDate !== dueDate && (
+                    <p>
+                      <strong>التاريخ السابق:</strong>{' '}
+                      {reconciliationReferenceDraft.dueDate ? (
+                        <bdi dir="ltr">{reconciliationReferenceDraft.dueDate}</bdi>
+                      ) : (
+                        'غير محدد'
+                      )}
+                    </p>
+                  )}
+                  <p className="[overflow-wrap:anywhere]">
+                    <strong>ملاحظاتك السابقة:</strong>{' '}
+                    {reconciliationReferenceDraft.basisNotes || '—'}
+                  </p>
+                  {reconciliationReferenceDraft.basisNotes && (
+                    <button
+                      type="button"
+                      data-testid="deadline-copy-local-notes-button"
+                      onClick={() => {
+                        setBasisNotes(reconciliationReferenceDraft.basisNotes);
+                        requestAnimationFrame(() => basisInputRef.current?.focus());
+                      }}
+                      className="px-3 py-1.5 bg-white hover:bg-[#E8F2ED] text-[#15594B] font-bold rounded-[9px] border border-[#206452]/30 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                    >
+                      نسخ ملاحظاتي إلى سند الاحتساب
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -2663,7 +3072,7 @@ export function DeadlinesView({
                     type="text"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                    disabled={isDraftFieldsDisabled}
                     aria-invalid={Boolean(draftFieldErrors.title)}
                     aria-describedby={draftFieldErrors.title ? 'deadline-title-error' : undefined}
                     placeholder="مثال: آخر ميعاد لإيداع صحيفة الاستئناف"
@@ -2690,7 +3099,7 @@ export function DeadlinesView({
                         setProceedingId('');
                         setSourceDocumentId('');
                       }}
-                      disabled={Boolean(editingDeadline) || isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={Boolean(editingDeadline) || isDraftFieldsDisabled}
                       aria-invalid={Boolean(draftFieldErrors.matterId)}
                       aria-describedby={draftFieldErrors.matterId ? 'deadline-matter-error' : undefined}
                       className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
@@ -2736,7 +3145,7 @@ export function DeadlinesView({
                           }
                         }
                       }}
-                      disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={isDraftFieldsDisabled}
                       className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     >
                       <option value="">غير مرتبط بقيد محدد</option>
@@ -2762,7 +3171,7 @@ export function DeadlinesView({
                       dir="ltr"
                       value={dueDate}
                       onChange={(e) => setDueDate(e.target.value)}
-                      disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={isDraftFieldsDisabled}
                       aria-invalid={Boolean(draftFieldErrors.dueDate)}
                       aria-describedby={draftFieldErrors.dueDate ? 'deadline-date-error' : undefined}
                       className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
@@ -2785,7 +3194,7 @@ export function DeadlinesView({
                       dir="ltr"
                       value={dueTime}
                       onChange={(e) => setDueTime(e.target.value)}
-                      disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={isDraftFieldsDisabled}
                       aria-invalid={Boolean(draftFieldErrors.dueTime)}
                       aria-describedby={draftFieldErrors.dueTime ? 'deadline-time-error' : undefined}
                       className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
@@ -2809,7 +3218,7 @@ export function DeadlinesView({
                     type="text"
                     value={source}
                     onChange={(e) => setSource(e.target.value)}
-                    disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                    disabled={isDraftFieldsDisabled}
                     aria-invalid={Boolean(draftFieldErrors.source)}
                     aria-describedby={draftFieldErrors.source ? 'deadline-source-error' : undefined}
                     placeholder="مثال: إعلان الحكم الصادر بجلسة ... / مادة 227 مرافعات"
@@ -2832,7 +3241,7 @@ export function DeadlinesView({
                       data-testid="deadline-source-document-select"
                       value={sourceDocumentId}
                       onChange={(e) => setSourceDocumentId(e.target.value)}
-                      disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={isDraftFieldsDisabled}
                       aria-invalid={Boolean(draftFieldErrors.sourceDocumentId)}
                       aria-describedby={
                         draftFieldErrors.sourceDocumentId
@@ -2908,7 +3317,7 @@ export function DeadlinesView({
                     rows={3}
                     value={basisNotes}
                     onChange={(e) => setBasisNotes(e.target.value)}
-                    disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                    disabled={isDraftFieldsDisabled}
                     aria-invalid={Boolean(draftFieldErrors.basisNotes)}
                     aria-describedby={draftFieldErrors.basisNotes ? 'deadline-basis-error' : undefined}
                     placeholder="مثال: 40 يوماً من تاريخ صدور الحكم الحضوري مضافاً إليها مسافة..."
@@ -2929,7 +3338,7 @@ export function DeadlinesView({
                       data-testid="deadline-review-checkbox"
                       checked={lawyerReviewed}
                       onChange={(e) => setLawyerReviewed(e.target.checked)}
-                      disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={isDraftFieldsDisabled}
                       aria-invalid={Boolean(draftFieldErrors.confirmationAccepted)}
                       aria-describedby={draftFieldErrors.confirmationAccepted ? 'deadline-review-error' : undefined}
                       className="w-5 h-5 text-[#15594B] rounded border-[#7B909B] focus:ring-[#15594B]"
@@ -2983,7 +3392,7 @@ export function DeadlinesView({
                           type="button"
                           data-testid="save-deadline-draft-button"
                           data-modal-retry={isFrozenDraftSaveOp ? 'true' : undefined}
-                          disabled={isSubmittingDraftModal}
+                          disabled={isSubmittingDraftModal || hasStaleReviewConflict}
                           onClick={handleSaveDraft}
                           className="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-[#805C24] text-sm font-bold rounded-[9px] border border-amber-300 min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
@@ -2999,7 +3408,7 @@ export function DeadlinesView({
                           type="button"
                           data-testid="confirm-deadline-button"
                           data-modal-retry={isFrozenConfirmOp ? 'true' : undefined}
-                          disabled={isSubmittingDraftModal}
+                          disabled={isSubmittingDraftModal || hasStaleReviewConflict}
                           onClick={handleConfirmDeadline}
                           className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                         >
