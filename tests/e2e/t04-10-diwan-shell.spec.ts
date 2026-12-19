@@ -1,9 +1,18 @@
 ﻿import { randomUUID } from 'node:crypto';
 import { hashPassword } from 'better-auth/crypto';
+import { getPrismaClient } from '@/lib/auth';
 import { test, expect } from '../helpers/t04-fixtures';
 import { T04_ROUTES, T04_TEST_IDS } from '../helpers/t04-constants';
-import { expectNoPageOverflow, expectShellReady, expectTouchTarget, nextPaint } from '../helpers/t04-layout';
-import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
+import { seedT04Owner, deleteT04Owner, signInWithTotp } from '../helpers/t04-auth';
+import {
+  expectNoPageOverflow,
+  expectNotCovered,
+  expectShellReady,
+  expectTouchTarget,
+  nextPaint,
+} from '../helpers/t04-layout';
+import { cleanupTrackedFixtures, createValidatedTestPool, deleteAuditEventsForTest } from '../helpers/test-db';
+import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 
 /**
  * T04-10 — Diwan shell, tokens, responsive breakpoints, keyboard & role boundaries.
@@ -451,5 +460,448 @@ test('V05: Mobile bottom navigation and More menu meet >=14px label size and >=4
     await expect(moreDrawer).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(moreDrawer).toBeHidden();
+  }
+});
+
+async function assertMobileBottomNavCaptionsAndWordmark(
+  page: import('@playwright/test').Page,
+  width: number,
+  scale: '100%' | '200%',
+  expectedMoreRoutes: string[],
+  minItems = 4,
+) {
+  await page.evaluate(() => document.fonts.ready);
+  await nextPaint(page);
+  await expectNoPageOverflow(page);
+
+  const bottomNav = page.getByTestId(T04_TEST_IDS.mobileBottomNav);
+  await expect(bottomNav).toBeVisible();
+
+  const items = bottomNav.locator('a, button');
+  const count = await items.count();
+  expect(count).toBeGreaterThanOrEqual(minItems);
+  for (let i = 0; i < count; i += 1) {
+    await expectTouchTarget(items.nth(i));
+  }
+
+  const navAudit = await bottomNav.evaluate((nav, rootScale) => {
+    const controls = Array.from(nav.querySelectorAll('a, button'));
+    const minFont = rootScale === '200%' ? 28 : 14;
+    const captionRects: Array<{ label: string; left: number; right: number; top: number; bottom: number }> = [];
+    const errors: string[] = [];
+
+    for (const ctrl of controls) {
+      const span = ctrl.querySelector('span');
+      const target = span ?? ctrl;
+      const cs = getComputedStyle(target);
+      const fontSize = Number.parseFloat(cs.fontSize);
+      const label = (target.textContent ?? '').trim();
+
+      if (fontSize < minFont - 0.5) {
+        errors.push(`"${label}" fontSize=${fontSize}px < ${minFont}px`);
+      }
+      if (target.scrollWidth > target.clientWidth + 1) {
+        errors.push(`"${label}" truncated scrollWidth=${target.scrollWidth} > clientWidth=${target.clientWidth}`);
+      }
+      if (cs.textOverflow === 'ellipsis' && target.scrollWidth > target.clientWidth) {
+        errors.push(`"${label}" clipped with ellipsis`);
+      }
+
+      const range = document.createRange();
+      range.selectNodeContents(target);
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+      if (rects.length > 1) {
+        errors.push(`"${label}" wrapped to ${rects.length} lines`);
+      }
+      if (rects.length > 0) {
+        captionRects.push({
+          label,
+          left: Math.min(...rects.map((r) => r.left)),
+          right: Math.max(...rects.map((r) => r.right)),
+          top: Math.min(...rects.map((r) => r.top)),
+          bottom: Math.max(...rects.map((r) => r.bottom)),
+        });
+      }
+    }
+
+    for (let i = 0; i < captionRects.length; i += 1) {
+      for (let j = i + 1; j < captionRects.length; j += 1) {
+        const a = captionRects[i];
+        const b = captionRects[j];
+        const horizOverlap = a.left < b.right - 1 && b.left < a.right - 1;
+        const vertOverlap = a.top < b.bottom - 1 && b.top < a.bottom - 1;
+        if (horizOverlap && vertOverlap) {
+          errors.push(
+            `Caption overlap between "${a.label}" (${a.left.toFixed(1)}..${a.right.toFixed(1)}) and "${b.label}" (${b.left.toFixed(1)}..${b.right.toFixed(1)})`,
+          );
+        }
+      }
+    }
+
+    return errors;
+  }, scale);
+
+  expect(navAudit, `Bottom nav audit failed at ${width}px (${scale}): ${navAudit.join('; ')}`).toEqual([]);
+
+  if (width === 320) {
+    const wordmarkAudit = await page.getByTestId('office-wordmark').evaluate((el) => {
+      const span = el.querySelector('span:not(.sr-only)') ?? el;
+      const range = document.createRange();
+      range.selectNodeContents(span);
+      const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+      return {
+        text: (span.textContent ?? '').trim(),
+        lineCount: rects.length,
+        scrollWidth: span.scrollWidth,
+        clientWidth: span.clientWidth,
+      };
+    });
+    expect(wordmarkAudit.text).toBe('ديوان');
+    expect(wordmarkAudit.lineCount).toBe(1);
+    expect(wordmarkAudit.scrollWidth).toBeLessThanOrEqual(wordmarkAudit.clientWidth + 1);
+  }
+
+  // Verify More menu opens TabletDrawer with full authorized route names
+  await bottomNav.getByTestId('mobile-nav-menu').click();
+  const drawer = page.getByTestId(T04_TEST_IDS.tabletDrawer);
+  await expect(drawer).toBeVisible();
+  for (const routeName of expectedMoreRoutes) {
+    await expect(drawer.getByText(routeName, { exact: false }).first()).toBeVisible();
+  }
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+}
+
+test('R03a/V05: OWNER and MAINTAINER shell breakpoints (320..1440, 100% & 200% text) keep captions, wordmark, and last focusable control clear @once', async ({
+  t04OwnerPage: ownerPage,
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const viewports = [
+    { width: 320, height: 800 },
+    { width: 390, height: 844 },
+    { width: 639, height: 844 },
+    { width: 640, height: 900 },
+    { width: 768, height: 1024 },
+    { width: 1023, height: 900 },
+    { width: 1024, height: 900 },
+    { width: 1280, height: 900 },
+    { width: 1440, height: 1040 },
+  ];
+
+  for (const vp of viewports) {
+    await ownerPage.setViewportSize(vp);
+    await ownerPage.goto(T04_ROUTES.today);
+    await expectShellReady(ownerPage);
+
+    for (const scale of ['100%', '200%'] as const) {
+      await ownerPage.addStyleTag({
+        content: `html { font-size: ${scale === '200%' ? '32px' : '16px'} !important; }`,
+      });
+      await ownerPage.evaluate(() => document.fonts.ready);
+      await nextPaint(ownerPage);
+      await expectNoPageOverflow(ownerPage);
+
+      if (vp.width < 640) {
+        await assertMobileBottomNavCaptionsAndWordmark(ownerPage, vp.width, scale, [
+          'التقارير',
+          'حالة التشغيل',
+          'الأجندة',
+        ]);
+      }
+
+      const lastFocusable = ownerPage
+        .locator('#main-content a[href], #main-content button:not([disabled])')
+        .last();
+      if ((await lastFocusable.count()) > 0) {
+        await expectNotCovered(ownerPage, lastFocusable);
+      }
+    }
+  }
+
+  // MAINTAINER shell breakpoints
+  const { pool } = createValidatedTestPool();
+  const maintainerId = randomUUID();
+  const maintainerEmail = `t04.r03a.mnt.${maintainerId.slice(0, 8)}@office.test`;
+  const maintainerPass = `MntR03!${maintainerId.slice(0, 8)}`;
+  const hashed = await hashPassword(maintainerPass);
+
+  await pool.query(
+    'INSERT INTO "user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, $4, false, NOW(), NOW())',
+    [maintainerId, 'مسؤول صيانة R03a', maintainerEmail, 'MAINTAINER'],
+  );
+  await pool.query(
+    'INSERT INTO "account" (id, "userId", "providerId", "accountId", password, "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, NOW(), NOW())',
+    [randomUUID(), maintainerId, 'credential', maintainerId, hashed],
+  );
+
+  const mCtx = await browser.newContext();
+  const mPage = await mCtx.newPage();
+  try {
+    await mPage.goto(T04_ROUTES.login);
+    await mPage.locator('#email').fill(maintainerEmail);
+    await mPage.locator('#password').fill(maintainerPass);
+    await mPage.getByRole('button', { name: 'تسجيل الدخول' }).click();
+    await mPage.waitForURL((u) => u.pathname !== T04_ROUTES.login);
+
+    for (const vp of viewports) {
+      await mPage.setViewportSize(vp);
+      await mPage.goto(T04_ROUTES.operations);
+      await expectShellReady(mPage);
+
+      for (const scale of ['100%', '200%'] as const) {
+        await mPage.addStyleTag({
+          content: `html { font-size: ${scale === '200%' ? '32px' : '16px'} !important; }`,
+        });
+        await mPage.evaluate(() => document.fonts.ready);
+        await nextPaint(mPage);
+        await expectNoPageOverflow(mPage);
+
+        if (vp.width < 640) {
+          await assertMobileBottomNavCaptionsAndWordmark(mPage, vp.width, scale, ['حالة التشغيل'], 3);
+        }
+      }
+    }
+  } finally {
+    await mCtx.close();
+    await cleanupTrackedFixtures(pool, { userIds: [maintainerId] });
+    await pool.end();
+  }
+});
+
+test('V04a: Direct deadline shortcut works across /matters and /deadlines, enforces a11y/guards/DB persistence, and denies MAINTAINER/anon @once', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const owner = await seedT04Owner({ label: `v04a-${randomUUID().slice(0, 6)}` });
+  const prisma = getPrismaClient();
+  const runId = randomUUID().slice(0, 6);
+  const matterIds: string[] = [];
+  const courtIds: string[] = [];
+  const maintainerId = randomUUID();
+
+  try {
+    const court = await prisma.court.create({
+      data: { name: `محكمة V04a ${runId}`, createdById: owner.id, updatedById: owner.id },
+    });
+    courtIds.push(court.id);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `LO-2026-${runId}-V04`,
+        title: `ملف موعد مباشر ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    matterIds.push(matter.id);
+
+    await prisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: court.id,
+        instance: 'FIRST_INSTANCE',
+        numberText: '0099',
+        yearLabel: '2026',
+        registerType: 'مدني',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    const existingDraft = await prisma.deadline.create({
+      data: {
+        matterId: matter.id,
+        title: `مسودة مراجعة حالية ${runId}`,
+        status: 'DRAFT',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    // Logged-out visitor is redirected to /login with zero form/data
+    await page.goto('/deadlines?create=1');
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByTestId('deadline-title-input')).toHaveCount(0);
+
+    await signInWithTotp(page, owner);
+
+    // 1. From /matters across mobile (390x844), tablet (768x1024), desktop (1440x900)
+    for (const vp of [
+      { width: 390, height: 844 },
+      { width: 768, height: 1024 },
+      { width: 1440, height: 900 },
+    ]) {
+      await page.setViewportSize(vp);
+      await page.goto('/matters');
+      await expectShellReady(page);
+
+      const trigger = page.getByTestId('header-quick-add-button');
+      await trigger.click();
+      const sheet = page.getByTestId('quick-add-sheet');
+      await expect(sheet).toBeVisible();
+      await sheet.locator('a[href="/deadlines?create=1"]').click();
+
+      await expect(sheet).toBeHidden();
+      await expect(page).toHaveURL(/\/deadlines\?create=1/);
+      const dialog = page.getByRole('dialog', { name: 'تسجيل موعد قانوني جديد' });
+      await expect(dialog).toHaveCount(1);
+      await expect(dialog).toBeVisible();
+      await expect(page.getByRole('dialog')).toHaveCount(1);
+
+      // Keyboard Tab containment inside deadline dialog
+      for (let i = 0; i < 6; i += 1) {
+        await page.keyboard.press('Tab');
+        const inside = await page.evaluate(() => {
+          const dlg = document.querySelector('[role="dialog"]');
+          return Boolean(dlg && document.activeElement && dlg.contains(document.activeElement));
+        });
+        expect(inside, `Tab ${i} escaped deadline dialog at ${vp.width}px`).toBe(true);
+      }
+
+      await page.keyboard.press('Escape');
+      await expect(dialog).toBeHidden();
+      const overflowAfterClose = await page.evaluate(() => getComputedStyle(document.body).overflow);
+      expect(overflowAfterClose).not.toBe('hidden');
+    }
+
+    // 2. From /deadlines & /deadlines?tab=CONFIRMED, repeat activation, dirty guard, validation, cancel = 0 DB writes
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/deadlines?tab=CONFIRMED');
+    await expectShellReady(page);
+
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: /موعد قانوني جديد/ }).click();
+    await expect(page).toHaveURL(/\/deadlines\?tab=CONFIRMED&create=1/);
+    const createDialog = page.getByRole('dialog', { name: 'تسجيل موعد قانوني جديد' });
+    await expect(createDialog).toBeVisible();
+
+    // Validation error keeps dialog open
+    await page.getByTestId('save-deadline-draft-button').click();
+    await expect(createDialog).toBeVisible();
+    await expect(page.getByTestId('deadline-form-error')).toBeVisible();
+
+    // Dirty-form guard: navigating away while dirty triggers beforeunload confirm; dismissing keeps dialog & title
+    const tempTitle = `عنوان مؤقت للإلغاء ${runId}`;
+    await page.getByTestId('deadline-title-input').fill(tempTitle);
+    let sawDirtyConfirm = false;
+    page.once('dialog', async (d) => {
+      sawDirtyConfirm = d.type() === 'beforeunload' || d.type() === 'confirm';
+      await d.dismiss();
+    });
+    await page.goto('/matters').catch(() => undefined);
+    await expect.poll(() => sawDirtyConfirm).toBe(true);
+    await expect(createDialog).toBeVisible();
+    await expect(page.getByTestId('deadline-title-input')).toHaveValue(tempTitle);
+
+    // Close dialog via Escape and verify ZERO new DB writes
+    await page.keyboard.press('Escape');
+    await expect(createDialog).toBeHidden();
+
+    const countAfterCancel = await prisma.deadline.count({ where: { matterId: matter.id } });
+    expect(countAfterCancel).toBe(1);
+
+    // Repeat activation works on /deadlines
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: /موعد قانوني جديد/ }).click();
+    await expect(createDialog).toBeVisible();
+
+    // Back/Forward with ?create=1
+    await page.goBack();
+    await expect(createDialog).toBeHidden();
+    await page.goForward();
+    await expect(page).toHaveURL(/create=1/);
+    await expect(createDialog).toBeVisible();
+
+    // Submit valid synthetic draft via direct shortcut
+    const createdTitle = `موعد اختصار مباشر ${runId}`;
+    await page.getByTestId('deadline-title-input').fill(createdTitle);
+    await page.getByTestId('deadline-matter-select').selectOption(matter.id);
+    await page.getByTestId('save-deadline-draft-button').click();
+    await expect(createDialog).toBeHidden();
+
+    // Verify via separate Prisma read AND page reload: exactly 1 new DRAFT deadline exists
+    const drafts = await prisma.deadline.findMany({
+      where: { matterId: matter.id, title: createdTitle },
+    });
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].status).toBe('DRAFT');
+
+    await page.goto('/deadlines?tab=DRAFT');
+    await expectShellReady(page);
+    await expect(page.getByTestId(`deadline-card-${drafts[0].id}`)).toBeVisible();
+
+    // Conflicting ?review=<draftId>&create=1 opens ONLY the single review dialog
+    await page.goto(`/deadlines?review=${existingDraft.id}&create=1`);
+    await expectShellReady(page);
+    const reviewDialog = page.getByRole('dialog', { name: 'مراجعة واعتماد الموعد القانوني' });
+    await expect(reviewDialog).toHaveCount(1);
+    await expect(reviewDialog).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'تسجيل موعد قانوني جديد' })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(reviewDialog).toBeHidden();
+
+    // Regular new-deadline-button, /tasks?create=1, and /matters/new continue working
+    await page.getByTestId('new-deadline-button').click();
+    await expect(page.getByRole('dialog', { name: 'تسجيل موعد قانوني جديد' })).toBeVisible();
+    await page.keyboard.press('Escape');
+
+    await page.goto('/tasks?create=1');
+    await expect(page.getByRole('dialog', { name: 'إضافة مهمة متابعة جديدة' })).toBeVisible();
+
+    await page.goto('/matters/new');
+    await expect(page.getByTestId('matter-title-input')).toBeVisible();
+
+    // MAINTAINER cannot see header-quick-add-button and is denied /deadlines?create=1
+    const { pool } = createValidatedTestPool();
+    const maintainerEmail = `t04.v04a.mnt.${maintainerId.slice(0, 8)}@office.test`;
+    const maintainerPass = `MntV04a!${maintainerId.slice(0, 8)}`;
+    const hashed = await hashPassword(maintainerPass);
+    await pool.query(
+      'INSERT INTO "user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, $4, false, NOW(), NOW())',
+      [maintainerId, 'مسؤول صيانة V04a', maintainerEmail, 'MAINTAINER'],
+    );
+    await pool.query(
+      'INSERT INTO "account" (id, "userId", "providerId", "accountId", password, "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, NOW(), NOW())',
+      [randomUUID(), maintainerId, 'credential', maintainerId, hashed],
+    );
+
+    const mCtx = await browser.newContext();
+    const mPage = await mCtx.newPage();
+    try {
+      await mPage.goto(T04_ROUTES.login);
+      await mPage.locator('#email').fill(maintainerEmail);
+      await mPage.locator('#password').fill(maintainerPass);
+      await mPage.getByRole('button', { name: 'تسجيل الدخول' }).click();
+      await mPage.waitForURL((u) => u.pathname !== T04_ROUTES.login);
+
+      await mPage.goto(T04_ROUTES.operations);
+      await expectShellReady(mPage);
+      await expect(mPage.getByTestId('header-quick-add-button')).toHaveCount(0);
+
+      await mPage.goto('/deadlines?create=1');
+      await expect(mPage.getByTestId('deadline-title-input')).toHaveCount(0);
+      await expect(mPage.getByTestId('deadlines-view')).toHaveCount(0);
+    } finally {
+      await mCtx.close();
+      await cleanupTrackedFixtures(pool, { userIds: [maintainerId] });
+      await pool.end();
+    }
+  } finally {
+    const { pool } = createValidatedTestPool();
+    try {
+      if (matterIds.length > 0) await cleanupMatterFixtures(prisma, matterIds);
+      if (courtIds.length > 0) await cleanupReferenceFixtures(prisma, { courtIds });
+      await deleteAuditEventsForTest(prisma, { userId: owner.id });
+      await prisma.idempotencyRecord.deleteMany({ where: { actorId: owner.id } });
+      await cleanupTrackedFixtures(pool, { userIds: [owner.id] });
+      await deleteT04Owner(owner.id);
+    } finally {
+      await pool.end();
+    }
   }
 });

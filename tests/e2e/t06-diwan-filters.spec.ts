@@ -157,7 +157,40 @@ test('V03: Mobile /matters collapses advanced filters by default and shows searc
     await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 
     await expect(page.getByTestId('matters-total-count')).toBeVisible();
-    await expect(page.getByTestId(`matter-card-${matter.id}`).or(page.getByTestId(`matter-card-${otherMatter.id}`)).first()).toBeVisible();
+    const firstCard = page.locator('[data-testid^="matter-card-"]').first();
+    await expect(firstCard).toBeVisible();
+
+    // First-viewport geometry before scrolling: search, count, and first matter card sit above mobile-bottom-nav
+    const foldMetrics = await page.evaluate(() => {
+      const search = document.querySelector('[data-testid="matters-search-input"]');
+      const count = document.querySelector('[data-testid="matters-total-count"]');
+      const card = document.querySelector('[data-testid^="matter-card-"]');
+      const nav = document.querySelector('[data-testid="mobile-bottom-nav"]');
+      const limitBottom = nav ? nav.getBoundingClientRect().top : window.innerHeight;
+      const rectOf = (el: Element | null) => {
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { top: r.top, bottom: r.bottom, height: r.height };
+      };
+      return {
+        scrollY: window.scrollY,
+        limitBottom,
+        search: rectOf(search),
+        count: rectOf(count),
+        card: rectOf(card),
+      };
+    });
+
+    expect(foldMetrics.scrollY).toBe(0);
+    expect(foldMetrics.search).not.toBeNull();
+    expect(foldMetrics.count).not.toBeNull();
+    expect(foldMetrics.card).not.toBeNull();
+    expect(foldMetrics.search!.top).toBeGreaterThanOrEqual(0);
+    expect(foldMetrics.search!.bottom).toBeLessThanOrEqual(foldMetrics.limitBottom + 1);
+    expect(foldMetrics.count!.top).toBeGreaterThanOrEqual(0);
+    expect(foldMetrics.count!.bottom).toBeLessThanOrEqual(foldMetrics.limitBottom + 1);
+    expect(foldMetrics.card!.top).toBeGreaterThanOrEqual(0);
+    expect(foldMetrics.card!.bottom).toBeLessThanOrEqual(foldMetrics.limitBottom + 1);
 
     // Open filters, apply court filter, verify filtered list, then clear and test Back
     await toggle.click();
@@ -166,9 +199,19 @@ test('V03: Mobile /matters collapses advanced filters by default and shows searc
 
     await expect(page.getByTestId(`matter-card-${matter.id}`)).toBeVisible();
     await expect(page.getByTestId(`matter-card-${otherMatter.id}`)).toHaveCount(0);
+    await expect(page).toHaveURL(new RegExp(`courtId=${court.id}`));
+
+    // Navigate into the filtered matter and press browser Back: filtered state is preserved
+    await page.getByTestId(`matter-card-${matter.id}`).locator(`a[href="/matters/${matter.id}"]`).first().click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}`));
+    await page.goBack();
+    await expect(page).toHaveURL(new RegExp(`courtId=${court.id}`));
+    await expect(page.getByTestId(`matter-card-${matter.id}`)).toBeVisible();
+    await expect(page.getByTestId(`matter-card-${otherMatter.id}`)).toHaveCount(0);
 
     await page.getByTestId('matters-clear-filters').click();
     await expect(page.getByTestId(`matter-card-${otherMatter.id}`)).toBeVisible();
+    await expect(page).not.toHaveURL(/courtId=/);
   } finally {
     await cleanupFilterSeed(seed);
   }

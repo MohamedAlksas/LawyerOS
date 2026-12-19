@@ -1,11 +1,28 @@
-﻿import { describe, it, expect } from 'vitest';
+﻿import { describe, it, expect, vi } from 'vitest';
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({
+    push: vi.fn(),
+    replace: vi.fn(),
+    refresh: vi.fn(),
+  }),
+}));
+
 import {
   buildConsolidatedTodayAlerts,
   buildSaturdayMonthGrid,
+  formatCairoShortDateArabic,
   getCairoNowParts,
   parseHearingTimeMinutes,
   selectFeaturedHearing,
 } from '@/components/productivity/diwan-today-helpers';
+import { TodayView } from '@/components/productivity/today-view';
+import type {
+  AgendaHearingItemDTO,
+  TodayOverviewDTO,
+} from '@/modules/productivity/productivity-types';
 
 describe('diwan-today-helpers', () => {
   it('parseHearingTimeMinutes parses valid 24h times and rejects invalid values', () => {
@@ -240,6 +257,269 @@ describe('diwan-today-helpers', () => {
 
       expect(result.conflictAlerts).toHaveLength(2);
       expect(result.extraNotes).toEqual(['ملاحظة تشغيلية مستقلة']);
+    });
+  });
+
+  describe('formatCairoShortDateArabic', () => {
+    it('formats valid Cairo YYYY-MM-DD dates in short Arabic form and falls back safely', () => {
+      expect(formatCairoShortDateArabic('2026-12-19')).toBe('١٩ ديسمبر ٢٠٢٦');
+      expect(formatCairoShortDateArabic('2027-01-01')).toBe('١ يناير ٢٠٢٧');
+      expect(formatCairoShortDateArabic('not-a-date')).toBe('not-a-date');
+    });
+  });
+
+  describe('Deterministic React SSR Matrix (TodayView renderToString)', () => {
+    function makeHearing(
+      id: string,
+      matterId: string,
+      hearingDate: string,
+      hearingTime: string | null,
+      status: AgendaHearingItemDTO['status'] = 'SCHEDULED',
+    ): AgendaHearingItemDTO {
+      return {
+        itemType: 'HEARING',
+        id,
+        matterId,
+        matterFileCode: `LO-2026-${id}`,
+        matterTitle: `دعوى ${id}`,
+        clientNames: [`موكل ${id}`],
+        paperLocationName: 'خزانة أ',
+        proceedingId: `proc-${id}`,
+        proceedingLabel: `2026/${id}`,
+        courtId: `court-${id}`,
+        courtName: `محكمة ${id}`,
+        circuit: 'مدني كلي',
+        hearingDate,
+        hearingTime,
+        timeLabel: hearingTime ?? 'غير محدد الساعة',
+        courtHall: 'قاعة 1',
+        purpose: 'مرافعة',
+        rollNumber: '12',
+        status,
+        isOverdue: false,
+        version: 1,
+      };
+    }
+
+    function makeOverview(
+      cairoToday: string,
+      hearings: AgendaHearingItemDTO[],
+      generatedAtIso?: string,
+    ): TodayOverviewDTO {
+      const timedHearings = hearings.filter((h) => Boolean(h.hearingTime));
+      const untimedHearings = hearings.filter((h) => !h.hearingTime);
+      return {
+        cairoToday,
+        cairoTodayFormatted: formatCairoShortDateArabic(cairoToday),
+        ...(generatedAtIso ? { generatedAtIso } : {}),
+        agenda: {
+          view: 'day',
+          anchorDate: cairoToday,
+          cairoToday,
+          rangeStart: cairoToday,
+          rangeEnd: cairoToday,
+          hearings,
+          timedHearings,
+          untimedHearings,
+          confirmedDeadlines: [],
+          draftDeadlines: [],
+          overdueDeadlines: [],
+          datedTasks: [],
+          overdueTasks: [],
+          undatedTasks: [],
+          sameDayCourtConflicts: [],
+          availableCourts: [],
+        },
+        operatingAlerts: {
+          draftDeadlinesCount: 0,
+          overdueDeadlinesCount: 0,
+          overdueTasksCount: 0,
+          sameDayCourtConflictsCount: 0,
+          failedRemindersCount: 0,
+          unreadRemindersCount: 0,
+          workerStatus: 'HEALTHY',
+          workerStatusNote: 'يعمل بشكل طبيعي',
+          notes: [],
+          alertItems: [],
+        },
+        weeklySummary: {
+          startDate: cairoToday,
+          endDate: cairoToday,
+          hearingsCount: hearings.length,
+          confirmedDeadlinesCount: 0,
+          tasksCount: 0,
+        },
+      };
+    }
+
+    function countOccurrences(haystack: string, needle: string): number {
+      return haystack.split(needle).length - 1;
+    }
+
+    function extractFeaturedHearingIds(html: string): string[] {
+      const matches: string[] = [];
+      const regex = /data-testid="agenda-item-hearing-([^"]+)"[^>]*>[\s\S]*?(?=data-testid="agenda-item-hearing-|data-testid="today-hearings-section"|$)/g;
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(html)) !== null) {
+        if (m[0].includes('الجلسة القادمة')) {
+          matches.push(m[1]);
+        }
+      }
+      return matches;
+    }
+
+    it('renders exact featured hearing across 00:00, 00:01, 00:02, 09:00, and 11:31 on 2026-12-19', () => {
+      const hA = makeHearing('h-a', 'm-a', '2026-12-19', '00:01');
+      const hB = makeHearing('h-b', 'm-b', '2026-12-19', '11:30');
+      const hC = makeHearing('h-c', 'm-c', '2026-12-19', null);
+      const hearings = [hA, hB, hC];
+
+      const cases: Array<{ iso: string; expectedFeaturedId: string | null }> = [
+        { iso: '2026-12-18T22:00:00.000Z', expectedFeaturedId: 'h-a' }, // 00:00 Cairo
+        { iso: '2026-12-18T22:01:00.000Z', expectedFeaturedId: 'h-a' }, // 00:01 Cairo
+        { iso: '2026-12-18T22:02:00.000Z', expectedFeaturedId: 'h-b' }, // 00:02 Cairo
+        { iso: '2026-12-19T07:00:00.000Z', expectedFeaturedId: 'h-b' }, // 09:00 Cairo
+        { iso: '2026-12-19T09:31:00.000Z', expectedFeaturedId: null },  // 11:31 Cairo
+      ];
+
+      for (const tc of cases) {
+        const overview = makeOverview('2026-12-19', hearings, tc.iso);
+        const html = renderToString(
+          React.createElement(TodayView, {
+            initialOverview: overview,
+            initialServerNowIso: tc.iso,
+          }),
+        );
+
+        expect(countOccurrences(html, 'data-testid="agenda-item-hearing-h-a"')).toBe(1);
+        expect(countOccurrences(html, 'data-testid="agenda-item-hearing-h-b"')).toBe(1);
+        expect(countOccurrences(html, 'data-testid="agenda-item-hearing-h-c"')).toBe(1);
+        expect(html).toContain('data-testid="agenda-unknown-time-group"');
+        const unknownIdx = html.indexOf('data-testid="agenda-unknown-time-group"');
+        const hCIdx = html.indexOf('data-testid="agenda-item-hearing-h-c"');
+        expect(hCIdx).toBeGreaterThan(unknownIdx);
+
+        for (const h of hearings) {
+          expect(html).toContain(`href="/hearings/${h.id}/result"`);
+          expect(html).toContain(`href="/matters/${h.matterId}"`);
+        }
+
+        if (tc.expectedFeaturedId) {
+          expect(countOccurrences(html, 'الجلسة القادمة')).toBe(1);
+          expect(extractFeaturedHearingIds(html)).toEqual([tc.expectedFeaturedId]);
+        } else {
+          expect(countOccurrences(html, 'الجلسة القادمة')).toBe(0);
+          expect(extractFeaturedHearingIds(html)).toEqual([]);
+        }
+      }
+    });
+
+    it('renders stale-date banner, loaded date headings, and current-only aria-current="date" on 2026-12-20 and 2027-01-01 mismatch', () => {
+      const hA = makeHearing('h-a', 'm-a', '2026-12-19', '11:30');
+      const overview = makeOverview('2026-12-19', [hA]);
+
+      for (const target of [
+        { iso: '2026-12-20T07:00:00.000Z', expectedDate: '2026-12-20' },
+        { iso: '2027-01-01T07:00:00.000Z', expectedDate: '2027-01-01' },
+      ]) {
+        const html = renderToString(
+          React.createElement(TodayView, {
+            initialOverview: overview,
+            initialServerNowIso: target.iso,
+          }),
+        );
+
+        expect(countOccurrences(html, 'الجلسة القادمة')).toBe(0);
+        expect(html).toContain('data-testid="today-stale-date-banner"');
+        expect(html).toContain('١٩ ديسمبر ٢٠٢٦');
+        expect(html).not.toContain('جلسات اليوم');
+        expect(html).not.toContain('مهام اليوم');
+
+        const ariaCurrentMatches = html.match(/<a\b[^>]*aria-current="date"[^>]*>/g) ?? [];
+        expect(ariaCurrentMatches).toHaveLength(1);
+        expect(ariaCurrentMatches[0]).toContain(`anchorDate=${target.expectedDate}`);
+        expect(ariaCurrentMatches[0]).not.toContain('anchorDate=2026-12-19');
+      }
+    });
+
+    it('excludes COMPLETED and CANCELLED hearings from featured selection in SSR', () => {
+      const hearings = [
+        makeHearing('h-comp', 'm-1', '2026-12-19', '11:00', 'COMPLETED'),
+        makeHearing('h-canc', 'm-2', '2026-12-19', '11:30', 'CANCELLED'),
+      ];
+      const iso = '2026-12-19T07:00:00.000Z';
+      const html = renderToString(
+        React.createElement(TodayView, {
+          initialOverview: makeOverview('2026-12-19', hearings, iso),
+          initialServerNowIso: iso,
+        }),
+      );
+
+      expect(countOccurrences(html, 'الجلسة القادمة')).toBe(0);
+      expect(countOccurrences(html, 'data-testid="agenda-item-hearing-h-comp"')).toBe(1);
+      expect(countOccurrences(html, 'data-testid="agenda-item-hearing-h-canc"')).toBe(1);
+    });
+
+    it('distinguishes fresh empty Today from stale empty snapshot in SSR', () => {
+      const freshIso = '2026-12-19T07:00:00.000Z';
+      const freshHtml = renderToString(
+        React.createElement(TodayView, {
+          initialOverview: makeOverview('2026-12-19', [], freshIso),
+          initialServerNowIso: freshIso,
+        }),
+      );
+      expect(freshHtml).toContain('data-testid="agenda-empty-state"');
+      expect(freshHtml).not.toContain('data-testid="today-stale-date-banner"');
+      expect(freshHtml).toContain('لا توجد جلسات أو مواعيد أو مهام مستحقة اليوم');
+
+      const staleHtml = renderToString(
+        React.createElement(TodayView, {
+          initialOverview: makeOverview('2026-12-19', []),
+          initialServerNowIso: '2026-12-20T07:00:00.000Z',
+        }),
+      );
+      expect(staleHtml).toContain('data-testid="agenda-empty-state"');
+      expect(staleHtml).toContain('data-testid="today-stale-date-banner"');
+      expect(staleHtml).not.toContain('لا توجد جلسات أو مواعيد أو مهام مستحقة اليوم');
+      expect(staleHtml).not.toContain('يومك خالٍ');
+      expect(staleHtml).toContain('لا توجد عناصر في البيانات المحمّلة ليوم ١٩ ديسمبر ٢٠٢٦');
+    });
+
+    it('handles Cairo spring DST, fall DST, and year rollover accurately in TodayView SSR', () => {
+      // Spring DST: 2026-04-23T22:01:00Z is 2026-04-24 01:01 EEST in Cairo
+      const hSpring = makeHearing('h-spr', 'm-spr', '2026-04-24', '02:00');
+      const springIso = '2026-04-23T22:01:00.000Z';
+      const springHtml = renderToString(
+        React.createElement(TodayView, {
+          initialOverview: makeOverview('2026-04-24', [hSpring], springIso),
+          initialServerNowIso: springIso,
+        }),
+      );
+      expect(springHtml).not.toContain('data-testid="today-stale-date-banner"');
+      expect(extractFeaturedHearingIds(springHtml)).toEqual(['h-spr']);
+
+      // Fall DST: 2026-10-29T22:15:00Z is 2026-10-30 00:15 EET in Cairo
+      const hFall = makeHearing('h-fal', 'm-fal', '2026-10-30', '00:30');
+      const fallIso = '2026-10-29T22:15:00.000Z';
+      const fallHtml = renderToString(
+        React.createElement(TodayView, {
+          initialOverview: makeOverview('2026-10-30', [hFall], fallIso),
+          initialServerNowIso: fallIso,
+        }),
+      );
+      expect(fallHtml).not.toContain('data-testid="today-stale-date-banner"');
+      expect(extractFeaturedHearingIds(fallHtml)).toEqual(['h-fal']);
+
+      // Year rollover: loaded 2026-12-31, server now 2027-01-01 Cairo
+      const hNy = makeHearing('h-ny', 'm-ny', '2026-12-31', '10:00');
+      const nyHtml = renderToString(
+        React.createElement(TodayView, {
+          initialOverview: makeOverview('2026-12-31', [hNy]),
+          initialServerNowIso: '2026-12-31T22:05:00.000Z',
+        }),
+      );
+      expect(nyHtml).toContain('data-testid="today-stale-date-banner"');
+      expect(countOccurrences(nyHtml, 'الجلسة القادمة')).toBe(0);
     });
   });
 });

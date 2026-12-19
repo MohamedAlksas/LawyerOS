@@ -1,14 +1,26 @@
 ﻿import { randomUUID } from 'node:crypto';
-import { test, expect } from '@playwright/test';
+import { test, expect, type Page, type Route } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
-import { cleanupTrackedFixtures, createValidatedTestPool, deleteAuditEventsForTest } from '../helpers/test-db';
+import {
+  cleanupTrackedFixtures,
+  createDedicatedTestDatabase,
+  createValidatedTestPool,
+  deleteAuditEventsForTest,
+} from '../helpers/test-db';
+import {
+  createIsolatedPrismaClient,
+  deployMigrationsToDatabase,
+  seedOwnerInPool,
+  startIsolatedNextServer,
+} from '../helpers/isolated-next-server';
 import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
-import { expectNoPageOverflow, expectShellReady, nextPaint } from '../helpers/t04-layout';
+import { expectNoPageOverflow, expectShellReady, expectTouchTarget, nextPaint } from '../helpers/t04-layout';
+import { getCairoNowParts } from '@/components/productivity/diwan-today-helpers';
 
 /**
  * T09 Diwan Today & Daily Journey Regression Suite.
@@ -126,13 +138,76 @@ test.afterAll(async () => {
   await closeDbPool();
 });
 
-test('Today renders zero hearings truthfully without false upcoming label @responsive', async ({ page }) => {
+function isExactSameOriginTodayGet(urlStr: string, method: string, baseUrl: string): boolean {
+  if (method !== 'GET') return false;
+  try {
+    const parsed = new URL(urlStr);
+    const expected = new URL(baseUrl);
+    return parsed.origin === expected.origin && parsed.pathname === '/api/today';
+  } catch {
+    return false;
+  }
+}
+
+function emptyTodayPayload(body: Record<string, unknown>): void {
+  const data = body.data as Record<string, unknown> | undefined;
+  if (!data) return;
+  const agenda = data.agenda as Record<string, unknown> | undefined;
+  if (agenda) {
+    agenda.hearings = [];
+    agenda.timedHearings = [];
+    agenda.untimedHearings = [];
+    agenda.draftDeadlines = [];
+    agenda.confirmedDeadlines = [];
+    agenda.overdueDeadlines = [];
+    agenda.overdueTasks = [];
+    agenda.datedTasks = [];
+    agenda.undatedTasks = [];
+    agenda.sameDayCourtConflicts = [];
+  }
+  const alerts = data.operatingAlerts as Record<string, unknown> | undefined;
+  if (alerts) {
+    alerts.draftDeadlinesCount = 0;
+    alerts.overdueDeadlinesCount = 0;
+    alerts.overdueTasksCount = 0;
+    alerts.sameDayCourtConflictsCount = 0;
+    alerts.failedRemindersCount = 0;
+    alerts.unreadRemindersCount = 0;
+    alerts.notes = [];
+    alerts.alertItems = [];
+  }
+  const weekly = data.weeklySummary as Record<string, unknown> | undefined;
+  if (weekly) {
+    weekly.hearingsCount = 0;
+    weekly.confirmedDeadlinesCount = 0;
+    weekly.tasksCount = 0;
+  }
+}
+
+test('Today renders zero hearings truthfully without false upcoming label @responsive', async ({ page }, testInfo) => {
   const seed = await createSeedOwner(`t09-diwan-zero-${randomUUID().slice(0, 6)}`);
   const { hearing } = await seedSingleScheduledHearing(seed, '11:30');
-  let resolveRouteDone!: () => void;
-  const routeDone = new Promise<void>((resolve) => {
-    resolveRouteDone = resolve;
-  });
+  const baseUrl = testInfo.project.use.baseURL!;
+  const matcher = (url: URL) => url.origin === new URL(baseUrl).origin && url.pathname === '/api/today';
+  let handlerCalls = 0;
+  let handlerError: unknown = null;
+
+  const handler = async (route: Route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    handlerCalls += 1;
+    try {
+      const response = await route.fetch();
+      const body = (await response.json()) as Record<string, unknown>;
+      emptyTodayPayload(body);
+      await route.fulfill({ response, json: body });
+    } catch (err) {
+      handlerError = err;
+      await route.abort('failed').catch(() => undefined);
+    }
+  };
 
   try {
     await signInWithTotp(page, seed.owner);
@@ -143,44 +218,18 @@ test('Today renders zero hearings truthfully without false upcoming label @respo
     await expect(page.getByTestId(`agenda-item-hearing-${hearing.id}`)).toBeVisible();
     await expect(page.getByTestId('agenda-empty-state')).toHaveCount(0);
 
-    await page.route('**/api/today*', async (route) => {
-      if (route.request().method() !== 'GET') {
-        await route.fallback();
-        return;
-      }
-      try {
-        const response = await route.fetch();
-        const body = await response.json();
-        if (body?.data?.agenda) {
-          body.data.agenda.hearings = [];
-          body.data.agenda.timedHearings = [];
-          body.data.agenda.untimedHearings = [];
-          body.data.agenda.draftDeadlines = [];
-          body.data.agenda.confirmedDeadlines = [];
-          body.data.agenda.overdueDeadlines = [];
-          body.data.agenda.overdueTasks = [];
-          body.data.agenda.datedTasks = [];
-          body.data.agenda.undatedTasks = [];
-          body.data.agenda.sameDayCourtConflicts = [];
-        }
-        if (body?.data?.operatingAlerts) {
-          body.data.operatingAlerts.notes = [];
-          body.data.operatingAlerts.alertItems = [];
-        }
-        await route.fulfill({ response, json: body });
-      } finally {
-        resolveRouteDone();
-      }
-    });
+    await page.route(matcher, handler);
 
-    const responseWait = page.waitForResponse(
-      (res) => res.url().includes('/api/today') && res.request().method() === 'GET'
+    const responseWait = page.waitForResponse((res) =>
+      isExactSameOriginTodayGet(res.url(), res.request().method(), baseUrl),
     );
     await page.getByTestId('today-refresh-button').click();
 
     const response = await responseWait;
+    await response.finished();
     expect(response.status()).toBe(200);
-    await routeDone;
+    expect(handlerCalls).toBe(1);
+    if (handlerError) throw handlerError;
 
     await expect(page.getByTestId(`agenda-item-hearing-${hearing.id}`)).toHaveCount(0);
     await expect(page.getByTestId('agenda-empty-state')).toBeVisible();
@@ -188,52 +237,226 @@ test('Today renders zero hearings truthfully without false upcoming label @respo
     await expect(page.getByTestId('today-refresh-button')).toBeEnabled();
     await expectNoPageOverflow(page);
   } finally {
-    resolveRouteDone();
-    await page.unroute('**/api/today*').catch(() => undefined);
+    await page.unroute(matcher, handler).catch(() => undefined);
     await cleanupSeed(seed);
   }
 });
 
-test('Genuinely empty Today loads and refreshes cleanly without interception', async ({ page }) => {
-  const seed = await createSeedOwner(`t09-diwan-unmocked-${randomUUID().slice(0, 6)}`);
+test('Genuinely empty Today loads and refreshes cleanly without interception', async ({ browser }) => {
+  const dbName = `r04a_empty_${randomUUID().slice(0, 8)}_test`;
+  const dedicated = await createDedicatedTestDatabase(dbName);
+  deployMigrationsToDatabase(dedicated.url);
+  const isolatedPrisma = createIsolatedPrismaClient(dedicated.pool);
+  const server = await startIsolatedNextServer(dedicated.url);
+  const context = await browser.newContext({
+    baseURL: server.baseUrl,
+    locale: 'ar-EG',
+    timezoneId: 'Africa/Cairo',
+  });
+  const page = await context.newPage();
+
   try {
-    await signInWithTotp(page, seed.owner);
+    // Verify SQL target is the dedicated isolated DB and counts are genuinely 0
+    const dbNameRow = await dedicated.pool.query<{ db: string }>('SELECT current_database() AS db');
+    expect(dbNameRow.rows[0]?.db).toBe(dbName);
+
+    const preCounts = await dedicated.pool.query<{ h: number; d: number; t: number }>(
+      `SELECT
+        (SELECT COUNT(*)::int FROM "hearing") AS h,
+        (SELECT COUNT(*)::int FROM "deadline") AS d,
+        (SELECT COUNT(*)::int FROM "task") AS t`,
+    );
+    expect(preCounts.rows[0]).toEqual({ h: 0, d: 0, t: 0 });
+
+    const owner = await seedOwnerInPool(dedicated.pool, 'r04a');
+    await signInWithTotp(page, owner);
     await page.goto('/today');
     await expectShellReady(page);
     await expect(page.getByTestId('today-view')).toBeVisible();
 
-    const hasPreexistingDemoRows = (await page.getByTestId('agenda-empty-state').count()) === 0;
-    const responseWait = page.waitForResponse(
-      (res) => res.url().includes('/api/today') && res.request().method() === 'GET'
+    // Unconditionally assert empty state with ZERO interception
+    await expect(page.getByTestId('agenda-empty-state')).toBeVisible();
+    await expect(page.getByText('الجلسة القادمة')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="agenda-item-hearing-"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="agenda-item-task-"]')).toHaveCount(0);
+    await expect(page.locator('[data-testid^="agenda-item-deadline-"]')).toHaveCount(0);
+
+    const expectedCairoToday = getCairoTodayDateString();
+    const emptyRefreshWait = page.waitForResponse((res) =>
+      isExactSameOriginTodayGet(res.url(), res.request().method(), server.baseUrl),
     );
     await page.getByTestId('today-refresh-button').click();
-    const res = await responseWait;
-    expect(res.status()).toBe(200);
-    await expect(page.getByTestId('today-refresh-button')).toBeEnabled();
-
-    if (!hasPreexistingDemoRows) {
-      await expect(page.getByTestId('agenda-empty-state')).toBeVisible();
-      await expect(page.getByText('الجلسة القادمة')).toHaveCount(0);
+    const emptyRes = await emptyRefreshWait;
+    await emptyRes.finished();
+    expect(emptyRes.status()).toBe(200);
+    const emptyBody = await emptyRes.json();
+    expect(emptyBody.success).toBe(true);
+    expect(emptyBody.data.cairoToday).toBe(expectedCairoToday);
+    for (const key of [
+      'hearings',
+      'timedHearings',
+      'untimedHearings',
+      'draftDeadlines',
+      'confirmedDeadlines',
+      'overdueDeadlines',
+      'overdueTasks',
+      'datedTasks',
+      'undatedTasks',
+      'sameDayCourtConflicts',
+    ]) {
+      expect(emptyBody.data.agenda[key]).toEqual([]);
     }
+    expect(emptyBody.data.weeklySummary).toMatchObject({
+      hearingsCount: 0,
+      confirmedDeadlinesCount: 0,
+      tasksCount: 0,
+    });
+    await expect(page.getByTestId('today-refresh-button')).toBeEnabled();
+    await expect(page.getByTestId('agenda-empty-state')).toBeVisible();
+
+    // Genuine nonempty counterpart in the same isolated DB: seed 3 hearings (00:01, 23:59, untimed)
+    const runId = randomUUID().slice(0, 6);
+    const court = await isolatedPrisma.court.create({
+      data: { name: `محكمة معزولة ${runId}`, createdById: owner.id, updatedById: owner.id },
+    });
+    const matter = await isolatedPrisma.matter.create({
+      data: {
+        fileCode: `LO-2026-${runId}-R04`,
+        title: `ملف ر04أ ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const proc = await isolatedPrisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: court.id,
+        instance: 'FIRST_INSTANCE',
+        numberText: '0011',
+        yearLabel: '2026',
+        registerType: 'مدني',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const hearingDate = new Date(`${expectedCairoToday}T00:00:00.000Z`);
+    const hPast = await isolatedPrisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate,
+        hearingTime: '00:01',
+        status: 'SCHEDULED',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const hFuture = await isolatedPrisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate,
+        hearingTime: '23:59',
+        status: 'SCHEDULED',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const hUntimed = await isolatedPrisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate,
+        hearingTime: null,
+        status: 'SCHEDULED',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    const populatedCount = await dedicated.pool.query<{ c: number }>('SELECT COUNT(*)::int AS c FROM "hearing"');
+    expect(populatedCount.rows[0]?.c).toBe(3);
+
+    const populatedWait = page.waitForResponse((res) =>
+      isExactSameOriginTodayGet(res.url(), res.request().method(), server.baseUrl),
+    );
+    await page.getByTestId('today-refresh-button').click();
+    const popRes = await populatedWait;
+    await popRes.finished();
+    expect(popRes.status()).toBe(200);
+    const popBody = await popRes.json();
+    const returnedIds = (popBody.data.agenda.hearings as Array<{ id: string }>).map((h) => h.id);
+    expect(returnedIds).toEqual(expect.arrayContaining([hPast.id, hFuture.id, hUntimed.id]));
+    expect(returnedIds).toHaveLength(3);
+
+    await expect(page.getByTestId('agenda-empty-state')).toHaveCount(0);
+    await expect(page.getByTestId(`agenda-item-hearing-${hPast.id}`)).toHaveCount(1);
+    await expect(page.getByTestId(`agenda-item-hearing-${hFuture.id}`)).toHaveCount(1);
+    await expect(page.getByTestId(`agenda-item-hearing-${hUntimed.id}`)).toHaveCount(1);
+
+    // Clean up those 3 hearings and verify return to empty
+    await cleanupMatterFixtures(isolatedPrisma, [matter.id]);
+    await cleanupReferenceFixtures(isolatedPrisma, { courtIds: [court.id] });
+    const postCleanupCount = await dedicated.pool.query<{ c: number }>('SELECT COUNT(*)::int AS c FROM "hearing"');
+    expect(postCleanupCount.rows[0]?.c).toBe(0);
+
+    const returnEmptyWait = page.waitForResponse((res) =>
+      isExactSameOriginTodayGet(res.url(), res.request().method(), server.baseUrl),
+    );
+    await page.getByTestId('today-refresh-button').click();
+    const retRes = await returnEmptyWait;
+    await retRes.finished();
+    expect(retRes.status()).toBe(200);
+    await expect(page.getByTestId('agenda-empty-state')).toBeVisible();
+    await expect(page.getByText('الجلسة القادمة')).toHaveCount(0);
   } finally {
-    await cleanupSeed(seed);
+    await context.close().catch(() => undefined);
+    await server.stop();
+    await isolatedPrisma.$disconnect().catch(() => undefined);
+    await dedicated.drop();
   }
 });
 
 test('Controlled delayed /api/today refresh holds loading state until released and recovers after failure', async ({
   page,
-}) => {
+}, testInfo) => {
   const seed = await createSeedOwner(`t09-diwan-barrier-${randomUUID().slice(0, 6)}`);
   const { hearing } = await seedSingleScheduledHearing(seed, '11:30');
+  const baseUrl = testInfo.project.use.baseURL!;
+  const matcher = (url: URL) => url.origin === new URL(baseUrl).origin && url.pathname === '/api/today';
 
   let releaseBarrier!: () => void;
   const barrier = new Promise<void>((resolve) => {
     releaseBarrier = resolve;
   });
-  let resolveRouteDone!: () => void;
-  const routeDone = new Promise<void>((resolve) => {
-    resolveRouteDone = resolve;
-  });
+  let barrierCalls = 0;
+  let barrierError: unknown = null;
+
+  const barrierHandler = async (route: Route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    barrierCalls += 1;
+    try {
+      const response = await route.fetch();
+      const body = (await response.json()) as Record<string, unknown>;
+      emptyTodayPayload(body);
+      await barrier;
+      await route.fulfill({ response, json: body });
+    } catch (err) {
+      barrierError = err;
+      await route.abort('failed').catch(() => undefined);
+    }
+  };
+
+  const abortHandler = async (route: Route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
+    await route.abort('failed');
+  };
 
   try {
     await signInWithTotp(page, seed.owner);
@@ -241,35 +464,10 @@ test('Controlled delayed /api/today refresh holds loading state until released a
     await expectShellReady(page);
     await expect(page.getByTestId(`agenda-item-hearing-${hearing.id}`)).toBeVisible();
 
-    await page.route('**/api/today*', async (route) => {
-      if (route.request().method() !== 'GET') {
-        await route.fallback();
-        return;
-      }
-      try {
-        const response = await route.fetch();
-        const body = await response.json();
-        if (body?.data?.agenda) {
-          body.data.agenda.hearings = [];
-          body.data.agenda.timedHearings = [];
-          body.data.agenda.untimedHearings = [];
-          body.data.agenda.draftDeadlines = [];
-          body.data.agenda.confirmedDeadlines = [];
-          body.data.agenda.overdueDeadlines = [];
-          body.data.agenda.overdueTasks = [];
-          body.data.agenda.datedTasks = [];
-          body.data.agenda.undatedTasks = [];
-          body.data.agenda.sameDayCourtConflicts = [];
-        }
-        await barrier;
-        await route.fulfill({ response, json: body });
-      } finally {
-        resolveRouteDone();
-      }
-    });
+    await page.route(matcher, barrierHandler);
 
-    const responseWait = page.waitForResponse(
-      (res) => res.url().includes('/api/today') && res.request().method() === 'GET'
+    const responseWait = page.waitForResponse((res) =>
+      isExactSameOriginTodayGet(res.url(), res.request().method(), baseUrl),
     );
     await page.getByTestId('today-refresh-button').click();
 
@@ -279,42 +477,55 @@ test('Controlled delayed /api/today refresh holds loading state until released a
 
     releaseBarrier();
     const res = await responseWait;
+    await res.finished();
     expect(res.status()).toBe(200);
-    await routeDone;
+    expect(barrierCalls).toBe(1);
+    if (barrierError) throw barrierError;
+
     await expect(page.getByTestId('agenda-empty-state')).toBeVisible();
     await expect(page.getByTestId('today-refresh-button')).toBeEnabled();
 
-    await page.unroute('**/api/today*');
-    await page.route('**/api/today*', async (route) => {
-      await route.abort('failed');
-    });
+    await page.unroute(matcher, barrierHandler);
+    await page.route(matcher, abortHandler);
     await page.getByTestId('today-refresh-button').click();
     const errorAlert = page.locator('[role="alert"]:not(#__next-route-announcer__)');
     await expect(errorAlert).toBeVisible();
 
-    await page.unroute('**/api/today*');
+    await page.unroute(matcher, abortHandler);
     const recoveryWait = page.waitForResponse(
-      (r) => r.url().includes('/api/today') && r.status() === 200
+      (r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl) && r.status() === 200,
     );
     await page.getByTestId('today-refresh-button').click();
-    await recoveryWait;
+    const recRes = await recoveryWait;
+    await recRes.finished();
     await expect(errorAlert).toHaveCount(0);
   } finally {
     releaseBarrier();
-    resolveRouteDone();
-    await page.unroute('**/api/today*').catch(() => undefined);
+    await page.unroute(matcher, barrierHandler).catch(() => undefined);
+    await page.unroute(matcher, abortHandler).catch(() => undefined);
     await cleanupSeed(seed);
   }
 });
 
-test('R01: SSR before hydration and hydration parity never label expired 00:01 hearing as next', async ({
+function expectedFeaturedIdForMinutes(
+  minutes: number,
+  ids: { h0001: string; h1130: string; h2359: string },
+): string | null {
+  if (minutes <= 1) return ids.h0001;
+  if (minutes <= 11 * 60 + 30) return ids.h1130;
+  if (minutes <= 23 * 60 + 59) return ids.h2359;
+  return null;
+}
+
+test('R01: SSR before hydration and hydration parity never label expired 00:01 hearing as next @timezone @dst', async ({
   browser,
   page,
-}) => {
+}, testInfo) => {
   const seed = await createSeedOwner(`t09-diwan-r01-ssr-${randomUUID().slice(0, 6)}`);
   const prisma = getPrismaClient();
   const runId = randomUUID().slice(0, 6);
   const cairoToday = getCairoTodayDateString();
+  const timezoneId = testInfo.project.use.timezoneId ?? 'Africa/Cairo';
 
   try {
     const court = await prisma.court.create({
@@ -348,60 +559,180 @@ test('R01: SSR before hydration and hydration parity never label expired 00:01 h
       },
     });
 
-    const hPast = await prisma.hearing.create({
+    const hearingDate = new Date(`${cairoToday}T00:00:00.000Z`);
+    const h0001 = await prisma.hearing.create({
       data: {
         proceedingId: proc.id,
-        hearingDate: new Date(`${cairoToday}T00:00:00.000Z`),
+        hearingDate,
         hearingTime: '00:01',
         status: 'SCHEDULED',
         createdById: seed.owner.id,
         updatedById: seed.owner.id,
       },
     });
-    const hUpcoming = await prisma.hearing.create({
+    const h1130 = await prisma.hearing.create({
       data: {
         proceedingId: proc.id,
-        hearingDate: new Date(`${cairoToday}T00:00:00.000Z`),
+        hearingDate,
         hearingTime: '11:30',
         status: 'SCHEDULED',
         createdById: seed.owner.id,
         updatedById: seed.owner.id,
       },
     });
+    const h2359 = await prisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate,
+        hearingTime: '23:59',
+        status: 'SCHEDULED',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    const hUntimed = await prisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate,
+        hearingTime: null,
+        status: 'SCHEDULED',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    const hCompleted = await prisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate,
+        hearingTime: '23:58',
+        status: 'COMPLETED',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const scheduledIds = [h0001.id, h1130.id, h2359.id, hUntimed.id];
+    const idTriple = { h0001: h0001.id, h1130: h1130.id, h2359: h2359.id };
 
     await signInWithTotp(page, seed.owner);
     const storageState = await page.context().storageState();
 
-    const ssrContext = await browser.newContext({ javaScriptEnabled: false, storageState });
+    // 1. Real SSR without JS: read data-snapshot-generated-at directly from SSR HTML
+    const ssrContext = await browser.newContext({
+      javaScriptEnabled: false,
+      storageState,
+      timezoneId,
+      locale: 'ar-EG',
+    });
     const ssrPage = await ssrContext.newPage();
     try {
       await ssrPage.goto('/today');
-      await expect(ssrPage.getByTestId(`agenda-item-hearing-${hPast.id}`)).toHaveCount(1);
-      await expect(ssrPage.getByTestId(`agenda-item-hearing-${hUpcoming.id}`)).toHaveCount(1);
+      const todayRoot = ssrPage.getByTestId('today-view');
+      await expect(todayRoot).toHaveCount(1);
+      const ssrGeneratedAt = await todayRoot.getAttribute('data-snapshot-generated-at');
+      expect(ssrGeneratedAt).toBeTruthy();
+
+      const ssrCairoParts = getCairoNowParts(new Date(ssrGeneratedAt!));
+      const expectedSsrFeaturedId = expectedFeaturedIdForMinutes(ssrCairoParts.minutes, idTriple);
+
+      for (const id of scheduledIds) {
+        await expect(ssrPage.getByTestId(`agenda-item-hearing-${id}`)).toHaveCount(1);
+        await expect(ssrPage.locator(`a[href="/hearings/${id}/result"]`).first()).toHaveCount(1);
+      }
+      await expect(ssrPage.getByTestId(`agenda-item-hearing-${hCompleted.id}`)).toHaveCount(0);
+      await expect(ssrPage.locator(`a[href="/matters/${matter.id}"]`).first()).toHaveCount(1);
       await expect(
-        ssrPage.getByTestId(`agenda-item-hearing-${hPast.id}`).getByText('الجلسة القادمة', { exact: true })
-      ).toHaveCount(0);
+        ssrPage.getByTestId('agenda-unknown-time-group').getByTestId(`agenda-item-hearing-${hUntimed.id}`),
+      ).toHaveCount(1);
+
+      if (expectedSsrFeaturedId) {
+        await expect(ssrPage.getByText('الجلسة القادمة', { exact: true })).toHaveCount(1);
+        await expect(
+          ssrPage.getByTestId(`agenda-item-hearing-${expectedSsrFeaturedId}`).getByText('الجلسة القادمة', { exact: true }),
+        ).toHaveCount(1);
+        for (const otherId of scheduledIds.filter((id) => id !== expectedSsrFeaturedId)) {
+          await expect(
+            ssrPage.getByTestId(`agenda-item-hearing-${otherId}`).getByText('الجلسة القادمة', { exact: true }),
+          ).toHaveCount(0);
+        }
+      } else {
+        await expect(ssrPage.getByText('الجلسة القادمة', { exact: true })).toHaveCount(0);
+      }
     } finally {
       await ssrContext.close();
     }
 
-    await page.clock.install({ time: cairoLocalToUtcMs(cairoToday, '09:00:00') });
+    // 2. Hydrated /today parity + console/pageerror/hydration warning capture
+    const runtimeErrors: string[] = [];
+    page.on('pageerror', (err) => runtimeErrors.push(`pageerror: ${err.message}`));
+    page.on('console', (msg) => {
+      if (msg.type() === 'error') {
+        runtimeErrors.push(`console.error: ${msg.text()}`);
+      } else if (/hydration|did not match/i.test(msg.text())) {
+        runtimeErrors.push(`hydration-warning: ${msg.text()}`);
+      }
+    });
+
     await page.goto('/today');
     await expectShellReady(page);
-    const featuredCard = page.getByTestId(`agenda-item-hearing-${hUpcoming.id}`);
-    await expect(featuredCard).toBeVisible();
-    await expect(featuredCard.getByText('الجلسة القادمة')).toBeVisible();
-    await expect(page.getByTestId(`agenda-item-hearing-${hPast.id}`)).toHaveCount(1);
+    const hydratedGenAt = await page.getByTestId('today-view').getAttribute('data-snapshot-generated-at');
+    expect(hydratedGenAt).toBeTruthy();
+    const hydratedFeaturedId = expectedFeaturedIdForMinutes(
+      getCairoNowParts(new Date(hydratedGenAt!)).minutes,
+      idTriple,
+    );
+    if (hydratedFeaturedId) {
+      await expect(
+        page.getByTestId(`agenda-item-hearing-${hydratedFeaturedId}`).getByText('الجلسة القادمة', { exact: true }),
+      ).toHaveCount(1);
+    }
+
+    // 3. Verify clock transitions across 00:00, 00:01, 00:02, 09:00, 11:31, 23:59 Cairo
+    const clockMatrix: Array<{ hhmmss: string; expectedId: string }> = [
+      { hhmmss: '00:00:00', expectedId: h0001.id },
+      { hhmmss: '00:01:00', expectedId: h0001.id },
+      { hhmmss: '00:02:00', expectedId: h1130.id },
+      { hhmmss: '09:00:00', expectedId: h1130.id },
+      { hhmmss: '11:31:00', expectedId: h2359.id },
+      { hhmmss: '23:59:00', expectedId: h2359.id },
+    ];
+    for (const step of clockMatrix) {
+      const ctx = await browser.newContext({ storageState, timezoneId, locale: 'ar-EG' });
+      const cPage = await ctx.newPage();
+      try {
+        await cPage.clock.install({ time: cairoLocalToUtcMs(cairoToday, step.hhmmss) });
+        await cPage.goto('/today');
+        await expectShellReady(cPage);
+        await expect(cPage.getByText('الجلسة القادمة', { exact: true })).toHaveCount(1);
+        await expect(
+          cPage.getByTestId(`agenda-item-hearing-${step.expectedId}`).getByText('الجلسة القادمة', { exact: true }),
+        ).toHaveCount(1);
+      } finally {
+        await ctx.close();
+      }
+    }
+
+    expect(runtimeErrors, `Runtime/hydration errors detected: ${runtimeErrors.join('; ')}`).toEqual([]);
   } finally {
     await cleanupSeed(seed);
   }
 });
 
-test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles failed refresh, and recovers on retry', async ({
+test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles failed refresh, and recovers on retry @timezone', async ({
   page,
-}) => {
+}, testInfo) => {
   const seed = await createSeedOwner(`t09-diwan-r01-mid-${randomUUID().slice(0, 6)}`);
-  const { hearing, cairoToday } = await seedSingleScheduledHearing(seed, '00:01');
+  const { hearing, matter, proc, cairoToday } = await seedSingleScheduledHearing(seed, '00:01');
+  const baseUrl = testInfo.project.use.baseURL!;
+  const matcher = (url: URL) => url.origin === new URL(baseUrl).origin && url.pathname === '/api/today';
+
+  let activeHandler: ((route: Route) => Promise<void>) | null = null;
+  const clearRoute = async () => {
+    if (activeHandler) {
+      await page.unroute(matcher, activeHandler).catch(() => undefined);
+      activeHandler = null;
+    }
+  };
 
   try {
     await signInWithTotp(page, seed.owner);
@@ -412,10 +743,21 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
     await expect(page.getByTestId(`agenda-item-hearing-${hearing.id}`)).toHaveCount(1);
     await expect(page.getByText('الجلسة القادمة')).toHaveCount(0);
 
-    await page.route('**/api/today*', async (route) => {
-      await route.fulfill({ status: 500, contentType: 'application/json', body: JSON.stringify({ error: 'boom' }) });
+    // 1. Delayed refresh across Cairo midnight (23:59:20 + 66s): stale UI appears immediately while refresh is held
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
     });
+    let delayedCalls = 0;
+    activeHandler = async (route: Route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      delayedCalls += 1;
+      await barrier;
+      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'unavailable' }) });
+    };
+    await page.route(matcher, activeHandler);
 
+    const fail503Wait = page.waitForResponse((r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl));
     await page.clock.fastForward(66_000);
     await page.evaluate(() => {
       window.dispatchEvent(new Event('focus'));
@@ -424,32 +766,189 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
 
     const staleBanner = page.getByTestId('today-stale-date-banner');
     await expect(staleBanner).toBeVisible();
-    await expect(staleBanner).toContainText(cairoToday);
     await expect(page.getByText('الجلسة القادمة')).toHaveCount(0);
 
-    await page.unroute('**/api/today*');
-    const nextDay = formatCairoOffsetYmd(1);
-    await page.route('**/api/today*', async (route) => {
-      const response = await route.fetch();
-      const body = await response.json();
-      if (body?.data) {
-        body.data.cairoToday = nextDay;
-        body.data.cairoTodayFormatted = nextDay;
-        if (body.data.agenda) {
-          body.data.agenda.hearings = [];
-          body.data.agenda.timedHearings = [];
-          body.data.agenda.untimedHearings = [];
-        }
-      }
-      await route.fulfill({ response, json: body });
-    });
+    // 2. Release 503 and verify settled stale state + headings + links
+    releaseBarrier();
+    const res503 = await fail503Wait;
+    await res503.finished().catch(() => undefined);
+    expect(res503.status()).toBe(503);
+    expect(delayedCalls).toBe(1);
+    await clearRoute();
 
-    const retryWait = page.waitForResponse((r) => r.url().includes('/api/today') && r.status() === 200);
+    const hearingsSection = page.getByTestId('today-hearings-section');
+    await hearingsSection.scrollIntoViewIfNeeded();
+    await expect(page.getByTestId('today-hearings-stale-badge')).toBeVisible();
+    await expect(hearingsSection.locator('h2')).not.toContainText('جلسات اليوم');
+    await expect(hearingsSection.locator(`a[href="/hearings/${hearing.id}/result"]`).first()).toBeVisible();
+    await expect(hearingsSection.locator(`a[href="/matters/${matter.id}"]`).first()).toBeVisible();
+    await expect(page.getByText('الجلسة القادمة')).toHaveCount(0);
+
+    // 3. Stale HTTP 200 (still returning yesterday's payload): stays stale, zero الجلسة القادمة, no request loop
+    let stale200Calls = 0;
+    activeHandler = async (route: Route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      stale200Calls += 1;
+      const response = await route.fetch();
+      await route.fulfill({ response });
+    };
+    await page.route(matcher, activeHandler);
+    const stale200Wait = page.waitForResponse((r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl));
     await staleBanner.getByRole('button', { name: 'تحديث لليوم الحالي' }).click();
-    await retryWait;
+    const stale200Res = await stale200Wait;
+    await stale200Res.finished();
+    expect(stale200Res.status()).toBe(200);
+    await expect(staleBanner).toBeVisible();
+    await expect(page.getByText('الجلسة القادمة')).toHaveCount(0);
+    expect(stale200Calls).toBe(1);
+    await clearRoute();
+
+    // 4. Stale empty state: yesterday's empty snapshot does NOT say today is clear
+    activeHandler = async (route: Route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const response = await route.fetch();
+      const body = (await response.json()) as Record<string, unknown>;
+      emptyTodayPayload(body);
+      await route.fulfill({ response, json: body });
+    };
+    await page.route(matcher, activeHandler);
+    const staleEmptyWait = page.waitForResponse((r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl));
+    await staleBanner.getByRole('button', { name: 'تحديث لليوم الحالي' }).click();
+    await (await staleEmptyWait).finished();
+    await expect(page.getByTestId('agenda-empty-state')).toBeVisible();
+    await expect(page.getByTestId('agenda-empty-state')).not.toContainText('لا توجد جلسات أو مواعيد أو مهام مستحقة اليوم');
+    await expect(staleBanner).toBeVisible();
+    await clearRoute();
+
+    // 5. Resumed tab across month/year boundary (-> next Jan 01) with concurrent focus/visibility/pageshow
+    const nextYearJan1 = `${Number(cairoToday.slice(0, 4)) + 1}-01-01`;
+    let boundaryCalls = 0;
+    activeHandler = async (route: Route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      boundaryCalls += 1;
+      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'offline' }) });
+    };
+    await page.route(matcher, activeHandler);
+
+    const boundaryWait = page.waitForResponse((r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl));
+    await page.clock.setSystemTime(cairoLocalToUtcMs(nextYearJan1, '09:00:00'));
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'));
+      document.dispatchEvent(new Event('visibilitychange'));
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    });
+    await (await boundaryWait).finished().catch(() => undefined);
+    expect(boundaryCalls).toBe(1);
+    await clearRoute();
+
+    const cal = page.getByTestId('diwan-month-navigator');
+    await expect(cal.locator(`a[href="/agenda?view=day&anchorDate=${cairoToday}"][aria-current="date"]`)).toHaveCount(0);
+    await cal.getByRole('button', { name: 'النهارده' }).click();
+    const janLink = cal.locator(`a[href="/agenda?view=day&anchorDate=${nextYearJan1}"]`);
+    await expect(janLink).toHaveAttribute('aria-current', 'date');
+    await expect(cal.locator('h2')).toContainText('يناير');
+
+    // 6. Late out-of-order old response vs atomic retry with distinct new-day hearing ID
+    const nextYearJan2 = `${Number(cairoToday.slice(0, 4)) + 1}-01-02`;
+    const newDayHearingId = randomUUID();
+    let releaseLateOld!: () => void;
+    const lateOldBarrier = new Promise<void>((resolve) => {
+      releaseLateOld = resolve;
+    });
+    let firstReqStarted!: () => void;
+    const firstReqSeen = new Promise<void>((resolve) => {
+      firstReqStarted = resolve;
+    });
+    let callIdx = 0;
+    activeHandler = async (route: Route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      callIdx += 1;
+      const myIdx = callIdx;
+      const response = await route.fetch();
+      const body = (await response.json()) as {
+        data: {
+          cairoToday: string;
+          cairoTodayFormatted: string;
+          agenda: {
+            cairoToday: string;
+            anchorDate: string;
+            hearings: Array<Record<string, unknown>>;
+            timedHearings: Array<Record<string, unknown>>;
+            untimedHearings: Array<Record<string, unknown>>;
+          };
+        };
+      };
+
+      if (myIdx === 1) {
+        firstReqStarted();
+        // First retry: held at barrier with OLD date
+        await lateOldBarrier;
+        await route.fulfill({ response, json: body }).catch(() => undefined);
+        return;
+      }
+
+      // Second retry (superseding rollover): immediate NEW day with distinct hearing ID
+      body.data.cairoToday = nextYearJan2;
+      body.data.cairoTodayFormatted = nextYearJan2;
+      body.data.agenda.cairoToday = nextYearJan2;
+      body.data.agenda.anchorDate = nextYearJan2;
+      const newHearingItem = {
+        itemType: 'HEARING',
+        id: newDayHearingId,
+        matterId: matter.id,
+        matterFileCode: matter.fileCode,
+        matterTitle: matter.title,
+        clientNames: [],
+        paperLocationName: null,
+        proceedingId: proc.id,
+        proceedingLabel: '2027/1',
+        courtId: proc.courtId,
+        courtName: 'محكمة العام الجديد',
+        circuit: null,
+        hearingDate: nextYearJan2,
+        hearingTime: '11:30',
+        timeLabel: '11:30',
+        courtHall: null,
+        purpose: 'جلسة العام الجديد',
+        rollNumber: null,
+        status: 'SCHEDULED',
+        isOverdue: false,
+        version: 1,
+      };
+      body.data.agenda.hearings = [newHearingItem];
+      body.data.agenda.timedHearings = [newHearingItem];
+      body.data.agenda.untimedHearings = [];
+      await route.fulfill({ response, json: body });
+    };
+    await page.route(matcher, activeHandler);
+
+    // Trigger first (slow) manual retry, wait until it's in flight, then advance to nextYearJan2 so automatic rollover supersedes it
+    await staleBanner.getByRole('button', { name: 'تحديث لليوم الحالي' }).click();
+    await firstReqSeen;
+
+    const fastRetryWait = page.waitForResponse(
+      (r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl) && r.status() === 200,
+    );
+    await page.clock.setSystemTime(cairoLocalToUtcMs(nextYearJan2, '09:00:00'));
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await (await fastRetryWait).finished();
+
     await expect(staleBanner).toHaveCount(0);
-    await page.unroute('**/api/today*');
+    await expect(page.getByTestId(`agenda-item-hearing-${newDayHearingId}`)).toHaveCount(1);
+    await expect(page.getByTestId(`agenda-item-hearing-${hearing.id}`)).toHaveCount(0);
+    await expect(page.locator('h1')).toContainText('أجندة اليوم');
+
+    // Release late old response and prove it does NOT revert the newer day's hearing or re-introduce stale banner
+    releaseLateOld();
+    await nextPaint(page);
+    await expect(staleBanner).toHaveCount(0);
+    await expect(page.getByTestId(`agenda-item-hearing-${newDayHearingId}`)).toHaveCount(1);
+    await expect(page.getByTestId(`agenda-item-hearing-${hearing.id}`)).toHaveCount(0);
+    await clearRoute();
   } finally {
+    await clearRoute();
     await cleanupSeed(seed);
   }
 });
@@ -705,7 +1204,7 @@ test('Saturday-first calendar navigator navigates to /agenda without fabricated 
     await expect(nav).toBeVisible();
 
     // First column header must be Saturday (سبت)
-    const firstWeekday = nav.locator('.grid.grid-cols-7 > div').first();
+    const firstWeekday = nav.locator('.grid > div').first();
     await expect(firstWeekday).toHaveText('سبت');
 
     // No fabricated dot indicators inside day links
@@ -892,7 +1391,7 @@ test('V02: Featured hearing card and primary actions are visible and hit-testabl
   }
 });
 
-test('R03/V05: Narrow 320px and 390px at 100% and 200% text keep badges, actions, and calendar reachable @responsive', async ({
+test('R03/V05: Narrow 320px, 390px, 768px, and 1440px at 100% and 200% text keep badges, actions, weekday headers, and calendar reachable @responsive', async ({
   page,
 }) => {
   const seed = await createSeedOwner(`t09-diwan-r03-${randomUUID().slice(0, 6)}`);
@@ -914,23 +1413,31 @@ test('R03/V05: Narrow 320px and 390px at 100% and 200% text keep badges, actions
     await signInWithTotp(page, seed.owner);
     await page.clock.install({ time: cairoLocalToUtcMs(cairoToday, '09:00:00') });
 
-    for (const width of [390, 320]) {
-      await page.setViewportSize({ width, height: 844 });
+    const viewports = [
+      { width: 390, height: 844 },
+      { width: 320, height: 800 },
+      { width: 768, height: 1024 },
+      { width: 1440, height: 1040 },
+    ];
+
+    for (const vp of viewports) {
+      await page.setViewportSize(vp);
       await page.goto('/today');
       await expectShellReady(page);
 
       for (const scale of ['100%', '200%'] as const) {
-        if (scale === '200%') {
-          await page.addStyleTag({ content: 'html { font-size: 32px !important; }' });
-          await nextPaint(page);
-        }
+        await page.addStyleTag({
+          content: `html { font-size: ${scale === '200%' ? '32px' : '16px'} !important; }`,
+        });
+        await page.evaluate(() => document.fonts.ready);
+        await nextPaint(page);
 
         const reviewSection = page.getByTestId('today-deadlines-review-section');
         await reviewSection.scrollIntoViewIfNeeded();
         const badgeBounds = await reviewSection.evaluate((sec) => {
           const secRect = sec.getBoundingClientRect();
           const badge = Array.from(sec.querySelectorAll('span')).find(
-            (el) => el.textContent?.trim() === 'يحتاج مراجعة'
+            (el) => el.textContent?.trim() === 'يحتاج مراجعة',
           )!;
           const bRect = badge.getBoundingClientRect();
           return {
@@ -953,27 +1460,83 @@ test('R03/V05: Narrow 320px and 390px at 100% and 200% text keep badges, actions
           });
         });
         for (const ab of actionBounds) {
-          expect(ab.left, `${ab.text} clipped left at ${width}/${scale}`).toBeGreaterThanOrEqual(ab.cLeft - 2);
-          expect(ab.right, `${ab.text} clipped right at ${width}/${scale}`).toBeLessThanOrEqual(ab.cRight + 2);
+          expect(ab.left, `${ab.text} clipped left at ${vp.width}/${scale}`).toBeGreaterThanOrEqual(ab.cLeft - 2);
+          expect(ab.right, `${ab.text} clipped right at ${vp.width}/${scale}`).toBeLessThanOrEqual(ab.cRight + 2);
         }
 
         const cal = page.getByTestId('diwan-month-navigator');
         await cal.scrollIntoViewIfNeeded();
-        const calMetrics = await cal.evaluate((el) => {
-          const header = el.querySelector('.grid.grid-cols-7 > div');
-          const fontSize = header ? Number.parseFloat(getComputedStyle(header).fontSize) : 0;
-          const region = el.querySelector('[role="region"][aria-label="أيام الشهر"]');
+        const calAudit = await cal.evaluate((el, rootScale) => {
+          const region = el.querySelector('[role="region"][aria-label="أيام الشهر"]') as HTMLElement | null;
+          const headers = Array.from(el.querySelectorAll('.grid > div')).slice(0, 7) as HTMLElement[];
+          const errors: string[] = [];
+          const minFont = rootScale === '200%' ? 28 : 14;
+
+          if (headers.length !== 7) {
+            errors.push(`Expected 7 weekday headers, got ${headers.length}`);
+          }
+
+          const headerRects: Array<{ label: string; left: number; right: number }> = [];
+          for (const h of headers) {
+            const label = (h.textContent ?? '').trim();
+            const fontSize = Number.parseFloat(getComputedStyle(h).fontSize);
+            if (fontSize < minFont - 0.5) {
+              errors.push(`Weekday "${label}" fontSize=${fontSize}px < ${minFont}px`);
+            }
+            if (h.scrollWidth > h.clientWidth + 1) {
+              errors.push(`Weekday "${label}" truncated scrollWidth=${h.scrollWidth} > clientWidth=${h.clientWidth}`);
+            }
+            const range = document.createRange();
+            range.selectNodeContents(h);
+            const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
+            if (rects.length > 0) {
+              headerRects.push({
+                label,
+                left: Math.min(...rects.map((r) => r.left)),
+                right: Math.max(...rects.map((r) => r.right)),
+              });
+            }
+          }
+
+          // RTL: index 0 (سبت) is rightmost, index 6 (جمعة) is leftmost
+          for (let i = 0; i < headerRects.length - 1; i += 1) {
+            const prev = headerRects[i];
+            const next = headerRects[i + 1];
+            if (prev.left < next.right - 1) {
+              errors.push(
+                `Weekday overlap "${prev.label}" (left=${prev.left.toFixed(1)}) vs "${next.label}" (right=${next.right.toFixed(1)})`,
+              );
+            }
+          }
+
           return {
-            fontSize,
+            errors,
             hasTabIndex: region?.getAttribute('tabindex') === '0',
+            dayCount: el.querySelectorAll('a[href^="/agenda?view=day&anchorDate="]').length,
           };
-        });
-        if (scale === '100%') {
-          expect(calMetrics.fontSize).toBeGreaterThanOrEqual(14);
-        }
-        expect(calMetrics.hasTabIndex).toBe(true);
+        }, scale);
+
+        expect(calAudit.errors, `Calendar audit failed at ${vp.width}px/${scale}: ${calAudit.errors.join('; ')}`).toEqual([]);
+        expect(calAudit.hasTabIndex).toBe(true);
+        expect(calAudit.dayCount).toBeGreaterThanOrEqual(28);
+
+        // Verify >=44x44 day link target and keyboard/scroll reachability of last day
+        const region = cal.locator('[role="region"][aria-label="أيام الشهر"]');
+        await region.focus();
+        await page.keyboard.press('ArrowLeft');
+        await page.keyboard.press('ArrowLeft');
+        const lastDayLink = cal.locator('a[href^="/agenda?view=day&anchorDate="]').last();
+        await lastDayLink.scrollIntoViewIfNeeded();
+        await expectTouchTarget(lastDayLink);
       }
     }
+
+    // Verify last day link actually navigates to /agenda?view=day&anchorDate=...
+    const lastDayLink = page.getByTestId('diwan-month-navigator').locator('a[href^="/agenda?view=day&anchorDate="]').last();
+    const expectedHref = await lastDayLink.getAttribute('href');
+    expect(expectedHref).toMatch(/^\/agenda\?view=day&anchorDate=\d{4}-\d{2}-\d{2}$/);
+    await lastDayLink.click();
+    await expect(page).toHaveURL(new RegExp(expectedHref!.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   } finally {
     await cleanupSeed(seed);
   }
