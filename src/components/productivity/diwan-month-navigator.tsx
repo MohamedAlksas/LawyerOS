@@ -9,20 +9,24 @@ import {
 import { shiftCairoMonth } from './productivity-ui-types';
 
 interface DiwanMonthNavigatorProps {
-  cairoToday: string;
+  currentCairoDate: string;
+  snapshotCairoDate?: string;
 }
 
 const WEEKDAY_HEADERS = ['سبت', 'أحد', 'اثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة'];
 
-export function DiwanMonthNavigator({ cairoToday }: DiwanMonthNavigatorProps) {
-  const [monthAnchor, setMonthAnchor] = useState(cairoToday);
-  const [prevCairoToday, setPrevCairoToday] = useState(cairoToday);
+export function DiwanMonthNavigator({
+  currentCairoDate,
+  snapshotCairoDate,
+}: DiwanMonthNavigatorProps) {
+  const [monthAnchor, setMonthAnchor] = useState(currentCairoDate);
+  const [prevCurrentCairoDate, setPrevCurrentCairoDate] = useState(currentCairoDate);
   const [userNavigated, setUserNavigated] = useState(false);
 
-  if (prevCairoToday !== cairoToday) {
-    setPrevCairoToday(cairoToday);
+  if (prevCurrentCairoDate !== currentCairoDate) {
+    setPrevCurrentCairoDate(currentCairoDate);
     if (!userNavigated) {
-      setMonthAnchor(cairoToday);
+      setMonthAnchor(currentCairoDate);
     }
   }
 
@@ -38,7 +42,7 @@ export function DiwanMonthNavigator({ cairoToday }: DiwanMonthNavigatorProps) {
       data-testid="diwan-month-navigator"
       className="bg-white border border-[#E1E5DF] rounded-[15px] p-3 sm:p-4 shadow-xs space-y-3"
     >
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-base font-bold text-[#182E2A]">{grid.monthLabel}</h2>
         <div className="flex items-center gap-1">
           <button
@@ -76,26 +80,40 @@ export function DiwanMonthNavigator({ cairoToday }: DiwanMonthNavigatorProps) {
         tabIndex={0}
         className="overflow-x-auto rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
       >
-        <div className="grid grid-cols-7 gap-0.5 min-w-[310px] text-center">
+        <div className="grid grid-cols-[repeat(7,minmax(max(44px,3rem),1fr))] w-max min-w-full gap-1 text-center">
           {WEEKDAY_HEADERS.map((label) => (
-            <div key={label} className="text-sm font-semibold text-[#586B65] py-1">
+            <div key={label} className="whitespace-nowrap px-1 text-sm font-semibold text-[#586B65] py-1">
               {label}
             </div>
           ))}
           {grid.days.map((day) => {
-            const isToday = day.date === cairoToday;
+            const isCurrentToday = day.date === currentCairoDate;
+            const isLoadedSnapshot = Boolean(
+              snapshotCairoDate &&
+                snapshotCairoDate !== currentCairoDate &&
+                day.date === snapshotCairoDate,
+            );
+            const dayAriaLabel = isCurrentToday
+              ? `اليوم الحالي بتوقيت القاهرة — عرض أجندة ${day.date}`
+              : isLoadedSnapshot
+                ? `تاريخ البيانات المحمّلة — عرض أجندة ${day.date}`
+                : `عرض أجندة ${day.date}`;
+
             return (
               <Link
                 key={day.date}
                 href={`/agenda?view=day&anchorDate=${day.date}`}
-                aria-current={isToday ? 'date' : undefined}
-                aria-label={`عرض أجندة ${day.date}`}
+                aria-current={isCurrentToday ? 'date' : undefined}
+                data-snapshot-date={isLoadedSnapshot ? 'true' : undefined}
+                aria-label={dayAriaLabel}
                 className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[9px] text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
-                  isToday
+                  isCurrentToday
                     ? 'bg-[#15594B] text-white font-bold shadow-xs'
-                    : day.inMonth
-                      ? 'text-[#182E2A] hover:bg-[#E8F2ED] hover:text-[#15594B]'
-                      : 'text-[#586B65]/75 hover:bg-[#F7F8F5]'
+                    : isLoadedSnapshot
+                      ? 'border-2 border-dashed border-[#A4262C] bg-[#FFF4F4] text-[#A4262C] font-bold'
+                      : day.inMonth
+                        ? 'text-[#182E2A] hover:bg-[#E8F2ED] hover:text-[#15594B]'
+                        : 'text-[#586B65]/75 hover:bg-[#F7F8F5]'
                 }`}
               >
                 <bdi dir="ltr">{day.dayNumber}</bdi>
@@ -110,7 +128,7 @@ export function DiwanMonthNavigator({ cairoToday }: DiwanMonthNavigatorProps) {
           type="button"
           onClick={() => {
             setUserNavigated(false);
-            setMonthAnchor(cairoToday);
+            setMonthAnchor(currentCairoDate);
           }}
           className="min-h-[44px] min-w-[44px] px-3 rounded-[9px] text-sm font-bold text-[#15594B] hover:bg-[#E8F2ED] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
         >

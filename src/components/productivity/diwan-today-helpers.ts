@@ -211,6 +211,33 @@ function getWeekdaySatFirst(dateStr: string): number {
   return utcDay === 6 ? 0 : utcDay + 1;
 }
 
+export function formatCairoShortDateArabic(dateStr: string): string {
+  if (!validateStrictCalendarDate(dateStr)) {
+    return dateStr;
+  }
+  const [yStr, mStr, dStr] = dateStr.split('-');
+  const utcMidday = new Date(
+    Date.UTC(
+      Number.parseInt(yStr, 10),
+      Number.parseInt(mStr, 10) - 1,
+      Number.parseInt(dStr, 10),
+      12,
+      0,
+      0,
+    ),
+  );
+  if (Number.isNaN(utcMidday.getTime())) {
+    return dateStr;
+  }
+  return new Intl.DateTimeFormat('ar-EG', {
+    timeZone: CAIRO_TIMEZONE,
+    calendar: 'gregory',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(utcMidday);
+}
+
 export function formatCairoMonthLabel(anchorDate: string): string {
   const { startDate } = getCairoMonthRange(anchorDate);
   const [yStr, mStr] = startDate.split('-');

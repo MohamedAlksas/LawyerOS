@@ -1,6 +1,7 @@
 ﻿'use client';
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { usePathname } from 'next/navigation';
 import * as Dialog from '@radix-ui/react-dialog';
 import type { UserRole } from '@/modules/identity/types';
 import { useAppShellViewLocked } from './app-shell';
@@ -53,8 +54,20 @@ export function AppHeader({
   const quickAddTriggerRef = useRef<HTMLButtonElement>(null);
   const quickAddCloseRef = useRef<HTMLButtonElement>(null);
   const shouldRestoreFocusRef = useRef(true);
+  const pathname = usePathname();
   const viewLocked = useAppShellViewLocked();
   const isOwner = user?.role === 'OWNER';
+
+  const deadlinesCreateHref = (() => {
+    if (quickAddOpen && pathname === '/deadlines' && typeof window !== 'undefined') {
+      const sp = new URLSearchParams(window.location.search);
+      sp.delete('review');
+      sp.set('create', '1');
+      const qs = sp.toString();
+      return qs ? `/deadlines?${qs}` : '/deadlines?create=1';
+    }
+    return '/deadlines?create=1';
+  })();
 
   useIsomorphicLayoutEffect(() => {
     setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
@@ -80,7 +93,7 @@ export function AppHeader({
       data-testid="app-header"
       className="relative z-20 bg-[#102F2B] text-white border-b border-[#1E473F] lg:bg-white lg:text-[#182E2A] lg:border-[#E1E5DF] px-2.5 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-1.5 sm:gap-4 min-h-[64px] lg:min-h-[72px] max-w-full overflow-visible"
     >
-      <div className="flex shrink-0 max-w-full items-center gap-2 sm:gap-3 min-w-0">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-3 min-w-0 max-w-full">
         {/* Mobile / Tablet Drawer Toggle Button */}
         <button
           ref={drawerTriggerRef}
@@ -100,11 +113,11 @@ export function AppHeader({
         {/* Diwan Branding on Mobile / Tablet (Desktop shows full brand in sidebar) */}
         <Link
           href="/"
-          className="lg:hidden flex min-w-0 min-h-[44px] items-center gap-2 text-white hover:text-[#FFE6B1] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1] rounded-[9px] px-1"
+          className="lg:hidden flex shrink-0 min-w-0 min-h-[44px] items-center gap-2 text-white hover:text-[#FFE6B1] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFE6B1] rounded-[9px] px-1"
         >
-          <DiwanMark className="w-7 h-7 shrink-0 text-[#EACA88]" />
-          <div className="flex min-w-0 flex-col [overflow-wrap:anywhere]" data-testid="office-wordmark">
-            <span className="font-bold text-base text-white leading-tight">
+          <DiwanMark className="w-[28px] h-[28px] shrink-0 text-[#EACA88]" />
+          <div className="flex min-w-0 flex-col" data-testid="office-wordmark">
+            <span className="font-bold text-base text-white leading-tight whitespace-nowrap shrink-0">
               ديوان
             </span>
             <span className="sr-only"> — مكتب المحامي</span>
@@ -247,7 +260,7 @@ export function AppHeader({
                         </span>
                       </Link>
                       <Link
-                        href="/deadlines"
+                        href={deadlinesCreateHref}
                         onNavigate={() => {
                           shouldRestoreFocusRef.current = false;
                           setQuickAddOpen(false);

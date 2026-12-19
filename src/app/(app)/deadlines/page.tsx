@@ -56,6 +56,7 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
   const initialPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
   const canWriteClientData = authorize(actor, 'WRITE_CLIENT_DATA');
+  const wantsCreate = !reviewId && canWriteClientData && readParam(params, 'create') === '1';
 
   let initialDeadlines: DeadlineDTO[] = [];
   let initialDeadlinesMeta: Omit<DeadlineListPageDTO, 'items'> | undefined;
@@ -137,6 +138,7 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
         documentsLoadError={documentsLoadError}
         initialError={initialError}
         initialReviewDeadlineId={reviewId}
+        initialCreateOpen={wantsCreate}
       />
     </div>
   );

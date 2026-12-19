@@ -19,6 +19,7 @@ import { CourtElevationArt } from '@/components/diwan-artwork';
 import { DiwanMonthNavigator } from './diwan-month-navigator';
 import {
   buildConsolidatedTodayAlerts,
+  formatCairoShortDateArabic,
   getCairoNowParts,
   selectFeaturedHearing,
   type CairoNowParts,
@@ -128,72 +129,119 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
   const refreshAbortRef = useRef<AbortController | null>(null);
   const refreshSeqRef = useRef(0);
   const autoRefreshedDateRef = useRef<string | null>(null);
+  const inFlightRolloverDateRef = useRef<string | null>(null);
+  const isMountedRef = useRef(true);
 
   useEffect(() => {
     overviewRef.current = overview;
   }, [overview]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
       refreshAbortRef.current?.abort();
     };
   }, []);
 
-  const refreshToday = useCallback(async () => {
-    refreshAbortRef.current?.abort();
-    const controller = new AbortController();
-    refreshAbortRef.current = controller;
-    const seq = ++refreshSeqRef.current;
+  const refreshToday = useCallback(
+    async (opts?: { manual?: boolean; rolloverForDate?: string }) => {
+      const manual = Boolean(opts?.manual);
+      const rolloverForDate = opts?.rolloverForDate ?? null;
 
-    const hasExisting = overviewRef.current !== null;
-    if (!hasExisting) {
-      setIsLoading(true);
-      setLoadError(null);
-    } else {
-      setIsLoading(true);
-      setRefreshError(null);
-    }
-    try {
-      const res = await fetch('/api/today', { cache: 'no-store', signal: controller.signal });
-      const body = (await res.json().catch(() => null)) as ActionResult<TodayOverviewDTO> | null;
-      if (isAuthFailureResponse(res, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
-        window.dispatchEvent(new Event('lawoffice:recheck-session'));
+      if (!manual && rolloverForDate && inFlightRolloverDateRef.current === rolloverForDate) {
+        return;
       }
-      if (seq !== refreshSeqRef.current) return;
-      if (!res.ok || !body || !body.success) {
-        throw new LocalizedApiError(body && !body.success ? body.error : 'تعذر تحميل ملخص اليوم من الخادم.');
-      }
-      overviewRef.current = body.data;
-      setOverview(body.data);
-      setLoadError(null);
-      setRefreshError(null);
-      if (body.data.cairoToday === getCairoNowParts().date) {
+
+      if (manual) {
         autoRefreshedDateRef.current = null;
       }
-    } catch (err) {
-      if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
-      const msg = toLocalizedErrorMessage(err, 'تعذر تحميل ملخص اليوم من الخادم.');
-      if (overviewRef.current !== null) {
-        setRefreshError(msg);
+
+      refreshAbortRef.current?.abort();
+      const controller = new AbortController();
+      refreshAbortRef.current = controller;
+      const seq = ++refreshSeqRef.current;
+
+      if (rolloverForDate) {
+        inFlightRolloverDateRef.current = rolloverForDate;
+      } else if (manual) {
+        inFlightRolloverDateRef.current = null;
+      }
+
+      const hasExisting = overviewRef.current !== null;
+      if (!hasExisting) {
+        setIsLoading(true);
+        setLoadError(null);
       } else {
-        setLoadError(msg);
+        setIsLoading(true);
+        setRefreshError(null);
       }
-    } finally {
-      if (refreshAbortRef.current === controller) {
-        refreshAbortRef.current = null;
+      try {
+        const res = await fetch('/api/today', { cache: 'no-store', signal: controller.signal });
+        const body = (await res.json().catch(() => null)) as ActionResult<TodayOverviewDTO> | null;
+        if (
+          isAuthFailureResponse(res, body && !body.success ? body.code : null) &&
+          typeof window !== 'undefined'
+        ) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        if (!isMountedRef.current || seq !== refreshSeqRef.current) return;
+        if (!res.ok || !body || !body.success) {
+          throw new LocalizedApiError(
+            body && !body.success ? body.error : 'تعذر تحميل ملخص اليوم من الخادم.',
+          );
+        }
+
+        const liveCairoDate = getCairoNowParts().date;
+        overviewRef.current = body.data;
+        setOverview(body.data);
+        setLoadError(null);
+        if (body.data.cairoToday === liveCairoDate) {
+          setRefreshError(null);
+          autoRefreshedDateRef.current = null;
+        } else {
+          autoRefreshedDateRef.current = liveCairoDate;
+          if (manual) {
+            setRefreshError(
+              `ما زال الخادم يعرض بيانات يوم ${formatCairoShortDateArabic(body.data.cairoToday)} (${body.data.cairoToday})؛ لم تتوفر أجندة اليوم الحالي بعد.`,
+            );
+          }
+        }
+      } catch (err) {
+        if (!isMountedRef.current || controller.signal.aborted || seq !== refreshSeqRef.current) {
+          return;
+        }
+        const msg = toLocalizedErrorMessage(err, 'تعذر تحميل ملخص اليوم من الخادم.');
+        if (overviewRef.current !== null) {
+          setRefreshError(msg);
+        } else {
+          setLoadError(msg);
+        }
+      } finally {
+        if (refreshAbortRef.current === controller) {
+          refreshAbortRef.current = null;
+        }
+        if (rolloverForDate && inFlightRolloverDateRef.current === rolloverForDate) {
+          inFlightRolloverDateRef.current = null;
+        }
+        if (isMountedRef.current && seq === refreshSeqRef.current) {
+          setIsLoading(false);
+        }
       }
-      if (seq === refreshSeqRef.current) {
-        setIsLoading(false);
-      }
-    }
-  }, []);
+    },
+    [],
+  );
 
   const loadedCairoDate = overview?.cairoToday ?? null;
   useEffect(() => {
     if (!loadedCairoDate) return;
-    if (currentCairoParts.date !== loadedCairoDate && autoRefreshedDateRef.current !== currentCairoParts.date) {
+    if (
+      currentCairoParts.date !== loadedCairoDate &&
+      autoRefreshedDateRef.current !== currentCairoParts.date &&
+      inFlightRolloverDateRef.current !== currentCairoParts.date
+    ) {
       autoRefreshedDateRef.current = currentCairoParts.date;
-      void refreshToday();
+      void refreshToday({ rolloverForDate: currentCairoParts.date });
     }
   }, [loadedCairoDate, currentCairoParts.date, refreshToday]);
 
@@ -275,7 +323,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
               <button
                 type="button"
                 data-testid="agenda-error-retry-button"
-                onClick={refreshToday}
+                onClick={() => void refreshToday({ manual: true })}
                 className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-medium text-sm rounded-[9px] shadow-xs transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 min-h-[44px] min-w-[44px]"
               >
                 إعادة المحاولة
@@ -303,15 +351,18 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
   }
   const dueAndOverdueTasks = Array.from(taskMap.values());
 
+  const currentCairoDate = currentCairoParts.date;
   const {
     featured: featuredHearing,
     remaining: remainingTimedHearings,
     isStaleDate,
   } = selectFeaturedHearing(agenda.timedHearings, {
     loadedCairoDate: overview.cairoToday,
-    currentCairoDate: currentCairoParts.date,
+    currentCairoDate,
     currentCairoMinutes: currentCairoParts.minutes,
   });
+  const loadedShortDate = formatCairoShortDateArabic(overview.cairoToday);
+  const currentCairoFormatted = formatCairoDateArabic(currentCairoDate);
 
   const consolidatedAlerts = buildConsolidatedTodayAlerts(agenda, operatingAlerts);
 
@@ -432,13 +483,15 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
 
   const renderWeeklySummaryCard = () => (
     <section
-      aria-label="ملخص الأسبوع الحالي"
+      aria-label={isStaleDate ? `ملخص أسبوع لقطة ${overview.cairoToday}` : 'ملخص الأسبوع الحالي'}
       className="bg-white rounded-[15px] border border-[#E1E5DF] p-4 sm:p-5 shadow-xs space-y-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
         <div className="flex items-center gap-2">
           <IconCalendar className="w-5 h-5 text-[#15594B]" />
-          <h2 className="text-base font-bold text-[#182E2A]">ملخص الأسبوع</h2>
+          <h2 className="text-base font-bold text-[#182E2A]">
+            {isStaleDate ? `ملخص الأسبوع (لقطة ${loadedShortDate})` : 'ملخص الأسبوع'}
+          </h2>
         </div>
         <span className="text-xs font-medium text-[#586B65] bg-[#F7F8F5] px-2.5 py-1 rounded-[9px] border border-[#E1E5DF]">
           <bdi dir="ltr">{weeklySummary.startDate}</bdi> — <bdi dir="ltr">{weeklySummary.endDate}</bdi>
@@ -488,17 +541,30 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
   );
 
   return (
-    <div className="space-y-3 sm:space-y-5 max-w-[1280px] mx-auto" data-testid="today-view">
+    <div
+      className="space-y-3 sm:space-y-5 max-w-[1280px] mx-auto"
+      data-testid="today-view"
+      data-snapshot-date={overview.cairoToday}
+      data-snapshot-generated-at={overview.generatedAtIso}
+    >
       {/* Diwan Header Bar (compact on mobile/tablet so featured actions sit above the fold) */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 sm:pb-3 border-b border-[#E1E5DF]">
         <div className="min-w-0 space-y-0.5">
           <h1 className="text-[1.44rem] sm:text-[1.8rem] font-bold text-[#182E2A] leading-tight">
-            أجندة اليوم
+            {isStaleDate ? `أجندة يوم ${loadedShortDate}` : 'أجندة اليوم'}
           </h1>
           <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm text-[#586B65]">
             <IconCalendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#15594B] shrink-0" />
             <p className="font-semibold text-[#182E2A]" data-testid="today-cairo-date">
-              {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>)
+              {isStaleDate ? (
+                <>
+                  بيانات محمّلة ليوم {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>) — اليوم الحالي بتوقيت القاهرة: {currentCairoFormatted} (<bdi dir="ltr">{currentCairoDate}</bdi>)
+                </>
+              ) : (
+                <>
+                  {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>)
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -516,7 +582,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
           <button
             type="button"
             data-testid="today-refresh-button"
-            onClick={refreshToday}
+            onClick={() => void refreshToday({ manual: true })}
             disabled={isLoading}
             aria-busy={isLoading}
             className="min-h-[44px] min-w-[44px] max-w-full px-2.5 sm:px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-xs sm:text-sm font-semibold rounded-[9px] border border-[#E1E5DF] inline-flex flex-wrap items-center justify-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
@@ -534,14 +600,12 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
           className="p-3 bg-[#FFF4F4] border border-[#A4262C]/35 rounded-[9px] text-xs sm:text-sm font-semibold text-[#A4262C] flex flex-wrap items-center justify-between gap-2"
         >
           <span>
-            البيانات المعروضة تخص يوم {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>) وليست أجندة اليوم الحالي بتوقيت القاهرة.
+            البيانات المعروضة تخص يوم {overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>) وليست أجندة اليوم الحالي بتوقيت القاهرة ({currentCairoFormatted} — <bdi dir="ltr">{currentCairoDate}</bdi>).
           </span>
           <button
             type="button"
-            onClick={() => {
-              autoRefreshedDateRef.current = null;
-              void refreshToday();
-            }}
+            data-testid="today-stale-retry-button"
+            onClick={() => void refreshToday({ manual: true })}
             disabled={isLoading}
             className="min-h-[44px] px-3 py-1.5 rounded-[9px] bg-[#A4262C] hover:bg-[#881D22] text-white text-xs font-bold disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
           >
@@ -635,10 +699,28 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
           <div className="space-y-5">
             <div data-testid="agenda-empty-state">
               <EmptyStateContainer
-                title="لا توجد جلسات أو مواعيد أو مهام مستحقة اليوم"
-                description="يومك خالٍ من الأعمال المجدولة حالياً. يمكنك مراجعة الأجندة الكاملة أو إضافة مهمة جديدة أو موعد قانوني."
+                title={
+                  isStaleDate
+                    ? `لا توجد عناصر في البيانات المحمّلة ليوم ${loadedShortDate}`
+                    : 'لا توجد جلسات أو مواعيد أو مهام مستحقة اليوم'
+                }
+                description={
+                  isStaleDate
+                    ? `البيانات المعروضة تخص يوم ${overview.cairoTodayFormatted} (${overview.cairoToday}) ولا تثبت خلو اليوم الحالي بتوقيت القاهرة (${currentCairoDate}). استخدم زر التحديث لتحميل أجندة اليوم الحالي.`
+                    : 'يومك خالٍ من الأعمال المجدولة حالياً. يمكنك مراجعة الأجندة الكاملة أو إضافة مهمة جديدة أو موعد قانوني.'
+                }
                 action={
                   <div className="flex flex-wrap justify-center gap-2">
+                    {isStaleDate && (
+                      <button
+                        type="button"
+                        onClick={() => void refreshToday({ manual: true })}
+                        disabled={isLoading}
+                        className="px-4 py-2 bg-[#A4262C] hover:bg-[#881D22] text-white text-sm font-bold rounded-[9px] min-h-[44px] inline-flex items-center disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
+                      >
+                        {isLoading ? 'جارٍ التحديث...' : 'تحديث لليوم الحالي'}
+                      </button>
+                    )}
                     <Link
                       href="/agenda"
                       className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] inline-flex items-center"
@@ -658,7 +740,10 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
           </div>
 
           <div className="space-y-5">
-            <DiwanMonthNavigator cairoToday={overview.cairoToday} />
+            <DiwanMonthNavigator
+              currentCairoDate={currentCairoDate}
+              snapshotCairoDate={overview.cairoToday}
+            />
             {renderWeeklySummaryCard()}
           </div>
         </div>
@@ -767,11 +852,21 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
               className="bg-white border border-[#E1E5DF] rounded-[15px] overflow-hidden shadow-xs"
             >
               <div className="p-4 px-5 border-b border-[#E1E5DF] flex flex-wrap items-center justify-between gap-2 bg-white">
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <IconGavel className="w-5 h-5 text-[#15594B]" />
                   <h2 id="today-hearings-heading" className="text-lg font-bold text-[#182E2A]">
-                    {featuredHearing ? 'باقي جلسات اليوم' : 'جلسات اليوم'} ({featuredHearing ? agenda.hearings.length - 1 : agenda.hearings.length})
+                    {isStaleDate
+                      ? `جلسات ${loadedShortDate} (${agenda.hearings.length})`
+                      : `${featuredHearing ? 'باقي جلسات اليوم' : 'جلسات اليوم'} (${featuredHearing ? agenda.hearings.length - 1 : agenda.hearings.length})`}
                   </h2>
+                  {isStaleDate && (
+                    <span
+                      data-testid="today-hearings-stale-badge"
+                      className="text-xs font-bold px-2.5 py-0.5 rounded-[9px] bg-[#FFF4F4] text-[#A4262C] border border-[#A4262C]/30"
+                    >
+                      بيانات يوم <bdi dir="ltr">{overview.cairoToday}</bdi> — ليست اليوم الحالي
+                    </span>
+                  )}
                 </div>
                 <Link
                   href="/agenda"
@@ -784,7 +879,9 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
 
               {agenda.hearings.length === 0 ? (
                 <p className="text-sm text-[#586B65] p-5">
-                  لا توجد جلسات قضائية محددة لهذا اليوم.
+                  {isStaleDate
+                    ? `لا توجد جلسات قضائية مسجلة في لقطة يوم ${loadedShortDate} (لا يثبت ذلك خلو اليوم الحالي).`
+                    : 'لا توجد جلسات قضائية محددة لهذا اليوم.'}
                 </p>
               ) : remainingTimedHearings.length === 0 && agenda.untimedHearings.length === 0 ? (
                 <p className="text-sm text-[#586B65] p-5">
@@ -825,7 +922,9 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 <div className="flex items-center gap-2 min-w-0">
                   <IconWarning className="w-5 h-5 text-[#944224] shrink-0" />
                   <h2 id="today-deadlines-review-heading" className="text-base font-bold text-[#182E2A] [overflow-wrap:anywhere]">
-                    المواعيد القانونية — تحتاج مراجعة ({agenda.draftDeadlines.length})
+                    {isStaleDate
+                      ? `المواعيد القانونية — تحتاج مراجعة · لقطة ${loadedShortDate} (${agenda.draftDeadlines.length})`
+                      : `المواعيد القانونية — تحتاج مراجعة (${agenda.draftDeadlines.length})`}
                   </h2>
                 </div>
                 <span className="bg-[#FFF0E8] text-[#944224] text-xs font-bold px-2.5 py-0.5 rounded-[9px] shrink-0 max-w-full">
@@ -880,14 +979,18 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 <div className="flex items-center gap-2">
                   <IconDeadline className="w-5 h-5 text-[#15594B] shrink-0" />
                   <h2 id="today-deadlines-upcoming-heading" className="text-base font-bold text-[#182E2A]">
-                    مواعيد قانونية مؤكدة ({upcomingConfirmedDeadlines.length})
+                    {isStaleDate
+                      ? `مواعيد قانونية مؤكدة · لقطة ${loadedShortDate} (${upcomingConfirmedDeadlines.length})`
+                      : `مواعيد قانونية مؤكدة (${upcomingConfirmedDeadlines.length})`}
                   </h2>
                 </div>
               </div>
 
               {upcomingConfirmedDeadlines.length === 0 ? (
                 <p className="text-sm text-[#586B65] p-4 px-5">
-                  لا توجد مواعيد قانونية مؤكدة مستحقة اليوم أو متأخرة.
+                  {isStaleDate
+                    ? `لا توجد مواعيد قانونية مؤكدة في لقطة يوم ${loadedShortDate} (لا يثبت ذلك خلو اليوم الحالي).`
+                    : 'لا توجد مواعيد قانونية مؤكدة مستحقة اليوم أو متأخرة.'}
                 </p>
               ) : (
                 <div className="divide-y divide-[#E1E5DF]">
@@ -937,7 +1040,10 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
 
           {/* SUPPORTING COLUMN (Left in RTL ~31.5%, min 315px) */}
           <div className="flex flex-col gap-5 min-w-0">
-            <DiwanMonthNavigator cairoToday={overview.cairoToday} />
+            <DiwanMonthNavigator
+              currentCairoDate={currentCairoDate}
+              snapshotCairoDate={overview.cairoToday}
+            />
 
             {/* Overdue, Today's & Undated Tasks */}
             <section
@@ -950,7 +1056,9 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
                 <div className="flex items-center gap-2">
                   <IconTask className="w-5 h-5 text-[#15594B] shrink-0" />
                   <h2 id="today-tasks-heading" className="text-base font-bold text-[#182E2A]">
-                    مهام اليوم ({dueAndOverdueTasks.length})
+                    {isStaleDate
+                      ? `مهام ${loadedShortDate} (${dueAndOverdueTasks.length})`
+                      : `مهام اليوم (${dueAndOverdueTasks.length})`}
                   </h2>
                 </div>
                 <Link
@@ -965,7 +1073,9 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
               <div className="p-4 space-y-3">
                 {dueAndOverdueTasks.length === 0 ? (
                   <p className="text-sm text-[#586B65]">
-                    لا توجد مهام متأخرة أو مستحقة اليوم.
+                    {isStaleDate
+                      ? `لا توجد مهام متأخرة أو مستحقة في لقطة يوم ${loadedShortDate} (لا يثبت ذلك خلو اليوم الحالي).`
+                      : 'لا توجد مهام متأخرة أو مستحقة اليوم.'}
                   </p>
                 ) : (
                   <div className="space-y-3">

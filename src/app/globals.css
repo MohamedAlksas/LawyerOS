@@ -87,8 +87,8 @@
     font-size: 16px;
     color: var(--foreground);
     background-color: var(--background);
-    scroll-padding-top: var(--shell-top-height, 0px);
-    scroll-padding-bottom: var(--mobile-nav-height, 0px);
+    scroll-padding-top: calc(var(--shell-top-height, 0px) + 1rem);
+    scroll-padding-bottom: calc(var(--mobile-nav-height, 0px) + 1rem);
   }
 
   body {

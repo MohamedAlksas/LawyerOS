@@ -2,8 +2,8 @@
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
-import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { Suspense, useState, useRef, useCallback, useEffect } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createDeadlineAction,
   updateDeadlineDraftAction,
@@ -62,6 +62,7 @@ interface DeadlinesViewProps {
   lockedMatterId?: string;
   lockedMatterProceedings?: Array<{ id: string; label: string; courtId: string; courtName: string }>;
   isReadOnly?: boolean;
+  initialCreateOpen?: boolean;
   onDataChanged?: () => void;
 }
 
@@ -105,6 +106,26 @@ function parseDeadlinesQueryFromSearch(search: string): { tab: DeadlineTab; page
   return { tab, page };
 }
 
+function DeadlinesCreateParamSync({
+  lockedMatterId,
+  isReadOnly,
+  onCreateParamChange,
+}: {
+  lockedMatterId?: string;
+  isReadOnly: boolean;
+  onCreateParamChange: (wantsCreate: boolean, hasReviewParam: boolean) => void;
+}) {
+  const searchParams = useSearchParams();
+  const wantsCreate = !lockedMatterId && !isReadOnly && searchParams.get('create') === '1';
+  const hasReviewParam = Boolean(searchParams.get('review'));
+
+  useEffect(() => {
+    onCreateParamChange(wantsCreate, hasReviewParam);
+  }, [wantsCreate, hasReviewParam, onCreateParamChange]);
+
+  return null;
+}
+
 export function DeadlinesView({
   actorId,
   initialDeadlines,
@@ -122,9 +143,12 @@ export function DeadlinesView({
   lockedMatterId,
   lockedMatterProceedings,
   isReadOnly = false,
+  initialCreateOpen = false,
   onDataChanged,
 }: DeadlinesViewProps) {
   const router = useRouter();
+  const pathname = usePathname();
+  const newDeadlineButtonRef = useRef<HTMLButtonElement>(null);
   const scopePath = lockedMatterId ? `/matters/${lockedMatterId}` : '/deadlines';
 
   const draftModalDraft = useFormDraft<PendingDeadlineDraftOp>(
@@ -186,7 +210,13 @@ export function DeadlinesView({
 
   // Draft / Confirm Modal State
   const [isDraftModalOpen, setIsDraftModalOpen] = useState(
-    initialDraftMissing ? false : Boolean(restoredDraftOp || initialReviewTarget)
+    initialDraftMissing
+      ? false
+      : Boolean(
+          restoredDraftOp ||
+            initialReviewTarget ||
+            (!lockedMatterId && !isReadOnly && Boolean(initialCreateOpen))
+        )
   );
   const [editingDeadline, setEditingDeadline] = useState<DeadlineDTO | null>(
     initialDraftMissing ? null : initialDraftTarget
@@ -460,7 +490,7 @@ export function DeadlinesView({
       nextTab: DeadlineTab,
       nextPage: number,
       mode: 'push' | 'replace',
-      opts?: { keepReview?: boolean }
+      opts?: { keepReview?: boolean; keepCreate?: boolean }
     ) => {
       if (lockedMatterId || typeof window === 'undefined') return;
       const url = new URL(window.location.href);
@@ -477,17 +507,27 @@ export function DeadlinesView({
       if (!opts?.keepReview) {
         url.searchParams.delete('review');
       }
-      const nextRelativeUrl = `${url.pathname}${url.search}${url.hash}`;
+      if (!opts?.keepCreate) {
+        url.searchParams.delete('create');
+      }
+      const nextRelativeUrl = `${pathname || url.pathname}${url.search}${url.hash}`;
       const currentRelativeUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       if (nextRelativeUrl === currentRelativeUrl) return;
       if (mode === 'push') {
         window.history.pushState(null, '', nextRelativeUrl);
       } else {
-        window.history.replaceState(null, '', nextRelativeUrl);
+        router.replace(nextRelativeUrl, { scroll: false });
       }
     },
-    [lockedMatterId]
+    [lockedMatterId, pathname, router]
   );
+
+  const clearCreateQueryParam = useCallback(() => {
+    syncDeadlinesUrl(activeTabRef.current, pageRef.current, 'replace', {
+      keepReview: false,
+      keepCreate: false,
+    });
+  }, [syncDeadlinesUrl]);
 
   const closeDraftModal = useCallback(() => {
     if (isSubmittingDraftModal) return;
@@ -497,8 +537,8 @@ export function DeadlinesView({
     }
     setDraftConflictError(null);
     setDraftFieldErrors({});
-    syncDeadlinesUrl(activeTabRef.current, pageRef.current, 'replace', { keepReview: false });
-  }, [isSubmittingDraftModal, syncDeadlinesUrl]);
+    clearCreateQueryParam();
+  }, [isSubmittingDraftModal, clearCreateQueryParam]);
 
   const closeChangeDateModal = useCallback(() => {
     if (isSubmittingDateChange) return;
@@ -872,6 +912,47 @@ export function DeadlinesView({
     setIsDraftModalOpen(true);
   };
 
+  const prevWantsCreateRef = useRef<boolean>(
+    Boolean(!lockedMatterId && !isReadOnly && !initialReviewTarget && initialCreateOpen)
+  );
+  const openNewDeadlineModalRef = useRef(openNewDeadlineModal);
+  useEffect(() => {
+    openNewDeadlineModalRef.current = openNewDeadlineModal;
+  });
+
+  const handleCreateParamChange = useCallback(
+    (wantsCreate: boolean, hasReviewParam: boolean) => {
+      const prevWantsCreate = prevWantsCreateRef.current;
+      prevWantsCreateRef.current = wantsCreate;
+      if (wantsCreate && !prevWantsCreate) {
+        if (!hasReviewParam && !editingDeadline && !isDraftModalOpen) {
+          openNewDeadlineModalRef.current();
+        }
+        return;
+      }
+      if (
+        !wantsCreate &&
+        prevWantsCreate &&
+        isDraftModalOpen &&
+        !editingDeadline &&
+        !isDraftModalDirty &&
+        !isSubmittingDraftModal &&
+        !isFrozenDraftRetry
+      ) {
+        setIsDraftModalOpen(false);
+        setDraftConflictError(null);
+        setDraftFieldErrors({});
+      }
+    },
+    [
+      editingDeadline,
+      isDraftModalOpen,
+      isDraftModalDirty,
+      isSubmittingDraftModal,
+      isFrozenDraftRetry,
+    ]
+  );
+
   const openExistingDraftModal = (deadline: DeadlineDTO) => {
     if (hasBlockingFrozenOp({ kind: 'draft', deadlineId: deadline.id })) {
       setStatusNotice(null);
@@ -1130,7 +1211,7 @@ export function DeadlinesView({
           ? 'تمت مراجعة الموعد القانوني واعتماده وتسجيله في سجل التدقيق.'
           : 'تم حفظ مسودة الموعد القانوني (تحتاج مراجعة واعتماداً قبل التأكيد).'
       );
-      syncDeadlinesUrl(activeTabRef.current, pageRef.current, 'replace', { keepReview: false });
+      clearCreateQueryParam();
       await refreshDeadlines({ tab: activeTabRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
       if (lockedMatterId) {
@@ -1933,6 +2014,7 @@ export function DeadlinesView({
           </button>
           {!isReadOnly && (
             <button
+              ref={newDeadlineButtonRef}
               type="button"
               data-testid="new-deadline-button"
               onClick={openNewDeadlineModal}
@@ -2239,6 +2321,15 @@ export function DeadlinesView({
       )}
 
       {/* Draft / Review & Confirm Modal */}
+      {!lockedMatterId && (
+        <Suspense fallback={null}>
+          <DeadlinesCreateParamSync
+            lockedMatterId={lockedMatterId}
+            isReadOnly={isReadOnly}
+            onCreateParamChange={handleCreateParamChange}
+          />
+        </Suspense>
+      )}
       <AccessibleDialog
         isOpen={isDraftModalOpen}
         onClose={closeDraftModal}
@@ -2246,6 +2337,7 @@ export function DeadlinesView({
         hasPending={isFrozenDraftRetry}
         ariaLabelledBy="deadline-modal-title"
         initialFocusRef={titleInputRef}
+        returnFocusRef={newDeadlineButtonRef}
         contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-xl p-6 space-y-4 text-right"
       >
               <div className="flex items-center justify-between pb-3 border-b border-[#E8F2ED]">
