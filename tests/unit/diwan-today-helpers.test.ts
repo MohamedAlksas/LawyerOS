@@ -1,6 +1,9 @@
 ﻿import { describe, it, expect, vi } from 'vitest';
 import React from 'react';
 import { renderToString } from 'react-dom/server';
+import { randomUUID } from 'node:crypto';
+import { cairoLocalToUtcMsStrict } from '../helpers/cairo-test-date';
+import { createDedicatedTestDatabase, createValidatedTestPool } from '../helpers/test-db';
 
 vi.mock('next/navigation', () => ({
   useRouter: () => ({
@@ -520,6 +523,97 @@ describe('diwan-today-helpers', () => {
       );
       expect(nyHtml).toContain('data-testid="today-stale-date-banner"');
       expect(countOccurrences(nyHtml, 'الجلسة القادمة')).toBe(0);
+    });
+  });
+
+  describe('R01b-1 — cairoLocalToUtcMsStrict DST and year-end precision', () => {
+    it('converts normal Cairo winter wall-clock times accurately', () => {
+      expect(new Date(cairoLocalToUtcMsStrict('2026-12-19', '00:00:00')).toISOString()).toBe(
+        '2026-12-18T22:00:00.000Z',
+      );
+      expect(new Date(cairoLocalToUtcMsStrict('2026-12-19', '00:01:00')).toISOString()).toBe(
+        '2026-12-18T22:01:00.000Z',
+      );
+      expect(new Date(cairoLocalToUtcMsStrict('2026-12-19', '11:30:00')).toISOString()).toBe(
+        '2026-12-19T09:30:00.000Z',
+      );
+      expect(new Date(cairoLocalToUtcMsStrict('2026-12-19', '23:59:20')).toISOString()).toBe(
+        '2026-12-19T21:59:20.000Z',
+      );
+    });
+
+    it('rejects spring-forward skipped hour and handles 2027-04-29 -> 2027-04-30 transition', () => {
+      expect(() => cairoLocalToUtcMsStrict('2027-04-30', '00:01:00')).toThrow(
+        /Non-existent Africa\/Cairo local time/,
+      );
+
+      const beforeSpring = cairoLocalToUtcMsStrict('2027-04-29', '23:59:59');
+      expect(new Date(beforeSpring).toISOString()).toBe('2027-04-29T21:59:59.000Z');
+      const afterSpring = beforeSpring + 1000;
+      expect(new Date(afterSpring).toISOString()).toBe('2027-04-29T22:00:00.000Z');
+      expect(afterSpring).toBe(cairoLocalToUtcMsStrict('2027-04-30', '01:00:00'));
+      expect(getCairoNowParts(new Date(afterSpring))).toEqual({ date: '2027-04-30', minutes: 60 });
+    });
+
+    it('distinguishes first and second occurrences during autumn-fallback repeated hour (2027-10-28)', () => {
+      const firstOccurrence = cairoLocalToUtcMsStrict('2027-10-28', '23:00:26', 'first');
+      const secondOccurrence = cairoLocalToUtcMsStrict('2027-10-28', '23:00:26', 'second');
+
+      expect(new Date(firstOccurrence).toISOString()).toBe('2027-10-28T20:00:26.000Z');
+      expect(new Date(secondOccurrence).toISOString()).toBe('2027-10-28T21:00:26.000Z');
+      expect(cairoLocalToUtcMsStrict('2027-10-28', '23:00:26')).toBe(firstOccurrence);
+
+      const preFallbackUtc = Date.parse('2027-10-28T20:59:20.000Z');
+      expect(preFallbackUtc + 66_000).toBe(secondOccurrence);
+      expect(getCairoNowParts(new Date(secondOccurrence))).toEqual({
+        date: '2027-10-28',
+        minutes: 23 * 60,
+      });
+    });
+
+    it('handles year-end rollover 2026-12-31 23:59:20 + 66s -> 2027-01-01 00:00:26', () => {
+      const preYearEnd = cairoLocalToUtcMsStrict('2026-12-31', '23:59:20');
+      expect(new Date(preYearEnd).toISOString()).toBe('2026-12-31T21:59:20.000Z');
+
+      const postYearEnd = preYearEnd + 66_000;
+      expect(new Date(postYearEnd).toISOString()).toBe('2026-12-31T22:00:26.000Z');
+      expect(postYearEnd).toBe(cairoLocalToUtcMsStrict('2027-01-01', '00:00:26'));
+      expect(getCairoNowParts(new Date(postYearEnd))).toEqual({
+        date: '2027-01-01',
+        minutes: 0,
+      });
+    });
+  });
+
+  describe('R04a — partial-startup disposable database cleanup', () => {
+    it('drops disposable _test database on simulated migration/startup failure without touching base test DB', async () => {
+      const dbName = `r04a_partial_cleanup_${randomUUID().slice(0, 8)}_test`;
+      const dedicated = await createDedicatedTestDatabase(dbName);
+      let caughtError: Error | null = null;
+
+      try {
+        throw new Error('simulated partial startup failure');
+      } catch (err) {
+        caughtError = err as Error;
+      } finally {
+        await dedicated.drop();
+      }
+
+      expect(caughtError?.message).toBe('simulated partial startup failure');
+
+      const { pool, env } = createValidatedTestPool();
+      try {
+        const baseDbName = new URL(env.TEST_DATABASE_URL!).pathname.replace(/^\//, '');
+        const res = await pool.query<{ datname: string }>(
+          'SELECT datname FROM pg_database WHERE datname = ANY($1::text[])',
+          [[dbName, baseDbName]],
+        );
+        const found = res.rows.map((r) => r.datname);
+        expect(found).not.toContain(dbName);
+        expect(found).toContain(baseDbName);
+      } finally {
+        await pool.end();
+      }
     });
   });
 });

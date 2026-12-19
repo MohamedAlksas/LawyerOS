@@ -905,3 +905,616 @@ test('V04a: Direct deadline shortcut works across /matters and /deadlines, enfor
     }
   }
 });
+
+test('V04a-1: Preserves unsaved deadline work across cross-route and same-route Back/Forward, matter-only edits, and clears on discard/save @once', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const owner = await seedT04Owner({ label: `v04a1-${randomUUID().slice(0, 6)}` });
+  const ownerB = await seedT04Owner({ label: `v04a1b-${randomUUID().slice(0, 6)}` });
+  const prisma = getPrismaClient();
+  const runId = randomUUID().slice(0, 6);
+  const matterIds: string[] = [];
+  const courtIds: string[] = [];
+  const maintainerId = randomUUID();
+
+  try {
+    const court = await prisma.court.create({
+      data: { name: `محكمة V04a1 ${runId}`, createdById: owner.id, updatedById: owner.id },
+    });
+    courtIds.push(court.id);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `LO-2026-${runId}-V41`,
+        title: `ملف مسودة الارتداد ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    matterIds.push(matter.id);
+
+    const proc = await prisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: court.id,
+        instance: 'FIRST_INSTANCE',
+        numberText: '0141',
+        yearLabel: '2026',
+        registerType: 'مدني',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    const existingDraft = await prisma.deadline.create({
+      data: {
+        matterId: matter.id,
+        title: `مسودة مراجعة منفصلة ${runId}`,
+        status: 'DRAFT',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    // Signed-out denial
+    await page.goto('/deadlines?create=1');
+    await expect(page).toHaveURL(/\/login/);
+    await expect(page.getByTestId('deadline-title-input')).toHaveCount(0);
+
+    await signInWithTotp(page, owner);
+
+    const draftTitle = `مسودة غير محفوظة ${runId}`;
+    const draftDate = '2027-02-15';
+    const draftTime = '10:30';
+    const draftSource = `إعلان رسمي ${runId}`;
+    const draftBasis = `المادة 227 مرافعات ${runId}`;
+
+    // 1. Cross-route dirty Back/Forward: /matters -> quick-add -> /deadlines?create=1 -> fill -> goBack -> goForward
+    await page.goto('/matters');
+    await expectShellReady(page);
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: /موعد قانوني جديد/ }).click();
+    await expect(page).toHaveURL(/\/deadlines\?create=1/);
+    const createDialog = page.getByRole('dialog', { name: 'تسجيل موعد قانوني جديد' });
+    await expect(createDialog).toHaveCount(1);
+    await expect(createDialog).toBeVisible();
+
+    await page.getByTestId('deadline-title-input').fill(draftTitle);
+    await page.getByTestId('deadline-matter-select').selectOption(matter.id);
+    await expect(page.getByTestId('deadline-proceeding-select')).toBeEnabled();
+    await page.getByTestId('deadline-proceeding-select').selectOption(proc.id);
+    await page.getByTestId('deadline-date-input').fill(draftDate);
+    await page.getByTestId('deadline-time-input').fill(draftTime);
+    await page.getByTestId('deadline-source-input').fill(draftSource);
+    await page.getByTestId('deadline-basis-input').fill(draftBasis);
+
+    // Verify no draft leaked into localStorage, sessionStorage, URL, or history.state
+    const storageLeak = await page.evaluate((needle) => {
+      const checkStorage = (s: Storage) => {
+        for (let i = 0; i < s.length; i += 1) {
+          const k = s.key(i);
+          if (k && (s.getItem(k) ?? '').includes(needle)) return k;
+        }
+        return null;
+      };
+      const ls = checkStorage(window.localStorage);
+      const ss = checkStorage(window.sessionStorage);
+      const urlHas = window.location.href.includes(encodeURIComponent(needle)) || window.location.href.includes(needle);
+      const hsHas = JSON.stringify(window.history.state ?? null).includes(needle);
+      return { ls, ss, urlHas, hsHas };
+    }, draftTitle);
+    expect(storageLeak).toEqual({ ls: null, ss: null, urlHas: false, hsHas: false });
+
+    // Back to /matters, then Forward back to /deadlines?create=1
+    await page.goBack();
+    await expect(page).toHaveURL(/\/matters$/);
+    await expect(createDialog).toHaveCount(0);
+
+    await page.goForward();
+    await expect(page).toHaveURL(/\/deadlines\?create=1/);
+    await expect(createDialog).toHaveCount(1);
+    await expect(createDialog).toBeVisible();
+
+    await expect(page.getByTestId('deadline-title-input')).toHaveValue(draftTitle);
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue(matter.id);
+    await expect(page.getByTestId('deadline-proceeding-select')).toHaveValue(proc.id);
+    await expect(page.getByTestId('deadline-date-input')).toHaveValue(draftDate);
+    await expect(page.getByTestId('deadline-time-input')).toHaveValue(draftTime);
+    await expect(page.getByTestId('deadline-source-input')).toHaveValue(draftSource);
+    await expect(page.getByTestId('deadline-basis-input')).toHaveValue(draftBasis);
+    await expect(page.getByTestId('deadline-review-checkbox')).not.toBeChecked();
+    expect(await prisma.deadline.count({ where: { matterId: matter.id } })).toBe(1);
+
+    // Review isolation: navigating to ?review=<existingDraft.id> does NOT show unsaved create draft
+    await page.goto(`/deadlines?review=${existingDraft.id}`);
+    await expectShellReady(page);
+    const reviewDialog = page.getByRole('dialog', { name: 'مراجعة واعتماد الموعد القانوني' });
+    await expect(reviewDialog).toBeVisible();
+    await expect(page.getByTestId('deadline-title-input')).toHaveValue(existingDraft.title);
+    await page.keyboard.press('Escape');
+    await expect(reviewDialog).toBeHidden();
+
+    // 2. Same-route dirty Back/Forward: /deadlines?tab=CONFIRMED -> quick-add -> ?tab=CONFIRMED&create=1 -> fill -> goBack -> goForward
+    await page.goto('/deadlines?tab=CONFIRMED');
+    await expectShellReady(page);
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: /موعد قانوني جديد/ }).click();
+    await expect(page).toHaveURL(/\/deadlines\?tab=CONFIRMED&create=1/);
+    await expect(createDialog).toBeVisible();
+
+    const sameRouteTitle = `مسودة نفس المسار ${runId}`;
+    await page.getByTestId('deadline-title-input').fill(sameRouteTitle);
+    await page.getByTestId('deadline-matter-select').selectOption(matter.id);
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/deadlines\?tab=CONFIRMED$/);
+    await expect(createDialog).toBeHidden();
+
+    await page.goForward();
+    await expect(page).toHaveURL(/\/deadlines\?tab=CONFIRMED&create=1/);
+    await expect(createDialog).toBeVisible();
+    await expect(page.getByTestId('deadline-title-input')).toHaveValue(sameRouteTitle);
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue(matter.id);
+
+    // Explicit discard via Cancel clears draft, unlocks body scroll, and next open is blank
+    await createDialog.getByRole('button', { name: 'إلغاء' }).click();
+    await expect(createDialog).toBeHidden();
+    expect(await page.evaluate(() => getComputedStyle(document.body).overflow)).not.toBe('hidden');
+    expect(await prisma.deadline.count({ where: { matterId: matter.id } })).toBe(1);
+
+    await page.getByTestId('new-deadline-button').click();
+    await expect(createDialog).toBeVisible();
+    await expect(page.getByTestId('deadline-title-input')).toHaveValue('');
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue('');
+
+    // Escape focus restore to new-deadline-button
+    await page.keyboard.press('Escape');
+    await expect(createDialog).toBeHidden();
+    await expect(page.getByTestId('new-deadline-button')).toBeFocused();
+
+    // 3. Matter-only dirty edit: leave guard triggers + survives cross-route Back/Forward
+    await page.goto('/matters');
+    await expectShellReady(page);
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: /موعد قانوني جديد/ }).click();
+    await expect(createDialog).toBeVisible();
+    await page.getByTestId('deadline-matter-select').selectOption(matter.id);
+
+    let sawMatterOnlyLeaveGuard = false;
+    page.once('dialog', async (d) => {
+      sawMatterOnlyLeaveGuard = d.type() === 'beforeunload' || d.type() === 'confirm';
+      await d.dismiss();
+    });
+    await page.goto('/matters').catch(() => undefined);
+    await expect.poll(() => sawMatterOnlyLeaveGuard).toBe(true);
+    await expect(createDialog).toBeVisible();
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue(matter.id);
+
+    await page.goBack();
+    await expect(page).toHaveURL(/\/matters$/);
+    await page.goForward();
+    await expect(page).toHaveURL(/\/deadlines\?create=1/);
+    await expect(createDialog).toBeVisible();
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue(matter.id);
+
+    // 4. Controlled delayed real save + double activation -> exactly 1 DRAFT, not auto-confirmed, clears draft
+    const finalTitle = `مسودة حفظ مؤجل ${runId}`;
+    await page.getByTestId('deadline-title-input').fill(finalTitle);
+
+    let releaseSave!: () => void;
+    const saveBarrier = new Promise<void>((resolve) => {
+      releaseSave = resolve;
+    });
+    let postSeen!: () => void;
+    const postSeenPromise = new Promise<void>((resolve) => {
+      postSeen = resolve;
+    });
+    let postCalls = 0;
+
+    const saveHandler = async (route: import('@playwright/test').Route) => {
+      if (route.request().method() !== 'POST' || !route.request().headers()['next-action']) {
+        await route.fallback();
+        return;
+      }
+      postCalls += 1;
+      postSeen();
+      await saveBarrier;
+      const res = await route.fetch();
+      await route.fulfill({ response: res });
+    };
+    await page.route('**/deadlines*', saveHandler);
+
+    const saveBtn = page.getByTestId('save-deadline-draft-button');
+    try {
+      await saveBtn.click();
+      await postSeenPromise;
+      await saveBtn.click({ force: true }).catch(() => undefined);
+      releaseSave();
+
+      await expect(createDialog).toBeHidden();
+    } finally {
+      await page.unroute('**/deadlines*', saveHandler).catch(() => undefined);
+    }
+    expect(postCalls).toBe(1);
+
+    const savedRows = await prisma.deadline.findMany({
+      where: { matterId: matter.id, title: finalTitle },
+    });
+    expect(savedRows).toHaveLength(1);
+    expect(savedRows[0].status).toBe('DRAFT');
+
+    // Reopening create dialog yields blank form (no resurrected draft)
+    await page.getByTestId('new-deadline-button').click();
+    await expect(createDialog).toBeVisible();
+    await expect(page.getByTestId('deadline-title-input')).toHaveValue('');
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue('');
+    await page.keyboard.press('Escape');
+
+    // 5. User-switch isolation: dirty draft on owner does NOT leak to ownerB
+    await page.getByTestId('new-deadline-button').click();
+    await page.getByTestId('deadline-title-input').fill(`مسودة مستخدم أول ${runId}`);
+    const ctxB = await browser.newContext();
+    const pageB = await ctxB.newPage();
+    try {
+      await signInWithTotp(pageB, ownerB);
+      await pageB.goto('/deadlines?create=1');
+      await expectShellReady(pageB);
+      await expect(pageB.getByTestId('deadline-title-input')).toHaveValue('');
+    } finally {
+      await ctxB.close();
+    }
+
+    // 6. MAINTAINER denial on /deadlines?create=1
+    const { pool } = createValidatedTestPool();
+    const maintainerEmail = `t04.v04a1.mnt.${maintainerId.slice(0, 8)}@office.test`;
+    const maintainerPass = `MntV04a1!${maintainerId.slice(0, 8)}`;
+    const hashed = await hashPassword(maintainerPass);
+    await pool.query(
+      'INSERT INTO "user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, $4, false, NOW(), NOW())',
+      [maintainerId, 'مسؤول صيانة V04a1', maintainerEmail, 'MAINTAINER'],
+    );
+    await pool.query(
+      'INSERT INTO "account" (id, "userId", "providerId", "accountId", password, "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, NOW(), NOW())',
+      [randomUUID(), maintainerId, 'credential', maintainerId, hashed],
+    );
+    const mCtx = await browser.newContext();
+    const mPage = await mCtx.newPage();
+    try {
+      await mPage.goto(T04_ROUTES.login);
+      await mPage.locator('#email').fill(maintainerEmail);
+      await mPage.locator('#password').fill(maintainerPass);
+      await mPage.getByRole('button', { name: 'تسجيل الدخول' }).click();
+      await mPage.waitForURL((u) => u.pathname !== T04_ROUTES.login);
+      await mPage.goto('/deadlines?create=1');
+      await expect(mPage.getByTestId('deadline-title-input')).toHaveCount(0);
+      await expect(mPage.getByTestId('deadlines-view')).toHaveCount(0);
+    } finally {
+      await mCtx.close();
+      await cleanupTrackedFixtures(pool, { userIds: [maintainerId] });
+      await pool.end();
+    }
+  } finally {
+    const { pool } = createValidatedTestPool();
+    try {
+      if (matterIds.length > 0) await cleanupMatterFixtures(prisma, matterIds);
+      if (courtIds.length > 0) await cleanupReferenceFixtures(prisma, { courtIds });
+      for (const u of [owner, ownerB]) {
+        await deleteAuditEventsForTest(prisma, { userId: u.id });
+        await prisma.idempotencyRecord.deleteMany({ where: { actorId: u.id } });
+        await cleanupTrackedFixtures(pool, { userIds: [u.id] });
+        await deleteT04Owner(u.id);
+      }
+    } finally {
+      await pool.end();
+    }
+  }
+});
+
+test('V04a-2: Direct dialog URLs load without production hydration errors or console/page errors @once', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const owner = await seedT04Owner({ label: `v04a2-${randomUUID().slice(0, 6)}` });
+  const prisma = getPrismaClient();
+  const runId = randomUUID().slice(0, 6);
+  const matterIds: string[] = [];
+
+  try {
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `LO-2026-${runId}-V42`,
+        title: `ملف فحص التميؤ ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    matterIds.push(matter.id);
+
+    const draft = await prisma.deadline.create({
+      data: {
+        matterId: matter.id,
+        title: `مسودة فحص التميؤ ${runId}`,
+        status: 'DRAFT',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    // Sign in once to capture storageState, then open cold browser contexts per URL
+    const authCtx = await browser.newContext({ locale: 'ar-EG', timezoneId: 'Africa/Cairo' });
+    const authPage = await authCtx.newPage();
+    await signInWithTotp(authPage, owner);
+    const storageState = await authCtx.storageState();
+    await authCtx.close();
+
+    const urlsToVerify: Array<{
+      url: string;
+      expectedDialogName: string | null;
+      expectedDraftTitle?: string;
+    }> = [
+      { url: '/deadlines', expectedDialogName: null },
+      { url: '/deadlines?create=1', expectedDialogName: 'تسجيل موعد قانوني جديد' },
+      {
+        url: `/deadlines?review=${draft.id}`,
+        expectedDialogName: 'مراجعة واعتماد الموعد القانوني',
+        expectedDraftTitle: draft.title,
+      },
+      {
+        url: `/deadlines?create=1&review=${draft.id}`,
+        expectedDialogName: 'مراجعة واعتماد الموعد القانوني',
+        expectedDraftTitle: draft.title,
+      },
+      {
+        url: `/deadlines?review=${draft.id}&create=1`,
+        expectedDialogName: 'مراجعة واعتماد الموعد القانوني',
+        expectedDraftTitle: draft.title,
+      },
+      {
+        url: '/deadlines?create=1&review=00000000-0000-0000-0000-000000000000',
+        expectedDialogName: null,
+      },
+      { url: '/tasks?create=1', expectedDialogName: 'إضافة مهمة متابعة جديدة' },
+    ];
+
+    for (const tc of urlsToVerify) {
+      const coldCtx = await browser.newContext({
+        storageState,
+        locale: 'ar-EG',
+        timezoneId: 'Africa/Cairo',
+      });
+      const coldPage = await coldCtx.newPage();
+      const errors: string[] = [];
+      coldPage.on('pageerror', (err) => errors.push(`pageerror(${tc.url}): ${err.message}`));
+      coldPage.on('console', (msg) => {
+        const text = msg.text();
+        if (
+          msg.type() === 'error' ||
+          /#418|hydrat/i.test(text)
+        ) {
+          errors.push(`console.${msg.type()}(${tc.url}): ${text}`);
+        }
+      });
+
+      try {
+        await coldPage.goto(tc.url);
+        await expectShellReady(coldPage);
+        await coldPage.reload();
+        await expectShellReady(coldPage);
+
+        if (tc.expectedDialogName) {
+          const dlg = coldPage.getByRole('dialog', { name: tc.expectedDialogName });
+          await expect(dlg).toHaveCount(1);
+          await expect(dlg).toBeVisible();
+          await expect(coldPage.getByRole('dialog')).toHaveCount(1);
+          if (tc.expectedDraftTitle) {
+            await expect(coldPage.getByTestId('deadline-title-input')).toHaveValue(tc.expectedDraftTitle);
+          }
+          await coldPage.keyboard.press('Escape');
+          await expect(dlg).toBeHidden();
+          expect(await coldPage.evaluate(() => getComputedStyle(document.body).overflow)).not.toBe('hidden');
+        } else {
+          await expect(coldPage.getByRole('dialog')).toHaveCount(0);
+        }
+
+        expect(errors, `Hydration/console errors on ${tc.url}: ${errors.join('; ')}`).toEqual([]);
+      } finally {
+        await coldCtx.close();
+      }
+    }
+
+    // Soft links, repeated activation, Back/Forward, and ordinary new-deadline-button remain error-free
+    const navCtx = await browser.newContext({
+      storageState,
+      locale: 'ar-EG',
+      timezoneId: 'Africa/Cairo',
+    });
+    const navPage = await navCtx.newPage();
+    const navErrors: string[] = [];
+    navPage.on('pageerror', (err) => navErrors.push(`pageerror: ${err.message}`));
+    navPage.on('console', (msg) => {
+      if (msg.type() === 'error' || /#418|hydrat/i.test(msg.text())) {
+        navErrors.push(`console.${msg.type()}: ${msg.text()}`);
+      }
+    });
+    try {
+      await navPage.goto('/matters');
+      await expectShellReady(navPage);
+      await navPage.getByTestId('header-quick-add-button').click();
+      await navPage.getByTestId('quick-add-sheet').getByRole('link', { name: /موعد قانوني جديد/ }).click();
+      await expect(navPage.getByRole('dialog', { name: 'تسجيل موعد قانوني جديد' })).toBeVisible();
+      await navPage.goBack();
+      await expect(navPage).toHaveURL(/\/matters$/);
+      await navPage.goForward();
+      await expect(navPage.getByRole('dialog', { name: 'تسجيل موعد قانوني جديد' })).toBeVisible();
+      await navPage.keyboard.press('Escape');
+      await expect(navPage.getByRole('dialog')).toHaveCount(0);
+      await navPage.getByTestId('new-deadline-button').click();
+      await expect(navPage.getByRole('dialog', { name: 'تسجيل موعد قانوني جديد' })).toBeVisible();
+      await navPage.keyboard.press('Escape');
+      expect(await navPage.evaluate(() => getComputedStyle(document.body).overflow)).not.toBe('hidden');
+      expect(navErrors).toEqual([]);
+    } finally {
+      await navCtx.close();
+    }
+  } finally {
+    const { pool } = createValidatedTestPool();
+    try {
+      if (matterIds.length > 0) await cleanupMatterFixtures(prisma, matterIds);
+      await deleteAuditEventsForTest(prisma, { userId: owner.id });
+      await prisma.idempotencyRecord.deleteMany({ where: { actorId: owner.id } });
+      await cleanupTrackedFixtures(pool, { userIds: [owner.id] });
+      await deleteT04Owner(owner.id);
+    } finally {
+      await pool.end();
+    }
+  }
+});
+
+test('R03a-1: Responsive matrix including 375x667 and 568x320 landscape at 100% and 200% keeps usable height, targets, drawer, modal, and role nav @once', async ({
+  t04OwnerPage: ownerPage,
+  browser,
+}) => {
+  test.setTimeout(120_000);
+
+  const viewports = [
+    { width: 375, height: 667 },
+    { width: 568, height: 320 },
+  ];
+
+  for (const vp of viewports) {
+    await ownerPage.setViewportSize(vp);
+    await ownerPage.goto(T04_ROUTES.today);
+    await expectShellReady(ownerPage);
+
+    for (const scale of ['100%', '200%'] as const) {
+      await ownerPage.addStyleTag({
+        content: `html { font-size: ${scale === '200%' ? '32px' : '16px'} !important; }`,
+      });
+      await ownerPage.evaluate(() => document.fonts.ready);
+      await nextPaint(ownerPage);
+      await expectNoPageOverflow(ownerPage);
+      await assertMobileBottomNavCaptionsAndWordmark(ownerPage, vp.width, scale, [
+        'التقارير',
+        'حالة التشغيل',
+        'الأجندة',
+      ]);
+    }
+  }
+
+  // Deep check at 568x320 landscape @ 200% text
+  await ownerPage.setViewportSize({ width: 568, height: 320 });
+  await ownerPage.goto(T04_ROUTES.today);
+  await expectShellReady(ownerPage);
+  await ownerPage.addStyleTag({ content: 'html { font-size: 32px !important; }' });
+  await ownerPage.evaluate(() => document.fonts.ready);
+  await nextPaint(ownerPage);
+  await expectNoPageOverflow(ownerPage);
+
+  const landscapeMetrics = await ownerPage.evaluate(() => {
+    const header = document.querySelector('[data-testid="app-header"]');
+    const nav = document.querySelector('[data-testid="mobile-bottom-nav"]');
+    const headerPos = header ? getComputedStyle(header).position : 'static';
+    const navPos = nav ? getComputedStyle(nav).position : 'static';
+    const headerBottom = header && (headerPos === 'fixed' || headerPos === 'sticky')
+      ? header.getBoundingClientRect().bottom
+      : 0;
+    const footTop = nav && (navPos === 'fixed' || navPos === 'sticky')
+      ? nav.getBoundingClientRect().top
+      : window.innerHeight;
+    return {
+      usableHeight: footTop - headerBottom,
+      headerPos,
+      navPos,
+      innerHeight: window.innerHeight,
+    };
+  });
+  expect(
+    landscapeMetrics.usableHeight,
+    `Usable height at 568x320 @ 200% (${landscapeMetrics.usableHeight}px) must be >= 150px`,
+  ).toBeGreaterThanOrEqual(150);
+
+  // At least one complete 44x44 interactive target + context is visible and hit-testable
+  const quickAdd = ownerPage.getByTestId('header-quick-add-button');
+  await expectTouchTarget(quickAdd, 44);
+  await expectNotCovered(ownerPage, quickAdd);
+
+  const lastFocusable = ownerPage
+    .locator('#main-content a[href], #main-content button:not([disabled])')
+    .last();
+  if ((await lastFocusable.count()) > 0) {
+    await expectNotCovered(ownerPage, lastFocusable);
+  }
+
+  // More drawer & modal work cleanly at 568x320 @ 200%
+  await ownerPage.getByTestId('mobile-nav-menu').click();
+  const drawer = ownerPage.getByTestId(T04_TEST_IDS.tabletDrawer);
+  await expect(drawer).toBeVisible();
+  await ownerPage.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+
+  await ownerPage.getByTestId('header-quick-add-button').click();
+  const sheet = ownerPage.getByTestId('quick-add-sheet');
+  await expect(sheet).toBeVisible();
+  await ownerPage.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+
+  // Rotating back to 390x844 portrait restores fixed header & bottom nav cleanly
+  await ownerPage.setViewportSize({ width: 390, height: 844 });
+  await nextPaint(ownerPage);
+  await expectNoPageOverflow(ownerPage);
+  const portraitPositions = await ownerPage.evaluate(() => {
+    const header = document.querySelector('[data-testid="app-header"]');
+    const nav = document.querySelector('[data-testid="mobile-bottom-nav"]');
+    return {
+      headerPos: header?.parentElement ? getComputedStyle(header.parentElement).position : null,
+      navPos: nav ? getComputedStyle(nav).position : null,
+    };
+  });
+  expect(portraitPositions.headerPos === 'fixed' || portraitPositions.headerPos === 'sticky').toBe(true);
+  expect(portraitPositions.navPos).toBe('fixed');
+
+  // MAINTAINER at 568x320 @ 200%
+  const { pool } = createValidatedTestPool();
+  const maintainerId = randomUUID();
+  const maintainerEmail = `t04.r03a1.mnt.${maintainerId.slice(0, 8)}@office.test`;
+  const maintainerPass = `MntR03a1!${maintainerId.slice(0, 8)}`;
+  const hashed = await hashPassword(maintainerPass);
+  await pool.query(
+    'INSERT INTO "user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, $4, false, NOW(), NOW())',
+    [maintainerId, 'مسؤول صيانة R03a1', maintainerEmail, 'MAINTAINER'],
+  );
+  await pool.query(
+    'INSERT INTO "account" (id, "userId", "providerId", "accountId", password, "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, NOW(), NOW())',
+    [randomUUID(), maintainerId, 'credential', maintainerId, hashed],
+  );
+
+  const mCtx = await browser.newContext();
+  const mPage = await mCtx.newPage();
+  try {
+    await mPage.goto(T04_ROUTES.login);
+    await mPage.locator('#email').fill(maintainerEmail);
+    await mPage.locator('#password').fill(maintainerPass);
+    await mPage.getByRole('button', { name: 'تسجيل الدخول' }).click();
+    await mPage.waitForURL((u) => u.pathname !== T04_ROUTES.login);
+
+    await mPage.setViewportSize({ width: 568, height: 320 });
+    await mPage.goto(T04_ROUTES.operations);
+    await expectShellReady(mPage);
+    await mPage.addStyleTag({ content: 'html { font-size: 32px !important; }' });
+    await mPage.evaluate(() => document.fonts.ready);
+    await nextPaint(mPage);
+    await expectNoPageOverflow(mPage);
+    await assertMobileBottomNavCaptionsAndWordmark(mPage, 568, '200%', ['حالة التشغيل'], 3);
+  } finally {
+    await mCtx.close();
+    await cleanupTrackedFixtures(pool, { userIds: [maintainerId] });
+    await pool.end();
+  }
+});

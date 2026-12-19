@@ -164,24 +164,26 @@ export async function startIsolatedNextServer(databaseUrl: string): Promise<Isol
     throw new Error('Failed to spawn isolated Next.js server (missing PID)');
   }
   const pid = child.pid;
-
-  const appendOut = (chunk: Buffer) => {
-    outputTail = (outputTail + chunk.toString('utf8')).slice(-4000);
-  };
-  child.stdout?.on('data', appendOut);
-  child.stderr?.on('data', appendOut);
-
-  let exitedEarly: string | null = null;
-  child.once('exit', (code, signal) => {
-    exitedEarly = `code=${code}, signal=${signal}`;
-  });
-
+  let stopped = false;
   const stop = async () => {
+    if (stopped) return;
+    stopped = true;
     await killProcessTree(pid, child);
   };
 
-  const deadline = Date.now() + 60_000;
   try {
+    const appendOut = (chunk: Buffer) => {
+      outputTail = (outputTail + chunk.toString('utf8')).slice(-4000);
+    };
+    child.stdout?.on('data', appendOut);
+    child.stderr?.on('data', appendOut);
+
+    let exitedEarly: string | null = null;
+    child.once('exit', (code, signal) => {
+      exitedEarly = `code=${code}, signal=${signal}`;
+    });
+
+    const deadline = Date.now() + 60_000;
     while (Date.now() < deadline) {
       if (exitedEarly) {
         throw new Error(`Isolated Next.js server exited early (${exitedEarly}):\n${outputTail}`);
