@@ -2,7 +2,7 @@
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { Suspense, useState, useRef, useCallback, useEffect } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createTaskAction,
@@ -45,6 +45,7 @@ interface TasksViewProps {
   initialTasks: TaskItemDTO[];
   initialTasksMeta?: Omit<TaskListPageDTO, 'items'>;
   initialFilterMode?: TaskFilterMode;
+  initialCreateOpen?: boolean;
   selectableMatters: SelectableMatterOptionDTO[];
   initialError?: string;
   lockedMatterId?: string;
@@ -75,11 +76,29 @@ function parseTasksQueryFromSearch(search: string): { filterMode: TaskFilterMode
   return { filterMode, page };
 }
 
+function TasksCreateParamSync({
+  lockedMatterId,
+  onCreateParamChange,
+}: {
+  lockedMatterId?: string;
+  onCreateParamChange: (wantsCreate: boolean) => void;
+}) {
+  const searchParams = useSearchParams();
+  const wantsCreate = !lockedMatterId && searchParams.get('create') === '1';
+
+  useEffect(() => {
+    onCreateParamChange(wantsCreate);
+  }, [wantsCreate, onCreateParamChange]);
+
+  return null;
+}
+
 export function TasksView({
   actorId,
   initialTasks,
   initialTasksMeta,
   initialFilterMode = 'ALL',
+  initialCreateOpen = false,
   selectableMatters,
   initialError,
   lockedMatterId,
@@ -89,7 +108,6 @@ export function TasksView({
 }: TasksViewProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const searchParams = useSearchParams();
   const scopePath = lockedMatterId ? `/matters/${lockedMatterId}` : '/tasks';
   const createDraft = useFormDraft<CreateTaskInput>(`${actorId}:create-task:${lockedMatterId ?? 'all'}`, scopePath);
 
@@ -114,13 +132,23 @@ export function TasksView({
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
 
   // Create / Edit Modal State
-  const [isCreateOpen, setIsCreateOpen] = useState(() => Boolean(createDraft.restored));
-  const effectiveCreateOpen =
-    isCreateOpen || (!lockedMatterId && searchParams.get('create') === '1');
+  const [isCreateOpen, setIsCreateOpen] = useState(
+    () => Boolean(createDraft.restored) || (!lockedMatterId && Boolean(initialCreateOpen)),
+  );
+  const [isCreateRequestedByUrl, setIsCreateRequestedByUrl] = useState(
+    () => !lockedMatterId && Boolean(initialCreateOpen),
+  );
+  const handleCreateParamChange = useCallback((wantsCreate: boolean) => {
+    setIsCreateRequestedByUrl(wantsCreate);
+  }, []);
+  const effectiveCreateOpen = isCreateOpen || (!lockedMatterId && isCreateRequestedByUrl);
 
   const clearCreateQueryParam = () => {
-    if (lockedMatterId || searchParams.get('create') !== '1') return;
-    const nextParams = new URLSearchParams(searchParams.toString());
+    if (lockedMatterId) return;
+    setIsCreateRequestedByUrl(false);
+    if (typeof window === 'undefined') return;
+    const nextParams = new URLSearchParams(window.location.search);
+    if (nextParams.get('create') !== '1') return;
     nextParams.delete('create');
     const nextQuery = nextParams.toString();
     router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false });
@@ -899,6 +927,12 @@ export function TasksView({
 
   return (
     <div className="space-y-6" data-testid="tasks-view">
+      <Suspense fallback={null}>
+        <TasksCreateParamSync
+          lockedMatterId={lockedMatterId}
+          onCreateParamChange={handleCreateParamChange}
+        />
+      </Suspense>
       {/* Stitch S08a Header Card */}
       <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
         <div className="space-y-1">
