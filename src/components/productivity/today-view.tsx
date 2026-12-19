@@ -410,19 +410,19 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
           </div>
         )}
 
-        <div className="pt-1 flex flex-wrap items-center gap-2">
+        <div className="pt-1 flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           <Link
             href={`/hearings/${h.id}/result`}
-            className="min-h-[44px] px-4 bg-[#15594B] hover:bg-[#0E4338] text-white rounded-[9px] text-sm font-semibold inline-flex items-center gap-2 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
+            className="min-h-[44px] px-3.5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white rounded-[9px] text-sm font-semibold inline-flex flex-wrap items-center justify-center text-center gap-2 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
           >
-            <IconGavel className="w-4 h-4" />
+            <IconGavel className="w-4 h-4 shrink-0" />
             <span>تسجيل النتيجة</span>
           </Link>
           <Link
             href={`/matters/${h.matterId}`}
-            className="min-h-[44px] px-3.5 bg-white border border-[#E1E5DF] hover:bg-[#F7F8F5] text-[#182E2A] rounded-[9px] text-sm font-medium inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
+            className="min-h-[44px] px-3.5 py-2 bg-white border border-[#E1E5DF] hover:bg-[#F7F8F5] text-[#182E2A] rounded-[9px] text-sm font-medium inline-flex flex-wrap items-center justify-center text-center gap-1.5 max-w-full transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
           >
-            <IconFolder className="w-4 h-4 text-[#586B65]" />
+            <IconFolder className="w-4 h-4 text-[#586B65] shrink-0" />
             <span>فتح الملف</span>
           </Link>
         </div>
