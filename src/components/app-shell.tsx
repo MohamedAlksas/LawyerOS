@@ -113,12 +113,26 @@ export function AppShell({ children }: AppShellProps) {
     if (!nav) return;
 
     const rootStyle = document.documentElement.style;
-    const reserveSpace = () => rootStyle.setProperty('--mobile-nav-height', `${nav.offsetHeight}px`);
+    const reserveSpace = () => {
+      const pos = getComputedStyle(nav).position;
+      rootStyle.setProperty('--mobile-nav-height', pos === 'static' ? '0px' : `${nav.offsetHeight}px`);
+    };
     reserveSpace();
     const observer = new ResizeObserver(reserveSpace);
     observer.observe(nav);
+    const shortMq = window.matchMedia('(max-height: 500px)');
+    if (typeof shortMq.addEventListener === 'function') {
+      shortMq.addEventListener('change', reserveSpace);
+    } else {
+      shortMq.addListener(reserveSpace);
+    }
     return () => {
       observer.disconnect();
+      if (typeof shortMq.removeEventListener === 'function') {
+        shortMq.removeEventListener('change', reserveSpace);
+      } else {
+        shortMq.removeListener(reserveSpace);
+      }
       rootStyle.removeProperty('--mobile-nav-height');
     };
   }, [isPublicAuthPage, draftResetKey]);
@@ -128,12 +142,26 @@ export function AppShell({ children }: AppShellProps) {
     if (!topBar) return;
 
     const rootStyle = document.documentElement.style;
-    const reserveTop = () => rootStyle.setProperty('--shell-top-height', `${topBar.offsetHeight}px`);
+    const reserveTop = () => {
+      const pos = getComputedStyle(topBar).position;
+      rootStyle.setProperty('--shell-top-height', pos === 'static' ? '0px' : `${topBar.offsetHeight}px`);
+    };
     reserveTop();
     const observer = new ResizeObserver(reserveTop);
     observer.observe(topBar);
+    const shortMq = window.matchMedia('(max-height: 500px)');
+    if (typeof shortMq.addEventListener === 'function') {
+      shortMq.addEventListener('change', reserveTop);
+    } else {
+      shortMq.addListener(reserveTop);
+    }
     return () => {
       observer.disconnect();
+      if (typeof shortMq.removeEventListener === 'function') {
+        shortMq.removeEventListener('change', reserveTop);
+      } else {
+        shortMq.removeListener(reserveTop);
+      }
       rootStyle.removeProperty('--shell-top-height');
     };
   }, [isPublicAuthPage, sessionStatus, draftResetKey]);
@@ -353,7 +381,7 @@ export function AppShell({ children }: AppShellProps) {
         <SkipLink />
 
         {/* 2-4. Sticky Top Bar (Accessible Header) */}
-        <div ref={topBarRef} className="sticky top-0 z-40 lg:ms-[232px]">
+        <div ref={topBarRef} className="sticky top-0 [@media(max-height:500px)]:static z-40 lg:ms-[232px]">
           {!viewLocked && <ConnectivityBanner />}
           <AppHeader
             onToggleDrawer={() => {
@@ -383,7 +411,7 @@ export function AppShell({ children }: AppShellProps) {
             dir="rtl"
             tabIndex={-1}
             data-testid="main-content"
-            className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-[max(5rem,calc(var(--mobile-nav-height,0px)+1rem))] sm:pb-8 overflow-x-clip lg:ms-[232px] focus:outline-hidden"
+            className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-[max(5rem,calc(var(--mobile-nav-height,0px)+1rem))] [@media(max-height:500px)]:pb-4 sm:pb-8 overflow-x-clip lg:ms-[232px] focus:outline-hidden"
           >
             {children}
           </main>

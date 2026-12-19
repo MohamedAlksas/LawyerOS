@@ -1,12 +1,14 @@
 ﻿'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   buildSaturdayMonthGrid,
   formatCairoMonthLabel,
 } from './diwan-today-helpers';
 import { shiftCairoMonth } from './productivity-ui-types';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 interface DiwanMonthNavigatorProps {
   currentCairoDate: string;
@@ -22,6 +24,8 @@ export function DiwanMonthNavigator({
   const [monthAnchor, setMonthAnchor] = useState(currentCairoDate);
   const [prevCurrentCairoDate, setPrevCurrentCairoDate] = useState(currentCairoDate);
   const [userNavigated, setUserNavigated] = useState(false);
+  const [revealTodayNonce, setRevealTodayNonce] = useState(0);
+  const scrollRegionRef = useRef<HTMLDivElement>(null);
 
   if (prevCurrentCairoDate !== currentCairoDate) {
     setPrevCurrentCairoDate(currentCairoDate);
@@ -29,6 +33,27 @@ export function DiwanMonthNavigator({
       setMonthAnchor(currentCairoDate);
     }
   }
+
+  useIsomorphicLayoutEffect(() => {
+    if (revealTodayNonce === 0) return;
+    const scroller = scrollRegionRef.current;
+    if (!scroller) return;
+    const todayCell = scroller.querySelector<HTMLElement>('[aria-current="date"]');
+    if (!todayCell) return;
+
+    const scrollerRect = scroller.getBoundingClientRect();
+    const cellRect = todayCell.getBoundingClientRect();
+    const margin = 8;
+    let delta = 0;
+    if (cellRect.left - margin < scrollerRect.left) {
+      delta = cellRect.left - margin - scrollerRect.left;
+    } else if (cellRect.right + margin > scrollerRect.right) {
+      delta = cellRect.right + margin - scrollerRect.right;
+    }
+    if (delta !== 0) {
+      scroller.scrollBy({ left: delta, top: 0, behavior: 'auto' });
+    }
+  }, [revealTodayNonce, monthAnchor]);
 
   const grid = buildSaturdayMonthGrid(monthAnchor);
   const prevMonthStart = shiftCairoMonth(grid.monthStart, -1);
@@ -75,12 +100,13 @@ export function DiwanMonthNavigator({
       </div>
 
       <div
+        ref={scrollRegionRef}
         role="region"
         aria-label="أيام الشهر"
         tabIndex={0}
         className="overflow-x-auto rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
       >
-        <div className="grid grid-cols-[repeat(7,minmax(max(44px,3rem),1fr))] w-max min-w-full gap-1 text-center">
+        <div className="grid grid-cols-[repeat(7,minmax(max(44px,3rem),1fr))] w-max min-w-full gap-1 p-1 text-center">
           {WEEKDAY_HEADERS.map((label) => (
             <div key={label} className="whitespace-nowrap px-1 text-sm font-semibold text-[#586B65] py-1">
               {label}
@@ -106,7 +132,7 @@ export function DiwanMonthNavigator({
                 aria-current={isCurrentToday ? 'date' : undefined}
                 data-snapshot-date={isLoadedSnapshot ? 'true' : undefined}
                 aria-label={dayAriaLabel}
-                className={`min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[9px] text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+                className={`min-h-[44px] min-w-[44px] scroll-mx-2 flex items-center justify-center rounded-[9px] text-sm font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                   isCurrentToday
                     ? 'bg-[#15594B] text-white font-bold shadow-xs'
                     : isLoadedSnapshot
@@ -123,20 +149,21 @@ export function DiwanMonthNavigator({
         </div>
       </div>
 
-      <div className="pt-2 border-t border-[#E1E5DF] flex items-center justify-between gap-2">
+      <div className="pt-2 border-t border-[#E1E5DF] flex flex-wrap items-center justify-between gap-2">
         <button
           type="button"
           onClick={() => {
             setUserNavigated(false);
             setMonthAnchor(currentCairoDate);
+            setRevealTodayNonce((n) => n + 1);
           }}
-          className="min-h-[44px] min-w-[44px] px-3 rounded-[9px] text-sm font-bold text-[#15594B] hover:bg-[#E8F2ED] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+          className="min-h-[44px] min-w-[44px] shrink-0 max-w-full inline-flex items-center justify-center text-center leading-snug py-1.5 px-3 rounded-[9px] text-sm font-bold text-[#15594B] hover:bg-[#E8F2ED] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
         >
           النهارده
         </button>
         <Link
           href="/agenda"
-          className="min-h-[44px] min-w-[44px] px-3 rounded-[9px] text-sm font-semibold text-[#586B65] hover:text-[#15594B] hover:bg-[#F7F8F5] inline-flex items-center transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+          className="min-h-[44px] min-w-[44px] shrink-0 max-w-full inline-flex items-center justify-center text-center leading-snug py-1.5 px-3 rounded-[9px] text-sm font-semibold text-[#586B65] hover:text-[#15594B] hover:bg-[#F7F8F5] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
         >
           الأجندة الكاملة
         </Link>

@@ -2,7 +2,7 @@
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
-import React, { Suspense, useState, useRef, useCallback, useEffect } from 'react';
+import React, { Suspense, useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createDeadlineAction,
@@ -84,6 +84,23 @@ type PendingDeadlineDraftOp =
 type PendingChangeDateOp = ChangeDeadlineDateInput;
 type PendingCompleteOp = CompleteDeadlineInput;
 
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+const EDITABLE_DRAFT_TTL_MS = 15 * 60_000;
+
+type EditableDeadlineDraft = {
+  deadlineId: string | null;
+  tab: DeadlineTab;
+  title: string;
+  matterId: string;
+  proceedingId: string;
+  dueDate: string;
+  dueTime: string;
+  source: string;
+  basisNotes: string;
+  sourceDocumentId: string;
+  savedAt: number;
+};
+
 function computeFallbackDeadlineCounts(list: DeadlineDTO[]): DeadlineTabCountsDTO {
   return {
     all: list.length,
@@ -155,6 +172,14 @@ export function DeadlinesView({
     `${actorId}:deadline-draft-op:${lockedMatterId ?? 'all'}`,
     scopePath
   );
+  const editableCreateDraft = useFormDraft<EditableDeadlineDraft>(
+    `${actorId}:deadline-editable-create:${lockedMatterId ?? 'all'}`,
+    scopePath
+  );
+  const editableReviewDraft = useFormDraft<EditableDeadlineDraft>(
+    `${actorId}:deadline-editable-review:${lockedMatterId ?? 'all'}`,
+    scopePath
+  );
   const changeDateDraft = useFormDraft<PendingChangeDateOp>(
     `${actorId}:deadline-date-op:${lockedMatterId ?? 'all'}`,
     scopePath
@@ -192,6 +217,65 @@ export function DeadlinesView({
         : null)
     : null;
 
+  const revalidateEditableDraft = useCallback(
+    (
+      draft: EditableDeadlineDraft | undefined,
+      opts: { tab: DeadlineTab; deadline?: DeadlineDTO | null }
+    ): EditableDeadlineDraft | null => {
+      if (!draft || typeof draft.savedAt !== 'number' || !Number.isFinite(draft.savedAt)) {
+        return null;
+      }
+      if (Date.now() - draft.savedAt >= EDITABLE_DRAFT_TTL_MS) {
+        return null;
+      }
+      if (opts.deadline) {
+        if (draft.deadlineId !== opts.deadline.id) return null;
+        const validMatterId = opts.deadline.matterId;
+        const proceedings = lockedMatterId
+          ? (lockedMatterProceedings ?? [])
+          : (selectableMatters.find((m) => m.id === validMatterId)?.proceedings ?? []);
+        const validProceedingId =
+          draft.proceedingId && proceedings.some((p) => p.id === draft.proceedingId)
+            ? draft.proceedingId
+            : '';
+        const validSourceDocumentId = canReadDocuments && validMatterId ? draft.sourceDocumentId : '';
+        return {
+          ...draft,
+          matterId: validMatterId,
+          proceedingId: validProceedingId,
+          sourceDocumentId: validSourceDocumentId,
+        };
+      }
+
+      if (draft.deadlineId !== null || draft.tab !== opts.tab) {
+        return null;
+      }
+      const validMatterId = lockedMatterId
+        ? lockedMatterId
+        : selectableMatters.some((m) => m.id === draft.matterId)
+        ? draft.matterId
+        : '';
+      const proceedings = lockedMatterId
+        ? (lockedMatterProceedings ?? [])
+        : validMatterId
+        ? (selectableMatters.find((m) => m.id === validMatterId)?.proceedings ?? [])
+        : [];
+      const validProceedingId =
+        validMatterId && draft.proceedingId && proceedings.some((p) => p.id === draft.proceedingId)
+          ? draft.proceedingId
+          : '';
+      const validSourceDocumentId =
+        canReadDocuments && validMatterId ? draft.sourceDocumentId : '';
+      return {
+        ...draft,
+        matterId: validMatterId,
+        proceedingId: validProceedingId,
+        sourceDocumentId: validSourceDocumentId,
+      };
+    },
+    [lockedMatterId, lockedMatterProceedings, selectableMatters, canReadDocuments]
+  );
+
   const restoredDraftOp = draftModalDraft.restored;
   const restoredTargetId =
     restoredDraftOp?.kind === 'updateDraft'
@@ -207,6 +291,18 @@ export function DeadlinesView({
     ? null
     : initialReviewTarget;
   const initialDraftMissing = Boolean(restoredTargetId && !initialDraftTarget);
+  const restoredEditableCreate =
+    !restoredDraftOp && !lockedMatterId && !isReadOnly && initialCreateOpen && !initialReviewTarget
+      ? revalidateEditableDraft(editableCreateDraft.restored, { tab: initialTab })
+      : null;
+  const restoredEditableReview =
+    !restoredDraftOp && initialReviewTarget
+      ? revalidateEditableDraft(editableReviewDraft.restored, {
+          tab: initialTab,
+          deadline: initialReviewTarget,
+        })
+      : null;
+  const initialEditableDraft = restoredEditableReview ?? restoredEditableCreate;
 
   // Draft / Confirm Modal State
   const [isDraftModalOpen, setIsDraftModalOpen] = useState(
@@ -230,7 +326,7 @@ export function DeadlinesView({
       ? restoredDraftOp.payload.title ?? initialDraftTarget?.title ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
       ? restoredDraftOp.updatePayload.title ?? initialDraftTarget?.title ?? ''
-      : initialDraftTarget?.title ?? ''
+      : initialEditableDraft?.title ?? initialDraftTarget?.title ?? ''
   );
   const [matterId, setMatterId] = useState(
     lockedMatterId ??
@@ -238,7 +334,7 @@ export function DeadlinesView({
         ? restoredDraftOp.payload.matterId
         : restoredDraftOp?.kind === 'createAndConfirm'
         ? restoredDraftOp.createPayload.matterId
-        : initialDraftTarget?.matterId) ??
+        : initialEditableDraft?.matterId ?? initialDraftTarget?.matterId) ??
       ''
   );
   const [proceedingId, setProceedingId] = useState(
@@ -254,7 +350,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.updatePayload.proceedingId !== undefined
           ? restoredDraftOp.updatePayload.proceedingId ?? ''
           : initialDraftTarget?.proceedingId ?? '')
-      : initialDraftTarget?.proceedingId ?? ''
+      : initialEditableDraft?.proceedingId ?? initialDraftTarget?.proceedingId ?? ''
   );
   const [dueDate, setDueDate] = useState(
     restoredDraftOp?.kind === 'createDraft'
@@ -269,7 +365,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.confirmPayload.dueDate !== undefined
           ? restoredDraftOp.confirmPayload.dueDate ?? ''
           : initialDraftTarget?.dueDate ?? '')
-      : initialDraftTarget?.dueDate ?? ''
+      : initialEditableDraft?.dueDate ?? initialDraftTarget?.dueDate ?? ''
   );
   const [dueTime, setDueTime] = useState(
     restoredDraftOp?.kind === 'createDraft'
@@ -284,7 +380,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.confirmPayload.dueTime !== undefined
           ? restoredDraftOp.confirmPayload.dueTime ?? ''
           : initialDraftTarget?.dueTime ?? '')
-      : initialDraftTarget?.dueTime ?? ''
+      : initialEditableDraft?.dueTime ?? initialDraftTarget?.dueTime ?? ''
   );
   const [source, setSource] = useState(
     restoredDraftOp?.kind === 'createDraft'
@@ -299,7 +395,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.confirmPayload.source !== undefined
           ? restoredDraftOp.confirmPayload.source ?? ''
           : initialDraftTarget?.source ?? '')
-      : initialDraftTarget?.source ?? ''
+      : initialEditableDraft?.source ?? initialDraftTarget?.source ?? ''
   );
   const [basisNotes, setBasisNotes] = useState(
     restoredDraftOp?.kind === 'createDraft'
@@ -314,7 +410,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.confirmPayload.basisNotes !== undefined
           ? restoredDraftOp.confirmPayload.basisNotes ?? ''
           : initialDraftTarget?.basisNotes ?? '')
-      : initialDraftTarget?.basisNotes ?? ''
+      : initialEditableDraft?.basisNotes ?? initialDraftTarget?.basisNotes ?? ''
   );
   const [sourceDocumentId, setSourceDocumentId] = useState(
     restoredDraftOp?.kind === 'createDraft'
@@ -329,7 +425,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.confirmPayload.sourceDocumentId !== undefined
           ? restoredDraftOp.confirmPayload.sourceDocumentId ?? ''
           : initialDraftTarget?.sourceDocumentId ?? '')
-      : initialDraftTarget?.sourceDocumentId ?? ''
+      : initialEditableDraft?.sourceDocumentId ?? initialDraftTarget?.sourceDocumentId ?? ''
   );
   const [fetchedDocsByMatter, setFetchedDocsByMatter] = useState<Record<string, LinkableDocumentSummary[]>>(
     () => initialDocumentsByMatter ?? {}
@@ -467,8 +563,19 @@ export function DeadlinesView({
       dueTime !== (editingDeadline.dueTime ?? '') ||
       source !== (editingDeadline.source ?? '') ||
       basisNotes !== (editingDeadline.basisNotes ?? '') ||
-      sourceDocumentId !== (editingDeadline.sourceDocumentId ?? '')
-    : Boolean(title || proceedingId || dueDate || dueTime || source || basisNotes || sourceDocumentId);
+      sourceDocumentId !== (editingDeadline.sourceDocumentId ?? '') ||
+      lawyerReviewed
+    : Boolean(
+        title ||
+          matterId !== (lockedMatterId ?? '') ||
+          proceedingId ||
+          dueDate ||
+          dueTime ||
+          source ||
+          basisNotes ||
+          sourceDocumentId ||
+          lawyerReviewed
+      );
 
   const anyDirty =
     isFrozenDraftRetry ||
@@ -522,23 +629,47 @@ export function DeadlinesView({
     [lockedMatterId, pathname, router]
   );
 
+  const pendingCreateUrlClearRef = useRef(false);
+
   const clearCreateQueryParam = useCallback(() => {
+    if (
+      !lockedMatterId &&
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('create') === '1'
+    ) {
+      pendingCreateUrlClearRef.current = true;
+    }
     syncDeadlinesUrl(activeTabRef.current, pageRef.current, 'replace', {
       keepReview: false,
       keepCreate: false,
     });
-  }, [syncDeadlinesUrl]);
+  }, [lockedMatterId, syncDeadlinesUrl]);
 
   const closeDraftModal = useCallback(() => {
     if (isSubmittingDraftModal) return;
+    if (editingDeadline) {
+      editableReviewDraft.clear();
+    } else {
+      editableCreateDraft.clear();
+    }
     setIsDraftModalOpen(false);
     if (!pendingDraftOpRef.current) {
+      setEditingDeadline(null);
+      setTitle('');
+      setMatterId(lockedMatterId ?? '');
+      setProceedingId('');
+      setDueDate('');
+      setDueTime('');
+      setSource('');
+      setBasisNotes('');
+      setSourceDocumentId('');
+      setLawyerReviewed(false);
       setDraftFormError(null);
     }
     setDraftConflictError(null);
     setDraftFieldErrors({});
     clearCreateQueryParam();
-  }, [isSubmittingDraftModal, clearCreateQueryParam]);
+  }, [isSubmittingDraftModal, editingDeadline, editableCreateDraft, editableReviewDraft, lockedMatterId, clearCreateQueryParam]);
 
   const closeChangeDateModal = useCallback(() => {
     if (isSubmittingDateChange) return;
@@ -716,8 +847,70 @@ export function DeadlinesView({
     if (initialDraftMissing) draftModalDraft.clear();
     if (initialChangeDateMissing) changeDateDraft.clear();
     if (initialCompleteMissing) completeDraft.clear();
+    if (!restoredDraftOp && initialCreateOpen && !initialReviewTarget && editableCreateDraft.restored && !restoredEditableCreate) {
+      editableCreateDraft.clear();
+    }
+    if (!restoredDraftOp && initialReviewTarget && editableReviewDraft.restored && !restoredEditableReview) {
+      editableReviewDraft.clear();
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!isDraftModalOpen || pendingDraftOpRef.current || !editableCreateDraft.isCurrent()) {
+      return;
+    }
+    if (!editingDeadline) {
+      if (isDraftModalDirty) {
+        editableCreateDraft.keep({
+          deadlineId: null,
+          tab: activeTab,
+          title,
+          matterId,
+          proceedingId,
+          dueDate,
+          dueTime,
+          source,
+          basisNotes,
+          sourceDocumentId,
+          savedAt: Date.now(),
+        });
+      } else {
+        editableCreateDraft.clear();
+      }
+      return;
+    }
+    if (isDraftModalDirty) {
+      editableReviewDraft.keep({
+        deadlineId: editingDeadline.id,
+        tab: activeTab,
+        title,
+        matterId: editingDeadline.matterId,
+        proceedingId,
+        dueDate,
+        dueTime,
+        source,
+        basisNotes,
+        sourceDocumentId,
+        savedAt: Date.now(),
+      });
+    } else {
+      editableReviewDraft.clear();
+    }
+  }, [
+    isDraftModalOpen,
+    editingDeadline,
+    isDraftModalDirty,
+    activeTab,
+    title,
+    matterId,
+    proceedingId,
+    dueDate,
+    dueTime,
+    source,
+    basisNotes,
+    sourceDocumentId,
+  ]);
 
   useEffect(() => {
     const activeMatterId = lockedMatterId || matterId;
@@ -861,7 +1054,7 @@ export function DeadlinesView({
     return false;
   };
 
-  const openNewDeadlineModal = () => {
+  const openNewDeadlineModal = (options?: { restoreEditable?: boolean }) => {
     if (hasBlockingFrozenOp({ kind: 'new' })) {
       setStatusNotice(null);
       setActionError(FROZEN_OTHER_OP_NOTICE);
@@ -900,6 +1093,27 @@ export function DeadlinesView({
     setDraftFormError(null);
     setDraftConflictError(null);
     setDraftFieldErrors({});
+
+    if (options?.restoreEditable) {
+      const restored = revalidateEditableDraft(editableCreateDraft.read(), {
+        tab: activeTabRef.current,
+      });
+      if (restored) {
+        setTitle(restored.title);
+        setMatterId(restored.matterId);
+        setProceedingId(restored.proceedingId);
+        setDueDate(restored.dueDate);
+        setDueTime(restored.dueTime);
+        setSource(restored.source);
+        setBasisNotes(restored.basisNotes);
+        setSourceDocumentId(restored.sourceDocumentId);
+        setLawyerReviewed(false);
+        setIsDraftModalOpen(true);
+        return;
+      }
+    }
+
+    editableCreateDraft.clear();
     setTitle('');
     setMatterId(lockedMatterId ?? '');
     setProceedingId('');
@@ -924,30 +1138,33 @@ export function DeadlinesView({
     (wantsCreate: boolean, hasReviewParam: boolean) => {
       const prevWantsCreate = prevWantsCreateRef.current;
       prevWantsCreateRef.current = wantsCreate;
-      if (wantsCreate && !prevWantsCreate) {
-        if (!hasReviewParam && !editingDeadline && !isDraftModalOpen) {
-          openNewDeadlineModalRef.current();
+      if (wantsCreate) {
+        pendingCreateUrlClearRef.current = false;
+        if (!prevWantsCreate && !hasReviewParam && !editingDeadline && !isDraftModalOpen) {
+          openNewDeadlineModalRef.current({ restoreEditable: true });
         }
         return;
       }
-      if (
-        !wantsCreate &&
-        prevWantsCreate &&
-        isDraftModalOpen &&
-        !editingDeadline &&
-        !isDraftModalDirty &&
-        !isSubmittingDraftModal &&
-        !isFrozenDraftRetry
-      ) {
-        setIsDraftModalOpen(false);
-        setDraftConflictError(null);
-        setDraftFieldErrors({});
+      if (!wantsCreate && prevWantsCreate) {
+        if (pendingCreateUrlClearRef.current) {
+          pendingCreateUrlClearRef.current = false;
+          return;
+        }
+        if (
+          isDraftModalOpen &&
+          !editingDeadline &&
+          !isSubmittingDraftModal &&
+          !isFrozenDraftRetry
+        ) {
+          setIsDraftModalOpen(false);
+          setDraftConflictError(null);
+          setDraftFieldErrors({});
+        }
       }
     },
     [
       editingDeadline,
       isDraftModalOpen,
-      isDraftModalDirty,
       isSubmittingDraftModal,
       isFrozenDraftRetry,
     ]
@@ -1080,6 +1297,27 @@ export function DeadlinesView({
       ? [existingSourceDoc, ...scopedMatterDocs]
       : scopedMatterDocs;
 
+  if (
+    isDraftModalOpen &&
+    !isFrozenDraftRetry &&
+    !isSubmittingDraftModal &&
+    sourceDocumentId &&
+    canReadDocuments &&
+    activeDocsMatterId &&
+    !isLoadingMatterDocs &&
+    !docsLoadError &&
+    (hasPreloadedDocs || activeDocsMatterId in fetchedDocsByMatter)
+  ) {
+    const inScopedDocs = scopedMatterDocs.some((doc) => doc.id === sourceDocumentId);
+    const isCompatibleExisting =
+      Boolean(existingSourceDoc) &&
+      existingSourceDoc!.id === sourceDocumentId &&
+      isProceedingCompatible(existingSourceDoc!);
+    if (!inScopedDocs && !isCompatibleExisting) {
+      setSourceDocumentId('');
+    }
+  }
+
   const executePendingDraftOp = async (op: PendingDeadlineDraftOp) => {
     if (draftModalSubmittingRef.current) return;
     draftModalSubmittingRef.current = true;
@@ -1201,11 +1439,22 @@ export function DeadlinesView({
 
       pendingDraftOpRef.current = undefined;
       draftModalDraft.clear();
+      editableCreateDraft.clear();
+      editableReviewDraft.clear();
       setIsFrozenDraftRetry(false);
       setFrozenDraftKind(null);
       setDraftSessionExpired(false);
       setIsDraftModalOpen(false);
       setEditingDeadline(null);
+      setTitle('');
+      setMatterId(lockedMatterId ?? '');
+      setProceedingId('');
+      setDueDate('');
+      setDueTime('');
+      setSource('');
+      setBasisNotes('');
+      setSourceDocumentId('');
+      setLawyerReviewed(false);
       setStatusNotice(
         activeOp.kind === 'confirm'
           ? 'تمت مراجعة الموعد القانوني واعتماده وتسجيله في سجل التدقيق.'
@@ -2017,7 +2266,7 @@ export function DeadlinesView({
               ref={newDeadlineButtonRef}
               type="button"
               data-testid="new-deadline-button"
-              onClick={openNewDeadlineModal}
+              onClick={() => openNewDeadlineModal({ restoreEditable: false })}
               className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] shadow-xs min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
             >
               <span>موعد قانوني جديد</span>
@@ -2228,7 +2477,7 @@ export function DeadlinesView({
             ) : !isReadOnly ? (
               <button
                 type="button"
-                onClick={openNewDeadlineModal}
+                onClick={() => openNewDeadlineModal({ restoreEditable: false })}
                 className="px-4 py-2 bg-[#15594B] text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 إضافة موعد قانوني

@@ -42,6 +42,7 @@ export function useFormDraft<T>(ownerId: string, pathname: string) {
 
   return {
     restored,
+    read: () => drafts?.get(key) as T | undefined,
     keep: (snapshot: T) => drafts?.set(key, snapshot),
     clear: () => drafts?.delete(key),
     isCurrent: () => mounted.current && window.location.pathname === pathname,

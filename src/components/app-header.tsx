@@ -81,12 +81,6 @@ export function AppHeader({
     return () => unregisterModalLayer(layerId);
   }, [quickAddOpen]);
 
-  const portalContainer =
-    mountedRoot ??
-    (typeof document !== 'undefined'
-      ? (document.getElementById('app-shell-modal-root') ?? document.body)
-      : undefined);
-
   return (
     <header
       role="banner"
@@ -179,7 +173,8 @@ export function AppHeader({
                 }
               }}
             >
-              <Dialog.Portal container={portalContainer}>
+              {mountedRoot && (
+                <Dialog.Portal container={mountedRoot}>
                 <Dialog.Overlay
                   className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs lo-animate-fade-in print:hidden"
                 />
@@ -305,7 +300,8 @@ export function AppHeader({
                     </div>
                   </div>
                 </Dialog.Content>
-              </Dialog.Portal>
+                </Dialog.Portal>
+              )}
             </Dialog.Root>
           </>
         )}

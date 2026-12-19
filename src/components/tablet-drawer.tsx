@@ -142,12 +142,6 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
         : 'text-[#D4E3DD] hover:bg-[#174C41]/70 hover:text-white font-medium'
     }`;
 
-  const portalContainer =
-    mountedRoot ??
-    (typeof document !== 'undefined'
-      ? (document.getElementById('app-shell-modal-root') ?? document.body)
-      : undefined);
-
   return (
     <>
       <Dialog.Root
@@ -159,7 +153,8 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
           }
         }}
       >
-        <Dialog.Portal container={portalContainer}>
+        {mountedRoot && (
+          <Dialog.Portal container={mountedRoot}>
           <Dialog.Overlay
             data-testid="drawer-backdrop"
             aria-hidden="true"
@@ -444,7 +439,8 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
           </button>
         </div>
           </Dialog.Content>
-        </Dialog.Portal>
+          </Dialog.Portal>
+        )}
       </Dialog.Root>
       <ConfirmModal
         isOpen={showLogoutConfirm}

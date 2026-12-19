@@ -102,13 +102,7 @@ export function AccessibleDialog({
     return () => cancelAnimationFrame(frameId);
   }, [isOpen, hasPending, isSubmitting]);
 
-  if (!isOpen) return null;
-
-  const portalContainer =
-    mountedRoot ??
-    (typeof document !== 'undefined'
-      ? (document.getElementById('app-shell-modal-root') ?? document.body)
-      : undefined);
+  if (!isOpen || !mountedRoot) return null;
 
   return (
     <Dialog.Root
@@ -120,7 +114,7 @@ export function AccessibleDialog({
         }
       }}
     >
-      <Dialog.Portal container={portalContainer}>
+      <Dialog.Portal container={mountedRoot}>
         <Dialog.Overlay
           className={
             overlayClassName ??

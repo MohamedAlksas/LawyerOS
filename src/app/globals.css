@@ -91,6 +91,13 @@
     scroll-padding-bottom: calc(var(--mobile-nav-height, 0px) + 1rem);
   }
 
+  @media (max-height: 500px) {
+    html {
+      scroll-padding-top: 1rem;
+      scroll-padding-bottom: 1rem;
+    }
+  }
+
   body {
     color: var(--foreground);
     background-color: var(--background);

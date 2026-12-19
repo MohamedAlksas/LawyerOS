@@ -51,13 +51,7 @@ export function ConfirmModal({
     return () => unregisterModalLayer(layerId);
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
-  const portalContainer =
-    mountedRoot ??
-    (typeof document !== 'undefined'
-      ? (document.getElementById('app-shell-modal-root') ?? document.body)
-      : undefined);
+  if (!isOpen || !mountedRoot) return null;
 
   return (
     <Dialog.Root
@@ -69,7 +63,7 @@ export function ConfirmModal({
         }
       }}
     >
-      <Dialog.Portal container={portalContainer}>
+      <Dialog.Portal container={mountedRoot}>
         <Dialog.Overlay
           className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden lo-animate-fade-in"
         />

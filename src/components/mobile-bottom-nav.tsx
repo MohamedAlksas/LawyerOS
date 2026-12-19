@@ -31,7 +31,7 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
       role="navigation"
       aria-label="التنقل السفلي"
       data-testid="mobile-bottom-nav"
-      className="sm:hidden fixed bottom-0 inset-x-0 min-h-[60px] bg-white border-t border-[#E1E5DF] z-30 flex flex-wrap items-stretch justify-around gap-x-1 gap-y-0.5 px-1.5 py-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] shadow-lg"
+      className="sm:hidden fixed [@media(max-height:500px)]:static bottom-0 inset-x-0 min-h-[60px] bg-white border-t border-[#E1E5DF] z-30 flex flex-wrap items-stretch justify-around gap-x-1 gap-y-0.5 px-1.5 py-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] shadow-lg"
     >
       <Link
         href="/"

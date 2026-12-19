@@ -2,7 +2,7 @@
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { GuardedLink } from '@/components/navigation-guard';
 import { IconBell, IconCheck, IconClock, IconRefresh, IconWarning } from '@/components/stitch-icons';
@@ -15,6 +15,8 @@ import type {
   InboxOverviewDTO,
   WorkerHealthState,
 } from '@/modules/reminders/reminder-types';
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 interface HeaderNotificationsMenuProps {
   enabled: boolean;
@@ -66,6 +68,7 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
   const [markError, setMarkError] = useState<string | null>(null);
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
   const [markingId, setMarkingId] = useState<string | null>(null);
+  const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
 
   const buttonRef = useRef<HTMLButtonElement>(null);
   const closingForNavRef = useRef(false);
@@ -190,6 +193,10 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
 
   const isOpen = enabled && open;
 
+  useIsomorphicLayoutEffect(() => {
+    setMountedRoot(document.getElementById('app-shell-modal-root') ?? document.body);
+  }, [isOpen]);
+
   if (!enabled) {
     return null;
   }
@@ -261,11 +268,6 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
     filter === 'unread' ? !item.isRead : true
   );
 
-  const portalContainer =
-    typeof document !== 'undefined'
-      ? (document.getElementById('app-shell-modal-root') ?? document.body)
-      : undefined;
-
   return (
     <Popover.Root open={isOpen} onOpenChange={handleOpenChange}>
       <div className="sm:relative shrink-0">
@@ -300,7 +302,8 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
           </button>
         </Popover.Trigger>
 
-        <Popover.Portal container={portalContainer}>
+        {mountedRoot && (
+          <Popover.Portal container={mountedRoot}>
           <Popover.Content
             id="header-notifications-popover"
             role="region"
@@ -534,7 +537,8 @@ export function HeaderNotificationsMenu({ enabled }: HeaderNotificationsMenuProp
             </Popover.Close>
           </div>
           </Popover.Content>
-        </Popover.Portal>
+          </Popover.Portal>
+        )}
       </div>
     </Popover.Root>
   );
