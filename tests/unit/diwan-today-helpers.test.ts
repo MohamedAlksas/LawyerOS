@@ -567,6 +567,14 @@ describe('diwan-today-helpers', () => {
         date: '2027-10-28',
         minutes: 23 * 60,
       });
+
+      const first2330 = cairoLocalToUtcMsStrict('2027-10-28', '23:30:00', 'first');
+      const second2330 = cairoLocalToUtcMsStrict('2027-10-28', '23:30:00', 'second');
+      expect(second2330 - first2330).toBe(3600 * 1000);
+
+      const first235920 = cairoLocalToUtcMsStrict('2027-10-28', '23:59:20', 'first');
+      const plus66s = first235920 + 66_000;
+      expect(getCairoNowParts(new Date(plus66s)).date).toBe('2027-10-28');
     });
 
     it('handles year-end rollover 2026-12-31 23:59:20 + 66s -> 2027-01-01 00:00:26', () => {

@@ -13,6 +13,7 @@ import {
 } from '../helpers/t04-layout';
 import { cleanupTrackedFixtures, createValidatedTestPool, deleteAuditEventsForTest } from '../helpers/test-db';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
+import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
 
 /**
  * T04-10 — Diwan shell, tokens, responsive breakpoints, keyboard & role boundaries.
@@ -1149,6 +1150,7 @@ test('V04a-1: Preserves unsaved deadline work across cross-route and same-route 
     expect(savedRows[0].status).toBe('DRAFT');
 
     // Reopening create dialog yields blank form (no resurrected draft)
+    await expect(page).not.toHaveURL(/create=1/);
     await page.getByTestId('new-deadline-button').click();
     await expect(createDialog).toBeVisible();
     await expect(page.getByTestId('deadline-title-input')).toHaveValue('');
@@ -1516,5 +1518,327 @@ test('R03a-1: Responsive matrix including 375x667 and 568x320 landscape at 100% 
     await mCtx.close();
     await cleanupTrackedFixtures(pool, { userIds: [maintainerId] });
     await pool.end();
+  }
+});
+
+test('V04a-1: Two-window concurrency, conflict recovery, Forward, mid-edit Save/Confirm, and non-editable draft protection @once', async ({
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const owner = await seedT04Owner({ label: `v04a1-conc-${randomUUID().slice(0, 6)}` });
+  const prisma = getPrismaClient();
+  const runId = randomUUID().slice(0, 6);
+  const matterIds: string[] = [];
+  const courtIds: string[] = [];
+
+  try {
+    const court = await prisma.court.create({
+      data: { name: `محكمة V04a1C ${runId}`, createdById: owner.id, updatedById: owner.id },
+    });
+    courtIds.push(court.id);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `LO-2026-${runId}-V4C`,
+        title: `ملف تزامن المسودات ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    matterIds.push(matter.id);
+
+    await prisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: court.id,
+        instance: 'FIRST_INSTANCE',
+        numberText: '0142',
+        yearLabel: '2026',
+        registerType: 'مدني',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    const tomorrowYmd = formatCairoOffsetYmd(1);
+    const tomorrowObj = new Date(`${tomorrowYmd}T00:00:00.000Z`);
+
+    const makeDraftRow = (tag: string) =>
+      prisma.deadline.create({
+        data: {
+          matterId: matter.id,
+          title: `مسودة ${tag} ${runId}`,
+          dueDate: tomorrowObj,
+          status: 'DRAFT',
+          source: `إعلان ${tag} ${runId}`,
+          basisNotes: `سند أولي ${tag} ${runId}`,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+
+    const draftToday = await makeDraftRow('اليوم');
+    const draftFwd = await makeDraftRow('تقدم');
+    const draftMidSave = await makeDraftRow('حفظ');
+    const draftMidConfirm = await makeDraftRow('اعتماد');
+    const draftNonEdit = await makeDraftRow('غير_قابل');
+
+    const ctx = await browser.newContext({ locale: 'ar-EG', timezoneId: 'Africa/Cairo' });
+    const pageA = await ctx.newPage();
+    const pageB = await ctx.newPage();
+
+    try {
+      await signInWithTotp(pageA, owner);
+
+      // (a) Today review link click after B saved (Save Draft)
+      await pageA.goto('/today');
+      await expectShellReady(pageA);
+      await pageA.locator(`a[href="/deadlines?review=${draftToday.id}"]`).click();
+      await expect(pageA).toHaveURL(new RegExp(`/deadlines\\?review=${draftToday.id}`));
+      const dialogA = pageA.getByRole('dialog', { name: 'مراجعة واعتماد الموعد القانوني' });
+      await expect(dialogA).toBeVisible();
+
+      const noteTodayA = `مذكرة نافذة أ ${runId}`;
+      await pageA.getByTestId('deadline-basis-input').fill(noteTodayA);
+      await pageA.goBack();
+      await expect(pageA).toHaveURL(/\/today$/);
+
+      await pageB.goto(`/deadlines?review=${draftToday.id}`);
+      await expectShellReady(pageB);
+      const dialogB = pageB.getByRole('dialog', { name: 'مراجعة واعتماد الموعد القانوني' });
+      await expect(dialogB).toBeVisible();
+      const titleTodayB = `عنوان نافذة ب ${runId}`;
+      const dateTodayB = '2027-01-20';
+      await pageB.getByTestId('deadline-title-input').fill(titleTodayB);
+      await pageB.getByTestId('deadline-date-input').fill(dateTodayB);
+      await pageB.getByTestId('save-deadline-draft-button').click();
+      await expect(dialogB).toBeHidden();
+
+      const afterTodayB = await prisma.deadline.findUniqueOrThrow({ where: { id: draftToday.id } });
+      expect(afterTodayB.version).toBe(2);
+      expect(afterTodayB.status).toBe('DRAFT');
+      expect(afterTodayB.title).toBe(titleTodayB);
+      expect(afterTodayB.dueDate?.toISOString().slice(0, 10)).toBe(dateTodayB);
+      const auditAfterTodayB = await prisma.auditEvent.count({ where: { entityId: draftToday.id } });
+
+      const todayGetPromise = pageA.waitForResponse(
+        (res) => res.url().includes(`/deadlines?review=${draftToday.id}`) && res.request().method() === 'GET' && res.status() === 200,
+      );
+      await pageA.locator(`a[href="/deadlines?review=${draftToday.id}"]`).click();
+      await todayGetPromise;
+      await expect(dialogA).toBeVisible();
+      await expect(pageA.getByTestId('deadline-conflict-banner')).toBeVisible();
+      await expect(pageA.getByTestId('deadline-conflict-comparison')).toBeVisible();
+      await expect(pageA.getByTestId('deadline-review-checkbox')).not.toBeChecked();
+      await expect(pageA.getByTestId('save-deadline-draft-button')).toBeDisabled();
+      expect(await prisma.auditEvent.count({ where: { entityId: draftToday.id } })).toBe(auditAfterTodayB);
+
+      // Explicit recovery: Load latest -> preserved note stays -> Copy local notes -> Save Draft
+      await pageA.getByTestId('deadline-conflict-load-latest-button').click();
+      await expect(pageA.getByTestId('deadline-title-input')).toHaveValue(titleTodayB);
+      await expect(pageA.getByTestId('deadline-date-input')).toHaveValue(dateTodayB);
+      await expect(pageA.getByTestId('deadline-preserved-local-draft')).toContainText(noteTodayA);
+      await pageA.getByTestId('deadline-copy-local-notes-button').click();
+      await expect(pageA.getByTestId('deadline-basis-input')).toHaveValue(noteTodayA);
+      await pageA.getByTestId('save-deadline-draft-button').click();
+      await expect(dialogA).toBeHidden();
+
+      const afterTodayA = await prisma.deadline.findUniqueOrThrow({ where: { id: draftToday.id } });
+      expect(afterTodayA.version).toBe(3);
+      expect(afterTodayA.status).toBe('DRAFT');
+      expect(afterTodayA.title).toBe(titleTodayB);
+      expect(afterTodayA.dueDate?.toISOString().slice(0, 10)).toBe(dateTodayB);
+      expect(afterTodayA.basisNotes).toBe(noteTodayA);
+
+      await pageA.reload();
+      await expectShellReady(pageA);
+      await expect(dialogA).toBeVisible();
+      await expect(pageA.getByTestId('deadline-conflict-banner')).toHaveCount(0);
+      await expect(pageA.getByTestId('deadline-title-input')).toHaveValue(titleTodayB);
+      await expect(pageA.getByTestId('deadline-basis-input')).toHaveValue(noteTodayA);
+      await pageA.keyboard.press('Escape');
+      await expect(dialogA).toBeHidden();
+      await pageA.goto('/deadlines?tab=DRAFT');
+      await expectShellReady(pageA);
+      await pageA.getByTestId(`open-deadline-button-${draftToday.id}`).click();
+      await expect(dialogA).toBeVisible();
+      await expect(pageA.getByTestId('deadline-conflict-banner')).toHaveCount(0);
+      await expect(pageA.getByTestId('deadline-title-input')).toHaveValue(titleTodayB);
+      await expect(pageA.getByTestId('deadline-basis-input')).toHaveValue(noteTodayA);
+      await pageA.keyboard.press('Escape');
+      await expect(dialogA).toBeHidden();
+
+      // (b) Browser Forward path (including cached route)
+      await pageA.goto('/today');
+      await expectShellReady(pageA);
+      await pageA.locator(`a[href="/deadlines?review=${draftFwd.id}"]`).click();
+      await expect(pageA).toHaveURL(new RegExp(`/deadlines\\?review=${draftFwd.id}`));
+      await expectShellReady(pageA);
+      await expect(dialogA).toBeVisible();
+      const noteFwdA = `مذكرة تقدم أ ${runId}`;
+      await pageA.getByTestId('deadline-basis-input').fill(noteFwdA);
+      await pageA.goBack();
+      await expect(pageA).toHaveURL(/\/today$/);
+
+      await pageB.goto(`/deadlines?review=${draftFwd.id}`);
+      await expectShellReady(pageB);
+      const titleFwdB = `عنوان تقدم ب ${runId}`;
+      const dateFwdB = '2027-01-21';
+      await pageB.getByTestId('deadline-title-input').fill(titleFwdB);
+      await pageB.getByTestId('deadline-date-input').fill(dateFwdB);
+      await pageB.getByTestId('save-deadline-draft-button').click();
+      await expect(dialogB).toBeHidden();
+      const auditAfterFwdB = await prisma.auditEvent.count({ where: { entityId: draftFwd.id } });
+
+      await pageA.goForward();
+      await expect(pageA).toHaveURL(new RegExp(`/deadlines\\?review=${draftFwd.id}`));
+      await expect(dialogA).toBeVisible();
+      // If browser Forward served a cached v1 route, clicking Save Draft triggers server CONCURRENCY_CONFLICT;
+      // if it revalidated v2 on mount, Save Draft is already disabled with the conflict banner visible.
+      if (await pageA.getByTestId('save-deadline-draft-button').isEnabled()) {
+        await pageA.getByTestId('save-deadline-draft-button').click();
+      }
+      await expect(pageA.getByTestId('deadline-conflict-banner')).toBeVisible();
+      await expect(pageA.getByTestId('save-deadline-draft-button')).toBeDisabled();
+      const checkFwdV2 = await prisma.deadline.findUniqueOrThrow({ where: { id: draftFwd.id } });
+      expect(checkFwdV2.version).toBe(2);
+      expect(checkFwdV2.title).toBe(titleFwdB);
+      expect(await prisma.auditEvent.count({ where: { entityId: draftFwd.id } })).toBe(auditAfterFwdB);
+
+      await pageA.getByTestId('deadline-conflict-load-latest-button').click();
+      await pageA.getByTestId('deadline-copy-local-notes-button').click();
+      await pageA.getByTestId('save-deadline-draft-button').click();
+      await expect(dialogA).toBeHidden();
+      const afterFwdA = await prisma.deadline.findUniqueOrThrow({ where: { id: draftFwd.id } });
+      expect(afterFwdA.version).toBe(3);
+      expect(afterFwdA.title).toBe(titleFwdB);
+      expect(afterFwdA.dueDate?.toISOString().slice(0, 10)).toBe(dateFwdB);
+      expect(afterFwdA.basisNotes).toBe(noteFwdA);
+
+      // (c1) Mid-edit concurrency conflict: Save Draft (B saves v2 after A restores matching v1)
+      await pageA.goto('/today');
+      await expectShellReady(pageA);
+      await pageA.locator(`a[href="/deadlines?review=${draftMidSave.id}"]`).click();
+      await expect(dialogA).toBeVisible();
+      const noteMidSaveA = `مذكرة منتصف الحفظ أ ${runId}`;
+      await pageA.getByTestId('deadline-basis-input').fill(noteMidSaveA);
+      await pageA.goBack();
+      await expect(pageA).toHaveURL(/\/today$/);
+      await pageA.locator(`a[href="/deadlines?review=${draftMidSave.id}"]`).click();
+      await expect(dialogA).toBeVisible();
+      await expect(pageA.getByTestId('deadline-basis-input')).toHaveValue(noteMidSaveA);
+      await expect(pageA.getByTestId('deadline-conflict-banner')).toHaveCount(0);
+
+      await pageB.goto(`/deadlines?review=${draftMidSave.id}`);
+      await expectShellReady(pageB);
+      const titleMidSaveB = `عنوان منتصف الحفظ ب ${runId}`;
+      await pageB.getByTestId('deadline-title-input').fill(titleMidSaveB);
+      await pageB.getByTestId('save-deadline-draft-button').click();
+      await expect(dialogB).toBeHidden();
+      const auditMidSaveB = await prisma.auditEvent.count({ where: { entityId: draftMidSave.id } });
+
+      await pageA.getByTestId('save-deadline-draft-button').click();
+      await expect(pageA.getByTestId('deadline-conflict-banner')).toBeVisible();
+      await expect(pageA.getByTestId('deadline-basis-input')).toHaveValue(noteMidSaveA);
+      const checkMidSaveV2 = await prisma.deadline.findUniqueOrThrow({ where: { id: draftMidSave.id } });
+      expect(checkMidSaveV2.version).toBe(2);
+      expect(checkMidSaveV2.title).toBe(titleMidSaveB);
+      expect(await prisma.auditEvent.count({ where: { entityId: draftMidSave.id } })).toBe(auditMidSaveB);
+
+      await pageA.getByTestId('deadline-conflict-load-latest-button').click();
+      await expect(pageA.getByTestId('deadline-preserved-local-draft')).toContainText(noteMidSaveA);
+      await pageA.getByTestId('deadline-copy-local-notes-button').click();
+      await pageA.getByTestId('save-deadline-draft-button').click();
+      await expect(dialogA).toBeHidden();
+      const afterMidSaveA = await prisma.deadline.findUniqueOrThrow({ where: { id: draftMidSave.id } });
+      expect(afterMidSaveA.version).toBe(3);
+      expect(afterMidSaveA.title).toBe(titleMidSaveB);
+      expect(afterMidSaveA.basisNotes).toBe(noteMidSaveA);
+
+      // (c2) Mid-edit concurrency conflict: Update-and-Confirm (B saves v2 before A confirms)
+      await pageA.goto(`/deadlines?review=${draftMidConfirm.id}`);
+      await expectShellReady(pageA);
+      await expect(dialogA).toBeVisible();
+      const noteMidConfirmA = `مذكرة منتصف الاعتماد أ ${runId}`;
+      await pageA.getByTestId('deadline-basis-input').fill(noteMidConfirmA);
+      await pageA.getByTestId('deadline-review-checkbox').check();
+
+      await pageB.goto(`/deadlines?review=${draftMidConfirm.id}`);
+      await expectShellReady(pageB);
+      const titleMidConfirmB = `عنوان منتصف الاعتماد ب ${runId}`;
+      const dateMidConfirmB = '2027-01-22';
+      await pageB.getByTestId('deadline-title-input').fill(titleMidConfirmB);
+      await pageB.getByTestId('deadline-date-input').fill(dateMidConfirmB);
+      await pageB.getByTestId('save-deadline-draft-button').click();
+      await expect(dialogB).toBeHidden();
+
+      await pageA.getByTestId('confirm-deadline-button').click();
+      await expect(pageA.getByTestId('deadline-conflict-banner')).toBeVisible();
+      await expect(pageA.getByTestId('deadline-review-checkbox')).not.toBeChecked();
+      const afterMidConfirmConflict = await prisma.deadline.findUniqueOrThrow({ where: { id: draftMidConfirm.id } });
+      expect(afterMidConfirmConflict.status).toBe('DRAFT');
+      expect(afterMidConfirmConflict.version).toBe(2);
+
+      await pageA.getByTestId('deadline-conflict-load-latest-button').click();
+      await pageA.getByTestId('deadline-copy-local-notes-button').click();
+      await expect(pageA.getByTestId('deadline-review-checkbox')).not.toBeChecked();
+      await pageA.getByTestId('deadline-review-checkbox').check();
+      await pageA.getByTestId('confirm-deadline-button').click();
+      await expect(dialogA).toBeHidden();
+
+      const afterMidConfirmA = await prisma.deadline.findUniqueOrThrow({ where: { id: draftMidConfirm.id } });
+      expect(afterMidConfirmA.status).toBe('CONFIRMED');
+      expect(afterMidConfirmA.title).toBe(titleMidConfirmB);
+      expect(afterMidConfirmA.dueDate?.toISOString().slice(0, 10)).toBe(dateMidConfirmB);
+      expect(afterMidConfirmA.basisNotes).toBe(noteMidConfirmA);
+
+      // (d) Non-editable draft conflict (B confirms draft while A has local edits)
+      await pageA.goto('/today');
+      await expectShellReady(pageA);
+      await pageA.locator(`a[href="/deadlines?review=${draftNonEdit.id}"]`).click();
+      await expect(pageA).toHaveURL(new RegExp(`/deadlines\\?review=${draftNonEdit.id}`));
+      await expectShellReady(pageA);
+      await expect(dialogA).toBeVisible();
+      const noteNonEditA = `مذكرة غير قابل للتعديل ${runId}`;
+      await pageA.getByTestId('deadline-basis-input').fill(noteNonEditA);
+      await pageA.goBack();
+      await expect(pageA).toHaveURL(/\/today$/);
+
+      await pageB.goto(`/deadlines?review=${draftNonEdit.id}`);
+      await expectShellReady(pageB);
+      await pageB.getByTestId('deadline-review-checkbox').check();
+      await pageB.getByTestId('confirm-deadline-button').click();
+      await expect(dialogB).toBeHidden();
+      const auditNonEditConfirmed = await prisma.auditEvent.count({ where: { entityId: draftNonEdit.id } });
+
+      await pageA.goForward();
+      await expect(pageA).toHaveURL(new RegExp(`/deadlines\\?review=${draftNonEdit.id}`));
+      await expect(dialogA).toBeVisible();
+      if (await pageA.getByTestId('save-deadline-draft-button').isEnabled()) {
+        await pageA.getByTestId('save-deadline-draft-button').click();
+      }
+      await expect(pageA.getByTestId('deadline-conflict-banner')).toBeVisible();
+      await expect(pageA.getByTestId('deadline-basis-input')).toHaveValue(noteNonEditA);
+      await expect(pageA.getByTestId('save-deadline-draft-button')).toBeDisabled();
+      await expect(pageA.getByTestId('confirm-deadline-button')).toBeDisabled();
+      expect(await prisma.auditEvent.count({ where: { entityId: draftNonEdit.id } })).toBe(auditNonEditConfirmed);
+    } finally {
+      await ctx.close();
+    }
+  } finally {
+    const { pool } = createValidatedTestPool();
+    try {
+      if (matterIds.length > 0) await cleanupMatterFixtures(prisma, matterIds);
+      if (courtIds.length > 0) await cleanupReferenceFixtures(prisma, { courtIds });
+      await deleteAuditEventsForTest(prisma, { userId: owner.id });
+      await prisma.idempotencyRecord.deleteMany({ where: { actorId: owner.id } });
+      await cleanupTrackedFixtures(pool, { userIds: [owner.id] });
+      await deleteT04Owner(owner.id);
+    } finally {
+      await pool.end();
+    }
   }
 });

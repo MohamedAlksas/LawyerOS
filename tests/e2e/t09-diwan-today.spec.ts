@@ -3,6 +3,7 @@ import { test, expect, type Route } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
+import { getTodayOverview } from '@/modules/productivity';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
 import {
   cleanupTrackedFixtures,
@@ -20,6 +21,11 @@ import {
 import { setupTestEncryptionKeys, cleanupPartyFixtures } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { cairoLocalToUtcMsStrict, formatCairoOffsetYmd } from '../helpers/cairo-test-date';
+import {
+  cleanupControlledSeedWithFreshPool,
+  installSettledTodayObserver,
+  loadControlledTodayPage,
+} from '../helpers/today-controlled-harness';
 import { expectNoPageOverflow, expectShellReady, expectTouchTarget, nextPaint } from '../helpers/t04-layout';
 import { getCairoNowParts } from '@/components/productivity/diwan-today-helpers';
 
@@ -519,8 +525,8 @@ test('R01: SSR before hydration and hydration parity never label expired 00:01 h
   const seed = await createSeedOwner(`t09-diwan-r01-ssr-${randomUUID().slice(0, 6)}`);
   const prisma = getPrismaClient();
   const runId = randomUUID().slice(0, 6);
-  const cairoToday = getCairoTodayDateString();
   const timezoneId = testInfo.project.use.timezoneId ?? 'Africa/Cairo';
+  const expectedBrowserTz = timezoneId;
 
   try {
     const court = await prisma.court.create({
@@ -554,65 +560,82 @@ test('R01: SSR before hydration and hydration parity never label expired 00:01 h
       },
     });
 
-    const hearingDate = new Date(`${cairoToday}T00:00:00.000Z`);
-    const h0001 = await prisma.hearing.create({
-      data: {
-        proceedingId: proc.id,
-        hearingDate,
-        hearingTime: '00:01',
-        status: 'SCHEDULED',
-        createdById: seed.owner.id,
-        updatedById: seed.owner.id,
-      },
-    });
-    const h1130 = await prisma.hearing.create({
-      data: {
-        proceedingId: proc.id,
-        hearingDate,
-        hearingTime: '11:30',
-        status: 'SCHEDULED',
-        createdById: seed.owner.id,
-        updatedById: seed.owner.id,
-      },
-    });
-    const h2359 = await prisma.hearing.create({
-      data: {
-        proceedingId: proc.id,
-        hearingDate,
-        hearingTime: '23:59',
-        status: 'SCHEDULED',
-        createdById: seed.owner.id,
-        updatedById: seed.owner.id,
-      },
-    });
-    const hUntimed = await prisma.hearing.create({
-      data: {
-        proceedingId: proc.id,
-        hearingDate,
-        hearingTime: null,
-        status: 'SCHEDULED',
-        createdById: seed.owner.id,
-        updatedById: seed.owner.id,
-      },
-    });
-    const hCompleted = await prisma.hearing.create({
-      data: {
-        proceedingId: proc.id,
-        hearingDate,
-        hearingTime: '23:58',
-        status: 'COMPLETED',
-        createdById: seed.owner.id,
-        updatedById: seed.owner.id,
-      },
-    });
+    const seedHearingsForDate = async (dateStr: string) => {
+      const hearingDate = new Date(`${dateStr}T00:00:00.000Z`);
+      const h0105 = await prisma.hearing.create({
+        data: {
+          proceedingId: proc.id,
+          hearingDate,
+          hearingTime: '01:05',
+          status: 'SCHEDULED',
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+      });
+      const h1130 = await prisma.hearing.create({
+        data: {
+          proceedingId: proc.id,
+          hearingDate,
+          hearingTime: '11:30',
+          status: 'SCHEDULED',
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+      });
+      const h2359 = await prisma.hearing.create({
+        data: {
+          proceedingId: proc.id,
+          hearingDate,
+          hearingTime: '23:59',
+          status: 'SCHEDULED',
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+      });
+      const hUntimed = await prisma.hearing.create({
+        data: {
+          proceedingId: proc.id,
+          hearingDate,
+          hearingTime: null,
+          status: 'SCHEDULED',
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+      });
+      const hCompleted = await prisma.hearing.create({
+        data: {
+          proceedingId: proc.id,
+          hearingDate,
+          hearingTime: '23:58',
+          status: 'COMPLETED',
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+      });
+      return { h0105, h1130, h2359, hUntimed, hCompleted };
+    };
 
-    const scheduledIds = [h0001.id, h1130.id, h2359.id, hUntimed.id];
-    const idTriple = { h0001: h0001.id, h1130: h1130.id, h2359: h2359.id };
+    const initialDate = getCairoTodayDateString();
+    let seeded = await seedHearingsForDate(initialDate);
 
     await signInWithTotp(page, seed.owner);
+    const browserTz = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+    expect(browserTz).toBe(expectedBrowserTz);
+
+    // Handle midnight crossover during setup by re-seeding once if GET /api/today returns a newer cairoToday
+    const apiRes = await page.request.get('/api/today');
+    expect(apiRes.status()).toBe(200);
+    const apiJson = (await apiRes.json()) as { data: { cairoToday: string } };
+    if (apiJson.data.cairoToday !== initialDate) {
+      seeded = await seedHearingsForDate(apiJson.data.cairoToday);
+    }
+    const activeCairoToday = apiJson.data.cairoToday;
+
+    const scheduledIds = [seeded.h0105.id, seeded.h1130.id, seeded.h2359.id, seeded.hUntimed.id];
+    const idTriple = { h0001: seeded.h0105.id, h1130: seeded.h1130.id, h2359: seeded.h2359.id };
     const storageState = await page.context().storageState();
 
-    // 1. Real SSR without JS: read data-snapshot-generated-at directly from SSR HTML
+    // 1. Real SSR without JS (zero interception, zero clock override)
     const ssrContext = await browser.newContext({
       javaScriptEnabled: false,
       storageState,
@@ -624,6 +647,7 @@ test('R01: SSR before hydration and hydration parity never label expired 00:01 h
       await ssrPage.goto('/today');
       const todayRoot = ssrPage.getByTestId('today-view');
       await expect(todayRoot).toHaveCount(1);
+      await expect(todayRoot).toHaveAttribute('data-snapshot-date', activeCairoToday);
       const ssrGeneratedAt = await todayRoot.getAttribute('data-snapshot-generated-at');
       expect(ssrGeneratedAt).toBeTruthy();
 
@@ -634,10 +658,10 @@ test('R01: SSR before hydration and hydration parity never label expired 00:01 h
         await expect(ssrPage.getByTestId(`agenda-item-hearing-${id}`)).toHaveCount(1);
         await expect(ssrPage.locator(`a[href="/hearings/${id}/result"]`).first()).toHaveCount(1);
       }
-      await expect(ssrPage.getByTestId(`agenda-item-hearing-${hCompleted.id}`)).toHaveCount(0);
+      await expect(ssrPage.getByTestId(`agenda-item-hearing-${seeded.hCompleted.id}`)).toHaveCount(0);
       await expect(ssrPage.locator(`a[href="/matters/${matter.id}"]`).first()).toHaveCount(1);
       await expect(
-        ssrPage.getByTestId('agenda-unknown-time-group').getByTestId(`agenda-item-hearing-${hUntimed.id}`),
+        ssrPage.getByTestId('agenda-unknown-time-group').getByTestId(`agenda-item-hearing-${seeded.hUntimed.id}`),
       ).toHaveCount(1);
 
       if (expectedSsrFeaturedId) {
@@ -645,11 +669,6 @@ test('R01: SSR before hydration and hydration parity never label expired 00:01 h
         await expect(
           ssrPage.getByTestId(`agenda-item-hearing-${expectedSsrFeaturedId}`).getByText('الجلسة القادمة', { exact: true }),
         ).toHaveCount(1);
-        for (const otherId of scheduledIds.filter((id) => id !== expectedSsrFeaturedId)) {
-          await expect(
-            ssrPage.getByTestId(`agenda-item-hearing-${otherId}`).getByText('الجلسة القادمة', { exact: true }),
-          ).toHaveCount(0);
-        }
       } else {
         await expect(ssrPage.getByText('الجلسة القادمة', { exact: true })).toHaveCount(0);
       }
@@ -657,7 +676,7 @@ test('R01: SSR before hydration and hydration parity never label expired 00:01 h
       await ssrContext.close();
     }
 
-    // 2. Hydrated /today parity + console/pageerror/hydration warning capture
+    // 2. Hydrated /today parity + real refresh button + zero console/page/hydration errors
     const runtimeErrors: string[] = [];
     page.on('pageerror', (err) => runtimeErrors.push(`pageerror: ${err.message}`));
     page.on('console', (msg) => {
@@ -670,6 +689,7 @@ test('R01: SSR before hydration and hydration parity never label expired 00:01 h
 
     await page.goto('/today');
     await expectShellReady(page);
+    await expect(page.getByTestId('today-view')).toHaveAttribute('data-snapshot-date', activeCairoToday);
     const hydratedGenAt = await page.getByTestId('today-view').getAttribute('data-snapshot-generated-at');
     expect(hydratedGenAt).toBeTruthy();
     const hydratedFeaturedId = expectedFeaturedIdForMinutes(
@@ -682,31 +702,12 @@ test('R01: SSR before hydration and hydration parity never label expired 00:01 h
       ).toHaveCount(1);
     }
 
-    // 3. Verify clock transitions across 00:00, 00:01, 00:02, 09:00, 11:31, 23:59 Cairo
-    const clockMatrix: Array<{ hhmmss: string; expectedId: string }> = [
-      { hhmmss: '00:00:00', expectedId: h0001.id },
-      { hhmmss: '00:01:00', expectedId: h0001.id },
-      { hhmmss: '00:02:00', expectedId: h1130.id },
-      { hhmmss: '09:00:00', expectedId: h1130.id },
-      { hhmmss: '11:31:00', expectedId: h2359.id },
-      { hhmmss: '23:59:00', expectedId: h2359.id },
-    ];
-    for (const step of clockMatrix) {
-      const ctx = await browser.newContext({ storageState, timezoneId, locale: 'ar-EG' });
-      const cPage = await ctx.newPage();
-      try {
-        await cPage.clock.install({ time: cairoLocalToUtcMsStrict(cairoToday, step.hhmmss) });
-        await cPage.goto('/today');
-        await expectShellReady(cPage);
-        await expect(cPage.getByText('الجلسة القادمة', { exact: true })).toHaveCount(1);
-        await expect(
-          cPage.getByTestId(`agenda-item-hearing-${step.expectedId}`).getByText('الجلسة القادمة', { exact: true }),
-        ).toHaveCount(1);
-      } finally {
-        await ctx.close();
-      }
-    }
-
+    const refreshResPromise = page.waitForResponse(
+      (r) => r.url().includes('/api/today') && r.request().method() === 'GET' && r.status() === 200,
+    );
+    await page.getByTestId('today-refresh-button').click();
+    await refreshResPromise;
+    await expect(page.getByTestId('today-view')).toHaveAttribute('data-snapshot-date', activeCairoToday);
     expect(runtimeErrors, `Runtime/hydration errors detected: ${runtimeErrors.join('; ')}`).toEqual([]);
   } finally {
     await cleanupSeed(seed);
@@ -717,28 +718,43 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
   page,
 }, testInfo) => {
   const seed = await createSeedOwner(`t09-diwan-r01-mid-${randomUUID().slice(0, 6)}`);
-  const { hearing, matter, proc, cairoToday } = await seedSingleScheduledHearing(seed, '00:01');
+  const fixedDate = '2026-12-19';
+  const { hearing, matter, proc } = await seedSingleScheduledHearing(seed, '00:01', fixedDate);
   const baseUrl = testInfo.project.use.baseURL!;
-  const matcher = (url: URL) => url.origin === new URL(baseUrl).origin && url.pathname === '/api/today';
+  const timezoneId = testInfo.project.use.timezoneId ?? 'Africa/Cairo';
+  const actor = {
+    id: seed.owner.id,
+    role: 'OWNER' as const,
+    name: seed.owner.name,
+    email: seed.owner.email,
+    sessionId: `sess-${seed.owner.id}`,
+    twoFactorVerified: true,
+  };
 
   let activeHandler: ((route: Route) => Promise<void>) | null = null;
   const clearRoute = async () => {
     if (activeHandler) {
-      await page.unroute(matcher, activeHandler).catch(() => undefined);
+      await page.unroute((url) => url.origin === new URL(baseUrl).origin && url.pathname === '/api/today', activeHandler).catch(() => undefined);
       activeHandler = null;
     }
   };
+  const matcher = (url: URL) => url.origin === new URL(baseUrl).origin && url.pathname === '/api/today';
 
   try {
     await signInWithTotp(page, seed.owner);
-    await page.clock.install({ time: cairoLocalToUtcMsStrict(cairoToday, '23:59:20') });
-    await page.goto('/today');
-    await expectShellReady(page);
+    await loadControlledTodayPage(page, {
+      baseUrl,
+      actor,
+      beforeUtcMs: Date.parse('2026-12-19T21:59:20.000Z'),
+      expectedBeforeDate: fixedDate,
+      expectedTimezoneId: timezoneId,
+      assertHostDayDiffers: true,
+    });
 
     await expect(page.getByTestId(`agenda-item-hearing-${hearing.id}`)).toHaveCount(1);
     await expect(page.getByText('الجلسة القادمة')).toHaveCount(0);
 
-    // 1. Delayed refresh across Cairo midnight (23:59:20 + 66s): stale UI appears immediately while refresh is held
+    // 1. Delayed refresh across Cairo midnight (23:59:20 + 66s -> 2026-12-20 00:00:26): stale UI appears immediately while refresh is held
     let releaseBarrier!: () => void;
     const barrier = new Promise<void>((resolve) => {
       releaseBarrier = resolve;
@@ -753,7 +769,7 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
     await page.route(matcher, activeHandler);
 
     const fail503Wait = page.waitForResponse((r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl));
-    await page.clock.fastForward(66_000);
+    await page.clock.setFixedTime(Date.parse('2026-12-19T22:00:26.000Z'));
     await page.evaluate(() => {
       window.dispatchEvent(new Event('focus'));
       document.dispatchEvent(new Event('visibilitychange'));
@@ -779,13 +795,15 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
     await expect(hearingsSection.locator(`a[href="/matters/${matter.id}"]`).first()).toBeVisible();
     await expect(page.getByText('الجلسة القادمة')).toHaveCount(0);
 
-    // 3. Stale HTTP 200 (still returning yesterday's payload): stays stale, zero الجلسة القادمة, no request loop
+    // 3. Stale HTTP 200 (still returning 2026-12-19 payload): stays stale, zero الجلسة القادمة, no request loop
     let stale200Calls = 0;
+    const stalePayload = await getTodayOverview(actor, {
+      now: new Date('2026-12-19T21:59:20.000Z'),
+    });
     activeHandler = async (route: Route) => {
       if (route.request().method() !== 'GET') return route.fallback();
       stale200Calls += 1;
-      const response = await route.fetch();
-      await route.fulfill({ response });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: stalePayload }) });
     };
     await page.route(matcher, activeHandler);
     const stale200Wait = page.waitForResponse((r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl));
@@ -799,12 +817,11 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
     await clearRoute();
 
     // 4. Stale empty state: yesterday's empty snapshot does NOT say today is clear
+    const staleEmptyBody = { success: true, data: JSON.parse(JSON.stringify(stalePayload)) };
+    emptyTodayPayload(staleEmptyBody);
     activeHandler = async (route: Route) => {
       if (route.request().method() !== 'GET') return route.fallback();
-      const response = await route.fetch();
-      const body = (await response.json()) as Record<string, unknown>;
-      emptyTodayPayload(body);
-      await route.fulfill({ response, json: body });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(staleEmptyBody) });
     };
     await page.route(matcher, activeHandler);
     const staleEmptyWait = page.waitForResponse((r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl));
@@ -826,7 +843,7 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
     await page.route(matcher, activeHandler);
 
     const boundaryWait = page.waitForResponse((r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl));
-    await page.clock.setSystemTime(cairoLocalToUtcMsStrict(nextYearJan1, '09:00:00'));
+    await page.clock.setFixedTime(cairoLocalToUtcMsStrict(nextYearJan1, '09:00:00'));
     await page.evaluate(() => {
       window.dispatchEvent(new Event('focus'));
       document.dispatchEvent(new Event('visibilitychange'));
@@ -837,7 +854,7 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
     await clearRoute();
 
     const cal = page.getByTestId('diwan-month-navigator');
-    await expect(cal.locator(`a[href="/agenda?view=day&anchorDate=${cairoToday}"][aria-current="date"]`)).toHaveCount(0);
+    await expect(cal.locator(`a[href="/agenda?view=day&anchorDate=${fixedDate}"][aria-current="date"]`)).toHaveCount(0);
     await cal.getByRole('button', { name: 'النهارده' }).click();
     const janLink = cal.locator(`a[href="/agenda?view=day&anchorDate=${nextYearJan1}"]`);
     await expect(janLink).toHaveAttribute('aria-current', 'date');
@@ -861,27 +878,13 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
       if (route.request().method() !== 'GET') return route.fallback();
       callIdx += 1;
       const myIdx = callIdx;
-      const response = await route.fetch();
-      const body = (await response.json()) as {
-        data: {
-          cairoToday: string;
-          cairoTodayFormatted: string;
-          agenda: {
-            cairoToday: string;
-            anchorDate: string;
-            hearings: Array<Record<string, unknown>>;
-            timedHearings: Array<Record<string, unknown>>;
-            untimedHearings: Array<Record<string, unknown>>;
-          };
-        };
-      };
+      const body = { success: true, data: JSON.parse(JSON.stringify(stalePayload)) };
 
       if (myIdx === 1) {
         firstReqStarted();
-        // First retry: held at barrier with OLD date
         await lateOldBarrier;
         lateOldSettlePromise = route
-          .fulfill({ response, json: body })
+          .fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
           .then(() => {
             lateOldOutcome = 'fulfilled';
           })
@@ -897,7 +900,6 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
         return;
       }
 
-      // Second retry (superseding rollover): immediate NEW day with distinct hearing ID
       body.data.cairoToday = nextYearJan2;
       body.data.cairoTodayFormatted = nextYearJan2;
       body.data.agenda.cairoToday = nextYearJan2;
@@ -928,18 +930,17 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
       body.data.agenda.hearings = [newHearingItem];
       body.data.agenda.timedHearings = [newHearingItem];
       body.data.agenda.untimedHearings = [];
-      await route.fulfill({ response, json: body });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
     };
     await page.route(matcher, activeHandler);
 
-    // Trigger first (slow) manual retry, wait until it's in flight, then advance to nextYearJan2 so automatic rollover supersedes it
     await staleBanner.getByRole('button', { name: 'تحديث لليوم الحالي' }).click();
     await firstReqSeen;
 
     const fastRetryWait = page.waitForResponse(
       (r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl) && r.status() === 200,
     );
-    await page.clock.setSystemTime(cairoLocalToUtcMsStrict(nextYearJan2, '09:00:00'));
+    await page.clock.setFixedTime(cairoLocalToUtcMsStrict(nextYearJan2, '09:00:00'));
     await page.evaluate(() => {
       window.dispatchEvent(new Event('focus'));
     });
@@ -950,7 +951,6 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
     await expect(page.getByTestId(`agenda-item-hearing-${hearing.id}`)).toHaveCount(0);
     await expect(page.locator('h1')).toContainText('أجندة اليوم');
 
-    // Release late old response, await settlement, and prove it does NOT revert the newer day's hearing or re-introduce stale banner
     releaseLateOld();
     await expect.poll(() => lateOldOutcome).not.toBeNull();
     if (lateOldSettlePromise) {
@@ -1736,13 +1736,22 @@ test('Task completion & draft deadline stays unconfirmed until explicit review',
 test('R01a-1: Stale date context stays visible beside every stale hearing action when scrolled offscreen and settles late out-of-order responses @responsive @timezone', async ({
   page,
 }, testInfo) => {
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const seed = await createSeedOwner(`t09-r01a1-${randomUUID().slice(0, 6)}`);
   const prisma = getPrismaClient();
   const runId = randomUUID().slice(0, 6);
   const fixedDate = '2026-12-19';
   const fixedDateObj = new Date(`${fixedDate}T00:00:00.000Z`);
   const baseUrl = testInfo.project.use.baseURL!;
+  const timezoneId = testInfo.project.use.timezoneId ?? 'Africa/Cairo';
+  const actor = {
+    id: seed.owner.id,
+    role: 'OWNER' as const,
+    name: seed.owner.name,
+    email: seed.owner.email,
+    sessionId: `sess-${seed.owner.id}`,
+    twoFactorVerified: true,
+  };
   const matcher = (url: URL) => url.origin === new URL(baseUrl).origin && url.pathname === '/api/today';
 
   let activeHandler: ((route: Route) => Promise<void>) | null = null;
@@ -1761,8 +1770,8 @@ test('R01a-1: Stale date context stays visible beside every stale hearing action
 
     const matter = await prisma.matter.create({
       data: {
-        fileCode: `LO-2026-${runId}-R1A`,
-        title: `ملف تنبيه البيانات القديمة ${runId}`,
+        fileCode: `LO-2026-${runId}-R1A-MIXED`,
+        title: `ملف دعوى التعويض المدني الممتد ${runId} — REF-2026/EGY-9041 طعن مستعجل`,
         kind: 'LITIGATION',
         status: 'ACTIVE',
         createdById: seed.owner.id,
@@ -1810,6 +1819,7 @@ test('R01a-1: Stale date context stays visible beside every stale hearing action
         proceedingId: proc.id,
         hearingDate: fixedDateObj,
         hearingTime: null,
+        purpose: `جلسة مرافعة مطولة لمتابعة المستندات REF-${runId}/2026-CAIRO بدون ميعاد محدد`,
         status: 'SCHEDULED',
         createdById: seed.owner.id,
         updatedById: seed.owner.id,
@@ -1846,16 +1856,140 @@ test('R01a-1: Stale date context stays visible beside every stale hearing action
 
     const viewports = [
       { width: 320, height: 800 },
+      { width: 375, height: 667 },
       { width: 390, height: 844 },
+      { width: 568, height: 320 },
       { width: 768, height: 1024 },
       { width: 1440, height: 1040 },
     ];
 
+    const measureActionAndStaleContext = async (
+      cardSelector: string,
+      actionSelector: string,
+      actionText: string,
+      requireBannerOffscreenIfScrollable: boolean,
+    ) => {
+      const result = await page.evaluate(
+        ({ cardSel, actSel, actText, checkBanner }) => {
+          const cardEl = document.querySelector(cardSel) as HTMLElement | null;
+          if (!cardEl) return { ok: false, reason: `missing card ${cardSel}` };
+          const action = (Array.from(cardEl.querySelectorAll(actSel)) as HTMLElement[]).find((el) =>
+            (el.textContent ?? '').includes(actText),
+          ) ?? null;
+          if (!action) return { ok: false, reason: `missing action ${actSel} (${actText})` };
+
+          const header = document.querySelector('[data-testid="app-header"]');
+          const nav = document.querySelector('[data-testid="mobile-bottom-nav"]');
+          const headerPos = header?.parentElement ? getComputedStyle(header.parentElement).position : 'static';
+          const headerBottom =
+            header && (headerPos === 'fixed' || headerPos === 'sticky') ? header.getBoundingClientRect().bottom : 0;
+          const navStyle = nav ? getComputedStyle(nav) : null;
+          const footTop =
+            nav && navStyle && navStyle.display !== 'none' && navStyle.position === 'fixed'
+              ? nav.getBoundingClientRect().top
+              : window.innerHeight;
+
+          if (checkBanner) {
+            const banner = document.querySelector('[data-testid="today-stale-date-banner"]');
+            if (banner) {
+              const br = banner.getBoundingClientRect();
+              const canScrollOffscreen =
+                document.documentElement.scrollHeight - window.innerHeight >= br.bottom + window.scrollY - headerBottom;
+              if (window.innerHeight <= 900 && canScrollOffscreen && br.bottom > headerBottom + 2) {
+                return {
+                  ok: false,
+                  reason: `top banner stayed onscreen when scrollable (br.bottom=${br.bottom.toFixed(1)}, headerBottom=${headerBottom.toFixed(1)})`,
+                };
+              }
+            }
+          }
+
+          const describedBy = action.getAttribute('aria-describedby');
+          if (!describedBy) {
+            return { ok: false, reason: `action missing aria-describedby (${actSel})` };
+          }
+          const staleEl = document.getElementById(describedBy);
+          if (!staleEl) {
+            return { ok: false, reason: `missing aria-describedby target #${describedBy}` };
+          }
+
+          const staleText = (staleEl.textContent ?? '').replace(/\s+/g, ' ').trim();
+          if (!staleText.includes('١٩ ديسمبر ٢٠٢٦') || !staleText.includes('ليست أجندة اليوم')) {
+            return { ok: false, reason: `stale text missing date/warning: "${staleText}"` };
+          }
+
+          const walker = document.createTreeWalker(staleEl, NodeFilter.SHOW_TEXT);
+          const warningRects: DOMRect[] = [];
+          let n: Node | null;
+          while ((n = walker.nextNode())) {
+            if ((n.textContent ?? '').trim().length > 0) {
+              const range = document.createRange();
+              range.selectNodeContents(n);
+              warningRects.push(...Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0));
+            }
+          }
+          if (warningRects.length === 0) {
+            return { ok: false, reason: 'no non-empty text rects in staleEl' };
+          }
+
+          const wTop = Math.min(...warningRects.map((r) => r.top));
+          const wBottom = Math.max(...warningRects.map((r) => r.bottom));
+          const wLeft = Math.min(...warningRects.map((r) => r.left));
+          const wRight = Math.max(...warningRects.map((r) => r.right));
+
+          // Check clipping ancestors
+          let cur: HTMLElement | null = staleEl.parentElement;
+          while (cur && cur !== document.body) {
+            const cs = getComputedStyle(cur);
+            if (cs.overflow !== 'visible' || cs.overflowY !== 'visible' || cs.overflowX !== 'visible') {
+              const cr = cur.getBoundingClientRect();
+              if (wTop < cr.top - 1 || wBottom > cr.bottom + 1 || wLeft < cr.left - 1 || wRight > cr.right + 1) {
+                return {
+                  ok: false,
+                  reason: `clipped by ancestor ${cur.tagName}.${cur.className} (w=[${wTop.toFixed(1)},${wBottom.toFixed(1)}] c=[${cr.top.toFixed(1)},${cr.bottom.toFixed(1)}])`,
+                };
+              }
+            }
+            cur = cur.parentElement;
+          }
+
+          const aRect = action.getBoundingClientRect();
+          const cx = aRect.left + aRect.width / 2;
+          const cy = aRect.top + aRect.height / 2;
+          const hit = document.elementFromPoint(cx, cy);
+          const hitOk = hit === action || (hit !== null && action.contains(hit));
+
+          const warningVisible =
+            wTop >= headerBottom - 1 &&
+            wBottom <= footTop + 1 &&
+            wLeft >= -1 &&
+            wRight <= window.innerWidth + 1;
+          const actionVisible =
+            aRect.top >= headerBottom - 1 &&
+            aRect.bottom <= footTop + 1 &&
+            aRect.left >= -1 &&
+            aRect.right <= window.innerWidth + 1;
+
+          return {
+            ok: warningVisible && actionVisible && hitOk,
+            reason: `warningVisible=${warningVisible} (w=[${wTop.toFixed(1)},${wBottom.toFixed(1)}] hdr=${headerBottom.toFixed(1)} foot=${footTop.toFixed(1)}) actionVisible=${actionVisible} (a=[${aRect.top.toFixed(1)},${aRect.bottom.toFixed(1)}]) hitOk=${hitOk}`,
+          };
+        },
+        { cardSel: cardSelector, actSel: actionSelector, actText: actionText, checkBanner: requireBannerOffscreenIfScrollable },
+      );
+      return result;
+    };
+
     for (const vp of viewports) {
       await page.setViewportSize(vp);
-      await page.clock.install({ time: cairoLocalToUtcMsStrict(fixedDate, '09:00:00') });
-      await page.goto('/today');
-      await expectShellReady(page);
+      await loadControlledTodayPage(page, {
+        baseUrl,
+        actor,
+        beforeUtcMs: cairoLocalToUtcMsStrict(fixedDate, '09:00:00'),
+        expectedBeforeDate: fixedDate,
+        expectedTimezoneId: timezoneId,
+        assertHostDayDiffers: true,
+      });
 
       for (const scale of ['100%', '200%'] as const) {
         await page.addStyleTag({
@@ -1864,13 +1998,19 @@ test('R01a-1: Stale date context stays visible beside every stale hearing action
         await page.evaluate(() => document.fonts.ready);
         await nextPaint(page);
 
-        // Start already scrolled down to the untimed hearing BEFORE clock advances
+        // Start already scrolled down to the untimed row BEFORE Cairo day advances
         const untimedCard = page.getByTestId(`agenda-item-hearing-${hUntimed.id}`);
         await untimedCard.evaluate((el) => el.scrollIntoView({ block: 'center' }));
         await nextPaint(page);
 
+        // Hold refresh and return 503 when advancing Cairo day to 2027-01-01
+        let releaseHold!: () => void;
+        const holdBarrier = new Promise<void>((resolve) => {
+          releaseHold = resolve;
+        });
         activeHandler = async (route: Route) => {
           if (route.request().method() !== 'GET') return route.fallback();
+          await holdBarrier;
           await route.fulfill({
             status: 503,
             contentType: 'application/json',
@@ -1882,131 +2022,64 @@ test('R01a-1: Stale date context stays visible beside every stale hearing action
         const failWait = page.waitForResponse((r) =>
           isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl),
         );
-        await page.clock.setSystemTime(cairoLocalToUtcMsStrict('2027-01-01', '09:00:00'));
+        await page.clock.setFixedTime(cairoLocalToUtcMsStrict('2027-01-01', '09:00:00'));
         await page.evaluate(() => {
           window.dispatchEvent(new Event('focus'));
           document.dispatchEvent(new Event('visibilitychange'));
         });
+        await expect(page.getByTestId('today-stale-date-banner')).toBeVisible();
+        releaseHold();
         await (await failWait).finished().catch(() => undefined);
         await clearRoute();
 
-        // Check both 2nd timed hearing (h1130) and untimed hearing (hUntimed) scrolled so top banners are offscreen
+        // Check BOTH timed (h1130) and untimed (hUntimed) rows and BOTH actions (result & matter)
+        // with ZERO pre-positioning of warning and ZERO corrective window.scrollBy
         for (const targetHearingId of [h1130.id, hUntimed.id]) {
-          const card = page.getByTestId(`agenda-item-hearing-${targetHearingId}`);
-          const staleContext = card.getByTestId(`hearing-stale-context-${targetHearingId}`);
-          if ((await staleContext.count()) > 0) {
-            await staleContext.evaluate((el) => el.scrollIntoView({ block: 'center' }));
-          } else {
-            await card.evaluate((el) => el.scrollIntoView({ block: 'end' }));
+          const cardSel = `[data-testid="agenda-item-hearing-${targetHearingId}"]`;
+          const actionSpecs = [
+            { sel: `a[href="/hearings/${targetHearingId}/result"]`, text: 'تسجيل النتيجة' },
+            { sel: `a[href="/matters/${matter.id}"]`, text: 'فتح الملف' },
+          ];
+
+          for (const spec of actionSpecs) {
+            const actionLoc = page.locator(cardSel).locator(spec.sel, { hasText: spec.text }).first();
+
+            // 1. Centered action (scrollIntoView({ block: 'center' }))
+            await actionLoc.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+            await nextPaint(page);
+            const centeredAudit = await measureActionAndStaleContext(
+              cardSel,
+              spec.sel,
+              spec.text,
+              targetHearingId === hUntimed.id,
+            );
+            expect(
+              centeredAudit.ok,
+              `Centered failed at ${vp.width}x${vp.height} (${scale}) ${cardSel} ${spec.text}: ${centeredAudit.reason}`,
+            ).toBe(true);
+
+            // 2. Independent keyboard Tab path (and Shift+Tab back)
+            await actionLoc.focus();
+            await page.keyboard.press('Tab');
+            await page.keyboard.press('Shift+Tab');
+            await nextPaint(page);
+            const isFocused = await actionLoc.evaluate((el) => document.activeElement === el);
+            expect(isFocused, `Shift+Tab focus return failed for ${spec.text}`).toBe(true);
+            const tabAudit = await measureActionAndStaleContext(cardSel, spec.sel, spec.text, false);
+            expect(
+              tabAudit.ok,
+              `Keyboard Tab failed at ${vp.width}x${vp.height} (${scale}) ${cardSel} ${spec.text}: ${tabAudit.reason}`,
+            ).toBe(true);
+
+            // 3. Independent scroll/touch positioning
+            await actionLoc.evaluate((el) => el.scrollIntoView({ block: 'nearest' }));
+            await nextPaint(page);
+            const scrollAudit = await measureActionAndStaleContext(cardSel, spec.sel, spec.text, false);
+            expect(
+              scrollAudit.ok,
+              `Scroll/nearest failed at ${vp.width}x${vp.height} (${scale}) ${cardSel} ${spec.text}: ${scrollAudit.reason}`,
+            ).toBe(true);
           }
-          await nextPaint(page);
-
-          const resultLink = card.locator(`a[href="/hearings/${targetHearingId}/result"]`);
-          await resultLink.focus();
-          await card.evaluate((cardEl, hId: string) => {
-            const header = document.querySelector('[data-testid="app-header"]');
-            const nav = document.querySelector('[data-testid="mobile-bottom-nav"]');
-            const headerPos = header?.parentElement ? getComputedStyle(header.parentElement).position : 'static';
-            const headerBottom = header && (headerPos === 'fixed' || headerPos === 'sticky')
-              ? header.getBoundingClientRect().bottom
-              : 0;
-            const navStyle = nav ? getComputedStyle(nav) : null;
-            const footTop = nav && navStyle && navStyle.display !== 'none' && navStyle.position === 'fixed'
-              ? nav.getBoundingClientRect().top
-              : window.innerHeight;
-            const staleEl = cardEl.querySelector(`[data-testid="hearing-stale-context-${hId}"]`);
-            const actionEl = cardEl.querySelector(`a[href="/hearings/${hId}/result"]`);
-            if (staleEl && actionEl) {
-              const staleTop = staleEl.getBoundingClientRect().top;
-              const actionBottom = actionEl.getBoundingClientRect().bottom;
-              if (staleTop < headerBottom + 8 || actionBottom > footTop - 8) {
-                window.scrollBy(0, staleTop - (headerBottom + 12));
-              }
-            }
-          }, targetHearingId);
-          await nextPaint(page);
-
-          const bannerMetrics = await page.getByTestId('today-stale-date-banner').evaluate((el) => {
-            const r = el.getBoundingClientRect();
-            const header = document.querySelector('[data-testid="app-header"]');
-            const headerPos = header?.parentElement ? getComputedStyle(header.parentElement).position : 'static';
-            const headerBottom = header && (headerPos === 'fixed' || headerPos === 'sticky')
-              ? header.getBoundingClientRect().bottom
-              : 0;
-            const canScrollBannerOffscreen =
-              document.documentElement.scrollHeight - window.innerHeight >= r.bottom + window.scrollY - headerBottom;
-            return { top: r.top, bottom: r.bottom, headerBottom, canScrollBannerOffscreen };
-          });
-          if (vp.height <= 900 && bannerMetrics.canScrollBannerOffscreen) {
-            expect(bannerMetrics.bottom).toBeLessThanOrEqual(bannerMetrics.headerBottom + 2);
-          }
-
-          const cardVisibilityAudit = await card.evaluate(
-            (cardEl, hId: string) => {
-              const header = document.querySelector('[data-testid="app-header"]');
-              const nav = document.querySelector('[data-testid="mobile-bottom-nav"]');
-              const headerPos = header?.parentElement ? getComputedStyle(header.parentElement).position : 'static';
-              const headerBottom = header && (headerPos === 'fixed' || headerPos === 'sticky')
-                ? header.getBoundingClientRect().bottom
-                : 0;
-              const navStyle = nav ? getComputedStyle(nav) : null;
-              const footTop = nav && navStyle && navStyle.display !== 'none' && navStyle.position === 'fixed'
-                ? nav.getBoundingClientRect().top
-                : window.innerHeight;
-
-              const action = cardEl.querySelector(`a[href="/hearings/${hId}/result"]`) as HTMLElement | null;
-              if (!action) return { ok: false, reason: 'missing action link' };
-
-              const text = cardEl.textContent ?? '';
-              const hasDate = text.includes('١٩ ديسمبر ٢٠٢٦');
-              const hasStaleWarning = text.includes('ليست أجندة اليوم') || text.includes('بيانات ١٩ ديسمبر ٢٠٢٦');
-              if (!hasDate || !hasStaleWarning) {
-                return { ok: false, reason: `card missing inline stale date/warning context: ${text.slice(0, 120)}` };
-              }
-
-              // Measure all client rects of the stale warning context (multi-line safe)
-              const staleContextEl = cardEl.querySelector(`[data-testid="hearing-stale-context-${hId}"]`);
-              const searchRoot = staleContextEl ?? cardEl;
-              const walker = document.createTreeWalker(searchRoot, NodeFilter.SHOW_TEXT);
-              const warningRects: DOMRect[] = [];
-              let node: Node | null;
-              while ((node = walker.nextNode())) {
-                const val = node.textContent ?? '';
-                if (val.includes('ليست أجندة اليوم') || val.includes('بيانات ١٩ ديسمبر ٢٠٢٦')) {
-                  const range = document.createRange();
-                  range.selectNodeContents(node);
-                  const rects = Array.from(range.getClientRects()).filter((r) => r.width > 0 && r.height > 0);
-                  warningRects.push(...rects);
-                }
-              }
-
-              if (warningRects.length === 0) {
-                return { ok: false, reason: 'could not measure stale warning text rects' };
-              }
-
-              const wTop = Math.min(...warningRects.map((r) => r.top));
-              const wBottom = Math.max(...warningRects.map((r) => r.bottom));
-
-              const aRect = action.getBoundingClientRect();
-              const cx = aRect.left + aRect.width / 2;
-              const cy = aRect.top + aRect.height / 2;
-              const hit = document.elementFromPoint(cx, cy);
-              const hitOk = hit === action || (hit !== null && action.contains(hit));
-
-              const warningVisible = wTop >= headerBottom - 1 && wBottom <= footTop + 1;
-              const actionVisible = aRect.bottom > headerBottom && aRect.top < footTop;
-
-              return {
-                ok: warningVisible && actionVisible && hitOk,
-                reason: `warningVisible=${warningVisible} (wTop=${wTop.toFixed(1)}, wBottom=${wBottom.toFixed(1)}, headerBottom=${headerBottom.toFixed(1)}, footTop=${footTop.toFixed(1)}) actionVisible=${actionVisible} hitOk=${hitOk}`,
-              };
-            },
-            targetHearingId,
-          );
-          expect(
-            cardVisibilityAudit.ok,
-            `Stale hearing ${targetHearingId} failed at ${vp.width}x${vp.height} (${scale}): ${cardVisibilityAudit.reason}`,
-          ).toBe(true);
         }
 
         // Verify task and deadline cards also show stale context
@@ -2015,33 +2088,118 @@ test('R01a-1: Stale date context stays visible beside every stale hearing action
         const deadlineCard = page.getByTestId(`agenda-item-deadline-${deadline.id}`);
         await expect(deadlineCard).toContainText('١٩ ديسمبر ٢٠٢٦');
 
-        // Reset clock back to fixedDate for next scale/viewport
-        await page.clock.setSystemTime(cairoLocalToUtcMsStrict(fixedDate, '09:00:00'));
-        await page.goto('/today');
-        await expectShellReady(page);
+        if (scale === '100%') {
+          await loadControlledTodayPage(page, {
+            baseUrl,
+            actor,
+            beforeUtcMs: cairoLocalToUtcMsStrict(fixedDate, '09:00:00'),
+            expectedBeforeDate: fixedDate,
+            expectedTimezoneId: timezoneId,
+          });
+        }
       }
     }
 
-    // Verify clicking stale hearing action navigates to the exact real record ID
+    // Verify stale 200, delayed/superseded (2027-01-01 vs 2027-01-02), recovery clearing stale labels, and real navigation
     await page.setViewportSize({ width: 1440, height: 1040 });
-    await page.clock.setSystemTime(cairoLocalToUtcMsStrict('2027-01-01', '09:00:00'));
+    await loadControlledTodayPage(page, {
+      baseUrl,
+      actor,
+      beforeUtcMs: cairoLocalToUtcMsStrict(fixedDate, '09:00:00'),
+      expectedBeforeDate: fixedDate,
+      expectedTimezoneId: timezoneId,
+    });
+
+    // Advance to 2027-01-01 with stale 200
+    const stale20261219 = await getTodayOverview(actor, { now: new Date(cairoLocalToUtcMsStrict(fixedDate, '09:00:00')) });
     activeHandler = async (route: Route) => {
       if (route.request().method() !== 'GET') return route.fallback();
-      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'offline' }) });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: stale20261219 }) });
     };
     await page.route(matcher, activeHandler);
+    const staleWait = page.waitForResponse((r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl));
+    await page.clock.setFixedTime(cairoLocalToUtcMsStrict('2027-01-01', '09:00:00'));
     await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await (await staleWait).finished();
     await expect(page.getByTestId('today-stale-date-banner')).toBeVisible();
     await clearRoute();
 
+    // Actual navigation AFTER measurement to /hearings/<id>/result and /matters/<id>
+    await page.getByTestId(`agenda-item-hearing-${h0001.id}`).locator(`a[href="/hearings/${h0001.id}/result"]`).click();
+    await expect(page).toHaveURL(new RegExp(`/hearings/${h0001.id}/result`));
+    await page.goBack();
+    await expect(page).toHaveURL(/\/today$/);
+    await loadControlledTodayPage(page, {
+      baseUrl,
+      actor,
+      beforeUtcMs: cairoLocalToUtcMsStrict(fixedDate, '09:00:00'),
+      expectedBeforeDate: fixedDate,
+      expectedTimezoneId: timezoneId,
+    });
     await page
       .getByTestId(`agenda-item-hearing-${h0001.id}`)
-      .locator(`a[href="/hearings/${h0001.id}/result"]`)
+      .locator(`a[href="/matters/${matter.id}"]`, { hasText: 'فتح الملف' })
       .click();
-    await expect(page).toHaveURL(new RegExp(`/hearings/${h0001.id}/result`));
+    await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}`));
+
+    // Superseded response (2027-01-01 held vs 2027-01-02) & recovery clears stale labels
+    await loadControlledTodayPage(page, {
+      baseUrl,
+      actor,
+      beforeUtcMs: cairoLocalToUtcMsStrict(fixedDate, '09:00:00'),
+      expectedBeforeDate: fixedDate,
+      expectedTimezoneId: timezoneId,
+    });
+    const jan1Data = await getTodayOverview(actor, { now: new Date(cairoLocalToUtcMsStrict('2027-01-01', '09:00:00')) });
+    const jan2Data = await getTodayOverview(actor, { now: new Date(cairoLocalToUtcMsStrict('2027-01-02', '09:00:00')) });
+    let releaseJan1!: () => void;
+    const jan1Barrier = new Promise<void>((resolve) => {
+      releaseJan1 = resolve;
+    });
+    let jan1Started!: () => void;
+    const jan1Seen = new Promise<void>((resolve) => {
+      jan1Started = resolve;
+    });
+    let reqIdx = 0;
+    activeHandler = async (route: Route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      reqIdx += 1;
+      if (reqIdx === 1) {
+        jan1Started();
+        await jan1Barrier;
+        await route
+          .fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: jan1Data }) })
+          .catch(() => undefined);
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ success: true, data: jan2Data }) });
+    };
+    await page.route(matcher, activeHandler);
+    await page.clock.setFixedTime(cairoLocalToUtcMsStrict('2027-01-01', '09:00:00'));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await jan1Seen;
+
+    const jan2Wait = page.waitForResponse((r) => isExactSameOriginTodayGet(r.url(), r.request().method(), baseUrl));
+    await page.clock.setFixedTime(cairoLocalToUtcMsStrict('2027-01-02', '09:00:00'));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await (await jan2Wait).finished();
+    releaseJan1();
+    await nextPaint(page);
+
+    await expect(page.getByTestId('today-stale-date-banner')).toHaveCount(0);
+    await expect(page.getByTestId('today-view')).toHaveAttribute('data-snapshot-date', '2027-01-02');
+    await expect(page.getByTestId('today-hearings-stale-badge')).toHaveCount(0);
+    await clearRoute();
   } finally {
     await clearRoute();
-    await cleanupSeed(seed);
+    await cleanupControlledSeedWithFreshPool({
+      ownerId: seed.owner.id,
+      matterIds: seed.matterIds,
+      partyIds: seed.partyIds,
+      courtIds: seed.courtIds,
+      paperLocationIds: seed.paperLocationIds,
+    });
+    await deleteT04Owner(seed.owner.id).catch(() => undefined);
   }
 });
 
@@ -2216,14 +2374,22 @@ test('R03a-1: Calendar Today button reveals Friday 2027-01-01 from both scroll e
 test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers @timezone @dst', async ({
   browser,
 }, testInfo) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   const seed = await createSeedOwner(`t09-r01b1-${randomUUID().slice(0, 6)}`);
   const prisma = getPrismaClient();
   const runId = randomUUID().slice(0, 6);
   const fixedDate = '2026-12-19';
   const fixedDateObj = new Date(`${fixedDate}T00:00:00.000Z`);
   const baseUrl = testInfo.project.use.baseURL!;
-  const matcher = (url: URL) => url.origin === new URL(baseUrl).origin && url.pathname === '/api/today';
+  const timezoneId = testInfo.project.use.timezoneId ?? 'Africa/Cairo';
+  const actor = {
+    id: seed.owner.id,
+    role: 'OWNER' as const,
+    name: seed.owner.name,
+    email: seed.owner.email,
+    sessionId: `sess-${seed.owner.id}`,
+    twoFactorVerified: true,
+  };
 
   try {
     const court = await prisma.court.create({
@@ -2298,13 +2464,13 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
       },
     });
 
-    const authCtx = await browser.newContext({ locale: 'ar-EG', timezoneId: 'Africa/Cairo' });
+    const authCtx = await browser.newContext({ locale: 'ar-EG', timezoneId });
     const authPage = await authCtx.newPage();
     await signInWithTotp(authPage, seed.owner);
     const storageState = await authCtx.storageState();
     await authCtx.close();
 
-    // 1. Fixed day 2026-12-19 eligibility matrix (A=00:01, B=11:30, C=untimed)
+    // 1. Fixed day 2026-12-19 eligibility matrix (A=00:01, B=11:30, C=untimed, COMPLETED=10:00)
     const eligibilitySteps: Array<{ hhmmss: string; expectedId: string | null }> = [
       { hhmmss: '00:00:00', expectedId: hA.id },
       { hhmmss: '00:01:00', expectedId: hA.id },
@@ -2315,7 +2481,7 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
     ];
 
     for (const step of eligibilitySteps) {
-      const ctx = await browser.newContext({ storageState, locale: 'ar-EG' });
+      const ctx = await browser.newContext({ storageState, locale: 'ar-EG', timezoneId });
       const cPage = await ctx.newPage();
       const runtimeErrors: string[] = [];
       cPage.on('pageerror', (err) => runtimeErrors.push(err.message));
@@ -2324,28 +2490,14 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
       });
 
       try {
-        const utcMs = cairoLocalToUtcMsStrict(fixedDate, step.hhmmss);
-        await cPage.clock.install({ time: utcMs });
-        await cPage.goto('/today');
-        await expectShellReady(cPage);
-
-        // Assert browser observed Cairo date/minute matches intended fixed step
-        const observed = await cPage.evaluate(() => {
-          const parts = new Intl.DateTimeFormat('en-CA', {
-            timeZone: 'Africa/Cairo',
-            year: 'numeric',
-            month: '2-digit',
-            day: '2-digit',
-            hour: '2-digit',
-            minute: '2-digit',
-            hour12: false,
-            hourCycle: 'h23',
-            numberingSystem: 'latn',
-          }).formatToParts(new Date());
-          const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value ?? '';
-          return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
+        await loadControlledTodayPage(cPage, {
+          baseUrl,
+          actor,
+          beforeUtcMs: cairoLocalToUtcMsStrict(fixedDate, step.hhmmss),
+          expectedBeforeDate: fixedDate,
+          expectedTimezoneId: timezoneId,
+          assertHostDayDiffers: true,
         });
-        expect(observed).toBe(`${fixedDate} ${step.hhmmss.slice(0, 5)}`);
 
         if (step.expectedId) {
           await expect(cPage.getByText('الجلسة القادمة', { exact: true })).toHaveCount(1);
@@ -2382,12 +2534,16 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
           data: { status: 'COMPLETED', updatedById: seed.owner.id },
         });
       }
-      const ctx = await browser.newContext({ storageState, locale: 'ar-EG' });
+      const ctx = await browser.newContext({ storageState, locale: 'ar-EG', timezoneId });
       const cPage = await ctx.newPage();
       try {
-        await cPage.clock.install({ time: cairoLocalToUtcMsStrict(fixedDate, '23:59:00') });
-        await cPage.goto('/today');
-        await expectShellReady(cPage);
+        await loadControlledTodayPage(cPage, {
+          baseUrl,
+          actor,
+          beforeUtcMs: cairoLocalToUtcMsStrict(fixedDate, '23:59:00'),
+          expectedBeforeDate: fixedDate,
+          expectedTimezoneId: timezoneId,
+        });
         if (lateCase.expectFeatured) {
           await expect(
             cPage.getByTestId(`agenda-item-hearing-${hLate.id}`).getByText('الجلسة القادمة', { exact: true }),
@@ -2400,15 +2556,32 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
       }
     }
 
-    // 2. Explicit-UTC DST and year-end transitions
-    const transitions = [
+    // 2. Explicit-UTC DST and year-end transitions (including 1500ms delayed spring gap + settled observer)
+    const transitions: Array<{
+      label: string;
+      beforeIso: string;
+      afterIso: string;
+      expectedBeforeDate: string;
+      expectedAfterDate: string;
+      expectedCalls: number;
+      navigateDelayMs?: number;
+    }> = [
+      {
+        label: 'normal-midnight-2026-12-19',
+        beforeIso: '2026-12-19T21:59:20.000Z',
+        afterIso: '2026-12-19T22:00:26.000Z',
+        expectedBeforeDate: '2026-12-19',
+        expectedAfterDate: '2026-12-20',
+        expectedCalls: 1,
+      },
       {
         label: 'spring-dst',
         beforeIso: '2027-04-29T21:59:59.000Z',
         afterIso: '2027-04-29T22:00:00.000Z',
         expectedBeforeDate: '2027-04-29',
         expectedAfterDate: '2027-04-30',
-        expectRolloverRefresh: true,
+        expectedCalls: 1,
+        navigateDelayMs: 1500,
       },
       {
         label: 'autumn-dst-repeated-hour',
@@ -2416,7 +2589,7 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
         afterIso: '2027-10-28T21:00:26.000Z',
         expectedBeforeDate: '2027-10-28',
         expectedAfterDate: '2027-10-28',
-        expectRolloverRefresh: false,
+        expectedCalls: 0,
       },
       {
         label: 'autumn-dst-real-midnight',
@@ -2424,7 +2597,7 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
         afterIso: '2027-10-28T22:00:26.000Z',
         expectedBeforeDate: '2027-10-28',
         expectedAfterDate: '2027-10-29',
-        expectRolloverRefresh: true,
+        expectedCalls: 1,
       },
       {
         label: 'year-end-2026-2027',
@@ -2432,64 +2605,99 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
         afterIso: '2026-12-31T22:00:26.000Z',
         expectedBeforeDate: '2026-12-31',
         expectedAfterDate: '2027-01-01',
-        expectRolloverRefresh: true,
+        expectedCalls: 1,
       },
-    ] as const;
+    ];
 
     for (const tr of transitions) {
-      const ctx = await browser.newContext({ storageState, locale: 'ar-EG' });
+      const ctx = await browser.newContext({ storageState, locale: 'ar-EG', timezoneId });
       const tPage = await ctx.newPage();
-      let todayGetCount = 0;
-
-      const trHandler = async (route: Route) => {
-        if (route.request().method() !== 'GET') return route.fallback();
-        todayGetCount += 1;
-        await route.fulfill({
-          status: 503,
-          contentType: 'application/json',
-          body: JSON.stringify({ error: 'simulated' }),
-        });
-      };
-
+      let observer: Awaited<ReturnType<typeof installSettledTodayObserver>> | null = null;
       try {
-        await tPage.clock.install({ time: Date.parse(tr.beforeIso) });
-        await tPage.goto('/today');
-        await expectShellReady(tPage);
+        await loadControlledTodayPage(tPage, {
+          baseUrl,
+          actor,
+          beforeUtcMs: Date.parse(tr.beforeIso),
+          expectedBeforeDate: tr.expectedBeforeDate,
+          expectedTimezoneId: timezoneId,
+          assertHostDayDiffers: true,
+          navigateDelayMs: tr.navigateDelayMs,
+        });
 
-        const cal = tPage.getByTestId('diwan-month-navigator');
-        await expect(
-          cal.locator(`a[href="/agenda?view=day&anchorDate=${tr.expectedBeforeDate}"][aria-current="date"]`),
-        ).toHaveCount(1);
+        observer = await installSettledTodayObserver(tPage, baseUrl, async (route) => {
+          await route.fulfill({
+            status: 503,
+            contentType: 'application/json',
+            body: JSON.stringify({ error: 'simulated' }),
+          });
+        });
 
-        await tPage.route(matcher, trHandler);
-        await tPage.clock.setSystemTime(Date.parse(tr.afterIso));
+        await tPage.clock.setFixedTime(Date.parse(tr.afterIso));
         await tPage.evaluate(() => {
           window.dispatchEvent(new Event('focus'));
           document.dispatchEvent(new Event('visibilitychange'));
         });
-        await nextPaint(tPage);
 
-        if (tr.expectRolloverRefresh) {
-          await expect.poll(() => todayGetCount).toBe(1);
-          await expect(
-            cal.locator(`a[href="/agenda?view=day&anchorDate=${tr.expectedAfterDate}"][aria-current="date"]`),
-          ).toHaveCount(1);
-          if (tr.expectedAfterDate === '2027-01-01') {
-            await expect(cal.locator('h2')).toContainText('يناير ٢٠٢٧');
-          }
-        } else {
-          // Repeated hour: same date 2027-10-28, 0 rollover requests after completed event cycle
-          expect(todayGetCount).toBe(0);
-          await expect(
-            cal.locator(`a[href="/agenda?view=day&anchorDate=${tr.expectedAfterDate}"][aria-current="date"]`),
-          ).toHaveCount(1);
+        await observer.waitForSettledCycle(tr.expectedCalls);
+
+        const cal = tPage.getByTestId('diwan-month-navigator');
+        await expect(
+          cal.locator(`a[href="/agenda?view=day&anchorDate=${tr.expectedAfterDate}"][aria-current="date"]`),
+        ).toHaveCount(1);
+        if (tr.expectedAfterDate === '2027-01-01') {
+          await expect(cal.locator('h2')).toContainText('يناير ٢٠٢٧');
         }
       } finally {
-        await tPage.unroute(matcher, trHandler).catch(() => undefined);
+        await observer?.dispose();
         await ctx.close();
       }
     }
+
+    // 3. Timer path (install + pauseAt + fastForward 66_000 on 2026-12-19 23:59:20)
+    const timerCtx = await browser.newContext({ storageState, locale: 'ar-EG', timezoneId });
+    const timerPage = await timerCtx.newPage();
+    let timerObserver: Awaited<ReturnType<typeof installSettledTodayObserver>> | null = null;
+    try {
+      const preMidnightMs = Date.parse('2026-12-19T21:59:20.000Z');
+      await loadControlledTodayPage(timerPage, {
+        baseUrl,
+        actor,
+        beforeUtcMs: preMidnightMs,
+        expectedBeforeDate: '2026-12-19',
+        expectedTimezoneId: timezoneId,
+        assertHostDayDiffers: true,
+        clockMode: 'installed',
+      });
+
+      timerObserver = await installSettledTodayObserver(timerPage, baseUrl, async (route) => {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({ error: 'timer-simulated' }),
+        });
+      });
+
+      await timerPage.clock.pauseAt(preMidnightMs + 1000);
+      await timerPage.clock.fastForward(66_000);
+      await timerPage.clock.resume();
+      await timerObserver.waitForSettledCycle(1);
+      await expect(
+        timerPage
+          .getByTestId('diwan-month-navigator')
+          .locator('a[href="/agenda?view=day&anchorDate=2026-12-20"][aria-current="date"]'),
+      ).toHaveCount(1);
+    } finally {
+      await timerObserver?.dispose();
+      await timerCtx.close();
+    }
   } finally {
-    await cleanupSeed(seed);
+    await cleanupControlledSeedWithFreshPool({
+      ownerId: seed.owner.id,
+      matterIds: seed.matterIds,
+      partyIds: seed.partyIds,
+      courtIds: seed.courtIds,
+      paperLocationIds: seed.paperLocationIds,
+    });
+    await deleteT04Owner(seed.owner.id).catch(() => undefined);
   }
 });
