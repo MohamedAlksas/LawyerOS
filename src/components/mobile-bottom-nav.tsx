@@ -4,7 +4,7 @@ import React from 'react';
 import type { UserRole } from '@/modules/identity/types';
 import { GuardedLink as Link } from './navigation-guard';
 import { usePathname } from 'next/navigation';
-import { IconDashboard, IconFolder, IconSettings, IconShield, IconUsers } from './stitch-icons';
+import { IconDashboard, IconFolder, IconSearch, IconSettings, IconShield, IconUsers } from './stitch-icons';
 
 interface MobileBottomNavProps {
   navRef: React.Ref<HTMLElement>;
@@ -19,6 +19,7 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
   const isMaintainer = userRole === 'MAINTAINER';
 
   const isHomeActive = pathname === '/';
+  const isSearchActive = pathname === '/search' || pathname.startsWith('/search/');
   const isMattersActive = pathname === '/matters' || pathname.startsWith('/matters/');
   const isPartiesActive = pathname === '/parties' || pathname.startsWith('/parties/');
   const isSecurityActive = pathname === '/settings/security';
@@ -47,6 +48,19 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
 
       {isOwner && (
         <>
+          <Link
+            href="/search"
+            data-testid="nav-link-search-mobile"
+            aria-label="البحث"
+            aria-current={isSearchActive ? 'page' : undefined}
+            className={`flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+              isSearchActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
+            }`}
+          >
+            <IconSearch className="w-[20px] h-[20px] shrink-0" />
+            <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">البحث</span>
+          </Link>
+
           <Link
             href="/matters"
             data-testid="nav-link-matters"
