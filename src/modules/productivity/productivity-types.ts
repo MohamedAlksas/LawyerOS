@@ -195,6 +195,64 @@ export interface TodayOverviewDTO {
   };
 }
 
+export interface HomeTaskItemDTO {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  dueDate: string | null;
+  dueTime: string | null;
+  timeLabel: string;
+  matterId: string | null;
+  matterTitle: string | null;
+  matterFileCode: string | null;
+  priority: TaskPriority;
+  version: number;
+}
+
+export interface HomeActiveMatterDTO {
+  id: string;
+  fileCode: string;
+  title: string;
+  kind: string;
+  status: string;
+  primaryClientName: string | null;
+  paperLocationName: string | null;
+  updatedAtIso: string;
+}
+
+export interface HomeFinanceSummaryDTO {
+  currency: 'EGP';
+  feesChargedPiastres: string;
+  feesCollectedPiastres: string;
+  feesDuePiastres: string;
+  expensesDuePiastres: string;
+  advanceAvailablePiastres: string;
+}
+
+export interface HomeActivityItemDTO {
+  id: string;
+  action: string;
+  label: string;
+  entityType: string;
+  entityId: string;
+  matterId: string | null;
+  matterTitle: string | null;
+  createdAtIso: string;
+  cairoDate: string;
+}
+
+export interface HomeOverviewDTO extends TodayOverviewDTO {
+  todayTasks: HomeTaskItemDTO[];
+  todayTasksTotal: number;
+  todayTasksCompleted: number;
+  tomorrowDate: string;
+  tomorrowHearings: AgendaHearingItemDTO[];
+  recentActiveMatters: HomeActiveMatterDTO[];
+  financeSummary: HomeFinanceSummaryDTO | null;
+  financeUnavailable: boolean;
+  recentActivity: HomeActivityItemDTO[];
+}
+
 export interface CreateTaskInput {
   title: string;
   details?: string | null;
