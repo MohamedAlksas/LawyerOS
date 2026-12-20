@@ -1459,6 +1459,7 @@ export function DeadlinesView({
         } else {
           createdDraftDuringCombined = true;
           setEditingDeadline(createdRes.data);
+          setDraftBaseVersion(createdRes.data.version);
           upsertDeadline(createdRes.data);
           const nextConfirmOp: PendingDeadlineDraftOp = {
             kind: 'confirm',
@@ -1489,6 +1490,7 @@ export function DeadlinesView({
           res = updatedRes;
         } else {
           setEditingDeadline(updatedRes.data);
+          setDraftBaseVersion(updatedRes.data.version);
           upsertDeadline(updatedRes.data);
           const nextConfirmOp: PendingDeadlineDraftOp = {
             kind: 'confirm',
