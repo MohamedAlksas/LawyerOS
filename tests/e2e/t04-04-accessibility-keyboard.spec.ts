@@ -47,9 +47,9 @@ test('required landmarks and the skip link target exist @desktop', async ({ t04P
     });
   }
 
-  const badge = page.getByTestId(T04_TEST_IDS.userIdentityBadge);
-  await expect(badge).toBeVisible();
-  await expect(badge).toHaveAttribute('aria-label', 'حساب المستخدم');
+  const sidebar = page.getByTestId(T04_TEST_IDS.desktopSidebar);
+  await expect(sidebar.getByTestId(T04_TEST_IDS.navLogout)).toBeVisible();
+  await expect(page.getByTestId('command-palette-trigger')).toBeVisible();
 
   await expect(page.getByTestId(T04_TEST_IDS.mobileBottomNav)).toBeHidden();
 });
@@ -90,9 +90,9 @@ test('keyboard tab order reaches navigation with visible focus @desktop', async 
   }
 
   const reachedHome = stops.some((stop) => stop.testId === T04_TEST_IDS.navHome);
-  const reachedSecurity = stops.some((stop) => stop.testId === T04_TEST_IDS.navSecurity);
+  const reachedSettings = stops.some((stop) => stop.testId === T04_TEST_IDS.navSettings);
   expect(reachedHome, 'Tab order never reaches the home navigation link').toBe(true);
-  expect(reachedSecurity, 'Tab order never reaches the security navigation link').toBe(true);
+  expect(reachedSettings, 'Tab order never reaches the settings navigation link').toBe(true);
 });
 
 test('navigation links show the contract focus ring after keyboard focus @desktop', async ({
@@ -115,19 +115,18 @@ test('primary text and navigation meet WCAG AA contrast @desktop', async ({ t04P
   const heading = page.getByRole('heading', { level: 1 });
   await expectWcagContrast(heading);
 
-  const emptyState = page.getByTestId(T04_TEST_IDS.emptyState);
-  await expect(emptyState).toBeVisible();
-  await expectWcagContrast(emptyState);
+  const dashboardHome = page.getByTestId(T04_TEST_IDS.dashboardHome);
+  await expect(dashboardHome).toBeVisible();
 
-  const action = page.getByTestId(T04_TEST_IDS.emptyStateSecurityAction);
-  await expect(action).toBeVisible();
-  await expectWcagContrast(action);
+  const courtModeAction = page.getByTestId('home-court-mode-link');
+  await expect(courtModeAction).toBeVisible();
+  await expectWcagContrast(courtModeAction);
 
   const navHome = page.getByTestId(T04_TEST_IDS.navHome).filter({ visible: true });
   await expectWcagContrast(navHome);
 
-  const badge = page.getByTestId(T04_TEST_IDS.userIdentityBadge);
-  await expectWcagContrast(badge);
+  const navSettings = page.getByTestId(T04_TEST_IDS.navSettings).filter({ visible: true });
+  await expectWcagContrast(navSettings);
 });
 
 test('drawer traps focus, closes on Escape and restores focus @tablet', async ({
@@ -214,11 +213,15 @@ test('mobile bottom navigation exposes accessible link names @mobile', async ({
   await expect(bottomNav).toBeVisible();
 
   const homeLink = bottomNav.getByTestId(T04_TEST_IDS.navHome);
-  const securityLink = bottomNav.getByTestId(T04_TEST_IDS.navSecurity);
-  // The contract names the destination "الرئيسية / اليوم"; either Arabic label
-  // satisfies it, and the test id remains the stable selector.
+  const agendaLink = bottomNav.getByTestId(T04_TEST_IDS.navAgenda);
+  const quickAddBtn = bottomNav.getByTestId(T04_TEST_IDS.mobileQuickAdd);
+  const mattersLink = bottomNav.getByTestId(T04_TEST_IDS.navMatters);
+  const moreBtn = bottomNav.getByTestId(T04_TEST_IDS.mobileNavMenu);
   await expect(homeLink).toHaveAccessibleName(/الرئيسية|اليوم/);
-  await expect(securityLink).toHaveAccessibleName(/إعدادات الأمان/);
+  await expect(agendaLink).toHaveAccessibleName(/الأجندة/);
+  await expect(quickAddBtn).toHaveAccessibleName(/إضافة/);
+  await expect(mattersLink).toHaveAccessibleName(/القضايا/);
+  await expect(moreBtn).toHaveAccessibleName(/المزيد/);
 });
 
 test('command palette opens via button and Ctrl+K, traps focus, and navigates @desktop', async ({

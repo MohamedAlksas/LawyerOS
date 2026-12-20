@@ -101,7 +101,7 @@ test('200% text scaling keeps content inside the viewport at every width @matrix
     await expect(heading).toBeVisible();
     await expectNoElementOverflow(heading);
 
-    const action = page.getByTestId(T04_TEST_IDS.emptyStateSecurityAction);
+    const action = page.getByTestId('home-court-mode-link');
     await expect(action).toBeVisible();
     await expectNoElementOverflow(action);
   }
@@ -144,10 +144,10 @@ test('tablet drawer open at 768px closes on resize to 1440px and removes inert f
   await desktopNavHome.focus();
   expect(await page.evaluate(() => document.activeElement?.getAttribute('data-testid'))).toBe(T04_TEST_IDS.navHome);
 
-  const desktopNavSecurity = desktopSidebar.getByTestId(T04_TEST_IDS.navSecurity);
-  await expect(desktopNavSecurity).toBeVisible();
-  await desktopNavSecurity.click();
-  await expect(page).toHaveURL((url) => url.pathname === T04_ROUTES.security);
+  const desktopNavSettings = desktopSidebar.getByTestId(T04_TEST_IDS.navSettings);
+  await expect(desktopNavSettings).toBeVisible();
+  await desktopNavSettings.click();
+  await expect(page).toHaveURL((url) => url.pathname === T04_ROUTES.settings);
 
   // Go back to home
   await page.goto(T04_ROUTES.home);

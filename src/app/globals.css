@@ -65,6 +65,7 @@
   --diwan-heading: 1.67rem;
   --diwan-leading: 1.65;
   --diwan-rail: 228px;
+  --diwan-rail-w: 0px;
   --diwan-header-min: 75px;
   --diwan-touch: 44px;
   --diwan-gap: 20px;
@@ -83,6 +84,20 @@
   --warning: #895613;
   --success: #145C4A;
   --radius: 10px;
+}
+
+@media (min-width: 1031px) and (max-width: 1230px) {
+  :root {
+    --diwan-rail: 200px;
+    --diwan-rail-w: clamp(200px, 12.5rem, 300px);
+  }
+}
+
+@media (min-width: 1231px) {
+  :root {
+    --diwan-rail: 228px;
+    --diwan-rail-w: clamp(228px, 14.25rem, 360px);
+  }
 }
 
 @media (max-width: 1230px) {
@@ -131,6 +146,11 @@
     font-size: 1rem;
     accent-color: var(--pine);
     caret-color: var(--pine);
+  }
+
+  :focus-visible {
+    outline: 3px solid #b67a21;
+    outline-offset: 2px;
   }
 }
 
@@ -313,7 +333,7 @@
 
   .lo-pressable,
   .diwan-pressable {
-    transition: background-color 180ms ease-out, border-color 180ms ease-out, color 180ms ease-out, box-shadow 180ms ease-out, transform 150ms ease-out;
+    transition: background-color 180ms ease-out, border-color 180ms ease-out, color 180ms ease-out, transform 150ms ease-out;
   }
 
   .lo-pressable:active:not(:disabled),

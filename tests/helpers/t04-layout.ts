@@ -25,9 +25,9 @@ export interface TabStop extends FocusIndicator {
   accessibleHint: string;
 }
 
-/** Width thresholds in contract section 4. */
+/** Width thresholds matching Diwan 2.0 shell breakpoints. */
 export function shellModeForViewport(width: number): ShellMode {
-  if (width >= 1024) return 'desktop';
+  if (width >= 1031) return 'desktop';
   if (width >= 640) return 'tablet';
   return 'mobile';
 }

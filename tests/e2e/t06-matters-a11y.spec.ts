@@ -88,7 +88,7 @@ test.describe('T06 Matters Accessibility, RTL & Viewport Ergonomics @a11y', () =
     const mobileMattersLink = page.getByTestId('mobile-bottom-nav').getByTestId('nav-link-matters');
     await expect(mobileMattersLink).toBeVisible();
     await expect(mobileMattersLink).toHaveAttribute('aria-current', 'page');
-    await expect(mobileMattersLink).toHaveAccessibleName(/الملفات/);
+    await expect(mobileMattersLink).toHaveAccessibleName(/القضايا/);
     const touchBounds = await mobileMattersLink.boundingBox();
     expect(touchBounds?.height).toBeGreaterThanOrEqual(44);
     expect(touchBounds?.width).toBeGreaterThanOrEqual(44);

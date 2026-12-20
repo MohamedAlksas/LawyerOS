@@ -37,10 +37,10 @@ test('diwan CSS tokens apply at root and inside dialog portals @desktop', async 
   });
 
   expect(rootTokens).toEqual({
-    canvas: '#f7f8f5',
+    canvas: '#f5f6f2',
     nav: '#102f2b',
     action: '#15594b',
-    feature: '#174c41',
+    feature: '#154d43',
   });
 
   // Open command palette dialog portal and verify tokens resolve inside it
@@ -63,7 +63,7 @@ test('diwan CSS tokens apply at root and inside dialog portals @desktop', async 
   await expect(dialog).toBeHidden();
 });
 
-test('desktop 232px fixed pine rail renders with #102F2B background @desktop', async ({ t04Page: page }) => {
+test('desktop 228px fixed pine rail renders with #102F2B background @desktop', async ({ t04Page: page }) => {
   await page.goto(T04_ROUTES.home);
   await expectShellReady(page);
 
@@ -72,7 +72,7 @@ test('desktop 232px fixed pine rail renders with #102F2B background @desktop', a
 
   const box = await sidebar.boundingBox();
   expect(box, 'Desktop sidebar must have a bounding box').not.toBeNull();
-  expect(Math.abs(box!.width - 232), `Expected 232px rail, got ${box!.width}px`).toBeLessThanOrEqual(2);
+  expect(Math.abs(box!.width - 228), `Expected 228px rail, got ${box!.width}px`).toBeLessThanOrEqual(2);
 
   const styles = await sidebar.evaluate((el) => {
     const cs = getComputedStyle(el);
@@ -99,8 +99,8 @@ test('tablet modal drawer opens at 768px and breakpoint resize clears inert @tab
   await expect(drawer).toBeVisible();
   await expect(shellContent).toHaveAttribute('inert', '');
 
-  // Resize across 1023 -> 1024 desktop breakpoint while drawer is open
-  await page.setViewportSize({ width: 1024, height: 900 });
+  // Resize across 1030 -> 1031 desktop breakpoint while drawer is open
+  await page.setViewportSize({ width: 1031, height: 900 });
   await expect(drawer).toBeHidden();
   await expect(shellContent).not.toHaveAttribute('inert', /.*/);
 
@@ -183,7 +183,7 @@ test('keyboard sequence covers skip link, Ctrl+K, Escape focus return, and dirty
     sawConfirmDialog = dialog.type() === 'confirm';
     await dialog.dismiss();
   });
-  await page.getByTestId(T04_TEST_IDS.desktopSidebar).getByTestId(T04_TEST_IDS.navToday).click();
+  await page.getByTestId(T04_TEST_IDS.desktopSidebar).getByTestId(T04_TEST_IDS.navAgenda).click();
 
   await expect.poll(() => sawConfirmDialog).toBe(true);
   await expect(page).toHaveURL(/\/parties\/new/);
@@ -289,10 +289,17 @@ test('V04: quick-add sheet opens on desktop with grouped actions, keyboard conta
 
   const sheet = page.getByTestId('quick-add-sheet');
   await expect(sheet).toBeVisible();
+  // Wait for the diwan-dialog-in entry animation to settle before measuring final resting bounds
+  await sheet.evaluate(async (el) => {
+    const anims = typeof el.getAnimations === 'function' ? el.getAnimations() : [];
+    await Promise.allSettled(anims.map((a) => a.finished));
+  });
   await expect(sheet).toHaveAttribute('role', 'dialog');
   await expect(sheet).toHaveAttribute('aria-modal', 'true');
-  await expect(sheet.getByText('إنشاء مباشر')).toBeVisible();
-  await expect(sheet.getByText('اختر ملفاً أو جلسة أولاً')).toBeVisible();
+  await expect(sheet.getByRole('heading', { name: 'إضافة جديدة' })).toBeVisible();
+  await expect(sheet.locator('a[href="/matters/new"]')).toBeVisible();
+  await expect(sheet.locator('a[href="/tasks?create=1"]')).toBeVisible();
+  await expect(sheet.locator('a[href="/deadlines?create=1"]')).toBeVisible();
 
   // Tab containment stays inside quick-add-sheet
   for (let i = 0; i < 8; i += 1) {
@@ -338,11 +345,16 @@ test('V04: quick-add mobile bottom sheet preserves scroll lock, safe-area cleara
   await page.goto('/parties/new');
   await expectShellReady(page);
 
-  const trigger = page.getByTestId('header-quick-add-button');
+  const trigger = page.getByTestId(T04_TEST_IDS.mobileQuickAdd);
   await trigger.click();
 
   const sheet = page.getByTestId('quick-add-sheet');
   await expect(sheet).toBeVisible();
+  // Wait for the diwan-dialog-in entry animation to settle before measuring final resting bounds
+  await sheet.evaluate(async (el) => {
+    const anims = typeof el.getAnimations === 'function' ? el.getAnimations() : [];
+    await Promise.allSettled(anims.map((a) => a.finished));
+  });
 
   // Scroll lock & viewport bounds on 390x844
   const sheetBounds = await sheet.evaluate((el) => {
@@ -741,7 +753,9 @@ test('V04a: Direct deadline shortcut works across /matters and /deadlines, enfor
       await page.goto('/matters');
       await expectShellReady(page);
 
-      const trigger = page.getByTestId('header-quick-add-button');
+      const trigger = page.getByTestId(
+        vp.width >= 1031 ? 'header-quick-add-button' : T04_TEST_IDS.mobileQuickAdd,
+      );
       await trigger.click();
       const sheet = page.getByTestId('quick-add-sheet');
       await expect(sheet).toBeVisible();
@@ -906,6 +920,7 @@ test('V04a: Direct deadline shortcut works across /matters and /deadlines, enfor
     }
   }
 });
+
 
 test('V04a-1: Preserves unsaved deadline work across cross-route and same-route Back/Forward, matter-only edits, and clears on discard/save @once', async ({
   page,
@@ -1379,6 +1394,7 @@ test('V04a-2: Direct dialog URLs load without production hydration errors or con
   }
 });
 
+
 test('R03a-1: Responsive matrix including 375x667 and 568x320 landscape at 100% and 200% keeps usable height, targets, drawer, modal, and role nav @once', async ({
   t04OwnerPage: ownerPage,
   browser,
@@ -1443,7 +1459,7 @@ test('R03a-1: Responsive matrix including 375x667 and 568x320 landscape at 100% 
   ).toBeGreaterThanOrEqual(150);
 
   // At least one complete 44x44 interactive target + context is visible and hit-testable
-  const quickAdd = ownerPage.getByTestId('header-quick-add-button');
+  const quickAdd = ownerPage.getByTestId(T04_TEST_IDS.mobileQuickAdd);
   await expectTouchTarget(quickAdd, 44);
   await expectNotCovered(ownerPage, quickAdd);
 
@@ -1461,7 +1477,7 @@ test('R03a-1: Responsive matrix including 375x667 and 568x320 landscape at 100% 
   await ownerPage.keyboard.press('Escape');
   await expect(drawer).toBeHidden();
 
-  await ownerPage.getByTestId('header-quick-add-button').click();
+  await ownerPage.getByTestId(T04_TEST_IDS.mobileQuickAdd).click();
   const sheet = ownerPage.getByTestId('quick-add-sheet');
   await expect(sheet).toBeVisible();
   await ownerPage.keyboard.press('Escape');
@@ -1612,6 +1628,7 @@ test('V04a-1: Back keeps saved deadline drafts independent when another record i
     }
   }
 });
+
 
 test('V04a-1: Two-window concurrency, conflict recovery, Forward, mid-edit Save/Confirm, and non-editable draft protection @once', async ({
   browser,
@@ -1986,4 +2003,329 @@ test('V04a-1: Two-window concurrency, conflict recovery, Forward, mid-edit Save/
       await pool.end();
     }
   }
+});
+
+// =========================================================================
+// Diwan 2.0 durable shell, security, settings & motion E2E checks (D2-01..03, D2-07)
+// =========================================================================
+
+const D2_DEMO_PHRASES = [
+  'تجريبي',
+  'نسخة تجريبية',
+  'معاينة ٨:٤٥ ص',
+  'إعادة ضبط التجربة',
+  'تجربة الموبايل',
+];
+
+test('D2-01: OWNER navigates all 8 destinations across 1440/768/390/320, Back/Forward, Ctrl+K, 5-control bar, zero demo strings @once', async ({
+  t04Page: page,
+}) => {
+  test.setTimeout(120_000);
+
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  const destinations = [
+    { testId: T04_TEST_IDS.navHome, path: '/' },
+    { testId: T04_TEST_IDS.navAgenda, path: '/agenda' },
+    { testId: T04_TEST_IDS.navMatters, path: '/matters' },
+    { testId: T04_TEST_IDS.navParties, path: '/parties' },
+    { testId: T04_TEST_IDS.navDocuments, path: '/documents' },
+    { testId: T04_TEST_IDS.navFinance, path: '/finance' },
+    { testId: T04_TEST_IDS.navReports, path: '/reports' },
+    { testId: T04_TEST_IDS.navSettings, path: '/settings' },
+  ];
+
+  // Desktop 1440x900: all 8 destinations, active state, Back/Forward, Ctrl+K
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const dest of destinations) {
+    await page.goto(dest.path);
+    await expectShellReady(page);
+    await expectNoPageOverflow(page);
+    const activeLink = page.getByTestId(T04_TEST_IDS.desktopSidebar).getByTestId(dest.testId);
+    await expect(activeLink).toBeVisible();
+    await expect(activeLink).toHaveAttribute('aria-current', 'page');
+    const bodyText = await page.locator('body').innerText();
+    for (const phrase of D2_DEMO_PHRASES) {
+      expect(bodyText, `Forbidden demo string "${phrase}" on ${dest.path}`).not.toContain(phrase);
+    }
+  }
+
+  // Back/Forward history navigation check
+  await page.goBack();
+  await expect(page).toHaveURL(/\/reports$/);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/settings$/);
+
+  // Ctrl+K command palette opens and closes with focus restored
+  const trigger = page.getByTestId('command-palette-trigger');
+  await trigger.focus();
+  await page.keyboard.press('Control+k');
+  const dialog = page.getByTestId('command-palette-dialog');
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+  await expect(trigger).toBeFocused();
+
+  // Tablet 768x900: drawer exposes all 8 destinations
+  await page.setViewportSize({ width: 768, height: 900 });
+  await page.goto('/');
+  await expectShellReady(page);
+  await expectNoPageOverflow(page);
+  await page.getByTestId(T04_TEST_IDS.drawerToggle).click();
+  const drawer = page.getByTestId(T04_TEST_IDS.tabletDrawer);
+  await expect(drawer).toBeVisible();
+  for (const dest of destinations) {
+    await expect(drawer.getByTestId(dest.testId)).toBeVisible();
+  }
+  await page.keyboard.press('Escape');
+  await expect(drawer).toBeHidden();
+
+  // Mobile 390x844 and 320x800: 5-control bottom bar, zero horizontal overflow
+  for (const vp of [
+    { width: 390, height: 844 },
+    { width: 320, height: 800 },
+  ]) {
+    await page.setViewportSize(vp);
+    await page.goto('/');
+    await expectShellReady(page);
+    await expectNoPageOverflow(page);
+    const bottomNav = page.getByTestId(T04_TEST_IDS.mobileBottomNav);
+    await expect(bottomNav).toBeVisible();
+    await expect(bottomNav.locator('a, button')).toHaveCount(5);
+    await expect(bottomNav.getByTestId(T04_TEST_IDS.navHome)).toBeVisible();
+    await expect(bottomNav.getByTestId(T04_TEST_IDS.navAgenda)).toBeVisible();
+    await expect(bottomNav.getByTestId(T04_TEST_IDS.mobileQuickAdd)).toBeVisible();
+    await expect(bottomNav.getByTestId(T04_TEST_IDS.navMatters)).toBeVisible();
+    await expect(bottomNav.getByTestId(T04_TEST_IDS.mobileNavMenu)).toBeVisible();
+  }
+
+  expect(pageErrors, `Unexpected pageerrors: ${pageErrors.join(' | ')}`).toEqual([]);
+  expect(
+    consoleErrors.filter((e) => /hydration|mismatch|uncaught/i.test(e)),
+    `Unexpected console hydration errors: ${consoleErrors.join(' | ')}`,
+  ).toEqual([]);
+});
+
+test('D2-02: MAINTAINER is strictly restricted on /, /settings, /api/home, drawer, and HTML output @once', async ({
+  browser,
+}) => {
+  const { pool } = createValidatedTestPool();
+  const maintainerId = randomUUID();
+  const email = `d2.mnt.${maintainerId.slice(0, 8)}@office.test`;
+  const password = `MntD2!${maintainerId.slice(0, 8)}`;
+  const hashed = await hashPassword(password);
+
+  await pool.query(
+    'INSERT INTO "user" (id, name, email, "emailVerified", role, "twoFactorEnabled", "createdAt", "updatedAt") VALUES ($1, $2, $3, true, $4, false, NOW(), NOW())',
+    [maintainerId, 'مسؤول تشغيل D2', email, 'MAINTAINER'],
+  );
+  await pool.query(
+    'INSERT INTO "account" (id, "userId", "providerId", "accountId", password, "createdAt", "updatedAt") VALUES ($1, $2, $3, $4, $5, NOW(), NOW())',
+    [randomUUID(), maintainerId, 'credential', maintainerId, hashed],
+  );
+
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  try {
+    await page.goto(T04_ROUTES.login);
+    await page.locator('#email').fill(email);
+    await page.locator('#password').fill(password);
+    await page.getByRole('button', { name: 'تسجيل الدخول' }).click();
+    await page.waitForURL((url) => url.pathname !== T04_ROUTES.login);
+
+    // 1. /api/home strictly returns 403 without client data
+    const homeApiRes = await page.request.get('/api/home');
+    expect(homeApiRes.status()).toBe(403);
+    const homeApiText = await homeApiRes.text();
+    expect(homeApiText).not.toContain('feesChargedPiastres');
+    expect(homeApiText).not.toContain('tomorrowHearings');
+
+    // 2. / renders DashboardStatus (not DiwanHomeView) and omits owner controls/data
+    const homeRes = await page.goto('/');
+    expect(homeRes?.status()).toBe(200);
+    await expectShellReady(page);
+    await expect(page.getByTestId(T04_TEST_IDS.dashboardHome)).toHaveCount(0);
+    await expect(page.getByTestId('home-finance-summary')).toHaveCount(0);
+    await expect(page.getByTestId('privacy-toggle-button')).toHaveCount(0);
+    await expect(page.getByTestId('header-quick-add-button')).toHaveCount(0);
+    const homeHtml = (await homeRes?.text()) ?? '';
+    expect(homeHtml).not.toContain('feesChargedPiastres');
+    expect(homeHtml).not.toContain('home-finance-summary');
+
+    // 3. /settings exposes only motion + operations links, never privacy/security/courts/imports
+    await page.goto('/settings');
+    await expectShellReady(page);
+    await expect(page.getByTestId('settings-hub')).toBeVisible();
+    await expect(page.getByTestId('toggle-reduced-motion')).toBeVisible();
+    await expect(page.getByTestId('settings-link-operations')).toBeVisible();
+    await expect(page.getByTestId('toggle-privacy-mode')).toHaveCount(0);
+    await expect(page.getByTestId('settings-link-office')).toHaveCount(0);
+    await expect(page.getByTestId('settings-link-security')).toHaveCount(0);
+    await expect(page.getByTestId('settings-link-courts')).toHaveCount(0);
+    await expect(page.getByTestId('settings-link-imports')).toHaveCount(0);
+
+    // 4. Mobile drawer exposes only 3 MAINTAINER bottom controls and no owner routes
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/');
+    await expectShellReady(page);
+    const bottomNav = page.getByTestId(T04_TEST_IDS.mobileBottomNav);
+    await expect(bottomNav.locator('a, button')).toHaveCount(3);
+    await expect(bottomNav.getByTestId(T04_TEST_IDS.mobileQuickAdd)).toHaveCount(0);
+    await bottomNav.getByTestId(T04_TEST_IDS.mobileNavMenu).click();
+    const drawer = page.getByTestId(T04_TEST_IDS.tabletDrawer);
+    await expect(drawer).toBeVisible();
+    await expect(drawer.getByTestId(T04_TEST_IDS.navMatters)).toHaveCount(0);
+    await expect(drawer.getByTestId(T04_TEST_IDS.navFinance)).toHaveCount(0);
+    await expect(drawer.getByTestId(T04_TEST_IDS.navParties)).toHaveCount(0);
+    await expect(drawer.getByTestId('drawer-privacy-toggle')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+  } finally {
+    await ctx.close();
+    await cleanupTrackedFixtures(pool, { userIds: [maintainerId] });
+    await pool.end();
+  }
+});
+
+test('D2-03: /settings live motion & privacy toggles work, clear on logout, and store zero secrets in web storage @once', async ({
+  t04OwnerPage: page,
+  t04Owner,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/settings');
+  await expectShellReady(page);
+
+  const motionToggle = page.getByTestId('toggle-reduced-motion');
+  const privacyToggle = page.getByTestId('toggle-privacy-mode');
+
+  await expect(motionToggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(privacyToggle).toHaveAttribute('aria-pressed', 'false');
+
+  // Enable reduced motion live
+  await motionToggle.click();
+  await expect(motionToggle).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('[data-diwan-reduced-motion="true"]').first()).toBeAttached();
+
+  // Enable privacy masking live and confirm masking on /
+  await privacyToggle.click();
+  await expect(privacyToggle).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId(T04_TEST_IDS.desktopSidebar).getByTestId(T04_TEST_IDS.navHome).click();
+  await expect(page).toHaveURL(/\/$/);
+  const financeCard = page.getByTestId('home-finance-summary');
+  await expect(financeCard).toBeVisible();
+  await expect(financeCard).toContainText('•••• ج.م');
+
+  // Confirm zero confidential or preference leakage in localStorage/sessionStorage/IndexedDB
+  const storageSnapshot = await page.evaluate(async () => {
+    const ls = JSON.stringify(window.localStorage);
+    const ss = JSON.stringify(window.sessionStorage);
+    const idbDbs =
+      typeof indexedDB !== 'undefined' && typeof indexedDB.databases === 'function'
+        ? await indexedDB.databases()
+        : [];
+    return { ls, ss, idbNames: idbDbs.map((d) => d.name ?? '') };
+  });
+  expect(storageSnapshot.ls).not.toContain(t04Owner.email);
+  expect(storageSnapshot.ss).not.toContain(t04Owner.email);
+  expect(storageSnapshot.ls).not.toContain('privacyMode');
+  expect(storageSnapshot.ss).not.toContain('privacyMode');
+  expect(storageSnapshot.idbNames).toEqual([]);
+
+  // Sign out and sign back in: actor-scoped in-memory preferences must reset
+  await page.getByTestId(T04_TEST_IDS.desktopSidebar).getByTestId(T04_TEST_IDS.navLogout).click();
+  await page.getByTestId('confirm-modal-confirm').click();
+  await expect(page).toHaveURL(/\/login/);
+
+  await signInWithTotp(page, t04Owner);
+  await page.goto('/settings');
+  await expectShellReady(page);
+  await expect(page.getByTestId('toggle-reduced-motion')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByTestId('toggle-privacy-mode')).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.locator('[data-diwan-reduced-motion="true"]')).toHaveCount(0);
+});
+
+test('D2-07: Diwan 2.0 motion runs normally, stops under OS & Settings reduced motion, and handles rapid nav + dialog exit cleanly @desktop', async ({
+  t04Page: page,
+}) => {
+  const consoleErrors: string[] = [];
+  const pageErrors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') consoleErrors.push(msg.text());
+  });
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/');
+  await expectShellReady(page);
+
+  // 1. Under normal motion, opening quick-add dialog triggers diwan-dialog-in animation class
+  const quickAddTrigger = page.getByTestId('header-quick-add-button');
+  await quickAddTrigger.click();
+  const sheet = page.getByTestId('quick-add-sheet');
+  await expect(sheet).toBeVisible();
+  // Wait for the diwan-dialog-in entry animation to settle before measuring final resting bounds
+  await sheet.evaluate(async (el) => {
+    const anims = typeof el.getAnimations === 'function' ? el.getAnimations() : [];
+    await Promise.allSettled(anims.map((a) => a.finished));
+  });
+  const dialogMotion = await sheet.evaluate((el) => {
+    const cs = getComputedStyle(el);
+    return {
+      hasClass: el.classList.contains('diwan-dialog-in'),
+      animationName: cs.animationName,
+      bodyOverflow: getComputedStyle(document.body).overflow,
+    };
+  });
+  expect(dialogMotion.hasClass).toBe(true);
+  expect(dialogMotion.animationName).not.toBe('none');
+
+  // Escape closes dialog, restores focus to trigger, and clears scroll lock
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+  await expect(quickAddTrigger).toBeFocused();
+  expect(await page.evaluate(() => getComputedStyle(document.body).overflow)).not.toBe('hidden');
+
+  // 2. Rapid navigation triggers diwan-arrive without throwing or leaving stuck state
+  const sidebar = page.getByTestId(T04_TEST_IDS.desktopSidebar);
+  await sidebar.getByTestId(T04_TEST_IDS.navAgenda).click();
+  await sidebar.getByTestId(T04_TEST_IDS.navMatters).click();
+  await sidebar.getByTestId(T04_TEST_IDS.navSettings).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page.locator('.diwan-arrive').first()).toBeAttached();
+
+  // 3. Settings reduced motion toggle disables animations (animation-duration ~ 0s)
+  await page.getByTestId('toggle-reduced-motion').click();
+  await expect(page.locator('[data-diwan-reduced-motion="true"]').first()).toBeAttached();
+  await page.getByTestId('header-quick-add-button').click();
+  await expect(sheet).toBeVisible();
+  const settingsReducedDuration = await sheet.evaluate((el) => getComputedStyle(el).animationDuration);
+  expect(Number.parseFloat(settingsReducedDuration) || 0).toBeLessThanOrEqual(0.01);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+
+  // 4. OS prefers-reduced-motion: reduce also disables animations and disables toggle
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('/settings');
+  await expectShellReady(page);
+  await expect(page.getByTestId('toggle-reduced-motion')).toBeDisabled();
+  await page.getByTestId('header-quick-add-button').click();
+  await expect(sheet).toBeVisible();
+  const osReducedAnim = await sheet.evaluate((el) => ({
+    animationName: getComputedStyle(el).animationName,
+    animationDuration: Number.parseFloat(getComputedStyle(el).animationDuration) || 0,
+  }));
+  expect(osReducedAnim.animationName === 'none' || osReducedAnim.animationDuration <= 0.01).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(sheet).toBeHidden();
+
+  expect(pageErrors, `Unexpected pageerrors: ${pageErrors.join(' | ')}`).toEqual([]);
+  expect(
+    consoleErrors.filter((e) => /hydration|mismatch|uncaught/i.test(e)),
+    `Unexpected console errors: ${consoleErrors.join(' | ')}`,
+  ).toEqual([]);
 });

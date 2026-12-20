@@ -206,9 +206,9 @@ export function AppHeader({
     <header
       role="banner"
       data-testid="app-header"
-      className="relative z-20 bg-white text-[#162E2A] border-b border-[#DFE6DF] max-[739px]:bg-[#102F2B] max-[739px]:text-white max-[739px]:border-white/10 px-4 min-[1031px]:px-[clamp(20px,2.55vw,46px)] max-[739px]:px-3.5 max-[360px]:px-2 py-2.5 flex items-center justify-between gap-2 min-[740px]:gap-4 min-h-[65px] max-[739px]:min-h-[62px] min-[1031px]:min-h-[75px] max-w-full overflow-visible"
+      className="relative z-20 bg-white text-[#162E2A] border-b border-[#DFE6DF] max-[739px]:bg-[#102F2B] max-[739px]:text-white max-[739px]:border-white/10 px-4 min-[1031px]:px-[clamp(20px,2.55vw,46px)] max-[739px]:px-3 max-[360px]:px-2 py-2.5 flex flex-wrap items-center justify-between gap-2 min-[740px]:flex-nowrap min-[740px]:gap-4 min-h-[65px] max-[739px]:min-h-[62px] min-[1031px]:min-h-[75px] w-full max-w-full min-w-0 overflow-visible"
     >
-      <div className="flex items-center gap-2 min-[740px]:gap-3 min-w-0 flex-1">
+      <div className="flex flex-wrap min-[740px]:flex-nowrap items-center gap-1.5 min-[740px]:gap-3 min-w-0 max-w-full flex-1">
         <button
           ref={drawerTriggerRef}
           type="button"
@@ -217,17 +217,17 @@ export function AppHeader({
           aria-controls="tablet-drawer"
           data-testid="drawer-toggle-button"
           onClick={onToggleDrawer}
-          className="min-[1031px]:hidden flex shrink-0 items-center justify-center w-11 h-11 rounded-[12px] text-[#36564D] hover:bg-[#EAF1EB] max-[739px]:text-white max-[739px]:hover:bg-white/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] max-[739px]:focus-visible:ring-[#FFDB91] diwan-pressable"
+          className="min-[1031px]:hidden flex shrink-0 items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] text-[#36564D] hover:bg-[#EAF1EB] max-[739px]:text-white max-[739px]:hover:bg-white/10 focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91] diwan-pressable"
         >
           <IconMenu className="w-[22px] h-[22px]" />
         </button>
 
         <Link
           href="/"
-          className="min-[1031px]:hidden flex shrink-0 min-h-[44px] items-center gap-2 max-[360px]:gap-1.5 text-[#15594B] max-[739px]:text-white hover:opacity-90 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] max-[739px]:focus-visible:ring-[#FFDB91] rounded-[10px] px-1"
+          className="min-[1031px]:hidden flex shrink-0 min-h-[44px] max-w-full items-center gap-2 max-[360px]:gap-1.5 text-[#15594B] max-[739px]:text-white hover:opacity-90 focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91] rounded-[10px] px-1"
         >
           <DiwanMark className="w-[32px] h-[36px] max-[739px]:w-[29px] max-[739px]:h-[32px] max-[360px]:w-[25px] max-[360px]:h-[28px] shrink-0 text-[#15594B] max-[739px]:text-[#EFCE89]" />
-          <div className="flex min-w-0 flex-col" data-testid="office-wordmark">
+          <div className="flex shrink-0 flex-col" data-testid="office-wordmark">
             <span className="hidden max-[739px]:inline font-bold text-[1.45rem] max-[360px]:text-[1.25rem] text-white leading-none whitespace-nowrap shrink-0">
               ديوان
             </span>
@@ -244,7 +244,7 @@ export function AppHeader({
             aria-haspopup="dialog"
             aria-expanded={isCommandPaletteOpen}
             onClick={onOpenCommandPalette}
-            className="inline-flex items-center justify-start gap-2.5 min-h-[44px] min-[740px]:flex-1 min-[1031px]:flex-none min-[1031px]:w-[min(48%,445px)] min-[740px]:px-3.5 py-1.5 rounded-[10px] bg-[#F5F6F2] border border-[#E6EAE5] text-[#586E68] hover:bg-[#EAF1EB] hover:text-[#15594B] max-[739px]:ms-auto max-[739px]:w-[44px] max-[739px]:px-0 max-[739px]:justify-center max-[739px]:bg-transparent max-[739px]:border-0 max-[739px]:text-white max-[739px]:hover:bg-white/10 text-[0.88rem] font-normal diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] max-[739px]:focus-visible:ring-[#FFDB91]"
+            className="inline-flex items-center justify-start gap-2.5 min-h-[44px] min-w-[44px] max-w-full min-[740px]:flex-1 min-[1031px]:flex-none min-[1031px]:w-[min(48%,445px)] min-[740px]:px-3.5 py-1.5 rounded-[10px] bg-[#F5F6F2] border border-[#E6EAE5] text-[#586E68] hover:bg-[#EAF1EB] hover:text-[#15594B] max-[739px]:ms-auto max-[739px]:w-[44px] max-[739px]:px-0 max-[739px]:justify-center max-[739px]:bg-transparent max-[739px]:border-0 max-[739px]:text-white max-[739px]:hover:bg-white/10 text-[0.88rem] font-normal diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 focus-visible:ring-2 focus-visible:ring-[#15594B] max-[739px]:focus-visible:outline-[#FFDB91]"
           >
             <IconSearch className="w-[19px] h-[19px] max-[739px]:w-[21px] max-[739px]:h-[21px] shrink-0" />
             <span className="hidden min-[740px]:flex flex-1 items-center justify-between gap-2 min-w-0">
@@ -260,7 +260,7 @@ export function AppHeader({
         )}
       </div>
 
-      <div className="flex items-center gap-1 min-[740px]:gap-1.5 shrink-0 flex-nowrap">
+      <div className="flex flex-wrap min-[740px]:flex-nowrap items-center justify-end gap-1 min-[740px]:gap-1.5 max-w-full min-w-0 shrink-0 ms-auto">
         {isOwner && (
           <button
             type="button"
@@ -269,7 +269,7 @@ export function AppHeader({
             aria-pressed={privacyMode}
             title={privacyMode ? 'إظهار المبالغ المالية' : 'إخفاء المبالغ المالية'}
             onClick={togglePrivacyMode}
-            className="inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] text-[#36564D] hover:bg-[#EAF1EB] hover:text-[#15594B] max-[739px]:text-white max-[739px]:hover:bg-white/10 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] max-[739px]:focus-visible:ring-[#FFDB91]"
+            className="inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] text-[#36564D] hover:bg-[#EAF1EB] hover:text-[#15594B] max-[739px]:text-white max-[739px]:hover:bg-white/10 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 max-[739px]:focus-visible:outline-[#FFDB91]"
           >
             {privacyMode ? (
               <IconEyeOff className="w-[21px] h-[21px]" />
@@ -295,7 +295,7 @@ export function AppHeader({
               aria-expanded={quickAddOpen}
               aria-controls={quickAddOpen ? 'quick-add-sheet' : undefined}
               onClick={() => setQuickAddOpen(true)}
-              className="hidden min-[1031px]:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-1.5 ms-2.5 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-[0.925rem] font-semibold diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2 shrink-0"
+              className="hidden min-[1031px]:inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-1.5 ms-2.5 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-[0.925rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 shrink-0"
             >
               <IconPlus className="w-[18px] h-[18px] shrink-0" />
               <span>إضافة جديدة</span>
@@ -365,7 +365,7 @@ export function AppHeader({
                         data-testid="quick-add-close-button"
                         aria-label="إغلاق قائمة الإضافة"
                         onClick={() => setQuickAddOpen(false)}
-                        className="flex items-center justify-center w-11 h-11 min-h-[44px] min-w-[44px] rounded-[12px] text-[#36564D] hover:bg-[#EAF1EB] hover:text-[#15594B] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] diwan-pressable"
+                        className="flex items-center justify-center w-11 h-11 min-h-[44px] min-w-[44px] rounded-[12px] text-[#36564D] hover:bg-[#EAF1EB] hover:text-[#15594B] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 diwan-pressable"
                       >
                         <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
                           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
@@ -383,7 +383,7 @@ export function AppHeader({
                               shouldRestoreFocusRef.current = false;
                               setQuickAddOpen(false);
                             }}
-                            className="flex items-center justify-start gap-2.5 min-h-[64px] px-3.5 max-[739px]:px-2.5 py-2 rounded-[10px] border border-[#DFE6DF] bg-white hover:bg-[#E9F3ED] hover:border-[#75948A] text-[0.92rem] max-[739px]:text-[0.88rem] font-semibold text-[#162E2A] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+                            className="flex items-center justify-start gap-2.5 min-h-[64px] px-3.5 max-[739px]:px-2.5 py-2 rounded-[10px] border border-[#DFE6DF] bg-white hover:bg-[#E9F3ED] hover:border-[#75948A] text-[0.92rem] max-[739px]:text-[0.88rem] font-semibold text-[#162E2A] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
                           >
                             {action.icon}
                             <span className="leading-snug [overflow-wrap:anywhere]">{action.label}</span>

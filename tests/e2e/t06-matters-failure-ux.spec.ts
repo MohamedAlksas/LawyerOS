@@ -827,9 +827,10 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     const mpA = matter.parties.find((p) => p.partyId === partyA.id)!;
     const mpB = matter.parties.find((p) => p.partyId === partyB.id)!;
 
-    // Navigate to matter detail
+    // Navigate to matter detail and open Parties tab (Diwan 2.0 defaults to Overview)
     await page.goto(`/matters/${matter.id}`);
     await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}$`));
+    await page.getByTestId('tab-parties').click();
 
     // Intercept POST request for unlinking party B to simulate lost response
     let abortedOnce = false;

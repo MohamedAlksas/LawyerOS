@@ -40,7 +40,7 @@ export function MobileBottomNav({
     pathname === '/settings/operations' || pathname.startsWith('/settings/operations/');
 
   const tabClass = (active: boolean) =>
-    `flex flex-col items-center justify-center flex-1 min-w-[44px] max-w-[130px] min-h-[48px] py-1 px-0.5 rounded-[10px] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+    `flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[10px] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
       active
         ? 'bg-[#E9F3ED] text-[#15594B] font-bold'
         : 'text-[#586E68] hover:text-[#162E2A] font-medium'
@@ -52,7 +52,7 @@ export function MobileBottomNav({
       role="navigation"
       aria-label="التنقل السفلي"
       data-testid="mobile-bottom-nav"
-      className="min-[1031px]:hidden fixed [@media(max-height:500px)]:static bottom-0 inset-x-0 bg-white border-t border-[#DFE6DF] z-30 flex items-center justify-evenly gap-[3px] px-2 max-[360px]:px-[3px] max-[360px]:gap-0 py-1.5 pb-[max(6px,env(safe-area-inset-bottom))] shadow-[0_-2px_12px_rgba(16,47,43,0.06)]"
+      className="min-[1031px]:hidden fixed [@media(max-height:500px)]:static bottom-0 inset-x-0 min-h-[60px] bg-white border-t border-[#DFE6DF] z-30 flex flex-wrap items-stretch justify-around gap-x-1 gap-y-0.5 px-1.5 py-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] shadow-[0_-2px_12px_rgba(16,47,43,0.06)] max-w-full"
     >
       <Link
         href="/"
@@ -61,8 +61,8 @@ export function MobileBottomNav({
         aria-current={isHomeActive ? 'page' : undefined}
         className={tabClass(isHomeActive)}
       >
-        <IconDashboard className="w-[21px] h-[21px] shrink-0" />
-        <span className="text-[13px] max-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
+        <IconDashboard className="w-[20px] h-[20px] shrink-0" />
+        <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
           الرئيسية
         </span>
       </Link>
@@ -76,8 +76,8 @@ export function MobileBottomNav({
             aria-current={isAgendaActive ? 'page' : undefined}
             className={tabClass(isAgendaActive)}
           >
-            <IconCalendar className="w-[21px] h-[21px] shrink-0" />
-            <span className="text-[13px] max-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
+            <IconCalendar className="w-[20px] h-[20px] shrink-0" />
+            <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
               الأجندة
             </span>
           </Link>
@@ -88,15 +88,15 @@ export function MobileBottomNav({
             aria-label="إضافة جديدة"
             aria-haspopup="dialog"
             onClick={(e) => onOpenQuickAdd?.(e.currentTarget)}
-            className="flex flex-col items-center justify-center flex-1 min-w-[44px] max-w-[130px] min-h-[48px] px-0.5 rounded-[10px] text-[#15594B] font-semibold diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+            className="flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[10px] text-[#15594B] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             <span
               aria-hidden="true"
-              className="w-[39px] h-[35px] rounded-[11px] bg-[#15594B] hover:bg-[#0D473B] text-white inline-flex items-center justify-center shadow-xs"
+              className="w-[38px] h-[34px] rounded-[11px] bg-[#15594B] hover:bg-[#0D473B] text-white inline-flex items-center justify-center shadow-xs"
             >
               <IconPlus className="w-[20px] h-[20px]" />
             </span>
-            <span className="text-[12.5px] max-[360px]:text-[11.5px] leading-tight mt-0.5 whitespace-nowrap">
+            <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
               إضافة
             </span>
           </button>
@@ -108,8 +108,8 @@ export function MobileBottomNav({
             aria-current={isMattersActive ? 'page' : undefined}
             className={tabClass(isMattersActive)}
           >
-            <IconFolder className="w-[21px] h-[21px] shrink-0" />
-            <span className="text-[13px] max-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
+            <IconFolder className="w-[20px] h-[20px] shrink-0" />
+            <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
               القضايا
             </span>
           </Link>
@@ -124,8 +124,8 @@ export function MobileBottomNav({
           aria-current={isOperationsActive ? 'page' : undefined}
           className={tabClass(isOperationsActive)}
         >
-          <IconSettings className="w-[21px] h-[21px] shrink-0" />
-          <span className="text-[13px] max-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
+          <IconSettings className="w-[20px] h-[20px] shrink-0" />
+          <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
             التشغيل
           </span>
         </Link>
@@ -138,10 +138,10 @@ export function MobileBottomNav({
         aria-controls="tablet-drawer"
         data-testid="mobile-nav-menu"
         onClick={(event) => onOpenDrawer(event.currentTarget)}
-        className="flex flex-col items-center justify-center flex-1 min-w-[44px] max-w-[130px] min-h-[48px] py-1 px-0.5 rounded-[10px] text-[#586E68] hover:text-[#162E2A] font-medium diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+        className="flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[10px] text-[#586E68] hover:text-[#162E2A] font-medium diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
       >
-        <IconMenu className="w-[21px] h-[21px] shrink-0" />
-        <span className="text-[13px] max-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
+        <IconMenu className="w-[20px] h-[20px] shrink-0" />
+        <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">
           المزيد
         </span>
       </button>

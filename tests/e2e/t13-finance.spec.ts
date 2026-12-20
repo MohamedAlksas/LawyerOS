@@ -531,7 +531,11 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
     await expectShellReady(page);
 
     await page.goto(`/matters/${fixture.matterId}`);
-    await page.getByTestId('tab-finance').click();
+    if ((page.viewportSize()?.width ?? 1440) < 740) {
+      await page.getByTestId('matter-tab-select').selectOption('finance');
+    } else {
+      await page.getByTestId('tab-finance').click();
+    }
     await expect(page.getByTestId('finance-workspace')).toBeVisible();
 
     await expectNoPageOverflow(page);

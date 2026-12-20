@@ -72,15 +72,20 @@ type RenderableAgendaItem =
   | { kind: 'DEADLINE'; sortTime: string | null; data: AgendaDeadlineItemDTO }
   | { kind: 'TASK'; sortTime: string | null; data: AgendaTaskItemDTO };
 
-const WEEKDAY_NAMES_SAT_FIRST = [
-  'السبت',
-  'الأحد',
-  'الاثنين',
-  'الثلاثاء',
-  'الأربعاء',
-  'الخميس',
-  'الجمعة',
-];
+const WEEKDAY_NAMES_SAT_FIRST = ['سبت', 'أحد', 'اثن', 'ثلاث', 'أرب', 'خميس', 'جمعة'];
+
+function renderIsolatedProceedingLabel(label: string): React.ReactNode {
+  const parts = label.split(/(\d+(?:\s*\/\s*\d+)?)/g);
+  return parts.map((part, idx) =>
+    /^\d+(?:\s*\/\s*\d+)?$/.test(part) ? (
+      <bdi key={idx} dir="ltr" className="font-mono">
+        {part}
+      </bdi>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    )
+  );
+}
 
 export function AgendaView({
   initialAgenda,
@@ -527,7 +532,7 @@ export function AgendaView({
   };
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto" data-testid="agenda-view">
+    <div className="space-y-6 max-w-6xl mx-auto min-w-0" data-testid="agenda-view">
       {/* Print-only A4 Word-document styling */}
       <style>{`
         @media print {
@@ -779,8 +784,8 @@ export function AgendaView({
           />
 
           {/* Diwan Agenda Header */}
-          <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-5 flex flex-wrap items-center justify-between gap-4 print:hidden">
-            <div className="space-y-1 min-w-0">
+          <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 print:hidden min-w-0 max-w-full overflow-hidden">
+            <div className="space-y-1 min-w-0 max-w-full">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-[#15594B] bg-[#E9F3ED] px-2.5 py-0.5 rounded-[8px]">
                   رول الجلسات والأجندة الموحدة
@@ -789,15 +794,15 @@ export function AgendaView({
                   توقيت القاهرة الرسمي
                 </span>
               </div>
-              <h1 className="text-[1.5rem] max-[739px]:text-[1.28rem] font-bold text-[#162E2A]">
+              <h1 className="text-[1.5rem] max-[739px]:text-[1.28rem] font-bold text-[#162E2A] break-words">
                 {view === 'month' ? 'التقويم الشهري' : 'جدول الجلسات والمواعيد الإجرائية'}
               </h1>
-              <p className="text-[0.88rem] text-[#586E68]">
+              <p className="text-[0.88rem] text-[#586E68] break-words">
                 جميع الأيام محسوبة بتوقيت القاهرة (<bdi dir="ltr">Africa/Cairo</bdi>) — الجلسات والمواعيد القانونية والمهام مفصولة بوضوح.
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 max-w-full">
+            <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
               <button
                 type="button"
                 data-testid="agenda-court-mode-button"
@@ -811,19 +816,19 @@ export function AgendaView({
                     window.history.replaceState(window.history.state, '', `/agenda?${sp.toString()}`);
                   }
                 }}
-                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] inline-flex items-center gap-1.5 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
               >
-                <IconCourt className="w-4 h-4 text-[#15594B]" />
-                <span>وضع المحكمة</span>
+                <IconCourt className="w-4 h-4 text-[#15594B] shrink-0" />
+                <span className="break-words">وضع المحكمة</span>
               </button>
               <button
                 type="button"
                 data-testid="agenda-refresh-button"
                 onClick={handleRetry}
                 disabled={isLoading}
-                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 disabled:opacity-50 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
               >
-                <IconRefresh className="w-4 h-4 text-[#15594B]" />
+                <IconRefresh className="w-4 h-4 text-[#15594B] shrink-0" />
                 <span>تحديث</span>
               </button>
               <button
@@ -831,10 +836,10 @@ export function AgendaView({
                 data-testid="agenda-print-button"
                 disabled={isLoading || !agenda || Boolean(loadError)}
                 onClick={() => window.print()}
-                className="px-4 py-2 bg-[#15594B] hover:bg-[#0D473B] disabled:opacity-50 text-white text-sm font-bold rounded-[10px] min-h-[44px] inline-flex items-center gap-1.5 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2"
+                className="px-4 py-2 bg-[#15594B] hover:bg-[#0D473B] disabled:opacity-50 text-white text-sm font-bold rounded-[10px] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
               >
-                <IconPrint className="w-4 h-4" />
-                <span>طباعة كشف الأجندة</span>
+                <IconPrint className="w-4 h-4 shrink-0" />
+                <span className="break-words">طباعة كشف الأجندة</span>
               </button>
               <Link
                 href={
@@ -843,18 +848,18 @@ export function AgendaView({
                     : '/reports?reportType=HEARING_LIST'
                 }
                 data-testid="agenda-export-pdf-link"
-                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#15594B] text-sm font-bold rounded-[10px] border border-[#15594B]/40 min-h-[44px] inline-flex items-center gap-1.5 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#15594B] text-sm font-bold rounded-[10px] border border-[#15594B]/40 min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
               >
-                <IconPrint className="w-4 h-4" />
-                <span>تصدير PDF / CSV</span>
+                <IconPrint className="w-4 h-4 shrink-0" />
+                <span className="break-words">تصدير <bdi dir="ltr">PDF / CSV</bdi></span>
               </Link>
             </div>
           </div>
 
       {/* Controls Bar */}
-      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-4 print:hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="طريقة عرض الأجندة">
+      <div className="bg-white rounded-[16px] border border-[#DFE6DF] p-4 space-y-4 print:hidden min-w-0 max-w-full overflow-hidden">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 min-w-0 max-w-full">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full" role="group" aria-label="طريقة عرض الأجندة">
             {(
               [
                 { id: 'list', label: 'قائمة', testId: 'agenda-view-list' },
@@ -927,8 +932,8 @@ export function AgendaView({
         </div>
 
         {/* Filters */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-[#E8F2ED]">
-          <div className="space-y-1">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-3 border-t border-[#E8F2ED] min-w-0 max-w-full">
+          <div className="space-y-1 min-w-0">
             <label htmlFor="agenda-filter-court" className="block text-sm font-bold text-[#182E2A]">
               المحكمة
             </label>
@@ -937,7 +942,7 @@ export function AgendaView({
               data-testid="agenda-filter-court"
               value={courtId}
               onChange={(e) => applyFilterChange({ courtId: e.target.value })}
-              className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px]"
+              className="w-full min-w-0 max-w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px]"
             >
               <option value="">كل المحاكم</option>
               {(agenda?.availableCourts ?? []).map((c) => (
@@ -948,7 +953,7 @@ export function AgendaView({
             </select>
           </div>
 
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <label htmlFor="agenda-filter-type" className="block text-sm font-bold text-[#182E2A]">
               النوع
             </label>
@@ -959,7 +964,7 @@ export function AgendaView({
               onChange={(e) =>
                 applyFilterChange({ itemType: e.target.value as 'ALL' | AgendaItemType })
               }
-              className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px]"
+              className="w-full min-w-0 max-w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px]"
             >
               <option value="ALL">الكل (جلسات ومواعيد ومهام)</option>
               <option value="HEARING">الجلسات فقط</option>
@@ -1180,7 +1185,10 @@ function CourtModeSection({
                 </div>
                 <div className="text-[0.9rem] text-[#586E68] flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span>
-                    رقم القيد: <bdi dir="ltr" className="font-mono text-[#162E2A]">{h.proceedingLabel}</bdi>
+                    رقم القيد:{' '}
+                    <span dir="rtl" className="text-[#162E2A] font-medium">
+                      {renderIsolatedProceedingLabel(h.proceedingLabel)}
+                    </span>
                   </span>
                   {h.clientNames.length > 0 && (
                     <span>الموكل: <strong className="text-[#162E2A]">{h.clientNames.join('، ')}</strong></span>
@@ -1443,7 +1451,7 @@ function AgendaResultsSection({
           className="grid grid-cols-1 min-[740px]:grid-cols-[minmax(330px,1fr)_minmax(0,1.8fr)] gap-4 min-[1031px]:gap-5 items-start"
         >
           {/* Side Calendar Grid (Saturday-first, truthful event dots from returned range only) */}
-          <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-4 space-y-3">
+          <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-4 space-y-3 min-w-0 max-w-full overflow-hidden">
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
@@ -1464,65 +1472,70 @@ function AgendaResultsSection({
               </button>
             </div>
 
-            <div className="grid grid-cols-7 text-center text-[0.78rem] font-semibold text-[#586E68]">
-              {WEEKDAY_NAMES_SAT_FIRST.map((dayName) => (
-                <div key={dayName} className="py-1">
-                  {dayName.slice(0, 3)}
-                </div>
-              ))}
-            </div>
+            <div
+              role="region"
+              tabIndex={0}
+              aria-label="أيام الشهر"
+              className="overflow-x-auto max-w-full focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 rounded-[10px]"
+            >
+              <div className="grid grid-cols-[repeat(7,minmax(max(44px,3rem),1fr))] w-max min-w-full gap-y-1 text-center">
+                {WEEKDAY_NAMES_SAT_FIRST.map((dayName) => (
+                  <div key={dayName} className="py-1 text-[0.78rem] font-semibold text-[#586E68]">
+                    {dayName}
+                  </div>
+                ))}
 
-            <div className="grid grid-cols-7 gap-y-1 text-center">
-              {monthGrid.days.map((day) => {
-                const isToday = day.date === agenda.cairoToday;
-                const isSelected = day.date === effectiveSelectedDate;
-                // Show event dots strictly for returned open items inside the active month range.
-                const dayItems = day.inMonth ? byDate.get(day.date) : undefined;
-                const hasHearing =
-                  Boolean(dayItems?.timed.some((i) => i.kind === 'HEARING')) ||
-                  Boolean(dayItems?.untimed.some((i) => i.kind === 'HEARING'));
-                const hasDeadline =
-                  Boolean(dayItems?.timed.some((i) => i.kind === 'DEADLINE')) ||
-                  Boolean(dayItems?.untimed.some((i) => i.kind === 'DEADLINE'));
-                const hasTask =
-                  Boolean(dayItems?.timed.some((i) => i.kind === 'TASK')) ||
-                  Boolean(dayItems?.untimed.some((i) => i.kind === 'TASK'));
+                {monthGrid.days.map((day) => {
+                  const isToday = day.date === agenda.cairoToday;
+                  const isSelected = day.date === effectiveSelectedDate;
+                  // Show event dots strictly for returned open items inside the active month range.
+                  const dayItems = day.inMonth ? byDate.get(day.date) : undefined;
+                  const hasHearing =
+                    Boolean(dayItems?.timed.some((i) => i.kind === 'HEARING')) ||
+                    Boolean(dayItems?.untimed.some((i) => i.kind === 'HEARING'));
+                  const hasDeadline =
+                    Boolean(dayItems?.timed.some((i) => i.kind === 'DEADLINE')) ||
+                    Boolean(dayItems?.untimed.some((i) => i.kind === 'DEADLINE'));
+                  const hasTask =
+                    Boolean(dayItems?.timed.some((i) => i.kind === 'TASK')) ||
+                    Boolean(dayItems?.untimed.some((i) => i.kind === 'TASK'));
 
-                return (
-                  <button
-                    key={day.date}
-                    type="button"
-                    data-testid={`agenda-month-day-${day.date}`}
-                    aria-label={formatCairoDateArabic(day.date)}
-                    aria-pressed={isSelected}
-                    onClick={() => {
-                      if (!day.inMonth) {
-                        onSelectDay(day.date);
-                        return;
-                      }
-                      onSelectMonthDate(day.date);
-                    }}
-                    className={`relative min-h-[45px] rounded-[10px] inline-flex items-center justify-center text-[0.9rem] font-medium diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] ${
-                      isSelected
-                        ? 'bg-[#102F2B] text-white font-bold opacity-100'
-                        : isToday
-                          ? 'outline outline-1 outline-[#76978C] text-[#15594B] font-bold hover:bg-[#E9F3ED]'
-                          : day.inMonth
-                            ? 'text-[#162E2A] hover:bg-[#F5F9F6]'
-                            : 'text-[#586E68] opacity-50 hover:bg-[#F5F9F6]'
-                    }`}
-                  >
-                    <span>{day.dayNumber}</span>
-                    {(hasHearing || hasDeadline || hasTask) && (
-                      <span className="absolute bottom-1 flex items-center gap-[2px]" aria-hidden="true">
-                        {hasHearing && <i className="w-1.5 h-1.5 rounded-full bg-[#3EA585]" />}
-                        {hasDeadline && <i className="w-1.5 h-1.5 rounded-full bg-[#D98441]" />}
-                        {hasTask && <i className="w-1.5 h-1.5 rounded-full bg-[#9876CF]" />}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+                  return (
+                    <button
+                      key={day.date}
+                      type="button"
+                      data-testid={`agenda-month-day-${day.date}`}
+                      aria-label={formatCairoDateArabic(day.date)}
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        if (!day.inMonth) {
+                          onSelectDay(day.date);
+                          return;
+                        }
+                        onSelectMonthDate(day.date);
+                      }}
+                      className={`relative min-h-[45px] min-w-[44px] rounded-[10px] inline-flex items-center justify-center text-[0.9rem] font-medium diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-1 ${
+                        isSelected
+                          ? 'bg-[#102F2B] text-white font-bold opacity-100'
+                          : isToday
+                            ? 'outline outline-1 outline-[#76978C] text-[#15594B] font-bold hover:bg-[#E9F3ED]'
+                            : day.inMonth
+                              ? 'text-[#162E2A] hover:bg-[#F5F9F6]'
+                              : 'text-[#586E68] opacity-50 hover:bg-[#F5F9F6]'
+                      }`}
+                    >
+                      <span><bdi dir="ltr">{day.dayNumber}</bdi></span>
+                      {(hasHearing || hasDeadline || hasTask) && (
+                        <span className="absolute bottom-1 flex items-center gap-[2px]" aria-hidden="true">
+                          {hasHearing && <i className="w-1.5 h-1.5 rounded-full bg-[#3EA585]" />}
+                          {hasDeadline && <i className="w-1.5 h-1.5 rounded-full bg-[#D98441]" />}
+                          {hasTask && <i className="w-1.5 h-1.5 rounded-full bg-[#9876CF]" />}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-3 pt-2 border-t border-[#E9EDE7] text-[0.8rem] text-[#586E68]">

@@ -29,6 +29,17 @@ const FALSE_SYNC_CLAIMS = [
   'البيانات محفوظة حتى بدون اتصال',
 ];
 
+const DEMO_SIMULATOR_PHRASES = [
+  'تجريبي',
+  'نسخة تجريبية',
+  'معاينة ٨:٤٥ ص',
+  'إعادة ضبط التجربة',
+  'تجربة الموبايل',
+];
+
+const NON_ZERO_METRIC_PATTERN =
+  /[1-9١-٩][0-9٠-٩]*\s*(?:قضية|قضايا|جلسة|جلسات|عميل|عملاء|جنيه|ريال|%|٪)/;
+
 const FAKE_METRIC_PATTERN =
   /[0-9٠-٩]+\s*(?:قضية|قضايا|جلسة|جلسات|عميل|عملاء|جنيه|ريال|%|٪)/;
 
@@ -38,36 +49,30 @@ function assertNoPhrase(text: string, phrases: string[], label: string): void {
   }
 }
 
-test('the authenticated empty state contains no fabricated metrics or claims @once', async ({
+test('the authenticated home overview contains no demo labels, fabricated metrics or claims @once', async ({
   t04Page: page,
 }) => {
   await page.goto(T04_ROUTES.home);
   await expect(page.getByTestId(T04_TEST_IDS.mainContent)).toBeVisible();
 
-  const emptyState = page.getByTestId(T04_TEST_IDS.emptyState);
-  await expect(emptyState).toBeVisible();
-  const emptyText = await emptyState.innerText();
+  const home = page.getByTestId(T04_TEST_IDS.dashboardHome);
+  await expect(home).toBeVisible();
+  const homeText = await home.innerText();
 
-  expect(
-    emptyText.match(FAKE_METRIC_PATTERN)?.[0] ?? null,
-    `The empty state renders a number with an operational unit: "${emptyText}"`
-  ).toBeNull();
-  expect(
-    emptyText.match(/[0-9٠-٩]+\s*[%٪]/)?.[0] ?? null,
-    'The empty state renders a fabricated percentage'
-  ).toBeNull();
-
-  assertNoPhrase(emptyText, UNSUPPORTED_CLAIMS, 'empty state');
-  assertNoPhrase(emptyText, FALSE_SYNC_CLAIMS, 'empty state');
+  // Truthful empty counts (0 / ٠) are allowed on OWNER home, but zero demo labels or invented claims.
+  assertNoPhrase(homeText, DEMO_SIMULATOR_PHRASES, 'home overview');
+  assertNoPhrase(homeText, UNSUPPORTED_CLAIMS, 'home overview');
+  assertNoPhrase(homeText, FALSE_SYNC_CLAIMS, 'home overview');
 
   const bodyText = await page.locator('body').innerText();
-  expect(
-    bodyText.match(FAKE_METRIC_PATTERN)?.[0] ?? null,
-    'The shell renders a fabricated case/hearing/client/financial metric'
-  ).toBeNull();
+  assertNoPhrase(bodyText, DEMO_SIMULATOR_PHRASES, 'authenticated shell');
   assertNoPhrase(bodyText, FALSE_SYNC_CLAIMS, 'authenticated shell');
+  expect(
+    bodyText.match(NON_ZERO_METRIC_PATTERN)?.[0] ?? null,
+    'The shell renders a non-zero operational percentage/metric on a clean account'
+  ).toBeNull();
 
-  // T04 must not ship the static Stitch prototypes as application navigation or
+  // Diwan must not ship static prototypes as application navigation or
   // surface a prototype version label as if it were an operational release.
   const prototypeLinks = await page.locator('a[href]').evaluateAll((anchors) =>
     anchors

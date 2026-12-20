@@ -1631,7 +1631,8 @@ test('End-to-end journey: Today -> Matter paper location -> Hearing result with 
     await expect(card).toBeVisible();
     await card.getByRole('link', { name: 'فتح الملف' }).click();
     await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}`));
-    await expect(page.getByText(paperLoc.name)).toBeVisible();
+    await expect(page.getByTestId('paper-location-card').getByText(paperLoc.name)).toBeVisible();
+    await expect(page.getByTestId('matter-overview-panel').getByText(paperLoc.name)).toBeVisible();
 
     await page.goto(`/hearings/${hearing.id}/result`);
     await page.getByLabel(/منطوق القرار|قرار المحكمة/i).fill('تأجيل للمذكرات الختامية');
@@ -2201,6 +2202,7 @@ test('R01a-1: Stale date context stays visible beside every stale hearing action
   }
 });
 
+
 test('R03a-1: Calendar Today button reveals Friday 2027-01-01 from both scroll extremes and wraps footer actions cleanly at 320px/200% @responsive', async ({
   page,
 }) => {
@@ -2714,5 +2716,298 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
       paperLocationIds: seed.paperLocationIds,
     });
     await deleteT04Owner(seed.owner.id).catch(() => undefined);
+  }
+});
+
+// =========================================================================
+// Diwan 2.0 durable Home & Agenda/Calendar/Court Mode E2E checks (D2-04, D2-05)
+// =========================================================================
+
+test('D2-04: Diwan 2.0 / daily overview renders hero, urgent, untimed, task progress (no deadline close), pins, masked finance & sanitized activity @once', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const runId = `d2-04-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const todayDate = new Date(`${cairoToday}T00:00:00.000Z`);
+
+    const court = await prisma.court.create({
+      data: { name: `محكمة D2 الرئيسية ${runId}`, createdById: seed.owner.id, updatedById: seed.owner.id },
+    });
+    seed.courtIds.push(court.id);
+
+    const client = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `موكل D2 ${runId}`,
+        nameNormalized: `موكل D2 ${runId}`,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.partyIds.push(client.id);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `D2-${runId.toUpperCase()}`,
+        title: `قضية ديوان الثانية ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    await prisma.matterParty.create({
+      data: {
+        matterId: matter.id,
+        partyId: client.id,
+        role: 'CLIENT',
+        isPrimaryContact: true,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const proc = await prisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: court.id,
+        instance: 'FIRST_INSTANCE',
+        numberText: `4201-${runId}`,
+        yearLabel: '2026',
+        registerType: 'مدني كلي',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const timedHearing1 = await prisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate: todayDate,
+        hearingTime: '23:30',
+        status: 'SCHEDULED',
+        purpose: `جلسة مرافعة ${runId}`,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    const timedHearing2 = await prisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate: todayDate,
+        hearingTime: '23:50',
+        status: 'SCHEDULED',
+        purpose: `جلسة متابعة ${runId}`,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    const untimedHearing = await prisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate: todayDate,
+        hearingTime: null,
+        status: 'SCHEDULED',
+        purpose: `جلسة بدون ساعة ${runId}`,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const task = await prisma.task.create({
+      data: {
+        matterId: matter.id,
+        title: `مراجعة حافظة مستندات ${runId}`,
+        dueDate: todayDate,
+        priority: 'HIGH',
+        status: 'OPEN',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const deadline = await prisma.deadline.create({
+      data: {
+        matterId: matter.id,
+        title: `موعد استئناف إلزامي ${runId}`,
+        dueDate: todayDate,
+        source: 'قرار المحكمة بالجلسة',
+        basisNotes: 'موعد يدوي تجريبي',
+        status: 'CONFIRMED',
+        confirmedById: seed.owner.id,
+        confirmedAt: new Date(),
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    await prisma.auditEvent.create({
+      data: {
+        userId: seed.owner.id,
+        action: 'UPDATE_MATTER',
+        entityType: 'Matter',
+        entityId: matter.id,
+        changedFields: ['title', 'notes'],
+      },
+    });
+
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expectShellReady(page);
+
+    const home = page.getByTestId('dashboard-home');
+    await expect(home).toBeVisible();
+
+    // 1. Hero featured hearing renders once truthfully; remaining timed & untimed hearings appear below
+    await expect(page.getByTestId('home-featured-result-link')).toHaveAttribute(
+      'href',
+      `/hearings/${timedHearing1.id}/result?returnTo=/`,
+    );
+    await expect(page.getByTestId(`home-hearing-row-${timedHearing1.id}`)).toHaveCount(0);
+    await expect(page.getByTestId(`home-hearing-row-${timedHearing2.id}`)).toBeVisible();
+    await expect(page.getByTestId(`home-hearing-row-${untimedHearing.id}`)).toBeVisible();
+
+    // 2. Urgent panel & sanitized activity (must never leak raw changedFields JSON key)
+    await expect(page.getByTestId('home-urgent-panel')).toBeVisible();
+    expect(await home.innerText()).not.toContain('changedFields');
+
+    // 3. Task completion updates progress bar and does NOT close legal deadline
+    const taskRow = page.getByTestId(`home-task-row-${task.id}`);
+    await expect(taskRow).toBeVisible();
+    await taskRow.locator('button[aria-pressed="false"]').click();
+    await expect(taskRow.locator('button[aria-pressed="true"]')).toBeVisible();
+    const progress = page.getByTestId('home-tasks-panel').getByRole('progressbar');
+    await expect(progress).toHaveAttribute('aria-valuenow', '1');
+
+    const dbDeadline = await prisma.deadline.findUniqueOrThrow({ where: { id: deadline.id } });
+    expect(dbDeadline.status).toBe('CONFIRMED');
+
+    // 4. Pinning matter reflects in pinned tab
+    await page.getByTestId('home-matters-tab-recent').click();
+    await home.getByRole('button', { name: `تثبيت ${matter.title}` }).click();
+    await page.getByTestId('home-matters-tab-pinned').click();
+    await expect(page.getByTestId('home-matters-tab-pinned')).toContainText('(1)');
+
+    // 5. 5-line finance summary respects privacy toggle masking
+    const finance = page.getByTestId('home-finance-summary');
+    await expect(finance.locator('a[href="/finance"]')).toHaveCount(6); // "فتح الحسابات" + 5 lines
+    await page.getByTestId('privacy-toggle-button').click();
+    await expect(finance).toContainText('•••• ج.م');
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+test('D2-05: /agenda 5-tab bar, mobile <select>, Saturday-first calendar dots, and ?court=1 Court Mode with Escape exit @once', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const runId = `d2-05-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const todayDate = new Date(`${cairoToday}T00:00:00.000Z`);
+
+    const court = await prisma.court.create({
+      data: { name: `محكمة الأجندة ${runId}`, createdById: seed.owner.id, updatedById: seed.owner.id },
+    });
+    seed.courtIds.push(court.id);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `AG-${runId.toUpperCase()}`,
+        title: `قضية أجندة ديوان ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    const proc = await prisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: court.id,
+        instance: 'FIRST_INSTANCE',
+        numberText: `910-${runId}`,
+        yearLabel: '2026',
+        registerType: 'مدني كلي',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const hearing = await prisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate: todayDate,
+        hearingTime: '10:00',
+        status: 'SCHEDULED',
+        purpose: `مناقشة خبير ${runId}`,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/agenda?view=month&anchorDate=${cairoToday}`);
+    await expectShellReady(page);
+
+    // 1. 5-tab bar visible on desktop
+    const navTabs = page.getByTestId('agenda-nav-tabs');
+    await expect(navTabs.getByTestId('agenda-tab-today')).toBeVisible();
+    await expect(navTabs.getByTestId('agenda-tab-hearings')).toBeVisible();
+    await expect(navTabs.getByTestId('agenda-tab-deadlines')).toBeVisible();
+    await expect(navTabs.getByTestId('agenda-tab-tasks')).toBeVisible();
+    await expect(navTabs.getByTestId('agenda-tab-calendar')).toBeVisible();
+
+    // 2. Interactive calendar: click seeded day and verify selected-day panel displays hearing
+    const dayCell = page.getByTestId(`agenda-month-day-${cairoToday}`);
+    await expect(dayCell).toBeVisible();
+    await dayCell.click();
+    const panel = page.getByTestId('agenda-selected-day-panel');
+    await expect(panel).toBeVisible();
+    await expect(panel.getByTestId(`agenda-item-hearing-${hearing.id}`)).toBeVisible();
+
+    // Verify truthful dot count on another empty day (0 hearing items when clicked)
+    const nextEmptyDay = formatCairoOffsetYmd(2);
+    const otherCell = page.getByTestId(`agenda-month-day-${nextEmptyDay}`);
+    if ((await otherCell.count()) > 0) {
+      await otherCell.click();
+      await expect(panel.getByTestId(`agenda-item-hearing-${hearing.id}`)).toHaveCount(0);
+    }
+
+    // 3. Mobile <740px swaps 5-tab bar for <select>
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(page.getByTestId('agenda-nav-select')).toBeVisible();
+
+    // 4. Court Mode (?court=1): focus cards, record-result return context, and Escape exit
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/agenda?court=1&anchorDate=${cairoToday}`);
+    await expectShellReady(page);
+    const courtView = page.getByTestId('court-mode-view');
+    await expect(courtView).toBeVisible();
+    const courtCard = courtView.getByTestId(`court-hearing-card-${hearing.id}`);
+    await expect(courtCard).toBeVisible();
+    await expect(courtCard.locator('a[href*="/result"]')).toHaveAttribute('href', /returnTo=/);
+
+    await page.keyboard.press('Escape');
+    await expect(courtView).toBeHidden();
+  } finally {
+    await cleanupSeed(seed);
   }
 });

@@ -67,6 +67,29 @@ function getCairoGreeting(hour: number, fullName: string): string {
   return `${period}، أستاذ ${first}`;
 }
 
+function renderProceedingLabel(label: string): React.ReactNode {
+  const parts = label.split(/(\d+(?:\s*\/\s*\d+)?)/g);
+  return parts.map((part, idx) =>
+    /^\d+(?:\s*\/\s*\d+)?$/.test(part) ? (
+      <bdi key={idx} dir="ltr" className="font-mono">
+        {part}
+      </bdi>
+    ) : (
+      <React.Fragment key={idx}>{part}</React.Fragment>
+    )
+  );
+}
+
+function renderMoneyBidi(formatted: string): React.ReactNode {
+  const match = /^([+\-\u2022.,0-9]+)\s+(.+)$/.exec(formatted.trim());
+  if (!match) return <bdi dir="rtl">{formatted}</bdi>;
+  return (
+    <span className="whitespace-nowrap">
+      <bdi dir="ltr">{match[1]}</bdi> {match[2]}
+    </span>
+  );
+}
+
 function matterKindLabel(kind: string): string {
   switch (kind) {
     case 'CRIMINAL':
@@ -374,7 +397,9 @@ export function DiwanHomeView({
           </h1>
           <div className="flex flex-wrap items-center gap-2 text-[0.9rem] max-[739px]:text-[0.84rem] text-[#586E68] mt-1">
             <IconCalendar className="w-[17px] h-[17px] text-[#15594B] shrink-0" />
-            <time dateTime={overview.cairoToday}>{overview.cairoTodayFormatted}</time>
+            <time dateTime={overview.cairoToday}>
+              <bdi dir="rtl">{overview.cairoTodayFormatted}</bdi>
+            </time>
             <span className="max-[739px]:hidden opacity-40" aria-hidden="true">|</span>
             <span className="max-[739px]:hidden">توقيت القاهرة الرسمي</span>
           </div>
@@ -384,7 +409,7 @@ export function DiwanHomeView({
           <Link
             href="/agenda?court=1"
             data-testid="home-court-mode-link"
-            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 max-[739px]:px-2.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] max-[739px]:text-[0.83rem] font-semibold text-[#162E2A] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 max-[739px]:px-2.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] max-[739px]:text-[0.83rem] font-semibold text-[#162E2A] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             <IconCourt className="w-[18px] h-[18px] text-[#15594B] shrink-0" />
             <span>وضع المحكمة</span>
@@ -394,7 +419,7 @@ export function DiwanHomeView({
             type="button"
             data-testid="home-print-day-button"
             onClick={() => window.print()}
-            className="hidden min-[740px]:inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] font-semibold text-[#162E2A] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+            className="hidden min-[740px]:inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] font-semibold text-[#162E2A] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             <IconPrint className="w-[18px] h-[18px] text-[#15594B] shrink-0" />
             <span>طباعة اليوم</span>
@@ -406,7 +431,7 @@ export function DiwanHomeView({
             aria-label="تحديث الرئيسية"
             disabled={isRefreshing}
             onClick={() => void refreshHome()}
-            className="inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] text-[#36564D] disabled:opacity-50 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+            className="inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[12px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] text-[#36564D] disabled:opacity-50 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             <IconRefresh className={`w-[18px] h-[18px] ${isRefreshing ? 'animate-spin motion-reduce:animate-none' : ''}`} />
           </button>
@@ -460,7 +485,7 @@ export function DiwanHomeView({
 
                   <div className="flex flex-wrap items-center gap-2 text-[0.88rem] text-[#DCE9E4] max-[1030px]:max-w-full max-w-[82%] my-1">
                     <span>
-                      قضية <bdi dir="ltr" className="font-mono font-semibold text-white">{featuredHearing.proceedingLabel}</bdi>
+                      قضية <span className="font-semibold text-white">{renderProceedingLabel(featuredHearing.proceedingLabel)}</span>
                     </span>
                     <span aria-hidden="true" className="opacity-45">•</span>
                     <span>
@@ -494,7 +519,7 @@ export function DiwanHomeView({
                     <Link
                       href={`/hearings/${featuredHearing.id}/result?returnTo=/`}
                       data-testid="home-featured-result-link"
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 max-[739px]:flex-1 max-[739px]:px-2 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 max-[739px]:flex-1 max-[739px]:px-2 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconGavel className="w-[18px] h-[18px] shrink-0" />
                       <span>تسجيل النتيجة</span>
@@ -502,7 +527,7 @@ export function DiwanHomeView({
                     <Link
                       href={`/matters/${featuredHearing.matterId}`}
                       data-testid="home-featured-matter-link"
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 max-[739px]:flex-1 max-[739px]:px-2 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFDB91]"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 max-[739px]:flex-1 max-[739px]:px-2 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconFolder className="w-[18px] h-[18px] shrink-0" />
                       <span>فتح الملف</span>
@@ -519,7 +544,7 @@ export function DiwanHomeView({
                     {fallbackTomorrowHearing.matterTitle}
                   </h2>
                   <div className="text-[0.92rem] text-[#F2F8F4] flex flex-wrap items-center gap-2">
-                    <span>{formatCairoDateArabic(fallbackTomorrowHearing.hearingDate)}</span>
+                    <span><bdi dir="rtl">{formatCairoDateArabic(fallbackTomorrowHearing.hearingDate)}</bdi></span>
                     <span aria-hidden="true" className="opacity-45">•</span>
                     <span>
                       {fallbackTomorrowHearing.hearingTime
@@ -532,14 +557,14 @@ export function DiwanHomeView({
                   <div className="flex flex-wrap items-center gap-2.5 mt-[18px]">
                     <Link
                       href={`/matters/${fallbackTomorrowHearing.matterId}`}
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconFolder className="w-[18px] h-[18px]" />
                       <span>تجهيز الملف</span>
                     </Link>
                     <Link
                       href={`/agenda?view=day&anchorDate=${encodeURIComponent(overview.tomorrowDate)}`}
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconCalendar className="w-[18px] h-[18px]" />
                       <span>أجندة الغد</span>
@@ -561,14 +586,14 @@ export function DiwanHomeView({
                   <div className="flex flex-wrap items-center gap-2.5 mt-[18px]">
                     <Link
                       href="/agenda"
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] bg-[#F7DDA4] hover:bg-[#FFEAC1] text-[#183D34] text-[0.92rem] font-bold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconCalendar className="w-[18px] h-[18px]" />
                       <span>عرض الأجندة</span>
                     </Link>
                     <Link
                       href="/matters"
-                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable"
+                      className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-white/40 bg-[#194D42] hover:bg-[#2C6357] text-white text-[0.92rem] font-semibold diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#EFCE89] focus-visible:outline-offset-2"
                     >
                       <IconFolder className="w-[18px] h-[18px]" />
                       <span>ملفات القضايا</span>
@@ -584,7 +609,7 @@ export function DiwanHomeView({
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A] flex items-center gap-2.5">
                 <span>{featuredHearing ? 'باقي جلسات اليوم' : 'جلسات اليوم'}</span>
                 <span className="bg-[#EAF2ED] text-[#15594B] min-w-[25px] h-[25px] inline-grid place-content-center px-2 rounded-[8px] text-[0.83rem] font-bold">
-                  {remainingHearingsCount}
+                  <bdi dir="ltr">{remainingHearingsCount}</bdi>
                 </span>
               </h2>
               <Link
@@ -634,7 +659,7 @@ export function DiwanHomeView({
                     </div>
 
                     <div className="hidden min-[1231px]:block w-[28%] text-[0.85rem] text-[#586E68] truncate">
-                      {h.clientNames.length > 0 ? h.clientNames.join('، ') : h.proceedingLabel}
+                      {h.clientNames.length > 0 ? h.clientNames.join('، ') : renderProceedingLabel(h.proceedingLabel)}
                     </div>
 
                     <Link
@@ -654,7 +679,7 @@ export function DiwanHomeView({
                 className="inline-flex items-center gap-1.5 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[36px]"
               >
                 <IconCalendar className="w-4 h-4" />
-                <span>تجهيز جلسات الغد ({overview.tomorrowHearings.length})</span>
+                <span>تجهيز جلسات الغد (<bdi dir="ltr">{overview.tomorrowHearings.length}</bdi>)</span>
               </Link>
               <Link
                 href="/agenda?court=1"
@@ -695,7 +720,7 @@ export function DiwanHomeView({
                       matterTab === 'pinned' ? 'bg-white text-[#15594B] shadow-xs' : 'text-[#586E68]'
                     }`}
                   >
-                    المثبّتة ({pinnedMatters.length})
+                    المثبّتة (<bdi dir="ltr">{pinnedMatters.length}</bdi>)
                   </button>
                 </div>
               </div>
@@ -812,8 +837,8 @@ export function DiwanHomeView({
                     className="flex items-center justify-between gap-3 py-3 text-[0.92rem] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px] transition-colors"
                   >
                     <span className="text-[#586E68]">{line.label}</span>
-                    <strong className="font-bold text-[#162E2A] tabular-nums" dir="auto">
-                      {maskMoneyDisplay(line.value)}
+                    <strong className="font-bold text-[#162E2A] tabular-nums">
+                      {renderMoneyBidi(maskMoneyDisplay(line.value))}
                     </strong>
                   </Link>
                 ))}
@@ -836,7 +861,7 @@ export function DiwanHomeView({
                     urgentCount > 0 ? 'bg-[#FBE9E4] text-[#AB3828]' : 'bg-[#EAF2ED] text-[#15594B]'
                   }`}
                 >
-                  {urgentCount}
+                  <bdi dir="ltr">{urgentCount}</bdi>
                 </span>
               </h2>
             </div>
@@ -860,7 +885,7 @@ export function DiwanHomeView({
                       <div className="font-semibold text-[0.9rem] text-[#162E2A] leading-snug">
                         تعارض جلسات أمام أكثر من محكمة
                       </div>
-                      <div className="text-[0.81rem] text-[#586E68] truncate">{c.message}</div>
+                      <div className="text-[0.81rem] text-[#586E68] truncate"><bdi dir="rtl">{c.message}</bdi></div>
                     </div>
                     <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
                   </Link>
@@ -892,10 +917,10 @@ export function DiwanHomeView({
                       </span>
                       <div className="min-w-0 flex-1">
                         <div className="font-semibold text-[0.9rem] text-[#162E2A] leading-snug">
-                          {item.message}
+                          <bdi dir="rtl">{item.message}</bdi>
                         </div>
                         <div className="text-[0.81rem] text-[#586E68]">
-                          العدد: {item.count}
+                          العدد: <bdi dir="ltr">{item.count}</bdi>
                         </div>
                       </div>
                       <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
@@ -905,13 +930,13 @@ export function DiwanHomeView({
 
                 {consolidatedAlerts.extraNotes.map((note, idx) => (
                   <div key={idx} className="py-3 text-[0.88rem] text-[#586E68]">
-                    {note}
+                    <bdi dir="rtl">{note}</bdi>
                   </div>
                 ))}
               </div>
             )}
             <div className="pt-2 border-t border-[#E9EDE7] text-[0.8rem] text-[#586E68]">
-              {operatingAlerts.workerStatusNote}
+              <bdi dir="rtl">{operatingAlerts.workerStatusNote}</bdi>
             </div>
           </section>
 
@@ -924,7 +949,7 @@ export function DiwanHomeView({
                 مهام اليوم
               </h2>
               <span className="text-[0.82rem] font-semibold text-[#586E68] tabular-nums">
-                {overview.todayTasksCompleted} من {overview.todayTasksTotal}
+                <bdi dir="ltr">{overview.todayTasksCompleted}</bdi> من <bdi dir="ltr">{overview.todayTasksTotal}</bdi>
               </span>
             </div>
 
@@ -973,7 +998,7 @@ export function DiwanHomeView({
                         aria-label={isDone ? `مهمة منجزة: ${task.title}` : `تحديد المهمة كمنجزة: ${task.title}`}
                         aria-pressed={isDone}
                         onClick={() => void handleCompleteTask(task)}
-                        className="w-10 h-11 min-w-[40px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] diwan-pressable shrink-0"
+                        className="w-10 h-11 min-w-[40px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 diwan-pressable shrink-0"
                       >
                         <span
                           className={`w-[22px] h-[22px] rounded-[6px] border-[1.5px] inline-flex items-center justify-center transition-colors ${
@@ -1001,7 +1026,14 @@ export function DiwanHomeView({
                         </div>
                         <div className="text-[0.79rem] text-[#586E68] truncate">
                           {task.matterTitle ? task.matterTitle : 'مهمة عامة'}
-                          {task.dueTime ? ` • ${task.timeLabel}` : ''}
+                          {task.dueTime ? (
+                            <>
+                              {' • '}
+                              {renderArabicTimeLabel(task.timeLabel)}
+                            </>
+                          ) : (
+                            ''
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1044,7 +1076,7 @@ export function DiwanHomeView({
                         </div>
                         <div className="text-[0.78rem] text-[#586E68] truncate">
                           {act.matterTitle ? `${act.matterTitle} • ` : ''}
-                          {formatCairoInstantArabic(act.createdAtIso)}
+                          <bdi dir="rtl">{formatCairoInstantArabic(act.createdAtIso)}</bdi>
                         </div>
                       </div>
                     </>
@@ -1073,11 +1105,11 @@ export function DiwanHomeView({
         <div className="border-b-2 border-black pb-3 flex items-start justify-between gap-4">
           <div>
             <h1 className="text-xl font-bold">ديوان — كشف عمل اليوم</h1>
-            <p className="text-sm">{overview.cairoTodayFormatted} (<bdi dir="ltr">{overview.cairoToday}</bdi>)</p>
+            <p className="text-sm"><bdi dir="rtl">{overview.cairoTodayFormatted}</bdi> (<bdi dir="ltr">{overview.cairoToday}</bdi>)</p>
           </div>
           <div className="text-xs text-end">
-            <div>الجلسات: {agenda.hearings.length}</div>
-            <div>المهام: {overview.todayTasksCompleted} / {overview.todayTasksTotal}</div>
+            <div>الجلسات: <bdi dir="ltr">{agenda.hearings.length}</bdi></div>
+            <div>المهام: <bdi dir="ltr">{overview.todayTasksCompleted} / {overview.todayTasksTotal}</bdi></div>
           </div>
         </div>
 
@@ -1088,7 +1120,7 @@ export function DiwanHomeView({
         )}
 
         <section className="space-y-2">
-          <h2 className="text-base font-bold border-b border-black pb-1">جلسات اليوم ({agenda.hearings.length})</h2>
+          <h2 className="text-base font-bold border-b border-black pb-1">جلسات اليوم (<bdi dir="ltr">{agenda.hearings.length}</bdi>)</h2>
           {agenda.hearings.length === 0 ? (
             <p className="text-xs">لا توجد جلسات مسجّلة اليوم.</p>
           ) : (
@@ -1104,7 +1136,7 @@ export function DiwanHomeView({
               <tbody>
                 {agenda.hearings.map((h) => (
                   <tr key={h.id}>
-                    <td className="border border-black px-2 py-1.5">{h.hearingTime ? h.timeLabel : 'بدون ساعة'}</td>
+                    <td className="border border-black px-2 py-1.5">{h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : 'بدون ساعة'}</td>
                     <td className="border border-black px-2 py-1.5">{h.matterTitle} (<bdi dir="ltr">{h.matterFileCode}</bdi>)</td>
                     <td className="border border-black px-2 py-1.5">{h.courtName}{h.circuit ? ` — ${h.circuit}` : ''}</td>
                     <td className="border border-black px-2 py-1.5">{h.clientNames.join('، ') || '—'}</td>
@@ -1116,7 +1148,7 @@ export function DiwanHomeView({
         </section>
 
         <section className="space-y-2">
-          <h2 className="text-base font-bold border-b border-black pb-1">مهام اليوم ({overview.todayTasks.length})</h2>
+          <h2 className="text-base font-bold border-b border-black pb-1">مهام اليوم (<bdi dir="ltr">{overview.todayTasks.length}</bdi>)</h2>
           {overview.todayTasks.length === 0 ? (
             <p className="text-xs">لا توجد مهام مستحقة اليوم.</p>
           ) : (
@@ -1138,7 +1170,7 @@ export function DiwanHomeView({
               {financeLines.map((l) => (
                 <div key={l.label} className="flex justify-between border-b border-black/30 py-1">
                   <span>{l.label}</span>
-                  <strong>{maskMoneyDisplay(l.value)}</strong>
+                  <strong>{renderMoneyBidi(maskMoneyDisplay(l.value))}</strong>
                 </div>
               ))}
             </div>

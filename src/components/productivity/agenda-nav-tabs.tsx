@@ -43,17 +43,17 @@ export function AgendaNavTabs({
   };
 
   return (
-    <div className="print:hidden" data-testid="agenda-nav-tabs">
+    <div className="print:hidden min-w-0 max-w-full" data-testid="agenda-nav-tabs">
       {/* Compact select on phones (<=739px) */}
-      <div className="min-[740px]:hidden mb-3.5">
-        <label className="flex items-center gap-2.5 text-[0.9rem] font-semibold text-[#162E2A]">
-          <span className="shrink-0">أقسام الأجندة</span>
+      <div className="min-[740px]:hidden mb-3.5 min-w-0 max-w-full">
+        <label className="flex flex-wrap items-center gap-2 text-[0.9rem] font-semibold text-[#162E2A] min-w-0 max-w-full">
+          <span className="min-w-0 break-words">أقسام الأجندة</span>
           <select
             aria-label="أقسام الأجندة"
             data-testid="agenda-nav-select"
             value={activeTab}
             onChange={handleSelectChange}
-            className="flex-1 min-h-[45px] rounded-[9px] border border-[#B6C7BF] bg-white px-3 text-[#15594B] font-bold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+            className="flex-1 min-w-[140px] max-w-full w-full min-h-[45px] rounded-[9px] border border-[#B6C7BF] bg-white px-3 text-[#15594B] font-bold focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             {AGENDA_NAV_TABS.map((tab) => (
               <option key={tab.id} value={tab.id}>
@@ -67,7 +67,7 @@ export function AgendaNavTabs({
       {/* Horizontal 5-tab bar with sliding underline (>=740px) */}
       <nav
         aria-label="أقسام الأجندة"
-        className="hidden min-[740px]:flex items-center gap-1 min-[1031px]:gap-3.5 border-b border-[#D6DFD8] mb-5 overflow-x-auto"
+        className="hidden min-[740px]:flex items-center gap-1 min-[1031px]:gap-3.5 border-b border-[#D6DFD8] mb-5 overflow-x-auto min-w-0 max-w-full"
       >
         {AGENDA_NAV_TABS.map((tab) => {
           const isActive = tab.id === activeTab;

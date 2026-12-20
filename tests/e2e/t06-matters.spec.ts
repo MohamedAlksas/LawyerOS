@@ -114,7 +114,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     // 3. Visit /matters
     await page.goto('/matters');
     await expect(page).toHaveURL(/\/matters/);
-    await expect(page.locator('h1')).toContainText('ملفات القضايا والخدمات القانونية');
+    await expect(page.locator('h1')).toContainText('ملفات القضايا');
 
     // 4. Click CTA to create a new Matter
     await page.getByTestId('new-matter-button').click();
@@ -138,7 +138,8 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     await expect(page.locator('h1')).toContainText(matterTitle);
     await expect(page.getByTestId('matter-status-badge')).toContainText('مسودة');
 
-    // 7. Link the client party to this matter
+    // 7. Open Parties tab (Diwan 2.0 defaults to Overview) and link the client party
+    await page.getByTestId('tab-parties').click();
     await page.getByTestId('open-add-party-modal').click();
     await expect(page.getByTestId('add-party-panel')).toBeVisible();
 
@@ -153,8 +154,9 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
 
     // Verify client appears in Clients section with Primary Contact badge
     await expect(page.getByTestId('detail-action-message')).toContainText('تم ربط الطرف بالملف بنجاح');
-    await expect(page.getByText(testClientName)).toBeVisible();
-    await expect(page.getByText('جهة الاتصال الأساسية')).toBeVisible();
+    const partiesPanel = page.locator('#matter-tabpanel-parties');
+    await expect(partiesPanel.getByText(testClientName)).toBeVisible();
+    await expect(partiesPanel.getByText('جهة الاتصال الأساسية')).toBeVisible();
 
     // 7b. Link an opponent party to this matter (required for ACTIVE litigation matters)
     await page.getByTestId('open-add-party-modal').click();
@@ -169,7 +171,7 @@ test.describe('T06 Matters & Proceedings Operational Lifecycle @matters', () => 
     await page.getByTestId('submit-link-party').click();
 
     await expect(page.getByTestId('detail-action-message')).toContainText('تم ربط الطرف بالملف بنجاح');
-    await expect(page.getByText(`شركة النيل للتجارة والمقاولات ${runId}`)).toBeVisible();
+    await expect(partiesPanel.getByText(`شركة النيل للتجارة والمقاولات ${runId}`)).toBeVisible();
 
     // 8. Link the client's POA to this matter
     await page.getByTestId('tab-authorizations').click();

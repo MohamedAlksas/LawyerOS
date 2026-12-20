@@ -37,8 +37,8 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
     const name = page.getByTestId('party-name-input');
     await name.fill('مسودة غير محفوظة');
     for (const link of [
-      page.getByTestId('nav-link-search').filter({ visible: true }).first(),
-      page.getByTestId('user-identity-badge'),
+      page.getByTestId('nav-link-agenda').filter({ visible: true }).first(),
+      page.getByTestId('nav-link-settings').filter({ visible: true }).first(),
     ]) {
       const confirmation = page.waitForEvent('dialog').then(async (dialog) => {
         expect(dialog.message()).toContain('تغييرات غير محفوظة');
