@@ -11,6 +11,7 @@ import type {
 } from '@/modules/productivity/productivity-types';
 import { readParam } from '@/lib/search-params';
 import { TasksView } from '@/components/productivity/tasks-view';
+import { AgendaNavTabs } from '@/components/productivity/agenda-nav-tabs';
 
 export const metadata = {
   title: 'المهام — LawOffice OS',
@@ -78,6 +79,7 @@ export default async function TasksPage({ searchParams }: TasksPageProps) {
 
   return (
     <div className="max-w-5xl mx-auto">
+      <AgendaNavTabs activeTab="tasks" />
       <TasksView
         key={actor.id}
         actorId={actor.id}

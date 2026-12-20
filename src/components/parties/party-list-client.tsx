@@ -150,13 +150,13 @@ export function PartyListClient({
   return (
     <div className="space-y-6">
       {/* 1. Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#E1E5DF]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-3 border-b border-[#DFE6DF]">
         <div className="min-w-0">
-          <h1 className="min-w-0 [overflow-wrap:anywhere] text-2xl font-bold text-[#182E2A] tracking-tight">
-            دليل الأطراف والموكلين
+          <h1 className="min-w-0 [overflow-wrap:anywhere] text-[1.67rem] max-[739px]:text-[1.32rem] font-bold text-[#162E2A] tracking-tight">
+            الأشخاص والجهات
           </h1>
-          <p className="text-sm text-[#586B65] mt-1">
-            إدارة بيانات الموكلين والخصوم، وسجلات التوكيلات، وملاحظات التواصل
+          <p className="text-[0.88rem] text-[#586E68] mt-1">
+            دليل الموكلين والخصوم والأطراف الأخرى — صفة كل شخص محددة داخل كل ملف قضية على حدة.
           </p>
         </div>
 
@@ -173,7 +173,7 @@ export function PartyListClient({
       </div>
 
       {/* 2. Filters & Search Section */}
-      <div className="bg-white p-4 rounded-[9px] border border-[#E1E5DF] space-y-4 shadow-xs print:hidden">
+      <div className="bg-white p-4 rounded-[16px] border border-[#DFE6DF] space-y-4 print:hidden">
         <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-3">
           <div className="flex-1 relative">
             <label htmlFor="party-search-input" className="sr-only">

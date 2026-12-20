@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { formatCairoInstantArabic } from '@/lib/cairo-date';
 import { formatEgpPiastres } from '@/lib/egp-money';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
 import type {
   ExportFormat,
   ExportJobDTO,
@@ -842,23 +843,33 @@ export function ReportsWorkspace({
   const showReceiptPicker = reportType === 'ADMINISTRATIVE_RECEIPT';
   const showOptionalToggles =
     reportType === 'MATTER_SUMMARY' || reportType === 'MATTER_ARCHIVE_ZIP';
+  const { privacyMode } = useDiwanPreferences();
   return (
     <div className="space-y-6 max-w-6xl mx-auto" data-testid="reports-workspace">
-      <header className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 sm:p-6 flex flex-wrap items-start justify-between gap-4">
+      {privacyMode && (
+        <div
+          role="status"
+          data-testid="reports-privacy-warning"
+          className="rounded-[12px] border border-[#EFCE89] bg-[#FFF1DA]/70 px-4 py-2.5 text-sm font-medium text-[#895613] print:hidden"
+        >
+          تنبيه خصوصية: وضع إخفاء المبالغ مفعّل على الشاشة، لكن التقارير المطبوعة وملفات التصدير PDF / CSV تتضمن الأرقام الفعلية المصرح لك بها.
+        </div>
+      )}
+      <header className="bg-white border border-[#DFE6DF] rounded-[16px] p-4 sm:p-6 flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
-          <div className="inline-flex items-center gap-2 text-xs font-bold text-[#15594B] bg-[#E8F2ED] px-2.5 py-1 rounded-[9px]">
+          <div className="inline-flex items-center gap-2 text-xs font-bold text-[#15594B] bg-[#E9F3ED] px-2.5 py-1 rounded-[9px]">
             <IconPrint className="w-4 h-4" />
-            <span>S13 — التقارير والطباعة والتصدير الخاص</span>
+            <span>التقارير والطباعة والتصدير الخاص</span>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#182E2A]">
-            مركز التقارير والطباعة العربية
+          <h1 className="text-[1.5rem] sm:text-[1.67rem] font-bold text-[#162E2A]">
+            التقارير
           </h1>
-          <p className="text-sm text-[#586B65]">
+          <p className="text-sm text-[#586E68]">
             معاينة وتوليد ملفات PDF العربية وتصديرات CSV وملفات أرشيف القضايا الخاصة (تنتهي صلاحية
             التنزيل بعد 24 ساعة).
           </p>
         </div>
-        <div className="text-xs text-[#586B65] bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] px-3 py-2">
+        <div className="text-xs text-[#586E68] bg-[#F5F6F2] border border-[#DFE6DF] rounded-[10px] px-3 py-2">
           <div>المستخدم الحالي: {actorName}</div>
           <div>حفظ الملفات على الجهاز الشخصي فقط — لا تخزين محلي سري</div>
         </div>

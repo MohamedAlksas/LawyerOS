@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   GuardedLink as Link,
   useCanLeavePage,
@@ -126,7 +127,10 @@ export function DocumentsView({
   const [totalPages, setTotalPages] = useState<number>(initialTotalPages);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
-  const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const searchParams = useSearchParams();
+  const [isUploadOpen, setIsUploadOpen] = useState(
+    () => Boolean(canWriteDocuments && searchParams.get('upload') === '1')
+  );
   const canLeavePage = useCanLeavePage();
 
   const [query, setQuery] = useState<string>(initialFilters.q ?? '');

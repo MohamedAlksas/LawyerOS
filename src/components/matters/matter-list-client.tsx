@@ -23,6 +23,8 @@ import {
   ErrorContainer,
   EmptyStateContainer,
 } from '@/components/presentation-state';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { IconStar } from '@/components/stitch-icons';
 
 interface MatterListClientProps {
   initialMatters?: MatterListItemDTO[];
@@ -70,6 +72,12 @@ export function MatterListClient({
   const [selectedClient, setSelectedClient] = useState<ClientOption>();
   const selectedClientId = selectedClient?.id;
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [quickTab, setQuickTab] = useState<'all' | 'pinned' | 'consultations' | 'archived' | 'recent'>(() => {
+    if (initialStatus === 'ARCHIVED' || initialIncludeArchived) return 'archived';
+    if (initialKind === 'CONSULTATION') return 'consultations';
+    return 'all';
+  });
+  const { pinnedMatterIds, togglePinMatter, recentMatters, showToast } = useDiwanPreferences();
   const [view, setView] = useState<MatterView>({
     kind: initialKind,
     status: initialStatus,
@@ -433,14 +441,14 @@ export function MatterListClient({
   );
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Header & Quick Action */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#E1E5DF]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-3 border-b border-[#DFE6DF]">
         <div className="space-y-1">
-          <h1 className="text-2xl font-bold text-[#182E2A] tracking-tight">
-            ملفات القضايا والخدمات القانونية
+          <h1 className="text-[1.67rem] max-[739px]:text-[1.32rem] font-bold text-[#162E2A] tracking-tight">
+            ملفات القضايا
           </h1>
-          <p className="text-xs text-[#586B65] leading-relaxed">
+          <p className="text-[0.88rem] text-[#586E68] leading-relaxed">
             تنظيم ومتابعة ملفات القضايا الداخلية، القيود بالمحاكم، الأطراف، وسندات الوكالة.
           </p>
         </div>
@@ -448,14 +456,107 @@ export function MatterListClient({
         <Link
           href="/matters/new"
           data-testid="new-matter-button"
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-semibold rounded-[9px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 min-h-[44px]"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-semibold rounded-[10px] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2 min-h-[44px]"
         >
           <span>فتح ملف جديد</span>
         </Link>
       </div>
 
+      {/* Diwan 2.0 Quick View Tabs */}
+      <div className="flex items-center gap-1 min-[1031px]:gap-2.5 border-b border-[#D6DFD8] overflow-x-auto print:hidden" role="tablist" aria-label="عرض سريع لملفات القضايا">
+        {(
+          [
+            { id: 'all', label: 'النشطة', testId: 'matters-quick-tab-active' },
+            { id: 'pinned', label: `المثبّتة (${pinnedMatterIds.size})`, testId: 'matters-quick-tab-pinned' },
+            { id: 'consultations', label: 'استشارات', testId: 'matters-quick-tab-consultations' },
+            { id: 'archived', label: 'الأرشيف', testId: 'matters-quick-tab-archived' },
+            { id: 'recent', label: `آخر زيارة (${recentMatters.length})`, testId: 'matters-quick-tab-recent' },
+          ] as const
+        ).map((tab) => {
+          const isSelected = quickTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isSelected}
+              data-testid={tab.testId}
+              onClick={() => {
+                setQuickTab(tab.id);
+                if (tab.id === 'all') {
+                  handleStatusChange(undefined);
+                  if (selectedKind === 'CONSULTATION') handleKindChange(undefined);
+                } else if (tab.id === 'consultations') {
+                  handleKindChange('CONSULTATION');
+                } else if (tab.id === 'archived') {
+                  handleStatusChange('ARCHIVED');
+                }
+              }}
+              className={`relative flex-none whitespace-nowrap px-3 pt-1.5 pb-2.5 min-h-[44px] text-[0.9rem] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] ${
+                isSelected ? 'text-[#15594B] font-bold' : 'text-[#586E68] hover:text-[#15594B] font-medium'
+              }`}
+            >
+              {tab.label}
+              {isSelected && (
+                <span aria-hidden="true" className="absolute bottom-0 inset-x-0 h-[3px] rounded-[2px] bg-[#15594B]" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {quickTab === 'recent' ? (
+        <section className="bg-white border border-[#DFE6DF] rounded-[16px] p-5 diwan-appear" data-testid="matters-recent-panel">
+          {recentMatters.length === 0 ? (
+            <div className="py-8 text-center text-sm text-[#586E68]">
+              لا توجد ملفات تمت زيارتها خلال جلستك الحالية بعد.
+            </div>
+          ) : (
+            <div className="divide-y divide-[#E8EDE8]">
+              {recentMatters.map((rm) => {
+                const pinned = pinnedMatterIds.has(rm.id);
+                return (
+                  <div key={rm.id} className="flex items-center gap-3 py-3 min-h-[60px]">
+                    <button
+                      type="button"
+                      aria-label={pinned ? `إلغاء تثبيت ${rm.title}` : `تثبيت ${rm.title}`}
+                      aria-pressed={pinned}
+                      onClick={() => {
+                        togglePinMatter(rm.id);
+                        showToast(pinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف');
+                      }}
+                      className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-[10px] inline-flex items-center justify-center diwan-pressable ${
+                        pinned ? 'text-[#A67124] bg-[#FFF1DA]/60' : 'text-[#8EA39B] hover:bg-[#F5F6F2]'
+                      }`}
+                    >
+                      <IconStar className="w-[18px] h-[18px]" filled={pinned} />
+                    </button>
+                    <Link href={`/matters/${rm.id}`} className="flex-1 min-w-0">
+                      <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
+                        {rm.title}
+                      </div>
+                      <div className="text-[0.82rem] text-[#586E68] truncate">
+                        {rm.clientName} • <bdi dir="ltr">{rm.fileCode}</bdi>
+                      </div>
+                    </Link>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      ) : null}
+
+      {quickTab === 'pinned' && pinnedMatterIds.size === 0 ? (
+        <section className="bg-white border border-[#DFE6DF] rounded-[16px] p-8 text-center text-sm text-[#586E68] space-y-2 diwan-appear" data-testid="matters-pinned-empty">
+          <IconStar className="w-7 h-7 mx-auto text-[#A3BFB5]" />
+          <p className="font-semibold text-[#162E2A]">لا توجد ملفات مثبّتة في جلستك الحالية</p>
+          <p>ثبّت ملفًا عن طريق النجمة بجانب اسمه للوصول السريع.</p>
+        </section>
+      ) : null}
+
       {/* Search and Filters Bar */}
-      <div className="bg-white rounded-[15px] border border-[#E1E5DF] p-3.5 sm:p-4 shadow-xs space-y-3 print:hidden min-w-0 max-w-full">
+      <div className="bg-white rounded-[16px] border border-[#DFE6DF] p-3.5 sm:p-4 space-y-3 print:hidden min-w-0 max-w-full">
         <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 min-w-0">
           <div className="relative flex-1 min-w-0">
             <input
@@ -872,14 +973,15 @@ export function MatterListClient({
       ) : (
         <div className="space-y-4">
           {/* Desktop Table View */}
-          <div className="hidden md:block bg-white rounded-[9px] border border-[#E1E5DF] overflow-hidden shadow-xs">
+          <div className="hidden md:block bg-white rounded-[16px] border border-[#DFE6DF] overflow-hidden">
             <div className="overflow-x-auto">
               <table
                 data-testid="matters-table"
-                className="w-full text-right text-sm text-[#182E2A] border-collapse"
+                className="w-full text-right text-sm text-[#162E2A] border-collapse"
               >
-                <thead className="bg-[#F7F8F5] text-xs font-semibold text-[#586B65] border-b border-[#E1E5DF]">
+                <thead className="bg-[#F5F6F2] text-xs font-semibold text-[#586E68] border-b border-[#DFE6DF]">
                   <tr>
+                    <th scope="col" className="px-2 py-3 w-12 text-center"><span className="sr-only">تثبيت</span></th>
                     <th scope="col" className="px-4 py-3">كود الملف</th>
                     <th scope="col" className="px-4 py-3">عنوان الملف</th>
                     <th scope="col" className="px-4 py-3">النوع والتخصص</th>
@@ -890,17 +992,37 @@ export function MatterListClient({
                     <th scope="col" className="px-4 py-3 text-center">الإجراءات</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E8F2ED]">
-                  {matters.map((matter) => {
+                <tbody className="divide-y divide-[#E8EDE8]">
+                  {(quickTab === 'pinned' ? matters.filter((m) => pinnedMatterIds.has(m.id)) : matters).map((matter) => {
                     const primaryClient = matter.primaryClientName;
                     const otherClientCount = Math.max(0, matter.clientCount - 1);
+                    const isPinned = pinnedMatterIds.has(matter.id);
 
                     return (
                       <tr
                         key={matter.id}
                         data-testid={`matter-row-${matter.id}`}
-                        className="hover:bg-[#F9FBFC] transition-colors"
+                        className="hover:bg-[#F5F9F6] transition-colors"
                       >
+                        <td className="px-2 py-3 text-center">
+                          <button
+                            type="button"
+                            data-testid={`matter-pin-${matter.id}`}
+                            aria-label={isPinned ? `إلغاء تثبيت ${matter.title}` : `تثبيت ${matter.title}`}
+                            aria-pressed={isPinned}
+                            onClick={() => {
+                              togglePinMatter(matter.id);
+                              showToast(isPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف');
+                            }}
+                            className={`w-9 h-9 rounded-[9px] inline-flex items-center justify-center diwan-pressable ${
+                              isPinned
+                                ? 'text-[#A67124] bg-[#FFF1DA]/70'
+                                : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
+                            }`}
+                          >
+                            <IconStar className="w-4 h-4" filled={isPinned} />
+                          </button>
+                        </td>
                         <td className="px-4 py-3 font-semibold">
                           <bdi dir="ltr" className="font-mono text-xs text-[#15594B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200 inline-block">
                             {matter.fileCode}
@@ -1009,20 +1131,37 @@ export function MatterListClient({
 
           {/* Mobile Card View */}
           <div className="md:hidden space-y-3">
-            {matters.map((matter) => {
+            {(quickTab === 'pinned' ? matters.filter((m) => pinnedMatterIds.has(m.id)) : matters).map((matter) => {
               const primaryClient = matter.primaryClientName;
+              const isPinned = pinnedMatterIds.has(matter.id);
 
               return (
                 <div
                   key={matter.id}
                   data-testid={`matter-card-${matter.id}`}
-                  className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-3"
+                  className="bg-white rounded-[16px] border border-[#DFE6DF] p-4 space-y-3"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0 space-y-1">
-                      <bdi dir="ltr" className="font-mono text-xs text-[#15594B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200 inline-block font-bold">
-                        {matter.fileCode}
-                      </bdi>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          aria-label={isPinned ? `إلغاء تثبيت ${matter.title}` : `تثبيت ${matter.title}`}
+                          aria-pressed={isPinned}
+                          onClick={() => {
+                            togglePinMatter(matter.id);
+                            showToast(isPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف');
+                          }}
+                          className={`w-9 h-9 rounded-[9px] inline-flex items-center justify-center diwan-pressable shrink-0 ${
+                            isPinned ? 'text-[#A67124] bg-[#FFF1DA]/70' : 'text-[#8EA39B] hover:bg-[#F5F6F2]'
+                          }`}
+                        >
+                          <IconStar className="w-4 h-4" filled={isPinned} />
+                        </button>
+                        <bdi dir="ltr" className="font-mono text-xs text-[#15594B] bg-[#F5F6F2] px-2 py-0.5 rounded border border-[#DFE6DF] inline-block font-bold">
+                          {matter.fileCode}
+                        </bdi>
+                      </div>
                       <h2 className="text-base font-bold text-[#182E2A] leading-snug break-words">
                         <Link
                           href={`/matters/${matter.id}`}

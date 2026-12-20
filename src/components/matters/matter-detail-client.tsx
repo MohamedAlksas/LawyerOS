@@ -1,6 +1,27 @@
 'use client';
 
 import { toLocalizedErrorMessage } from '@/lib/localized-error';
+import { formatEgpPiastres } from '@/lib/egp-money';
+import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-date';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { useSlidingIndicator } from '@/components/diwan-motion';
+import { useRegisterQuickAddMatter } from '@/components/quick-add-context';
+import {
+  IconBack,
+  IconBox,
+  IconCalendar,
+  IconChevronLeft,
+  IconDeadline,
+  IconDocument,
+  IconFolder,
+  IconGavel,
+  IconStar,
+  IconTask,
+  IconWallet,
+} from '@/components/stitch-icons';
+import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
+import { HEARING_STATUS_CLASSES, HEARING_STATUS_LABELS } from '@/components/hearings/hearing-ui-types';
+import type { MatterDetailExtrasDTO } from '@/modules/matters';
 
 import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import NextLink from 'next/link';
@@ -74,6 +95,43 @@ interface MatterDetailClientProps {
   documentsError?: string;
   tasksError?: string;
   deadlinesError?: string;
+  initialExtras?: MatterDetailExtrasDTO;
+  extrasError?: string;
+  initialTab?: string;
+}
+
+type MatterDetailTabId =
+  | 'overview'
+  | 'parties'
+  | 'proceedings'
+  | 'hearings'
+  | 'authorizations'
+  | 'tasksDeadlines'
+  | 'finance'
+  | 'summary';
+
+function resolveInitialMatterTab(rawTab: string | undefined, canReadFinance: boolean): MatterDetailTabId {
+  switch (rawTab) {
+    case 'parties':
+      return 'parties';
+    case 'proceedings':
+      return 'proceedings';
+    case 'hearings':
+      return 'hearings';
+    case 'documents':
+    case 'authorizations':
+      return 'authorizations';
+    case 'tasksDeadlines':
+      return 'tasksDeadlines';
+    case 'finance':
+      return canReadFinance ? 'finance' : 'overview';
+    case 'activity':
+    case 'summary':
+      return 'summary';
+    case 'overview':
+    default:
+      return 'overview';
+  }
 }
 
 export function MatterDetailClient({
@@ -94,9 +152,14 @@ export function MatterDetailClient({
   documentsError,
   tasksError,
   deadlinesError,
+  initialExtras,
+  extrasError,
+  initialTab,
 }: MatterDetailClientProps) {
   const router = useRouter();
   const canLeavePage = useCanLeavePage();
+  const { maskMoneyDisplay, pinnedMatterIds, togglePinMatter, recordRecentMatter, showToast } =
+    useDiwanPreferences();
   const [matter, setMatter] = useState<MatterDTO>(initialMatter);
   // U8: router.refresh() supplies a newly confirmed aggregate. Replace the
   // optimistic local copy with it instead of keeping the first server render.
@@ -107,9 +170,33 @@ export function MatterDetailClient({
       setMatter(initialMatter);
     }
   }, [initialMatter]);
-  const [activeTab, setActiveTab] = useState<
-    'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
-  >('parties');
+  const [activeTab, setActiveTab] = useState<MatterDetailTabId>(() =>
+    resolveInitialMatterTab(initialTab, canReadFinance)
+  );
+  const tabUnderlineRef = useSlidingIndicator(activeTab);
+
+  const primaryClientNameForCtx = useMemo(
+    () => (matter.parties || []).find((p) => p.role === 'CLIENT')?.partyName ?? '',
+    [matter.parties]
+  );
+
+  useRegisterQuickAddMatter({
+    matterId: matter.id,
+    matterTitle: matter.title,
+    matterFileCode: matter.fileCode,
+  });
+
+  const recordedVisitIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (recordedVisitIdRef.current === matter.id) return;
+    recordedVisitIdRef.current = matter.id;
+    recordRecentMatter({
+      id: matter.id,
+      title: matter.title,
+      fileCode: matter.fileCode,
+      clientName: primaryClientNameForCtx || 'غير محدد',
+    });
+  }, [matter.id, matter.title, matter.fileCode, primaryClientNameForCtx, recordRecentMatter]);
   const financeInitialOverview = useMemo<FinanceOverviewDTO | null>(() => {
     if (!initialFinanceSummary) return null;
     return {
@@ -156,7 +243,7 @@ export function MatterDetailClient({
       totalAgreements: initialFinanceSummary.agreements.length,
     };
   }, [initialFinanceSummary, matter.id, matter.fileCode, matter.title, matter.status]);
-  const tabRefs = useRef<Partial<Record<'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary', HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<MatterDetailTabId, HTMLButtonElement | null>>>({});
 
   // Party Linking Modal / Form State (C11 guarded async lifecycle)
   const [showAddPartyModal, setShowAddPartyModal] = useState(false);
@@ -370,9 +457,7 @@ export function MatterDetailClient({
     | null
   >(null);
 
-  const switchMatterTab = (
-    nextTab: 'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
-  ): boolean => {
+  const switchMatterTab = (nextTab: MatterDetailTabId): boolean => {
     if (nextTab === activeTab) return true;
     if (
       isAssocSubmitting ||
@@ -390,17 +475,30 @@ export function MatterDetailClient({
       return false;
     }
     setActiveTab(nextTab);
+    if (typeof window !== 'undefined' && window.location.pathname === `/matters/${matter.id}`) {
+      const sp = new URLSearchParams(window.location.search);
+      const urlKey =
+        nextTab === 'authorizations' ? 'documents' : nextTab === 'summary' ? 'activity' : nextTab;
+      if (urlKey === 'overview') sp.delete('tab');
+      else sp.set('tab', urlKey);
+      const qs = sp.toString();
+      window.history.replaceState(
+        window.history.state,
+        '',
+        qs ? `/matters/${matter.id}?${qs}` : `/matters/${matter.id}`
+      );
+    }
     return true;
   };
 
   const handleMatterTabKeyDown = (
     e: React.KeyboardEvent<HTMLButtonElement>,
-    currentTab: 'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
+    currentTab: MatterDetailTabId
   ) => {
-    const tabs = canReadFinance
-      ? (['parties', 'proceedings', 'authorizations', 'tasksDeadlines', 'finance', 'summary'] as const)
-      : (['parties', 'proceedings', 'authorizations', 'tasksDeadlines', 'summary'] as const);
-    const idx = (tabs as readonly string[]).indexOf(currentTab);
+    const tabs: readonly MatterDetailTabId[] = canReadFinance
+      ? ['overview', 'parties', 'proceedings', 'hearings', 'authorizations', 'tasksDeadlines', 'finance', 'summary']
+      : ['overview', 'parties', 'proceedings', 'hearings', 'authorizations', 'tasksDeadlines', 'summary'];
+    const idx = tabs.indexOf(currentTab);
     let nextIdx = -1;
     if (e.key === 'ArrowLeft') nextIdx = (idx + 1) % tabs.length;
     else if (e.key === 'ArrowRight') nextIdx = (idx - 1 + tabs.length) % tabs.length;
@@ -1617,95 +1715,170 @@ export function MatterDetailClient({
   };
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
-      {/* 1. Header & Breadcrumbs */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#E1E5DF]">
-        <div className="space-y-1">
-          <nav aria-label="مسار التنقل" className="text-xs text-[#586B65] flex items-center gap-1.5">
-            <Link href="/matters" className="hover:text-[#15594B] hover:underline">
-              ملفات القضايا
-            </Link>
-            <span aria-hidden="true">/</span>
-            <bdi dir="ltr" className="font-mono text-[#15594B] font-bold">
-              {matter.fileCode}
-            </bdi>
-          </nav>
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-            <h1 className="min-w-0 max-w-full text-2xl font-bold text-[#182E2A] tracking-tight [overflow-wrap:anywhere]">
-              {matter.title}
-            </h1>
-            {isMatterArchived ? (
-              <span
-                data-testid="matter-status-badge"
-                className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-bold border bg-stone-100 text-stone-700 border-stone-300"
-              >
-                مؤرشف
-              </span>
-            ) : (
-              <span
-                data-testid="matter-status-badge"
-                className={`inline-flex items-center px-2.5 py-0.5 rounded text-xs font-bold border ${
-                  MATTER_STATUS_CLASSES[matter.status]
+    <div className="space-y-5 max-w-[1280px] mx-auto">
+      {/* 1. Diwan 2.0 Folder Header Card (390ms unfold reveal) */}
+      <div className="bg-white border border-[#DFE6DF] rounded-[16px] px-6 max-[739px]:px-3.5 py-[18px] max-[739px]:py-3.5 space-y-3.5 diwan-unfold">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1.5 min-w-0 flex-1">
+            <nav aria-label="مسار التنقل" className="text-[0.84rem] text-[#586E68] flex flex-wrap items-center gap-1.5">
+              <Link href="/matters" className="inline-flex items-center gap-1 hover:text-[#15594B] font-medium">
+                <IconBack className="w-3.5 h-3.5" />
+                <span>رجوع</span>
+              </Link>
+              <span aria-hidden="true" className="opacity-45">/</span>
+              <Link href="/matters" className="hover:text-[#15594B] hover:underline">
+                القضايا
+              </Link>
+              <span aria-hidden="true" className="opacity-45">/</span>
+              <bdi dir="ltr" className="font-mono text-[#15594B] font-bold">
+                {matter.fileCode}
+              </bdi>
+            </nav>
+
+            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+              <h1 className="min-w-0 max-w-full text-[1.5rem] max-[739px]:text-[1.24rem] font-bold text-[#162E2A] leading-snug [overflow-wrap:anywhere]">
+                {matter.title}
+              </h1>
+              <button
+                type="button"
+                data-testid="matter-pin-toggle"
+                aria-label={pinnedMatterIds.has(matter.id) ? 'إلغاء تثبيت الملف' : 'تثبيت الملف'}
+                aria-pressed={pinnedMatterIds.has(matter.id)}
+                onClick={() => {
+                  const wasPinned = pinnedMatterIds.has(matter.id);
+                  togglePinMatter(matter.id);
+                  showToast(wasPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف للوصول السريع');
+                }}
+                className={`inline-flex items-center justify-center w-10 h-10 min-w-[40px] min-h-[40px] rounded-[10px] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] ${
+                  pinnedMatterIds.has(matter.id)
+                    ? 'text-[#A67124] bg-[#FFF1DA]/70'
+                    : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
                 }`}
               >
-                {MATTER_STATUS_LABELS[matter.status]}
+                <IconStar className="w-5 h-5" filled={pinnedMatterIds.has(matter.id)} />
+              </button>
+              {isMatterArchived ? (
+                <span
+                  data-testid="matter-status-badge"
+                  className="inline-flex items-center px-2.5 py-0.5 rounded-[7px] text-xs font-bold border bg-stone-100 text-stone-700 border-stone-300"
+                >
+                  مؤرشف
+                </span>
+              ) : (
+                <span
+                  data-testid="matter-status-badge"
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-[7px] text-xs font-bold border ${
+                    MATTER_STATUS_CLASSES[matter.status]
+                  }`}
+                >
+                  {MATTER_STATUS_LABELS[matter.status]}
+                </span>
+              )}
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-[7px] text-xs font-medium bg-[#EFF2EF] text-[#586E68]">
+                {MATTER_KIND_LABELS[matter.kind]}
               </span>
+            </div>
+
+            {clients.length > 0 && (
+              <p className="text-[0.88rem] text-[#586E68]">
+                الموكل: <strong className="text-[#162E2A]">{clients.map((c) => c.partyName).join('، ')}</strong>
+              </p>
             )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!isMatterArchived ? (
+              <>
+                {canWriteClientData && (
+                  <button
+                    type="button"
+                    data-testid="archive-matter-button"
+                    disabled={Boolean(pendingLifecycleOp && pendingLifecycleOp.kind !== 'archiveMatter')}
+                    onClick={openArchiveMatterModal}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold rounded-[10px] border border-amber-300 diwan-pressable min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <span>أرشفة الملف</span>
+                  </button>
+                )}
+                <Link
+                  href={`/reports?reportType=MATTER_SUMMARY&matterId=${encodeURIComponent(matter.id)}`}
+                  data-testid="matter-export-report-link"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white hover:bg-[#E9F3ED] text-[#15594B] text-xs font-bold rounded-[10px] border border-[#15594B]/35 diwan-pressable min-h-[44px]"
+                >
+                  <span>تصدير / طباعة</span>
+                </Link>
+                {canWriteClientData && (
+                  <>
+                    <Link
+                      href={`/matters/${matter.id}/edit`}
+                      data-testid="edit-matter-button"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-xs font-bold rounded-[10px] border border-[#DFE6DF] diwan-pressable min-h-[44px]"
+                    >
+                      <span>تعديل بيانات الملف</span>
+                    </Link>
+                    <Link
+                      href={`/matters/${matter.id}/proceedings/new`}
+                      data-testid="add-proceeding-button"
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold rounded-[10px] diwan-pressable min-h-[44px]"
+                    >
+                      <span>+ إضافة قيد قضائي</span>
+                    </Link>
+                  </>
+                )}
+              </>
+            ) : canWriteClientData ? (
+              <button
+                type="button"
+                data-testid="reopen-matter-button"
+                disabled={Boolean(pendingLifecycleOp && pendingLifecycleOp.kind !== 'reopenMatter')}
+                onClick={openReopenMatterModal}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold rounded-[10px] diwan-pressable min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <span>إعادة فتح الملف</span>
+              </button>
+            ) : null}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {!isMatterArchived ? (
-            <>
-              {canWriteClientData && (
-                <button
-                  type="button"
-                  data-testid="archive-matter-button"
-                  disabled={Boolean(pendingLifecycleOp && pendingLifecycleOp.kind !== 'archiveMatter')}
-                  onClick={openArchiveMatterModal}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold rounded-[9px] border border-amber-300 transition-colors min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <span>أرشفة الملف</span>
-                </button>
-              )}
-              <Link
-                href={`/reports?reportType=MATTER_SUMMARY&matterId=${encodeURIComponent(matter.id)}`}
-                data-testid="matter-export-report-link"
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#15594B]/40 transition-colors min-h-[44px]"
-              >
-                <span>تصدير / طباعة</span>
-              </Link>
-              {canWriteClientData && (
-                <>
-                  <Link
-                    href={`/matters/${matter.id}/edit`}
-                    data-testid="edit-matter-button"
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-xs font-bold rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px]"
-                  >
-                    <span>تعديل بيانات الملف</span>
-                  </Link>
-                  <Link
-                    href={`/matters/${matter.id}/proceedings/new`}
-                    data-testid="add-proceeding-button"
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] transition-colors shadow-xs min-h-[44px]"
-                  >
-                    <span>+ إضافة قيد قضائي</span>
-                  </Link>
-                </>
-              )}
-            </>
-          ) : canWriteClientData ? (
+        {/* Quick Contextual Actions Strip */}
+        {!isMatterArchived && (
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#E9EDE7]">
             <button
               type="button"
-              data-testid="reopen-matter-button"
-              disabled={Boolean(pendingLifecycleOp && pendingLifecycleOp.kind !== 'reopenMatter')}
-              onClick={openReopenMatterModal}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] transition-colors shadow-xs min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
+              onClick={() => switchMatterTab('hearings')}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
             >
-              <span>إعادة فتح الملف</span>
+              <IconGavel className="w-4 h-4 text-[#15594B]" />
+              <span>جلسة</span>
             </button>
-          ) : null}
-        </div>
+            {canReadDocuments && (
+              <Link
+                href={`/documents?upload=1&matterId=${encodeURIComponent(matter.id)}`}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
+              >
+                <IconDocument className="w-4 h-4 text-[#15594B]" />
+                <span>مستند</span>
+              </Link>
+            )}
+            {canReadFinance && (
+              <button
+                type="button"
+                onClick={() => switchMatterTab('finance')}
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
+              >
+                <IconWallet className="w-4 h-4 text-[#15594B]" />
+                <span>دفعة</span>
+              </button>
+            )}
+            <Link
+              href={`/tasks?create=1&matterId=${encodeURIComponent(matter.id)}`}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
+            >
+              <IconTask className="w-4 h-4 text-[#15594B]" />
+              <span>مهمة</span>
+            </Link>
+          </div>
+        )}
       </div>
 
       {/* Unresolved Lifecycle Banner */}
@@ -2068,149 +2241,475 @@ export function MatterDetailClient({
         </div>
       </div>
 
-      {/* 4. Navigation Tabs */}
-      <div className="border-b border-[#E1E5DF]">
-        <div className="flex flex-wrap gap-1 sm:gap-2" aria-label="أقسام ملف القضية" role="tablist">
-          <button
-            ref={(el) => {
-              tabRefs.current.parties = el;
-            }}
-            id="matter-tab-parties"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'parties'}
-            aria-controls={activeTab === 'parties' ? 'matter-tabpanel-parties' : undefined}
-            tabIndex={activeTab === 'parties' ? 0 : -1}
-            data-testid="tab-parties"
-            onClick={() => switchMatterTab('parties')}
-            onKeyDown={(e) => handleMatterTabKeyDown(e, 'parties')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 ${
-              activeTab === 'parties'
-                ? 'border-[#15594B] text-[#15594B]'
-                : 'border-transparent text-[#586B65] hover:text-[#182E2A] hover:border-gray-300'
-            }`}
-          >
-            الأطراف والصفات ({parties.length})
-          </button>
-
-          <button
-            ref={(el) => {
-              tabRefs.current.proceedings = el;
-            }}
-            id="matter-tab-proceedings"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'proceedings'}
-            aria-controls={activeTab === 'proceedings' ? 'matter-tabpanel-proceedings' : undefined}
-            tabIndex={activeTab === 'proceedings' ? 0 : -1}
-            data-testid="tab-proceedings"
-            onClick={() => switchMatterTab('proceedings')}
-            onKeyDown={(e) => handleMatterTabKeyDown(e, 'proceedings')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 ${
-              activeTab === 'proceedings'
-                ? 'border-[#15594B] text-[#15594B]'
-                : 'border-transparent text-[#586B65] hover:text-[#182E2A] hover:border-gray-300'
-            }`}
-          >
-            القيود والدعاوى القضائية ({proceedings.length})
-          </button>
-
-          <button
-            ref={(el) => {
-              tabRefs.current.authorizations = el;
-            }}
-            id="matter-tab-authorizations"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'authorizations'}
-            aria-controls={activeTab === 'authorizations' ? 'matter-tabpanel-authorizations' : undefined}
-            tabIndex={activeTab === 'authorizations' ? 0 : -1}
-            data-testid="tab-authorizations"
-            onClick={() => switchMatterTab('authorizations')}
-            onKeyDown={(e) => handleMatterTabKeyDown(e, 'authorizations')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 ${
-              activeTab === 'authorizations'
-                ? 'border-[#15594B] text-[#15594B]'
-                : 'border-transparent text-[#586B65] hover:text-[#182E2A] hover:border-gray-300'
-            }`}
-          >
-            سندات الوكالة والتوكيلات ({authorizations.length})
-          </button>
-
-          <button
-            ref={(el) => {
-              tabRefs.current.tasksDeadlines = el;
-            }}
-            id="matter-tab-tasksDeadlines"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'tasksDeadlines'}
-            aria-controls={activeTab === 'tasksDeadlines' ? 'matter-tabpanel-tasksDeadlines' : undefined}
-            tabIndex={activeTab === 'tasksDeadlines' ? 0 : -1}
-            data-testid="tab-tasks-deadlines"
-            onClick={() => switchMatterTab('tasksDeadlines')}
-            onKeyDown={(e) => handleMatterTabKeyDown(e, 'tasksDeadlines')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 ${
-              activeTab === 'tasksDeadlines'
-                ? 'border-[#15594B] text-[#15594B]'
-                : 'border-transparent text-[#586B65] hover:text-[#182E2A] hover:border-gray-300'
-            }`}
-          >
-            المهام والمواعيد (
-            {tasksError || deadlinesError
-              ? '—'
-              : (initialTasksMeta?.counts.all ?? initialTasks.length) +
-                (initialDeadlinesMeta?.counts.all ?? initialDeadlines.length)}
-            )
-          </button>
-
-          {canReadFinance && (
-            <button
-              ref={(el) => {
-                tabRefs.current.finance = el;
-              }}
-              id="matter-tab-finance"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'finance'}
-              aria-controls={activeTab === 'finance' ? 'matter-tabpanel-finance' : undefined}
-              tabIndex={activeTab === 'finance' ? 0 : -1}
-              data-testid="tab-finance"
-              onClick={() => switchMatterTab('finance')}
-              onKeyDown={(e) => handleMatterTabKeyDown(e, 'finance')}
-              className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 ${
-                activeTab === 'finance'
-                  ? 'border-[#15594B] text-[#15594B]'
-                  : 'border-transparent text-[#586B65] hover:text-[#182E2A] hover:border-gray-300'
-              }`}
+      {/* 4. Diwan 2.0 Navigation Tabs (8 tabs, select on <=739px, sliding underline on >=740px) */}
+      <div>
+        <div className="min-[740px]:hidden mb-3">
+          <label className="flex items-center gap-2.5 text-[0.9rem] font-semibold text-[#162E2A]">
+            <span className="shrink-0">أقسام الملف</span>
+            <select
+              aria-label="أقسام ملف القضية"
+              data-testid="matter-tab-select"
+              value={activeTab}
+              onChange={(e) => switchMatterTab(e.target.value as MatterDetailTabId)}
+              className="flex-1 min-h-[45px] rounded-[9px] border border-[#B6C7BF] bg-white px-3 text-[#15594B] font-bold"
             >
-              الحسابات
-            </button>
-          )}
+              <option value="overview">نظرة عامة</option>
+              <option value="parties">الأطراف ({parties.length})</option>
+              <option value="proceedings">القيود القضائية ({proceedings.length})</option>
+              <option value="hearings">الجلسات والقرارات ({initialExtras?.hearings.length ?? 0})</option>
+              <option value="authorizations">المستندات والتوكيلات ({(initialDocuments?.length ?? 0) + authorizations.length})</option>
+              <option value="tasksDeadlines">
+                المهام والمواعيد ({tasksError || deadlinesError ? '—' : (initialTasksMeta?.counts.all ?? initialTasks.length) + (initialDeadlinesMeta?.counts.all ?? initialDeadlines.length)})
+              </option>
+              {canReadFinance && <option value="finance">الحسابات</option>}
+              <option value="summary">سجل النشاط</option>
+            </select>
+          </label>
+        </div>
 
-          <button
-            ref={(el) => {
-              tabRefs.current.summary = el;
-            }}
-            id="matter-tab-summary"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'summary'}
-            aria-controls={activeTab === 'summary' ? 'matter-tabpanel-summary' : undefined}
-            tabIndex={activeTab === 'summary' ? 0 : -1}
-            data-testid="tab-summary"
-            onClick={() => switchMatterTab('summary')}
-            onKeyDown={(e) => handleMatterTabKeyDown(e, 'summary')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 ${
-              activeTab === 'summary'
-                ? 'border-[#15594B] text-[#15594B]'
-                : 'border-transparent text-[#586B65] hover:text-[#182E2A] hover:border-gray-300'
-            }`}
-          >
-            الملخص والملاحظات
-          </button>
+        <div className="hidden min-[740px]:block border-b border-[#D6DFD8]">
+          <div className="flex items-center gap-1 min-[1031px]:gap-2 overflow-x-auto" aria-label="أقسام ملف القضية" role="tablist">
+            {(
+              [
+                { id: 'overview', domId: 'matter-tab-overview', testId: 'tab-overview', label: 'نظرة عامة' },
+                { id: 'parties', domId: 'matter-tab-parties', testId: 'tab-parties', label: `الأطراف (${parties.length})` },
+                { id: 'proceedings', domId: 'matter-tab-proceedings', testId: 'tab-proceedings', label: `القيود القضائية (${proceedings.length})` },
+                { id: 'hearings', domId: 'matter-tab-hearings', testId: 'tab-hearings', label: `الجلسات والقرارات (${initialExtras?.hearings.length ?? 0})` },
+                {
+                  id: 'authorizations',
+                  domId: 'matter-tab-authorizations',
+                  testId: 'tab-authorizations',
+                  label: `المستندات والتوكيلات (${(initialDocuments?.length ?? 0) + authorizations.length})`,
+                },
+                {
+                  id: 'tasksDeadlines',
+                  domId: 'matter-tab-tasksDeadlines',
+                  testId: 'tab-tasks-deadlines',
+                  label: `المهام والمواعيد (${
+                    tasksError || deadlinesError
+                      ? '—'
+                      : (initialTasksMeta?.counts.all ?? initialTasks.length) +
+                        (initialDeadlinesMeta?.counts.all ?? initialDeadlines.length)
+                  })`,
+                },
+                ...(canReadFinance
+                  ? [{ id: 'finance' as const, domId: 'matter-tab-finance', testId: 'tab-finance', label: 'الحسابات' }]
+                  : []),
+                { id: 'summary', domId: 'matter-tab-summary', testId: 'tab-summary', label: 'سجل النشاط' },
+              ] as const
+            ).map((tab) => {
+              const isSelected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
+                  }}
+                  id={tab.domId}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  aria-controls={isSelected ? `matter-tabpanel-${tab.id}` : undefined}
+                  tabIndex={isSelected ? 0 : -1}
+                  data-testid={tab.testId}
+                  onClick={() => switchMatterTab(tab.id)}
+                  onKeyDown={(e) => handleMatterTabKeyDown(e, tab.id)}
+                  className={`relative flex-none whitespace-nowrap py-2.5 px-2.5 text-[0.88rem] min-h-[44px] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-1 ${
+                    isSelected
+                      ? 'text-[#15594B] font-bold'
+                      : 'text-[#586E68] hover:text-[#15594B] font-medium'
+                  }`}
+                >
+                  {tab.label}
+                  {isSelected && (
+                    <span
+                      ref={tabUnderlineRef}
+                      aria-hidden="true"
+                      className="absolute bottom-0 inset-x-0 h-[3px] rounded-[2px] bg-[#15594B]"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
+
+      {/* Tab 0: Overview (Diwan 2.0 Default 2-column Layout) */}
+      {activeTab === 'overview' && (() => {
+        const allHearings = initialExtras?.hearings ?? [];
+        const upcomingHearing = allHearings.find((h) => h.status === 'SCHEDULED') ?? null;
+        const lastDecisionHearing = allHearings.find((h) => Boolean(h.latestResultSummary)) ?? null;
+        const openDeadlines = initialDeadlines.filter(
+          (d) => d.status === 'DRAFT' || d.status === 'CONFIRMED'
+        );
+        const latestDocs = (initialDocuments ?? []).slice(0, 3);
+        const latestActivity = (initialExtras?.activity ?? []).slice(0, 3);
+        const financeLines = initialFinanceSummary
+          ? [
+              { label: 'الأتعاب المتفق عليها', value: formatEgpPiastres(initialFinanceSummary.feesChargedPiastres) },
+              { label: 'المحصّل من الأتعاب', value: formatEgpPiastres(initialFinanceSummary.feesCollectedPiastres) },
+              { label: 'الأتعاب المتبقية', value: formatEgpPiastres(initialFinanceSummary.feesDuePiastres) },
+              { label: 'مصروفات القضايا المستردة', value: formatEgpPiastres(initialFinanceSummary.expensesDuePiastres) },
+              { label: 'أمانات الموكلين المتاحة', value: formatEgpPiastres(initialFinanceSummary.advanceAvailablePiastres) },
+            ]
+          : [];
+
+        return (
+          <div
+            id="matter-tabpanel-overview"
+            role="tabpanel"
+            aria-labelledby="matter-tab-overview"
+            data-testid="matter-overview-panel"
+            className="grid grid-cols-1 min-[740px]:grid-cols-[minmax(0,1.45fr)_minmax(290px,1fr)] min-[1031px]:grid-cols-[minmax(0,1.94fr)_minmax(315px,1fr)] gap-4 min-[1031px]:gap-5 items-start diwan-appear"
+          >
+            <div className="space-y-[18px] min-w-0">
+              {/* Case Summary Panel */}
+              <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-3">
+                <div className="min-h-[54px] flex items-center justify-between border-b border-[#E9EDE7]">
+                  <h2 className="text-[1.08rem] font-bold text-[#162E2A]">ملخص القضية</h2>
+                </div>
+                <div className="divide-y divide-[#E8EDE8] text-[0.92rem]">
+                  <div className="flex items-center justify-between gap-3 py-3">
+                    <span className="text-[#586E68] inline-flex items-center gap-1.5">
+                      <IconBox className="w-4 h-4 text-[#15594B]" />
+                      <span>مكان الحفظ الورقي</span>
+                    </span>
+                    <strong className="text-[#162E2A]">{matter.paperLocationName || 'غير محدد'}</strong>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 py-3">
+                    <span className="text-[#586E68]">الموكل</span>
+                    <strong className="text-[#162E2A] text-end">{clients.map((c) => c.partyName).join('، ') || 'غير مرتبط'}</strong>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 py-3">
+                    <span className="text-[#586E68]">الخصم</span>
+                    <strong className="text-[#162E2A] text-end">{opponents.map((o) => o.partyName).join('، ') || 'غير مسجّل'}</strong>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 py-3">
+                    <span className="text-[#586E68] shrink-0">آخر قرار مسجّل</span>
+                    <strong className="text-[#162E2A] text-end [overflow-wrap:anywhere]">
+                      {lastDecisionHearing?.latestResultSummary || 'لا يوجد قرار مسجّل بعد'}
+                    </strong>
+                  </div>
+                  {upcomingHearing?.purpose && (
+                    <div className="flex items-start justify-between gap-3 py-3">
+                      <span className="text-[#586E68] shrink-0">المطلوب القادم</span>
+                      <strong className="text-[#895613] text-end [overflow-wrap:anywhere]">
+                        {upcomingHearing.purpose}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Next Upcoming Hearing */}
+              <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-4">
+                <div className="min-h-[54px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+                  <h2 className="text-[1.08rem] font-bold text-[#162E2A] flex items-center gap-2">
+                    <IconGavel className="w-[18px] h-[18px] text-[#15594B]" />
+                    <span>الجلسة القادمة</span>
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => switchMatterTab('hearings')}
+                    className="inline-flex items-center gap-1 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[40px]"
+                  >
+                    <span>كل الجلسات</span>
+                    <IconChevronLeft className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {extrasError ? (
+                  <p className="py-5 text-sm text-[#A83828]">{extrasError}</p>
+                ) : !upcomingHearing ? (
+                  <p className="py-5 text-sm text-[#586E68]">لا توجد جلسة مجدولة قادمة لهذا الملف حالياً.</p>
+                ) : (
+                  <div className="pt-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`text-[0.84rem] font-bold px-2.5 py-1 rounded-[8px] ${upcomingHearing.hearingTime ? 'bg-[#E9F3ED] text-[#15594B]' : 'bg-[#FFF1DA] text-[#895613]'}`}>
+                        {upcomingHearing.hearingTime ? renderArabicTimeLabel(upcomingHearing.timeLabel) : 'بدون ساعة'}
+                      </span>
+                      <span className="text-[0.9rem] font-semibold text-[#162E2A]">
+                        {formatCairoDateArabic(upcomingHearing.hearingDate)}
+                      </span>
+                      <span className="text-xs px-2 py-0.5 rounded-[7px] bg-[#EFF2EF] text-[#586E68]">
+                        {PROCEEDING_INSTANCE_LABELS[upcomingHearing.instance]}
+                      </span>
+                    </div>
+                    <div className="text-[0.9rem] text-[#586E68]">
+                      <strong className="text-[#162E2A]">{upcomingHearing.courtName}</strong>
+                      {upcomingHearing.circuit ? ` • ${upcomingHearing.circuit}` : ''} —{' '}
+                      <bdi dir="ltr" className="font-mono">{upcomingHearing.proceedingLabel}</bdi>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Link
+                        href={`/hearings/${upcomingHearing.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}`)}`}
+                        className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-bold diwan-pressable"
+                      >
+                        <IconGavel className="w-4 h-4" />
+                        <span>تسجيل النتيجة</span>
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => switchMatterTab('hearings')}
+                        className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold diwan-pressable"
+                      >
+                        <span>تفاصيل الجلسات</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Latest Linked Documents */}
+              <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-3">
+                <div className="min-h-[54px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+                  <h2 className="text-[1.08rem] font-bold text-[#162E2A] flex items-center gap-2">
+                    <IconDocument className="w-[18px] h-[18px] text-[#15594B]" />
+                    <span>آخر المستندات</span>
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => switchMatterTab('authorizations')}
+                    className="inline-flex items-center gap-1 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[40px]"
+                  >
+                    <span>كل المستندات والتوكيلات</span>
+                    <IconChevronLeft className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {!canReadDocuments ? (
+                  <p className="py-5 text-sm text-[#586E68]">ليس لديك صلاحية استعراض المستندات.</p>
+                ) : documentsError ? (
+                  <p className="py-5 text-sm text-[#A83828]">{documentsError}</p>
+                ) : latestDocs.length === 0 ? (
+                  <p className="py-5 text-sm text-[#586E68]">لا توجد مستندات مرتبطة بهذا الملف بعد.</p>
+                ) : (
+                  <div className="divide-y divide-[#E8EDE8]">
+                    {latestDocs.map((doc) => (
+                      <Link
+                        key={doc.id}
+                        href={`/documents/${doc.id}`}
+                        className="flex items-center justify-between gap-3 py-3 hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[0.92rem] font-semibold text-[#162E2A] truncate">{doc.title}</div>
+                          <div className="text-[0.8rem] text-[#586E68]">{doc.scanStatusLabel}</div>
+                        </div>
+                        <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+
+            <div className="space-y-[18px] min-w-0">
+              {/* Legal Deadlines Summary */}
+              <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-3">
+                <div className="min-h-[54px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+                  <h2 className="text-[1.08rem] font-bold text-[#162E2A] flex items-center gap-2">
+                    <IconDeadline className="w-[18px] h-[18px] text-[#895613]" />
+                    <span>المواعيد القانونية</span>
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => switchMatterTab('tasksDeadlines')}
+                    className="text-[0.84rem] font-semibold text-[#15594B] hover:underline min-h-[40px]"
+                  >
+                    + إضافة
+                  </button>
+                </div>
+
+                {deadlinesError ? (
+                  <p className="py-5 text-sm text-[#A83828]">{deadlinesError}</p>
+                ) : openDeadlines.length === 0 ? (
+                  <p className="py-5 text-sm text-[#586E68]">لا توجد مواعيد قانونية مفتوحة حالياً.</p>
+                ) : (
+                  <div className="divide-y divide-[#E8EDE8]">
+                    {openDeadlines.slice(0, 4).map((d) => (
+                      <div key={d.id} className="py-3 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[0.9rem] font-semibold text-[#162E2A] [overflow-wrap:anywhere]">{d.title}</span>
+                          <span className={`text-[0.76rem] px-2 py-0.5 rounded-[7px] shrink-0 ${d.status === 'DRAFT' ? 'bg-[#FFF1DA] text-[#895613]' : d.isOverdue ? 'bg-[#FCECE8] text-[#A83828]' : 'bg-[#E9F3ED] text-[#15594B]'}`}>
+                            {d.status === 'DRAFT' ? 'مسودة' : d.isOverdue ? 'متأخر' : 'مؤكد'}
+                          </span>
+                        </div>
+                        {d.dueDate && (
+                          <div className="text-[0.8rem] text-[#586E68]">{formatCairoDateArabic(d.dueDate)}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Matter Finance Summary (5 strictly separate buckets) */}
+              {canReadFinance && (
+                <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-3">
+                  <div className="min-h-[54px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+                    <h2 className="text-[1.08rem] font-bold text-[#162E2A] flex items-center gap-2">
+                      <IconWallet className="w-[18px] h-[18px] text-[#15594B]" />
+                      <span>الحساب</span>
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => switchMatterTab('finance')}
+                      className="inline-flex items-center gap-1 text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[40px]"
+                    >
+                      <span>التفاصيل</span>
+                      <IconChevronLeft className="w-4 h-4" />
+                    </button>
+                  </div>
+                  {financeError ? (
+                    <p className="py-5 text-sm text-[#A83828]">{financeError}</p>
+                  ) : financeLines.length === 0 ? (
+                    <p className="py-5 text-sm text-[#586E68]">لا توجد بيانات مالية مسجّلة لهذا الملف بعد.</p>
+                  ) : (
+                    <div className="divide-y divide-[#E8EDE8]">
+                      {financeLines.map((line) => (
+                        <div key={line.label} className="flex items-center justify-between gap-2 py-2.5 text-[0.89rem]">
+                          <span className="text-[#586E68]">{line.label}</span>
+                          <strong className="font-bold text-[#162E2A] tabular-nums" dir="auto">
+                            {maskMoneyDisplay(line.value)}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Activity Snapshot */}
+              <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-3">
+                <div className="min-h-[54px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+                  <h2 className="text-[1.08rem] font-bold text-[#162E2A]">سجل النشاط</h2>
+                  <button
+                    type="button"
+                    onClick={() => switchMatterTab('summary')}
+                    className="inline-flex items-center gap-1 text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[40px]"
+                  >
+                    <span>الكل</span>
+                    <IconChevronLeft className="w-4 h-4" />
+                  </button>
+                </div>
+                {latestActivity.length === 0 ? (
+                  <p className="py-5 text-sm text-[#586E68]">لا توجد نشاطات حديثة مسجّلة.</p>
+                ) : (
+                  <div className="divide-y divide-[#E8EDE8]">
+                    {latestActivity.map((act) => (
+                      <div key={act.id} className="py-2.5">
+                        <div className="text-[0.88rem] font-medium text-[#162E2A]">{act.label}</div>
+                        <div className="text-[0.78rem] text-[#586E68]">
+                          {act.actorName ? `${act.actorName} • ` : ''}
+                          {formatCairoInstantArabic(act.createdAtIso)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Tab: Hearings & Decisions */}
+      {activeTab === 'hearings' && (
+        <div
+          id="matter-tabpanel-hearings"
+          role="tabpanel"
+          aria-labelledby="matter-tab-hearings"
+          data-testid="matter-hearings-panel"
+          className="space-y-4 diwan-appear"
+        >
+          <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[1.08rem] font-bold text-[#162E2A]">الجلسات والقرارات</h2>
+              <p className="text-[0.84rem] text-[#586E68]">
+                معروضة وفق كل درجة تقاضٍ وقيد قضائي مستقل بدون دمج السجلات.
+              </p>
+            </div>
+            {!isMatterArchived && proceedings.length > 0 && (
+              <Link
+                href={`/matters/${matter.id}/proceedings/${proceedings[0].id}/hearings/new`}
+                className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold diwan-pressable"
+              >
+                <IconCalendar className="w-4 h-4" />
+                <span>جدولة جلسة</span>
+              </Link>
+            )}
+          </div>
+
+          {extrasError ? (
+            <div role="alert" className="p-4 rounded-[12px] bg-[#FCECE8] text-[#A83828] text-sm font-medium">
+              {extrasError}
+            </div>
+          ) : !initialExtras || initialExtras.hearings.length === 0 ? (
+            <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-8 text-center text-sm text-[#586E68]">
+              لا توجد جلسات مسجّلة لهذا الملف حتى الآن.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {initialExtras.hearings.map((h) => (
+                <article
+                  key={h.id}
+                  data-testid={`matter-hearing-card-${h.id}`}
+                  className="bg-white border border-[#DFE6DF] rounded-[16px] p-4 sm:p-5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`text-xs font-bold px-2.5 py-1 rounded-[8px] ${h.hearingTime ? 'bg-[#E9F3ED] text-[#15594B]' : 'bg-[#FFF1DA] text-[#895613]'}`}>
+                        {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : 'بدون ساعة'}
+                      </span>
+                      <span className="text-sm font-bold text-[#162E2A]">
+                        {formatCairoDateArabic(h.hearingDate)}
+                      </span>
+                      <span className={`text-xs font-semibold px-2 py-0.5 rounded-[7px] ${HEARING_STATUS_CLASSES[h.status]}`}>
+                        {HEARING_STATUS_LABELS[h.status]}
+                      </span>
+                      <span className="text-xs px-2 py-0.5 rounded-[7px] bg-[#EFF2EF] text-[#586E68]">
+                        {PROCEEDING_INSTANCE_LABELS[h.instance]}
+                      </span>
+                    </div>
+                    <bdi dir="ltr" className="text-xs font-mono font-semibold text-[#15594B]">
+                      {h.proceedingLabel}
+                    </bdi>
+                  </div>
+
+                  <div className="text-[0.88rem] text-[#586E68]">
+                    {h.courtName}{h.circuit ? ` • ${h.circuit}` : ''}
+                    {h.purpose ? ` • المطلوب: ${h.purpose}` : ''}
+                  </div>
+
+                  {h.latestResultSummary && (
+                    <div className="text-[0.88rem] bg-[#F5F6F2] border border-[#DFE6DF] rounded-[10px] px-3 py-2 text-[#162E2A]">
+                      <strong className="text-[#586E68]">القرار:</strong> {h.latestResultSummary}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Link
+                      href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}?tab=hearings`)}`}
+                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] bg-[#E9F3ED] hover:bg-[#D5EBDF] text-[#145C4A] text-xs font-bold diwan-pressable"
+                    >
+                      <IconGavel className="w-3.5 h-3.5" />
+                      <span>تسجيل / تحديث النتيجة</span>
+                    </Link>
+                    <Link
+                      href={`/matters/${matter.id}/proceedings/${h.proceedingId}/hearings/${h.id}`}
+                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] border border-[#DFE6DF] bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-xs font-semibold diwan-pressable"
+                    >
+                      <IconFolder className="w-3.5 h-3.5 text-[#15594B]" />
+                      <span>تفاصيل الجلسة</span>
+                    </Link>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Tab 1: Parties Section */}
       {activeTab === 'parties' && (
@@ -2990,6 +3489,47 @@ export function MatterDetailClient({
               ))}
             </div>
           )}
+
+          {/* Linked Documents Section inside Documents & Authorizations tab */}
+          <div className="pt-6 border-t border-[#DFE6DF] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-[#162E2A]">المستندات المرتبطة بالملف</h3>
+              {canReadDocuments && !isMatterArchived && (
+                <Link
+                  href={`/documents?upload=1&matterId=${encodeURIComponent(matter.id)}`}
+                  className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold diwan-pressable"
+                >
+                  <IconDocument className="w-4 h-4" />
+                  <span>رفع مستند للملف</span>
+                </Link>
+              )}
+            </div>
+            {!canReadDocuments ? (
+              <p className="text-sm text-[#586E68]">ليس لديك صلاحية استعراض مستندات الملف.</p>
+            ) : documentsError ? (
+              <p role="alert" className="text-sm text-[#A83828]">{documentsError}</p>
+            ) : !initialDocuments || initialDocuments.length === 0 ? (
+              <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-6 text-center text-sm text-[#586E68]">
+                لا توجد مستندات مرتبطة بهذا الملف حتى الآن.
+              </div>
+            ) : (
+              <div className="bg-white border border-[#DFE6DF] rounded-[16px] divide-y divide-[#E8EDE8]">
+                {initialDocuments.map((doc) => (
+                  <Link
+                    key={doc.id}
+                    href={`/documents/${doc.id}`}
+                    className="flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-[#F5F9F6] transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold text-[#162E2A] truncate">{doc.title}</div>
+                      <div className="text-xs text-[#586E68]">{doc.scanStatusLabel}</div>
+                    </div>
+                    <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -3072,9 +3612,36 @@ export function MatterDetailClient({
         </div>
       )}
 
-      {/* Tab 5: Summary & Notes */}
+      {/* Tab 5: Activity Log + Summary & Notes */}
       {activeTab === 'summary' && (
-        <div id="matter-tabpanel-summary" aria-labelledby="matter-tab-summary" className="bg-white rounded-[9px] border border-[#E1E5DF] p-6 space-y-6 shadow-xs" role="tabpanel">
+        <div id="matter-tabpanel-summary" aria-labelledby="matter-tab-summary" className="space-y-5 diwan-appear" role="tabpanel">
+          <div className="bg-white rounded-[16px] border border-[#DFE6DF] p-5 space-y-3">
+            <h2 className="text-[1.08rem] font-bold text-[#162E2A] pb-2 border-b border-[#E9EDE7]">
+              سجل النشاط على الملف
+            </h2>
+            {extrasError ? (
+              <p role="alert" className="text-sm text-[#A83828]">{extrasError}</p>
+            ) : !initialExtras || initialExtras.activity.length === 0 ? (
+              <p className="text-sm text-[#586E68]">لا توجد نشاطات مسجّلة على هذا الملف بعد.</p>
+            ) : (
+              <div className="divide-y divide-[#E8EDE8]">
+                {initialExtras.activity.map((act) => (
+                  <div key={act.id} className="flex items-start gap-2.5 py-3">
+                    <span className="w-2 h-2 rounded-full bg-[#3EA585] shrink-0 mt-2" aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[0.92rem] font-medium text-[#162E2A]">{act.label}</div>
+                      <div className="text-[0.8rem] text-[#586E68]">
+                        {act.actorName ? `${act.actorName} • ` : ''}
+                        {formatCairoInstantArabic(act.createdAtIso)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white rounded-[16px] border border-[#DFE6DF] p-6 space-y-6">
           <div>
             <h2 className="text-sm font-bold text-[#182E2A] mb-2 pb-1 border-b border-[#E8F2ED]">
               ملخص وقائع وموضوع الملف
@@ -3112,6 +3679,7 @@ export function MatterDetailClient({
                 </ol>
               </details>
             )}
+          </div>
           </div>
         </div>
       )}

@@ -17,6 +17,7 @@ import type { SelectableMatterOptionDTO } from '@/modules/productivity/productiv
 import { readParam } from '@/lib/search-params';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { DeadlinesView } from '@/components/deadlines/deadlines-view';
+import { AgendaNavTabs } from '@/components/productivity/agenda-nav-tabs';
 
 export const metadata = {
   title: 'المواعيد القانونية — LawOffice OS',
@@ -123,6 +124,7 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
 
   return (
     <div className="max-w-5xl mx-auto">
+      <AgendaNavTabs activeTab="deadlines" />
       <DeadlinesView
         key={`${actor.id}:${reviewId ?? ''}`}
         actorId={actor.id}

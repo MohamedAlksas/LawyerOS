@@ -24,6 +24,7 @@ import {
   getCairoTodayDateString,
 } from '@/lib/cairo-date';
 import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
 import {
   isAuthErrorResponse,
   isUncertainMutationOutcome,
@@ -112,6 +113,14 @@ function formatPiastresToInputEgp(piastresStr: string): string {
 }
 
 function EgpAmount({ piastres }: { piastres: bigint | string }) {
+  const { privacyMode, maskMoneyDisplay } = useDiwanPreferences();
+  if (privacyMode) {
+    return (
+      <span className="whitespace-nowrap" data-privacy-masked="true">
+        {maskMoneyDisplay('')}
+      </span>
+    );
+  }
   return (
     <span className="whitespace-nowrap">
       <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi> <span>ج.م.</span>
@@ -1566,8 +1575,18 @@ export function FinanceWorkspace({
     void refreshOverview(selectedMatterId, null, 1, null, '', false);
   };
 
+  const { privacyMode } = useDiwanPreferences();
   return (
     <div className="space-y-6" data-testid="finance-workspace">
+      {privacyMode && (
+        <div
+          role="status"
+          data-testid="finance-privacy-warning"
+          className="rounded-[12px] border border-[#EFCE89] bg-[#FFF1DA]/70 px-4 py-2.5 text-sm font-medium text-[#895613] print:hidden"
+        >
+          وضع إخفاء المبالغ مفعّل بصرياً على الشاشة فقط. عند طباعة أو تصدير كشف حساب، ستظهر الأرقام الفعلية المصرح لك بها.
+        </div>
+      )}
       {/* Scope Filter Bar */}
       {!lockedMatterId && (
         <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
