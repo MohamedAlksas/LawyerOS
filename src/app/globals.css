@@ -342,7 +342,7 @@
   }
 
   .diwan-arrive {
-    animation: diwanArrive 280ms var(--ease) both;
+    animation: diwanArrive 280ms var(--ease) backwards;
   }
 
   .diwan-slide-next {

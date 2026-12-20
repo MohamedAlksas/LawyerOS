@@ -574,7 +574,7 @@ export function MatterListClient({
             <button
               type="submit"
               data-testid="matters-search-submit"
-              className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-medium rounded-[9px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 min-h-[44px]"
+              className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-medium rounded-[9px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 min-h-[45px]"
             >
               بحث
             </button>

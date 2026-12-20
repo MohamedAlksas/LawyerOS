@@ -455,3 +455,6 @@ Full baseline matrix frozen at `D:/Lawyer/work/diwan2-evidence/baseline-b8fd26b/
   - `t07-search-archiving.spec.ts` (`verifies frozen operation retry`): **1/1 passed** (`T07_EXIT=0`)
   - `t12-document-versions.spec.ts` (`T12-TC-07`): **3/3 passed** (`T12_EXIT=0`)
   - Production build (`.next`) verified cleanly before running `t05`/`V03`/`t06`/`t07`/`t12` (no `src/` edits after build).
+- **CI Push #2 (`6479133294878463661351c918ed61491f1c11dc`)**: **13/15 PASS** (including `E2E (t03-t05)`, `E2E (t12-t14)`, all `34/34` `t06`, all `10/10` `t08`). Single failure: `[mobile-390] tests/e2e/t07-search-archiving.spec.ts:783`, where `matters-search-submit` measured `43.999969482421875px` (`44 - 2^-15`, IEEE-754 float32 rounding under `diwanArrive`'s lingering `transform: translateY(0)` compositor layer).
+  - Fix: changed `.diwan-arrive` in `src/app/globals.css` from `both` to `backwards` (drops the settled compositor transform layer after 280ms) and changed `matters-search-submit` in `src/components/matters/matter-list-client.tsx` from `min-h-[44px]` to `min-h-[45px]`.
+  - Local re-verification: `git diff --check` (`0`), `lint` (`0` errors, `4` baseline warnings), `typecheck` (`0`), `build` (`0`, `40/40` routes), `t07` `mobile-390` RTL/reflow (**1/1 passed**, exit `0`), `t06` `mobile-390` `V03` (**1/1 passed**, exit `0`).
