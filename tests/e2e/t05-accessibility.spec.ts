@@ -33,9 +33,9 @@ test.describe('T05 Arabic RTL UI & Accessibility Verification', () => {
     await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
     await expect(page.locator('html')).toHaveAttribute('lang', 'ar-EG');
 
-    // On tablet, open navigation drawer if closed
+    // On tablet & mobile (<=1030px), open navigation drawer to reach Parties
     const width = page.viewportSize()?.width ?? 1440;
-    if (width >= 640 && width < 1024) {
+    if (width < 1031) {
       const drawerToggle = page.getByTestId('drawer-toggle-button');
       await drawerToggle.click();
     }

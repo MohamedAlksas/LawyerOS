@@ -231,7 +231,8 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     await page.goto(`/matters/${matter.id}`);
     await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}$`));
 
-    // 4. Try unlinking the only client (confirmed via ConfirmModal)
+    // 4. Switch to Parties tab and try unlinking the only client (confirmed via ConfirmModal)
+    await page.getByTestId('tab-parties').click();
     const unlinkBtn = page.locator('[data-testid^="unlink-party-"]').first();
     await expect(unlinkBtn).toBeVisible();
     await unlinkBtn.click();
@@ -243,7 +244,9 @@ test.describe('T06 Matters Failure UX & Invariant Enforcements @matters', () => 
     await expect(errorBanner).toContainText('لا يمكن إلغاء أو تغيير صفة الموكل الأخير في ملف نشط');
 
     // Verify client is still in the list (not removed)
-    await expect(page.getByText(`سعيد عبد الحليم الوحيد ${suffix}`)).toBeVisible();
+    await expect(
+      page.locator('#matter-tabpanel-parties').getByRole('link', { name: `سعيد عبد الحليم الوحيد ${suffix}` })
+    ).toBeVisible();
   });
 
   test('handles proceeding concurrency conflict, preserves in-memory entries, and recovers on retry @matters', async ({

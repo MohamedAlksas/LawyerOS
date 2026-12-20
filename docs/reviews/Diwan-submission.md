@@ -434,3 +434,24 @@ Full baseline matrix frozen at `D:/Lawyer/work/diwan2-evidence/baseline-b8fd26b/
 - **L1 internal `userId` join**: Retained strictly inside `matter-detail-read-service.ts` to resolve `actorName`; `userId` is never emitted in DTOs.
 - **Rollback**: Revert commits `5817e94..HEAD` on `feature/diwan-ui` (zero Prisma schema migrations, zero storage format changes, zero dependency changes).
 - **Explicit `NOT RUN` limits**: Real screen readers (`NVDA`/`JAWS`/`VoiceOver`), physical mobile/tablet touch devices, native browser pinch zoom, Windows High Contrast/forced-colors, physical A4 printing/paper pagination, frame-by-frame manual review of `.webm` clips, local PowerShell 7 scripts (verified in CI `validate-planning`), local Linux amd64/arm64 Compose transitions (verified in CI `Release Verify`), and lawyer pilot acceptance.
+
+### 12.6 Post-Push CI Push #1 (`8833411`) Defect Closure
+
+- **CI Push #1 (`8833411a0237bfc294540d8a5e04cab6b9177084`)**: **11/15 PASS** (`validate-planning`, `Quality & Production Build`, `Integration Tests (1/2)`, `Integration Tests (2/2)`, `E2E (t09-t11)`, `E2E (t15a-t15c)`, `E2E (t16)`, `E2E (t17)`, `E2E (t18)`, `Release Verify (linux/amd64)`, `Release Verify (linux/arm64)`). **4/15 FAIL**: `E2E (t03-t05)`, `E2E (t06-t08)`, `E2E (t12-t14)`, and rollup `Lint, Test, and Build`.
+- **Root Causes & 6-File Fixes**:
+  1. `src/components/app-shell.tsx`: Replaced `min-[740px]:py-[22px]` / `min-[1031px]:py-[26px]` with `pt-[22px]` / `pt-[26px]` so Tailwind v4 cascade no longer overwrote bottom nav clearance (`pb-[max(5.5rem,calc(var(--mobile-nav-height,0px)+1rem))]`) on `740–1030px` tablet viewports, and added `sessionStatus` to the `mobileNavRef` `useIsomorphicLayoutEffect` dependencies. Fixes `t12-document-versions` `T12-TC-07` (`tablet-768` sticky overlap) and `t05-accessibility` `tablet-768`.
+  2. `src/components/matters/matter-list-client.tsx`: Tightened mobile header spacing (`space-y-3 sm:space-y-5`, `gap-2 sm:gap-4`, `pb-2 sm:pb-3`, `hidden sm:block` subtitle, `py-2` CTA while keeping `min-h-[44px]`) so `V03` first matter card sits above `mobile-bottom-nav`.
+  3. `tests/e2e/t05-parties.spec.ts`: Updated expected `/parties` `h1` heading from `'دليل الأطراف والموكلين'` to `'الأشخاص والجهات'`.
+  4. `tests/e2e/t05-accessibility.spec.ts`: Updated drawer-toggle guard from `width >= 640 && width < 1024` to `width < 1031` to match the Diwan 2.0 responsive shell breakpoint.
+  5. `tests/e2e/t06-matters-failure-ux.spec.ts`: Clicked `tab-parties` before asserting `unlink-party-`, and scoped the retained client assertion to `#matter-tabpanel-parties` link (avoiding strict-mode duplicate match with the overview summary `<strong>`).
+  6. `tests/e2e/t07-search-archiving.spec.ts`: Scoped `nav-link-agenda` click to `desktop-nav` (avoiding strict-mode duplicate match with bottom/drawer nav).
+- **Local Re-verification Results (all exit `0`, disposable PG containers removed in `finally`)**:
+  - `git diff --check`: exit `0`
+  - `npm.cmd run lint`: exit `0` (`0` errors, `4` baseline warnings)
+  - `npm.cmd run typecheck`: exit `0`
+  - `t05-parties.spec.ts` + `t05-accessibility.spec.ts`: **14/14 passed** (`T05_EXIT=0`)
+  - `t06-diwan-filters.spec.ts` (`V03`): **2/2 passed** (`desktop-1440`, `mobile-390`)
+  - `t06-matters-failure-ux.spec.ts` (`enforces last client invariant`): **1/1 passed** (`T06_SINGLE_EXIT=0`, `playwright.t06.config.ts`)
+  - `t07-search-archiving.spec.ts` (`verifies frozen operation retry`): **1/1 passed** (`T07_EXIT=0`)
+  - `t12-document-versions.spec.ts` (`T12-TC-07`): **3/3 passed** (`T12_EXIT=0`)
+  - Production build (`.next`) verified cleanly before running `t05`/`V03`/`t06`/`t07`/`t12` (no `src/` edits after build).

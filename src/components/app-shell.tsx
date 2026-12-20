@@ -144,7 +144,7 @@ export function AppShell({ children }: AppShellProps) {
       }
       rootStyle.removeProperty('--mobile-nav-height');
     };
-  }, [isPublicAuthPage, draftResetKey]);
+  }, [isPublicAuthPage, sessionStatus, draftResetKey]);
 
   useIsomorphicLayoutEffect(() => {
     const topBar = topBarRef.current;
@@ -443,7 +443,7 @@ export function AppShell({ children }: AppShellProps) {
             dir="rtl"
             tabIndex={-1}
             data-testid="main-content"
-            className="flex-1 min-w-0 px-[14px] max-[360px]:px-[10px] py-[17px] min-[740px]:px-[18px] min-[740px]:py-[22px] min-[1031px]:px-[clamp(20px,2.55vw,46px)] min-[1031px]:py-[26px] pb-[max(5.5rem,calc(var(--mobile-nav-height,0px)+1rem))] [@media(max-height:500px)]:pb-4 min-[1031px]:pb-[46px] overflow-x-clip min-[1031px]:ms-[var(--diwan-rail-w)] focus:outline-hidden"
+            className="flex-1 min-w-0 px-[14px] max-[360px]:px-[10px] pt-[17px] min-[740px]:px-[18px] min-[740px]:pt-[22px] min-[1031px]:px-[clamp(20px,2.55vw,46px)] min-[1031px]:pt-[26px] pb-[max(5.5rem,calc(var(--mobile-nav-height,0px)+1rem))] [@media(max-height:500px)]:pb-4 min-[1031px]:pb-[46px] overflow-x-clip min-[1031px]:ms-[var(--diwan-rail-w)] focus:outline-hidden"
           >
             <div className="max-w-[1580px] mx-auto w-full">
               <DiwanPageTransition>{children}</DiwanPageTransition>

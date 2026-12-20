@@ -1056,7 +1056,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
     await expect(unresolvedBanner).toContainText('العملية مجمّدة');
 
     // The unresolved request remains reachable after leaving and returning to the detail.
-    await page.getByTestId('nav-link-agenda').click();
+    await page.getByTestId('desktop-nav').getByTestId('nav-link-agenda').click();
     await expect(page).toHaveURL(/\/agenda$/);
     await page.goBack();
     await expect(unresolvedBanner).toBeVisible();

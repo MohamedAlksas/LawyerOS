@@ -441,14 +441,14 @@ export function MatterListClient({
   );
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3 sm:space-y-5">
       {/* Header & Quick Action */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-3 border-b border-[#DFE6DF]">
-        <div className="space-y-1">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-4 pb-2 sm:pb-3 border-b border-[#DFE6DF]">
+        <div className="space-y-0.5 sm:space-y-1">
           <h1 className="text-[1.67rem] max-[739px]:text-[1.32rem] font-bold text-[#162E2A] tracking-tight">
             ملفات القضايا
           </h1>
-          <p className="text-[0.88rem] text-[#586E68] leading-relaxed">
+          <p className="hidden sm:block text-[0.88rem] text-[#586E68] leading-relaxed">
             تنظيم ومتابعة ملفات القضايا الداخلية، القيود بالمحاكم، الأطراف، وسندات الوكالة.
           </p>
         </div>
@@ -456,7 +456,7 @@ export function MatterListClient({
         <Link
           href="/matters/new"
           data-testid="new-matter-button"
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-semibold rounded-[10px] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2 min-h-[44px]"
+          className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-semibold rounded-[10px] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2 min-h-[44px]"
         >
           <span>فتح ملف جديد</span>
         </Link>

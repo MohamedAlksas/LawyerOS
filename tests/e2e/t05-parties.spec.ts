@@ -67,7 +67,7 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
     // 2. Visit Parties Directory (/parties)
     await page.goto('/parties');
     await expect(page).toHaveURL(/\/parties/);
-    await expect(page.locator('h1')).toContainText('دليل الأطراف والموكلين');
+    await expect(page.locator('h1')).toContainText('الأشخاص والجهات');
 
     // 3. Navigate to /parties/new via CTA
     const addPartyBtn = page.getByTestId('add-party-button');
