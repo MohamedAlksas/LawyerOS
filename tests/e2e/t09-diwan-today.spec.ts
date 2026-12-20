@@ -2677,7 +2677,9 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
         });
       });
 
-      await timerPage.clock.pauseAt(preMidnightMs + 1000);
+      const nowMs = await timerPage.evaluate(() => Date.now());
+      expect(nowMs).toBeLessThan(Date.parse('2026-12-19T22:00:00.000Z'));
+      await timerPage.clock.pauseAt(nowMs + 50);
       await timerPage.clock.fastForward(66_000);
       await timerPage.clock.resume();
       await timerObserver.waitForSettledCycle(1);
