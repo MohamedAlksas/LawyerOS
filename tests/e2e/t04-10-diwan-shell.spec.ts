@@ -1521,6 +1521,98 @@ test('R03a-1: Responsive matrix including 375x667 and 568x320 landscape at 100% 
   }
 });
 
+test('V04a-1: Back keeps saved deadline drafts independent when another record is viewed, changed, saved or discarded @once', async ({ page }) => {
+  const owner = await seedT04Owner({ label: 'v04-switch-' + randomUUID().slice(0, 6) });
+  const prisma = getPrismaClient();
+  const runId = randomUUID().slice(0, 6);
+  const matterIds: string[] = [];
+  try {
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: 'LO-2026-' + runId + '-SW',
+        title: 'ملف اختبار الاستعادة ' + runId,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    matterIds.push(matter.id);
+    const create = (title: string) => prisma.deadline.create({
+      data: {
+        matterId: matter.id,
+        title,
+        dueDate: new Date(formatCairoOffsetYmd(1) + 'T00:00:00Z'),
+        status: 'DRAFT',
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const a = await create('المسودة الأولى');
+    const b = await create('المسودة الثانية');
+    await signInWithTotp(page, owner);
+    await page.goto('/today');
+    const notes = page.getByTestId('deadline-basis-input');
+    const source = page.getByTestId('deadline-source-input');
+    const time = page.getByTestId('deadline-time-input');
+    const open = async (record: typeof a) => {
+      await page.locator('a[href="/deadlines?review=' + record.id + '"]').click();
+      await expect(page.getByTestId('deadline-title-input')).toHaveValue(record.title);
+    };
+    const back = async () => {
+      await page.goBack();
+      await expect(page).toHaveURL(/\/today$/);
+    };
+    const checkA = async () => {
+      await open(a);
+      await expect(notes).toHaveValue('ملاحظة أولى');
+      await expect(source).toHaveValue('المصدر الأول');
+      await expect(time).toHaveValue('15:22');
+    };
+    await open(a);
+    await notes.fill('ملاحظة أولى');
+    await source.fill('المصدر الأول');
+    await time.fill('15:22');
+    await back();
+    await open(b);
+    await expect(notes).toHaveValue('');
+    await back();
+    await checkA();
+    await back();
+    await open(b);
+    await notes.fill('ملاحظة ثانية');
+    await back();
+    await checkA();
+    await back();
+    await open(b);
+    await expect(notes).toHaveValue('ملاحظة ثانية');
+    await page.getByTestId('save-deadline-draft-button').click();
+    await expect(notes).toBeHidden();
+    await back();
+    await checkA();
+    expect((await prisma.deadline.findUniqueOrThrow({ where: { id: b.id } })).basisNotes).toBe('ملاحظة ثانية');
+    expect((await prisma.deadline.findUniqueOrThrow({ where: { id: a.id } })).basisNotes).toBeNull();
+    await page.keyboard.press('Escape');
+    await expect(notes).toBeHidden();
+    await back();
+    await open(a);
+    await expect(notes).toHaveValue('');
+    await expect(time).toHaveValue('');
+    await expect(source).toHaveValue('');
+  } finally {
+    const { pool } = createValidatedTestPool();
+    try {
+      if (matterIds.length > 0) await cleanupMatterFixtures(prisma, matterIds);
+      await deleteAuditEventsForTest(prisma, { userId: owner.id });
+      await prisma.idempotencyRecord.deleteMany({ where: { actorId: owner.id } });
+      await cleanupTrackedFixtures(pool, { userIds: [owner.id] });
+      await deleteT04Owner(owner.id);
+    } finally {
+      await pool.end();
+    }
+  }
+});
+
 test('V04a-1: Two-window concurrency, conflict recovery, Forward, mid-edit Save/Confirm, and non-editable draft protection @once', async ({
   browser,
 }) => {
@@ -1549,7 +1641,7 @@ test('V04a-1: Two-window concurrency, conflict recovery, Forward, mid-edit Save/
     });
     matterIds.push(matter.id);
 
-    await prisma.proceeding.create({
+    const proceeding = await prisma.proceeding.create({
       data: {
         matterId: matter.id,
         courtId: court.id,
@@ -1602,7 +1694,11 @@ test('V04a-1: Two-window concurrency, conflict recovery, Forward, mid-edit Save/
       await expect(dialogA).toBeVisible();
 
       const noteTodayA = `مذكرة نافذة أ ${runId}`;
+      const sourceA = 'إعلان من المحضر';
       await pageA.getByTestId('deadline-basis-input').fill(noteTodayA);
+      await pageA.getByTestId('deadline-time-input').fill('10:18');
+      await pageA.getByTestId('deadline-source-input').fill(sourceA);
+      await pageA.getByTestId('deadline-proceeding-select').selectOption(proceeding.id);
       await pageA.goBack();
       await expect(pageA).toHaveURL(/\/today$/);
 
@@ -1611,7 +1707,7 @@ test('V04a-1: Two-window concurrency, conflict recovery, Forward, mid-edit Save/
       const dialogB = pageB.getByRole('dialog', { name: 'مراجعة واعتماد الموعد القانوني' });
       await expect(dialogB).toBeVisible();
       const titleTodayB = `عنوان نافذة ب ${runId}`;
-      const dateTodayB = '2027-01-20';
+      const dateTodayB = formatCairoOffsetYmd(3);
       await pageB.getByTestId('deadline-title-input').fill(titleTodayB);
       await pageB.getByTestId('deadline-date-input').fill(dateTodayB);
       await pageB.getByTestId('save-deadline-draft-button').click();
@@ -1640,7 +1736,44 @@ test('V04a-1: Two-window concurrency, conflict recovery, Forward, mid-edit Save/
       await pageA.getByTestId('deadline-conflict-load-latest-button').click();
       await expect(pageA.getByTestId('deadline-title-input')).toHaveValue(titleTodayB);
       await expect(pageA.getByTestId('deadline-date-input')).toHaveValue(dateTodayB);
-      await expect(pageA.getByTestId('deadline-preserved-local-draft')).toContainText(noteTodayA);
+      const reference = pageA.getByTestId('deadline-preserved-local-draft');
+      await expect(reference).toContainText(noteTodayA);
+      await expect(reference).toContainText(sourceA);
+      await expect(reference).toContainText('10:18');
+      await expect(reference).toContainText('0142');
+
+      // Recovery actions must stay within the dialog even with enlarged Arabic text.
+      const originalViewport = pageA.viewportSize()!;
+      const originalFontSize = await pageA.evaluate(() => document.documentElement.style.fontSize);
+      await pageA.setViewportSize({ width: 320, height: 800 });
+      await pageA.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
+      await nextPaint(pageA);
+      const overflow = await reference.evaluate((card) => {
+        const dialog = card.closest('[role="dialog"]')!;
+        return [document.documentElement, dialog, card].map((el) => el.scrollWidth - el.clientWidth);
+      });
+      expect(overflow).toEqual([0, 0, 0]);
+      await pageA.evaluate((size) => { document.documentElement.style.fontSize = size; }, originalFontSize);
+      await pageA.setViewportSize(originalViewport);
+      await nextPaint(pageA);
+      await expect(pageA.getByTestId('deadline-time-input')).toHaveValue('');
+      await expect(pageA.getByTestId('deadline-source-input')).toHaveValue(draftToday.source!);
+      await expect(pageA.getByTestId('deadline-proceeding-select')).toHaveValue('');
+      // The reference must remain available even before a field has been reapplied.
+      await pageA.goBack();
+      await expect(pageA).toHaveURL(/\/today$/);
+      await pageA.locator(`a[href="/deadlines?review=${draftToday.id}"]`).click();
+      await expect(reference).toContainText(sourceA);
+      await expect(reference).toContainText('10:18');
+      await pageA.getByTestId('deadline-review-checkbox').check();
+      await reference.getByTestId('deadline-copy-local-time-button').click();
+      await expect(pageA.getByTestId('deadline-time-input')).toBeFocused();
+      await expect(pageA.getByTestId('deadline-review-checkbox')).not.toBeChecked();
+      await reference.getByTestId('deadline-copy-local-source-button').click();
+      await expect(pageA.getByTestId('deadline-source-input')).toBeFocused();
+      await reference.getByTestId('deadline-copy-local-proceeding-button').click();
+      await expect(pageA.getByTestId('deadline-proceeding-select')).toBeFocused();
+      await expect(pageA.getByTestId('deadline-review-checkbox')).not.toBeChecked();
       await pageA.getByTestId('deadline-copy-local-notes-button').click();
       await expect(pageA.getByTestId('deadline-basis-input')).toHaveValue(noteTodayA);
       await pageA.getByTestId('save-deadline-draft-button').click();
@@ -1652,7 +1785,19 @@ test('V04a-1: Two-window concurrency, conflict recovery, Forward, mid-edit Save/
       expect(afterTodayA.title).toBe(titleTodayB);
       expect(afterTodayA.dueDate?.toISOString().slice(0, 10)).toBe(dateTodayB);
       expect(afterTodayA.basisNotes).toBe(noteTodayA);
+      expect(afterTodayA.source).toBe(sourceA);
+      expect(afterTodayA.dueTime).toBe('10:18');
+      expect(afterTodayA.proceedingId).toBe(proceeding.id);
 
+      // Save closes the dialog before the router finishes removing ?review.
+      // Check both reload paths without racing the URL replacement.
+      await expect(pageA).toHaveURL(/\/deadlines$/);
+      await pageA.reload();
+      await expectShellReady(pageA);
+      await expect(dialogA).toBeHidden();
+      await pageA.goto(`/deadlines?review=${draftToday.id}`);
+      await expectShellReady(pageA);
+      await expect(dialogA).toBeVisible();
       await pageA.reload();
       await expectShellReady(pageA);
       await expect(dialogA).toBeVisible();

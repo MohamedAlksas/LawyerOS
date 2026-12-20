@@ -510,15 +510,15 @@ test('Controlled delayed /api/today refresh holds loading state until released a
 
 function expectedFeaturedIdForMinutes(
   minutes: number,
-  ids: { h0001: string; h1130: string; h2359: string },
+  ids: { h0105: string; h1130: string; h2359: string },
 ): string | null {
-  if (minutes <= 1) return ids.h0001;
+  if (minutes <= 65) return ids.h0105;
   if (minutes <= 11 * 60 + 30) return ids.h1130;
   if (minutes <= 23 * 60 + 59) return ids.h2359;
   return null;
 }
 
-test('R01: SSR before hydration and hydration parity never label expired 00:01 hearing as next @timezone @dst', async ({
+test('R01: SSR before hydration and hydration parity never label expired 01:05 hearing as next @timezone @dst', async ({
   browser,
   page,
 }, testInfo) => {
@@ -632,7 +632,7 @@ test('R01: SSR before hydration and hydration parity never label expired 00:01 h
     const activeCairoToday = apiJson.data.cairoToday;
 
     const scheduledIds = [seeded.h0105.id, seeded.h1130.id, seeded.h2359.id, seeded.hUntimed.id];
-    const idTriple = { h0001: seeded.h0105.id, h1130: seeded.h1130.id, h2359: seeded.h2359.id };
+    const idTriple = { h0105: seeded.h0105.id, h1130: seeded.h1130.id, h2359: seeded.h2359.id };
     const storageState = await page.context().storageState();
 
     // 1. Real SSR without JS (zero interception, zero clock override)
@@ -748,7 +748,6 @@ test('R01: Cairo midnight rollover suppresses stale next-hearing claim, handles 
       beforeUtcMs: Date.parse('2026-12-19T21:59:20.000Z'),
       expectedBeforeDate: fixedDate,
       expectedTimezoneId: timezoneId,
-      assertHostDayDiffers: true,
     });
 
     await expect(page.getByTestId(`agenda-item-hearing-${hearing.id}`)).toHaveCount(1);
@@ -1988,7 +1987,6 @@ test('R01a-1: Stale date context stays visible beside every stale hearing action
         beforeUtcMs: cairoLocalToUtcMsStrict(fixedDate, '09:00:00'),
         expectedBeforeDate: fixedDate,
         expectedTimezoneId: timezoneId,
-        assertHostDayDiffers: true,
       });
 
       for (const scale of ['100%', '200%'] as const) {
@@ -2470,6 +2468,24 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
     const storageState = await authCtx.storageState();
     await authCtx.close();
 
+    // Exercise both SSR paths even when the real server date equals a historical fixture.
+    const hostDay = getCairoTodayDateString();
+    for (const date of [hostDay, formatCairoOffsetYmd(1, new Date(hostDay + 'T12:00:00Z'))]) {
+      const context = await browser.newContext({ storageState, locale: 'ar-EG', timezoneId });
+      try {
+        const probe = await context.newPage();
+        const beforeUtcMs = cairoLocalToUtcMsStrict(date, '10:30:12') + 345;
+        await loadControlledTodayPage(probe, {
+          baseUrl, actor, beforeUtcMs, expectedBeforeDate: date, expectedTimezoneId: timezoneId,
+        });
+        await expect(probe.getByTestId('today-view')).toHaveAttribute(
+          'data-snapshot-generated-at', new Date(beforeUtcMs).toISOString(),
+        );
+      } finally {
+        await context.close();
+      }
+    }
+
     // 1. Fixed day 2026-12-19 eligibility matrix (A=00:01, B=11:30, C=untimed, COMPLETED=10:00)
     const eligibilitySteps: Array<{ hhmmss: string; expectedId: string | null }> = [
       { hhmmss: '00:00:00', expectedId: hA.id },
@@ -2496,7 +2512,6 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
           beforeUtcMs: cairoLocalToUtcMsStrict(fixedDate, step.hhmmss),
           expectedBeforeDate: fixedDate,
           expectedTimezoneId: timezoneId,
-          assertHostDayDiffers: true,
         });
 
         if (step.expectedId) {
@@ -2620,7 +2635,6 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
           beforeUtcMs: Date.parse(tr.beforeIso),
           expectedBeforeDate: tr.expectedBeforeDate,
           expectedTimezoneId: timezoneId,
-          assertHostDayDiffers: true,
           navigateDelayMs: tr.navigateDelayMs,
         });
 
@@ -2665,8 +2679,8 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
         beforeUtcMs: preMidnightMs,
         expectedBeforeDate: '2026-12-19',
         expectedTimezoneId: timezoneId,
-        assertHostDayDiffers: true,
         clockMode: 'installed',
+        navigateDelayMs: 150,
       });
 
       timerObserver = await installSettledTodayObserver(timerPage, baseUrl, async (route) => {
@@ -2678,8 +2692,7 @@ test('R01b-1: Fixed-day eligibility and explicit-UTC DST and year-end rollovers 
       });
 
       const nowMs = await timerPage.evaluate(() => Date.now());
-      expect(nowMs).toBeLessThan(Date.parse('2026-12-19T22:00:00.000Z'));
-      await timerPage.clock.pauseAt(nowMs + 50);
+      expect(nowMs).toBe(preMidnightMs);
       await timerPage.clock.fastForward(66_000);
       await timerPage.clock.resume();
       await timerObserver.waitForSettledCycle(1);

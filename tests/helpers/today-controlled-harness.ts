@@ -1,5 +1,4 @@
 ﻿import { expect, type Page, type Route } from '@playwright/test';
-import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { getTodayOverview } from '@/modules/productivity';
 import type { Actor } from '@/modules/identity/types';
 import { expectShellReady, nextPaint } from './t04-layout';
@@ -43,7 +42,6 @@ export interface LoadControlledTodayOptions {
   beforeUtcMs: number;
   expectedBeforeDate: string;
   expectedTimezoneId: string;
-  assertHostDayDiffers?: boolean;
   navigateDelayMs?: number;
   clockMode?: 'fixed' | 'installed';
 }
@@ -56,18 +54,17 @@ export async function loadControlledTodayPage(page: Page, opts: LoadControlledTo
   const browserTz = await page.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
   expect(browserTz).toBe(opts.expectedTimezoneId);
 
-  if (opts.assertHostDayDiffers) {
-    expect(getCairoTodayDateString()).not.toBe(opts.expectedBeforeDate);
-  }
-
+  // Only the timer-only rollover case uses a ticking clock. Load at 23:49:20,
+  // then pause at the fixed, known pre-midnight instant after hydration.
   if (opts.clockMode === 'installed') {
-    await page.clock.install({ time: opts.beforeUtcMs });
+    await page.clock.install({ time: opts.beforeUtcMs - 10 * 60_000 });
   } else {
     await page.clock.setFixedTime(opts.beforeUtcMs);
   }
 
   const origin = new URL(opts.baseUrl).origin;
   const matcher = (url: URL) => url.origin === origin && url.pathname === '/api/today';
+  let servedFixture = false;
   const initialHandler = async (route: Route) => {
     if (route.request().method() !== 'GET') {
       await route.fallback();
@@ -77,6 +74,7 @@ export async function loadControlledTodayPage(page: Page, opts: LoadControlledTo
       await new Promise((r) => setTimeout(r, opts.navigateDelayMs));
     }
     const data = await getTodayOverview(opts.actor, { now: new Date(opts.beforeUtcMs) });
+    servedFixture = true;
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -93,7 +91,18 @@ export async function loadControlledTodayPage(page: Page, opts: LoadControlledTo
       page.locator(`[data-testid="today-view"][data-snapshot-date="${opts.expectedBeforeDate}"]`),
     ).toHaveCount(1);
     await expect(page.getByTestId('today-stale-date-banner')).toHaveCount(0);
-    await expect(page.getByTestId('today-refresh-button')).toBeEnabled();
+    const refresh = page.getByTestId('today-refresh-button');
+    await expect(refresh).toBeEnabled();
+
+    // Same-day SSR has no automatic rollover GET. Exercise the real refresh
+    // button and verify the controlled snapshot actually reached the DOM.
+    if (!servedFixture) await refresh.click();
+    await expect(page.getByTestId('today-view')).toHaveAttribute(
+      'data-snapshot-generated-at', new Date(opts.beforeUtcMs).toISOString(),
+    );
+    expect(servedFixture).toBe(true);
+    await expect(refresh).toBeEnabled();
+    if (opts.clockMode === 'installed') await page.clock.pauseAt(opts.beforeUtcMs);
 
     const observedCairo = await page.evaluate(() => {
       const parts = new Intl.DateTimeFormat('en-CA', {

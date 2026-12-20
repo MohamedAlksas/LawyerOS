@@ -14,6 +14,7 @@ import {
   cancelDeadlineAction,
 } from '@/modules/scheduling/deadline-actions';
 import {
+  EDITABLE_DRAFT_TTL_MS,
   type EditableDeadlineDraft,
   revalidateCreateDraft,
   revalidateReviewDraft,
@@ -91,6 +92,38 @@ type PendingChangeDateOp = ChangeDeadlineDateInput;
 type PendingCompleteOp = CompleteDeadlineInput;
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+type ReviewEntry = {
+  draft: EditableDeadlineDraft;
+  reference: EditableDeadlineDraft | null;
+};
+
+// The shell survives browser Back. Never replace another deadline's unsaved work.
+function useReviewDrafts(owner: string, scopePath: string) {
+  const store = useFormDraft<ReadonlyMap<string, ReviewEntry>>(owner, scopePath);
+  const write = (id: string, entry?: ReviewEntry) => {
+    const next = new Map(store.read());
+    const cutoff = Date.now() - EDITABLE_DRAFT_TTL_MS;
+    for (const [key, value] of next) {
+      if (value.draft.savedAt <= cutoff) next.delete(key);
+    }
+    if (entry && entry.draft.savedAt > cutoff) next.set(id, entry);
+    else next.delete(id);
+    if (next.size) store.keep(next);
+    else store.clear();
+  };
+  return {
+    restored: (id: string) => store.restored?.get(id),
+    read: (id: string) => store.read()?.get(id),
+    keep: (draft: EditableDeadlineDraft, reference: EditableDeadlineDraft | null = null) => {
+      if (draft.deadlineId) write(draft.deadlineId, { draft, reference });
+    },
+    clear: (id?: string | null) => {
+      if (id) write(id);
+    },
+    clearAll: store.clear,
+  };
+}
 
 function buildReviewConflictMessage(
   reason: 'version_mismatch' | 'missing_base_version' | 'not_editable',
@@ -182,7 +215,7 @@ export function DeadlinesView({
     `${actorId}:deadline-editable-create:${lockedMatterId ?? 'all'}`,
     scopePath
   );
-  const editableReviewDraft = useFormDraft<EditableDeadlineDraft>(
+  const editableReviewDraft = useReviewDrafts(
     `${actorId}:deadline-editable-review:${lockedMatterId ?? 'all'}`,
     scopePath
   );
@@ -232,9 +265,12 @@ export function DeadlinesView({
       : restoredDraftOp?.kind === 'updateAndConfirm'
       ? restoredDraftOp.updatePayload.deadlineId
       : undefined;
+  const initialReviewEntry = initialReviewDeadlineId
+    ? editableReviewDraft.restored(initialReviewDeadlineId)
+    : undefined;
   const initialRevalidatedReview =
     !restoredDraftOp && !isReadOnly && initialReviewDeadlineId
-      ? revalidateReviewDraft(editableReviewDraft.restored, {
+      ? revalidateReviewDraft(initialReviewEntry?.draft, {
           targetDeadline: initialReviewRecord,
           expectedDeadlineId: initialReviewDeadlineId,
           lockedMatterId,
@@ -457,7 +493,9 @@ export function DeadlinesView({
     initialReviewConflict ? initialReviewConflict.draft : null
   );
   const [reconciliationReferenceDraft, setReconciliationReferenceDraft] =
-    useState<EditableDeadlineDraft | null>(null);
+    useState<EditableDeadlineDraft | null>(
+      initialMatchedReview ? initialReviewEntry?.reference ?? null : null
+    );
   const conflictPrimaryActionRef = useRef<HTMLButtonElement>(null);
   const [draftFieldErrors, setDraftFieldErrors] = useState<Record<string, string>>({});
   const pendingDraftOpRef = useRef<PendingDeadlineDraftOp | undefined>(
@@ -655,7 +693,7 @@ export function DeadlinesView({
   const closeDraftModal = useCallback(() => {
     if (isSubmittingDraftModal) return;
     if (editingDeadline || staleConflictReason) {
-      editableReviewDraft.clear();
+      editableReviewDraft.clear(editingDeadline?.id ?? preservedLocalDraft?.deadlineId);
     } else {
       editableCreateDraft.clear();
     }
@@ -685,6 +723,7 @@ export function DeadlinesView({
     isSubmittingDraftModal,
     editingDeadline,
     staleConflictReason,
+    preservedLocalDraft,
     editableCreateDraft,
     editableReviewDraft,
     lockedMatterId,
@@ -884,7 +923,7 @@ export function DeadlinesView({
   useEffect(() => {
     if (isReadOnly) {
       editableCreateDraft.clear();
-      editableReviewDraft.clear();
+      editableReviewDraft.clearAll();
     }
     if (initialDraftMissing) draftModalDraft.clear();
     if (initialChangeDateMissing) changeDateDraft.clear();
@@ -896,9 +935,9 @@ export function DeadlinesView({
       !restoredDraftOp &&
       initialReviewDeadlineId &&
       initialRevalidatedReview.status === 'none' &&
-      editableReviewDraft.restored
+      initialReviewEntry
     ) {
-      editableReviewDraft.clear();
+      editableReviewDraft.clear(initialReviewDeadlineId);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -932,7 +971,7 @@ export function DeadlinesView({
       }
       return;
     }
-    if (isDraftModalDirty) {
+    if (isDraftModalDirty || reconciliationReferenceDraft) {
       editableReviewDraft.keep({
         deadlineId: editingDeadline.id,
         baseVersion: draftBaseVersion,
@@ -946,9 +985,9 @@ export function DeadlinesView({
         basisNotes,
         sourceDocumentId,
         savedAt: Date.now(),
-      });
+      }, reconciliationReferenceDraft);
     } else {
-      editableReviewDraft.clear();
+      editableReviewDraft.clear(editingDeadline.id);
     }
   }, [
     isReadOnly,
@@ -957,6 +996,7 @@ export function DeadlinesView({
     draftBaseVersion,
     staleConflictReason,
     preservedLocalDraft,
+    reconciliationReferenceDraft,
     isDraftModalDirty,
     activeTab,
     title,
@@ -1320,9 +1360,9 @@ export function DeadlinesView({
     setDraftSessionExpired(false);
     setDraftFormError(null);
     setDraftFieldErrors({});
-    setReconciliationReferenceDraft(null);
 
-    const revalidated = revalidateReviewDraft(editableReviewDraft.read(), {
+    const saved = editableReviewDraft.read(deadline.id);
+    const revalidated = revalidateReviewDraft(saved?.draft, {
       targetDeadline: deadline,
       expectedDeadlineId: deadline.id,
       lockedMatterId,
@@ -1332,6 +1372,7 @@ export function DeadlinesView({
       isReadOnly,
     });
 
+    setReconciliationReferenceDraft(revalidated.status === 'matched' ? saved?.reference ?? null : null);
     if (revalidated.status === 'matched') {
       setDraftBaseVersion(revalidated.baseVersion);
       setStaleConflictReason(null);
@@ -1407,6 +1448,22 @@ export function DeadlinesView({
     !doc.proceedingId || !proceedingId || doc.proceedingId === proceedingId;
   const scopedMatterDocs = rawMatterDocs.filter(isProceedingCompatible);
   const existingSourceDoc = editingDeadline?.sourceDocument ?? null;
+  const changeProceeding = (nextProceedingId: string) => {
+    setProceedingId(nextProceedingId);
+    if (sourceDocumentId && nextProceedingId) {
+      const selectedDoc =
+        rawMatterDocs.find((d) => d.id === sourceDocumentId) ??
+        (editingDeadline?.sourceDocument?.id === sourceDocumentId
+          ? editingDeadline.sourceDocument
+          : undefined);
+      if (
+        selectedDoc?.proceedingId &&
+        selectedDoc.proceedingId !== nextProceedingId
+      ) {
+        setSourceDocumentId('');
+      }
+    }
+  };
   const isExistingSourceDocMissingFromRaw =
     Boolean(existingSourceDoc) &&
     !isLoadingMatterDocs &&
@@ -1609,8 +1666,8 @@ export function DeadlinesView({
 
       pendingDraftOpRef.current = undefined;
       draftModalDraft.clear();
-      editableCreateDraft.clear();
-      editableReviewDraft.clear();
+      if (op.kind === 'createDraft' || op.kind === 'createAndConfirm') editableCreateDraft.clear();
+      editableReviewDraft.clear(res.data.id);
       setIsFrozenDraftRetry(false);
       setFrozenDraftKind(null);
       setDraftSessionExpired(false);
@@ -1672,7 +1729,6 @@ export function DeadlinesView({
     setDraftFieldErrors({});
     setPreservedLocalDraft(null);
     setReconciliationReferenceDraft(priorLocal);
-    editableReviewDraft.clear();
     requestAnimationFrame(() => titleInputRef.current?.focus());
   };
 
@@ -2478,6 +2534,12 @@ export function DeadlinesView({
     </article>
   );
 
+  const local = preservedLocalDraft ?? reconciliationReferenceDraft;
+  const localProceeding = selectedMatterProceedings.find((p) => p.id === local?.proceedingId);
+  const localDocument = canReadDocuments && local?.sourceDocumentId
+    ? rawMatterDocs.find((doc) => doc.id === local?.sourceDocumentId)
+    : undefined;
+
   const hasStaleReviewConflict = Boolean(
     staleConflictReason ||
       (editingDeadline &&
@@ -2489,6 +2551,37 @@ export function DeadlinesView({
   const canLoadLatestDraft = conflictServerRecord?.status === 'DRAFT';
   const isDraftFieldsDisabled =
     isSubmittingDraftModal || isFrozenDraftRetry || hasStaleReviewConflict;
+
+  const recoveryField = (
+    key: 'title' | 'date' | 'source' | 'time' | 'proceeding' | 'document',
+    label: string,
+    value: string,
+    restore?: () => void
+  ) => (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="min-w-0 [overflow-wrap:anywhere]">
+        <strong>{label} </strong><bdi>{value || 'غير محدد'}</bdi>
+      </p>
+      {restore && (
+        <button
+          type="button"
+          data-testid={`deadline-copy-local-${key}-button`}
+          disabled={isDraftFieldsDisabled}
+          onClick={() => {
+            restore();
+            setLawyerReviewed(false);
+            const fieldId = key === 'document' ? 'deadline-source-document-select'
+              : key === 'proceeding' ? 'deadline-proceeding-select'
+              : `deadline-${key}-input`;
+            requestAnimationFrame(() => document.getElementById(fieldId)?.focus());
+          }}
+          className="min-h-[44px] rounded-[9px] border border-[#206452]/30 bg-white px-3 py-2 font-bold text-[#15594B] focus-visible:ring-2 focus-visible:ring-[#15594B]"
+        >
+          استعادة {label}
+        </button>
+      )}
+    </div>
+  );
 
   return (
     <div className="space-y-6" data-testid="deadlines-view">
@@ -2850,7 +2943,7 @@ export function DeadlinesView({
         ariaLabelledBy="deadline-modal-title"
         initialFocusRef={hasStaleReviewConflict ? conflictPrimaryActionRef : titleInputRef}
         returnFocusRef={newDeadlineButtonRef}
-        contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-xl p-6 space-y-4 text-right"
+        contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-xl p-[12px] sm:p-6 space-y-4 text-right [overflow-wrap:anywhere]"
       >
               <div className="flex items-center justify-between pb-3 border-b border-[#E8F2ED]">
                 <AccessibleDialogTitle id="deadline-modal-title" className="text-lg font-bold text-[#182E2A]">
@@ -2964,6 +3057,14 @@ export function DeadlinesView({
                             )}
                           </p>
                           <p className="[overflow-wrap:anywhere]">
+                            <strong>الوقت </strong><bdi dir="ltr">{local?.dueTime || 'غير محدد'}</bdi>
+                          </p>
+                          <p className="[overflow-wrap:anywhere]">
+                            <strong>المصدر </strong>{local?.source || 'غير محدد'}
+                          </p>
+                          {localProceeding && <p className="[overflow-wrap:anywhere]"><strong>القيد </strong>{localProceeding.label}</p>}
+                          {localDocument && <p className="[overflow-wrap:anywhere]"><strong>المستند </strong>{localDocument.title}</p>}
+                          <p className="[overflow-wrap:anywhere]">
                             <strong>سند الاحتساب:</strong>{' '}
                             {(preservedLocalDraft?.basisNotes ?? basisNotes) || '—'}
                           </p>
@@ -3003,10 +3104,10 @@ export function DeadlinesView({
               {!hasStaleReviewConflict && reconciliationReferenceDraft && (
                 <div
                   data-testid="deadline-preserved-local-draft"
-                  className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] text-xs text-[#182E2A] space-y-2"
+                  className="p-[12px] bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] text-xs text-[#182E2A] space-y-2"
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="font-bold text-[#15594B]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="min-w-0 font-bold text-[#15594B]">
                       مرجع تعديلاتك المحلية السابقة (غير مدموج تلقائياً)
                     </p>
                     <button
@@ -3017,36 +3118,45 @@ export function DeadlinesView({
                       إخفاء
                     </button>
                   </div>
-                  {reconciliationReferenceDraft.title !== title && (
-                    <p className="[overflow-wrap:anywhere]">
-                      <strong>العنوان السابق:</strong> {reconciliationReferenceDraft.title || '—'}
-                    </p>
-                  )}
-                  {reconciliationReferenceDraft.dueDate !== dueDate && (
-                    <p>
-                      <strong>التاريخ السابق:</strong>{' '}
-                      {reconciliationReferenceDraft.dueDate ? (
-                        <bdi dir="ltr">{reconciliationReferenceDraft.dueDate}</bdi>
-                      ) : (
-                        'غير محدد'
-                      )}
-                    </p>
-                  )}
+                  {reconciliationReferenceDraft.title !== title &&
+                    recoveryField('title', 'العنوان السابق', reconciliationReferenceDraft.title,
+                      () => setTitle(reconciliationReferenceDraft.title))}
+                  {reconciliationReferenceDraft.dueDate !== dueDate &&
+                    recoveryField('date', 'التاريخ السابق', reconciliationReferenceDraft.dueDate,
+                      () => setDueDate(reconciliationReferenceDraft.dueDate))}
+                  {reconciliationReferenceDraft.dueTime !== dueTime &&
+                    recoveryField('time', 'الوقت السابق', reconciliationReferenceDraft.dueTime,
+                      () => setDueTime(reconciliationReferenceDraft.dueTime))}
+                  {reconciliationReferenceDraft.source !== source &&
+                    recoveryField('source', 'المصدر السابق', reconciliationReferenceDraft.source,
+                      () => setSource(reconciliationReferenceDraft.source))}
+                  {reconciliationReferenceDraft.proceedingId !== proceedingId &&
+                    (!reconciliationReferenceDraft.proceedingId || localProceeding) &&
+                    recoveryField('proceeding', 'القيد السابق', localProceeding?.label ?? '',
+                      () => changeProceeding(reconciliationReferenceDraft.proceedingId))}
+                  {canReadDocuments && reconciliationReferenceDraft.sourceDocumentId !== sourceDocumentId &&
+                    (!reconciliationReferenceDraft.sourceDocumentId || localDocument) &&
+                    recoveryField('document', 'المستند السابق', localDocument?.title ?? '',
+                      localDocument && !isProceedingCompatible(localDocument)
+                        ? undefined
+                        : () => setSourceDocumentId(reconciliationReferenceDraft.sourceDocumentId))}
                   <p className="[overflow-wrap:anywhere]">
                     <strong>ملاحظاتك السابقة:</strong>{' '}
                     {reconciliationReferenceDraft.basisNotes || '—'}
                   </p>
-                  {reconciliationReferenceDraft.basisNotes && (
+                  {(reconciliationReferenceDraft.basisNotes || basisNotes) && (
                     <button
                       type="button"
                       data-testid="deadline-copy-local-notes-button"
+                      disabled={isDraftFieldsDisabled}
                       onClick={() => {
+                        setLawyerReviewed(false);
                         setBasisNotes(reconciliationReferenceDraft.basisNotes);
                         requestAnimationFrame(() => basisInputRef.current?.focus());
                       }}
                       className="px-3 py-1.5 bg-white hover:bg-[#E8F2ED] text-[#15594B] font-bold rounded-[9px] border border-[#206452]/30 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     >
-                      نسخ ملاحظاتي إلى سند الاحتساب
+                      {reconciliationReferenceDraft.basisNotes ? 'نسخ ملاحظاتي إلى سند الاحتساب' : 'استعادة الملاحظات الفارغة'}
                     </button>
                   )}
                 </div>
@@ -3131,21 +3241,7 @@ export function DeadlinesView({
                       data-testid="deadline-proceeding-select"
                       value={proceedingId}
                       onChange={(e) => {
-                        const nextProceedingId = e.target.value;
-                        setProceedingId(nextProceedingId);
-                        if (sourceDocumentId && nextProceedingId) {
-                          const selectedDoc =
-                            rawMatterDocs.find((d) => d.id === sourceDocumentId) ??
-                            (editingDeadline?.sourceDocument?.id === sourceDocumentId
-                              ? editingDeadline.sourceDocument
-                              : undefined);
-                          if (
-                            selectedDoc?.proceedingId &&
-                            selectedDoc.proceedingId !== nextProceedingId
-                          ) {
-                            setSourceDocumentId('');
-                          }
-                        }
+                        changeProceeding(e.target.value);
                       }}
                       disabled={isDraftFieldsDisabled}
                       className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
