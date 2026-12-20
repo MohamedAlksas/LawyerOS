@@ -346,3 +346,91 @@ PR #38 continues on `feature/diwan-ui` from `054a1460bd248e6fd9bbbfc18da5fef4fd9
 - Local synthetic PostgreSQL and production Chromium, one worker, zero retries. Focused unit 29/29, T09 integration 10/10, T04 draft isolation and conflict recovery 6/6 across three consecutive repetitions, T17 Deadlines Sync 1/1, T09 controlled clock 3/3 across desktop, Cairo and New York plus 2/2 additional Cairo repetitions. T09 desktop SSR, hydration and stale-date cases passed 3/3.
 - Production build, TypeScript and lint passed. Full lint reported four pre-existing warnings outside this change. Rechecked the affected files after the final layout and test changes.
 - The complete integration, browser and release matrices run in GitHub Actions on the submitted head. Verify all 15 checks against that head and its current merge ref before merging. Local evidence is in `D:/Lawyer/work/diwan-codex-r5/`, including the failed reproductions and the final reruns.
+
+
+---
+
+## 12. Diwan 2.0 Implementation & Verification (`b8fd26b` -> `94a6e01`)
+
+- **Branch / PR / Base**: `feature/diwan-ui` -> `main` (`dbee51859d0bc317cd879c5ab82dde551975f0bb`), PR `#38` (`https://github.com/MohamedAlksas/LawyerOS/pull/38`, Open & Draft).
+- **Starting Anchor SHA**: `b8fd26bddaed080d3e0ca7d7a25376ca3385453d`.
+- **Approved Interactive Reference**: `D:/Lawyer/work/diwan2-handoff/Diwan-2.html` (verified SHA-256 `321e2707ba1ec7925ef22c83a57f86824c00a7935f47f4ba6db9d1cd46087976`).
+- **Frozen Final Code + Test SHA**: `94a6e01a17909968082054a6d140e70ace4f3b05`.
+- **Checkpoints**:
+  - `5817e9406442f83cac00614c844aac7e94ecd062` — Checkpoint 1: backend read composition (`home-overview-service.ts`, `GET /api/home`, `matter-detail-read-service.ts`, unit + integration tests).
+  - `a9ed6d5cbab4264ee8615b62760df1d76527540d` — Checkpoint 2A: Diwan 2.0 tokens/motion, shared 8-destination navigation, actor-scoped in-memory preferences, shell (`1230`/`1030`/`830`/`739`/`360` breakpoints), `/settings` hub, `/` daily overview, `/agenda` 5-tab bar + interactive Sat-first month calendar + `?court=1` Court Mode.
+  - `772cd767344af75ad070fee3e6f27b660b951f3a` — Checkpoint 2B: 8-tab matter detail (`overview` default), matter list quick tabs/pins, `AgendaNavTabs` on `/deadlines` & `/tasks`, `/documents?upload=1`, privacy masking & unmasked print/export warnings on Finance & Reports.
+  - `ec08d687f81b27fa7c92fbcf7b3dd6f757999909` — Checkpoint 3: Phase 3B remediation (200% mobile header & desktop sidebar scaling, BiDi isolation on `/`, visible `3px` focus rings without transition lag, Court Mode RTL court name, unambiguous calendar weekday headers, `/agenda` 390px/200% overflow fix, `>=14px` bottom nav labels, non-shrinking `ديوان` wordmark) + 20 updated/new `tests/**` files (`D2-01`..`D2-07`).
+  - `94a6e01a17909968082054a6d140e70ace4f3b05` — Checkpoint 4: `>=44×44px` touch targets on `/`, `/matters`, `/matters/[id]`, `prefers-reduced-motion` CSS cascade fix (`0.01ms` after `[data-diwan-reduced-motion="true"]`), AppSec L2 (`Document` audit exclusion when `!canReadDocuments`), and AppSec L3 (`lawoffice:session-ended` reset in `QuickAddProvider`).
+
+### 12.1 Skills Loaded
+
+- `C:/Users/Alksas/.codex/worktrees/diwan-ui/Lawyer/.agents/skills/lawoffice-delivery/SKILL.md`
+- `C:/Users/Alksas/.codex/worktrees/diwan-ui/Lawyer/.agents/skills/lawoffice-arabic-ui/SKILL.md`
+- `C:/Users/Alksas/.codex/worktrees/diwan-ui/Lawyer/.agents/skills/lawoffice-testing/SKILL.md`
+- `C:/Users/Alksas/.codex/worktrees/diwan-ui/Lawyer/.agents/skills/lawoffice-domain/SKILL.md` (read by `agency-backend-architect`)
+- `C:/Users/Alksas/.codex/worktrees/diwan-ui/Lawyer/.agents/skills/lawoffice-finance/SKILL.md` (read by `agency-backend-architect`)
+- `C:/Users/Alksas/.codex/worktrees/diwan-ui/Lawyer/.agents/skills/lawoffice-security-operations/SKILL.md` (read by `agency-application-security-engineer`)
+
+### 12.2 Agency Agent Evidence (Distinct Native Sessions)
+
+| Role/profile | Native conversation ID | Definition path | Loaded profile path/name/hash (SHA-256) | Owned/examined paths | Inspected SHA | Result and evidence |
+| --- | --- | --- | --- | --- | --- | --- |
+| `agency-frontend-developer` (Lead) | `cb6fcf5a-9cb6-4d8f-80af-98e9bf652361` | `.agents/agents/agency-frontend-developer.md` | `.agents/skills/engineering-frontend-developer/SKILL.md` / `agency-frontend-developer` / `69D473C132831E0861BBF3CC50BB933C1DC231D74872B08731C3B453D79925F0` | `src/lib/diwan-navigation.ts`, `src/app/globals.css`, `src/app/page.tsx`, `src/app/settings/page.tsx`, `src/app/(app)/{agenda,deadlines,tasks,matters/[id]}/page.tsx`, `src/components/**` | `b8fd26b`, `5817e94`, `a9ed6d5`, `772cd76`, `ec08d68` | `PREFLIGHT_OK`; delivered Phase 2A, Phase 2B, Phase 3B (8 fixes), final header/focus fixes, and Checkpoint 4 polish (`44×44px` targets, reduced-motion cascade, L3 listener). All targeted `typecheck` & `eslint` runs exit `0`. |
+| `agency-backend-architect` (Support) | `8ba928e1-1b2b-4cef-b7cf-8234089f2ffd` | `.agents/agents/agency-backend-architect.md` | `.agents/skills/engineering-backend-architect/SKILL.md` / `agency-backend-architect` / `05A2FD1CBC4E1C05147B3574FE4CAD69A08E851A72D43A4591427DF6BD061AAF` | `src/modules/productivity/{home-overview-service.ts,index.ts,productivity-types.ts}`, `src/app/api/home/route.ts`, `src/modules/matters/{matter-detail-read-service.ts,index.ts}`, `tests/{unit,integration}/diwan2-read-composition.test.ts` | `b8fd26b`, `ec08d68` | `PREFLIGHT_OK`; delivered Phase 1 (`typecheck` exit `0`, unit `4/4`, PG integration `3/3` on port `15488`), verified `listAgenda` exact Gregorian month contract untouched, and implemented AppSec `L2` fix (`unit 4/4`, `typecheck` exit `0`). |
+| `agency-test-automation-engineer` (Support) | `492503a6-ceae-4404-ab7a-f790a59a8d65` | `.agents/agents/agency-test-automation-engineer.md` | `.agents/skills/testing-test-automation-engineer/SKILL.md` / `agency-test-automation-engineer` / `AF5A9B7EF8ECEDF45988AE39EE169050B036037466A4D7FC4BF476FAD847CAB4` | `tests/**` (20 updated/new files), `D:/Lawyer/work/diwan2-evidence/{772cd76,phase3b}/` | `b8fd26b`, `772cd76` | `PREFLIGHT_OK`; updated obsolete nav/tab selectors without weakening invariants, added `D2-01`..`D2-07`, exposed all 8 Phase 3 `src/**` bugs + 1 tablet-drawer scope update, ran Phase 3B suites (`t16` `3/3`, `t18` `8/8`, `t09` `47/48`, `t04` `65/70`), and captured 28 screenshots + 3 `.webm` motion videos + `comparison-gallery.html`. *(Hit HTTP 429 quota after Phase 3B; final Phase 3C reruns completed directly by coordinator.)* |
+| `agency-accessibility-auditor` (Support, Read-Only) | `dd6e4aed-f451-433a-a33e-77aaf6ce5759` | `.agents/agents/agency-accessibility-auditor.md` | `.agents/skills/testing-accessibility-auditor/SKILL.md` / `agency-accessibility-auditor` / `1B099D10CC4F82568DED01D9918CD63E24AD177702F5DC76B991E60E7EFF71DD` | Read-only live rendered audit on `127.0.0.1:3486` (`D:/Lawyer/work/diwan2-evidence/audit-{ec08d68,94a6e01}/`) | `b8fd26b`, `ec08d68`, `94a6e01` | `PREFLIGHT_OK`; `ec08d68` audit: **214/214** overflow PASS, `0` header/sidebar clipping, `14px+` bottom nav, `15/15` focus rings, contrast/RTL/BiDi/print PASS; flagged 2 findings (`36–40px` touch targets, `0.06s` reduced-motion cascade). Re-verified on `94a6e01`: **FINAL `PASS`** (`>=44×44px` on all flagged controls, OS reduced-motion `0.01ms`, `24/24` overflow PASS, `0` console/page errors). |
+| `agency-application-security-engineer` (Support, Read-Only) | `d5d1b9e7-ebc6-4029-9f3f-1ce89c96e6a4` | `.agents/agents/agency-application-security-engineer.md` | `.agents/skills/security-appsec-engineer/SKILL.md` / `agency-application-security-engineer` / `77C29A754E6C25B97F189C06D8459B02FD29F4D8DE8602CA53740F4C92A1F259` | Read-only diff/boundary audit (`b8fd26b..ec08d68`, `ec08d68..94a6e01`) | `b8fd26b`, `ec08d68`, `94a6e01` | `PREFLIGHT_OK`; `ec08d68`: **`PASS`** (`0` Critical/High/Medium, 3 Low `L1`–`L3`). Re-verified `94a6e01`: **FINAL `PASS`** (`L2` & `L3` closed, `L1` accepted as non-returned internal `userId` join, `0` regressions). |
+
+### 12.3 Route & Action Parity Matrix Summary
+
+Full baseline matrix frozen at `D:/Lawyer/work/diwan2-evidence/baseline-b8fd26b/parity-baseline.md`. All **31 existing routes + `/settings`** remain directly addressable with preserved URLs and query params:
+
+| Destination | Routes covered | Roles | Preserved behaviors & key test IDs |
+| --- | --- | --- | --- |
+| `الرئيسية` | `/` | OWNER, MAINTAINER | OWNER daily overview (`dashboard-home`, hero next hearing, urgent alerts, remaining/untimed hearings, tasks progress bar, pinned/recent office files, 5-line finance summary, sanitized activity); MAINTAINER restricted readiness home (`DashboardStatus`). |
+| `الأجندة` | `/agenda`, `/today`, `/deadlines`, `/tasks`, `/hearings/[id]`, `/hearings/[id]/result` | OWNER | Shared 5-tab bar (`AgendaNavTabs` + `<740px` `<select>`), list/day/week/interactive Sat-first month calendar (`agenda-month-day-*`, `agenda-selected-day-panel`), `?court=1` Court Mode + Escape exit, V04a-1/V04a-2 deadline draft isolation & Round 1–5 stale-date/DST safeguards preserved. |
+| `القضايا` | `/matters`, `/matters/new`, `/matters/[id]`, `/matters/[id]/edit`, `/matters/[id]/proceedings/**` | OWNER | Quick tabs (`النشطة`/`المثبّتة`/`استشارات`/`الأرشيف`/`آخر زيارة`), pins, V03 mobile advanced filters; detail defaults to `نظرة عامة` with 8 tabs (`tab-overview`, `tab-parties`, `tab-proceedings`, `tab-hearings`, `tab-authorizations`, `tab-tasks-deadlines`, `tab-finance`, `tab-summary`) + `<740px` `matter-tab-select` + contextual `إضافة للملف`. |
+| `الأشخاص والجهات` | `/parties`, `/parties/new`, `/parties/[id]`, `/parties/[id]/edit` | OWNER | Matter-scoped roles, Arabic/Latin digit search, POA, communication notes, opponent isolation. |
+| `المستندات` | `/documents`, `/documents/[id]` | OWNER | `?upload=1` opens upload form, immutable versions, ADR-0003 deferred scan notice, private streaming/downloads. |
+| `الحسابات` | `/finance` | OWNER | Separate fees/expenses/advances, mixed receipts, reversals, partial refunds; presentation-only privacy masking (`•••• ج.م`) + `finance-privacy-warning`. |
+| `التقارير` | `/reports` | OWNER | Export jobs, Arabic PDF/CSV/ZIP, A4 print, `reports-privacy-warning` when masked. |
+| `الإعدادات` | `/settings` (hub), `/settings/security`, `/settings/reference`, `/settings/operations`, `/imports` | OWNER (full), MAINTAINER (motion toggle + `/settings/operations` only) | Live in-memory `الحركة والانتقالات` & `إخفاء المبالغ` toggles, security/MFA, reference tables, operations status, CSV import. |
+| Utilities & Auth | `/search`, `/inbox`, `/login`, `/verify`, `/offline`, `public/offline.html` | OWNER / Public | Persistent header `Ctrl+K` command palette, drawer sub-links, notifications bell, public auth/offline fallbacks. |
+
+### 12.4 Local Verification Totals & Evidence Paths
+
+- **Quality / Build / Unit on `94a6e01`**:
+  - `npm.cmd run lint`: exit `0` (**0 errors**, 4 pre-existing baseline warnings).
+  - `npm.cmd run typecheck`: exit `0`.
+  - `NODE_ENV=production npm.cmd run build`: exit `0` (**40/40 routes**).
+  - `npm.cmd test` (`ec08d68`): **42/42 files, 627/627 passed** (exit `0`); targeted unit rerun on `94a6e01`: **26/26 passed** (`diwan-today-helpers` 22/22, `diwan2-read-composition` 4/4, exit `0`).
+- **PostgreSQL Integration (disposable `postgres:16.8-alpine` `127.0.0.1:15488`, 50 migrations applied)**:
+  - `tests/integration/diwan2-read-composition.test.ts`: **3/3 passed** (exit `0`).
+  - `tests/integration/t09-deadlines-tasks-agenda.test.ts --maxWorkers=1`: **10/10 passed** (exit `0`). *(Note: an earlier concurrent run hit a transient `P1001` connection blip on a child migrated DB; `--maxWorkers=1` passed 10/10 cleanly.)*
+- **Production Browser E2E (reusing `.next`, `--workers=1 --retries=0`)**:
+  - `t04-04-accessibility-keyboard.spec.ts` (`phase3d`): **9/9 passed** (exit `0`).
+  - `t04-10-diwan-shell.spec.ts` (`phase3c`, incl. `R03a/V05`, `V04a-1`, `V04a-2`, `V04a-1 Two-window`, `R03a-1`, `D2-01`..`D2-03`, `D2-07`): **all passed** (30/31 in combined `t04-04`+`t04-10` run; the 1 failure was `t04-04` hero link focus ring, fixed and passed 9/9 in `phase3d`).
+  - `t04-10` `R03a|V05` `--repeat-each=3`: **9/9 passed** (exit `0`).
+  - `t09-diwan-today.spec.ts` `R01:|R03a-1` `--repeat-each=3`: **27/27 passed** (exit `0`).
+  - `t09` `End-to-end journey`: **1/1 passed** (exit `0`).
+  - `t09-full` (`phase3b`): **47/48 passed** (single strict-mode locator updated in `ec08d68`, then passed 1/1).
+  - `t17` `Deadlines Sync`: **1/1 passed** (exit `0`).
+  - `t16` (`phase3b`): **3/3 passed**; `t18` (`phase3b`): **8/8 passed**.
+  - Phase 3 targeted suites (`772cd76`): `D2-01/02/03/07`+`V04` **18/18** (3×), `V04 mobile` **3/3** (3×), `V04a` **1/1**, `D2-06` **3/3** (3×), `D2-04/05` **6/6** (3×), `t05` **1/1**, `t06` **10/10**, `t07` **4/4**, `t11` **6/6**, `t13` **6/6**.
+- **Visual & Motion Evidence (outside Git)**:
+  - Side-by-side HTML gallery: `D:/Lawyer/work/diwan2-evidence/phase3b/comparison-gallery.html`
+  - 28 production captures (`1440x900`, `768x900`, `390x844`, `320x800`, `100%` & `200%` text scaling, `0` overflow): `D:/Lawyer/work/diwan2-evidence/phase3b/shots/`
+  - 3 real-motion `.webm` recordings: `D:/Lawyer/work/diwan2-evidence/phase3b/video/{desktop-normal-motion,desktop-reduced-motion,mobile-normal-motion}.webm`
+  - Independent audit artifacts: `D:/Lawyer/work/diwan2-evidence/audit-ec08d68/` and `D:/Lawyer/work/diwan2-evidence/audit-94a6e01/`
+  - Post-push CI evidence (written outside branch after push): `D:/Lawyer/work/diwan2-evidence/<final-short-sha>/ci-final.md`
+
+### 12.5 Justified Deviations, Rollback & Explicit `NOT RUN` Limits
+
+- **No prototype demo/simulator artifacts**: Intentionally omitted `Diwan-2.html`'s phone emulator button, `تجريبي` / `نسخة تجريبية 2.0` badges, fixed `معاينة ٨:٤٥ ص` clock, `إعادة ضبط التجربة` button, and hardcoded fixture arrays.
+- **PWA contract preserved**: Retained `public/manifest.webmanifest`, `public/icons/*`, `public/sw.js` (8-path allowlist), and `viewport.themeColor: '#14566B'`.
+- **In-memory session preferences**: Pins, recent matters, privacy masking, and reduced-motion preference reset on logout/revocation/actor switch and never touch persistent browser storage.
+- **Exact-month calendar dots**: `listAgenda(view: 'month')` preserves the exact Gregorian month contract asserted by `t09-deadlines-tasks-agenda.test.ts`; dots render strictly from returned open records inside that month (zero fabricated dots).
+- **L1 internal `userId` join**: Retained strictly inside `matter-detail-read-service.ts` to resolve `actorName`; `userId` is never emitted in DTOs.
+- **Rollback**: Revert commits `5817e94..HEAD` on `feature/diwan-ui` (zero Prisma schema migrations, zero storage format changes, zero dependency changes).
+- **Explicit `NOT RUN` limits**: Real screen readers (`NVDA`/`JAWS`/`VoiceOver`), physical mobile/tablet touch devices, native browser pinch zoom, Windows High Contrast/forced-colors, physical A4 printing/paper pagination, frame-by-frame manual review of `.webm` clips, local PowerShell 7 scripts (verified in CI `validate-planning`), local Linux amd64/arm64 Compose transitions (verified in CI `Release Verify`), and lawyer pilot acceptance.
