@@ -352,10 +352,11 @@ export function DiwanHomeView({
       setResolvedPinnedMap((prev) => (prev.size === 0 ? prev : new Map()));
       setPinnedLoadError(null);
       setPinnedLoadStatus('idle');
+      invalidatePrintSnapshot();
     };
     window.addEventListener('lawoffice:session-ended', handleSessionEnded);
     return () => window.removeEventListener('lawoffice:session-ended', handleSessionEnded);
-  }, []);
+  }, [invalidatePrintSnapshot]);
 
   // R07: Resolve all pinned matters not present in the top-12 recent slice in bounded batches of 50
   useEffect(() => {
@@ -1475,7 +1476,7 @@ export function DiwanHomeView({
                   )}
                   {pinnedMatters.length === 0 ? (
                     pinnedLoadError ? null : pinnedLoadStatus === 'loading' && pinnedMatterIds.size > 0 ? (
-                      <div className="py-7 text-center text-[0.9rem] text-[#586E68]">
+                      <div role="status" aria-live="polite" className="py-7 text-center text-[0.9rem] text-[#586E68]">
                         جارٍ تحميل الملفات المثبّتة...
                       </div>
                     ) : (
@@ -1485,8 +1486,8 @@ export function DiwanHomeView({
                       </div>
                     )
                   ) : (
-                    <div className="divide-y divide-[#E8EDE8] max-h-[420px] overflow-y-auto">
-                      {pinnedMatters.map((m) => (
+                    <div role="region" aria-label="قائمة الملفات المثبّتة" className="divide-y divide-[#E8EDE8] max-h-[420px] overflow-y-auto">
+                      {pinnedMatters.map((m, idx) => (
                         <div
                           key={m.id}
                           data-testid={`home-pinned-matter-${m.id}`}
@@ -1495,7 +1496,23 @@ export function DiwanHomeView({
                           <button
                             type="button"
                             aria-label={`إلغاء تثبيت ${m.title}`}
-                            onClick={() => togglePinMatter(m.id)}
+                            aria-pressed={true}
+                            onClick={() => {
+                              const adjacent = pinnedMatters[idx + 1] ?? pinnedMatters[idx - 1];
+                              togglePinMatter(m.id);
+                              window.requestAnimationFrame(() => {
+                                if (adjacent) {
+                                  const nextBtn = document.querySelector<HTMLButtonElement>(
+                                    `[data-testid="home-pinned-matter-${adjacent.id}"] button`
+                                  );
+                                  if (nextBtn) {
+                                    nextBtn.focus();
+                                    return;
+                                  }
+                                }
+                                matterPinnedTabRef.current?.focus();
+                              });
+                            }}
                             className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center text-[#A67124] hover:bg-[#FFF1DA] diwan-pressable"
                           >
                             <IconStar className="w-5 h-5" filled />
