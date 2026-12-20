@@ -14,6 +14,7 @@ import {
   writeSearchHistory,
 } from '@/lib/search-session-store';
 import { DEFAULT_SEARCH_LIMIT, matterSearchFilters, readParam } from '@/lib/search-params';
+import { resolvePinnedMattersInBatches } from '@/lib/pinned-matters-batch';
 import { MatterListItemDTO, MatterKind, MatterStatus } from '@/modules/matters/matter-types';
 import {
   MATTER_KIND_LABELS,
@@ -442,10 +443,12 @@ export function MatterListClient({
     void fetchMatters('', { ...matterSearchFilters(() => undefined), limit: view.limit });
   };
 
-  const fetchPinnedMatters = useCallback(async () => {
+  const fetchPinnedMatters = useCallback(async (isActive?: () => boolean) => {
     const ids = Array.from(pinnedMatterIds);
     const seq = ++pinnedSeqRef.current;
+    const isCancelled = () => (isActive ? !isActive() : false) || seq !== pinnedSeqRef.current;
     if (ids.length === 0) {
+      if (isCancelled()) return;
       setPinnedResolved([]);
       setPinnedError(null);
       setPinnedLoading(false);
@@ -454,22 +457,26 @@ export function MatterListClient({
     setPinnedLoading(true);
     setPinnedError(null);
     try {
-      const res = await getPinnedMattersAction(ids);
-      if (seq !== pinnedSeqRef.current) return;
-      if (!res.success) {
-        if (isAuthRecoveryCode(res.code) || res.code === 'FORBIDDEN') {
-          hidePrivateResults();
-          return;
-        }
-        setPinnedError(res.error || 'تعذر تحميل الملفات المثبّتة من الخادم.');
+      const outcome = await resolvePinnedMattersInBatches(ids, getPinnedMattersAction, {
+        isCancelled,
+      });
+      if (isCancelled() || outcome.status === 'cancelled') return;
+      if (outcome.status === 'auth_error') {
+        hidePrivateResults();
         return;
       }
-      setPinnedResolved(res.data);
+      if (outcome.status === 'error') {
+        setPinnedResolved([]);
+        setPinnedError(outcome.error || 'تعذر تحميل الملفات المثبّتة من الخادم.');
+        return;
+      }
+      setPinnedResolved(outcome.items);
     } catch {
-      if (seq !== pinnedSeqRef.current) return;
+      if (isCancelled()) return;
+      setPinnedResolved([]);
       setPinnedError('حدث خطأ في الاتصال أثناء تحميل الملفات المثبّتة.');
     } finally {
-      if (seq === pinnedSeqRef.current) {
+      if (!isCancelled()) {
         setPinnedLoading(false);
       }
     }
@@ -477,44 +484,15 @@ export function MatterListClient({
 
   useEffect(() => {
     if (quickTab !== 'pinned') return;
-    const ids = Array.from(pinnedMatterIds);
-    const seq = ++pinnedSeqRef.current;
     let active = true;
-    void (async () => {
-      if (ids.length === 0) {
-        if (!active || seq !== pinnedSeqRef.current) return;
-        setPinnedResolved([]);
-        setPinnedError(null);
-        setPinnedLoading(false);
-        return;
-      }
-      setPinnedError(null);
-      setPinnedLoading(true);
-      try {
-        const res = await getPinnedMattersAction(ids);
-        if (!active || seq !== pinnedSeqRef.current) return;
-        if (!res.success) {
-          if (isAuthRecoveryCode(res.code) || res.code === 'FORBIDDEN') {
-            hidePrivateResults();
-            return;
-          }
-          setPinnedError(res.error || 'تعذر تحميل الملفات المثبّتة من الخادم.');
-          return;
-        }
-        setPinnedResolved(res.data);
-      } catch {
-        if (!active || seq !== pinnedSeqRef.current) return;
-        setPinnedError('حدث خطأ في الاتصال أثناء تحميل الملفات المثبّتة.');
-      } finally {
-        if (active && seq === pinnedSeqRef.current) {
-          setPinnedLoading(false);
-        }
-      }
-    })();
+    queueMicrotask(() => {
+      if (active) void fetchPinnedMatters(() => active);
+    });
     return () => {
       active = false;
+      pinnedSeqRef.current += 1;
     };
-  }, [quickTab, pinnedMatterIds, hidePrivateResults]);
+  }, [quickTab, fetchPinnedMatters]);
 
   const handlePageChange = (nextPage: number) => {
     if (quickTab === 'pinned') {
@@ -767,7 +745,21 @@ export function MatterListClient({
                 </button>
 
                 <div role="status" aria-live="polite" className="text-xs sm:text-sm font-medium text-[#586B65]" data-testid="matters-total-count">
-                  إجمالي الملفات: <span className="font-bold text-[#182E2A]">{totalCount}</span>
+                  {quickTab === 'pinned' ? (
+                    pinnedLoading ? (
+                      'جارٍ حساب الملفات المثبّتة...'
+                    ) : pinnedError ? (
+                      'تعذر تحميل إجمالي الملفات المثبّتة'
+                    ) : (
+                      <>
+                        إجمالي الملفات: <span className="font-bold text-[#182E2A]">{filteredPinnedMatters.length}</span>
+                      </>
+                    )
+                  ) : (
+                    <>
+                      إجمالي الملفات: <span className="font-bold text-[#182E2A]">{totalCount}</span>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -1287,7 +1279,7 @@ export function MatterListClient({
 
           {/* Mobile Card View */}
           <div className="md:hidden space-y-3">
-            {(quickTab === 'pinned' ? matters.filter((m) => pinnedMatterIds.has(m.id)) : matters).map((matter) => {
+            {displayedMatters.map((matter) => {
               const primaryClient = matter.primaryClientName;
               const isPinned = pinnedMatterIds.has(matter.id);
 

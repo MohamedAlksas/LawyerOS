@@ -47,6 +47,7 @@ export async function createTaskAction(input: CreateTaskInput): Promise<ActionRe
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return productivityError(error);
@@ -61,6 +62,7 @@ export async function updateTaskAction(input: UpdateTaskInput): Promise<ActionRe
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return productivityError(error);
@@ -77,6 +79,7 @@ export async function reopenTaskAction(
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return productivityError(error);
@@ -93,6 +96,7 @@ export async function completeTaskAction(
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return productivityError(error);
@@ -107,6 +111,7 @@ export async function cancelTaskAction(input: CancelTaskInput): Promise<ActionRe
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return productivityError(error);

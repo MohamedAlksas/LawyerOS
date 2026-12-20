@@ -15,7 +15,7 @@ import type {
 import { listSelectableMatters } from '@/modules/productivity';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { readParam } from '@/lib/search-params';
-import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
+import { sanitizeContextualReturnTo } from '@/lib/sanitize-return-to';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import { DeadlinesView } from '@/components/deadlines/deadlines-view';
 import { AgendaNavTabs } from '@/components/productivity/agenda-nav-tabs';
@@ -64,7 +64,9 @@ export default async function DeadlinesPage({ searchParams }: DeadlinesPageProps
     ? rawMatterId
     : undefined;
   const rawReturnTo = readParam(params, 'returnTo');
-  const initialReturnTo = rawReturnTo ? sanitizeReturnTo(rawReturnTo, '/deadlines') : undefined;
+  const initialReturnTo = rawReturnTo
+    ? sanitizeContextualReturnTo(rawReturnTo, '/deadlines', initialMatterId)
+    : undefined;
 
   let initialDeadlines: DeadlineDTO[] = [];
   let initialDeadlinesMeta: Omit<DeadlineListPageDTO, 'items'> | undefined;

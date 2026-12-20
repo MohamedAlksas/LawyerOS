@@ -10,7 +10,7 @@ import type {
   TaskListPageDTO,
 } from '@/modules/productivity/productivity-types';
 import { readParam } from '@/lib/search-params';
-import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
+import { sanitizeContextualReturnTo } from '@/lib/sanitize-return-to';
 import { TasksView } from '@/components/productivity/tasks-view';
 import { AgendaNavTabs } from '@/components/productivity/agenda-nav-tabs';
 
@@ -54,7 +54,9 @@ export default async function TasksPage({ searchParams }: TasksPageProps) {
     ? rawMatterId
     : undefined;
   const rawReturnTo = readParam(params, 'returnTo');
-  const initialReturnTo = rawReturnTo ? sanitizeReturnTo(rawReturnTo, '/tasks') : undefined;
+  const initialReturnTo = rawReturnTo
+    ? sanitizeContextualReturnTo(rawReturnTo, '/tasks', initialMatterId)
+    : undefined;
 
   let initialTasks: TaskItemDTO[] = [];
   let initialTasksMeta: Omit<TaskListPageDTO, 'items'> | undefined;

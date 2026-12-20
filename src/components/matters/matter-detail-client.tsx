@@ -205,10 +205,14 @@ export function MatterDetailClient({
     [matter.parties]
   );
 
+  const urlTabKey =
+    activeTab === 'authorizations' ? 'documents' : activeTab === 'summary' ? 'activity' : activeTab;
+
   useRegisterQuickAddMatter({
     matterId: matter.id,
     matterTitle: matter.title,
     matterFileCode: matter.fileCode,
+    activeTab: urlTabKey,
   });
 
   const recordedVisitIdRef = useRef<string | null>(null);

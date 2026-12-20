@@ -553,3 +553,276 @@ test('D2-R1-R07: Pinned older matter 2026-041 persists across /matters and Home 
     await cleanupFilterSeed(seed);
   }
 });
+
+test('D2-R2-R07a: 51 pinned matters paginate completely ([20, 20, 11]), handle batch errors/races, and sync to Home without storage leaks', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const runId = `d2r2-r07a-${randomUUID().slice(0, 6)}`;
+  const { seed } = await seedLongFilterData(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    // seedLongFilterData creates 2 active matters; add 53 more => 55 active matters (20 + 20 + 15)
+    const extraCount = 53;
+    const baseTime = Date.now();
+    await prisma.matter.createMany({
+      data: Array.from({ length: extraCount }, (_, idx) => {
+        const i = idx + 1;
+        return {
+          fileCode: `R07A-${runId}-${String(i).padStart(2, '0')}`,
+          title: `ملف تثبيت متسلسل ${String(i).padStart(2, '0')} ${runId}`,
+          kind: 'LITIGATION' as const,
+          status: 'ACTIVE' as const,
+          updatedAt: new Date(baseTime - (extraCount - i) * 1000),
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        };
+      }),
+    });
+    const createdExtras = await prisma.matter.findMany({
+      where: { fileCode: { startsWith: `R07A-${runId}-` } },
+      select: { id: true, fileCode: true },
+    });
+    seed.matterIds.push(...createdExtras.map((m) => m.id));
+    const fileCodeById = new Map(createdExtras.map((m) => [m.id, m.fileCode]));
+
+    const waitForMattersPost = async (action: () => Promise<void>) => {
+      const responsePromise = page.waitForResponse(
+        (res) =>
+          res.request().method() === 'POST' &&
+          new URL(res.url()).pathname === '/matters' &&
+          res.status() === 200,
+      );
+      await action();
+      await responsePromise;
+    };
+
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/matters');
+    await expectShellReady(page);
+
+    // Pin 51 distinct matters across 3 pages WITHOUT opening any matter details
+    const pinnedIds: string[] = [];
+    for (let pageIdx = 0; pageIdx < 3; pageIdx += 1) {
+      const visiblePinButtons = page.locator('table tbody button[data-testid^="matter-pin-"]');
+      await expect(visiblePinButtons.first()).toBeVisible();
+      const btnCount = await visiblePinButtons.count();
+      const targetOnPage = Math.min(btnCount, 51 - pinnedIds.length);
+      for (let i = 0; i < targetOnPage; i += 1) {
+        const btn = visiblePinButtons.nth(i);
+        const testId = await btn.getAttribute('data-testid');
+        const id = testId!.replace('matter-pin-', '');
+        await btn.click();
+        await expect(btn).toHaveAttribute('aria-pressed', 'true');
+        pinnedIds.push(id);
+      }
+      if (pinnedIds.length < 51) {
+        await waitForMattersPost(() => page.getByTestId('next-page-button').click());
+      }
+    }
+    expect(pinnedIds).toHaveLength(51);
+    expect(new Set(pinnedIds).size).toBe(51);
+    const fiftyFirstId = pinnedIds[50];
+    const fiftyFirstFileCode =
+      fileCodeById.get(fiftyFirstId) ??
+      (await prisma.matter.findUniqueOrThrow({ where: { id: fiftyFirstId }, select: { fileCode: true } })).fileCode;
+
+    // Switch to Pinned tab and walk all pages
+    const pinnedTab = page.getByTestId('matters-quick-tab-pinned');
+    await pinnedTab.click();
+    await expect(pinnedTab).toContainText('(51)');
+    await expect(page.getByTestId('matters-table')).toBeVisible();
+    await expect(page.getByTestId('matters-total-count')).toContainText('51');
+
+    const perPageCounts: number[] = [];
+    const observedIds: string[] = [];
+    for (let p = 1; p <= 3; p += 1) {
+      const rows = page.locator('table tbody tr[data-testid^="matter-row-"]');
+      await expect(rows.first()).toBeVisible();
+      const count = await rows.count();
+      perPageCounts.push(count);
+      for (let i = 0; i < count; i += 1) {
+        const testId = await rows.nth(i).getAttribute('data-testid');
+        observedIds.push(testId!.replace('matter-row-', ''));
+      }
+      if (p < 3) {
+        await page.getByTestId('next-page-button').click();
+      }
+    }
+    expect(perPageCounts).toEqual([20, 20, 11]);
+    expect(new Set(observedIds).size).toBe(51);
+    expect(new Set(observedIds)).toEqual(new Set(pinnedIds));
+
+    // Unpin 51st item on page 3 => count drops to 50 and row disappears
+    const fiftyFirstRow = page.getByTestId(`matter-row-${fiftyFirstId}`);
+    await expect(fiftyFirstRow).toBeVisible();
+    await page.getByTestId(`matter-pin-${fiftyFirstId}`).click();
+    await expect(pinnedTab).toContainText('(50)');
+    await expect(fiftyFirstRow).toHaveCount(0);
+
+    // Search inside active tab to re-pin 51st item => count returns to 51
+    await page.getByTestId('matters-quick-tab-active').click();
+    await page.getByTestId('matters-search-input').fill(fiftyFirstFileCode);
+    await waitForMattersPost(() => page.getByTestId('matters-search-submit').click());
+    const rePinBtn = page.getByTestId(`matter-pin-${fiftyFirstId}`);
+    await expect(rePinBtn).toHaveAttribute('aria-pressed', 'false');
+    await rePinBtn.click();
+    await expect(rePinBtn).toHaveAttribute('aria-pressed', 'true');
+    await expect(pinnedTab).toContainText('(51)');
+
+    // Search inside pinned tab and clear
+    await pinnedTab.click();
+    await expect(page.getByTestId(`matter-row-${fiftyFirstId}`)).toBeVisible();
+    await expect(page.getByTestId('matters-total-count')).toContainText('1');
+    await waitForMattersPost(() => page.getByTestId('matters-clear-filters').click());
+    await expect(page.getByTestId('matters-total-count')).toContainText('51');
+
+    // Fail the 2nd pinned batch POST containing the 51st ID -> actionable error UI (never silently showing 50)
+    await page.getByTestId('matters-quick-tab-active').click();
+    let failedSecondBatch = false;
+    await page.route('**/matters**', async (route) => {
+      const req = route.request();
+      if (
+        !failedSecondBatch &&
+        req.method() === 'POST' &&
+        (req.postData() ?? '').includes(fiftyFirstId)
+      ) {
+        failedSecondBatch = true;
+        await route.abort('failed');
+        return;
+      }
+      await route.continue();
+    });
+    try {
+      await pinnedTab.click();
+      const errorBox = page.getByTestId('error-container');
+      await expect(errorBox).toBeVisible();
+      await expect(errorBox).toContainText('تعذر تحميل ملفات القضايا');
+      await page.unroute('**/matters**');
+      await page.getByTestId('error-retry-button').click();
+      await expect(errorBox).toBeHidden();
+      await expect(page.getByTestId('matters-total-count')).toContainText('51');
+    } finally {
+      await page.unroute('**/matters**').catch(() => undefined);
+    }
+
+    // Delayed batch + unpin during delay: unpinned item must NOT be revived.
+    // Record raceTargetId (pinnedIds[0]) in session recentMatters via SPA navigation so
+    // the "recent" tab exposes its pin toggle synchronously without queueing another Server Action.
+    const raceTargetId = pinnedIds[0];
+    await waitForMattersPost(() => page.getByTestId('matters-quick-tab-active').click());
+    if (await page.getByTestId('matters-clear-filters').isVisible()) {
+      await waitForMattersPost(() => page.getByTestId('matters-clear-filters').click());
+    }
+    await expect(page.getByTestId(`view-matter-${raceTargetId}`)).toBeVisible();
+    await page.getByTestId(`view-matter-${raceTargetId}`).click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${raceTargetId}$`));
+    await expect(page.getByTestId('matter-overview-panel')).toBeVisible();
+    await page.getByTestId('desktop-nav').getByTestId('nav-link-matters').click();
+    await expect(page).toHaveURL(/\/matters$/);
+    await expect(pinnedTab).toContainText('(51)');
+    const recentTab = page.getByTestId('matters-quick-tab-recent');
+    await expect(recentTab).toContainText('(1)');
+
+    let resolveDelayedStarted!: () => void;
+    const delayedStarted = new Promise<void>((resolve) => {
+      resolveDelayedStarted = resolve;
+    });
+    let releaseDelayed!: () => void;
+    const delayedGate = new Promise<void>((resolve) => {
+      releaseDelayed = resolve;
+    });
+    let heldOnce = false;
+    await page.route('**/matters**', async (route) => {
+      const req = route.request();
+      if (!heldOnce && req.method() === 'POST' && (req.postData() ?? '').includes(raceTargetId)) {
+        heldOnce = true;
+        resolveDelayedStarted();
+        await delayedGate;
+      }
+      await route.continue().catch(() => undefined);
+    });
+    try {
+      await pinnedTab.click();
+      await delayedStarted;
+      await recentTab.click();
+      const recentPanel = page.getByTestId('matters-recent-panel');
+      await expect(recentPanel).toBeVisible();
+      const recentPinBtn = recentPanel.locator('button[aria-pressed]').first();
+      await expect(recentPinBtn).toHaveAttribute('aria-pressed', 'true');
+      await recentPinBtn.click();
+      await expect(recentPinBtn).toHaveAttribute('aria-pressed', 'false');
+      await expect(pinnedTab).toContainText('(50)');
+
+      releaseDelayed();
+      await page.unroute('**/matters**');
+
+      await pinnedTab.click();
+      await expect(pinnedTab).toContainText('(50)');
+      await expect(page.getByTestId('matters-total-count')).toContainText('50');
+      await expect(page.getByTestId(`matter-row-${raceTargetId}`)).toHaveCount(0);
+
+      // Re-pin via recent tab so Home receives all 51 (fiftyFirstId remains outside recent/top-12)
+      await recentTab.click();
+      await recentPanel.locator('button[aria-pressed]').first().click();
+      await expect(pinnedTab).toContainText('(51)');
+    } finally {
+      releaseDelayed();
+      await page.unroute('**/matters**').catch(() => undefined);
+    }
+
+    // Verify zero localStorage/sessionStorage leaks across all 51 pinned IDs
+    const leaked = await page.evaluate((ids) => {
+      const dump = (store: Storage) =>
+        Object.keys(store)
+          .map((k) => `${k}=${store.getItem(k) ?? ''}`)
+          .join('\n');
+      const localDump = dump(window.localStorage);
+      const sessionDump = dump(window.sessionStorage);
+      return ids.some((id) => localDump.includes(id) || sessionDump.includes(id));
+    }, pinnedIds);
+    expect(leaked).toBe(false);
+
+    // Navigate to Home via SPA <Link> and verify failed batch error + retry + all 51 rendered
+    let homeBatchFailed = false;
+    await page.route('**/', async (route) => {
+      const req = route.request();
+      const postData = req.postData() ?? '';
+      if (
+        !homeBatchFailed &&
+        req.method() === 'POST' &&
+        new URL(req.url()).pathname === '/' &&
+        Boolean(req.headers()['next-action']) &&
+        pinnedIds.some((id) => postData.includes(id))
+      ) {
+        homeBatchFailed = true;
+        await route.abort('failed');
+        return;
+      }
+      await route.continue();
+    });
+    try {
+      await page.getByTestId('desktop-nav').getByTestId('nav-link-home').click();
+      await expect(page).toHaveURL(/\/$/);
+      const homePinnedTab = page.getByTestId('home-matters-tab-pinned');
+      await homePinnedTab.click();
+      const homeError = page
+        .getByTestId('home-pinned-error')
+        .or(page.locator('#home-matters-tabpanel [role="alert"]'));
+      await expect(homeError).toBeVisible();
+      await page.unroute('**/');
+      const homeRetry = page
+        .getByTestId('home-pinned-retry-button')
+        .or(page.locator('#home-matters-tabpanel').getByRole('button', { name: /إعادة المحاولة/ }));
+      await homeRetry.click();
+      await expect(homePinnedTab).toContainText('(51)');
+      await expect(page.getByTestId(`home-pinned-matter-${fiftyFirstId}`)).toBeVisible();
+    } finally {
+      await page.unroute('**/').catch(() => undefined);
+    }
+  } finally {
+    await cleanupFilterSeed(seed);
+  }
+});

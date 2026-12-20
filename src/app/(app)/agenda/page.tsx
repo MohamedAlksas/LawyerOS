@@ -57,6 +57,14 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
     rawAnchorDate && validateStrictCalendarDate(rawAnchorDate)
       ? rawAnchorDate
       : getCairoTodayDateString();
+  const rawSelectedDate = readParam(params, 'selectedDate');
+  const selectedDate =
+    view === 'month' &&
+    rawSelectedDate &&
+    validateStrictCalendarDate(rawSelectedDate) &&
+    rawSelectedDate.slice(0, 7) === anchorDate.slice(0, 7)
+      ? rawSelectedDate
+      : undefined;
   const rawCourtId = readParam(params, 'courtId')?.trim() || '';
   const courtId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawCourtId)
     ? rawCourtId
@@ -93,13 +101,14 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
 
   return (
     <AgendaView
-      key={`${actor.sessionId}:${initialCourtMode ? '1' : '0'}:${view}:${anchorDate}:${courtId ?? ''}:${itemType ?? ''}:${includeCompleted ? '1' : '0'}:${initialCourtReturnTo ?? ''}`}
+      key={`${actor.sessionId}:${initialCourtMode ? '1' : '0'}:${view}:${anchorDate}:${selectedDate ?? ''}:${courtId ?? ''}:${itemType ?? ''}:${includeCompleted ? '1' : '0'}:${initialCourtReturnTo ?? ''}`}
       initialAgenda={initialAgenda}
       initialError={initialError}
       initialGeneratedAtIso={new Date().toISOString()}
       initialFilters={{
         view,
         anchorDate,
+        selectedDate,
         courtId,
         itemType,
         includeCompleted,

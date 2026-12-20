@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import crypto from 'node:crypto';
 import { getPrismaClient } from '@/lib/auth';
 import { addCairoDays, getCairoTodayDateString, parseCalendarDateToUtcDate } from '@/lib/cairo-date';
+import { resolvePinnedMattersInBatches } from '@/lib/pinned-matters-batch';
 import { AuthorizationError } from '@/modules/identity/types';
 import {
   addProceeding,
@@ -775,5 +776,397 @@ describeDb('Diwan 2.0 read composition integration tests (real PostgreSQL)', () 
     expect(serialized).not.toContain('billingEnabled');
     expect(serialized).not.toContain('balance');
     expect(serialized).not.toContain('feesDue');
+  });
+
+  it('D2-R2-R08a: scopes party role filter to the matching matter/proceeding, handles archives, pagination, kind filter, and hides finance fields', async () => {
+    const token = `D2R2R08A${String(ts).slice(-6)}`;
+    const phoneBase = `015${String(ts).slice(-7)}`;
+
+    const partyX = await saveParty(owner, {
+      kind: 'PERSON',
+      name: `طرف سين سكوب ${token}`,
+      primaryPhone: `${phoneBase}1`,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const partyY = await saveParty(owner, {
+      kind: 'ORGANIZATION',
+      name: `شركة صاد سكوب ${token}`,
+      primaryPhone: `${phoneBase}2`,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const partyZ = await saveParty(owner, {
+      kind: 'PERSON',
+      name: `طرف عين سكوب ${token}`,
+      primaryPhone: `${phoneBase}3`,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdPartyIds.push(partyX.party.id, partyY.party.id, partyZ.party.id);
+
+    const matterAId = crypto.randomUUID();
+    const matterBId = crypto.randomUUID();
+    const fileCodeA = `2026-041-${token}`;
+    const fileCodeB = `PX-0002-${token}`;
+
+    await prisma.matter.createMany({
+      data: [
+        {
+          id: matterAId,
+          fileCode: fileCodeA,
+          title: `قضية سكوب أ ${token}`,
+          titleNormalized: `قضيه سكوب ا ${token}`,
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          version: 1,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+        {
+          id: matterBId,
+          fileCode: fileCodeB,
+          title: `قضية سكوب ب ${token}`,
+          titleNormalized: `قضيه سكوب ب ${token}`,
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          version: 1,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      ],
+    });
+    createdMatterIds.push(matterAId, matterBId);
+
+    // Matter A: X = CLIENT, Y = OPPONENT
+    // Matter B: X = OPPONENT, Z = CLIENT
+    await prisma.matterParty.createMany({
+      data: [
+        {
+          matterId: matterAId,
+          partyId: partyX.party.id,
+          role: 'CLIENT',
+          isPrimaryContact: true,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+        {
+          matterId: matterAId,
+          partyId: partyY.party.id,
+          role: 'OPPONENT',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+        {
+          matterId: matterBId,
+          partyId: partyX.party.id,
+          role: 'OPPONENT',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+        {
+          matterId: matterBId,
+          partyId: partyZ.party.id,
+          role: 'CLIENT',
+          isPrimaryContact: true,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      ],
+    });
+
+    // Two matching proceedings on Matter A (1420/2025 & 1420/2026) and distinct proceeding on Matter B (8831/2025)
+    const procA1 = await addProceeding(owner, {
+      matterId: matterAId,
+      courtId: courtFirstId,
+      instance: 'FIRST_INSTANCE',
+      numberText: '1420',
+      yearLabel: '2025',
+      registerType: 'مدني',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    await addProceeding(owner, {
+      matterId: matterAId,
+      courtId: courtAppealId,
+      instance: 'APPEAL',
+      numberText: '1420',
+      yearLabel: '2026',
+      registerType: 'استئناف',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    await addProceeding(owner, {
+      matterId: matterBId,
+      courtId: courtFirstId,
+      instance: 'FIRST_INSTANCE',
+      numberText: '8831',
+      yearLabel: '2025',
+      registerType: 'تجاري',
+      idempotencyKey: crypto.randomUUID(),
+    });
+
+    // 1. fileCodeA + OPPONENT -> EXACTLY [Y], totalCount: 1
+    const fileCodeAOpp = await searchParties(owner, { query: fileCodeA, role: 'OPPONENT' });
+    expect(fileCodeAOpp.parties.map((p) => p.id)).toEqual([partyY.party.id]);
+    expect(fileCodeAOpp.totalCount).toBe(1);
+
+    // 2. 1420 / ١٤٢٠ / 1420/2025 + OPPONENT -> contains Y (deduplicated), excludes X and Z
+    for (const procQuery of ['1420', '١٤٢٠', '1420/2025']) {
+      const res = await searchParties(owner, { query: procQuery, role: 'OPPONENT' });
+      expect(res.parties.filter((p) => p.id === partyY.party.id)).toHaveLength(1);
+      expect(res.parties.some((p) => p.id === partyX.party.id)).toBe(false);
+      expect(res.parties.some((p) => p.id === partyZ.party.id)).toBe(false);
+    }
+
+    // 3. fileCodeA + CLIENT -> EXACTLY [X], totalCount: 1
+    const fileCodeAClient = await searchParties(owner, { query: fileCodeA, role: 'CLIENT' });
+    expect(fileCodeAClient.parties.map((p) => p.id)).toEqual([partyX.party.id]);
+    expect(fileCodeAClient.totalCount).toBe(1);
+
+    // 4. fileCodeA + no role -> [X, Y] sorted, totalCount: 2
+    const fileCodeAAll = await searchParties(owner, { query: fileCodeA });
+    expect(fileCodeAAll.parties.map((p) => p.id).sort()).toEqual(
+      [partyX.party.id, partyY.party.id].sort()
+    );
+    expect(fileCodeAAll.totalCount).toBe(2);
+
+    // 5. fileCodeB + OPPONENT -> EXACTLY [X], totalCount: 1
+    const fileCodeBOpp = await searchParties(owner, { query: fileCodeB, role: 'OPPONENT' });
+    expect(fileCodeBOpp.parties.map((p) => p.id)).toEqual([partyX.party.id]);
+    expect(fileCodeBOpp.totalCount).toBe(1);
+
+    // 6. fileCodeB + CLIENT -> EXACTLY [Z], totalCount: 1
+    const fileCodeBClient = await searchParties(owner, { query: fileCodeB, role: 'CLIENT' });
+    expect(fileCodeBClient.parties.map((p) => p.id)).toEqual([partyZ.party.id]);
+    expect(fileCodeBClient.totalCount).toBe(1);
+
+    // 7. Kind filter (PERSON vs ORGANIZATION), standalone and combined with scoped role
+    const fileCodeAPerson = await searchParties(owner, { query: fileCodeA, kind: 'PERSON' });
+    expect(fileCodeAPerson.parties.map((p) => p.id)).toEqual([partyX.party.id]);
+    expect(fileCodeAPerson.totalCount).toBe(1);
+
+    const fileCodeAOrg = await searchParties(owner, { query: fileCodeA, kind: 'ORGANIZATION' });
+    expect(fileCodeAOrg.parties.map((p) => p.id)).toEqual([partyY.party.id]);
+    expect(fileCodeAOrg.totalCount).toBe(1);
+
+    const fileCodeAOppPerson = await searchParties(owner, {
+      query: fileCodeA,
+      role: 'OPPONENT',
+      kind: 'PERSON',
+    });
+    expect(fileCodeAOppPerson.parties).toEqual([]);
+    expect(fileCodeAOppPerson.totalCount).toBe(0);
+
+    const fileCodeAOppOrg = await searchParties(owner, {
+      query: fileCodeA,
+      role: 'OPPONENT',
+      kind: 'ORGANIZATION',
+    });
+    expect(fileCodeAOppOrg.parties.map((p) => p.id)).toEqual([partyY.party.id]);
+    expect(fileCodeAOppOrg.totalCount).toBe(1);
+
+    // 9. Deduplication with second matching proceeding on Matter A before count & pagination
+    const page1 = await searchParties(owner, { query: fileCodeA, page: 1, limit: 1 });
+    const page2 = await searchParties(owner, { query: fileCodeA, page: 2, limit: 1 });
+    expect(page1.totalCount).toBe(2);
+    expect(page1.totalPages).toBe(2);
+    expect(page1.parties).toHaveLength(1);
+    expect(page2.totalCount).toBe(2);
+    expect(page2.totalPages).toBe(2);
+    expect(page2.parties).toHaveLength(1);
+    expect(new Set([page1.parties[0]!.id, page2.parties[0]!.id])).toEqual(
+      new Set([partyX.party.id, partyY.party.id])
+    );
+
+    const by1420NoRole = await searchParties(owner, { query: '1420' });
+    expect(by1420NoRole.parties.filter((p) => p.id === partyY.party.id)).toHaveLength(1);
+    expect(by1420NoRole.parties.filter((p) => p.id === partyX.party.id)).toHaveLength(1);
+
+    // 10. Normal name/phone + role still works (X is OPPONENT on Matter B)
+    const byNameOpp = await searchParties(owner, {
+      query: `طرف سين سكوب ${token}`,
+      role: 'OPPONENT',
+    });
+    expect(byNameOpp.parties.map((p) => p.id)).toEqual([partyX.party.id]);
+    expect(byNameOpp.totalCount).toBe(1);
+
+    const byPhoneOpp = await searchParties(owner, {
+      query: `${phoneBase}1`,
+      role: 'OPPONENT',
+    });
+    expect(byPhoneOpp.parties.map((p) => p.id)).toEqual([partyX.party.id]);
+    expect(byPhoneOpp.totalCount).toBe(1);
+
+    // 11. Zero finance fields leaked
+    const serialized = JSON.stringify(fileCodeAAll.parties);
+    expect(serialized).not.toContain('piastres');
+    expect(serialized).not.toContain('Piastres');
+    expect(serialized).not.toContain('billingEnabled');
+    expect(serialized).not.toContain('balance');
+    expect(serialized).not.toContain('feesDue');
+
+    // 8. Archive handling: archived proceeding excluded when includeArchived=false, included when true
+    const archivedAt = new Date('2026-12-20T12:00:00.000Z');
+    await prisma.proceeding.update({
+      where: { id: procA1.id },
+      data: { archivedAt },
+    });
+
+    const procArchivedExcluded = await searchParties(owner, {
+      query: '1420/2025',
+      role: 'OPPONENT',
+      includeArchived: false,
+    });
+    expect(procArchivedExcluded.parties.some((p) => p.id === partyY.party.id)).toBe(false);
+    expect(procArchivedExcluded.parties.some((p) => p.id === partyX.party.id)).toBe(false);
+
+    const procArchivedIncluded = await searchParties(owner, {
+      query: '1420/2025',
+      role: 'OPPONENT',
+      includeArchived: true,
+    });
+    expect(procArchivedIncluded.parties.filter((p) => p.id === partyY.party.id)).toHaveLength(1);
+    expect(procArchivedIncluded.parties.some((p) => p.id === partyX.party.id)).toBe(false);
+
+    // Active second proceeding A2 (1420/2026) still matches Y when includeArchived=false
+    const stillActiveViaA2 = await searchParties(owner, {
+      query: '1420',
+      role: 'OPPONENT',
+      includeArchived: false,
+    });
+    expect(stillActiveViaA2.parties.filter((p) => p.id === partyY.party.id)).toHaveLength(1);
+    expect(stillActiveViaA2.parties.some((p) => p.id === partyX.party.id)).toBe(false);
+
+    // Archived Matter A excluded when includeArchived=false, included when true; Matter B remains active
+    await prisma.matter.update({
+      where: { id: matterAId },
+      data: { status: 'ARCHIVED', archivedAt },
+    });
+
+    const matterArchivedExcluded = await searchParties(owner, {
+      query: fileCodeA,
+      role: 'OPPONENT',
+      includeArchived: false,
+    });
+    expect(matterArchivedExcluded.parties).toEqual([]);
+    expect(matterArchivedExcluded.totalCount).toBe(0);
+
+    const matterArchivedIncluded = await searchParties(owner, {
+      query: fileCodeA,
+      role: 'OPPONENT',
+      includeArchived: true,
+    });
+    expect(matterArchivedIncluded.parties.map((p) => p.id)).toEqual([partyY.party.id]);
+    expect(matterArchivedIncluded.totalCount).toBe(1);
+
+    const matterBStillActive = await searchParties(owner, {
+      query: fileCodeB,
+      role: 'OPPONENT',
+      includeArchived: false,
+    });
+    expect(matterBStillActive.parties.map((p) => p.id)).toEqual([partyX.party.id]);
+    expect(matterBStillActive.totalCount).toBe(1);
+  });
+
+  it('D2-R2-R07a: enforces listMattersByIds server boundary at 49, 50, and 51 IDs', async () => {
+    const baseMs = new Date('2026-02-01T00:00:00.000Z').getTime();
+    const boundaryIds: string[] = [];
+    const rows = Array.from({ length: 51 }, (_, i) => {
+      const id = crypto.randomUUID();
+      boundaryIds.push(id);
+      return {
+        id,
+        fileCode: `R07B-${ts}-${String(i + 1).padStart(3, '0')}`,
+        title: `ملف حد الخمسين ${i + 1} ${ts}`,
+        titleNormalized: `ملف حد الخمسين ${i + 1} ${ts}`,
+        kind: 'LITIGATION' as const,
+        status: 'ACTIVE' as const,
+        version: 1,
+        createdById: owner.id,
+        updatedById: owner.id,
+        createdAt: new Date(baseMs + i * 1000),
+      };
+    });
+    await prisma.matter.createMany({ data: rows });
+    createdMatterIds.push(...boundaryIds);
+
+    const res49 = await listMattersByIds(owner, boundaryIds.slice(0, 49));
+    expect(res49.map((m) => m.id)).toEqual(boundaryIds.slice(0, 49));
+
+    const res50 = await listMattersByIds(owner, boundaryIds.slice(0, 50));
+    expect(res50.map((m) => m.id)).toEqual(boundaryIds.slice(0, 50));
+
+    const res51 = await listMattersByIds(owner, boundaryIds);
+    expect(res51).toHaveLength(50);
+    expect(res51.map((m) => m.id)).toEqual(boundaryIds.slice(0, 50));
+    expect(res51.some((m) => m.id === boundaryIds[50])).toBe(false);
+  });
+
+  it('D2-R2-R07a: resolves 105 pinned matters across 3 bounded batches (50+50+5) with order preserved and denies MAINTAINER', async () => {
+    const baseMs = new Date('2026-03-01T00:00:00.000Z').getTime();
+    const ids105: string[] = [];
+    const rows = Array.from({ length: 105 }, (_, i) => {
+      const id = crypto.randomUUID();
+      ids105.push(id);
+      return {
+        id,
+        fileCode: `R07BATCH-${ts}-${String(i + 1).padStart(3, '0')}`,
+        title: `ملف دفعة مثبت ${i + 1} ${ts}`,
+        titleNormalized: `ملف دفعه مثبت ${i + 1} ${ts}`,
+        kind: 'LITIGATION' as const,
+        status: 'ACTIVE' as const,
+        version: 1,
+        createdById: owner.id,
+        updatedById: owner.id,
+        createdAt: new Date(baseMs + i * 1000),
+      };
+    });
+    await prisma.matter.createMany({ data: rows });
+    createdMatterIds.push(...ids105);
+
+    const requestedOrder = [...ids105].reverse();
+    const batchSizes: number[] = [];
+
+    const outcome = await resolvePinnedMattersInBatches(
+      [...requestedOrder, requestedOrder[0]!.toUpperCase()],
+      async (batchIds) => {
+        batchSizes.push(batchIds.length);
+        try {
+          const data = await listMattersByIds(owner, batchIds);
+          return { success: true, data };
+        } catch (err) {
+          return {
+            success: false,
+            code: err instanceof AuthorizationError ? 'FORBIDDEN' : 'INTERNAL_ERROR',
+            error: err instanceof Error ? err.message : 'failed',
+          };
+        }
+      }
+    );
+
+    expect(batchSizes).toEqual([50, 50, 5]);
+    expect(outcome.status).toBe('complete');
+    if (outcome.status === 'complete') {
+      expect(outcome.items).toHaveLength(105);
+      expect(outcome.items.map((m) => m.id)).toEqual(requestedOrder);
+      expect(new Set(outcome.items.map((m) => m.id)).size).toBe(105);
+    }
+
+    const deniedBatchSizes: number[] = [];
+    const denied = await resolvePinnedMattersInBatches(requestedOrder, async (batchIds) => {
+      deniedBatchSizes.push(batchIds.length);
+      try {
+        const data = await listMattersByIds(maintainer, batchIds);
+        return { success: true, data };
+      } catch (err) {
+        return {
+          success: false,
+          code: err instanceof AuthorizationError ? 'FORBIDDEN' : 'INTERNAL_ERROR',
+          error: err instanceof Error ? err.message : 'denied',
+        };
+      }
+    });
+
+    expect(deniedBatchSizes).toEqual([50]);
+    expect(denied.status).toBe('auth_error');
+    if (denied.status === 'auth_error') {
+      expect(denied.code).toBe('FORBIDDEN');
+    }
   });
 });

@@ -16,6 +16,7 @@ import type {
 import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-date';
 import { formatEgpPiastres } from '@/lib/egp-money';
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
+import { resolvePinnedMattersInBatches } from '@/lib/pinned-matters-batch';
 import { CourtElevationArt } from '@/components/diwan-artwork';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { ErrorContainer, LoadingIndicator } from '@/components/presentation-state';
@@ -148,10 +149,13 @@ export function DiwanHomeView({
   });
   const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
 
-  // R06: Full-day print tasks fetch state
+  // R06: Full-day print tasks fetch state (invalidated unconditionally on overview mutation)
+  const [overviewRevision, setOverviewRevision] = useState(0);
+  const overviewRevisionRef = useRef(0);
   const [printTasksState, setPrintTasksState] = useState<{
     status: 'idle' | 'loading' | 'complete' | 'error';
     cairoDate: string | null;
+    snapshotRevision: number;
     items: HomeTaskItemDTO[];
     total: number;
     completedCount: number;
@@ -159,6 +163,7 @@ export function DiwanHomeView({
   }>({
     status: 'idle',
     cairoDate: null,
+    snapshotRevision: -1,
     items: [],
     total: 0,
     completedCount: 0,
@@ -167,10 +172,32 @@ export function DiwanHomeView({
   const printAbortRef = useRef<AbortController | null>(null);
   const printSeqRef = useRef(0);
 
+  const invalidatePrintSnapshot = useCallback(() => {
+    printAbortRef.current?.abort();
+    printSeqRef.current += 1;
+    setPrintTasksState({
+      status: 'idle',
+      cairoDate: null,
+      snapshotRevision: -1,
+      items: [],
+      total: 0,
+      completedCount: 0,
+      error: null,
+    });
+  }, []);
+
+  const bumpOverviewRevision = useCallback(() => {
+    overviewRevisionRef.current += 1;
+    setOverviewRevision(overviewRevisionRef.current);
+  }, []);
+
   // R07: Resolved pinned matters outside recent top-12 slice (actor-scoped in memory only)
   const [resolvedPinnedMap, setResolvedPinnedMap] = useState<Map<string, MatterListItemDTO>>(() => new Map());
+  const [pinnedLoadStatus, setPinnedLoadStatus] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [pinnedLoadError, setPinnedLoadError] = useState<string | null>(null);
+  const [pinnedRetryNonce, setPinnedRetryNonce] = useState(0);
   const pinnedSeqRef = useRef(0);
-  const attemptedPinnedIdsRef = useRef<Set<string>>(new Set());
+  const settledPinnedIdsRef = useRef<Set<string>>(new Set());
   const pinnedAuthBlockedRef = useRef(false);
   const matterRecentTabRef = useRef<HTMLButtonElement | null>(null);
   const matterPinnedTabRef = useRef<HTMLButtonElement | null>(null);
@@ -251,11 +278,8 @@ export function DiwanHomeView({
       });
       setLiveNowMs(nextNow);
       setOverview(body.data);
-      setPrintTasksState((prev) =>
-        prev.cairoDate && prev.cairoDate !== body.data.cairoToday
-          ? { status: 'idle', cairoDate: null, items: [], total: 0, completedCount: 0, error: null }
-          : prev
-      );
+      bumpOverviewRevision();
+      invalidatePrintSnapshot();
       setHealthError(false);
     } catch (err) {
       if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
@@ -268,7 +292,7 @@ export function DiwanHomeView({
         setIsRefreshing(false);
       }
     }
-  }, []);
+  }, [bumpOverviewRevision, invalidatePrintSnapshot]);
 
   // R05: Compute skew-safe authoritative Cairo clock and schedule minute/midnight/focus updates
   const authoritativeNowMs = liveNowMs + (timeAnchor.serverMs - timeAnchor.clientAnchorMs);
@@ -318,42 +342,99 @@ export function DiwanHomeView({
     void refreshHome({ silent: true, rolloverForDate: nowParts.date });
   }, [nowParts.date, overview, refreshHome]);
 
-  // R07: Resolve pinned matters not present in the top-12 recent slice
+  // R07: Clear in-memory pinned matter cache when session ends
   useEffect(() => {
-    for (const id of Array.from(attemptedPinnedIdsRef.current)) {
+    if (typeof window === 'undefined') return;
+    const handleSessionEnded = () => {
+      pinnedSeqRef.current += 1;
+      pinnedAuthBlockedRef.current = false;
+      settledPinnedIdsRef.current.clear();
+      setResolvedPinnedMap((prev) => (prev.size === 0 ? prev : new Map()));
+      setPinnedLoadError(null);
+      setPinnedLoadStatus('idle');
+    };
+    window.addEventListener('lawoffice:session-ended', handleSessionEnded);
+    return () => window.removeEventListener('lawoffice:session-ended', handleSessionEnded);
+  }, []);
+
+  // R07: Resolve all pinned matters not present in the top-12 recent slice in bounded batches of 50
+  useEffect(() => {
+    for (const id of Array.from(settledPinnedIdsRef.current)) {
       if (!pinnedMatterIds.has(id)) {
-        attemptedPinnedIdsRef.current.delete(id);
+        settledPinnedIdsRef.current.delete(id);
       }
     }
-    if (!overview || pinnedAuthBlockedRef.current) return;
     const knownIds = new Set<string>();
-    for (const m of overview.recentActiveMatters) knownIds.add(m.id);
+    if (overview) {
+      for (const m of overview.recentActiveMatters) knownIds.add(m.id);
+    }
     for (const r of recentMatters) knownIds.add(r.id);
-    const missingIds = Array.from(pinnedMatterIds).filter(
-      (id) => !knownIds.has(id) && !attemptedPinnedIdsRef.current.has(id)
-    );
-    if (missingIds.length === 0) return;
+    const missingIds =
+      overview && !pinnedAuthBlockedRef.current
+        ? Array.from(pinnedMatterIds).filter(
+            (id) => !knownIds.has(id) && !settledPinnedIdsRef.current.has(id)
+          )
+        : [];
 
-    for (const id of missingIds) attemptedPinnedIdsRef.current.add(id);
+    let active = true;
     const seq = ++pinnedSeqRef.current;
     void (async () => {
+      await Promise.resolve();
+      if (!active || seq !== pinnedSeqRef.current) return;
+      setResolvedPinnedMap((prev) => {
+        let changed = false;
+        for (const id of prev.keys()) {
+          if (!pinnedMatterIds.has(id)) {
+            changed = true;
+            break;
+          }
+        }
+        if (!changed) return prev;
+        const next = new Map(prev);
+        for (const id of Array.from(next.keys())) {
+          if (!pinnedMatterIds.has(id)) next.delete(id);
+        }
+        return next;
+      });
+      if (!overview || pinnedAuthBlockedRef.current) return;
+      if (missingIds.length === 0) {
+        setPinnedLoadStatus('idle');
+        setPinnedLoadError(null);
+        return;
+      }
+
+      setPinnedLoadStatus('loading');
+      setPinnedLoadError(null);
       try {
-        const res = await getPinnedMattersAction(missingIds);
-        if (seq !== pinnedSeqRef.current) return;
-        if (!res.success) {
-          if (isAuthRecoveryCode(res.code) || res.code === 'FORBIDDEN') {
-            pinnedAuthBlockedRef.current = true;
-            attemptedPinnedIdsRef.current.clear();
-            setResolvedPinnedMap((prev) => (prev.size === 0 ? prev : new Map()));
-            if (typeof window !== 'undefined') {
-              window.dispatchEvent(new Event('lawoffice:recheck-session'));
-            }
+        const result = await resolvePinnedMattersInBatches(
+          missingIds,
+          getPinnedMattersAction,
+          { isCancelled: () => !active || seq !== pinnedSeqRef.current }
+        );
+        if (!active || seq !== pinnedSeqRef.current || result.status === 'cancelled') return;
+        if (result.status === 'auth_error') {
+          pinnedAuthBlockedRef.current = true;
+          settledPinnedIdsRef.current.clear();
+          setResolvedPinnedMap((prev) => (prev.size === 0 ? prev : new Map()));
+          setPinnedLoadStatus('idle');
+          setPinnedLoadError(null);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new Event('lawoffice:recheck-session'));
           }
           return;
         }
+        if (result.status === 'error') {
+          setPinnedLoadStatus('error');
+          setPinnedLoadError(result.error || 'تعذر تحميل بعض الملفات المثبّتة من الخادم.');
+          return;
+        }
+        for (const id of missingIds) {
+          settledPinnedIdsRef.current.add(id);
+        }
         setResolvedPinnedMap((prev) => {
           let changed = false;
-          for (const item of res.data) {
+          for (const item of result.items) {
+            if (!pinnedMatterIds.has(item.id)) continue;
             const existing = prev.get(item.id);
             if (!existing || existing.title !== item.title || existing.status !== item.status || existing.fileCode !== item.fileCode) {
               changed = true;
@@ -362,17 +443,24 @@ export function DiwanHomeView({
           }
           if (!changed) return prev;
           const next = new Map(prev);
-          for (const item of res.data) next.set(item.id, item);
+          for (const item of result.items) {
+            if (pinnedMatterIds.has(item.id)) next.set(item.id, item);
+          }
           return next;
         });
+        setPinnedLoadStatus('idle');
+        setPinnedLoadError(null);
       } catch {
-        // Keep existing UI state without crashing or caching errors
+        if (!active || seq !== pinnedSeqRef.current) return;
+        setPinnedLoadStatus('error');
+        setPinnedLoadError('تعذر تحميل بعض الملفات المثبّتة من الخادم.');
       }
     })();
     return () => {
+      active = false;
       pinnedSeqRef.current += 1;
     };
-  }, [overview, pinnedMatterIds, recentMatters]);
+  }, [overview, pinnedMatterIds, recentMatters, pinnedRetryNonce]);
 
   // R06: Fetch ALL pages of today's tasks before triggering window.print()
   const handlePrintDay = useCallback(async () => {
@@ -382,11 +470,20 @@ export function DiwanHomeView({
     printAbortRef.current = controller;
     const seq = ++printSeqRef.current;
     const targetDate = overview.cairoToday;
+    const targetRevision = overviewRevisionRef.current;
 
-    const triggerPrintAfterPaint = () => {
+    const triggerPrintAfterPaint = (
+      targetSeq: number,
+      targetController: AbortController,
+      expectedRevision: number
+    ) => {
       window.requestAnimationFrame(() => {
         window.requestAnimationFrame(() => {
-          if (seq === printSeqRef.current && !controller.signal.aborted) {
+          if (
+            targetSeq === printSeqRef.current &&
+            !targetController.signal.aborted &&
+            overviewRevisionRef.current === expectedRevision
+          ) {
             window.print();
           }
         });
@@ -397,18 +494,20 @@ export function DiwanHomeView({
       setPrintTasksState({
         status: 'complete',
         cairoDate: targetDate,
+        snapshotRevision: targetRevision,
         items: overview.todayTasks,
         total: overview.todayTasksTotal,
         completedCount: overview.todayTasksCompleted,
         error: null,
       });
-      triggerPrintAfterPaint();
+      triggerPrintAfterPaint(seq, controller, targetRevision);
       return;
     }
 
     setPrintTasksState({
       status: 'loading',
       cairoDate: targetDate,
+      snapshotRevision: -1,
       items: [],
       total: overview.todayTasksTotal,
       completedCount: overview.todayTasksCompleted,
@@ -434,7 +533,13 @@ export function DiwanHomeView({
         ) {
           window.dispatchEvent(new Event('lawoffice:recheck-session'));
         }
-        if (controller.signal.aborted || seq !== printSeqRef.current) return;
+        if (
+          controller.signal.aborted ||
+          seq !== printSeqRef.current ||
+          overviewRevisionRef.current !== targetRevision
+        ) {
+          return;
+        }
         if (!res.ok || !body || !body.success) {
           throw new LocalizedApiError(
             body && !body.success ? body.error : 'تعذر تحميل كامل مهام اليوم للطباعة.'
@@ -466,20 +571,36 @@ export function DiwanHomeView({
         throw new LocalizedApiError('لم تكتمل قائمة مهام اليوم المطلوبة للطباعة. أعد المحاولة.');
       }
 
+      if (
+        controller.signal.aborted ||
+        seq !== printSeqRef.current ||
+        overviewRevisionRef.current !== targetRevision
+      ) {
+        return;
+      }
+
       setPrintTasksState({
         status: 'complete',
         cairoDate: targetDate,
+        snapshotRevision: targetRevision,
         items,
         total: expectedTotal,
         completedCount: expectedCompleted,
         error: null,
       });
-      triggerPrintAfterPaint();
+      triggerPrintAfterPaint(seq, controller, targetRevision);
     } catch (err) {
-      if (controller.signal.aborted || seq !== printSeqRef.current) return;
+      if (
+        controller.signal.aborted ||
+        seq !== printSeqRef.current ||
+        overviewRevisionRef.current !== targetRevision
+      ) {
+        return;
+      }
       setPrintTasksState({
         status: 'error',
         cairoDate: targetDate,
+        snapshotRevision: -1,
         items: [],
         total: overview.todayTasksTotal,
         completedCount: overview.todayTasksCompleted,
@@ -534,6 +655,8 @@ export function DiwanHomeView({
             : Math.min(prev.todayTasksTotal, prev.todayTasksCompleted + 1),
         };
       });
+      bumpOverviewRevision();
+      invalidatePrintSnapshot();
       showToast('تم إنجاز المهمة');
       void refreshHome({ silent: true });
     } catch {
@@ -658,14 +781,22 @@ export function DiwanHomeView({
       ? Math.min(1, Math.max(0, overview.todayTasksCompleted / overview.todayTasksTotal))
       : 0;
 
-  const isPrintComplete =
-    printTasksState.status === 'complete' && printTasksState.cairoDate === overview.cairoToday;
-  const renderedPrintTasks = isPrintComplete ? printTasksState.items : overview.todayTasks;
-  const renderedPrintTasksTotal = isPrintComplete ? printTasksState.total : overview.todayTasksTotal;
-  const renderedPrintTasksCompleted = isPrintComplete
+  const hasCompleteOverviewTasks = overview.todayTasksTotal <= overview.todayTasks.length;
+  const hasValidFetchedPrintSnapshot =
+    printTasksState.status === 'complete' &&
+    printTasksState.cairoDate === overview.cairoToday &&
+    printTasksState.snapshotRevision === overviewRevision;
+  const isPrintComplete = hasCompleteOverviewTasks || hasValidFetchedPrintSnapshot;
+  const renderedPrintTasks = hasValidFetchedPrintSnapshot
+    ? printTasksState.items
+    : overview.todayTasks;
+  const renderedPrintTasksTotal = hasValidFetchedPrintSnapshot
+    ? printTasksState.total
+    : overview.todayTasksTotal;
+  const renderedPrintTasksCompleted = hasValidFetchedPrintSnapshot
     ? printTasksState.completedCount
     : overview.todayTasksCompleted;
-  const isPrintTruncated = !isPrintComplete && overview.todayTasksTotal > overview.todayTasks.length;
+  const isPrintTruncated = !isPrintComplete;
 
   const urgentCount =
     consolidatedAlerts.conflictAlerts.length +
@@ -1302,7 +1433,7 @@ export function DiwanHomeView({
                       matterTab === 'pinned' ? 'bg-white text-[#15594B] shadow-xs' : 'text-[#586E68]'
                     }`}
                   >
-                    المثبّتة (<bdi dir="ltr">{pinnedMatters.length}</bdi>)
+                    المثبّتة (<bdi dir="ltr">{pinnedLoadStatus === 'loading' || pinnedLoadStatus === 'error' ? pinnedMatterIds.size : pinnedMatters.length}</bdi>)
                   </button>
                 </div>
               </div>
@@ -1321,36 +1452,68 @@ export function DiwanHomeView({
               aria-labelledby={matterTab === 'recent' ? 'home-matters-tab-recent' : 'home-matters-tab-pinned'}
             >
               {matterTab === 'pinned' ? (
-                pinnedMatters.length === 0 ? (
-                  <div className="py-7 text-center text-[0.9rem] text-[#586E68] space-y-1">
-                    <IconStar className="w-6 h-6 mx-auto text-[#A3BFB5]" />
-                    <p>ثبّت ملفًا عن طريق النجمة بجانب اسمه للوصول السريع خلال جلستك.</p>
-                  </div>
-                ) : (
-                  <div className="divide-y divide-[#E8EDE8]">
-                    {pinnedMatters.map((m) => (
-                      <div key={m.id} className="flex items-center gap-3 py-3 min-h-[64px]">
-                        <button
-                          type="button"
-                          aria-label={`إلغاء تثبيت ${m.title}`}
-                          onClick={() => togglePinMatter(m.id)}
-                          className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center text-[#A67124] hover:bg-[#FFF1DA] diwan-pressable"
-                        >
-                          <IconStar className="w-5 h-5" filled />
-                        </button>
-                        <Link href={`/matters/${m.id}`} className="flex-1 min-w-0 min-h-[44px] flex flex-col justify-center">
-                          <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
-                            {m.title}
-                          </div>
-                          <div className="text-[0.82rem] text-[#586E68] truncate">
-                            {m.clientName} • <bdi dir="ltr">{m.fileCode}</bdi>
-                          </div>
-                        </Link>
-                        <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
+                <div className="space-y-2">
+                  {pinnedLoadError && (
+                    <div
+                      role="alert"
+                      data-testid="home-pinned-error"
+                      className="mt-2 rounded-[10px] border border-[#A83828]/35 bg-[#FCECE8] text-[#A83828] px-3 py-2 text-xs font-medium flex flex-wrap items-center justify-between gap-2"
+                    >
+                      <span>{pinnedLoadError}</span>
+                      <button
+                        type="button"
+                        data-testid="home-pinned-retry-button"
+                        onClick={() => {
+                          setPinnedLoadError(null);
+                          setPinnedRetryNonce((n) => n + 1);
+                        }}
+                        className="min-h-[44px] px-3 rounded-[8px] bg-[#A83828] text-white text-xs font-bold shrink-0"
+                      >
+                        إعادة المحاولة
+                      </button>
+                    </div>
+                  )}
+                  {pinnedMatters.length === 0 ? (
+                    pinnedLoadError ? null : pinnedLoadStatus === 'loading' && pinnedMatterIds.size > 0 ? (
+                      <div className="py-7 text-center text-[0.9rem] text-[#586E68]">
+                        جارٍ تحميل الملفات المثبّتة...
                       </div>
-                    ))}
-                  </div>
-                )
+                    ) : (
+                      <div className="py-7 text-center text-[0.9rem] text-[#586E68] space-y-1">
+                        <IconStar className="w-6 h-6 mx-auto text-[#A3BFB5]" />
+                        <p>ثبّت ملفًا عن طريق النجمة بجانب اسمه للوصول السريع خلال جلستك.</p>
+                      </div>
+                    )
+                  ) : (
+                    <div className="divide-y divide-[#E8EDE8] max-h-[420px] overflow-y-auto">
+                      {pinnedMatters.map((m) => (
+                        <div
+                          key={m.id}
+                          data-testid={`home-pinned-matter-${m.id}`}
+                          className="flex items-center gap-3 py-3 min-h-[64px]"
+                        >
+                          <button
+                            type="button"
+                            aria-label={`إلغاء تثبيت ${m.title}`}
+                            onClick={() => togglePinMatter(m.id)}
+                            className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center text-[#A67124] hover:bg-[#FFF1DA] diwan-pressable"
+                          >
+                            <IconStar className="w-5 h-5" filled />
+                          </button>
+                          <Link href={`/matters/${m.id}`} className="flex-1 min-w-0 min-h-[44px] flex flex-col justify-center">
+                            <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
+                              {m.title}
+                            </div>
+                            <div className="text-[0.82rem] text-[#586E68] truncate">
+                              {m.clientName} • <bdi dir="ltr">{m.fileCode}</bdi>
+                            </div>
+                          </Link>
+                          <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               ) : displayRecentMatters.length === 0 ? (
                 <div className="py-7 text-center text-[0.9rem] text-[#586E68]">
                   لا توجد ملفات قضايا نشطة حالياً.

@@ -53,6 +53,7 @@ export async function createDeadlineAction(
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return deadlineError(error);
@@ -69,6 +70,7 @@ export async function updateDeadlineDraftAction(
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return deadlineError(error);
@@ -85,6 +87,7 @@ export async function confirmDeadlineAction(
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return deadlineError(error);
@@ -101,6 +104,7 @@ export async function changeDeadlineDateAction(
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return deadlineError(error);
@@ -117,6 +121,7 @@ export async function completeDeadlineAction(
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return deadlineError(error);
@@ -133,6 +138,7 @@ export async function cancelDeadlineAction(
     safeRevalidatePath('/today');
     safeRevalidatePath('/agenda');
     safeRevalidatePath('/matters');
+    if (data.matterId) safeRevalidatePath(`/matters/${data.matterId}`);
     return { success: true, data };
   } catch (error) {
     return deadlineError(error);

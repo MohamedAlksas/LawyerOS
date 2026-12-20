@@ -6,6 +6,7 @@ export interface QuickAddMatterContext {
   matterId: string;
   matterTitle: string;
   matterFileCode: string;
+  activeTab?: string;
 }
 
 interface QuickAddContextValue {
@@ -55,13 +56,14 @@ export function useRegisterQuickAddMatter(ctx: QuickAddMatterContext | null) {
   const matterId = ctx?.matterId ?? null;
   const matterTitle = ctx?.matterTitle ?? null;
   const matterFileCode = ctx?.matterFileCode ?? null;
+  const activeTab = ctx?.activeTab;
 
   useEffect(() => {
     if (!matterId || !matterTitle || !matterFileCode) {
       setMatterContext(null);
       return;
     }
-    setMatterContext({ matterId, matterTitle, matterFileCode });
+    setMatterContext({ matterId, matterTitle, matterFileCode, activeTab });
     return () => setMatterContext(null);
-  }, [matterId, matterTitle, matterFileCode, setMatterContext]);
+  }, [matterId, matterTitle, matterFileCode, activeTab, setMatterContext]);
 }

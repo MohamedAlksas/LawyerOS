@@ -86,9 +86,31 @@ export function AppHeader({
     pathname.startsWith(`/matters/${matterContext?.matterId ?? '__none__'}`);
   const activeMatter = isInsideMatter ? matterContext : null;
 
+  const allowedMatterReturnTabs = new Set([
+    'parties',
+    'proceedings',
+    'hearings',
+    'documents',
+    'tasksDeadlines',
+    'finance',
+    'activity',
+  ]);
+  const safeActiveMatterTab =
+    activeMatter?.activeTab && allowedMatterReturnTabs.has(activeMatter.activeTab)
+      ? activeMatter.activeTab
+      : null;
+  const activeMatterReturnTo = activeMatter
+    ? safeActiveMatterTab
+      ? `/matters/${activeMatter.matterId}?tab=${safeActiveMatterTab}`
+      : `/matters/${activeMatter.matterId}`
+    : null;
+  const activeMatterReturnParam = activeMatterReturnTo
+    ? `&returnTo=${encodeURIComponent(activeMatterReturnTo)}`
+    : '';
+
   const deadlinesCreateHref = (() => {
     if (activeMatter) {
-      return `/deadlines?create=1&matterId=${encodeURIComponent(activeMatter.matterId)}`;
+      return `/deadlines?create=1&matterId=${encodeURIComponent(activeMatter.matterId)}${activeMatterReturnParam}`;
     }
     if (quickAddOpen && pathname === '/deadlines' && typeof window !== 'undefined') {
       const sp = new URLSearchParams(window.location.search);
@@ -117,7 +139,7 @@ export function AppHeader({
         {
           id: 'task',
           label: 'مهمة',
-          href: `/tasks?create=1&matterId=${encodeURIComponent(activeMatter.matterId)}`,
+          href: `/tasks?create=1&matterId=${encodeURIComponent(activeMatter.matterId)}${activeMatterReturnParam}`,
           icon: <IconTask className="w-5 h-5 shrink-0 text-[#15594B]" />,
         },
         {

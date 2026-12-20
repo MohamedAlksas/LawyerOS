@@ -36,10 +36,10 @@ import { DOCUMENT_TYPE_LABELS_AR, type DocumentDTO } from '@/modules/documents/d
 import { getLinkableDocumentScanBadgeClass } from '@/components/documents/document-ui-helpers';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
-import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
+import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
-import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
+import { sanitizeContextualReturnTo } from '@/lib/sanitize-return-to';
 import {
   AccessibleDialog,
   AccessibleDialogDescription,
@@ -187,7 +187,9 @@ function DeadlinesCreateParamSync({
     ? rawMatterId
     : undefined;
   const rawReturnTo = !lockedMatterId ? searchParams.get('returnTo') : null;
-  const requestedReturnTo = rawReturnTo ? sanitizeReturnTo(rawReturnTo, '/deadlines') : undefined;
+  const requestedReturnTo = rawReturnTo
+    ? sanitizeContextualReturnTo(rawReturnTo, '/deadlines', requestedMatterId)
+    : undefined;
 
   useEffect(() => {
     onCreateParamChange(wantsCreate, hasReviewParam, requestedMatterId, requestedReturnTo);
@@ -220,6 +222,7 @@ export function DeadlinesView({
 }: DeadlinesViewProps) {
   const router = useRouter();
   const pathname = usePathname();
+  const canLeavePage = useCanLeavePage();
   const newDeadlineButtonRef = useRef<HTMLButtonElement>(null);
   const scopePath = lockedMatterId ? `/matters/${lockedMatterId}` : '/deadlines';
 
@@ -648,6 +651,18 @@ export function DeadlinesView({
     isSubmittingComplete ||
     isSubmittingCancel;
 
+  const contextualBaselineMatterId =
+    lockedMatterId ??
+    (!editingDeadline &&
+    requestedMatterId &&
+    selectableMatters.some((m) => m.id === requestedMatterId)
+      ? requestedMatterId
+      : '');
+  const safeCreateReturnHref =
+    !editingDeadline && !lockedMatterId
+      ? (sanitizeContextualReturnTo(createReturnTo, '/deadlines', requestedMatterId) ?? null)
+      : null;
+
   const isDraftModalDirty = editingDeadline
     ? title !== editingDeadline.title ||
       proceedingId !== (editingDeadline.proceedingId ?? '') ||
@@ -659,7 +674,7 @@ export function DeadlinesView({
       lawyerReviewed
     : Boolean(
         title ||
-          matterId !== (lockedMatterId ?? '') ||
+          matterId !== contextualBaselineMatterId ||
           proceedingId ||
           dueDate ||
           dueTime ||
@@ -739,6 +754,29 @@ export function DeadlinesView({
 
   const closeDraftModal = useCallback(() => {
     if (isSubmittingDraftModal) return;
+    if (!editingDeadline && !lockedMatterId && safeCreateReturnHref) {
+      if (isFrozenDraftRetry) return;
+      if (isDraftModalDirty && !canLeavePage()) return;
+      editableCreateDraft.clear();
+      setIsDraftModalOpen(false);
+      setCreateReturnTo(undefined);
+      setRequestedMatterId(undefined);
+      setMatterDraftConflictId(null);
+      setTitle('');
+      setMatterId('');
+      setProceedingId('');
+      setDueDate('');
+      setDueTime('');
+      setSource('');
+      setBasisNotes('');
+      setSourceDocumentId('');
+      setLawyerReviewed(false);
+      setDraftFormError(null);
+      setDraftConflictError(null);
+      setDraftFieldErrors({});
+      router.replace(safeCreateReturnHref);
+      return;
+    }
     if (editingDeadline || staleConflictReason) {
       editableReviewDraft.clear(editingDeadline?.id ?? preservedLocalDraft?.deadlineId);
     } else {
@@ -769,13 +807,21 @@ export function DeadlinesView({
   }, [
     isSubmittingDraftModal,
     editingDeadline,
+    lockedMatterId,
+    safeCreateReturnHref,
+    isFrozenDraftRetry,
+    isDraftModalDirty,
+    canLeavePage,
+    router,
     staleConflictReason,
     preservedLocalDraft,
     editableCreateDraft,
     editableReviewDraft,
-    lockedMatterId,
     clearCreateQueryParam,
     setIsDraftModalOpen,
+    setCreateReturnTo,
+    setRequestedMatterId,
+    setMatterDraftConflictId,
     setEditingDeadline,
     setTitle,
     setMatterId,
@@ -1769,6 +1815,18 @@ export function DeadlinesView({
       setBasisNotes('');
       setSourceDocumentId('');
       setLawyerReviewed(false);
+      const isContextualCreateSuccess =
+        (op.kind === 'createDraft' || op.kind === 'createAndConfirm') &&
+        !lockedMatterId &&
+        Boolean(safeCreateReturnHref);
+      if (isContextualCreateSuccess && safeCreateReturnHref) {
+        setCreateReturnTo(undefined);
+        setRequestedMatterId(undefined);
+        setMatterDraftConflictId(null);
+        onDataChanged?.();
+        router.replace(safeCreateReturnHref);
+        return;
+      }
       setStatusNotice(
         activeOp.kind === 'confirm'
           ? 'تمت مراجعة الموعد القانوني واعتماده وتسجيله في سجل التدقيق.'
@@ -3074,6 +3132,7 @@ export function DeadlinesView({
                       data-testid="deadline-keep-previous-draft-btn"
                       onClick={() => {
                         setMatterDraftConflictId(null);
+                        setCreateReturnTo(undefined);
                         requestAnimationFrame(() => {
                           document.getElementById('deadline-matter-select')?.focus();
                         });
@@ -3134,9 +3193,9 @@ export function DeadlinesView({
                     <p className="font-bold">
                       ملف القضية المطلوب غير متاح أو مؤرشف ولا يمكن تسجيل موعد قانوني مرتبط به حالياً.
                     </p>
-                    {createReturnTo && createReturnTo !== '/deadlines' && (
+                    {safeCreateReturnHref && (
                       <Link
-                        href={sanitizeReturnTo(createReturnTo, '/deadlines')}
+                        href={safeCreateReturnHref}
                         className="inline-flex items-center px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
                       >
                         العودة للمصدر

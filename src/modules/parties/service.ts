@@ -667,10 +667,12 @@ export async function searchParties(
     ? {}
     : { archivedAt: null };
 
+  const roleFilter: Prisma.MatterPartyWhereInput = params.role ? { role: params.role } : {};
+
   if (params.role) {
     where.matterParties = {
       some: {
-        role: params.role,
+        ...roleFilter,
         ...(!params.includeArchived ? { matter: { archivedAt: null } } : {}),
       },
     };
@@ -714,6 +716,7 @@ export async function searchParties(
       orClauses.push({
         matterParties: {
           some: {
+            ...roleFilter,
             matter: {
               ...matterArchiveFilter,
               fileCode: { contains: digitQuery, mode: 'insensitive' },
@@ -756,6 +759,7 @@ export async function searchParties(
       orClauses.push({
         matterParties: {
           some: {
+            ...roleFilter,
             matter: {
               ...matterArchiveFilter,
               proceedings: {

@@ -122,3 +122,54 @@ export function sanitizeReturnTo(raw: string | null | undefined, fallback: strin
   }
 }
 
+const ALLOWED_MATTER_TABS = new Set([
+  'overview',
+  'parties',
+  'proceedings',
+  'hearings',
+  'documents',
+  'tasksDeadlines',
+  'finance',
+  'activity',
+]);
+
+/**
+ * Sanitizes a contextual create-flow returnTo target for /tasks or /deadlines.
+ * Rejects empty, invalid, self-referential, and mismatched matter UUID destinations.
+ */
+export function sanitizeContextualReturnTo(
+  raw: string | null | undefined,
+  expectedSelfPath: '/tasks' | '/deadlines',
+  expectedMatterId?: string
+): string | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  const safe = sanitizeReturnTo(raw, expectedSelfPath);
+  if (!safe) return undefined;
+
+  try {
+    const parsed = new URL(safe, 'http://127.0.0.1');
+    const normalizedPath =
+      parsed.pathname.length > 1 && parsed.pathname.endsWith('/')
+        ? parsed.pathname.slice(0, -1)
+        : parsed.pathname;
+
+    if (normalizedPath === expectedSelfPath) {
+      return undefined;
+    }
+
+    const matterMatch = new RegExp(`^/matters/(${UUID_SEGMENT})$`).exec(normalizedPath);
+    if (matterMatch) {
+      if (expectedMatterId && matterMatch[1].toLowerCase() !== expectedMatterId.toLowerCase()) {
+        return undefined;
+      }
+      const rawTab = parsed.searchParams.get('tab');
+      const safeTab = rawTab && ALLOWED_MATTER_TABS.has(rawTab) ? rawTab : null;
+      return safeTab ? `/matters/${matterMatch[1]}?tab=${encodeURIComponent(safeTab)}` : `/matters/${matterMatch[1]}`;
+    }
+
+    return safe;
+  } catch {
+    return undefined;
+  }
+}
+

@@ -23,10 +23,10 @@ import type {
   UpdateTaskInput,
 } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
-import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
+import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
-import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
+import { sanitizeContextualReturnTo } from '@/lib/sanitize-return-to';
 import {
   AccessibleDialog,
   AccessibleDialogDescription,
@@ -97,7 +97,9 @@ function TasksCreateParamSync({
     ? rawMatterId
     : undefined;
   const rawReturnTo = !lockedMatterId ? searchParams.get('returnTo') : null;
-  const requestedReturnTo = rawReturnTo ? sanitizeReturnTo(rawReturnTo, '/tasks') : undefined;
+  const requestedReturnTo = rawReturnTo
+    ? sanitizeContextualReturnTo(rawReturnTo, '/tasks', requestedMatterId)
+    : undefined;
 
   useEffect(() => {
     onCreateParamChange({ wantsCreate, requestedMatterId, requestedReturnTo });
@@ -123,6 +125,7 @@ export function TasksView({
 }: TasksViewProps) {
   const router = useRouter();
   const pathname = usePathname();
+  const canLeavePage = useCanLeavePage();
   const scopePath = lockedMatterId ? `/matters/${lockedMatterId}` : '/tasks';
   const createDraft = useFormDraft<CreateTaskInput>(`${actorId}:create-task:${lockedMatterId ?? 'all'}`, scopePath);
 
@@ -205,7 +208,12 @@ export function TasksView({
       !dismissedUnavailableMatterBlock
   );
   const safeCreateReturnHref =
-    createReturnTo && createReturnTo !== '/tasks' ? sanitizeReturnTo(createReturnTo, '/tasks') : null;
+    !editingTask && !lockedMatterId
+      ? (sanitizeContextualReturnTo(createReturnTo, '/tasks', requestedMatterId) ?? null)
+      : null;
+  const contextualBaselineMatterId =
+    lockedMatterId ??
+    (!editingTask && requestedMatterId && requestedMatterIsAvailable ? requestedMatterId : '');
   const [title, setTitle] = useState(createDraft.restored?.title ?? '');
   const [details, setDetails] = useState(createDraft.restored?.details ?? '');
   const [dueDate, setDueDate] = useState(createDraft.restored?.dueDate ?? '');
@@ -303,7 +311,7 @@ export function TasksView({
           dueDate ||
           dueTime ||
           priority !== 'NORMAL' ||
-          (!lockedMatterId && Boolean(matterId)) ||
+          matterId !== contextualBaselineMatterId ||
           proceedingId
       );
 
@@ -322,6 +330,24 @@ export function TasksView({
 
   const closeCreateModal = () => {
     if (isSubmittingCreate) return;
+    if (!editingTask && !lockedMatterId && safeCreateReturnHref) {
+      if (isFrozenCreateRetry) return;
+      if (isTaskModalDirty && !canLeavePage()) return;
+      pendingCreateRef.current = undefined;
+      createDraft.clear();
+      setIsCreateOpen(false);
+      setIsCreateRequestedByUrl(false);
+      setCreateReturnTo(undefined);
+      setRequestedMatterId(undefined);
+      setMatterDraftConflictId(null);
+      setDismissedUnavailableMatterBlock(false);
+      setIsFrozenCreateRetry(false);
+      setCreateSessionExpired(false);
+      setCreateError(null);
+      setFieldErrors({});
+      router.replace(safeCreateReturnHref);
+      return;
+    }
     setIsCreateOpen(false);
     clearCreateQueryParam();
     setEditingTask(null);
@@ -819,13 +845,21 @@ export function TasksView({
       setIsFrozenCreateRetry(false);
       setCreateSessionExpired(false);
       setIsCreateOpen(false);
+      if (!lockedMatterId && safeCreateReturnHref) {
+        setIsCreateRequestedByUrl(false);
+        setCreateReturnTo(undefined);
+        setRequestedMatterId(undefined);
+        setMatterDraftConflictId(null);
+        setDismissedUnavailableMatterBlock(false);
+        onDataChanged?.();
+        router.replace(safeCreateReturnHref);
+        return;
+      }
       clearCreateQueryParam();
       setStatusNotice('تم حفظ المهمة بنجاح.');
       await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
       if (lockedMatterId) {
-        router.refresh();
-      } else if (safeCreateReturnHref) {
         router.refresh();
       }
     } catch {
@@ -1536,7 +1570,10 @@ export function TasksView({
                     <button
                       type="button"
                       data-testid="task-keep-previous-draft-btn"
-                      onClick={() => setMatterDraftConflictId(null)}
+                      onClick={() => {
+                        setMatterDraftConflictId(null);
+                        setCreateReturnTo(undefined);
+                      }}
                       className="px-3 py-1.5 bg-white border border-amber-400 text-[#805C24] text-xs font-bold rounded-[9px] min-h-[44px]"
                     >
                       الاحتفاظ بالمسودة السابقة
@@ -1592,6 +1629,7 @@ export function TasksView({
                       data-testid="task-allow-general-btn"
                       onClick={() => {
                         setDismissedUnavailableMatterBlock(true);
+                        setCreateReturnTo(undefined);
                         setFieldErrors((prev) => {
                           const next = { ...prev };
                           delete next.matterId;

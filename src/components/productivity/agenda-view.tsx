@@ -61,6 +61,7 @@ interface AgendaViewProps {
   initialFilters: {
     view: AgendaViewMode;
     anchorDate: string;
+    selectedDate?: string;
     courtId: string;
     itemType: 'ALL' | AgendaItemType;
     includeCompleted: boolean;
@@ -82,6 +83,7 @@ interface CourtReturnContext {
 function buildAgendaUrl(params: {
   view: AgendaViewMode;
   anchorDate: string;
+  selectedMonthDate?: string;
   courtId: string;
   itemType: 'ALL' | AgendaItemType;
   includeCompleted: boolean;
@@ -89,6 +91,15 @@ function buildAgendaUrl(params: {
   const sp = new URLSearchParams();
   if (params.view !== 'list') sp.set('view', params.view);
   if (params.anchorDate) sp.set('anchorDate', params.anchorDate);
+  if (
+    params.view === 'month' &&
+    params.selectedMonthDate &&
+    validateStrictCalendarDate(params.selectedMonthDate) &&
+    params.selectedMonthDate.slice(0, 7) === params.anchorDate.slice(0, 7) &&
+    params.selectedMonthDate !== params.anchorDate
+  ) {
+    sp.set('selectedDate', params.selectedMonthDate);
+  }
   if (params.courtId) sp.set('courtId', params.courtId);
   if (params.itemType !== 'ALL') sp.set('types', params.itemType);
   if (params.includeCompleted) sp.set('includeCompleted', 'true');
@@ -107,6 +118,14 @@ function parseAgendaContextFromUrl(url: string, fallbackDate: string): CourtRetu
       : 'day';
   const rawAnchor = sp.get('anchorDate');
   const anchorDate = rawAnchor && validateStrictCalendarDate(rawAnchor) ? rawAnchor : fallbackDate;
+  const rawSelectedDate = sp.get('selectedDate');
+  const selectedMonthDate =
+    view === 'month' &&
+    rawSelectedDate &&
+    validateStrictCalendarDate(rawSelectedDate) &&
+    rawSelectedDate.slice(0, 7) === anchorDate.slice(0, 7)
+      ? rawSelectedDate
+      : anchorDate;
   const rawCourtId = sp.get('courtId')?.trim() || '';
   const courtId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawCourtId)
     ? rawCourtId
@@ -118,7 +137,7 @@ function parseAgendaContextFromUrl(url: string, fallbackDate: string): CourtRetu
   return {
     view,
     anchorDate,
-    selectedMonthDate: anchorDate,
+    selectedMonthDate,
     courtId,
     itemType,
     includeCompleted,
@@ -140,7 +159,12 @@ function buildCourtModeUrl(params: {
   if (params.returnToUrl) {
     const safeReturn = sanitizeReturnTo(params.returnToUrl, '');
     if (safeReturn && safeReturn.startsWith('/agenda')) {
-      sp.set('returnTo', safeReturn);
+      const parsed = new URL(safeReturn, 'http://127.0.0.1');
+      parsed.searchParams.delete('court');
+      parsed.searchParams.delete('returnTo');
+      const cleanedQs = parsed.searchParams.toString();
+      const cleanedReturn = cleanedQs ? `${parsed.pathname}?${cleanedQs}` : parsed.pathname;
+      sp.set('returnTo', cleanedReturn);
     }
   }
   return `/agenda?${sp.toString()}`;
@@ -193,7 +217,7 @@ export function AgendaView({
     initialAgenda?.anchorDate ?? initialFilters.anchorDate
   );
   const [selectedMonthDate, setSelectedMonthDate] = useState<string>(
-    initialAgenda?.anchorDate ?? initialFilters.anchorDate
+    initialFilters.selectedDate ?? initialAgenda?.anchorDate ?? initialFilters.anchorDate
   );
   const [courtId, setCourtId] = useState<string>(initialFilters.courtId);
   const [itemType, setItemType] = useState<'ALL' | AgendaItemType>(initialFilters.itemType);
@@ -368,6 +392,7 @@ export function AgendaView({
         const targetUrl = buildAgendaUrl({
           view: ctx.view,
           anchorDate: ctx.anchorDate,
+          selectedMonthDate: ctx.selectedMonthDate,
           courtId: ctx.courtId,
           itemType: ctx.itemType,
           includeCompleted: ctx.includeCompleted,
@@ -442,6 +467,12 @@ export function AgendaView({
         setCourtDate(nextDate);
         void fetchCourtAgenda({ nextDate, nextCourtId, nextIncludeCompleted });
       } else {
+        if (!courtReturnContextRef.current) {
+          courtReturnContextRef.current = parseAgendaContextFromUrl(
+            `${window.location.pathname}${window.location.search}`,
+            initialFilters.anchorDate
+          );
+        }
         restoreAgendaFromCourt({ updateHistory: false });
       }
     };
@@ -452,31 +483,34 @@ export function AgendaView({
   const applyFilterChange = (patch: Partial<{
     view: AgendaViewMode;
     anchorDate: string;
+    selectedMonthDate: string;
     courtId: string;
     itemType: 'ALL' | AgendaItemType;
     includeCompleted: boolean;
   }>) => {
     const nextView = patch.view ?? view;
     const nextAnchorDate = patch.anchorDate ?? anchorDate;
+    const nextSelectedMonthDate = patch.selectedMonthDate ?? selectedMonthDate;
     const nextCourtId = patch.courtId ?? courtId;
     const nextItemType = patch.itemType ?? itemType;
     const nextIncludeCompleted = patch.includeCompleted ?? includeCompleted;
 
     setView(nextView);
     setAnchorDate(nextAnchorDate);
+    if (patch.selectedMonthDate !== undefined) setSelectedMonthDate(patch.selectedMonthDate);
     setCourtId(nextCourtId);
     setItemType(nextItemType);
     setIncludeCompleted(nextIncludeCompleted);
 
     if (typeof window !== 'undefined' && window.location.pathname === '/agenda') {
-      const sp = new URLSearchParams();
-      if (nextView !== 'list') sp.set('view', nextView);
-      if (nextAnchorDate) sp.set('anchorDate', nextAnchorDate);
-      if (nextCourtId) sp.set('courtId', nextCourtId);
-      if (nextItemType !== 'ALL') sp.set('types', nextItemType);
-      if (nextIncludeCompleted) sp.set('includeCompleted', 'true');
-      const qs = sp.toString();
-      const targetUrl = qs ? `/agenda?${qs}` : '/agenda';
+      const targetUrl = buildAgendaUrl({
+        view: nextView,
+        anchorDate: nextAnchorDate,
+        selectedMonthDate: nextView === 'month' ? nextSelectedMonthDate : undefined,
+        courtId: nextCourtId,
+        itemType: nextItemType,
+        includeCompleted: nextIncludeCompleted,
+      });
       if (`${window.location.pathname}${window.location.search}` !== targetUrl) {
         window.history.replaceState(window.history.state, '', targetUrl);
       }
@@ -1034,8 +1068,7 @@ export function AgendaView({
             activeTab={view === 'month' ? 'calendar' : 'hearings'}
             onSelectTab={(tabId) => {
               if (tabId === 'calendar') {
-                setSelectedMonthDate(anchorDate);
-                applyFilterChange({ view: 'month' });
+                applyFilterChange({ view: 'month', selectedMonthDate: anchorDate });
               } else if (tabId === 'hearings') {
                 applyFilterChange({ view: 'list' });
               }
@@ -1070,6 +1103,7 @@ export function AgendaView({
                   const priorUrl = buildAgendaUrl({
                     view,
                     anchorDate,
+                    selectedMonthDate,
                     courtId,
                     itemType,
                     includeCompleted,
@@ -1341,17 +1375,31 @@ export function AgendaView({
             agenda={agenda}
             view={view}
             selectedMonthDate={selectedMonthDate}
-            onSelectMonthDate={(dateStr) => setSelectedMonthDate(dateStr)}
+            onSelectMonthDate={(dateStr) => {
+              setSelectedMonthDate(dateStr);
+              if (typeof window !== 'undefined' && window.location.pathname === '/agenda') {
+                window.history.replaceState(
+                  window.history.state,
+                  '',
+                  buildAgendaUrl({
+                    view,
+                    anchorDate,
+                    selectedMonthDate: dateStr,
+                    courtId,
+                    itemType,
+                    includeCompleted,
+                  })
+                );
+              }
+            }}
             onSelectDay={(dateStr) => applyFilterChange({ view: 'day', anchorDate: dateStr })}
             onStepMonth={(dir) => {
               const nextDate = shiftCairoMonth(anchorDate, dir);
-              setSelectedMonthDate(nextDate);
-              applyFilterChange({ view: 'month', anchorDate: nextDate });
+              applyFilterChange({ view: 'month', anchorDate: nextDate, selectedMonthDate: nextDate });
             }}
             onJumpToday={() => {
               const today = agenda.cairoToday;
-              setSelectedMonthDate(today);
-              applyFilterChange({ view: 'month', anchorDate: today });
+              applyFilterChange({ view: 'month', anchorDate: today, selectedMonthDate: today });
             }}
             buildGroupedByDate={buildGroupedByDate}
             renderDayBucketContent={renderDayBucketContent}
