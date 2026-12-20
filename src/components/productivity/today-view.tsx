@@ -17,6 +17,7 @@ import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { LoadingIndicator, EmptyStateContainer } from '@/components/presentation-state';
 import { CourtElevationArt } from '@/components/diwan-artwork';
 import { DiwanMonthNavigator } from './diwan-month-navigator';
+import { AgendaNavTabs } from './agenda-nav-tabs';
 import {
   buildConsolidatedTodayAlerts,
   formatCairoShortDateArabic,
@@ -592,6 +593,7 @@ export function TodayView({ initialOverview, initialError, initialServerNowIso }
       data-snapshot-date={overview.cairoToday}
       data-snapshot-generated-at={overview.generatedAtIso}
     >
+      <AgendaNavTabs activeTab="today" />
       {/* Diwan Header Bar (compact on mobile/tablet so featured actions sit above the fold) */}
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2 sm:pb-3 border-b border-[#E1E5DF]">
         <div className="min-w-0 space-y-0.5">

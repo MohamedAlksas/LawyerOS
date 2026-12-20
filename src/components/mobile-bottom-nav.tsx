@@ -1,29 +1,50 @@
-﻿'use client';
+'use client';
 
 import React from 'react';
 import type { UserRole } from '@/modules/identity/types';
 import { GuardedLink as Link } from './navigation-guard';
 import { usePathname } from 'next/navigation';
-import { IconDashboard, IconFolder, IconSearch, IconSettings, IconShield, IconUsers } from './stitch-icons';
+import { OWNER_NAV_DESTINATIONS, isDestinationActive } from '@/lib/diwan-navigation';
+import {
+  IconCalendar,
+  IconDashboard,
+  IconFolder,
+  IconMenu,
+  IconPlus,
+  IconSettings,
+} from './stitch-icons';
 
 interface MobileBottomNavProps {
   navRef: React.Ref<HTMLElement>;
   isDrawerOpen: boolean;
   onOpenDrawer: (opener: HTMLButtonElement) => void;
+  onOpenQuickAdd?: (opener: HTMLButtonElement) => void;
   userRole?: UserRole;
 }
 
-export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }: MobileBottomNavProps) {
+export function MobileBottomNav({
+  navRef,
+  isDrawerOpen,
+  onOpenDrawer,
+  onOpenQuickAdd,
+  userRole,
+}: MobileBottomNavProps) {
   const pathname = usePathname();
   const isOwner = userRole === 'OWNER';
   const isMaintainer = userRole === 'MAINTAINER';
 
-  const isHomeActive = pathname === '/';
-  const isSearchActive = pathname === '/search' || pathname.startsWith('/search/');
-  const isMattersActive = pathname === '/matters' || pathname.startsWith('/matters/');
-  const isPartiesActive = pathname === '/parties' || pathname.startsWith('/parties/');
-  const isSecurityActive = pathname === '/settings/security';
-  const isOperationsActive = pathname === '/settings/operations';
+  const isHomeActive = isDestinationActive(pathname, OWNER_NAV_DESTINATIONS[0]);
+  const isAgendaActive = isDestinationActive(pathname, OWNER_NAV_DESTINATIONS[1]);
+  const isMattersActive = isDestinationActive(pathname, OWNER_NAV_DESTINATIONS[2]);
+  const isOperationsActive =
+    pathname === '/settings/operations' || pathname.startsWith('/settings/operations/');
+
+  const tabClass = (active: boolean) =>
+    `flex flex-col items-center justify-center flex-1 min-w-[44px] max-w-[130px] min-h-[48px] py-1 px-0.5 rounded-[10px] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+      active
+        ? 'bg-[#E9F3ED] text-[#15594B] font-bold'
+        : 'text-[#586E68] hover:text-[#162E2A] font-medium'
+    }`;
 
   return (
     <nav
@@ -31,73 +52,66 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
       role="navigation"
       aria-label="التنقل السفلي"
       data-testid="mobile-bottom-nav"
-      className="sm:hidden fixed [@media(max-height:500px)]:static bottom-0 inset-x-0 min-h-[60px] bg-white border-t border-[#E1E5DF] z-30 flex flex-wrap items-stretch justify-around gap-x-1 gap-y-0.5 px-1.5 py-1 pb-[max(0.25rem,env(safe-area-inset-bottom))] shadow-lg"
+      className="min-[1031px]:hidden fixed [@media(max-height:500px)]:static bottom-0 inset-x-0 bg-white border-t border-[#DFE6DF] z-30 flex items-center justify-evenly gap-[3px] px-2 max-[360px]:px-[3px] max-[360px]:gap-0 py-1.5 pb-[max(6px,env(safe-area-inset-bottom))] shadow-[0_-2px_12px_rgba(16,47,43,0.06)]"
     >
       <Link
         href="/"
         data-testid="nav-link-home"
         aria-label="الرئيسية"
         aria-current={isHomeActive ? 'page' : undefined}
-        className={`flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
-          isHomeActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
-        }`}
+        className={tabClass(isHomeActive)}
       >
-        <IconDashboard className="w-[20px] h-[20px] shrink-0" />
-        <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">الرئيسية</span>
+        <IconDashboard className="w-[21px] h-[21px] shrink-0" />
+        <span className="text-[13px] max-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
+          الرئيسية
+        </span>
       </Link>
 
       {isOwner && (
         <>
           <Link
-            href="/search"
-            data-testid="nav-link-search-mobile"
-            aria-label="البحث"
-            aria-current={isSearchActive ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
-              isSearchActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
-            }`}
+            href="/agenda"
+            data-testid="nav-link-agenda"
+            aria-label="الأجندة"
+            aria-current={isAgendaActive ? 'page' : undefined}
+            className={tabClass(isAgendaActive)}
           >
-            <IconSearch className="w-[20px] h-[20px] shrink-0" />
-            <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">البحث</span>
+            <IconCalendar className="w-[21px] h-[21px] shrink-0" />
+            <span className="text-[13px] max-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
+              الأجندة
+            </span>
           </Link>
+
+          <button
+            type="button"
+            data-testid="mobile-quick-add-button"
+            aria-label="إضافة جديدة"
+            aria-haspopup="dialog"
+            onClick={(e) => onOpenQuickAdd?.(e.currentTarget)}
+            className="flex flex-col items-center justify-center flex-1 min-w-[44px] max-w-[130px] min-h-[48px] px-0.5 rounded-[10px] text-[#15594B] font-semibold diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+          >
+            <span
+              aria-hidden="true"
+              className="w-[39px] h-[35px] rounded-[11px] bg-[#15594B] hover:bg-[#0D473B] text-white inline-flex items-center justify-center shadow-xs"
+            >
+              <IconPlus className="w-[20px] h-[20px]" />
+            </span>
+            <span className="text-[12.5px] max-[360px]:text-[11.5px] leading-tight mt-0.5 whitespace-nowrap">
+              إضافة
+            </span>
+          </button>
 
           <Link
             href="/matters"
             data-testid="nav-link-matters"
-            aria-label="الملفات القضائية"
+            aria-label="القضايا"
             aria-current={isMattersActive ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
-              isMattersActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
-            }`}
+            className={tabClass(isMattersActive)}
           >
-            <IconFolder className="w-[20px] h-[20px] shrink-0" />
-            <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">الملفات</span>
-          </Link>
-
-          <Link
-            href="/parties"
-            data-testid="nav-link-parties"
-            aria-label="الأطراف"
-            aria-current={isPartiesActive ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
-              isPartiesActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
-            }`}
-          >
-            <IconUsers className="w-[20px] h-[20px] shrink-0" />
-            <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">الأطراف</span>
-          </Link>
-
-          <Link
-            href="/settings/security"
-            data-testid="nav-link-security"
-            aria-label="إعدادات الأمان"
-            aria-current={isSecurityActive ? 'page' : undefined}
-            className={`flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
-              isSecurityActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
-            }`}
-          >
-            <IconShield className="w-[20px] h-[20px] shrink-0" />
-            <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">الأمان</span>
+            <IconFolder className="w-[21px] h-[21px] shrink-0" />
+            <span className="text-[13px] max-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
+              القضايا
+            </span>
           </Link>
         </>
       )}
@@ -108,12 +122,12 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
           data-testid="nav-link-operations-mobile"
           aria-label="حالة التشغيل"
           aria-current={isOperationsActive ? 'page' : undefined}
-          className={`flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
-            isOperationsActive ? 'text-[#15594B] font-bold bg-[#E8F2ED]' : 'text-[#586B65] hover:text-[#182E2A]'
-          }`}
+          className={tabClass(isOperationsActive)}
         >
-          <IconSettings className="w-[20px] h-[20px] shrink-0" />
-          <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">التشغيل</span>
+          <IconSettings className="w-[21px] h-[21px] shrink-0" />
+          <span className="text-[13px] max-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
+            التشغيل
+          </span>
         </Link>
       )}
 
@@ -124,12 +138,12 @@ export function MobileBottomNav({ navRef, isDrawerOpen, onOpenDrawer, userRole }
         aria-controls="tablet-drawer"
         data-testid="mobile-nav-menu"
         onClick={(event) => onOpenDrawer(event.currentTarget)}
-        className="flex flex-col items-center justify-center flex-[1_0_auto] min-w-[44px] min-h-[44px] py-1 px-2 rounded-[9px] text-[#586B65] hover:text-[#182E2A] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+        className="flex flex-col items-center justify-center flex-1 min-w-[44px] max-w-[130px] min-h-[48px] py-1 px-0.5 rounded-[10px] text-[#586E68] hover:text-[#162E2A] font-medium diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
       >
-        <svg className="w-[20px] h-[20px] shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h16" />
-        </svg>
-        <span className="text-sm leading-tight mt-0.5 whitespace-nowrap">المزيد</span>
+        <IconMenu className="w-[21px] h-[21px] shrink-0" />
+        <span className="text-[13px] max-[360px]:text-[12px] leading-tight mt-0.5 whitespace-nowrap">
+          المزيد
+        </span>
       </button>
     </nav>
   );

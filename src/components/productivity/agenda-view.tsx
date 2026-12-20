@@ -21,22 +21,28 @@ import {
 } from '@/lib/cairo-date';
 import { LoadingIndicator, EmptyStateContainer } from '@/components/presentation-state';
 import {
+  IconBack,
   IconCalendar,
+  IconChevronLeft,
+  IconChevronRight,
   IconClock,
+  IconCourt,
   IconDeadline,
+  IconFolder,
   IconGavel,
   IconPrint,
   IconRefresh,
   IconTask,
   IconWarning,
 } from '@/components/stitch-icons';
+import { AgendaNavTabs } from './agenda-nav-tabs';
+import { buildSaturdayMonthGrid } from './diwan-today-helpers';
 import {
   DEADLINE_STATUS_CLASSES,
   DEADLINE_STATUS_LABELS,
   TASK_PRIORITY_LABELS,
   TASK_STATUS_LABELS,
   formatCairoInstantArabic,
-  getCairoWeekdayIndexSatFirst,
   listCairoDateRange,
   renderArabicTimeLabel,
   shiftCairoMonth,
@@ -58,6 +64,7 @@ interface AgendaViewProps {
     itemType: 'ALL' | AgendaItemType;
     includeCompleted: boolean;
   };
+  initialCourtMode?: boolean;
 }
 
 type RenderableAgendaItem =
@@ -80,10 +87,15 @@ export function AgendaView({
   initialError,
   initialGeneratedAtIso,
   initialFilters,
+  initialCourtMode = false,
 }: AgendaViewProps) {
   const [agenda, setAgenda] = useState<AgendaDTO | null>(initialAgenda);
   const [view, setView] = useState<AgendaViewMode>(initialFilters.view);
+  const [courtMode, setCourtMode] = useState<boolean>(initialCourtMode);
   const [anchorDate, setAnchorDate] = useState<string>(
+    initialAgenda?.anchorDate ?? initialFilters.anchorDate
+  );
+  const [selectedMonthDate, setSelectedMonthDate] = useState<string>(
     initialAgenda?.anchorDate ?? initialFilters.anchorDate
   );
   const [courtId, setCourtId] = useState<string>(initialFilters.courtId);
@@ -101,6 +113,27 @@ export function AgendaView({
       abortRef.current?.abort();
     };
   }, []);
+
+  const exitCourtMode = useCallback(() => {
+    setCourtMode(false);
+    if (typeof window !== 'undefined' && window.location.pathname === '/agenda') {
+      const sp = new URLSearchParams(window.location.search);
+      sp.delete('court');
+      const qs = sp.toString();
+      window.history.replaceState(window.history.state, '', qs ? `/agenda?${qs}` : '/agenda');
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!courtMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        exitCourtMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [courtMode, exitCourtMode]);
 
   const fetchAgenda = useCallback(
     async (params: {
@@ -142,6 +175,13 @@ export function AgendaView({
 
         setAgenda(body.data);
         setAnchorDate(body.data.anchorDate);
+        if (params.nextView === 'month') {
+          setSelectedMonthDate((prev) =>
+            prev >= body.data.rangeStart && prev <= body.data.rangeEnd
+              ? prev
+              : body.data.anchorDate
+          );
+        }
         setGeneratedAtIso(new Date().toISOString());
       } catch (err) {
         if (controller.signal.aborted || seq !== requestSeqRef.current) return;
@@ -716,58 +756,100 @@ export function AgendaView({
         </div>
       )}
 
-      {/* Stitch S07 Screen Header */}
-      <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 flex flex-wrap items-center justify-between gap-4 shadow-xs print:hidden">
-        <div className="space-y-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-[#15594B] bg-[#E8F2ED] px-2.5 py-0.5 rounded-[9px] border border-[#206452/20]">
-              رول الجلسات والأجندة الموحدة
-            </span>
-            <span className="text-xs font-medium text-[#206452] bg-emerald-50 px-2.5 py-0.5 rounded-[9px] border border-emerald-200">
-              توقيت القاهرة الرسمي
-            </span>
-          </div>
-          <h1 className="text-2xl font-bold text-[#182E2A]">جدول الجلسات والمواعيد الإجرائية</h1>
-          <p className="text-sm text-[#586B65]">
-            جميع الأيام محسوبة بتوقيت القاهرة (<bdi dir="ltr">Africa/Cairo</bdi>) — الجلسات والمواعيد القانونية والمهام مفصولة بوضوح.
-          </p>
-        </div>
+      {courtMode ? (
+        <CourtModeSection
+          agenda={agenda}
+          isLoading={isLoading}
+          loadError={loadError}
+          onRetry={handleRetry}
+          onExit={exitCourtMode}
+        />
+      ) : (
+        <>
+          <AgendaNavTabs
+            activeTab={view === 'month' ? 'calendar' : 'hearings'}
+            onSelectTab={(tabId) => {
+              if (tabId === 'calendar') {
+                setSelectedMonthDate(anchorDate);
+                applyFilterChange({ view: 'month' });
+              } else if (tabId === 'hearings') {
+                applyFilterChange({ view: 'list' });
+              }
+            }}
+          />
 
-        <div className="flex flex-wrap items-center gap-2 max-w-full">
-          <button
-            type="button"
-            data-testid="agenda-refresh-button"
-            onClick={handleRetry}
-            disabled={isLoading}
-            className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-          >
-            <IconRefresh className="w-4 h-4 text-[#15594B]" />
-            <span>تحديث</span>
-          </button>
-          <button
-            type="button"
-            data-testid="agenda-print-button"
-            disabled={isLoading || !agenda || Boolean(loadError)}
-            onClick={() => window.print()}
-            className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-sm font-bold rounded-[9px] min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
-          >
-            <IconPrint className="w-4 h-4" />
-            <span>طباعة كشف الأجندة</span>
-          </button>
-          <Link
-            href={
-              agenda
-                ? `/reports?reportType=HEARING_LIST&dateFrom=${encodeURIComponent(agenda.rangeStart)}&dateTo=${encodeURIComponent(agenda.rangeEnd)}`
-                : '/reports?reportType=HEARING_LIST'
-            }
-            data-testid="agenda-export-pdf-link"
-            className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#15594B] text-sm font-bold rounded-[9px] border border-[#15594B]/40 min-h-[44px] inline-flex items-center gap-1.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
-          >
-            <IconPrint className="w-4 h-4" />
-            <span>تصدير PDF / CSV</span>
-          </Link>
-        </div>
-      </div>
+          {/* Diwan Agenda Header */}
+          <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-5 flex flex-wrap items-center justify-between gap-4 print:hidden">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[#15594B] bg-[#E9F3ED] px-2.5 py-0.5 rounded-[8px]">
+                  رول الجلسات والأجندة الموحدة
+                </span>
+                <span className="text-xs font-medium text-[#145C4A] bg-[#E4F1EA] px-2.5 py-0.5 rounded-[8px]">
+                  توقيت القاهرة الرسمي
+                </span>
+              </div>
+              <h1 className="text-[1.5rem] max-[739px]:text-[1.28rem] font-bold text-[#162E2A]">
+                {view === 'month' ? 'التقويم الشهري' : 'جدول الجلسات والمواعيد الإجرائية'}
+              </h1>
+              <p className="text-[0.88rem] text-[#586E68]">
+                جميع الأيام محسوبة بتوقيت القاهرة (<bdi dir="ltr">Africa/Cairo</bdi>) — الجلسات والمواعيد القانونية والمهام مفصولة بوضوح.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 max-w-full">
+              <button
+                type="button"
+                data-testid="agenda-court-mode-button"
+                onClick={() => {
+                  setCourtMode(true);
+                  const targetDate = agenda?.cairoToday ?? anchorDate;
+                  applyFilterChange({ view: 'day', anchorDate: targetDate });
+                  if (typeof window !== 'undefined' && window.location.pathname === '/agenda') {
+                    const sp = new URLSearchParams(window.location.search);
+                    sp.set('court', '1');
+                    window.history.replaceState(window.history.state, '', `/agenda?${sp.toString()}`);
+                  }
+                }}
+                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] inline-flex items-center gap-1.5 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+              >
+                <IconCourt className="w-4 h-4 text-[#15594B]" />
+                <span>وضع المحكمة</span>
+              </button>
+              <button
+                type="button"
+                data-testid="agenda-refresh-button"
+                onClick={handleRetry}
+                disabled={isLoading}
+                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] inline-flex items-center gap-1.5 disabled:opacity-50 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+              >
+                <IconRefresh className="w-4 h-4 text-[#15594B]" />
+                <span>تحديث</span>
+              </button>
+              <button
+                type="button"
+                data-testid="agenda-print-button"
+                disabled={isLoading || !agenda || Boolean(loadError)}
+                onClick={() => window.print()}
+                className="px-4 py-2 bg-[#15594B] hover:bg-[#0D473B] disabled:opacity-50 text-white text-sm font-bold rounded-[10px] min-h-[44px] inline-flex items-center gap-1.5 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2"
+              >
+                <IconPrint className="w-4 h-4" />
+                <span>طباعة كشف الأجندة</span>
+              </button>
+              <Link
+                href={
+                  agenda
+                    ? `/reports?reportType=HEARING_LIST&dateFrom=${encodeURIComponent(agenda.rangeStart)}&dateTo=${encodeURIComponent(agenda.rangeEnd)}`
+                    : '/reports?reportType=HEARING_LIST'
+                }
+                data-testid="agenda-export-pdf-link"
+                className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#15594B] text-sm font-bold rounded-[10px] border border-[#15594B]/40 min-h-[44px] inline-flex items-center gap-1.5 diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+              >
+                <IconPrint className="w-4 h-4" />
+                <span>تصدير PDF / CSV</span>
+              </Link>
+            </div>
+          </div>
 
       {/* Controls Bar */}
       <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-4 print:hidden">
@@ -967,28 +1049,196 @@ export function AgendaView({
           <AgendaResultsSection
             agenda={agenda}
             view={view}
+            selectedMonthDate={selectedMonthDate}
+            onSelectMonthDate={(dateStr) => setSelectedMonthDate(dateStr)}
             onSelectDay={(dateStr) => applyFilterChange({ view: 'day', anchorDate: dateStr })}
+            onStepMonth={(dir) => {
+              const nextDate = shiftCairoMonth(anchorDate, dir);
+              setSelectedMonthDate(nextDate);
+              applyFilterChange({ view: 'month', anchorDate: nextDate });
+            }}
+            onJumpToday={() => {
+              const today = agenda.cairoToday;
+              setSelectedMonthDate(today);
+              applyFilterChange({ view: 'month', anchorDate: today });
+            }}
             buildGroupedByDate={buildGroupedByDate}
             renderDayBucketContent={renderDayBucketContent}
             renderAgendaItemCard={renderAgendaItemCard}
           />
         )}
       </div>
+      </>
+      )}
     </div>
+  );
+}
+
+function CourtModeSection({
+  agenda,
+  isLoading,
+  loadError,
+  onRetry,
+  onExit,
+}: {
+  agenda: AgendaDTO | null;
+  isLoading: boolean;
+  loadError: string | null;
+  onRetry: () => void;
+  onExit: () => void;
+}) {
+  const hearings = agenda ? [...agenda.timedHearings, ...agenda.untimedHearings] : [];
+
+  return (
+    <section
+      data-testid="court-mode-view"
+      aria-label="وضع المحكمة"
+      className="max-w-[800px] mx-auto space-y-[18px] print:hidden diwan-arrive"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2">
+            <IconCourt className="w-6 h-6 text-[#15594B]" />
+            <h1 className="text-[1.5rem] max-[739px]:text-[1.28rem] font-bold text-[#162E2A]">
+              وضع المحكمة
+            </h1>
+          </div>
+          {agenda && (
+            <p className="text-[0.9rem] text-[#586E68]">
+              {formatCairoDateArabic(agenda.anchorDate)} (<bdi dir="ltr">{agenda.anchorDate}</bdi>) — عرض مركّز لجلسات اليوم
+            </p>
+          )}
+        </div>
+
+        <button
+          type="button"
+          data-testid="court-mode-exit-button"
+          onClick={onExit}
+          className="inline-flex items-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F5F9F6] text-[0.92rem] font-semibold text-[#162E2A] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21]"
+        >
+          <IconBack className="w-4 h-4 text-[#15594B]" />
+          <span>العودة للمكتب</span>
+        </button>
+      </div>
+
+      {isLoading ? (
+        <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-10">
+          <LoadingIndicator label="جارٍ تحميل جلسات اليوم..." />
+        </div>
+      ) : loadError || !agenda ? (
+        <div role="alert" className="bg-white border border-[#A83828]/35 rounded-[16px] p-6 text-center space-y-3">
+          <p className="text-sm font-semibold text-[#A83828]">{loadError || 'تعذر تحميل جلسات المحكمة.'}</p>
+          <button
+            type="button"
+            onClick={onRetry}
+            className="min-h-[44px] px-4 rounded-[10px] bg-[#15594B] text-white text-sm font-bold"
+          >
+            إعادة المحاولة
+          </button>
+        </div>
+      ) : hearings.length === 0 ? (
+        <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-10 text-center space-y-2">
+          <IconCourt className="w-10 h-10 mx-auto text-[#A3BFB5]" />
+          <h2 className="text-base font-bold text-[#162E2A]">لا توجد جلسات مسجّلة في هذا اليوم</h2>
+          <p className="text-sm text-[#586E68]">اضغط «العودة للمكتب» لعرض باقي الأجندة أو أيام أخرى.</p>
+        </div>
+      ) : (
+        <div className="grid gap-[18px]">
+          {hearings.map((h) => (
+            <article
+              key={h.id}
+              data-testid={`court-hearing-card-${h.id}`}
+              className="bg-white border border-[#DFE6DF] rounded-[16px] p-5 max-[739px]:p-4 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[#E9EDE7]">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span
+                    className={`text-[0.88rem] font-bold px-2.5 py-1 rounded-[8px] ${
+                      h.hearingTime
+                        ? 'bg-[#E9F3ED] text-[#15594B]'
+                        : 'bg-[#FFF1DA] text-[#895613]'
+                    }`}
+                  >
+                    {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : 'بدون ساعة محددة'}
+                  </span>
+                  <span className="text-xs font-semibold px-2 py-0.5 rounded-[7px] bg-[#EFF2EF] text-[#586E68]">
+                    {HEARING_STATUS_LABELS[h.status]}
+                  </span>
+                </div>
+                <bdi dir="ltr" className="text-sm font-mono font-semibold text-[#15594B]">
+                  {h.matterFileCode}
+                </bdi>
+              </div>
+
+              <div className="space-y-1.5">
+                <h2 className="text-[1.15rem] font-bold text-[#162E2A] [overflow-wrap:anywhere]">
+                  {h.matterTitle}
+                </h2>
+                <div className="text-[0.95rem] text-[#162E2A]">
+                  <strong>{h.courtName}</strong>
+                  {h.circuit ? ` • ${h.circuit}` : ''}
+                </div>
+                <div className="text-[0.9rem] text-[#586E68] flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <span>
+                    رقم القيد: <bdi dir="ltr" className="font-mono text-[#162E2A]">{h.proceedingLabel}</bdi>
+                  </span>
+                  {h.clientNames.length > 0 && (
+                    <span>الموكل: <strong className="text-[#162E2A]">{h.clientNames.join('، ')}</strong></span>
+                  )}
+                  {h.paperLocationName && (
+                    <span>الحفظ الورقي: <strong className="text-[#162E2A]">{h.paperLocationName}</strong></span>
+                  )}
+                </div>
+                {h.purpose && (
+                  <p className="text-[0.9rem] font-semibold text-[#895613] bg-[#FFF1DA]/60 border border-[#EFCE89] rounded-[10px] px-3 py-2">
+                    المطلوب قبل الجلسة: {h.purpose}
+                  </p>
+                )}
+              </div>
+
+              <div className="pt-2 flex flex-wrap items-center gap-2.5">
+                <Link
+                  href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent('/agenda?court=1')}`}
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-bold diwan-pressable flex-1 sm:flex-none"
+                >
+                  <IconGavel className="w-4 h-4" />
+                  <span>تسجيل النتيجة</span>
+                </Link>
+                <Link
+                  href={`/matters/${h.matterId}`}
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold diwan-pressable flex-1 sm:flex-none"
+                >
+                  <IconFolder className="w-4 h-4 text-[#15594B]" />
+                  <span>فتح الملف</span>
+                </Link>
+              </div>
+            </article>
+          ))}
+        </div>
+      )}
+    </section>
   );
 }
 
 function AgendaResultsSection({
   agenda,
   view,
+  selectedMonthDate,
+  onSelectMonthDate,
   onSelectDay,
+  onStepMonth,
+  onJumpToday,
   buildGroupedByDate,
   renderDayBucketContent,
   renderAgendaItemCard,
 }: {
   agenda: AgendaDTO;
   view: AgendaViewMode;
+  selectedMonthDate: string;
+  onSelectMonthDate: (dateStr: string) => void;
   onSelectDay: (dateStr: string) => void;
+  onStepMonth: (dir: -1 | 1) => void;
+  onJumpToday: () => void;
   buildGroupedByDate: (dto: AgendaDTO) => {
     byDate: Map<string, { timed: RenderableAgendaItem[]; untimed: RenderableAgendaItem[] }>;
     renderedIds: { hearings: Set<string>; deadlines: Set<string>; tasks: Set<string> };
@@ -1011,9 +1261,24 @@ function AgendaResultsSection({
 
   const sortedListDates = Array.from(byDate.keys()).sort();
   const weekDates = listCairoDateRange(agenda.rangeStart, agenda.rangeEnd);
-  const monthDates = listCairoDateRange(agenda.rangeStart, agenda.rangeEnd);
-  const monthLeadingPad =
-    monthDates.length > 0 ? getCairoWeekdayIndexSatFirst(monthDates[0]) : 0;
+  const monthGrid = buildSaturdayMonthGrid(agenda.anchorDate);
+  const effectiveSelectedDate =
+    selectedMonthDate >= monthGrid.monthStart && selectedMonthDate <= monthGrid.monthEnd
+      ? selectedMonthDate
+      : agenda.anchorDate;
+  const selectedDayBucket = byDate.get(effectiveSelectedDate) ?? { timed: [], untimed: [] };
+  const selectedDayHearings = [
+    ...selectedDayBucket.timed.filter((i) => i.kind === 'HEARING'),
+    ...selectedDayBucket.untimed.filter((i) => i.kind === 'HEARING'),
+  ];
+  const selectedDayDeadlines = [
+    ...selectedDayBucket.timed.filter((i) => i.kind === 'DEADLINE'),
+    ...selectedDayBucket.untimed.filter((i) => i.kind === 'DEADLINE'),
+  ];
+  const selectedDayTasks = [
+    ...selectedDayBucket.timed.filter((i) => i.kind === 'TASK'),
+    ...selectedDayBucket.untimed.filter((i) => i.kind === 'TASK'),
+  ];
   const dayBucket = byDate.get(agenda.anchorDate);
 
   return (
@@ -1173,113 +1438,170 @@ function AgendaResultsSection({
       )}
 
       {view === 'month' && (
-        <section className="space-y-4" aria-label="عرض الشهر">
-          <div className="hidden md:grid md:grid-cols-7 gap-2 text-center text-sm font-bold text-[#586B65]">
-            {WEEKDAY_NAMES_SAT_FIRST.map((dayName) => (
-              <div key={dayName} className="py-1.5 bg-[#E8F2ED] rounded-[9px]">
-                {dayName}
-              </div>
-            ))}
-          </div>
+        <section
+          aria-label="التقويم الشهري"
+          className="grid grid-cols-1 min-[740px]:grid-cols-[minmax(330px,1fr)_minmax(0,1.8fr)] gap-4 min-[1031px]:gap-5 items-start"
+        >
+          {/* Side Calendar Grid (Saturday-first, truthful event dots from returned range only) */}
+          <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                aria-label="الشهر السابق"
+                onClick={() => onStepMonth(-1)}
+                className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-[10px] hover:bg-[#EAF1EB] inline-flex items-center justify-center text-[#162E2A] diwan-pressable"
+              >
+                <IconChevronRight className="w-5 h-5" />
+              </button>
+              <h2 className="text-[1rem] font-bold text-[#162E2A]">{monthGrid.monthLabel}</h2>
+              <button
+                type="button"
+                aria-label="الشهر التالي"
+                onClick={() => onStepMonth(1)}
+                className="w-10 h-10 min-w-[44px] min-h-[44px] rounded-[10px] hover:bg-[#EAF1EB] inline-flex items-center justify-center text-[#162E2A] diwan-pressable"
+              >
+                <IconChevronLeft className="w-5 h-5" />
+              </button>
+            </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-7 gap-2">
-            {Array.from({ length: monthLeadingPad }).map((_, idx) => (
-              <div key={`pad-${idx}`} className="hidden md:block bg-slate-50/60 rounded-[9px] border border-dashed border-[#E1E5DF] min-h-[96px]" aria-hidden="true" />
-            ))}
+            <div className="grid grid-cols-7 text-center text-[0.78rem] font-semibold text-[#586E68]">
+              {WEEKDAY_NAMES_SAT_FIRST.map((dayName) => (
+                <div key={dayName} className="py-1">
+                  {dayName.slice(0, 3)}
+                </div>
+              ))}
+            </div>
 
-            {monthDates.map((dateStr) => {
-              const bucket = byDate.get(dateStr) ?? { timed: [], untimed: [] };
-              const allDayItems = [...bucket.timed, ...bucket.untimed];
-              const dayNum = parseInt(dateStr.slice(-2), 10);
-              const isToday = dateStr === agenda.cairoToday;
+            <div className="grid grid-cols-7 gap-y-1 text-center">
+              {monthGrid.days.map((day) => {
+                const isToday = day.date === agenda.cairoToday;
+                const isSelected = day.date === effectiveSelectedDate;
+                // Show event dots strictly for returned open items inside the active month range.
+                const dayItems = day.inMonth ? byDate.get(day.date) : undefined;
+                const hasHearing =
+                  Boolean(dayItems?.timed.some((i) => i.kind === 'HEARING')) ||
+                  Boolean(dayItems?.untimed.some((i) => i.kind === 'HEARING'));
+                const hasDeadline =
+                  Boolean(dayItems?.timed.some((i) => i.kind === 'DEADLINE')) ||
+                  Boolean(dayItems?.untimed.some((i) => i.kind === 'DEADLINE'));
+                const hasTask =
+                  Boolean(dayItems?.timed.some((i) => i.kind === 'TASK')) ||
+                  Boolean(dayItems?.untimed.some((i) => i.kind === 'TASK'));
 
-              return (
-                <div
-                  key={dateStr}
-                  data-testid={`agenda-month-day-${dateStr}`}
-                  className={`bg-white rounded-[9px] border p-2.5 space-y-2 min-h-[96px] ${
-                    isToday ? 'border-[#15594B] ring-1 ring-[#15594B]/30' : 'border-[#E1E5DF]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-1">
-                    <button
-                      type="button"
-                      aria-label={formatCairoDateArabic(dateStr)}
-                      onClick={() => onSelectDay(dateStr)}
-                      className={`text-sm font-bold px-2 py-1 rounded-[9px] min-h-[44px] min-w-[44px] hover:bg-[#E8F2ED] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
-                        isToday ? 'bg-[#15594B] text-white hover:bg-[#0E4338]' : 'text-[#182E2A]'
-                      }`}
-                    >
-                      <span className="md:hidden">{formatCairoDateArabic(dateStr)}</span>
-                      <span className="hidden md:inline">{dayNum}</span>
-                    </button>
-                    {allDayItems.length > 0 && (
-                      <span className="text-xs font-bold text-[#15594B] bg-[#E8F2ED] px-1.5 py-0.5 rounded">
-                        {allDayItems.length}
+                return (
+                  <button
+                    key={day.date}
+                    type="button"
+                    data-testid={`agenda-month-day-${day.date}`}
+                    aria-label={formatCairoDateArabic(day.date)}
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      if (!day.inMonth) {
+                        onSelectDay(day.date);
+                        return;
+                      }
+                      onSelectMonthDate(day.date);
+                    }}
+                    className={`relative min-h-[45px] rounded-[10px] inline-flex items-center justify-center text-[0.9rem] font-medium diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] ${
+                      isSelected
+                        ? 'bg-[#102F2B] text-white font-bold opacity-100'
+                        : isToday
+                          ? 'outline outline-1 outline-[#76978C] text-[#15594B] font-bold hover:bg-[#E9F3ED]'
+                          : day.inMonth
+                            ? 'text-[#162E2A] hover:bg-[#F5F9F6]'
+                            : 'text-[#586E68] opacity-50 hover:bg-[#F5F9F6]'
+                    }`}
+                  >
+                    <span>{day.dayNumber}</span>
+                    {(hasHearing || hasDeadline || hasTask) && (
+                      <span className="absolute bottom-1 flex items-center gap-[2px]" aria-hidden="true">
+                        {hasHearing && <i className="w-1.5 h-1.5 rounded-full bg-[#3EA585]" />}
+                        {hasDeadline && <i className="w-1.5 h-1.5 rounded-full bg-[#D98441]" />}
+                        {hasTask && <i className="w-1.5 h-1.5 rounded-full bg-[#9876CF]" />}
                       </span>
                     )}
-                  </div>
+                  </button>
+                );
+              })}
+            </div>
 
-                  {allDayItems.length > 0 && (
-                    <div className="space-y-1.5">
-                      {allDayItems.map((item) => {
-                        if (item.kind === 'HEARING') {
-                          const h = item.data;
-                          return (
-                            <div
-                              key={`m-h-${h.id}`}
-                              data-testid={`agenda-item-hearing-${h.id}`}
-                              className="text-xs p-1.5 rounded bg-[#E8F2ED] border border-[#206452/20] text-[#182E2A] space-y-0.5"
-                            >
-                              <div className="font-bold [overflow-wrap:anywhere]">جلسة: {h.matterTitle}</div>
-                              <div className="text-[#586B65]">
-                                {h.hearingTime ? (
-                                  renderArabicTimeLabel(h.timeLabel)
-                                ) : (
-                                  <span data-testid={`hearing-unknown-time-${h.id}`}>
-                                    {h.timeLabel}
-                                  </span>
-                                )}
-                              </div>
-                            </div>
-                          );
-                        }
-                        if (item.kind === 'DEADLINE') {
-                          const d = item.data;
-                          return (
-                            <div
-                              key={`m-d-${d.id}`}
-                              data-testid={`agenda-item-deadline-${d.id}`}
-                              className="text-xs p-1.5 rounded bg-[#FBF3DF] border border-[#EACA88] text-[#182E2A] space-y-0.5"
-                            >
-                              <div className="font-bold [overflow-wrap:anywhere]">موعد: {d.title}</div>
-                              {d.isOverdue && (
-                                <span
-                                  data-testid={`deadline-overdue-badge-${d.id}`}
-                                  className="inline-block text-xs font-bold text-[#A4262C]"
-                                >
-                                  متأخر
-                                </span>
-                              )}
-                            </div>
-                          );
-                        }
-                        const t = item.data;
-                        return (
-                          <div
-                            key={`m-t-${t.id}`}
-                            data-testid={`agenda-item-task-${t.id}`}
-                            className="text-xs p-1.5 rounded bg-[#F7F8F5] border border-[#E1E5DF] text-[#182E2A] [overflow-wrap:anywhere]"
-                          >
-                            مهمة: {t.title}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
+            <div className="flex flex-wrap items-center justify-center gap-3 pt-2 border-t border-[#E9EDE7] text-[0.8rem] text-[#586E68]">
+              <span className="inline-flex items-center gap-1.5">
+                <i className="w-2 h-2 rounded-full bg-[#3EA585]" aria-hidden="true" />
+                <span>جلسة</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <i className="w-2 h-2 rounded-full bg-[#D98441]" aria-hidden="true" />
+                <span>ميعاد</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <i className="w-2 h-2 rounded-full bg-[#9876CF]" aria-hidden="true" />
+                <span>مهمة</span>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              data-testid="calendar-jump-today"
+              onClick={onJumpToday}
+              className="w-full min-h-[44px] rounded-[10px] border border-[#D7E0D9] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#15594B] text-[0.88rem] font-semibold diwan-pressable"
+            >
+              الرجوع لليوم
+            </button>
+          </div>
+
+          {/* Selected Day Details Panel */}
+          <div
+            data-testid="agenda-selected-day-panel"
+            className="space-y-4 min-w-0 diwan-appear"
+            key={effectiveSelectedDate}
+          >
+            <div className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 py-3.5 flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-[1.1rem] font-bold text-[#162E2A]">
+                {formatCairoDateArabic(effectiveSelectedDate)}
+              </h2>
+              <bdi dir="ltr" className="text-xs font-mono text-[#586E68]">
+                {effectiveSelectedDate}
+              </bdi>
+            </div>
+
+            {selectedDayHearings.length === 0 &&
+            selectedDayDeadlines.length === 0 &&
+            selectedDayTasks.length === 0 ? (
+              <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-8 text-center text-[0.9rem] text-[#586E68]">
+                لا توجد جلسات أو مواعيد قانونية أو مهام في هذا اليوم.
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {selectedDayHearings.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h3 className="text-sm font-bold text-[#15594B] flex items-center gap-1.5">
+                      <IconGavel className="w-4 h-4" />
+                      <span>الجلسات ({selectedDayHearings.length})</span>
+                    </h3>
+                    {selectedDayHearings.map(renderAgendaItemCard)}
+                  </div>
+                )}
+                {selectedDayDeadlines.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h3 className="text-sm font-bold text-[#895613] flex items-center gap-1.5">
+                      <IconDeadline className="w-4 h-4" />
+                      <span>المواعيد القانونية ({selectedDayDeadlines.length})</span>
+                    </h3>
+                    {selectedDayDeadlines.map(renderAgendaItemCard)}
+                  </div>
+                )}
+                {selectedDayTasks.length > 0 && (
+                  <div className="space-y-2.5">
+                    <h3 className="text-sm font-bold text-[#162E2A] flex items-center gap-1.5">
+                      <IconTask className="w-4 h-4 text-[#15594B]" />
+                      <span>المهام ({selectedDayTasks.length})</span>
+                    </h3>
+                    {selectedDayTasks.map(renderAgendaItemCard)}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </section>
       )}

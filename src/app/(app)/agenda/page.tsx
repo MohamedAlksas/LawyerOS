@@ -39,11 +39,15 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
     throw error;
   }
 
+  const rawCourtMode = readParam(params, 'court');
+  const initialCourtMode = rawCourtMode === '1';
   const rawView = readParam(params, 'view');
   const view: AgendaViewMode =
     rawView && (VALID_VIEWS as readonly string[]).includes(rawView)
       ? (rawView as AgendaViewMode)
-      : 'list';
+      : initialCourtMode
+        ? 'day'
+        : 'list';
   const rawAnchorDate = readParam(params, 'anchorDate');
   const anchorDate =
     rawAnchorDate && validateStrictCalendarDate(rawAnchorDate)
@@ -92,6 +96,7 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
         itemType,
         includeCompleted,
       }}
+      initialCourtMode={initialCourtMode}
     />
   );
 }

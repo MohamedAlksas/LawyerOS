@@ -1,0 +1,58 @@
+'use client';
+
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+
+export interface QuickAddMatterContext {
+  matterId: string;
+  matterTitle: string;
+  matterFileCode: string;
+}
+
+interface QuickAddContextValue {
+  matterContext: QuickAddMatterContext | null;
+  setMatterContext: (ctx: QuickAddMatterContext | null) => void;
+}
+
+const QuickAddContext = createContext<QuickAddContextValue>({
+  matterContext: null,
+  setMatterContext: () => undefined,
+});
+
+export function QuickAddProvider({ children }: { children: React.ReactNode }) {
+  const [matterContext, setMatterContextState] = useState<QuickAddMatterContext | null>(null);
+
+  const setMatterContext = useCallback((ctx: QuickAddMatterContext | null) => {
+    setMatterContextState(ctx);
+  }, []);
+
+  const value = useMemo(
+    () => ({ matterContext, setMatterContext }),
+    [matterContext, setMatterContext]
+  );
+
+  return <QuickAddContext.Provider value={value}>{children}</QuickAddContext.Provider>;
+}
+
+export function useQuickAddMatterContext(): QuickAddMatterContext | null {
+  return useContext(QuickAddContext).matterContext;
+}
+
+/**
+ * Registers the active matter on `/matters/[id]` so the global Quick Add Sheet
+ * switches to contextual "إضافة للملف" mode while viewing that matter.
+ */
+export function useRegisterQuickAddMatter(ctx: QuickAddMatterContext | null) {
+  const { setMatterContext } = useContext(QuickAddContext);
+  const matterId = ctx?.matterId ?? null;
+  const matterTitle = ctx?.matterTitle ?? null;
+  const matterFileCode = ctx?.matterFileCode ?? null;
+
+  useEffect(() => {
+    if (!matterId || !matterTitle || !matterFileCode) {
+      setMatterContext(null);
+      return;
+    }
+    setMatterContext({ matterId, matterTitle, matterFileCode });
+    return () => setMatterContext(null);
+  }, [matterId, matterTitle, matterFileCode, setMatterContext]);
+}

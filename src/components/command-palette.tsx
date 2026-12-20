@@ -223,7 +223,7 @@ function CommandPaletteDialog({
       initialFocusRef={inputRef}
       returnFocusRef={triggerRef}
       shouldRestoreFocusRef={shouldRestoreFocusRef}
-      contentClassName="bg-white rounded-[15px] border border-[#E1E5DF] shadow-2xl max-w-2xl overflow-hidden text-right p-0"
+      contentClassName="bg-white rounded-[19px] border border-[#DFE6DF] shadow-[0_24px_80px_rgba(7,30,37,0.22)] max-w-2xl overflow-hidden text-right p-0 diwan-dialog-in"
     >
       <AccessibleDialogTitle className="sr-only">
         البحث السريع والانتقال بين الشاشات
@@ -233,7 +233,7 @@ function CommandPaletteDialog({
       </AccessibleDialogDescription>
 
       {/* Search Header */}
-      <div className="flex items-center gap-2.5 px-4 py-3 border-b border-[#E1E5DF] bg-[#F7F8F5]">
+      <div className="flex items-center gap-2.5 px-4 py-3 border-b border-[#DFE6DF] bg-[#F5F6F2]">
         <IconSearch className="w-5 h-5 shrink-0 text-[#15594B]" />
         <input
           ref={inputRef}
@@ -419,7 +419,7 @@ function CommandPaletteDialog({
       </div>
 
       {/* Keyboard Hints Footer */}
-      <div className="hidden sm:flex items-center justify-between px-4 py-2 border-t border-[#E1E5DF] bg-[#F7F8F5] text-[11px] text-[#586B65]">
+      <div className="hidden sm:flex items-center justify-between px-4 py-2 border-t border-[#DFE6DF] bg-[#F5F6F2] text-[11px] text-[#586E68]">
         <div className="flex items-center gap-3">
           <span>
             <kbd dir="ltr" className="px-1.5 py-0.5 rounded bg-white border border-[#E1E5DF] font-mono text-[#182E2A]">↑↓</kbd>{' '}
