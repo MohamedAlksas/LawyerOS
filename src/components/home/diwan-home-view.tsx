@@ -170,6 +170,10 @@ export function DiwanHomeView({
   // R07: Resolved pinned matters outside recent top-12 slice (actor-scoped in memory only)
   const [resolvedPinnedMap, setResolvedPinnedMap] = useState<Map<string, MatterListItemDTO>>(() => new Map());
   const pinnedSeqRef = useRef(0);
+  const attemptedPinnedIdsRef = useRef<Set<string>>(new Set());
+  const pinnedAuthBlockedRef = useRef(false);
+  const matterRecentTabRef = useRef<HTMLButtonElement | null>(null);
+  const matterPinnedTabRef = useRef<HTMLButtonElement | null>(null);
 
   const {
     privacyMode,
@@ -316,15 +320,21 @@ export function DiwanHomeView({
 
   // R07: Resolve pinned matters not present in the top-12 recent slice
   useEffect(() => {
-    if (!overview) return;
+    for (const id of Array.from(attemptedPinnedIdsRef.current)) {
+      if (!pinnedMatterIds.has(id)) {
+        attemptedPinnedIdsRef.current.delete(id);
+      }
+    }
+    if (!overview || pinnedAuthBlockedRef.current) return;
     const knownIds = new Set<string>();
     for (const m of overview.recentActiveMatters) knownIds.add(m.id);
     for (const r of recentMatters) knownIds.add(r.id);
     const missingIds = Array.from(pinnedMatterIds).filter(
-      (id) => !knownIds.has(id) && !resolvedPinnedMap.has(id)
+      (id) => !knownIds.has(id) && !attemptedPinnedIdsRef.current.has(id)
     );
     if (missingIds.length === 0) return;
 
+    for (const id of missingIds) attemptedPinnedIdsRef.current.add(id);
     const seq = ++pinnedSeqRef.current;
     void (async () => {
       try {
@@ -332,7 +342,9 @@ export function DiwanHomeView({
         if (seq !== pinnedSeqRef.current) return;
         if (!res.success) {
           if (isAuthRecoveryCode(res.code) || res.code === 'FORBIDDEN') {
-            setResolvedPinnedMap(new Map());
+            pinnedAuthBlockedRef.current = true;
+            attemptedPinnedIdsRef.current.clear();
+            setResolvedPinnedMap((prev) => (prev.size === 0 ? prev : new Map()));
             if (typeof window !== 'undefined') {
               window.dispatchEvent(new Event('lawoffice:recheck-session'));
             }
@@ -340,6 +352,15 @@ export function DiwanHomeView({
           return;
         }
         setResolvedPinnedMap((prev) => {
+          let changed = false;
+          for (const item of res.data) {
+            const existing = prev.get(item.id);
+            if (!existing || existing.title !== item.title || existing.status !== item.status || existing.fileCode !== item.fileCode) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) return prev;
           const next = new Map(prev);
           for (const item of res.data) next.set(item.id, item);
           return next;
@@ -348,7 +369,10 @@ export function DiwanHomeView({
         // Keep existing UI state without crashing or caching errors
       }
     })();
-  }, [overview, pinnedMatterIds, recentMatters, resolvedPinnedMap]);
+    return () => {
+      pinnedSeqRef.current += 1;
+    };
+  }, [overview, pinnedMatterIds, recentMatters]);
 
   // R06: Fetch ALL pages of today's tasks before triggering window.print()
   const handlePrintDay = useCallback(async () => {
@@ -699,6 +723,9 @@ export function DiwanHomeView({
             <IconPrint className="w-[18px] h-[18px] text-[#15594B] shrink-0" />
             <span>{printTasksState.status === 'loading' ? 'جارٍ تجهيز الطباعة...' : 'طباعة اليوم'}</span>
           </button>
+          <span className="sr-only" role="status" aria-live="polite">
+            {printTasksState.status === 'loading' ? 'جارٍ تجهيز كشف الطباعة الكامل...' : ''}
+          </span>
 
           <button
             type="button"
@@ -1223,11 +1250,36 @@ export function DiwanHomeView({
                 <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
                   ملفات المكتب
                 </h2>
-                <div role="tablist" aria-label="تصفية ملفات المكتب" className="inline-flex items-center gap-1 bg-[#F5F6F2] p-0.5 rounded-[9px]">
+                <div
+                  role="tablist"
+                  aria-label="تصفية ملفات المكتب"
+                  className="inline-flex items-center gap-1 bg-[#F5F6F2] p-0.5 rounded-[9px]"
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      const nextTab = matterTab === 'recent' ? 'pinned' : 'recent';
+                      setMatterTab(nextTab);
+                      const nextRef = nextTab === 'recent' ? matterRecentTabRef : matterPinnedTabRef;
+                      nextRef.current?.focus();
+                    } else if (e.key === 'Home') {
+                      e.preventDefault();
+                      setMatterTab('recent');
+                      matterRecentTabRef.current?.focus();
+                    } else if (e.key === 'End') {
+                      e.preventDefault();
+                      setMatterTab('pinned');
+                      matterPinnedTabRef.current?.focus();
+                    }
+                  }}
+                >
                   <button
+                    ref={matterRecentTabRef}
+                    id="home-matters-tab-recent"
                     type="button"
                     role="tab"
                     aria-selected={matterTab === 'recent'}
+                    aria-controls="home-matters-tabpanel"
+                    tabIndex={matterTab === 'recent' ? 0 : -1}
                     data-testid="home-matters-tab-recent"
                     onClick={() => setMatterTab('recent')}
                     className={`px-3 min-h-[44px] min-w-[44px] rounded-[7px] text-[0.83rem] font-semibold diwan-pressable ${
@@ -1237,9 +1289,13 @@ export function DiwanHomeView({
                     آخر زيارة
                   </button>
                   <button
+                    ref={matterPinnedTabRef}
+                    id="home-matters-tab-pinned"
                     type="button"
                     role="tab"
                     aria-selected={matterTab === 'pinned'}
+                    aria-controls="home-matters-tabpanel"
+                    tabIndex={matterTab === 'pinned' ? 0 : -1}
                     data-testid="home-matters-tab-pinned"
                     onClick={() => setMatterTab('pinned')}
                     className={`px-3 min-h-[44px] min-w-[44px] rounded-[7px] text-[0.83rem] font-semibold diwan-pressable ${
@@ -1259,77 +1315,83 @@ export function DiwanHomeView({
               </Link>
             </div>
 
-            {matterTab === 'pinned' ? (
-              pinnedMatters.length === 0 ? (
-                <div className="py-7 text-center text-[0.9rem] text-[#586E68] space-y-1">
-                  <IconStar className="w-6 h-6 mx-auto text-[#A3BFB5]" />
-                  <p>ثبّت ملفًا عن طريق النجمة بجانب اسمه للوصول السريع خلال جلستك.</p>
+            <div
+              role="tabpanel"
+              id="home-matters-tabpanel"
+              aria-labelledby={matterTab === 'recent' ? 'home-matters-tab-recent' : 'home-matters-tab-pinned'}
+            >
+              {matterTab === 'pinned' ? (
+                pinnedMatters.length === 0 ? (
+                  <div className="py-7 text-center text-[0.9rem] text-[#586E68] space-y-1">
+                    <IconStar className="w-6 h-6 mx-auto text-[#A3BFB5]" />
+                    <p>ثبّت ملفًا عن طريق النجمة بجانب اسمه للوصول السريع خلال جلستك.</p>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[#E8EDE8]">
+                    {pinnedMatters.map((m) => (
+                      <div key={m.id} className="flex items-center gap-3 py-3 min-h-[64px]">
+                        <button
+                          type="button"
+                          aria-label={`إلغاء تثبيت ${m.title}`}
+                          onClick={() => togglePinMatter(m.id)}
+                          className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center text-[#A67124] hover:bg-[#FFF1DA] diwan-pressable"
+                        >
+                          <IconStar className="w-5 h-5" filled />
+                        </button>
+                        <Link href={`/matters/${m.id}`} className="flex-1 min-w-0 min-h-[44px] flex flex-col justify-center">
+                          <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
+                            {m.title}
+                          </div>
+                          <div className="text-[0.82rem] text-[#586E68] truncate">
+                            {m.clientName} • <bdi dir="ltr">{m.fileCode}</bdi>
+                          </div>
+                        </Link>
+                        <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
+                      </div>
+                    ))}
+                  </div>
+                )
+              ) : displayRecentMatters.length === 0 ? (
+                <div className="py-7 text-center text-[0.9rem] text-[#586E68]">
+                  لا توجد ملفات قضايا نشطة حالياً.
                 </div>
               ) : (
                 <div className="divide-y divide-[#E8EDE8]">
-                  {pinnedMatters.map((m) => (
-                    <div key={m.id} className="flex items-center gap-3 py-3 min-h-[64px]">
-                      <button
-                        type="button"
-                        aria-label={`إلغاء تثبيت ${m.title}`}
-                        onClick={() => togglePinMatter(m.id)}
-                        className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center text-[#A67124] hover:bg-[#FFF1DA] diwan-pressable"
-                      >
-                        <IconStar className="w-5 h-5" filled />
-                      </button>
-                      <Link href={`/matters/${m.id}`} className="flex-1 min-w-0">
-                        <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
-                          {m.title}
-                        </div>
-                        <div className="text-[0.82rem] text-[#586E68] truncate">
-                          {m.clientName} • <bdi dir="ltr">{m.fileCode}</bdi>
-                        </div>
-                      </Link>
-                      <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
-                    </div>
-                  ))}
+                  {displayRecentMatters.map((m) => {
+                    const pinned = pinnedMatterIds.has(m.id);
+                    return (
+                      <div key={m.id} className="flex items-center gap-2.5 py-3 min-h-[64px]">
+                        <button
+                          type="button"
+                          aria-label={pinned ? `إلغاء تثبيت ${m.title}` : `تثبيت ${m.title}`}
+                          aria-pressed={pinned}
+                          onClick={() => togglePinMatter(m.id)}
+                          className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center diwan-pressable ${
+                            pinned
+                              ? 'text-[#A67124] bg-[#FFF1DA]/60'
+                              : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
+                          }`}
+                        >
+                          <IconStar className="w-[18px] h-[18px]" filled={pinned} />
+                        </button>
+                        <Link href={`/matters/${m.id}`} className="flex-1 min-w-0 min-h-[44px] flex flex-col justify-center">
+                          <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
+                            {m.title}
+                          </div>
+                          <div className="text-[0.82rem] text-[#586E68] truncate">
+                            {m.clientName} • <bdi dir="ltr">{m.fileCode}</bdi>
+                          </div>
+                        </Link>
+                        <span className="hidden sm:inline-block text-[0.79rem] px-2 py-0.5 rounded-[7px] bg-[#EFF2EF] text-[#586E68] shrink-0">
+                          {m.subtitle}
+                        </span>
+                        <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
+                      </div>
+                    );
+                  })}
                 </div>
-              )
-            ) : displayRecentMatters.length === 0 ? (
-              <div className="py-7 text-center text-[0.9rem] text-[#586E68]">
-                لا توجد ملفات قضايا نشطة حالياً.
-              </div>
-            ) : (
-              <div className="divide-y divide-[#E8EDE8]">
-                {displayRecentMatters.map((m) => {
-                  const pinned = pinnedMatterIds.has(m.id);
-                  return (
-                    <div key={m.id} className="flex items-center gap-2.5 py-3 min-h-[64px]">
-                      <button
-                        type="button"
-                        aria-label={pinned ? `إلغاء تثبيت ${m.title}` : `تثبيت ${m.title}`}
-                        aria-pressed={pinned}
-                        onClick={() => togglePinMatter(m.id)}
-                        className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center diwan-pressable ${
-                          pinned
-                            ? 'text-[#A67124] bg-[#FFF1DA]/60'
-                            : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
-                        }`}
-                      >
-                        <IconStar className="w-[18px] h-[18px]" filled={pinned} />
-                      </button>
-                      <Link href={`/matters/${m.id}`} className="flex-1 min-w-0">
-                        <div className="font-semibold text-[0.94rem] text-[#162E2A] hover:text-[#15594B] truncate">
-                          {m.title}
-                        </div>
-                        <div className="text-[0.82rem] text-[#586E68] truncate">
-                          {m.clientName} • <bdi dir="ltr">{m.fileCode}</bdi>
-                        </div>
-                      </Link>
-                      <span className="hidden sm:inline-block text-[0.79rem] px-2 py-0.5 rounded-[7px] bg-[#EFF2EF] text-[#586E68] shrink-0">
-                        {m.subtitle}
-                      </span>
-                      <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+              )}
+            </div>
           </section>
 
           <section
@@ -1361,11 +1423,18 @@ export function DiwanHomeView({
                   <Link
                     key={line.label}
                     href={line.href}
-                    className="flex items-center justify-between gap-3 py-3 text-[0.92rem] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px] transition-colors"
+                    className="flex items-center justify-between gap-3 py-3 min-h-[44px] text-[0.92rem] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px] transition-colors"
                   >
                     <span className="text-[#586E68]">{line.label}</span>
                     <strong className="font-bold text-[#162E2A] tabular-nums">
-                      {renderMoneyBidi(maskMoneyDisplay(line.value))}
+                      {privacyMode ? (
+                        <span data-privacy-masked="true">
+                          <span className="sr-only">المبلغ مخفي</span>
+                          <span aria-hidden="true">{maskMoneyDisplay('')}</span>
+                        </span>
+                      ) : (
+                        renderMoneyBidi(line.value)
+                      )}
                     </strong>
                   </Link>
                 ))}
@@ -1408,7 +1477,7 @@ export function DiwanHomeView({
                     <Link
                       key={act.id}
                       href={`/matters/${act.matterId}`}
-                      className="flex items-start gap-2.5 py-2.5 hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
+                      className="flex items-start gap-2.5 py-2.5 min-h-[44px] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
                     >
                       {content}
                     </Link>
@@ -1507,7 +1576,16 @@ export function DiwanHomeView({
               {financeLines.map((l) => (
                 <div key={l.label} className="flex justify-between border-b border-black/30 py-1">
                   <span>{l.label}</span>
-                  <strong>{renderMoneyBidi(maskMoneyDisplay(l.value))}</strong>
+                  <strong>
+                    {privacyMode ? (
+                      <span data-privacy-masked="true">
+                        <span className="sr-only">المبلغ مخفي</span>
+                        <span aria-hidden="true">{maskMoneyDisplay('')}</span>
+                      </span>
+                    ) : (
+                      renderMoneyBidi(l.value)
+                    )}
+                  </strong>
                 </div>
               ))}
             </div>

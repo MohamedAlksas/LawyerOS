@@ -1390,6 +1390,11 @@ function CourtModeSection({
   }
   const hearings = Array.from(hearingMap.values());
   const displayDate = agenda?.anchorDate ?? courtDate;
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
+
+  useEffect(() => {
+    headingRef.current?.focus();
+  }, []);
 
   return (
     <section
@@ -1401,7 +1406,11 @@ function CourtModeSection({
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             <IconCourt className="w-6 h-6 text-[#15594B]" />
-            <h1 className="text-[1.5rem] max-[739px]:text-[1.28rem] font-bold text-[#162E2A]">
+            <h1
+              ref={headingRef}
+              tabIndex={-1}
+              className="text-[1.5rem] max-[739px]:text-[1.28rem] font-bold text-[#162E2A] focus:outline-none focus-visible:outline-[3px] focus-visible:outline-[#B67A21]"
+            >
               وضع المحكمة
             </h1>
           </div>

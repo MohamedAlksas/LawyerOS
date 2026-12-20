@@ -267,6 +267,7 @@ describe('sanitizeReturnTo (C21 / R04-06)', () => {
 
     it('neutralizes hostile custom fallback values back to "/"', () => {
       expect(sanitizeReturnTo(null, '//evil.com')).toBe('/');
+      expect(sanitizeReturnTo(null, '/agenda//evil')).toBe('/');
       expect(sanitizeReturnTo(null, 'https://evil.com')).toBe('/');
       expect(sanitizeReturnTo(null, '/\\evil.com')).toBe('/');
       expect(sanitizeReturnTo(null, 'javascript:alert(1)')).toBe('/');

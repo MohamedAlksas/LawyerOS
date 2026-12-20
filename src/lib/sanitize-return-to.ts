@@ -45,9 +45,8 @@ const ALLOWED_PATTERN_ROUTES = [
 export function sanitizeReturnTo(raw: string | null | undefined, fallback: string = '/'): string {
   const safeFallback =
     typeof fallback === 'string' &&
-    fallback.startsWith('/') &&
-    !fallback.startsWith('//') &&
-    !fallback.startsWith('/\\') &&
+    /^\/(?:[a-zA-Z0-9].*|\?.*)?$/.test(fallback) &&
+    !fallback.includes('//') &&
     !fallback.includes('\\') &&
     !fallback.includes('://') &&
     !/(?:javascript|data|vbscript):/i.test(fallback) &&

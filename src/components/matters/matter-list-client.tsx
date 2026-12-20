@@ -231,9 +231,11 @@ export function MatterListClient({
     setClientsList([]);
     setClientPickerQuery('');
     setMatters([]);
+    pinnedSeqRef.current += 1;
     setPinnedResolved([]);
     setPinnedError(null);
     setPinnedLoading(false);
+    setPinnedPage(1);
     setTotalCount(0);
     setTotalPages(1);
     setIsLoading(false);

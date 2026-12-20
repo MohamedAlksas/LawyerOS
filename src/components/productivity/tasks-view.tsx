@@ -1544,7 +1544,9 @@ export function TasksView({
                     <button
                       type="button"
                       data-testid="task-switch-requested-matter-btn"
+                      disabled={isFrozenCreateRetry || isSubmittingCreate}
                       onClick={() => {
+                        if (isFrozenCreateRetry || isSubmittingCreate) return;
                         pendingCreateRef.current = undefined;
                         createDraft.clear();
                         setIsFrozenCreateRetry(false);
@@ -1558,12 +1560,20 @@ export function TasksView({
                         setMatterId(matterDraftConflictId);
                         setProceedingId('');
                         setMatterDraftConflictId(null);
+                        requestAnimationFrame(() => {
+                          document.getElementById('task-title-input')?.focus();
+                        });
                       }}
-                      className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
+                      className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       التبديل للملف المطلوب
                     </button>
                   </div>
+                  {(isFrozenCreateRetry || isSubmittingCreate) && (
+                    <p className="text-xs font-medium text-[#805C24]">
+                      التبديل للملف المطلوب معطّل حالياً لحماية محاولة الحفظ المجمّدة أو الجارية من التكرار.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -1586,6 +1596,9 @@ export function TasksView({
                           const next = { ...prev };
                           delete next.matterId;
                           return next;
+                        });
+                        requestAnimationFrame(() => {
+                          document.getElementById('task-matter-select')?.focus();
                         });
                       }}
                       className="px-3 py-1.5 bg-white border border-amber-400 text-[#805C24] text-xs font-bold rounded-[9px] min-h-[44px]"

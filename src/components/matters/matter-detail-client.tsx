@@ -176,7 +176,7 @@ export function MatterDetailClient({
 }: MatterDetailClientProps) {
   const router = useRouter();
   const canLeavePage = useCanLeavePage();
-  const { maskMoneyDisplay, pinnedMatterIds, togglePinMatter, recordRecentMatter, showToast } =
+  const { privacyMode, maskMoneyDisplay, pinnedMatterIds, togglePinMatter, recordRecentMatter, showToast } =
     useDiwanPreferences();
   const [matter, setMatter] = useState<MatterDTO>(initialMatter);
   // U8: router.refresh() supplies a newly confirmed aggregate. Replace the
@@ -198,6 +198,7 @@ export function MatterDetailClient({
   const [shortcutAlertMessage, setShortcutAlertMessage] = useState<string | null>(null);
   const handledCreateShortcutRef = useRef(false);
   const handledResultShortcutRef = useRef(false);
+  const scheduleHearingTriggerRef = useRef<HTMLButtonElement | null>(null);
 
   const primaryClientNameForCtx = useMemo(
     () => (matter.parties || []).find((p) => p.role === 'CLIENT')?.partyName ?? '',
@@ -2675,7 +2676,14 @@ export function MatterDetailClient({
                         <div key={line.label} className="flex items-center justify-between gap-2 py-2.5 text-[0.89rem]">
                           <span className="text-[#586E68]">{line.label}</span>
                           <strong className="font-bold text-[#162E2A] tabular-nums" dir="auto">
-                            {maskMoneyDisplay(line.value)}
+                            {privacyMode ? (
+                              <span data-privacy-masked="true">
+                                <span className="sr-only">المبلغ مخفي</span>
+                                <span aria-hidden="true">{maskMoneyDisplay('')}</span>
+                              </span>
+                            ) : (
+                              line.value
+                            )}
                           </strong>
                         </div>
                       ))}
@@ -2736,6 +2744,7 @@ export function MatterDetailClient({
             </div>
             {!isMatterArchived && (
               <button
+                ref={scheduleHearingTriggerRef}
                 type="button"
                 data-testid="matter-schedule-hearing-button"
                 onClick={openScheduleHearingFlow}
@@ -4305,6 +4314,7 @@ export function MatterDetailClient({
         isOpen={showProceedingPicker}
         onClose={() => setShowProceedingPicker(false)}
         ariaLabelledBy="matter-proceeding-picker-title"
+        returnFocusRef={scheduleHearingTriggerRef}
         contentClassName="bg-white rounded-[12px] border border-[#DFE6DF] shadow-xl max-w-md p-5 space-y-4 text-right"
       >
         <div className="space-y-1 border-b border-[#E8EDE8] pb-3">
@@ -4354,6 +4364,7 @@ export function MatterDetailClient({
         isOpen={showResultHearingPicker}
         onClose={() => setShowResultHearingPicker(false)}
         ariaLabelledBy="matter-result-hearing-picker-title"
+        returnFocusRef={scheduleHearingTriggerRef}
         contentClassName="bg-white rounded-[12px] border border-[#DFE6DF] shadow-xl max-w-md p-5 space-y-4 text-right"
       >
         <div className="space-y-1 border-b border-[#E8EDE8] pb-3">

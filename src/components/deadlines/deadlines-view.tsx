@@ -3072,7 +3072,12 @@ export function DeadlinesView({
                     <button
                       type="button"
                       data-testid="deadline-keep-previous-draft-btn"
-                      onClick={() => setMatterDraftConflictId(null)}
+                      onClick={() => {
+                        setMatterDraftConflictId(null);
+                        requestAnimationFrame(() => {
+                          document.getElementById('deadline-matter-select')?.focus();
+                        });
+                      }}
                       className="px-3 py-1.5 bg-white border border-amber-400 text-[#805C24] text-xs font-bold rounded-[9px] min-h-[44px]"
                     >
                       الاحتفاظ بالمسودة السابقة
@@ -3080,7 +3085,9 @@ export function DeadlinesView({
                     <button
                       type="button"
                       data-testid="deadline-switch-requested-matter-btn"
+                      disabled={isFrozenDraftRetry || isSubmittingDraftModal}
                       onClick={() => {
+                        if (isFrozenDraftRetry || isSubmittingDraftModal) return;
                         editableCreateDraft.clear();
                         pendingDraftOpRef.current = undefined;
                         draftModalDraft.clear();
@@ -3098,12 +3105,20 @@ export function DeadlinesView({
                         setSourceDocumentId('');
                         setLawyerReviewed(false);
                         setMatterDraftConflictId(null);
+                        requestAnimationFrame(() => {
+                          document.getElementById('deadline-title-input')?.focus();
+                        });
                       }}
-                      className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
+                      className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                     >
                       التبديل للملف المطلوب
                     </button>
                   </div>
+                  {(isFrozenDraftRetry || isSubmittingDraftModal) && (
+                    <p className="text-xs font-medium text-[#805C24]">
+                      التبديل للملف المطلوب معطّل حالياً لحماية محاولة الحفظ المجمّدة أو الجارية من التكرار.
+                    </p>
+                  )}
                 </div>
               )}
 

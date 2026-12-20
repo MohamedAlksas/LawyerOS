@@ -52,9 +52,9 @@ export function EgpAmount({
       <span
         className={`whitespace-nowrap ${className}`}
         data-privacy-masked="true"
-        aria-label="المبلغ مخفي"
       >
-        {maskMoneyDisplay('')}
+        <span className="sr-only">المبلغ مخفي</span>
+        <span aria-hidden="true">{maskMoneyDisplay('')}</span>
       </span>
     );
   }
