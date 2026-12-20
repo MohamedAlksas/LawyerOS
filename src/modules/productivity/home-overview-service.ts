@@ -1,3 +1,4 @@
+import type { Prisma, TaskStatus } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
 import {
   addCairoDays,
@@ -5,17 +6,20 @@ import {
   formatUtcDateToIsoDate,
   getCairoTodayDateString,
   parseCalendarDateToUtcDate,
+  validateStrictCalendarDate,
 } from '@/lib/cairo-date';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
 import type { Actor } from '@/modules/identity/types';
 import { listFinanceOverview } from '@/modules/finance/finance-service';
 import { getTodayOverview, listAgenda } from './productivity-service';
-import type {
-  HomeActiveMatterDTO,
-  HomeActivityItemDTO,
-  HomeFinanceSummaryDTO,
-  HomeOverviewDTO,
-  HomeTaskItemDTO,
+import {
+  ProductivityValidationError,
+  type HomeActiveMatterDTO,
+  type HomeActivityItemDTO,
+  type HomeFinanceSummaryDTO,
+  type HomeOverviewDTO,
+  type HomePrintTasksPageDTO,
+  type HomeTaskItemDTO,
 } from './productivity-types';
 
 const prisma = new Proxy({} as ReturnType<typeof getPrismaClient>, {
@@ -221,8 +225,144 @@ export function sanitizeRecentAuditRows(
 }
 
 const HOME_TODAY_TASKS_LIMIT = 50;
+const HOME_PRINT_TASKS_DEFAULT_LIMIT = 100;
+const HOME_PRINT_TASKS_MAX_LIMIT = 100;
 const HOME_RECENT_MATTERS_LIMIT = 12;
 const HOME_RECENT_ACTIVITY_LIMIT = 10;
+
+const HOME_TODAY_TASKS_ORDER_BY: Prisma.TaskOrderByWithRelationInput[] = [
+  { dueTime: 'asc' },
+  { createdAt: 'desc' },
+  { id: 'asc' },
+];
+
+const HOME_TASK_ITEM_SELECT = {
+  id: true,
+  title: true,
+  status: true,
+  dueDate: true,
+  dueTime: true,
+  matterId: true,
+  priority: true,
+  version: true,
+  matter: {
+    select: {
+      title: true,
+      fileCode: true,
+    },
+  },
+} satisfies Prisma.TaskSelect;
+
+type HomeTaskRow = Prisma.TaskGetPayload<{ select: typeof HOME_TASK_ITEM_SELECT }>;
+
+function buildTodayTaskVisibilityWhere(
+  cairoTodayUtc: Date,
+  statuses: TaskStatus[] = ['OPEN', 'IN_PROGRESS', 'DONE']
+): Prisma.TaskWhereInput {
+  return {
+    dueDate: cairoTodayUtc,
+    status: { in: statuses },
+    AND: [
+      {
+        OR: [
+          { matterId: null },
+          { matter: { archivedAt: null, status: { not: 'ARCHIVED' as const } } },
+        ],
+      },
+      { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
+      { OR: [{ hearingId: null }, { hearing: { proceeding: { archivedAt: null } } }] },
+      {
+        OR: [
+          { deadlineId: null },
+          { deadline: { proceedingId: null } },
+          { deadline: { proceeding: { archivedAt: null } } },
+        ],
+      },
+    ],
+  };
+}
+
+function mapHomeTaskItem(t: HomeTaskRow): HomeTaskItemDTO {
+  return {
+    id: t.id,
+    title: t.title,
+    status: t.status,
+    dueDate: formatUtcDateToIsoDate(t.dueDate),
+    dueTime: t.dueTime ?? null,
+    timeLabel: formatTimeOrUnspecified(t.dueTime),
+    matterId: t.matterId ?? null,
+    matterTitle: t.matter?.title ?? null,
+    matterFileCode: t.matter?.fileCode ?? null,
+    priority: t.priority,
+    version: t.version,
+  };
+}
+
+export async function listHomePrintTasksPage(
+  actor: Actor,
+  input: { date?: string; page?: number; limit?: number } = {},
+  opts?: { now?: Date }
+): Promise<HomePrintTasksPageDTO> {
+  assertAuthorized(actor, 'READ_CLIENT_DATA');
+
+  const now = opts?.now ?? new Date();
+  let cairoDate: string;
+  if (input.date !== undefined) {
+    const trimmedDate = typeof input.date === 'string' ? input.date.trim() : '';
+    if (!validateStrictCalendarDate(trimmedDate)) {
+      throw new ProductivityValidationError(
+        'تاريخ اليوم غير صالح (يجب أن يكون بصيغة YYYY-MM-DD وتاريخ حقيقي).',
+        { date: 'تاريخ غير صالح.' }
+      );
+    }
+    cairoDate = trimmedDate;
+  } else {
+    cairoDate = getCairoTodayDateString(now);
+  }
+
+  const page = input.page ?? 1;
+  if (!Number.isInteger(page) || page < 1) {
+    throw new ProductivityValidationError('رقم الصفحة غير صالح.', {
+      page: 'رقم الصفحة يجب أن يكون عدداً صحيحاً أكبر من أو يساوي 1.',
+    });
+  }
+
+  const limit = input.limit ?? HOME_PRINT_TASKS_DEFAULT_LIMIT;
+  if (!Number.isInteger(limit) || limit < 1 || limit > HOME_PRINT_TASKS_MAX_LIMIT) {
+    throw new ProductivityValidationError('حجم الصفحة غير صالح (الحد المسموح من 1 إلى 100).', {
+      limit: 'حجم الصفحة يجب أن يكون عدداً صحيحاً بين 1 و 100.',
+    });
+  }
+
+  const cairoTodayUtc = parseCalendarDateToUtcDate(cairoDate)!;
+  const where = buildTodayTaskVisibilityWhere(cairoTodayUtc);
+  const completedWhere = buildTodayTaskVisibilityWhere(cairoTodayUtc, ['DONE']);
+
+  const [rows, total, completedCount] = await Promise.all([
+    prisma.task.findMany({
+      where,
+      select: HOME_TASK_ITEM_SELECT,
+      orderBy: HOME_TODAY_TASKS_ORDER_BY,
+      skip: (page - 1) * limit,
+      take: limit,
+    }),
+    prisma.task.count({ where }),
+    prisma.task.count({ where: completedWhere }),
+  ]);
+
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+
+  return {
+    cairoDate,
+    items: rows.map(mapHomeTaskItem),
+    total,
+    completedCount,
+    page,
+    limit,
+    totalPages,
+    hasMore: page < totalPages,
+  };
+}
 
 export async function getHomeOverview(
   actor: Actor,
@@ -239,23 +379,8 @@ export async function getHomeOverview(
   const cairoTodayUtc = parseCalendarDateToUtcDate(cairoToday)!;
   const tomorrowDate = addCairoDays(cairoToday, 1);
 
-  const taskVisibilityAnd = [
-    {
-      OR: [
-        { matterId: null },
-        { matter: { archivedAt: null, status: { not: 'ARCHIVED' as const } } },
-      ],
-    },
-    { OR: [{ proceedingId: null }, { proceeding: { archivedAt: null } }] },
-    { OR: [{ hearingId: null }, { hearing: { proceeding: { archivedAt: null } } }] },
-    {
-      OR: [
-        { deadlineId: null },
-        { deadline: { proceedingId: null } },
-        { deadline: { proceeding: { archivedAt: null } } },
-      ],
-    },
-  ];
+  const todayTasksWhere = buildTodayTaskVisibilityWhere(cairoTodayUtc);
+  const todayTasksCompletedWhere = buildTodayTaskVisibilityWhere(cairoTodayUtc, ['DONE']);
 
   const excludedActions = canReadFinance
     ? [...EXCLUDED_OFFICE_ACTIVITY_ACTIONS]
@@ -274,43 +399,16 @@ export async function getHomeOverview(
   ] = await Promise.all([
     listAgenda(actor, { view: 'day', anchorDate: tomorrowDate, types: ['HEARING'] }, { now }),
     prisma.task.findMany({
-      where: {
-        dueDate: cairoTodayUtc,
-        status: { in: ['OPEN', 'IN_PROGRESS', 'DONE'] },
-        AND: taskVisibilityAnd,
-      },
-      select: {
-        id: true,
-        title: true,
-        status: true,
-        dueDate: true,
-        dueTime: true,
-        matterId: true,
-        priority: true,
-        version: true,
-        matter: {
-          select: {
-            title: true,
-            fileCode: true,
-          },
-        },
-      },
-      orderBy: [{ dueTime: 'asc' }, { createdAt: 'desc' }, { id: 'asc' }],
+      where: todayTasksWhere,
+      select: HOME_TASK_ITEM_SELECT,
+      orderBy: HOME_TODAY_TASKS_ORDER_BY,
       take: HOME_TODAY_TASKS_LIMIT,
     }),
     prisma.task.count({
-      where: {
-        dueDate: cairoTodayUtc,
-        status: { in: ['OPEN', 'IN_PROGRESS', 'DONE'] },
-        AND: taskVisibilityAnd,
-      },
+      where: todayTasksWhere,
     }),
     prisma.task.count({
-      where: {
-        dueDate: cairoTodayUtc,
-        status: 'DONE',
-        AND: taskVisibilityAnd,
-      },
+      where: todayTasksCompletedWhere,
     }),
     prisma.matter.findMany({
       where: {
@@ -476,19 +574,7 @@ export async function getHomeOverview(
     }
   }
 
-  const todayTasks: HomeTaskItemDTO[] = todayTasksRaw.map((t) => ({
-    id: t.id,
-    title: t.title,
-    status: t.status,
-    dueDate: formatUtcDateToIsoDate(t.dueDate),
-    dueTime: t.dueTime ?? null,
-    timeLabel: formatTimeOrUnspecified(t.dueTime),
-    matterId: t.matterId ?? null,
-    matterTitle: t.matter?.title ?? null,
-    matterFileCode: t.matter?.fileCode ?? null,
-    priority: t.priority,
-    version: t.version,
-  }));
+  const todayTasks: HomeTaskItemDTO[] = todayTasksRaw.map(mapHomeTaskItem);
 
   const recentActiveMatters: HomeActiveMatterDTO[] = recentActiveMattersRaw.map((m) => ({
     id: m.id,

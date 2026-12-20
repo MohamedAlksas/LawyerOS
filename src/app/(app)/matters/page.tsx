@@ -38,6 +38,8 @@ export default async function MattersPage({ searchParams }: MattersPageProps) {
   }
 
   const filters = matterSearchFilters((name) => readParam(params, name));
+  const rawIntent = readParam(params, 'intent')?.trim();
+  const initialIntent = rawIntent === 'hearing' ? 'hearing' : undefined;
   if (params.query !== undefined || params.q !== undefined) {
     const sp = new URLSearchParams();
     if (filters.kind) sp.set('kind', filters.kind);
@@ -45,6 +47,7 @@ export default async function MattersPage({ searchParams }: MattersPageProps) {
     if (filters.courtId) sp.set('courtId', filters.courtId);
     if (filters.incompleteData) sp.set('incompleteData', 'true');
     if (filters.includeArchived) sp.set('includeArchived', 'true');
+    if (initialIntent) sp.set('intent', initialIntent);
     if (filters.page > 1) sp.set('page', String(filters.page));
     if (filters.limit !== 20) sp.set('limit', String(filters.limit));
     const qs = sp.toString();
@@ -105,6 +108,7 @@ export default async function MattersPage({ searchParams }: MattersPageProps) {
         initialCourtId={filters.courtId}
         initialIncompleteData={filters.incompleteData}
         initialIncludeArchived={filters.includeArchived}
+        initialIntent={initialIntent}
         initialError={initialError}
         courts={courts.map((c) => ({ id: c.id, name: c.name }))}
         clients={clients}

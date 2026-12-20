@@ -6,6 +6,7 @@ import { listAgenda, ProductivityValidationError } from '@/modules/productivity'
 import type { AgendaDTO, AgendaItemType, AgendaView as AgendaViewMode } from '@/modules/productivity/productivity-types';
 import { getCairoTodayDateString, validateStrictCalendarDate } from '@/lib/cairo-date';
 import { readParam } from '@/lib/search-params';
+import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import { AgendaView } from '@/components/productivity/agenda-view';
 
 export const metadata = {
@@ -41,6 +42,9 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
 
   const rawCourtMode = readParam(params, 'court');
   const initialCourtMode = rawCourtMode === '1';
+  const rawReturnTo = readParam(params, 'returnTo');
+  const initialCourtReturnTo =
+    initialCourtMode && rawReturnTo ? sanitizeReturnTo(rawReturnTo, '/agenda?view=day') : undefined;
   const rawView = readParam(params, 'view');
   const view: AgendaViewMode =
     rawView && (VALID_VIEWS as readonly string[]).includes(rawView)
@@ -68,10 +72,14 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
   let initialError: string | undefined;
   try {
     initialAgenda = await listAgenda(actor, {
-      view,
+      view: initialCourtMode ? 'day' : view,
       anchorDate,
       ...(courtId ? { courtId } : {}),
-      ...(itemType !== 'ALL' ? { types: [itemType] } : {}),
+      ...(initialCourtMode
+        ? { types: ['HEARING'] }
+        : itemType !== 'ALL'
+          ? { types: [itemType] }
+          : {}),
       includeCompleted,
     });
   } catch (error) {
@@ -85,7 +93,7 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
 
   return (
     <AgendaView
-      key={`${actor.sessionId}:${view}:${anchorDate}:${courtId ?? ''}:${itemType ?? ''}:${includeCompleted ? '1' : '0'}`}
+      key={`${actor.sessionId}:${initialCourtMode ? '1' : '0'}:${view}:${anchorDate}:${courtId ?? ''}:${itemType ?? ''}:${includeCompleted ? '1' : '0'}:${initialCourtReturnTo ?? ''}`}
       initialAgenda={initialAgenda}
       initialError={initialError}
       initialGeneratedAtIso={new Date().toISOString()}
@@ -97,6 +105,7 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
         includeCompleted,
       }}
       initialCourtMode={initialCourtMode}
+      initialCourtReturnTo={initialCourtReturnTo}
     />
   );
 }

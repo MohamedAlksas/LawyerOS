@@ -23,7 +23,8 @@ import {
   formatCairoInstantArabic,
   getCairoTodayDateString,
 } from '@/lib/cairo-date';
-import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
+import { parseEgpToPiastres } from '@/lib/egp-money';
+import { EgpAmount } from './finance-ui-helpers';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import {
   isAuthErrorResponse,
@@ -110,22 +111,6 @@ function formatPiastresToInputEgp(piastresStr: string): string {
   const frac = abs % 100n;
   const sign = neg ? '-' : '';
   return frac === 0n ? `${sign}${whole.toString()}` : `${sign}${whole.toString()}.${frac.toString().padStart(2, '0')}`;
-}
-
-function EgpAmount({ piastres }: { piastres: bigint | string }) {
-  const { privacyMode, maskMoneyDisplay } = useDiwanPreferences();
-  if (privacyMode) {
-    return (
-      <span className="whitespace-nowrap" data-privacy-masked="true">
-        {maskMoneyDisplay('')}
-      </span>
-    );
-  }
-  return (
-    <span className="whitespace-nowrap">
-      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi> <span>ج.م.</span>
-    </span>
-  );
 }
 
 type FinancePromptModalState =

@@ -10,6 +10,7 @@ import type {
   TaskListPageDTO,
 } from '@/modules/productivity/productivity-types';
 import { readParam } from '@/lib/search-params';
+import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import { TasksView } from '@/components/productivity/tasks-view';
 import { AgendaNavTabs } from '@/components/productivity/agenda-nav-tabs';
 
@@ -48,6 +49,12 @@ export default async function TasksPage({ searchParams }: TasksPageProps) {
       : 'ALL';
   const rawPage = Number.parseInt(readParam(params, 'page') ?? '1', 10);
   const initialPage = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+  const rawMatterId = readParam(params, 'matterId')?.trim() || '';
+  const initialMatterId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawMatterId)
+    ? rawMatterId
+    : undefined;
+  const rawReturnTo = readParam(params, 'returnTo');
+  const initialReturnTo = rawReturnTo ? sanitizeReturnTo(rawReturnTo, '/tasks') : undefined;
 
   let initialTasks: TaskItemDTO[] = [];
   let initialTasksMeta: Omit<TaskListPageDTO, 'items'> | undefined;
@@ -87,6 +94,8 @@ export default async function TasksPage({ searchParams }: TasksPageProps) {
         initialTasksMeta={initialTasksMeta}
         initialFilterMode={initialFilterMode}
         initialCreateOpen={readParam(params, 'create') === '1'}
+        initialMatterId={initialMatterId}
+        initialReturnTo={initialReturnTo}
         selectableMatters={selectableMatters}
         initialError={initialError}
       />

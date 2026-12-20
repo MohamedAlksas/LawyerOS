@@ -11,10 +11,10 @@ import type {
 import { PaymentMethod } from '@/modules/finance/finance-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
 import {
-  formatEgpPiastres,
   parseEgpToPiastres,
   piastresToEgpDecimalString,
 } from '@/lib/egp-money';
+import { createClientIdempotencyKey, EgpAmount, useMaskedMoney } from './finance-ui-helpers';
 import {
   AccessibleDialog,
   AccessibleDialogDescription,
@@ -26,8 +26,6 @@ import {
 } from '@/components/productivity/productivity-ui-types';
 import { IconCheck, IconRefresh, IconWarning } from '@/components/stitch-icons';
 
-import { createClientIdempotencyKey } from './finance-ui-helpers';
-
 const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   CASH: 'نقدي (خزينة المكتب)',
   BANK_TRANSFER: 'تحويل بنكي',
@@ -36,15 +34,6 @@ const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   WALLET: 'محفظة إلكترونية',
   OTHER: 'أخرى',
 };
-
-function EgpReadOnly({ piastres }: { piastres: string }) {
-  return (
-    <>
-      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi>{' '}
-      <span>ج.م.</span>
-    </>
-  );
-}
 
 export interface TransactionRefundDialogProps {
   transaction: TransactionDTO;
@@ -71,6 +60,7 @@ export function TransactionRefundDialog({
   onDirtyChange,
   onPendingChange,
 }: TransactionRefundDialogProps) {
+  const { formatMoney } = useMaskedMoney();
   const [preview, setPreview] = useState<RefundPreviewDTO | null>(null);
   const [previewLoading, setPreviewLoading] = useState(true);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -348,7 +338,7 @@ export function TransactionRefundDialog({
     if (parsedAmountPiastres === null) {
       nextErrors.amount = 'يرجى إدخال مبلغ صحيح أكبر من صفر.';
     } else if (preview && parsedAmountPiastres > BigInt(effectiveLimit)) {
-      nextErrors.amount = `المبلغ المطلوب يتجاوز الرصيد المتاح للرد (${formatEgpPiastres(effectiveLimit)}).`;
+      nextErrors.amount = `المبلغ المطلوب يتجاوز الرصيد المتاح للرد (${formatMoney(effectiveLimit)}).`;
     }
 
     const trimmedDate = transactionDate.trim();
@@ -505,7 +495,7 @@ export function TransactionRefundDialog({
                   : 'المبلغ الأصلي'}
               </dt>
               <dd className="font-bold text-[#182E2A]">
-                <EgpReadOnly
+                <EgpAmount
                   piastres={
                     activePreviewLine && activePreviewLine.amountPiastres !== preview.originalAmountPiastres
                       ? activePreviewLine.amountPiastres
@@ -517,7 +507,7 @@ export function TransactionRefundDialog({
             <div>
               <dt className="text-xs text-[#586B65]">المسترد سابقاً</dt>
               <dd className="font-semibold text-[#182E2A]">
-                <EgpReadOnly
+                <EgpAmount
                   piastres={
                     activePreviewLine
                       ? activePreviewLine.alreadyRefundedPiastres
@@ -536,7 +526,7 @@ export function TransactionRefundDialog({
                 data-testid="refund-remaining-limit"
                 className="font-bold text-[#15594B]"
               >
-                <EgpReadOnly piastres={effectiveLimitPiastres} />
+                <EgpAmount piastres={effectiveLimitPiastres} />
               </dd>
             </div>
           </dl>
@@ -588,7 +578,7 @@ export function TransactionRefundDialog({
                       return (
                         <option key={line.lineId} value={line.lineId}>
                           {typeLabel} — {line.matterFileCode ? `${line.matterFileCode} — ` : ''}
-                          {line.clientName ?? 'موكل'} (المتاح: {formatEgpPiastres(line.refundableRemainingPiastres)})
+                          {line.clientName ?? 'موكل'} (المتاح: {formatMoney(line.refundableRemainingPiastres)})
                         </option>
                       );
                     })}
@@ -787,14 +777,14 @@ export function TransactionRefundDialog({
                   <div className="space-y-1.5 pt-1 border-t border-[#E8F2ED] text-xs">
                     {parsedAmountPiastres > BigInt(effectiveLimitPiastres) && (
                       <p role="alert" className="text-rose-700 font-semibold">
-                        تنبيه: المبلغ المدخل يتجاوز المتاح للاسترداد (<EgpReadOnly piastres={effectiveLimitPiastres} />).
+                        تنبيه: المبلغ المدخل يتجاوز المتاح للاسترداد (<EgpAmount piastres={effectiveLimitPiastres} />).
                       </p>
                     )}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div>
                         <span className="text-[#586B65]">صرف نقدي فعلي (خروج نقدية): </span>
                         <span className="font-bold text-rose-800">
-                          <EgpReadOnly piastres={(-parsedAmountPiastres).toString()} />
+                          <EgpAmount piastres={(-parsedAmountPiastres).toString()} />
                         </span>
                       </div>
                       <div>
@@ -817,7 +807,7 @@ export function TransactionRefundDialog({
                           })()}
                         </span>
                         <span className="font-bold text-[#182E2A]">
-                          <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
+                          <EgpAmount piastres={parsedAmountPiastres.toString()} />
                         </span>
                       </div>
                     </div>
@@ -825,8 +815,8 @@ export function TransactionRefundDialog({
                       <div className="text-[#586B65]">
                         المتبقي القابل للاسترداد بعد العملية:{' '}
                         <span className="font-semibold text-[#182E2A]">
-                          <EgpReadOnly piastres={effectiveLimitPiastres} /> ←{' '}
-                          <EgpReadOnly
+                          <EgpAmount piastres={effectiveLimitPiastres} /> ←{' '}
+                          <EgpAmount
                             piastres={(BigInt(effectiveLimitPiastres) - parsedAmountPiastres).toString()}
                           />
                         </span>

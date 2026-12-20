@@ -2,7 +2,7 @@
 import { test, expect, type Route } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
-import { getCairoTodayDateString } from '@/lib/cairo-date';
+import { addCairoDays, getCairoTodayDateString } from '@/lib/cairo-date';
 import { getTodayOverview } from '@/modules/productivity';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, type T04Owner } from '../helpers/t04-auth';
 import {
@@ -3007,6 +3007,634 @@ test('D2-05: /agenda 5-tab bar, mobile <select>, Saturday-first calendar dots, a
 
     await page.keyboard.press('Escape');
     await expect(courtView).toBeHidden();
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+// =========================================================================
+// Diwan 2.0 Correction Round 1 — Durable Red/Green Regressions
+// =========================================================================
+
+test('D2-R1-R01: Court Mode from /agenda?view=day&types=TASK clears TASK filter and shows scheduled hearings @once', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const runId = `d2r1-r01-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const todayDate = new Date(`${cairoToday}T00:00:00.000Z`);
+
+    const court = await prisma.court.create({
+      data: { name: `محكمة وضع الجلسة ${runId}`, createdById: seed.owner.id, updatedById: seed.owner.id },
+    });
+    seed.courtIds.push(court.id);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `R01-${runId.toUpperCase()}`,
+        title: `قضية وضع المحكمة ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    const proc = await prisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: court.id,
+        instance: 'FIRST_INSTANCE',
+        numberText: `101-${runId}`,
+        yearLabel: '2026',
+        registerType: 'مدني كلي',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const hearing = await prisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate: todayDate,
+        hearingTime: '11:00',
+        status: 'SCHEDULED',
+        purpose: `مرافعة ${runId}`,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    await prisma.task.create({
+      data: {
+        matterId: matter.id,
+        title: `مهمة أجندة ${runId}`,
+        dueDate: todayDate,
+        priority: 'NORMAL',
+        status: 'OPEN',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/agenda?view=day&types=TASK&anchorDate=${cairoToday}`);
+    await expectShellReady(page);
+
+    const courtModeBtn = page.getByTestId('agenda-court-mode-button');
+    await expect(courtModeBtn).toBeVisible();
+    await courtModeBtn.click();
+
+    const courtView = page.getByTestId('court-mode-view');
+    await expect(courtView).toBeVisible();
+    await expect(courtView.getByTestId(`court-hearing-card-${hearing.id}`)).toBeVisible();
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+test('D2-R1-R03: Matter quick-add preselects task-matter-select and deadline-matter-select @once', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const runId = `d2r1-r03-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `R03-${runId.toUpperCase()}`,
+        title: `قضية إضافة سريعة ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/matters/${matter.id}`);
+    await expectShellReady(page);
+
+    // Quick-add Task -> /tasks?create=1&matterId=<id>
+    await page.getByTestId('header-quick-add-button').click();
+    const sheet1 = page.getByTestId('quick-add-sheet');
+    await expect(sheet1).toBeVisible();
+    await sheet1.getByRole('link', { name: 'مهمة' }).click();
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?create=1&matterId=${matter.id}`));
+    await expect(page.getByTestId('task-matter-select')).toHaveValue(matter.id);
+
+    // Quick-add Deadline -> /deadlines?create=1&matterId=<id>
+    await page.goto(`/matters/${matter.id}`);
+    await expectShellReady(page);
+    await page.getByTestId('header-quick-add-button').click();
+    const sheet2 = page.getByTestId('quick-add-sheet');
+    await expect(sheet2).toBeVisible();
+    await sheet2.getByRole('link', { name: 'موعد قانوني جديد' }).click();
+    await expect(page).toHaveURL(new RegExp(`/deadlines\\?create=1&matterId=${matter.id}`));
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue(matter.id);
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+test('D2-R1-R05: Home / refreshes cairoToday after simulated Cairo midnight rollover, shows stale-day banner on error, and updates greeting @once', async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const runId = `d2r1-r05-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+
+  const authCtx = await browser.newContext({ locale: 'ar-EG', timezoneId: 'Africa/Cairo' });
+  const authPage = await authCtx.newPage();
+  let testCtx: Awaited<ReturnType<typeof browser.newContext>> | null = null;
+  let staleCtx: Awaited<ReturnType<typeof browser.newContext>> | null = null;
+
+  try {
+    await signInWithTotp(authPage, seed.owner);
+    const storageState = await authCtx.storageState();
+    await authCtx.close();
+
+    const baseCairoDate = getCairoTodayDateString();
+    const nextCairoDate = addCairoDays(baseCairoDate, 1);
+    const nextTomorrowDate = addCairoDays(baseCairoDate, 2);
+    const preMidnightMs = cairoLocalToUtcMsStrict(baseCairoDate, '23:59:30');
+    const preMidnightIso = new Date(preMidnightMs).toISOString();
+    const postMidnightMs = preMidnightMs + 65_000;
+    const postMidnightIso = new Date(postMidnightMs).toISOString();
+    const nextMorningMs = cairoLocalToUtcMsStrict(nextCairoDate, '06:00:30');
+    const nextMorningIso = new Date(nextMorningMs).toISOString();
+
+    // --- Sub-flow A: Skew-safe anchor + automatic rollover on Cairo midnight ---
+    testCtx = await browser.newContext({
+      storageState,
+      locale: 'ar-EG',
+      timezoneId: 'Africa/Cairo',
+      viewport: { width: 1440, height: 900 },
+    });
+    const page = await testCtx.newPage();
+
+    let mode: 'pre' | 'rollover' = 'pre';
+    let rolloverCalls = 0;
+    await page.route('**/api/home**', async (route) => {
+      if (mode === 'rollover') {
+        rolloverCalls += 1;
+      }
+      const upstream = await route.fetch();
+      const json = (await upstream.json()) as {
+        success: boolean;
+        data?: Record<string, unknown>;
+      };
+      if (json.success && json.data) {
+        if (mode === 'pre') {
+          json.data.cairoToday = baseCairoDate;
+          json.data.cairoTodayFormatted = `اليوم الحالي (${baseCairoDate})`;
+          json.data.generatedAtIso = preMidnightIso;
+        } else {
+          json.data.cairoToday = nextCairoDate;
+          json.data.cairoTodayFormatted = `اليوم التالي (${nextCairoDate})`;
+          json.data.tomorrowDate = nextTomorrowDate;
+          json.data.generatedAtIso = postMidnightIso;
+        }
+      }
+      await route.fulfill({
+        status: upstream.status(),
+        contentType: 'application/json',
+        body: JSON.stringify(json),
+      });
+    });
+
+    await page.clock.install({ time: new Date(preMidnightMs) });
+    await page.goto('/');
+    await expectShellReady(page);
+    const home = page.getByTestId('dashboard-home');
+    await expect(home).toBeVisible();
+
+    // Anchor client clock to controlled pre-midnight server snapshot
+    await page.getByTestId('home-refresh-button').click();
+    await expect(home).toHaveAttribute('data-snapshot-generated-at', preMidnightIso);
+    await expect(page.locator(`time[datetime="${baseCairoDate}"]`)).toBeVisible();
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('مساء الخير');
+
+    // Roll across Cairo midnight: rollover GET fires automatically and updates date
+    mode = 'rollover';
+    await page.clock.fastForward(65_000);
+    await expect.poll(() => rolloverCalls, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
+    await expect(page.locator(`time[datetime="${nextCairoDate}"]`)).toBeVisible();
+    await expect(page.getByTestId('home-stale-date-banner')).toBeHidden();
+    await testCtx.close();
+    testCtx = null;
+
+    // --- Sub-flow B: Failed rollover shows stale-day banner; recovery updates morning greeting ---
+    staleCtx = await browser.newContext({
+      storageState,
+      locale: 'ar-EG',
+      timezoneId: 'Africa/Cairo',
+      viewport: { width: 1440, height: 900 },
+    });
+    const stalePage = await staleCtx.newPage();
+
+    let staleMode: 'pre' | 'fail' | 'morning' = 'pre';
+    await stalePage.route('**/api/home**', async (route) => {
+      if (staleMode === 'fail') {
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: false, error: 'تعذر تحديث يوم العمل' }),
+        });
+        return;
+      }
+      const upstream = await route.fetch();
+      const json = (await upstream.json()) as {
+        success: boolean;
+        data?: Record<string, unknown>;
+      };
+      if (json.success && json.data) {
+        if (staleMode === 'pre') {
+          json.data.cairoToday = baseCairoDate;
+          json.data.cairoTodayFormatted = `اليوم الحالي (${baseCairoDate})`;
+          json.data.generatedAtIso = preMidnightIso;
+        } else {
+          json.data.cairoToday = nextCairoDate;
+          json.data.cairoTodayFormatted = `اليوم التالي (${nextCairoDate})`;
+          json.data.tomorrowDate = nextTomorrowDate;
+          json.data.generatedAtIso = nextMorningIso;
+        }
+      }
+      await route.fulfill({
+        status: upstream.status(),
+        contentType: 'application/json',
+        body: JSON.stringify(json),
+      });
+    });
+
+    await stalePage.clock.install({ time: new Date(preMidnightMs) });
+    await stalePage.goto('/');
+    await expectShellReady(stalePage);
+    const staleHome = stalePage.getByTestId('dashboard-home');
+    await stalePage.getByTestId('home-refresh-button').click();
+    await expect(staleHome).toHaveAttribute('data-snapshot-generated-at', preMidnightIso);
+
+    staleMode = 'fail';
+    await stalePage.clock.fastForward(65_000);
+    const staleBanner = stalePage.getByTestId('home-stale-date-banner');
+    await expect(staleBanner).toBeVisible();
+    await expect(stalePage.locator(`time[datetime="${baseCairoDate}"]`)).toBeVisible();
+
+    staleMode = 'morning';
+    await staleBanner.getByRole('button', { name: 'تحديث الآن' }).click();
+    await expect(staleBanner).toBeHidden();
+    await expect(stalePage.locator(`time[datetime="${nextCairoDate}"]`)).toBeVisible();
+    await expect(stalePage.getByRole('heading', { level: 1 })).toContainText('صباح الخير');
+  } finally {
+    await testCtx?.close();
+    await staleCtx?.close();
+    await authCtx.close().catch(() => undefined);
+    await cleanupSeed(seed);
+  }
+});
+
+test('D2-R1-R06: Print view #printDay warns when truncated, retries failed page, prints all 54 unique tasks once, excludes tomorrow, and produces PDF @once', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const runId = `d2r1-r06-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const todayDate = new Date(`${cairoToday}T00:00:00.000Z`);
+    const tomorrowDate = new Date(`${addCairoDays(cairoToday, 1)}T00:00:00.000Z`);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `R06-${runId.toUpperCase()}`,
+        title: `قضية طباعة 54 مهمة ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    const totalTasks = 54;
+    const tokens = Array.from({ length: totalTasks }, (_, i) => `D2R1R06-T${String(i + 1).padStart(2, '0')}`);
+    const excludedToken = 'D2R1R06-EXCLUDED';
+
+    await prisma.task.createMany({
+      data: [
+        ...tokens.map((tok, i) => ({
+          matterId: matter.id,
+          title: `${tok} — مراجعة حافظة المستندات والمذكرات الختامية للدعوى رقم ${i + 1}`,
+          dueDate: todayDate,
+          priority: 'NORMAL' as const,
+          status: i === 0 ? ('DONE' as const) : ('OPEN' as const),
+          completedAt: i === 0 ? new Date() : null,
+          completedById: i === 0 ? seed.owner.id : null,
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        })),
+        {
+          matterId: matter.id,
+          title: `${excludedToken} — مهمة مستحقة غداً يجب استبعادها من طباعة اليوم`,
+          dueDate: tomorrowDate,
+          priority: 'NORMAL' as const,
+          status: 'OPEN' as const,
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+      ],
+    });
+
+    await page.addInitScript(() => {
+      const w = window as unknown as { __printed?: number };
+      w.__printed = 0;
+      window.print = () => {
+        w.__printed = (w.__printed ?? 0) + 1;
+      };
+    });
+
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expectShellReady(page);
+    await expect(page.getByTestId('dashboard-home')).toBeVisible();
+
+    // 1. Before clicking "طباعة اليوم", direct print media must show incomplete warning (never silently claim 50 is complete)
+    await page.emulateMedia({ media: 'print' });
+    try {
+      const printDay = page.locator('#printDay');
+      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
+      await expect(page.getByTestId('home-print-incomplete-warning')).toBeVisible();
+    } finally {
+      await page.emulateMedia({ media: 'screen' });
+    }
+
+    // 2. Intercept page=1 once with HTTP 500 -> error banner visible and window.print not called
+    let failedOnce = false;
+    await page.route('**/api/home/print-tasks**', async (route) => {
+      if (!failedOnce && route.request().url().includes('page=1')) {
+        failedOnce = true;
+        await route.fulfill({
+          status: 500,
+          contentType: 'application/json',
+          body: JSON.stringify({ success: false, error: 'تعذر تحميل مهام الطباعة مؤقتاً' }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.getByTestId('home-print-day-button').click();
+    const printError = page.getByTestId('home-print-error');
+    await expect(printError).toBeVisible();
+    expect(await page.evaluate(() => (window as unknown as { __printed?: number }).__printed ?? 0)).toBe(0);
+
+    // 3. Unroute and retry -> fetches all 54 tasks, sets data-print-ready="complete", calls window.print() once
+    await page.unroute('**/api/home/print-tasks**');
+    await printError.getByRole('button', { name: 'إعادة المحاولة' }).click();
+
+    const printDay = page.locator('#printDay');
+    await expect(printDay).toHaveAttribute('data-print-ready', 'complete');
+    await expect
+      .poll(() => page.evaluate(() => (window as unknown as { __printed?: number }).__printed ?? 0))
+      .toBe(1);
+
+    await page.emulateMedia({ media: 'print' });
+    try {
+      await expect(printDay.locator('ul > li')).toHaveCount(totalTasks);
+      await expect(printDay).toContainText(`1 / ${totalTasks}`);
+      await expect(page.getByTestId('home-print-incomplete-warning')).toHaveCount(0);
+
+      const printText = await printDay.innerText();
+      for (const tok of tokens) {
+        const matches = printText.split(tok).length - 1;
+        expect(matches, `Expected token ${tok} to appear exactly once in #printDay`).toBe(1);
+      }
+      expect(printText).not.toContain(excludedToken);
+
+      const pdfPath = testInfo.outputPath('r06-print.pdf');
+      const pdfBytes = await page.pdf({ path: pdfPath, format: 'A4', printBackground: true });
+      expect(pdfBytes.byteLength).toBeGreaterThan(1000);
+    } finally {
+      await page.emulateMedia({ media: 'screen' });
+    }
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+test('D2-R1-R09: Home task progress bar settles at ~0.5 width ratio for 1/2 tasks with normal motion @once', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const runId = `d2r1-r09-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const todayDate = new Date(`${cairoToday}T00:00:00.000Z`);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `R09-${runId.toUpperCase()}`,
+        title: `قضية شريط التقدم ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    await prisma.task.createMany({
+      data: [
+        {
+          matterId: matter.id,
+          title: `مهمة منجزة ${runId}`,
+          dueDate: todayDate,
+          priority: 'NORMAL',
+          status: 'DONE',
+          completedAt: new Date(),
+          completedById: seed.owner.id,
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+        {
+          matterId: matter.id,
+          title: `مهمة مفتوحة ${runId}`,
+          dueDate: todayDate,
+          priority: 'NORMAL',
+          status: 'OPEN',
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+      ],
+    });
+
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expectShellReady(page);
+
+    const progress = page.getByTestId('home-tasks-panel').getByRole('progressbar');
+    await expect(progress).toHaveAttribute('aria-valuenow', '1');
+    await expect(progress).toHaveAttribute('aria-valuemax', '2');
+
+    const fill = progress.locator('.diwan-progress-fill');
+    await expect(fill).toBeVisible();
+
+    await expect
+      .poll(async () =>
+        fill.evaluate((el) =>
+          el.getAnimations().every((anim) => anim.playState !== 'running')
+        ),
+      )
+      .toBe(true);
+
+    const trackBox = await progress.boundingBox();
+    const fillBox = await fill.boundingBox();
+    expect(trackBox).not.toBeNull();
+    expect(fillBox).not.toBeNull();
+    const ratio = fillBox!.width / trackBox!.width;
+    expect(ratio).toBeGreaterThanOrEqual(0.42);
+    expect(ratio).toBeLessThanOrEqual(0.58);
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+test('D2-R1-R10: Mobile Home places urgent panel above remaining hearings and desktop hero courthouse SVG sits on the left @once', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const runId = `d2r1-r10-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const yesterdayDate = new Date(`${addCairoDays(cairoToday, -1)}T00:00:00.000Z`);
+    const todayDate = new Date(`${cairoToday}T00:00:00.000Z`);
+
+    const court = await prisma.court.create({
+      data: { name: `محكمة التخطيط ${runId}`, createdById: seed.owner.id, updatedById: seed.owner.id },
+    });
+    seed.courtIds.push(court.id);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `R10-${runId.toUpperCase()}`,
+        title: `قضية ترتيب الرئيسية ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    const proc = await prisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: court.id,
+        instance: 'FIRST_INSTANCE',
+        numberText: `510-${runId}`,
+        yearLabel: '2026',
+        registerType: 'مدني كلي',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    await prisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate: todayDate,
+        hearingTime: '23:30',
+        status: 'SCHEDULED',
+        purpose: `جلسة رئيسية ${runId}`,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    const remainingHearing = await prisma.hearing.create({
+      data: {
+        proceedingId: proc.id,
+        hearingDate: todayDate,
+        hearingTime: '23:50',
+        status: 'SCHEDULED',
+        purpose: `جلسة متبقية ${runId}`,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    await prisma.deadline.create({
+      data: {
+        matterId: matter.id,
+        title: `موعد متأخر ${runId}`,
+        dueDate: yesterdayDate,
+        source: 'قرار المحكمة',
+        basisNotes: 'موعد تجريبي',
+        status: 'CONFIRMED',
+        confirmedById: seed.owner.id,
+        confirmedAt: new Date(),
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    await signInWithTotp(page, seed.owner);
+
+    // 1. Desktop: courthouse SVG sits on the LEFT half of the RTL hero
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expectShellReady(page);
+    const hero = page.locator('.diwan-hero');
+    const arch = page.locator('.diwan-hero-arch');
+    await expect(hero).toBeVisible();
+    await expect(arch).toBeVisible();
+    const heroBox = await hero.boundingBox();
+    const archBox = await arch.boundingBox();
+    expect(heroBox).not.toBeNull();
+    expect(archBox).not.toBeNull();
+    const heroCenterX = heroBox!.x + heroBox!.width / 2;
+    const archCenterX = archBox!.x + archBox!.width / 2;
+    expect.soft(
+      archCenterX,
+      `Expected courthouse SVG center (${archCenterX}) to be left of hero center (${heroCenterX})`,
+    ).toBeLessThan(heroCenterX);
+
+    // 2. Mobile 390px: urgent panel renders vertically ABOVE remaining hearings panel
+    await page.setViewportSize({ width: 390, height: 844 });
+    const urgentPanel = page.getByTestId('home-urgent-panel');
+    const remainingRow = page.getByTestId(`home-hearing-row-${remainingHearing.id}`);
+    await expect(urgentPanel).toBeVisible();
+    await expect(remainingRow).toBeVisible();
+    const urgentBox = await urgentPanel.boundingBox();
+    const remainingBox = await remainingRow.boundingBox();
+    expect(urgentBox).not.toBeNull();
+    expect(remainingBox).not.toBeNull();
+    expect.soft(
+      urgentBox!.y,
+      `Expected home-urgent-panel y (${urgentBox!.y}) above remaining hearing row y (${remainingBox!.y})`,
+    ).toBeLessThan(remainingBox!.y);
   } finally {
     await cleanupSeed(seed);
   }

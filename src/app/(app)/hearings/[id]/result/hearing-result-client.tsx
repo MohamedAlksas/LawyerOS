@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { isUncertainHearingOutcome } from '@/components/hearings/hearing-recovery';
+import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import type { ActionResult, CorrectHearingResultInput, HearingResultDTO, LinkableDocumentSummary, RecordHearingResultInput, RecordHearingResultResult } from '@/modules/scheduling/hearing-types';
 import { DOCUMENT_TYPE_LABELS_AR, type DocumentDTO } from '@/modules/documents/document-types';
 import { getLinkableDocumentScanBadgeClass } from '@/components/documents/document-ui-helpers';
@@ -44,6 +45,7 @@ interface HearingResultClientProps {
   canReadDocuments?: boolean;
   availableDocuments?: LinkableDocumentSummary[];
   documentsLoadError?: string;
+  returnTo?: string;
   latestResult: {
     id: string;
     decisionText: string;
@@ -98,9 +100,19 @@ export function HearingResultClient({
   canReadDocuments = false,
   availableDocuments = [],
   documentsLoadError,
+  returnTo,
   latestResult: initialLatestResult,
 }: HearingResultClientProps) {
   const router = useRouter();
+  const detailHref = `/hearings/${hearingId}`;
+  const safeReturnTo = sanitizeReturnTo(returnTo, detailHref);
+  const hasCustomReturn = safeReturnTo !== detailHref;
+  const isCourtReturn = safeReturnTo.startsWith('/agenda') && safeReturnTo.includes('court=1');
+  const returnLabel = isCourtReturn
+    ? 'العودة لوضع المحكمة'
+    : safeReturnTo.startsWith('/matters/')
+      ? 'العودة لملف القضية'
+      : 'العودة';
   const path = `/hearings/${hearingId}/result`;
   const endpoint = `/api/scheduling/hearings/${hearingId}`;
   const resultDraft = useFormDraft<RecordHearingResultInput>(`${actorId}:hearing-result`, path);
@@ -758,9 +770,22 @@ export function HearingResultClient({
             </div>
           )}
           <div className="pt-1 flex flex-wrap gap-2">
+            {hasCustomReturn && (
+              <Link
+                href={safeReturnTo}
+                data-testid="hearing-result-return-link"
+                className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0D473B] text-white rounded-[9px] text-xs font-bold min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
+              >
+                {returnLabel}
+              </Link>
+            )}
             <Link
-              href={`/hearings/${hearingId}`}
-              className="px-3 py-1.5 bg-emerald-700 text-white rounded-[9px] text-xs font-bold min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
+              href={detailHref}
+              className={`px-3 py-1.5 rounded-[9px] text-xs font-bold min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1 ${
+                hasCustomReturn
+                  ? 'bg-white border border-emerald-700 text-emerald-900'
+                  : 'bg-emerald-700 text-white'
+              }`}
             >
               عرض تفاصيل الجلسة
             </Link>
@@ -1044,9 +1069,22 @@ export function HearingResultClient({
             الجلسات الملغاة أو المعاد جدولتها لم تنعقد ولا يُسجل لها منطوق قرار.
           </p>
           <div className="flex flex-wrap gap-2 pt-1">
+            {hasCustomReturn && (
+              <Link
+                href={safeReturnTo}
+                data-testid="hearing-result-unavailable-return-link"
+                className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded-[9px] min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+              >
+                {returnLabel}
+              </Link>
+            )}
             <Link
-              href={`/hearings/${hearingId}`}
-              className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded-[9px] min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+              href={detailHref}
+              className={`px-4 py-2 font-bold rounded-[9px] min-h-[44px] inline-flex items-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
+                hasCustomReturn
+                  ? 'bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] border border-[#E1E5DF]'
+                  : 'bg-[#15594B] hover:bg-[#0E4338] text-white'
+              }`}
             >
               العودة لتفاصيل الجلسة
             </Link>
@@ -1344,7 +1382,8 @@ export function HearingResultClient({
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8F2ED]">
             <Link
-              href={`/hearings/${hearingId}`}
+              href={safeReturnTo}
+              data-testid="hearing-result-cancel-link"
               className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-[#182E2A] text-xs font-semibold rounded-[9px] min-h-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               إلغاء

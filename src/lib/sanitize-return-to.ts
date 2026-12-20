@@ -42,21 +42,32 @@ const ALLOWED_PATTERN_ROUTES = [
  * protocol-relative URLs, backslashes, control characters, and open redirect vectors.
  * Enforces an invariant check and supported route allowlist on the final candidate string.
  */
-export function sanitizeReturnTo(raw: string | null | undefined): string {
+export function sanitizeReturnTo(raw: string | null | undefined, fallback: string = '/'): string {
+  const safeFallback =
+    typeof fallback === 'string' &&
+    fallback.startsWith('/') &&
+    !fallback.startsWith('//') &&
+    !fallback.startsWith('/\\') &&
+    !fallback.includes('\\') &&
+    !fallback.includes('://') &&
+    !/(?:javascript|data|vbscript):/i.test(fallback) &&
+    !/[\x00-\x1F\x7F]/.test(fallback)
+      ? fallback
+      : '/';
   if (!raw || typeof raw !== 'string') {
-    return '/';
+    return safeFallback;
   }
 
   // Reject control characters anywhere in the raw input immediately (fail-closed against CRLF / null-byte injection)
   if (/[\x00-\x1F\x7F]/.test(raw)) {
-    return '/';
+    return safeFallback;
   }
 
   const trimmed = raw.trim();
 
   // Must begin with a single forward slash and not multiple slashes or backslashes
   if (!trimmed.startsWith('/') || trimmed.startsWith('//') || trimmed.startsWith('/\\')) {
-    return '/';
+    return safeFallback;
   }
 
   // Reject URL scheme indicators, backslashes, or pseudo-protocol schemes
@@ -65,14 +76,14 @@ export function sanitizeReturnTo(raw: string | null | undefined): string {
     trimmed.includes('\\') ||
     /(?:javascript|data|vbscript):/i.test(trimmed)
   ) {
-    return '/';
+    return safeFallback;
   }
 
   try {
     const parsed = new URL(trimmed, 'http://127.0.0.1');
     // Ensure origin was not spoofed and path is local
     if (parsed.origin !== 'http://127.0.0.1') {
-      return '/';
+      return safeFallback;
     }
 
     const candidate = parsed.pathname + parsed.search;
@@ -90,7 +101,7 @@ export function sanitizeReturnTo(raw: string | null | undefined): string {
       /(?:javascript|data|vbscript):/i.test(candidate) ||
       /[\x00-\x1F\x7F]/.test(candidate)
     ) {
-      return '/';
+      return safeFallback;
     }
 
     // Supported route allowlist check on pathname
@@ -103,12 +114,12 @@ export function sanitizeReturnTo(raw: string | null | undefined): string {
       ALLOWED_PATTERN_ROUTES.some((pattern) => pattern.test(normalizedPath));
 
     if (!isAllowedRoute) {
-      return '/';
+      return safeFallback;
     }
 
     return candidate;
   } catch {
-    return '/';
+    return safeFallback;
   }
 }
 

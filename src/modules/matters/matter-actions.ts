@@ -16,6 +16,7 @@ import {
   linkMatterAuthorization,
   unlinkMatterAuthorization,
   getMatter,
+  listMattersByIds,
   searchMatters,
   getPartyMatterAssociations,
   findSimilarProceedings,
@@ -54,6 +55,7 @@ import {
   UnlinkMatterAuthorizationInput,
   SearchMattersParams,
   SearchMattersResult,
+  MatterListItemDTO,
   ArchiveMatterInput,
   ReopenMatterInput,
   ArchiveProceedingInput,
@@ -604,6 +606,18 @@ export async function searchMatterClientsAction(
   try {
     const actor = await verifyActionSecurity({ requiredPermission: 'READ_CLIENT_DATA' });
     const data = await searchMatterClients(actor, rawParams);
+    return { success: true, data };
+  } catch (error) {
+    return handleActionError(error);
+  }
+}
+
+export async function getPinnedMattersAction(
+  ids: string[]
+): Promise<ActionResult<MatterListItemDTO[]>> {
+  try {
+    const actor = await verifyActionSecurity('READ_CLIENT_DATA');
+    const data = await listMattersByIds(actor, ids);
     return { success: true, data };
   } catch (error) {
     return handleActionError(error);

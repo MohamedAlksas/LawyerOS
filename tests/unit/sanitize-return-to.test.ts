@@ -247,5 +247,31 @@ describe('sanitizeReturnTo (C21 / R04-06)', () => {
       expect(sanitizeReturnTo('/imports/extra')).toBe('/');
     });
   });
+
+  describe('Custom fallback parameter', () => {
+    it('returns safe custom fallback when raw is empty, hostile, or non-allowlisted', () => {
+      expect(sanitizeReturnTo(null, '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('', '/matters')).toBe('/matters');
+      expect(sanitizeReturnTo('https://evil.com', '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('//evil.com/phish', '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('/\\evil.com', '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('/matters\r\nX-Injected: 1', '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('javascript:alert(1)', '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('/admin', '/parties')).toBe('/parties');
+    });
+
+    it('preserves valid allowlisted returnTo when custom fallback is supplied', () => {
+      expect(sanitizeReturnTo('/matters', '/parties')).toBe('/matters');
+      expect(sanitizeReturnTo(`/parties/${VALID_UUID_1}`, '/matters')).toBe(`/parties/${VALID_UUID_1}`);
+    });
+
+    it('neutralizes hostile custom fallback values back to "/"', () => {
+      expect(sanitizeReturnTo(null, '//evil.com')).toBe('/');
+      expect(sanitizeReturnTo(null, 'https://evil.com')).toBe('/');
+      expect(sanitizeReturnTo(null, '/\\evil.com')).toBe('/');
+      expect(sanitizeReturnTo(null, 'javascript:alert(1)')).toBe('/');
+      expect(sanitizeReturnTo(null, '/parties\n')).toBe('/');
+    });
+  });
 });
 

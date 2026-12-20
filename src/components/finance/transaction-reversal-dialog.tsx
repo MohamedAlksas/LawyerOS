@@ -8,7 +8,7 @@ import type {
   TransactionDTO,
 } from '@/modules/finance/finance-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
-import { formatEgpPiastres } from '@/lib/egp-money';
+import { EgpAmount } from './finance-ui-helpers';
 import {
   AccessibleDialog,
   AccessibleDialogDescription,
@@ -26,15 +26,6 @@ function createClientIdempotencyKey(): string {
     return crypto.randomUUID();
   }
   return `rev-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function EgpReadOnly({ piastres }: { piastres: string }) {
-  return (
-    <>
-      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi>{' '}
-      <span>ج.م.</span>
-    </>
-  );
 }
 
 export interface TransactionReversalDialogProps {
@@ -353,7 +344,7 @@ export function TransactionReversalDialog({
         <div>
           <dt className="text-xs text-[#586B65]">مبلغ العكس الكامل (للقراءة فقط)</dt>
           <dd data-testid="reversal-readonly-amount" className="font-bold text-base text-[#15594B]">
-            <EgpReadOnly piastres={transaction.totalAmountPiastres} />
+            <EgpAmount piastres={transaction.totalAmountPiastres} />
           </dd>
         </div>
         <div>
@@ -438,7 +429,7 @@ export function TransactionReversalDialog({
               <ul className="list-disc list-inside space-y-0.5">
                 {preview.affectedMatters.map((m) => (
                   <li key={m.matterId}>
-                    <bdi dir="ltr">{m.fileCode}</bdi> — {m.title} (<EgpReadOnly piastres={m.amountPiastres} />)
+                    <bdi dir="ltr">{m.fileCode}</bdi> — {m.title} (<EgpAmount piastres={m.amountPiastres} />)
                   </li>
                 ))}
               </ul>
@@ -449,29 +440,29 @@ export function TransactionReversalDialog({
               <div>
                 <span className="text-[#586B65]">الأتعاب المستحقة (قبل ← بعد): </span>
                 <strong className="text-[#182E2A]">
-                  <EgpReadOnly piastres={preview.beforeBalances.feesDuePiastres} /> ←{' '}
-                  <EgpReadOnly piastres={preview.afterBalances.feesDuePiastres} />
+                  <EgpAmount piastres={preview.beforeBalances.feesDuePiastres} /> ←{' '}
+                  <EgpAmount piastres={preview.afterBalances.feesDuePiastres} />
                 </strong>
               </div>
               <div>
                 <span className="text-[#586B65]">صافي النقد الدفتري (قبل ← بعد): </span>
                 <strong className="text-[#182E2A]">
-                  <EgpReadOnly piastres={preview.beforeBalances.recordedCashNetPiastres} /> ←{' '}
-                  <EgpReadOnly piastres={preview.afterBalances.recordedCashNetPiastres} />
+                  <EgpAmount piastres={preview.beforeBalances.recordedCashNetPiastres} /> ←{' '}
+                  <EgpAmount piastres={preview.afterBalances.recordedCashNetPiastres} />
                 </strong>
               </div>
               <div>
                 <span className="text-[#586B65]">مصاريف مستحقة (قبل ← بعد): </span>
                 <strong className="text-[#182E2A]">
-                  <EgpReadOnly piastres={preview.beforeBalances.expensesDuePiastres} /> ←{' '}
-                  <EgpReadOnly piastres={preview.afterBalances.expensesDuePiastres} />
+                  <EgpAmount piastres={preview.beforeBalances.expensesDuePiastres} /> ←{' '}
+                  <EgpAmount piastres={preview.afterBalances.expensesDuePiastres} />
                 </strong>
               </div>
               <div>
                 <span className="text-[#586B65]">رصيد الدفعة المقدمة (قبل ← بعد): </span>
                 <strong className="text-[#182E2A]">
-                  <EgpReadOnly piastres={preview.beforeBalances.advanceAvailablePiastres} /> ←{' '}
-                  <EgpReadOnly piastres={preview.afterBalances.advanceAvailablePiastres} />
+                  <EgpAmount piastres={preview.beforeBalances.advanceAvailablePiastres} /> ←{' '}
+                  <EgpAmount piastres={preview.afterBalances.advanceAvailablePiastres} />
                 </strong>
               </div>
             </div>

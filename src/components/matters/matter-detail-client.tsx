@@ -21,11 +21,12 @@ import {
 } from '@/components/stitch-icons';
 import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
 import { HEARING_STATUS_CLASSES, HEARING_STATUS_LABELS } from '@/components/hearings/hearing-ui-types';
+import { ScheduleHearingModal } from '@/components/hearings/schedule-hearing-modal';
 import type { MatterDetailExtrasDTO } from '@/modules/matters';
 
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { Suspense, useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import NextLink from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { ConfirmModal } from '@/components/confirm-modal';
 import {
@@ -134,6 +135,23 @@ function resolveInitialMatterTab(rawTab: string | undefined, canReadFinance: boo
   }
 }
 
+function MatterSearchParamSync({
+  onParamsChange,
+}: {
+  onParamsChange: (params: { tab: string | null; create: boolean; recordResult: boolean }) => void;
+}) {
+  const searchParams = useSearchParams();
+  const tab = searchParams.get('tab');
+  const create = searchParams.get('create') === '1';
+  const recordResult = searchParams.get('recordResult') === '1';
+
+  useEffect(() => {
+    onParamsChange({ tab, create, recordResult });
+  }, [tab, create, recordResult, onParamsChange]);
+
+  return null;
+}
+
 export function MatterDetailClient({
   ownerId,
   initialMatter,
@@ -174,6 +192,12 @@ export function MatterDetailClient({
     resolveInitialMatterTab(initialTab, canReadFinance)
   );
   const tabUnderlineRef = useSlidingIndicator(activeTab);
+  const [scheduleProceedingId, setScheduleProceedingId] = useState<string | null>(null);
+  const [showProceedingPicker, setShowProceedingPicker] = useState(false);
+  const [showResultHearingPicker, setShowResultHearingPicker] = useState(false);
+  const [shortcutAlertMessage, setShortcutAlertMessage] = useState<string | null>(null);
+  const handledCreateShortcutRef = useRef(false);
+  const handledResultShortcutRef = useRef(false);
 
   const primaryClientNameForCtx = useMemo(
     () => (matter.parties || []).find((p) => p.role === 'CLIENT')?.partyName ?? '',
@@ -513,8 +537,88 @@ export function MatterDetailClient({
   };
 
   const parties = matter.parties || [];
-  const proceedings = matter.proceedings || [];
+  const proceedings = useMemo(() => matter.proceedings || [], [matter.proceedings]);
   const authorizations = matter.authorizations || [];
+  const switchMatterTabRef = useRef(switchMatterTab);
+  useEffect(() => {
+    switchMatterTabRef.current = switchMatterTab;
+  });
+  const activeProceedings = useMemo(
+    () => proceedings.filter((p) => !p.archivedAt && p.status !== 'CLOSED'),
+    [proceedings]
+  );
+  const scheduledHearings = useMemo(
+    () => (initialExtras?.hearings ?? []).filter((h) => h.status === 'SCHEDULED'),
+    [initialExtras?.hearings]
+  );
+
+  const openScheduleHearingFlow = useCallback(() => {
+    setShortcutAlertMessage(null);
+    if (matter.status === 'ARCHIVED' || Boolean(matter.archivedAt)) {
+      setShortcutAlertMessage('لا يمكن جدولة جلسة داخل ملف قضية مؤرشف.');
+      return;
+    }
+    if (activeProceedings.length === 0) {
+      setShortcutAlertMessage('لا يوجد قيد قضائي نشط داخل هذا الملف. أضف قيداً قضائياً من تبويب «القيود القضائية» أولاً ثم جدول الجلسة.');
+      return;
+    }
+    if (activeProceedings.length === 1) {
+      setScheduleProceedingId(activeProceedings[0].id);
+      return;
+    }
+    setShowProceedingPicker(true);
+  }, [activeProceedings, matter.archivedAt, matter.status]);
+
+  const openRecordResultFlow = useCallback(() => {
+    setShortcutAlertMessage(null);
+    if (scheduledHearings.length === 0) {
+      setShortcutAlertMessage('لا توجد جلسات مجدولة حالياً لتسجيل نتيجتها في هذا الملف.');
+      return;
+    }
+    if (scheduledHearings.length === 1) {
+      const returnUrl = `/matters/${matter.id}?tab=hearings`;
+      router.push(`/hearings/${scheduledHearings[0].id}/result?returnTo=${encodeURIComponent(returnUrl)}`);
+      return;
+    }
+    setShowResultHearingPicker(true);
+  }, [matter.id, router, scheduledHearings]);
+
+  const handleMatterSearchParams = useCallback(
+    ({ tab, create, recordResult }: { tab: string | null; create: boolean; recordResult: boolean }) => {
+      if (tab) {
+        const nextTab = resolveInitialMatterTab(tab, canReadFinance);
+        if (nextTab !== activeTab) {
+          switchMatterTabRef.current(nextTab);
+        }
+      }
+      if (create && !handledCreateShortcutRef.current) {
+        handledCreateShortcutRef.current = true;
+        if (typeof window !== 'undefined' && window.location.pathname === `/matters/${matter.id}`) {
+          const sp = new URLSearchParams(window.location.search);
+          sp.delete('create');
+          if (!sp.get('tab')) sp.set('tab', 'hearings');
+          router.replace(`/matters/${matter.id}?${sp.toString()}`, { scroll: false });
+        }
+        openScheduleHearingFlow();
+      } else if (!create) {
+        handledCreateShortcutRef.current = false;
+      }
+
+      if (recordResult && !handledResultShortcutRef.current) {
+        handledResultShortcutRef.current = true;
+        if (typeof window !== 'undefined' && window.location.pathname === `/matters/${matter.id}`) {
+          const sp = new URLSearchParams(window.location.search);
+          sp.delete('recordResult');
+          if (!sp.get('tab')) sp.set('tab', 'hearings');
+          router.replace(`/matters/${matter.id}?${sp.toString()}`, { scroll: false });
+        }
+        openRecordResultFlow();
+      } else if (!recordResult) {
+        handledResultShortcutRef.current = false;
+      }
+    },
+    [activeTab, canReadFinance, matter.id, openRecordResultFlow, openScheduleHearingFlow, router]
+  );
 
   const clients = parties.filter((p) => p.role === 'CLIENT');
   const opponents = parties.filter((p) => p.role === 'OPPONENT');
@@ -2630,16 +2734,46 @@ export function MatterDetailClient({
                 معروضة وفق كل درجة تقاضٍ وقيد قضائي مستقل بدون دمج السجلات.
               </p>
             </div>
-            {!isMatterArchived && proceedings.length > 0 && (
-              <Link
-                href={`/matters/${matter.id}/proceedings/${proceedings[0].id}/hearings/new`}
+            {!isMatterArchived && (
+              <button
+                type="button"
+                data-testid="matter-schedule-hearing-button"
+                onClick={openScheduleHearingFlow}
                 className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold diwan-pressable"
               >
                 <IconCalendar className="w-4 h-4" />
                 <span>جدولة جلسة</span>
-              </Link>
+              </button>
             )}
           </div>
+
+          {shortcutAlertMessage && (
+            <div
+              role="alert"
+              data-testid="matter-hearing-shortcut-alert"
+              className="p-4 rounded-[12px] bg-[#FFF1DA] border border-[#EFCE89] text-[#895613] text-sm font-medium flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>{shortcutAlertMessage}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {activeProceedings.length === 0 && !isMatterArchived && (
+                  <button
+                    type="button"
+                    onClick={() => switchMatterTab('proceedings')}
+                    className="px-3 py-1.5 rounded-[8px] bg-[#15594B] text-white text-xs font-bold min-h-[44px]"
+                  >
+                    عرض القيود القضائية
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShortcutAlertMessage(null)}
+                  className="px-3 py-1.5 rounded-[8px] bg-white border border-[#EFCE89] text-[#895613] text-xs font-bold min-h-[44px]"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          )}
 
           {extrasError ? (
             <div role="alert" className="p-4 rounded-[12px] bg-[#FCECE8] text-[#A83828] text-sm font-medium">
@@ -4142,6 +4276,122 @@ export function MatterDetailClient({
             </form>
         </AccessibleDialog>
       )}
+
+      <Suspense fallback={null}>
+        <MatterSearchParamSync onParamsChange={handleMatterSearchParams} />
+      </Suspense>
+
+      {scheduleProceedingId && (() => {
+        const chosenProc = activeProceedings.find((p) => p.id === scheduleProceedingId);
+        if (!chosenProc) return null;
+        return (
+          <ScheduleHearingModal
+            actorId={ownerId}
+            isOpen={Boolean(scheduleProceedingId)}
+            onClose={() => setScheduleProceedingId(null)}
+            proceedingId={chosenProc.id}
+            matterId={matter.id}
+            defaultCourtName={chosenProc.courtName}
+            defaultCircuit={chosenProc.circuit}
+            onSuccess={() => {
+              showToast('تمت جدولة الجلسة بنجاح');
+              router.refresh();
+            }}
+          />
+        );
+      })()}
+
+      <AccessibleDialog
+        isOpen={showProceedingPicker}
+        onClose={() => setShowProceedingPicker(false)}
+        ariaLabelledBy="matter-proceeding-picker-title"
+        contentClassName="bg-white rounded-[12px] border border-[#DFE6DF] shadow-xl max-w-md p-5 space-y-4 text-right"
+      >
+        <div className="space-y-1 border-b border-[#E8EDE8] pb-3">
+          <AccessibleDialogTitle id="matter-proceeding-picker-title" className="text-base font-bold text-[#162E2A]">
+            اختر القيد القضائي لجدولة الجلسة
+          </AccessibleDialogTitle>
+          <AccessibleDialogDescription className="text-xs text-[#586E68]">
+            يحتوي هذا الملف على أكثر من قيد قضائي نشط. اختر القيد المقصود قبل جدولة الجلسة.
+          </AccessibleDialogDescription>
+        </div>
+        <div className="space-y-2">
+          {activeProceedings.map((proc) => (
+            <button
+              key={proc.id}
+              type="button"
+              data-testid={`pick-proceeding-${proc.id}`}
+              onClick={() => {
+                setShowProceedingPicker(false);
+                setScheduleProceedingId(proc.id);
+              }}
+              className="w-full text-right p-3 rounded-[10px] border border-[#DFE6DF] hover:bg-[#E9F3ED] hover:border-[#15594B] transition-colors min-h-[44px] space-y-0.5"
+            >
+              <div className="text-sm font-bold text-[#162E2A]">
+                {proc.courtName} {proc.circuit ? `• ${proc.circuit}` : ''}
+              </div>
+              <div className="text-xs text-[#586E68]">
+                رقم القيد:{' '}
+                <bdi dir="ltr" className="font-mono">
+                  {proc.numberText || '—'}/{proc.yearLabel || '—'}
+                </bdi>
+              </div>
+            </button>
+          ))}
+        </div>
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setShowProceedingPicker(false)}
+            className="px-4 py-2 rounded-[9px] border border-[#DFE6DF] text-xs font-semibold text-[#586E68] min-h-[44px]"
+          >
+            إلغاء
+          </button>
+        </div>
+      </AccessibleDialog>
+
+      <AccessibleDialog
+        isOpen={showResultHearingPicker}
+        onClose={() => setShowResultHearingPicker(false)}
+        ariaLabelledBy="matter-result-hearing-picker-title"
+        contentClassName="bg-white rounded-[12px] border border-[#DFE6DF] shadow-xl max-w-md p-5 space-y-4 text-right"
+      >
+        <div className="space-y-1 border-b border-[#E8EDE8] pb-3">
+          <AccessibleDialogTitle id="matter-result-hearing-picker-title" className="text-base font-bold text-[#162E2A]">
+            اختر الجلسة لتسجيل نتيجتها
+          </AccessibleDialogTitle>
+          <AccessibleDialogDescription className="text-xs text-[#586E68]">
+            توجد أكثر من جلسة مجدولة في هذا الملف. اختر الجلسة المقصودة لتسجيل النتيجة.
+          </AccessibleDialogDescription>
+        </div>
+        <div className="space-y-2">
+          {scheduledHearings.map((h) => (
+            <Link
+              key={h.id}
+              href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}?tab=hearings`)}`}
+              data-testid={`pick-result-hearing-${h.id}`}
+              onClick={() => setShowResultHearingPicker(false)}
+              className="block w-full text-right p-3 rounded-[10px] border border-[#DFE6DF] hover:bg-[#E9F3ED] hover:border-[#15594B] transition-colors min-h-[44px] space-y-0.5"
+            >
+              <div className="text-sm font-bold text-[#162E2A]">
+                {formatCairoDateArabic(h.hearingDate)} — {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : 'بدون ساعة'}
+              </div>
+              <div className="text-xs text-[#586E68]">
+                {h.courtName} • {h.proceedingLabel}
+              </div>
+            </Link>
+          ))}
+        </div>
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setShowResultHearingPicker(false)}
+            className="px-4 py-2 rounded-[9px] border border-[#DFE6DF] text-xs font-semibold text-[#586E68] min-h-[44px]"
+          >
+            إلغاء
+          </button>
+        </div>
+      </AccessibleDialog>
 
       <ConfirmModal
         isOpen={Boolean(confirmUnlinkTarget)}

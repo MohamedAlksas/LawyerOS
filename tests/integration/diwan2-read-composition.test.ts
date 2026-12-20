@@ -1,21 +1,25 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import crypto from 'node:crypto';
 import { getPrismaClient } from '@/lib/auth';
-import { addCairoDays, getCairoTodayDateString } from '@/lib/cairo-date';
+import { addCairoDays, getCairoTodayDateString, parseCalendarDateToUtcDate } from '@/lib/cairo-date';
 import { AuthorizationError } from '@/modules/identity/types';
 import {
   addProceeding,
   getMatterDetailExtras,
+  listMattersByIds,
   MatterValidationError,
   NotFoundError,
   openMatter,
 } from '@/modules/matters';
+import { saveParty, searchParties } from '@/modules/parties/service';
 import { scheduleHearing } from '@/modules/scheduling';
 import {
   cancelTask,
   completeTask,
   createTask,
   getHomeOverview,
+  listHomePrintTasksPage,
+  ProductivityValidationError,
 } from '@/modules/productivity';
 import { approveFeeAgreement, saveFeeAgreementDraft } from '@/modules/finance';
 import {
@@ -412,5 +416,364 @@ describeDb('Diwan 2.0 read composition integration tests (real PostgreSQL)', () 
     await expect(
       getMatterDetailExtras(owner, '00000000-0000-4000-8000-000000000099')
     ).rejects.toBeInstanceOf(NotFoundError);
+  });
+
+  it('R06: paginates complete daily print tasks while keeping getHomeOverview capped at 50', async () => {
+    const r06Date = '2026-12-25';
+    const r06EmptyDate = '2026-12-26';
+    const r06OtherDate = '2026-12-24';
+    const r06Now = new Date('2026-12-25T10:00:00.000Z');
+    const r06DateUtc = parseCalendarDateToUtcDate(r06Date)!;
+    const r06OtherUtc = parseCalendarDateToUtcDate(r06OtherDate)!;
+
+    // 0 tasks on empty date
+    const emptyPage = await listHomePrintTasksPage(owner, { date: r06EmptyDate });
+    expect(emptyPage).toEqual({
+      cairoDate: r06EmptyDate,
+      items: [],
+      total: 0,
+      completedCount: 0,
+      page: 1,
+      limit: 100,
+      totalPages: 1,
+      hasMore: false,
+    });
+
+    // Validation and authorization checks
+    await expect(listHomePrintTasksPage(maintainer, { date: r06Date })).rejects.toBeInstanceOf(
+      AuthorizationError
+    );
+    await expect(listHomePrintTasksPage(owner, { date: '2026-02-30' })).rejects.toBeInstanceOf(
+      ProductivityValidationError
+    );
+    await expect(listHomePrintTasksPage(owner, { date: 'bad-date' })).rejects.toBeInstanceOf(
+      ProductivityValidationError
+    );
+    await expect(listHomePrintTasksPage(owner, { date: r06Date, page: 0 })).rejects.toBeInstanceOf(
+      ProductivityValidationError
+    );
+    await expect(listHomePrintTasksPage(owner, { date: r06Date, limit: 101 })).rejects.toBeInstanceOf(
+      ProductivityValidationError
+    );
+
+    // Seed 54 visible tasks (3 DONE, 51 OPEN) + 1 CANCELLED on r06Date + 1 OPEN on r06OtherDate
+    const seededIds: string[] = [];
+    const baseTimeMs = new Date('2026-12-20T08:00:00.000Z').getTime();
+    const taskRows = Array.from({ length: 54 }, (_, i) => {
+      const id = crypto.randomUUID();
+      seededIds.push(id);
+      const isDone = i < 3;
+      const hour = String(8 + (i % 10)).padStart(2, '0');
+      const min = String(i % 60).padStart(2, '0');
+      return {
+        id,
+        title: `مهمة طباعة ${String(i + 1).padStart(2, '0')} ${ts}`,
+        matterId,
+        dueDate: r06DateUtc,
+        dueTime: i < 40 ? `${hour}:${min}` : null,
+        priority: 'NORMAL' as 'NORMAL' | 'LOW',
+        status: isDone ? ('DONE' as const) : ('OPEN' as const),
+        completedAt: isDone ? r06Now : null,
+        completedById: isDone ? owner.id : null,
+        version: 1,
+        createdById: owner.id,
+        updatedById: owner.id,
+        createdAt: new Date(baseTimeMs + i * 1000),
+      };
+    });
+    const cancelledId = crypto.randomUUID();
+    const otherDateId = crypto.randomUUID();
+    seededIds.push(cancelledId, otherDateId);
+    taskRows.push(
+      {
+        id: cancelledId,
+        title: `مهمة ملغاة طباعة ${ts}`,
+        matterId,
+        dueDate: r06DateUtc,
+        dueTime: '09:00',
+        priority: 'LOW',
+        status: 'OPEN',
+        completedAt: null,
+        completedById: null,
+        version: 1,
+        createdById: owner.id,
+        updatedById: owner.id,
+        createdAt: new Date(baseTimeMs + 90_000),
+      },
+      {
+        id: otherDateId,
+        title: `مهمة يوم آخر ${ts}`,
+        matterId,
+        dueDate: r06OtherUtc,
+        dueTime: '09:00',
+        priority: 'NORMAL',
+        status: 'OPEN',
+        completedAt: null,
+        completedById: null,
+        version: 1,
+        createdById: owner.id,
+        updatedById: owner.id,
+        createdAt: new Date(baseTimeMs + 95_000),
+      }
+    );
+    await prisma.task.createMany({ data: taskRows });
+    await prisma.task.update({ where: { id: cancelledId }, data: { status: 'CANCELLED' } });
+    createdStandaloneTaskIds.push(...seededIds);
+
+    // getHomeOverview stays capped at 50 while reporting truthful total 54 and completed 3
+    const overview = await getHomeOverview(owner, { now: r06Now });
+    expect(overview.todayTasks).toHaveLength(50);
+    expect(overview.todayTasksTotal).toBe(54);
+    expect(overview.todayTasksCompleted).toBe(3);
+
+    // Exact 50/51/54 pagination checks with stable disjoint ordering
+    const page1 = await listHomePrintTasksPage(owner, { date: r06Date, page: 1, limit: 50 });
+    const page2 = await listHomePrintTasksPage(owner, { date: r06Date, page: 2, limit: 50 });
+    expect(page1.items).toHaveLength(50);
+    expect(page1.total).toBe(54);
+    expect(page1.completedCount).toBe(3);
+    expect(page1.totalPages).toBe(2);
+    expect(page1.hasMore).toBe(true);
+
+    expect(page2.items).toHaveLength(4);
+    expect(page2.total).toBe(54);
+    expect(page2.completedCount).toBe(3);
+    expect(page2.totalPages).toBe(2);
+    expect(page2.hasMore).toBe(false);
+
+    const p1Ids = page1.items.map((t) => t.id);
+    const p2Ids = page2.items.map((t) => t.id);
+    const union = new Set([...p1Ids, ...p2Ids]);
+    expect(union.size).toBe(54);
+    expect(union.has(cancelledId)).toBe(false);
+    expect(union.has(otherDateId)).toBe(false);
+
+    // Matches getHomeOverview ordering for first 50 items
+    expect(p1Ids).toEqual(overview.todayTasks.map((t) => t.id));
+
+    // Page of 51 boundary
+    const page51 = await listHomePrintTasksPage(owner, { date: r06Date, page: 1, limit: 51 });
+    expect(page51.items).toHaveLength(51);
+    expect(page51.hasMore).toBe(true);
+
+    // Single page with default limit 100 returns all 54
+    const allPage = await listHomePrintTasksPage(owner, { date: r06Date });
+    expect(allPage.items).toHaveLength(54);
+    expect(allPage.totalPages).toBe(1);
+    expect(allPage.hasMore).toBe(false);
+  });
+
+  it('R07: resolves pinned matters by ID independently of recency, preserves order, caps at 50, and enforces auth', async () => {
+    // Seed 37 synthetic active matters directly with deterministic createdAt order
+    const oldestCode = `R07-${ts}-041`;
+    const seededMatterIds: string[] = [];
+    const baseMs = new Date('2026-01-01T00:00:00.000Z').getTime();
+    const matterRows = Array.from({ length: 37 }, (_, i) => {
+      const id = crypto.randomUUID();
+      seededMatterIds.push(id);
+      return {
+        id,
+        fileCode: i === 0 ? oldestCode : `R07-${ts}-${String(i + 1).padStart(3, '0')}`,
+        title: `ملف مثبت ${i + 1} ${ts}`,
+        titleNormalized: `ملف مثبت ${i + 1} ${ts}`,
+        kind: 'LITIGATION' as const,
+        status: 'ACTIVE' as const,
+        version: 1,
+        createdById: owner.id,
+        updatedById: owner.id,
+        createdAt: new Date(baseMs + i * 60_000),
+      };
+    });
+    await prisma.matter.createMany({ data: matterRows });
+    createdMatterIds.push(...seededMatterIds);
+
+    const oldestId = seededMatterIds[0];
+    const newestId = seededMatterIds[36];
+
+    // Resolves older matter even among 37+ matters, deduplicates, strips invalid/missing, preserves order
+    const resolved = await listMattersByIds(owner, [
+      'not-a-uuid',
+      newestId,
+      oldestId,
+      oldestId.toUpperCase(),
+      '00000000-0000-4000-8000-000000000088',
+    ]);
+    expect(resolved.map((m) => m.id)).toEqual([newestId, oldestId]);
+    expect(resolved[1]?.fileCode).toBe(oldestCode);
+
+    // Caps at 50 IDs
+    const sixtyIds = [
+      oldestId,
+      ...Array.from({ length: 58 }, () => crypto.randomUUID()),
+      newestId,
+    ];
+    const capped = await listMattersByIds(owner, sixtyIds);
+    expect(capped.map((m) => m.id)).toEqual([oldestId]);
+
+    // Empty / invalid only returns []
+    expect(await listMattersByIds(owner, [])).toEqual([]);
+    expect(await listMattersByIds(owner, ['invalid'])).toEqual([]);
+
+    // Unauthorized actor denied
+    await expect(listMattersByIds(maintainer, [oldestId])).rejects.toBeInstanceOf(
+      AuthorizationError
+    );
+  });
+
+  it('R08: searches parties by fileCode/proceeding number (ASCII & Arabic digits), filters scoped roles, deduplicates, and hides finance fields', async () => {
+    const token = `R08${String(ts).slice(-6)}`;
+    const dualParty = await saveParty(owner, {
+      kind: 'PERSON',
+      name: `طرف مزدوج الصفه ${token}`,
+      primaryPhone: '01200011223',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const clientOnlyParty = await saveParty(owner, {
+      kind: 'PERSON',
+      name: `موكل منفرد ${token}`,
+      primaryPhone: '01200011224',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const unrelatedParty = await saveParty(owner, {
+      kind: 'PERSON',
+      name: `طرف غير مرتبط ${token}`,
+      primaryPhone: '01200011225',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdPartyIds.push(dualParty.party.id, clientOnlyParty.party.id, unrelatedParty.party.id);
+
+    const matterAId = crypto.randomUUID();
+    const matterBId = crypto.randomUUID();
+    const fileCodeA = `2026-041-${token}`;
+    const fileCodeB = `2026-042-${token}`;
+    await prisma.matter.createMany({
+      data: [
+        {
+          id: matterAId,
+          fileCode: fileCodeA,
+          title: `قضية بحث أ ${token}`,
+          titleNormalized: `قضيه بحث ا ${token}`,
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          version: 1,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+        {
+          id: matterBId,
+          fileCode: fileCodeB,
+          title: `قضية بحث ب ${token}`,
+          titleNormalized: `قضيه بحث ب ${token}`,
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          version: 1,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      ],
+    });
+    createdMatterIds.push(matterAId, matterBId);
+
+    await prisma.matterParty.createMany({
+      data: [
+        {
+          matterId: matterAId,
+          partyId: dualParty.party.id,
+          role: 'CLIENT',
+          isPrimaryContact: true,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+        {
+          matterId: matterBId,
+          partyId: dualParty.party.id,
+          role: 'OPPONENT',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+        {
+          matterId: matterBId,
+          partyId: clientOnlyParty.party.id,
+          role: 'CLIENT',
+          isPrimaryContact: true,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      ],
+    });
+
+    // Two matching proceedings on matterA for dualParty to prove deduplication before count & paging
+    await addProceeding(owner, {
+      matterId: matterAId,
+      courtId: courtFirstId,
+      instance: 'FIRST_INSTANCE',
+      numberText: '1420',
+      yearLabel: '2025',
+      registerType: 'مدني',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    await addProceeding(owner, {
+      matterId: matterAId,
+      courtId: courtAppealId,
+      instance: 'APPEAL',
+      numberText: '1420',
+      yearLabel: '2026',
+      registerType: 'استئناف',
+      idempotencyKey: crypto.randomUUID(),
+    });
+    await addProceeding(owner, {
+      matterId: matterBId,
+      courtId: courtFirstId,
+      instance: 'FIRST_INSTANCE',
+      numberText: '7771',
+      yearLabel: '2026',
+      registerType: 'تجاري',
+      idempotencyKey: crypto.randomUUID(),
+    });
+
+    // Match by fileCode
+    const byFileCode = await searchParties(owner, { query: fileCodeA });
+    expect(byFileCode.parties.map((p) => p.id)).toEqual([dualParty.party.id]);
+    expect(byFileCode.totalCount).toBe(1);
+    expect(byFileCode.parties[0]?.matterRoles).toEqual(['CLIENT', 'OPPONENT']);
+
+    // Match by proceeding number (ASCII) — deduplicated across 2 proceedings
+    const byProcAscii = await searchParties(owner, { query: '1420' });
+    const dualMatchesAscii = byProcAscii.parties.filter((p) => p.id === dualParty.party.id);
+    expect(dualMatchesAscii).toHaveLength(1);
+    expect(byProcAscii.parties.some((p) => p.id === unrelatedParty.party.id)).toBe(false);
+
+    // Match by proceeding number (Eastern Arabic digits)
+    const byProcArabic = await searchParties(owner, { query: '١٤٢٠' });
+    expect(byProcArabic.parties.some((p) => p.id === dualParty.party.id)).toBe(true);
+    expect(byProcArabic.parties.some((p) => p.id === clientOnlyParty.party.id)).toBe(false);
+
+    // Match by docket pair 1420/2025
+    const byPair = await searchParties(owner, { query: '1420/2025' });
+    expect(byPair.parties.filter((p) => p.id === dualParty.party.id)).toHaveLength(1);
+    expect(byPair.parties.some((p) => p.id === clientOnlyParty.party.id)).toBe(false);
+    expect(byPair.parties.some((p) => p.id === unrelatedParty.party.id)).toBe(false);
+
+    // Matter-scoped role filters: dualParty appears in BOTH CLIENT and OPPONENT
+    const asClient = await searchParties(owner, { query: token, role: 'CLIENT' });
+    expect(asClient.parties.map((p) => p.id).sort()).toEqual(
+      [dualParty.party.id, clientOnlyParty.party.id].sort()
+    );
+    const asOpponent = await searchParties(owner, { query: token, role: 'OPPONENT' });
+    expect(asOpponent.parties.map((p) => p.id)).toEqual([dualParty.party.id]);
+
+    // Existing name & phone search still works
+    const byName = await searchParties(owner, { query: `طرف غير مرتبط ${token}` });
+    expect(byName.parties.map((p) => p.id)).toEqual([unrelatedParty.party.id]);
+    const byPhone = await searchParties(owner, { query: '01200011225' });
+    expect(byPhone.parties.some((p) => p.id === unrelatedParty.party.id)).toBe(true);
+
+    // Zero financial fields leaked
+    const serialized = JSON.stringify(byFileCode.parties[0]);
+    expect(serialized).not.toContain('piastres');
+    expect(serialized).not.toContain('Piastres');
+    expect(serialized).not.toContain('billingEnabled');
+    expect(serialized).not.toContain('balance');
+    expect(serialized).not.toContain('feesDue');
   });
 });

@@ -4,7 +4,7 @@ import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { searchParties } from '@/modules/parties/service';
-import { PartyKind } from '@/modules/parties/types';
+import { PartyKind, PartyRoleFilter } from '@/modules/parties/types';
 import { readParam } from '@/lib/search-params';
 import { PartyListClient } from '@/components/parties/party-list-client';
 
@@ -17,6 +17,7 @@ interface PartiesPageProps {
     query?: string | string[];
     q?: string | string[];
     kind?: string | string[];
+    role?: string | string[];
     limit?: string | string[];
   }>;
 }
@@ -47,6 +48,12 @@ export default async function PartiesPage({ searchParams }: PartiesPageProps) {
       ? rawKind
       : undefined;
 
+  const rawRole = readParam(params, 'role')?.trim();
+  const validRole: PartyRoleFilter | undefined =
+    rawRole === 'CLIENT' || rawRole === 'OPPONENT'
+      ? rawRole
+      : undefined;
+
   const rawLimit = readParam(params, 'limit')?.trim();
   const parsedLimit = rawLimit && /^\d+$/.test(rawLimit) ? Number(rawLimit) : 20;
   const validLimit = parsedLimit >= 1 && parsedLimit <= 100 ? parsedLimit : 20;
@@ -54,6 +61,7 @@ export default async function PartiesPage({ searchParams }: PartiesPageProps) {
   if (params.query !== undefined || params.q !== undefined) {
     const sp = new URLSearchParams();
     if (validKind) sp.set('kind', validKind);
+    if (validRole) sp.set('role', validRole);
     if (validLimit !== 20) sp.set('limit', String(validLimit));
     const qs = sp.toString();
     redirect(qs ? `/parties?${qs}` : '/parties');
@@ -64,6 +72,7 @@ export default async function PartiesPage({ searchParams }: PartiesPageProps) {
   try {
     initialResult = await searchParties(actor, {
       kind: validKind,
+      role: validRole,
       page: 1,
       limit: validLimit,
     });
@@ -74,10 +83,11 @@ export default async function PartiesPage({ searchParams }: PartiesPageProps) {
   return (
     <div className="max-w-5xl mx-auto space-y-6">
       <PartyListClient
-        key={`${actor.id}:${validKind ?? 'ALL'}:${validLimit}`}
+        key={`${actor.id}:${validKind ?? 'ALL'}:${validRole ?? 'ALL'}:${validLimit}`}
         initialResult={initialResult}
         initialError={initialError}
         initialKind={validKind}
+        initialRole={validRole}
         initialLimit={validLimit}
       />
     </div>

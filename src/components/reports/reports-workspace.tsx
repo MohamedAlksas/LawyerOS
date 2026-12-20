@@ -3,7 +3,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { formatCairoInstantArabic } from '@/lib/cairo-date';
-import { formatEgpPiastres } from '@/lib/egp-money';
+import { EgpAmount, useMaskedMoney } from '@/components/finance/finance-ui-helpers';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import type {
   ExportFormat,
@@ -844,6 +844,7 @@ export function ReportsWorkspace({
   const showOptionalToggles =
     reportType === 'MATTER_SUMMARY' || reportType === 'MATTER_ARCHIVE_ZIP';
   const { privacyMode } = useDiwanPreferences();
+  const { formatMoney } = useMaskedMoney();
   return (
     <div className="space-y-6 max-w-6xl mx-auto" data-testid="reports-workspace">
       {privacyMode && (
@@ -1055,7 +1056,7 @@ export function ReportsWorkspace({
                   {receipts.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.receiptNumber} — {r.payerName} (
-                      {formatEgpPiastres(r.amountPiastres, { showZeroDecimals: true })})
+                      {formatMoney(r.amountPiastres, { showZeroDecimals: true })})
                     </option>
                   ))}
                 </select>
@@ -1268,9 +1269,7 @@ export function ReportsWorkspace({
                 BigInt(activePreview.data.receipt.refundedTotalPiastres || '0') > 0n && (
                 <div className="p-3 bg-amber-50 border border-amber-300 text-amber-950 rounded-[9px] text-sm font-bold">
                   تنبيه استرداد: تم رد مبلغ{' '}
-                  <bdi dir="ltr">
-                    {formatEgpPiastres(activePreview.data.receipt.refundedTotalPiastres, { showZeroDecimals: true })}
-                  </bdi>{' '}
+                  <EgpAmount piastres={activePreview.data.receipt.refundedTotalPiastres} showZeroDecimals />{' '}
                   من هذا الإيصال ({activePreview.data.receipt.refundCount} حركة رد).
                 </div>
               )}
@@ -1288,11 +1287,7 @@ export function ReportsWorkspace({
                 <div className="p-3 bg-[#F7F8F5] rounded-[9px]">
                   <div className="text-xs text-[#586B65]">المبلغ</div>
                   <div className="font-bold">
-                    <bdi dir="ltr">
-                      {formatEgpPiastres(activePreview.data.receipt.amountPiastres, {
-                        showZeroDecimals: true,
-                      })}
-                    </bdi>
+                    <EgpAmount piastres={activePreview.data.receipt.amountPiastres} showZeroDecimals />
                   </div>
                 </div>
               </div>
@@ -1304,31 +1299,19 @@ export function ReportsWorkspace({
               <div className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px]">
                 <div className="text-xs text-[#586B65]">الأتعاب المستحقة</div>
                 <div className="font-bold text-base">
-                  <bdi dir="ltr">
-                    {formatEgpPiastres(activePreview.data.statement.feesDuePiastres, {
-                      showZeroDecimals: true,
-                    })}
-                  </bdi>
+                  <EgpAmount piastres={activePreview.data.statement.feesDuePiastres} showZeroDecimals />
                 </div>
               </div>
               <div className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px]">
                 <div className="text-xs text-[#586B65]">مصاريف القضايا المستحقة</div>
                 <div className="font-bold text-base">
-                  <bdi dir="ltr">
-                    {formatEgpPiastres(activePreview.data.statement.expensesDuePiastres, {
-                      showZeroDecimals: true,
-                    })}
-                  </bdi>
+                  <EgpAmount piastres={activePreview.data.statement.expensesDuePiastres} showZeroDecimals />
                 </div>
               </div>
               <div className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px]">
                 <div className="text-xs text-[#586B65]">رصيد أمانات الموكل المتاح</div>
                 <div className="font-bold text-base">
-                  <bdi dir="ltr">
-                    {formatEgpPiastres(activePreview.data.statement.advanceAvailablePiastres, {
-                      showZeroDecimals: true,
-                    })}
-                  </bdi>
+                  <EgpAmount piastres={activePreview.data.statement.advanceAvailablePiastres} showZeroDecimals />
                 </div>
               </div>
             </div>

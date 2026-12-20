@@ -26,6 +26,7 @@ import { formatCairoDateArabic } from '@/lib/cairo-date';
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import {
   AccessibleDialog,
   AccessibleDialogDescription,
@@ -46,6 +47,8 @@ interface TasksViewProps {
   initialTasksMeta?: Omit<TaskListPageDTO, 'items'>;
   initialFilterMode?: TaskFilterMode;
   initialCreateOpen?: boolean;
+  initialMatterId?: string;
+  initialReturnTo?: string;
   selectableMatters: SelectableMatterOptionDTO[];
   initialError?: string;
   lockedMatterId?: string;
@@ -81,14 +84,24 @@ function TasksCreateParamSync({
   onCreateParamChange,
 }: {
   lockedMatterId?: string;
-  onCreateParamChange: (wantsCreate: boolean) => void;
+  onCreateParamChange: (params: {
+    wantsCreate: boolean;
+    requestedMatterId?: string;
+    requestedReturnTo?: string;
+  }) => void;
 }) {
   const searchParams = useSearchParams();
   const wantsCreate = !lockedMatterId && searchParams.get('create') === '1';
+  const rawMatterId = !lockedMatterId ? searchParams.get('matterId')?.trim() || '' : '';
+  const requestedMatterId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawMatterId)
+    ? rawMatterId
+    : undefined;
+  const rawReturnTo = !lockedMatterId ? searchParams.get('returnTo') : null;
+  const requestedReturnTo = rawReturnTo ? sanitizeReturnTo(rawReturnTo, '/tasks') : undefined;
 
   useEffect(() => {
-    onCreateParamChange(wantsCreate);
-  }, [wantsCreate, onCreateParamChange]);
+    onCreateParamChange({ wantsCreate, requestedMatterId, requestedReturnTo });
+  }, [wantsCreate, requestedMatterId, requestedReturnTo, onCreateParamChange]);
 
   return null;
 }
@@ -99,6 +112,8 @@ export function TasksView({
   initialTasksMeta,
   initialFilterMode = 'ALL',
   initialCreateOpen = false,
+  initialMatterId,
+  initialReturnTo,
   selectableMatters,
   initialError,
   lockedMatterId,
@@ -138,29 +153,78 @@ export function TasksView({
   const [isCreateRequestedByUrl, setIsCreateRequestedByUrl] = useState(
     () => !lockedMatterId && Boolean(initialCreateOpen),
   );
-  const handleCreateParamChange = useCallback((wantsCreate: boolean) => {
-    setIsCreateRequestedByUrl(wantsCreate);
-  }, []);
+  const [requestedMatterId, setRequestedMatterId] = useState<string | undefined>(
+    !lockedMatterId && initialCreateOpen ? initialMatterId : undefined
+  );
+  const [createReturnTo, setCreateReturnTo] = useState<string | undefined>(
+    !lockedMatterId && initialCreateOpen ? initialReturnTo : undefined
+  );
+  const [dismissedUnavailableMatterBlock, setDismissedUnavailableMatterBlock] = useState(false);
+  const [matterDraftConflictId, setMatterDraftConflictId] = useState<string | null>(() => {
+    if (
+      !lockedMatterId &&
+      initialCreateOpen &&
+      initialMatterId &&
+      createDraft.restored &&
+      createDraft.restored.matterId !== initialMatterId &&
+      selectableMatters.some((m) => m.id === initialMatterId)
+    ) {
+      return initialMatterId;
+    }
+    return null;
+  });
+
   const effectiveCreateOpen = isCreateOpen || (!lockedMatterId && isCreateRequestedByUrl);
 
   const clearCreateQueryParam = () => {
     if (lockedMatterId) return;
     setIsCreateRequestedByUrl(false);
+    setRequestedMatterId(undefined);
+    setMatterDraftConflictId(null);
+    setDismissedUnavailableMatterBlock(false);
     if (typeof window === 'undefined') return;
     const nextParams = new URLSearchParams(window.location.search);
-    if (nextParams.get('create') !== '1') return;
+    if (nextParams.get('create') !== '1' && !nextParams.has('matterId') && !nextParams.has('returnTo')) {
+      return;
+    }
     nextParams.delete('create');
+    nextParams.delete('matterId');
+    nextParams.delete('returnTo');
     const nextQuery = nextParams.toString();
     router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false });
   };
   const [editingTask, setEditingTask] = useState<TaskItemDTO | null>(null);
+  const requestedMatterIsAvailable = Boolean(
+    requestedMatterId && selectableMatters.some((m) => m.id === requestedMatterId)
+  );
+  const showUnavailableMatterWarning = Boolean(
+    !lockedMatterId &&
+      !editingTask &&
+      requestedMatterId &&
+      !requestedMatterIsAvailable &&
+      !dismissedUnavailableMatterBlock
+  );
+  const safeCreateReturnHref =
+    createReturnTo && createReturnTo !== '/tasks' ? sanitizeReturnTo(createReturnTo, '/tasks') : null;
   const [title, setTitle] = useState(createDraft.restored?.title ?? '');
   const [details, setDetails] = useState(createDraft.restored?.details ?? '');
   const [dueDate, setDueDate] = useState(createDraft.restored?.dueDate ?? '');
   const [dueTime, setDueTime] = useState(createDraft.restored?.dueTime ?? '');
   const [priority, setPriority] = useState<TaskPriority>(createDraft.restored?.priority ?? 'NORMAL');
   const [editStatus, setEditStatus] = useState<'OPEN' | 'IN_PROGRESS'>('OPEN');
-  const [matterId, setMatterId] = useState(lockedMatterId ?? createDraft.restored?.matterId ?? '');
+  const [matterId, setMatterId] = useState(() => {
+    if (lockedMatterId) return lockedMatterId;
+    if (createDraft.restored?.matterId) return createDraft.restored.matterId;
+    if (
+      initialCreateOpen &&
+      initialMatterId &&
+      !createDraft.restored &&
+      selectableMatters.some((m) => m.id === initialMatterId)
+    ) {
+      return initialMatterId;
+    }
+    return '';
+  });
   const [proceedingId, setProceedingId] = useState(createDraft.restored?.proceedingId ?? '');
   const [isSubmittingCreate, setIsSubmittingCreate] = useState(false);
   const [isFrozenCreateRetry, setIsFrozenCreateRetry] = useState(Boolean(createDraft.restored));
@@ -173,6 +237,29 @@ export function TasksView({
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const pendingCreateRef = useRef<CreateTaskInput | undefined>(createDraft.restored);
+  const handleCreateParamChange = useCallback(
+    (next: { wantsCreate: boolean; requestedMatterId?: string; requestedReturnTo?: string }) => {
+      setIsCreateRequestedByUrl(next.wantsCreate);
+      if (!next.wantsCreate || lockedMatterId) {
+        return;
+      }
+      setCreateReturnTo(next.requestedReturnTo);
+      if (next.requestedMatterId) {
+        setRequestedMatterId(next.requestedMatterId);
+        setDismissedUnavailableMatterBlock(false);
+        const isAvailable = selectableMatters.some((m) => m.id === next.requestedMatterId);
+        if (isAvailable) {
+          if (pendingCreateRef.current && pendingCreateRef.current.matterId !== next.requestedMatterId) {
+            setMatterDraftConflictId(next.requestedMatterId);
+          } else if (!pendingCreateRef.current) {
+            setMatterDraftConflictId(null);
+            setMatterId((prev) => (prev ? prev : next.requestedMatterId!));
+          }
+        }
+      }
+    },
+    [lockedMatterId, selectableMatters]
+  );
   const pendingUpdateRef = useRef<UpdateTaskInput | undefined>(undefined);
   const submitCreateOrUpdateRef = useRef(false);
   const mutatingTaskRef = useRef(false);
@@ -655,10 +742,13 @@ export function TasksView({
       if (trimmedTime && !trimmedDate) {
         nextErrors.dueTime = 'لا يمكن تحديد وقت بدون تحديد التاريخ.';
       }
+      if (showUnavailableMatterWarning && !matterId) {
+        nextErrors.matterId = 'ملف القضية المطلوب غير متاح أو مؤرشف. اختر ملفاً متاحاً أو اضغط "متابعة كمهمة عامة".';
+      }
 
       if (Object.keys(nextErrors).length > 0) {
         setFieldErrors(nextErrors);
-        setCreateError(nextErrors.title ?? nextErrors.dueTime ?? 'بيانات المهمة غير صالحة.');
+        setCreateError(nextErrors.title ?? nextErrors.dueTime ?? nextErrors.matterId ?? 'بيانات المهمة غير صالحة.');
         if (nextErrors.title) {
           titleInputRef.current?.focus();
         } else if (nextErrors.dueTime) {
@@ -734,6 +824,8 @@ export function TasksView({
       await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
       if (lockedMatterId) {
+        router.refresh();
+      } else if (safeCreateReturnHref) {
         router.refresh();
       }
     } catch {
@@ -1431,6 +1523,87 @@ export function TasksView({
                 </div>
               )}
 
+              {!editingTask && matterDraftConflictId && (
+                <div
+                  role="alert"
+                  data-testid="task-matter-draft-conflict-banner"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2"
+                >
+                  <p className="font-bold">
+                    توجد مسودة مهمة سابقة مرتبطة بملف آخر. تم الاحتفاظ بالمسودة دون استبدالها تلقائياً.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      data-testid="task-keep-previous-draft-btn"
+                      onClick={() => setMatterDraftConflictId(null)}
+                      className="px-3 py-1.5 bg-white border border-amber-400 text-[#805C24] text-xs font-bold rounded-[9px] min-h-[44px]"
+                    >
+                      الاحتفاظ بالمسودة السابقة
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="task-switch-requested-matter-btn"
+                      onClick={() => {
+                        pendingCreateRef.current = undefined;
+                        createDraft.clear();
+                        setIsFrozenCreateRetry(false);
+                        setCreateSessionExpired(false);
+                        setCreateError(null);
+                        setTitle('');
+                        setDetails('');
+                        setDueDate('');
+                        setDueTime('');
+                        setPriority('NORMAL');
+                        setMatterId(matterDraftConflictId);
+                        setProceedingId('');
+                        setMatterDraftConflictId(null);
+                      }}
+                      className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
+                    >
+                      التبديل للملف المطلوب
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {showUnavailableMatterWarning && (
+                <div
+                  role="alert"
+                  data-testid="task-matter-unavailable-banner"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2"
+                >
+                  <p className="font-bold">
+                    ملف القضية المطلوب غير متاح أو مؤرشف ولا يمكن الربط به حالياً. لن يتم حفظ المهمة كمهمة عامة دون اختيارك الصريح.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      data-testid="task-allow-general-btn"
+                      onClick={() => {
+                        setDismissedUnavailableMatterBlock(true);
+                        setFieldErrors((prev) => {
+                          const next = { ...prev };
+                          delete next.matterId;
+                          return next;
+                        });
+                      }}
+                      className="px-3 py-1.5 bg-white border border-amber-400 text-[#805C24] text-xs font-bold rounded-[9px] min-h-[44px]"
+                    >
+                      متابعة كمهمة عامة
+                    </button>
+                    {safeCreateReturnHref && (
+                      <Link
+                        href={safeCreateReturnHref}
+                        className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex items-center"
+                      >
+                        العودة للمصدر
+                      </Link>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {currentFormError && (
                 <div
                   role="alert"
@@ -1592,6 +1765,18 @@ export function TasksView({
                             </option>
                           ))}
                         </select>
+                        {!lockedMatterId &&
+                          requestedMatterId &&
+                          requestedMatterIsAvailable &&
+                          !matterId && (
+                            <p
+                              role="status"
+                              data-testid="task-matter-unlinked-warning"
+                              className="text-xs text-[#805C24] bg-amber-50 border border-amber-200 rounded-[8px] px-2.5 py-1.5 mt-1"
+                            >
+                              تم إلغاء الربط بالملف المطلوب — ستُحفظ المهمة كمهمة عامة للمكتب ما لم تختر ملفاً.
+                            </p>
+                          )}
                       </div>
                     )
                   )}

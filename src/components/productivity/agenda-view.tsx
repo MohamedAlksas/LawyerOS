@@ -37,6 +37,7 @@ import {
 } from '@/components/stitch-icons';
 import { AgendaNavTabs } from './agenda-nav-tabs';
 import { buildSaturdayMonthGrid } from './diwan-today-helpers';
+import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import {
   DEADLINE_STATUS_CLASSES,
   DEADLINE_STATUS_LABELS,
@@ -65,6 +66,84 @@ interface AgendaViewProps {
     includeCompleted: boolean;
   };
   initialCourtMode?: boolean;
+  initialCourtReturnTo?: string;
+}
+
+interface CourtReturnContext {
+  view: AgendaViewMode;
+  anchorDate: string;
+  selectedMonthDate: string;
+  courtId: string;
+  itemType: 'ALL' | AgendaItemType;
+  includeCompleted: boolean;
+  scrollY: number;
+}
+
+function buildAgendaUrl(params: {
+  view: AgendaViewMode;
+  anchorDate: string;
+  courtId: string;
+  itemType: 'ALL' | AgendaItemType;
+  includeCompleted: boolean;
+}): string {
+  const sp = new URLSearchParams();
+  if (params.view !== 'list') sp.set('view', params.view);
+  if (params.anchorDate) sp.set('anchorDate', params.anchorDate);
+  if (params.courtId) sp.set('courtId', params.courtId);
+  if (params.itemType !== 'ALL') sp.set('types', params.itemType);
+  if (params.includeCompleted) sp.set('includeCompleted', 'true');
+  const qs = sp.toString();
+  return qs ? `/agenda?${qs}` : '/agenda';
+}
+
+function parseAgendaContextFromUrl(url: string, fallbackDate: string): CourtReturnContext {
+  const safe = sanitizeReturnTo(url, '/agenda?view=day');
+  const parsed = new URL(safe, 'http://127.0.0.1');
+  const sp = parsed.searchParams;
+  const rawView = sp.get('view');
+  const view: AgendaViewMode =
+    rawView === 'list' || rawView === 'day' || rawView === 'week' || rawView === 'month' || rawView === 'today'
+      ? rawView
+      : 'day';
+  const rawAnchor = sp.get('anchorDate');
+  const anchorDate = rawAnchor && validateStrictCalendarDate(rawAnchor) ? rawAnchor : fallbackDate;
+  const rawCourtId = sp.get('courtId')?.trim() || '';
+  const courtId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawCourtId)
+    ? rawCourtId
+    : '';
+  const rawType = sp.get('type') || sp.get('types') || '';
+  const itemType: 'ALL' | AgendaItemType =
+    rawType === 'HEARING' || rawType === 'DEADLINE' || rawType === 'TASK' ? rawType : 'ALL';
+  const includeCompleted = sp.get('includeCompleted') === 'true';
+  return {
+    view,
+    anchorDate,
+    selectedMonthDate: anchorDate,
+    courtId,
+    itemType,
+    includeCompleted,
+    scrollY: 0,
+  };
+}
+
+function buildCourtModeUrl(params: {
+  courtDate: string;
+  courtId: string;
+  includeCompleted: boolean;
+  returnToUrl: string | null;
+}): string {
+  const sp = new URLSearchParams();
+  sp.set('court', '1');
+  if (params.courtDate) sp.set('anchorDate', params.courtDate);
+  if (params.courtId) sp.set('courtId', params.courtId);
+  if (params.includeCompleted) sp.set('includeCompleted', 'true');
+  if (params.returnToUrl) {
+    const safeReturn = sanitizeReturnTo(params.returnToUrl, '');
+    if (safeReturn && safeReturn.startsWith('/agenda')) {
+      sp.set('returnTo', safeReturn);
+    }
+  }
+  return `/agenda?${sp.toString()}`;
 }
 
 type RenderableAgendaItem =
@@ -93,10 +172,23 @@ export function AgendaView({
   initialGeneratedAtIso,
   initialFilters,
   initialCourtMode = false,
+  initialCourtReturnTo,
 }: AgendaViewProps) {
-  const [agenda, setAgenda] = useState<AgendaDTO | null>(initialAgenda);
+  const [agenda, setAgenda] = useState<AgendaDTO | null>(initialCourtMode ? null : initialAgenda);
   const [view, setView] = useState<AgendaViewMode>(initialFilters.view);
   const [courtMode, setCourtMode] = useState<boolean>(initialCourtMode);
+  const [courtDate, setCourtDate] = useState<string>(
+    initialCourtMode
+      ? initialAgenda?.anchorDate ?? initialFilters.anchorDate
+      : initialAgenda?.cairoToday ?? initialFilters.anchorDate
+  );
+  const [courtAgenda, setCourtAgenda] = useState<AgendaDTO | null>(initialCourtMode ? initialAgenda : null);
+  const [courtIsLoading, setCourtIsLoading] = useState<boolean>(false);
+  const [courtLoadError, setCourtLoadError] = useState<string | null>(
+    initialCourtMode ? (initialError ?? null) : null
+  );
+  const [courtReturnToUrl, setCourtReturnToUrl] = useState<string | null>(initialCourtReturnTo ?? null);
+
   const [anchorDate, setAnchorDate] = useState<string>(
     initialAgenda?.anchorDate ?? initialFilters.anchorDate
   );
@@ -109,36 +201,78 @@ export function AgendaView({
   const [generatedAtIso, setGeneratedAtIso] = useState<string>(initialGeneratedAtIso);
 
   const [isLoading, setIsLoading] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
+  const [loadError, setLoadError] = useState<string | null>(initialCourtMode ? null : (initialError ?? null));
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+  const courtSeqRef = useRef(0);
+  const courtAbortRef = useRef<AbortController | null>(null);
+  const courtTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const courtReturnContextRef = useRef<CourtReturnContext | null>(
+    initialCourtMode && initialCourtReturnTo
+      ? parseAgendaContextFromUrl(initialCourtReturnTo, initialFilters.anchorDate)
+      : null
+  );
+  const pendingRestoreFocusRef = useRef(false);
+  const pendingRestoreScrollYRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      courtAbortRef.current?.abort();
     };
   }, []);
 
-  const exitCourtMode = useCallback(() => {
-    setCourtMode(false);
-    if (typeof window !== 'undefined' && window.location.pathname === '/agenda') {
-      const sp = new URLSearchParams(window.location.search);
-      sp.delete('court');
-      const qs = sp.toString();
-      window.history.replaceState(window.history.state, '', qs ? `/agenda?${qs}` : '/agenda');
-    }
-  }, []);
+  const fetchCourtAgenda = useCallback(
+    async (params: { nextDate: string; nextCourtId: string; nextIncludeCompleted: boolean }) => {
+      courtAbortRef.current?.abort();
+      const controller = new AbortController();
+      courtAbortRef.current = controller;
+      const seq = ++courtSeqRef.current;
 
-  useEffect(() => {
-    if (!courtMode) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        exitCourtMode();
+      setCourtIsLoading(true);
+      setCourtLoadError(null);
+
+      try {
+        const sp = new URLSearchParams();
+        sp.set('view', 'day');
+        if (params.nextDate) sp.set('anchorDate', params.nextDate);
+        sp.set('types', 'HEARING');
+        if (params.nextCourtId) sp.set('courtId', params.nextCourtId);
+        if (params.nextIncludeCompleted) sp.set('includeCompleted', 'true');
+
+        const res = await fetch(`/api/agenda?${sp.toString()}`, {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        const body = (await res.json().catch(() => null)) as ActionResult<AgendaDTO> | null;
+        if (isAuthFailureResponse(res, body && !body.success ? body.code : null) && typeof window !== 'undefined') {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        if (seq !== courtSeqRef.current) return;
+
+        if (!res.ok || !body || !body.success) {
+          throw new LocalizedApiError(
+            body && !body.success ? body.error : 'تعذر تحميل جلسات المحكمة من الخادم.'
+          );
+        }
+
+        setCourtAgenda(body.data);
+        setCourtDate(body.data.anchorDate);
+        setGeneratedAtIso(new Date().toISOString());
+      } catch (err) {
+        if (controller.signal.aborted || seq !== courtSeqRef.current) return;
+        setCourtLoadError(toLocalizedErrorMessage(err, 'تعذر تحميل جلسات المحكمة من الخادم.'));
+      } finally {
+        if (courtAbortRef.current === controller) {
+          courtAbortRef.current = null;
+        }
+        if (seq === courtSeqRef.current) {
+          setCourtIsLoading(false);
+        }
       }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [courtMode, exitCourtMode]);
+    },
+    []
+  );
 
   const fetchAgenda = useCallback(
     async (params: {
@@ -202,6 +336,118 @@ export function AgendaView({
     },
     []
   );
+
+  const restoreAgendaFromCourt = useCallback(
+    (options?: { updateHistory?: boolean; replaceHistory?: boolean }) => {
+      courtAbortRef.current?.abort();
+      courtSeqRef.current += 1;
+      const fallbackDate = courtAgenda?.cairoToday ?? agenda?.cairoToday ?? initialFilters.anchorDate;
+      const ctx = courtReturnContextRef.current ?? {
+        view: 'day' as AgendaViewMode,
+        anchorDate: fallbackDate,
+        selectedMonthDate: fallbackDate,
+        courtId: courtId,
+        itemType: 'ALL' as const,
+        includeCompleted,
+        scrollY: 0,
+      };
+      const hadSavedContext = Boolean(courtReturnContextRef.current);
+      courtReturnContextRef.current = null;
+      setCourtReturnToUrl(null);
+      setCourtMode(false);
+      setView(ctx.view);
+      setAnchorDate(ctx.anchorDate);
+      setSelectedMonthDate(ctx.selectedMonthDate);
+      setCourtId(ctx.courtId);
+      setItemType(ctx.itemType);
+      setIncludeCompleted(ctx.includeCompleted);
+      pendingRestoreFocusRef.current = true;
+      pendingRestoreScrollYRef.current = hadSavedContext ? ctx.scrollY : null;
+
+      if (options?.updateHistory !== false && typeof window !== 'undefined' && window.location.pathname === '/agenda') {
+        const targetUrl = buildAgendaUrl({
+          view: ctx.view,
+          anchorDate: ctx.anchorDate,
+          courtId: ctx.courtId,
+          itemType: ctx.itemType,
+          includeCompleted: ctx.includeCompleted,
+        });
+        if (options?.replaceHistory) {
+          window.history.replaceState({ ...(window.history.state ?? {}), diwanCourtMode: false }, '', targetUrl);
+        } else {
+          window.history.replaceState({ ...(window.history.state ?? {}), diwanCourtMode: false }, '', targetUrl);
+        }
+      }
+
+      if (!hadSavedContext || !agenda || agenda.view !== ctx.view || agenda.anchorDate !== ctx.anchorDate) {
+        void fetchAgenda({
+          nextView: ctx.view,
+          nextAnchorDate: ctx.anchorDate,
+          nextCourtId: ctx.courtId,
+          nextItemType: ctx.itemType,
+          nextIncludeCompleted: ctx.includeCompleted,
+        });
+      }
+    },
+    [agenda, courtAgenda, courtId, fetchAgenda, includeCompleted, initialFilters.anchorDate]
+  );
+
+  const exitCourtMode = useCallback(() => {
+    restoreAgendaFromCourt({ updateHistory: true, replaceHistory: true });
+  }, [restoreAgendaFromCourt]);
+
+  useEffect(() => {
+    if (courtMode || !pendingRestoreFocusRef.current) return;
+    pendingRestoreFocusRef.current = false;
+    const savedScrollY = pendingRestoreScrollYRef.current;
+    pendingRestoreScrollYRef.current = null;
+    const rafId = window.requestAnimationFrame(() => {
+      if (savedScrollY !== null) {
+        window.scrollTo({ top: savedScrollY, behavior: 'auto' });
+      }
+      courtTriggerRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [courtMode]);
+
+  useEffect(() => {
+    if (!courtMode) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        exitCourtMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [courtMode, exitCourtMode]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPopState = () => {
+      if (window.location.pathname !== '/agenda') return;
+      const sp = new URLSearchParams(window.location.search);
+      const isCourt = sp.get('court') === '1';
+      if (isCourt) {
+        const rawReturn = sp.get('returnTo');
+        const safeReturn = rawReturn ? sanitizeReturnTo(rawReturn, '/agenda?view=day') : null;
+        if (safeReturn && safeReturn.startsWith('/agenda')) {
+          courtReturnContextRef.current = parseAgendaContextFromUrl(safeReturn, initialFilters.anchorDate);
+          setCourtReturnToUrl(safeReturn);
+        }
+        const rawDate = sp.get('anchorDate');
+        const nextDate = rawDate && validateStrictCalendarDate(rawDate) ? rawDate : courtDate;
+        const nextCourtId = sp.get('courtId')?.trim() || '';
+        const nextIncludeCompleted = sp.get('includeCompleted') === 'true';
+        setCourtMode(true);
+        setCourtDate(nextDate);
+        void fetchCourtAgenda({ nextDate, nextCourtId, nextIncludeCompleted });
+      } else {
+        restoreAgendaFromCourt({ updateHistory: false });
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, [courtDate, fetchCourtAgenda, initialFilters.anchorDate, restoreAgendaFromCourt]);
 
   const applyFilterChange = (patch: Partial<{
     view: AgendaViewMode;
@@ -763,10 +1009,23 @@ export function AgendaView({
 
       {courtMode ? (
         <CourtModeSection
-          agenda={agenda}
-          isLoading={isLoading}
-          loadError={loadError}
-          onRetry={handleRetry}
+          agenda={courtAgenda}
+          courtDate={courtDate}
+          courtReturnUrl={buildCourtModeUrl({
+            courtDate,
+            courtId,
+            includeCompleted,
+            returnToUrl: courtReturnToUrl,
+          })}
+          isLoading={courtIsLoading}
+          loadError={courtLoadError}
+          onRetry={() => {
+            void fetchCourtAgenda({
+              nextDate: courtDate,
+              nextCourtId: courtId,
+              nextIncludeCompleted: includeCompleted,
+            });
+          }}
           onExit={exitCourtMode}
         />
       ) : (
@@ -804,17 +1063,44 @@ export function AgendaView({
 
             <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
               <button
+                ref={courtTriggerRef}
                 type="button"
                 data-testid="agenda-court-mode-button"
                 onClick={() => {
-                  setCourtMode(true);
+                  const priorUrl = buildAgendaUrl({
+                    view,
+                    anchorDate,
+                    courtId,
+                    itemType,
+                    includeCompleted,
+                  });
+                  courtReturnContextRef.current = {
+                    view,
+                    anchorDate,
+                    selectedMonthDate,
+                    courtId,
+                    itemType,
+                    includeCompleted,
+                    scrollY: typeof window !== 'undefined' ? window.scrollY : 0,
+                  };
+                  setCourtReturnToUrl(priorUrl);
                   const targetDate = agenda?.cairoToday ?? anchorDate;
-                  applyFilterChange({ view: 'day', anchorDate: targetDate });
+                  setCourtDate(targetDate);
+                  setCourtMode(true);
+                  const courtUrl = buildCourtModeUrl({
+                    courtDate: targetDate,
+                    courtId,
+                    includeCompleted,
+                    returnToUrl: priorUrl,
+                  });
                   if (typeof window !== 'undefined' && window.location.pathname === '/agenda') {
-                    const sp = new URLSearchParams(window.location.search);
-                    sp.set('court', '1');
-                    window.history.replaceState(window.history.state, '', `/agenda?${sp.toString()}`);
+                    window.history.pushState({ diwanCourtMode: true }, '', courtUrl);
                   }
+                  void fetchCourtAgenda({
+                    nextDate: targetDate,
+                    nextCourtId: courtId,
+                    nextIncludeCompleted: includeCompleted,
+                  });
                 }}
                 className="px-3.5 py-2 bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold rounded-[10px] border border-[#D7E0D9] min-h-[44px] max-w-full inline-flex flex-wrap items-center justify-center gap-1.5 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
               >
@@ -1081,18 +1367,29 @@ export function AgendaView({
 
 function CourtModeSection({
   agenda,
+  courtDate,
+  courtReturnUrl,
   isLoading,
   loadError,
   onRetry,
   onExit,
 }: {
   agenda: AgendaDTO | null;
+  courtDate: string;
+  courtReturnUrl: string;
   isLoading: boolean;
   loadError: string | null;
   onRetry: () => void;
   onExit: () => void;
 }) {
-  const hearings = agenda ? [...agenda.timedHearings, ...agenda.untimedHearings] : [];
+  const hearingMap = new Map<string, AgendaHearingItemDTO>();
+  if (agenda) {
+    for (const h of agenda.timedHearings) hearingMap.set(h.id, h);
+    for (const h of agenda.untimedHearings) if (!hearingMap.has(h.id)) hearingMap.set(h.id, h);
+    for (const h of agenda.hearings) if (!hearingMap.has(h.id)) hearingMap.set(h.id, h);
+  }
+  const hearings = Array.from(hearingMap.values());
+  const displayDate = agenda?.anchorDate ?? courtDate;
 
   return (
     <section
@@ -1108,9 +1405,9 @@ function CourtModeSection({
               وضع المحكمة
             </h1>
           </div>
-          {agenda && (
+          {displayDate && (
             <p className="text-[0.9rem] text-[#586E68]">
-              {formatCairoDateArabic(agenda.anchorDate)} (<bdi dir="ltr">{agenda.anchorDate}</bdi>) — عرض مركّز لجلسات اليوم
+              {formatCairoDateArabic(displayDate)} (<bdi dir="ltr">{displayDate}</bdi>) — عرض مركّز لجلسات اليوم
             </p>
           )}
         </div>
@@ -1206,7 +1503,7 @@ function CourtModeSection({
 
               <div className="pt-2 flex flex-wrap items-center gap-2.5">
                 <Link
-                  href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent('/agenda?court=1')}`}
+                  href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent(courtReturnUrl)}`}
                   className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-bold diwan-pressable flex-1 sm:flex-none"
                 >
                   <IconGavel className="w-4 h-4" />

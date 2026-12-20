@@ -85,16 +85,26 @@ export interface SavePartyResult {
   currentVersion?: number;
 }
 
+export type PartyRoleFilter = 'CLIENT' | 'OPPONENT';
+
+export type MatterScopedPartyRole = 'CLIENT' | 'OPPONENT' | 'OTHER';
+
 export interface SearchPartiesParams {
   query?: string;
   kind?: PartyKind;
+  role?: PartyRoleFilter;
   includeArchived?: boolean;
   page?: number;
   limit?: number;
 }
 
+export interface SearchPartyListItemDTO
+  extends Pick<PartySummaryDTO, 'id' | 'kind' | 'name' | 'primaryPhone' | 'createdAt' | 'identityMask'> {
+  matterRoles?: MatterScopedPartyRole[];
+}
+
 export interface SearchPartiesResult {
-  parties: Pick<PartySummaryDTO, 'id' | 'kind' | 'name' | 'primaryPhone' | 'createdAt' | 'identityMask'>[];
+  parties: SearchPartyListItemDTO[];
   totalCount: number;
   page: number;
   totalPages: number;

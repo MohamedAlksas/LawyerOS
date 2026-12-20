@@ -111,7 +111,7 @@ export function AppHeader({
         {
           id: 'result',
           label: 'نتيجة جلسة',
-          href: '/today',
+          href: `/matters/${activeMatter.matterId}?tab=hearings&recordResult=1`,
           icon: <IconGavel className="w-5 h-5 shrink-0 text-[#15594B]" />,
         },
         {

@@ -315,10 +315,10 @@
 
 @keyframes diwanProgressTrace {
   from {
-    transform: scaleX(0.32);
+    transform: scaleX(0);
   }
   to {
-    transform: scaleX(1);
+    transform: scaleX(var(--diwan-progress-scale, 0));
   }
 }
 
@@ -399,7 +399,7 @@
   }
 
   .diwan-progress-fill[data-animate="true"] {
-    animation: diwanProgressTrace 340ms var(--ease) both;
+    animation: diwanProgressTrace 340ms var(--ease) backwards;
   }
 }
 

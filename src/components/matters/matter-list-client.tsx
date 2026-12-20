@@ -2,7 +2,11 @@
 
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import Link from 'next/link';
-import { searchMattersAction, searchMatterClientsAction } from '@/modules/matters/matter-actions';
+import {
+  getPinnedMattersAction,
+  searchMattersAction,
+  searchMatterClientsAction,
+} from '@/modules/matters/matter-actions';
 import {
   bindSearchSession,
   clearSearchSessionStore,
@@ -37,6 +41,7 @@ interface MatterListClientProps {
   initialCourtId?: string;
   initialIncompleteData?: boolean;
   initialIncludeArchived?: boolean;
+  initialIntent?: 'hearing';
   initialError?: string;
   courts?: { id: string; name: string }[];
   clients?: { id: string; name: string }[];
@@ -61,6 +66,7 @@ export function MatterListClient({
   initialCourtId,
   initialIncompleteData = false,
   initialIncludeArchived = false,
+  initialIntent,
   initialError,
   courts = [],
   clients = [],
@@ -91,6 +97,11 @@ export function MatterListClient({
   const [totalPages, setTotalPages] = useState(initialTotalPages);
   const [matters, setMatters] = useState(initialMatters);
   const [totalCount, setTotalCount] = useState(initialTotal);
+  const [pinnedResolved, setPinnedResolved] = useState<MatterListItemDTO[]>([]);
+  const [pinnedLoading, setPinnedLoading] = useState(false);
+  const [pinnedError, setPinnedError] = useState<string | null>(null);
+  const [pinnedPage, setPinnedPage] = useState(1);
+  const pinnedSeqRef = useRef(0);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const [prevInitialProps, setPrevInitialProps] = useState({
@@ -220,6 +231,9 @@ export function MatterListClient({
     setClientsList([]);
     setClientPickerQuery('');
     setMatters([]);
+    setPinnedResolved([]);
+    setPinnedError(null);
+    setPinnedLoading(false);
     setTotalCount(0);
     setTotalPages(1);
     setIsLoading(false);
@@ -426,9 +440,115 @@ export function MatterListClient({
     void fetchMatters('', { ...matterSearchFilters(() => undefined), limit: view.limit });
   };
 
-  const handlePageChange = (page: number) => {
-    void fetchMatters(appliedQueryRef.current, { ...view, page }, selectedClient);
+  const fetchPinnedMatters = useCallback(async () => {
+    const ids = Array.from(pinnedMatterIds);
+    const seq = ++pinnedSeqRef.current;
+    if (ids.length === 0) {
+      setPinnedResolved([]);
+      setPinnedError(null);
+      setPinnedLoading(false);
+      return;
+    }
+    setPinnedLoading(true);
+    setPinnedError(null);
+    try {
+      const res = await getPinnedMattersAction(ids);
+      if (seq !== pinnedSeqRef.current) return;
+      if (!res.success) {
+        if (isAuthRecoveryCode(res.code) || res.code === 'FORBIDDEN') {
+          hidePrivateResults();
+          return;
+        }
+        setPinnedError(res.error || 'تعذر تحميل الملفات المثبّتة من الخادم.');
+        return;
+      }
+      setPinnedResolved(res.data);
+    } catch {
+      if (seq !== pinnedSeqRef.current) return;
+      setPinnedError('حدث خطأ في الاتصال أثناء تحميل الملفات المثبّتة.');
+    } finally {
+      if (seq === pinnedSeqRef.current) {
+        setPinnedLoading(false);
+      }
+    }
+  }, [pinnedMatterIds, hidePrivateResults]);
+
+  useEffect(() => {
+    if (quickTab !== 'pinned') return;
+    const ids = Array.from(pinnedMatterIds);
+    const seq = ++pinnedSeqRef.current;
+    let active = true;
+    void (async () => {
+      if (ids.length === 0) {
+        if (!active || seq !== pinnedSeqRef.current) return;
+        setPinnedResolved([]);
+        setPinnedError(null);
+        setPinnedLoading(false);
+        return;
+      }
+      setPinnedError(null);
+      setPinnedLoading(true);
+      try {
+        const res = await getPinnedMattersAction(ids);
+        if (!active || seq !== pinnedSeqRef.current) return;
+        if (!res.success) {
+          if (isAuthRecoveryCode(res.code) || res.code === 'FORBIDDEN') {
+            hidePrivateResults();
+            return;
+          }
+          setPinnedError(res.error || 'تعذر تحميل الملفات المثبّتة من الخادم.');
+          return;
+        }
+        setPinnedResolved(res.data);
+      } catch {
+        if (!active || seq !== pinnedSeqRef.current) return;
+        setPinnedError('حدث خطأ في الاتصال أثناء تحميل الملفات المثبّتة.');
+      } finally {
+        if (active && seq === pinnedSeqRef.current) {
+          setPinnedLoading(false);
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [quickTab, pinnedMatterIds, hidePrivateResults]);
+
+  const handlePageChange = (nextPage: number) => {
+    if (quickTab === 'pinned') {
+      setPinnedPage(nextPage);
+      return;
+    }
+    void fetchMatters(appliedQueryRef.current, { ...view, page: nextPage }, selectedClient);
   };
+
+  const filteredPinnedMatters = pinnedResolved.filter((m) => {
+    if (!pinnedMatterIds.has(m.id)) return false;
+    const isArchived = m.status === 'ARCHIVED' || Boolean(m.archivedAt);
+    if (!includeArchived && selectedStatus !== 'ARCHIVED' && isArchived) return false;
+    if (selectedKind && m.kind !== selectedKind) return false;
+    if (selectedStatus && m.status !== selectedStatus) return false;
+    if (incompleteData && m.paperLocationName) return false;
+    const q = appliedQuery.trim().toLowerCase();
+    if (q) {
+      const match =
+        m.title.toLowerCase().includes(q) ||
+        m.fileCode.toLowerCase().includes(q) ||
+        (m.primaryClientName ?? '').toLowerCase().includes(q);
+      if (!match) return false;
+    }
+    return true;
+  });
+  const pinnedTotalPages = Math.max(1, Math.ceil(filteredPinnedMatters.length / view.limit));
+  const safePinnedPage = Math.min(pinnedPage, pinnedTotalPages);
+  const displayedMatters =
+    quickTab === 'pinned'
+      ? filteredPinnedMatters.slice((safePinnedPage - 1) * view.limit, safePinnedPage * view.limit)
+      : matters;
+  const effectiveIsLoading = quickTab === 'pinned' ? pinnedLoading : isLoading;
+  const effectiveError = quickTab === 'pinned' ? pinnedError : error;
+  const effectivePage = quickTab === 'pinned' ? safePinnedPage : page;
+  const effectiveTotalPages = quickTab === 'pinned' ? pinnedTotalPages : totalPages;
 
   const hasActiveFilters = Boolean(
     query.trim() ||
@@ -461,6 +581,25 @@ export function MatterListClient({
           <span>فتح ملف جديد</span>
         </Link>
       </div>
+
+      {/* Hearing Scheduling Intent Banner (R04) */}
+      {initialIntent === 'hearing' && (
+        <div
+          role="status"
+          data-testid="matters-hearing-intent-banner"
+          className="rounded-[12px] border border-[#15594B]/30 bg-[#E9F3ED] px-4 py-3 text-sm text-[#162E2A] flex flex-wrap items-center justify-between gap-2"
+        >
+          <p className="font-semibold">
+            اختر ملف القضية المطلوب ثم اضغط «جدولة جلسة» لفتح نافذة جدولة الجلسة مباشرة داخل الملف.
+          </p>
+          <Link
+            href="/matters"
+            className="text-xs font-bold text-[#15594B] hover:underline min-h-[44px] inline-flex items-center"
+          >
+            إخفاء التوجيه
+          </Link>
+        </div>
+      )}
 
       {/* Diwan 2.0 Quick View Tabs */}
       <div className="flex items-center gap-1 min-[1031px]:gap-2.5 border-b border-[#D6DFD8] overflow-x-auto print:hidden" role="tablist" aria-label="عرض سريع لملفات القضايا">
@@ -925,21 +1064,25 @@ export function MatterListClient({
       </div>
 
       {/* Content Area */}
-      {isLoading ? (
-        <LoadingIndicator label="جارٍ تحميل ملفات القضايا..." />
-      ) : error ? (
+      {quickTab === 'recent' ? null : effectiveIsLoading ? (
+        <LoadingIndicator label={quickTab === 'pinned' ? 'جارٍ تحميل الملفات المثبّتة...' : 'جارٍ تحميل ملفات القضايا...'} />
+      ) : effectiveError ? (
         <ErrorContainer
           title="تعذر تحميل ملفات القضايا"
-          message={error}
+          message={effectiveError}
           onRetry={() => {
+            if (quickTab === 'pinned') {
+              void fetchPinnedMatters();
+              return;
+            }
             appliedQueryRef.current = query;
             setAppliedQuery(query);
             return fetchMatters(query, view, selectedClient);
           }}
           headingLevel="h2"
         />
-      ) : matters.length === 0 ? (
-        hasActiveFilters ? (
+      ) : displayedMatters.length === 0 ? (
+        quickTab === 'pinned' && pinnedMatterIds.size === 0 ? null : hasActiveFilters ? (
           <EmptyStateContainer
             testId="empty-search-container"
             icon=""
@@ -993,7 +1136,7 @@ export function MatterListClient({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E8EDE8]">
-                  {(quickTab === 'pinned' ? matters.filter((m) => pinnedMatterIds.has(m.id)) : matters).map((matter) => {
+                  {displayedMatters.map((matter) => {
                     const primaryClient = matter.primaryClientName;
                     const otherClientCount = Math.max(0, matter.clientCount - 1);
                     const isPinned = pinnedMatterIds.has(matter.id);
@@ -1113,13 +1256,24 @@ export function MatterListClient({
                           {formatCairoDateOnly(matter.openingDate)}
                         </td>
                         <td className="px-4 py-3 text-center">
-                          <Link
-                            href={`/matters/${matter.id}`}
-                            data-testid={`view-matter-${matter.id}`}
-                            className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-semibold text-[#15594B] hover:bg-[#E8F2ED] rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px]"
-                          >
-                            عرض الملف
-                          </Link>
+                          <div className="inline-flex flex-wrap items-center justify-center gap-1.5">
+                            {matter.status !== 'ARCHIVED' && !matter.archivedAt && (
+                              <Link
+                                href={`/matters/${matter.id}?tab=hearings&create=1`}
+                                data-testid={`schedule-hearing-matter-${matter.id}`}
+                                className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-semibold text-white bg-[#15594B] hover:bg-[#0D473B] rounded-[9px] transition-colors min-h-[44px] whitespace-nowrap"
+                              >
+                                جدولة جلسة
+                              </Link>
+                            )}
+                            <Link
+                              href={`/matters/${matter.id}`}
+                              data-testid={`view-matter-${matter.id}`}
+                              className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-semibold text-[#15594B] hover:bg-[#E8F2ED] rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px] whitespace-nowrap"
+                            >
+                              عرض الملف
+                            </Link>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -1232,10 +1386,19 @@ export function MatterListClient({
                     </div>
                   </div>
 
-                  <div className="pt-2">
+                  <div className="pt-2 flex flex-wrap gap-2">
+                    {matter.status !== 'ARCHIVED' && !matter.archivedAt && (
+                      <Link
+                        href={`/matters/${matter.id}?tab=hearings&create=1`}
+                        data-testid={`mobile-schedule-hearing-matter-${matter.id}`}
+                        className="flex-1 min-w-[120px] flex items-center justify-center px-4 py-2 bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
+                      >
+                        جدولة جلسة
+                      </Link>
+                    )}
                     <Link
                       href={`/matters/${matter.id}`}
-                      className="w-full flex items-center justify-center px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#E1E5DF] min-h-[44px]"
+                      className="flex-1 min-w-[120px] flex items-center justify-center px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#E1E5DF] min-h-[44px]"
                     >
                       عرض ملف القضية الكامل
                     </Link>
@@ -1246,7 +1409,7 @@ export function MatterListClient({
           </div>
 
           {/* Pagination Controls */}
-          {totalPages > 1 && (
+          {effectiveTotalPages > 1 && (
             <div
               data-testid="pagination-controls"
               className="flex items-center justify-between bg-white px-4 py-3 rounded-[9px] border border-[#E1E5DF] text-sm"
@@ -1254,23 +1417,23 @@ export function MatterListClient({
               <button
                 type="button"
                 data-testid="prev-page-button"
-                onClick={() => handlePageChange(page - 1)}
-                disabled={page <= 1}
+                onClick={() => handlePageChange(effectivePage - 1)}
+                disabled={effectivePage <= 1}
                 className="px-3 py-1.5 text-xs font-medium rounded-[9px] border border-[#E1E5DF] text-[#182E2A] hover:bg-[#E8F2ED] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px]"
               >
                 السابق
               </button>
 
               <span className="text-xs text-[#586B65]">
-                صفحة <span className="font-bold text-[#182E2A]">{page}</span> من{' '}
-                <span className="font-bold text-[#182E2A]">{totalPages}</span>
+                صفحة <span className="font-bold text-[#182E2A]">{effectivePage}</span> من{' '}
+                <span className="font-bold text-[#182E2A]">{effectiveTotalPages}</span>
               </span>
 
               <button
                 type="button"
                 data-testid="next-page-button"
-                onClick={() => handlePageChange(page + 1)}
-                disabled={page >= totalPages}
+                onClick={() => handlePageChange(effectivePage + 1)}
+                disabled={effectivePage >= effectiveTotalPages}
                 className="px-3 py-1.5 text-xs font-medium rounded-[9px] border border-[#E1E5DF] text-[#182E2A] hover:bg-[#E8F2ED] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px]"
               >
                 التالي

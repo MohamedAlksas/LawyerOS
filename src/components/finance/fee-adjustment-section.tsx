@@ -11,10 +11,10 @@ import type {
 } from '@/modules/finance/finance-types';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import {
-  formatEgpPiastres,
   parseEgpToPiastres,
   piastresToEgpDecimalString,
 } from '@/lib/egp-money';
+import { EgpAmount, useMaskedMoney } from './finance-ui-helpers';
 import {
   isAuthErrorResponse,
   isUncertainMutationOutcome,
@@ -26,15 +26,6 @@ function createClientIdempotencyKey(): string {
     return crypto.randomUUID();
   }
   return `adj-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function EgpReadOnly({ piastres }: { piastres: string }) {
-  return (
-    <>
-      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi>{' '}
-      <span>ج.م.</span>
-    </>
-  );
 }
 
 export interface FeeAdjustmentSectionProps {
@@ -57,6 +48,7 @@ export function FeeAdjustmentSection({
   onPendingChange,
 }: FeeAdjustmentSectionProps) {
   const SectionHeading = headingLevel;
+  const { formatMoney } = useMaskedMoney();
   const [adjustmentType, setAdjustmentType] = useState<'FEE_REDUCTION' | 'RECLASSIFY_FEE_TO_ADVANCE'>(
     'FEE_REDUCTION'
   );
@@ -310,7 +302,7 @@ export function FeeAdjustmentSection({
       }
       if (parsedAmountPiastres > BigInt(selectedReductionTarget.remainingPiastres)) {
         setErrorMessage(
-          `مبلغ التخفيض يتجاوز الرصيد المتبقي على البند (${formatEgpPiastres(selectedReductionTarget.remainingPiastres)}).`
+          `مبلغ التخفيض يتجاوز الرصيد المتبقي على البند (${formatMoney(selectedReductionTarget.remainingPiastres)}).`
         );
         return;
       }
@@ -337,7 +329,7 @@ export function FeeAdjustmentSection({
     }
     if (parsedAmountPiastres > BigInt(selectedFeeLine.availablePiastres)) {
       setErrorMessage(
-        `مبلغ إعادة التصنيف يتجاوز المتاح في البند المحدد (${formatEgpPiastres(selectedFeeLine.availablePiastres)}).`
+        `مبلغ إعادة التصنيف يتجاوز المتاح في البند المحدد (${formatMoney(selectedFeeLine.availablePiastres)}).`
       );
       return;
     }
@@ -486,7 +478,7 @@ export function FeeAdjustmentSection({
                 >
                   {reducibleTargets.map((t) => (
                     <option key={t.key} value={t.key}>
-                      {t.description} — المتبقي: {formatEgpPiastres(t.remainingPiastres)}
+                      {t.description} — المتبقي: {formatMoney(t.remainingPiastres)}
                     </option>
                   ))}
                 </select>
@@ -555,7 +547,7 @@ export function FeeAdjustmentSection({
                     <option key={item.key} value={item.key}>
                       {item.tx.receiptNumber ? `${item.tx.receiptNumber} — ` : ''}
                       {item.clientName ? `${item.clientName} — ` : ''}
-                      {item.tx.description} (المتاح: {formatEgpPiastres(item.availablePiastres)})
+                      {item.tx.description} (المتاح: {formatMoney(item.availablePiastres)})
                     </option>
                   ))}
                 </select>
@@ -648,8 +640,7 @@ export function FeeAdjustmentSection({
                 <IconWarning className="w-4 h-4 shrink-0 text-[#15594B]" />
                 <span>
                   معاينة الأثر الدفتري (قيد غير نقدي — أثر النقدية ={' '}
-                  <bdi dir="ltr">{formatEgpPiastres('0', { includeCurrency: false })}</bdi>{' '}
-                  <span>ج.م.</span>)
+                  <EgpAmount piastres="0" />)
                 </span>
               </p>
               {parsedAmountPiastres !== null ? (
@@ -657,7 +648,7 @@ export function FeeAdjustmentSection({
                   <p className="text-[#586B65]">
                     سيتم تخفيض الأتعاب المستحقة بمقدار{' '}
                     <strong className="text-[#182E2A]">
-                      <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
+                      <EgpAmount piastres={parsedAmountPiastres.toString()} />
                     </strong>{' '}
                     مع بقاء إجمالي النقدية المحصلة دون أي تغيير.
                   </p>
@@ -665,7 +656,7 @@ export function FeeAdjustmentSection({
                   <p className="text-[#586B65]">
                     سيتم نقل{' '}
                     <strong className="text-[#182E2A]">
-                      <EgpReadOnly piastres={parsedAmountPiastres.toString()} />
+                      <EgpAmount piastres={parsedAmountPiastres.toString()} />
                     </strong>{' '}
                     من تحصيلات الأتعاب إلى رصيد الدفعة المقدمة وإعادة فتح مديونية الأتعاب بنفس المبلغ مع بقاء إجمالي النقدية دون تغيير.
                   </p>

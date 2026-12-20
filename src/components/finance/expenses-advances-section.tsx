@@ -4,7 +4,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ConfirmModal } from '@/components/confirm-modal';
 import { GuardedLink } from '@/components/navigation-guard';
-import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
+import { parseEgpToPiastres } from '@/lib/egp-money';
+import { EgpAmount } from './finance-ui-helpers';
 import type {
   ExpenseCategory,
   ExpenseDTO,
@@ -35,14 +36,6 @@ const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   WALLET: 'محفظة إلكترونية',
   OTHER: 'وسيلة أخرى',
 };
-
-function EgpAmount({ piastres, className = '' }: { piastres: string | bigint; className?: string }) {
-  return (
-    <span className={`whitespace-nowrap ${className}`}>
-      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi> <span>ج.م.</span>
-    </span>
-  );
-}
 
 function tryParseEgpSafe(raw: string): bigint | null {
   try {

@@ -209,6 +209,17 @@ export interface HomeTaskItemDTO {
   version: number;
 }
 
+export interface HomePrintTasksPageDTO {
+  cairoDate: string;
+  items: HomeTaskItemDTO[];
+  total: number;
+  completedCount: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  hasMore: boolean;
+}
+
 export interface HomeActiveMatterDTO {
   id: string;
   fileCode: string;

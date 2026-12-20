@@ -39,6 +39,7 @@ import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date
 import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import {
   AccessibleDialog,
   AccessibleDialogDescription,
@@ -70,6 +71,8 @@ interface DeadlinesViewProps {
   lockedMatterProceedings?: Array<{ id: string; label: string; courtId: string; courtName: string }>;
   isReadOnly?: boolean;
   initialCreateOpen?: boolean;
+  initialMatterId?: string;
+  initialReturnTo?: string;
   onDataChanged?: () => void;
 }
 
@@ -169,15 +172,26 @@ function DeadlinesCreateParamSync({
 }: {
   lockedMatterId?: string;
   isReadOnly: boolean;
-  onCreateParamChange: (wantsCreate: boolean, hasReviewParam: boolean) => void;
+  onCreateParamChange: (
+    wantsCreate: boolean,
+    hasReviewParam: boolean,
+    requestedMatterId?: string,
+    requestedReturnTo?: string
+  ) => void;
 }) {
   const searchParams = useSearchParams();
   const wantsCreate = !lockedMatterId && !isReadOnly && searchParams.get('create') === '1';
   const hasReviewParam = Boolean(searchParams.get('review'));
+  const rawMatterId = !lockedMatterId ? searchParams.get('matterId')?.trim() || '' : '';
+  const requestedMatterId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawMatterId)
+    ? rawMatterId
+    : undefined;
+  const rawReturnTo = !lockedMatterId ? searchParams.get('returnTo') : null;
+  const requestedReturnTo = rawReturnTo ? sanitizeReturnTo(rawReturnTo, '/deadlines') : undefined;
 
   useEffect(() => {
-    onCreateParamChange(wantsCreate, hasReviewParam);
-  }, [wantsCreate, hasReviewParam, onCreateParamChange]);
+    onCreateParamChange(wantsCreate, hasReviewParam, requestedMatterId, requestedReturnTo);
+  }, [wantsCreate, hasReviewParam, requestedMatterId, requestedReturnTo, onCreateParamChange]);
 
   return null;
 }
@@ -200,6 +214,8 @@ export function DeadlinesView({
   lockedMatterProceedings,
   isReadOnly = false,
   initialCreateOpen = false,
+  initialMatterId,
+  initialReturnTo,
   onDataChanged,
 }: DeadlinesViewProps) {
   const router = useRouter();
@@ -336,13 +352,44 @@ export function DeadlinesView({
       ? restoredDraftOp.updatePayload.title ?? initialDraftTarget?.title ?? ''
       : initialEditableDraft?.title ?? initialDraftTarget?.title ?? ''
   );
+  const initialPreselectedMatterId =
+    !lockedMatterId &&
+    !isReadOnly &&
+    !initialReviewDeadlineId &&
+    initialCreateOpen &&
+    initialMatterId &&
+    selectableMatters.some((m) => m.id === initialMatterId)
+      ? initialMatterId
+      : '';
+  const [requestedMatterId, setRequestedMatterId] = useState<string | undefined>(
+    !lockedMatterId && !isReadOnly && !initialReviewDeadlineId && initialCreateOpen
+      ? initialMatterId
+      : undefined
+  );
+  const [createReturnTo, setCreateReturnTo] = useState<string | undefined>(
+    !lockedMatterId && !isReadOnly && !initialReviewDeadlineId && initialCreateOpen
+      ? initialReturnTo
+      : undefined
+  );
+  const [matterDraftConflictId, setMatterDraftConflictId] = useState<string | null>(() => {
+    if (
+      initialPreselectedMatterId &&
+      initialEditableDraft &&
+      !initialReviewTarget &&
+      initialEditableDraft.matterId &&
+      initialEditableDraft.matterId !== initialPreselectedMatterId
+    ) {
+      return initialPreselectedMatterId;
+    }
+    return null;
+  });
   const [matterId, setMatterId] = useState(
     lockedMatterId ??
       (restoredDraftOp?.kind === 'createDraft'
         ? restoredDraftOp.payload.matterId
         : restoredDraftOp?.kind === 'createAndConfirm'
         ? restoredDraftOp.createPayload.matterId
-        : initialEditableDraft?.matterId ?? initialDraftTarget?.matterId) ??
+        : initialEditableDraft?.matterId || initialDraftTarget?.matterId || initialPreselectedMatterId) ??
       ''
   );
   const [proceedingId, setProceedingId] = useState(
@@ -1242,13 +1289,42 @@ export function DeadlinesView({
   });
 
   const handleCreateParamChange = useCallback(
-    (wantsCreate: boolean, hasReviewParam: boolean) => {
+    (
+      wantsCreate: boolean,
+      hasReviewParam: boolean,
+      nextRequestedMatterId?: string,
+      nextRequestedReturnTo?: string
+    ) => {
       const prevWantsCreate = prevWantsCreateRef.current;
       prevWantsCreateRef.current = wantsCreate;
       if (wantsCreate) {
         pendingCreateUrlClearRef.current = false;
+        setCreateReturnTo(nextRequestedReturnTo);
+        if (nextRequestedMatterId) {
+          setRequestedMatterId(nextRequestedMatterId);
+        }
         if (!prevWantsCreate && !hasReviewParam && !editingDeadline && !isDraftModalOpen) {
           openNewDeadlineModalRef.current({ restoreEditable: true });
+        }
+        if (nextRequestedMatterId && selectableMatters.some((m) => m.id === nextRequestedMatterId) && !editingDeadline) {
+          const pending = pendingDraftOpRef.current;
+          const pendingMatterId =
+            pending?.kind === 'createDraft'
+              ? pending.payload.matterId
+              : pending?.kind === 'createAndConfirm'
+                ? pending.createPayload.matterId
+                : null;
+          if (pendingMatterId && pendingMatterId !== nextRequestedMatterId) {
+            setMatterDraftConflictId(nextRequestedMatterId);
+          } else {
+            const restored = editableCreateDraft.read();
+            if (restored?.matterId && restored.matterId !== nextRequestedMatterId) {
+              setMatterDraftConflictId(nextRequestedMatterId);
+            } else if (!pendingMatterId) {
+              setMatterDraftConflictId(null);
+              setMatterId((prev) => (prev ? prev : nextRequestedMatterId));
+            }
+          }
         }
         return;
       }
@@ -1271,10 +1347,16 @@ export function DeadlinesView({
     },
     [
       editingDeadline,
+      editableCreateDraft,
       isDraftModalOpen,
       isSubmittingDraftModal,
       isFrozenDraftRetry,
+      selectableMatters,
+      setCreateReturnTo,
       setIsDraftModalOpen,
+      setMatterDraftConflictId,
+      setMatterId,
+      setRequestedMatterId,
     ]
   );
 
@@ -2976,6 +3058,77 @@ export function DeadlinesView({
                   </a>
                 </div>
               )}
+
+              {!editingDeadline && matterDraftConflictId && (
+                <div
+                  role="alert"
+                  data-testid="deadline-matter-draft-conflict-banner"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2"
+                >
+                  <p className="font-bold">
+                    توجد مسودة موعد سابقة مرتبطة بملف آخر. تم الاحتفاظ بالمسودة دون استبدالها تلقائياً.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      data-testid="deadline-keep-previous-draft-btn"
+                      onClick={() => setMatterDraftConflictId(null)}
+                      className="px-3 py-1.5 bg-white border border-amber-400 text-[#805C24] text-xs font-bold rounded-[9px] min-h-[44px]"
+                    >
+                      الاحتفاظ بالمسودة السابقة
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="deadline-switch-requested-matter-btn"
+                      onClick={() => {
+                        editableCreateDraft.clear();
+                        pendingDraftOpRef.current = undefined;
+                        draftModalDraft.clear();
+                        setIsFrozenDraftRetry(false);
+                        setFrozenDraftKind(null);
+                        setDraftSessionExpired(false);
+                        setDraftFormError(null);
+                        setTitle('');
+                        setMatterId(matterDraftConflictId);
+                        setProceedingId('');
+                        setDueDate('');
+                        setDueTime('');
+                        setSource('');
+                        setBasisNotes('');
+                        setSourceDocumentId('');
+                        setLawyerReviewed(false);
+                        setMatterDraftConflictId(null);
+                      }}
+                      className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
+                    >
+                      التبديل للملف المطلوب
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {!editingDeadline &&
+                !lockedMatterId &&
+                requestedMatterId &&
+                !selectableMatters.some((m) => m.id === requestedMatterId) && (
+                  <div
+                    role="alert"
+                    data-testid="deadline-matter-unavailable-banner"
+                    className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2"
+                  >
+                    <p className="font-bold">
+                      ملف القضية المطلوب غير متاح أو مؤرشف ولا يمكن تسجيل موعد قانوني مرتبط به حالياً.
+                    </p>
+                    {createReturnTo && createReturnTo !== '/deadlines' && (
+                      <Link
+                        href={sanitizeReturnTo(createReturnTo, '/deadlines')}
+                        className="inline-flex items-center px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
+                      >
+                        العودة للمصدر
+                      </Link>
+                    )}
+                  </div>
+                )}
 
               {(hasStaleReviewConflict || draftConflictError) && (
                 <div

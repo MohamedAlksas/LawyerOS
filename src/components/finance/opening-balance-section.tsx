@@ -8,7 +8,8 @@ import type {
   SelectableFinanceMatterDTO,
 } from '@/modules/finance/finance-types';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
-import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
+import { parseEgpToPiastres } from '@/lib/egp-money';
+import { EgpAmount, useMaskedMoney } from './finance-ui-helpers';
 import {
   isAuthErrorResponse,
   isUncertainMutationOutcome,
@@ -46,6 +47,7 @@ export function OpeningBalanceSection({
   onPendingChange,
 }: OpeningBalanceSectionProps) {
   const SectionHeading = headingLevel;
+  const { formatMoney } = useMaskedMoney();
   const effectiveDefaultMatterId = lockedMatterId ?? defaultMatterId;
   const initialMatter = useMemo(
     () =>
@@ -198,7 +200,7 @@ export function OpeningBalanceSection({
       setDescription('');
       setOwnerReviewConfirmed(false);
       setSuccessMessage(
-        `تم تسجيل الرصيد الافتتاحي المراجع (${formatEgpPiastres(result.transaction.totalAmountPiastres)}) بدون أي تحصيل نقدي جديد.`
+        `تم تسجيل الرصيد الافتتاحي المراجع (${formatMoney(result.transaction.totalAmountPiastres)}) بدون أي تحصيل نقدي جديد.`
       );
       onDirtyChange?.(false);
       onPendingChange?.(false);
@@ -563,8 +565,7 @@ export function OpeningBalanceSection({
           const renderPreviewAmount = (pv: { valid: true; piastres: bigint } | { valid: false }) =>
             pv.valid ? (
               <strong className="text-[#182E2A]">
-                <bdi dir="ltr">{formatEgpPiastres(pv.piastres, { includeCurrency: false })}</bdi>{' '}
-                <span>ج.م.</span>
+                <EgpAmount piastres={pv.piastres} />
               </strong>
             ) : (
               <strong className="text-[#A4262C]">قيمة غير صالحة</strong>
@@ -595,7 +596,7 @@ export function OpeningBalanceSection({
               <p>
                 النقدية الجديدة المحصّلة:{' '}
                 <strong className="text-[#182E2A]">
-                  <bdi dir="ltr">0</bdi> <span>ج.م.</span>
+                  <EgpAmount piastres="0" />
                 </strong>{' '}
                 (قيد انتقال مراجَع فقط بدون تحصيل نقدي).
               </p>

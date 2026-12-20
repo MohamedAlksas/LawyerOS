@@ -13,10 +13,10 @@ import type {
 } from '@/modules/finance/finance-types';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import {
-  formatEgpPiastres,
   parseEgpToPiastres,
   piastresToEgpDecimalString,
 } from '@/lib/egp-money';
+import { EgpAmount, useMaskedMoney } from './finance-ui-helpers';
 import {
   isAuthErrorResponse,
   isUncertainMutationOutcome,
@@ -95,6 +95,7 @@ export function MixedReceiptSection({
   onPendingChange,
 }: MixedReceiptSectionProps) {
   const SectionHeading = headingLevel;
+  const { formatMoney } = useMaskedMoney();
   const effectiveDefaultMatterId = lockedMatterId ?? defaultMatterId;
   const initialMatter = useMemo(
     () =>
@@ -376,7 +377,7 @@ export function MixedReceiptSection({
         },
       ]);
       setSuccessMessage(
-        `تم ترحيل الإيصال المجمع رقم ${result.receipt.receiptNumber} بنجاح بقيمة ${formatEgpPiastres(result.transaction.totalAmountPiastres)}.`
+        `تم ترحيل الإيصال المجمع رقم ${result.receipt.receiptNumber} بنجاح بقيمة ${formatMoney(result.transaction.totalAmountPiastres)}.`
       );
       onDirtyChange?.(false);
       onPendingChange?.(false);
@@ -582,7 +583,7 @@ export function MixedReceiptSection({
         const charge = mergedOpenCharges.find((c) => c.id === row.feeChargeId);
         if (charge && rowPiastres > BigInt(charge.remainingPiastres)) {
           setErrorMessage(
-            `المبلغ المخصص لقسط الأتعاب يتجاوز المتبقي (${formatEgpPiastres(charge.remainingPiastres)}).`
+            `المبلغ المخصص لقسط الأتعاب يتجاوز المتبقي (${formatMoney(charge.remainingPiastres)}).`
           );
           return;
         }
@@ -607,7 +608,7 @@ export function MixedReceiptSection({
         const exp = mergedOpenExpenses.find((x) => x.id === row.expenseId);
         if (exp && rowPiastres > BigInt(exp.remainingPiastres)) {
           setErrorMessage(
-            `المبلغ المخصص للمصروف يتجاوز المتبقي (${formatEgpPiastres(exp.remainingPiastres)}).`
+            `المبلغ المخصص للمصروف يتجاوز المتبقي (${formatMoney(exp.remainingPiastres)}).`
           );
           return;
         }
@@ -635,7 +636,7 @@ export function MixedReceiptSection({
         const opening = mergedOpeningLines.find((l) => l.lineId === row.receivableLineId);
         if (opening && rowPiastres > BigInt(opening.remainingPiastres)) {
           setErrorMessage(
-            `المبلغ المخصص للرصيد الافتتاحي يتجاوز المتبقي (${formatEgpPiastres(opening.remainingPiastres)}).`
+            `المبلغ المخصص للرصيد الافتتاحي يتجاوز المتبقي (${formatMoney(opening.remainingPiastres)}).`
           );
           return;
         }
@@ -664,7 +665,7 @@ export function MixedReceiptSection({
 
     if (sum !== totalPiastres) {
       setErrorMessage(
-        `مجموع التوزيعات (${formatEgpPiastres(sum)}) لا يطابق إجمالي المبلغ المدفوع (${formatEgpPiastres(totalPiastres)}).`
+        `مجموع التوزيعات (${formatMoney(sum)}) لا يطابق إجمالي المبلغ المدفوع (${formatMoney(totalPiastres)}).`
       );
       return;
     }
@@ -1122,7 +1123,7 @@ export function MixedReceiptSection({
                       <option value="">اختر قسط الأتعاب...</option>
                       {matterCharges.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.description} — المتبقي {formatEgpPiastres(c.remainingPiastres)}
+                          {c.description} — المتبقي {formatMoney(c.remainingPiastres)}
                         </option>
                       ))}
                     </select>
@@ -1157,7 +1158,7 @@ export function MixedReceiptSection({
                       <option value="">اختر المصروف...</option>
                       {matterExpenses.map((exp) => (
                         <option key={exp.id} value={exp.id}>
-                          {exp.description} — المتبقي {formatEgpPiastres(exp.remainingPiastres)}
+                          {exp.description} — المتبقي {formatMoney(exp.remainingPiastres)}
                         </option>
                       ))}
                     </select>
@@ -1201,7 +1202,7 @@ export function MixedReceiptSection({
                       ).map((l) => (
                         <option key={l.lineId} value={l.lineId}>
                           {l.description} ({l.sourceReference}) — المتبقي{' '}
-                          {formatEgpPiastres(l.remainingPiastres)}
+                          {formatMoney(l.remainingPiastres)}
                         </option>
                       ))}
                     </select>
@@ -1222,12 +1223,7 @@ export function MixedReceiptSection({
                 إجمالي المدفوع:{' '}
                 <strong className="text-[#182E2A]">
                   {totalEnteredPiastres !== null ? (
-                    <>
-                      <bdi dir="ltr">
-                        {formatEgpPiastres(totalEnteredPiastres, { includeCurrency: false })}
-                      </bdi>{' '}
-                      <span>ج.م.</span>
-                    </>
+                    <EgpAmount piastres={totalEnteredPiastres} />
                   ) : (
                     '—'
                   )}
@@ -1237,12 +1233,7 @@ export function MixedReceiptSection({
                 مجموع التوزيعات:{' '}
                 <strong className="text-[#182E2A]">
                   {distributionsSumPiastres !== null ? (
-                    <>
-                      <bdi dir="ltr">
-                        {formatEgpPiastres(distributionsSumPiastres, { includeCurrency: false })}
-                      </bdi>{' '}
-                      <span>ج.م.</span>
-                    </>
+                    <EgpAmount piastres={distributionsSumPiastres} />
                   ) : (
                     '—'
                   )}
@@ -1260,12 +1251,7 @@ export function MixedReceiptSection({
                   }
                 >
                   {remainingToAllocate !== null ? (
-                    <>
-                      <bdi dir="ltr">
-                        {formatEgpPiastres(remainingToAllocate, { includeCurrency: false })}
-                      </bdi>{' '}
-                      <span>ج.م.</span>
-                    </>
+                    <EgpAmount piastres={remainingToAllocate} />
                   ) : (
                     '—'
                   )}
@@ -1324,8 +1310,7 @@ export function MixedReceiptSection({
                     <li key={r.rowKey}>
                       {c?.partyName ?? 'موكل'} (<bdi dir="ltr">{m?.fileCode ?? ''}</bdi>) — {kindAr}:{' '}
                       <strong className="text-[#182E2A]">
-                        <bdi dir="ltr">{formatEgpPiastres(pVal, { includeCurrency: false })}</bdi>{' '}
-                        <span>ج.م.</span>
+                        <EgpAmount piastres={pVal} />
                       </strong>
                     </li>
                   );

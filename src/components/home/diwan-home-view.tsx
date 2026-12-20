@@ -3,11 +3,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { completeTaskAction } from '@/modules/productivity/productivity-actions';
+import { getPinnedMattersAction } from '@/modules/matters/matter-actions';
+import type { MatterListItemDTO } from '@/modules/matters/matter-types';
 import type {
   ActionResult,
   AgendaHearingItemDTO,
   HomeActiveMatterDTO,
   HomeOverviewDTO,
+  HomePrintTasksPageDTO,
   HomeTaskItemDTO,
 } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-date';
@@ -130,7 +133,43 @@ export function DiwanHomeView({
   const [justCheckedTaskIds, setJustCheckedTaskIds] = useState<Set<string>>(() => new Set());
   const taskIdempotencyRef = useRef<Map<string, string>>(new Map());
   const refreshAbortRef = useRef<AbortController | null>(null);
+  const refreshSeqRef = useRef(0);
   const healthAbortRef = useRef<AbortController | null>(null);
+  const lastRolloverAttemptDateRef = useRef<string | null>(null);
+
+  // R05: Server-anchored live Cairo clock (skew-safe, advances naturally with elapsed time)
+  const [timeAnchor, setTimeAnchor] = useState<{ serverMs: number; clientAnchorMs: number }>(() => {
+    const parsedServerMs = initialOverview?.generatedAtIso ? Date.parse(initialOverview.generatedAtIso) : NaN;
+    const nowMs = Date.now();
+    return {
+      serverMs: Number.isFinite(parsedServerMs) ? parsedServerMs : nowMs,
+      clientAnchorMs: nowMs,
+    };
+  });
+  const [liveNowMs, setLiveNowMs] = useState<number>(() => Date.now());
+
+  // R06: Full-day print tasks fetch state
+  const [printTasksState, setPrintTasksState] = useState<{
+    status: 'idle' | 'loading' | 'complete' | 'error';
+    cairoDate: string | null;
+    items: HomeTaskItemDTO[];
+    total: number;
+    completedCount: number;
+    error: string | null;
+  }>({
+    status: 'idle',
+    cairoDate: null,
+    items: [],
+    total: 0,
+    completedCount: 0,
+    error: null,
+  });
+  const printAbortRef = useRef<AbortController | null>(null);
+  const printSeqRef = useRef(0);
+
+  // R07: Resolved pinned matters outside recent top-12 slice (actor-scoped in memory only)
+  const [resolvedPinnedMap, setResolvedPinnedMap] = useState<Map<string, MatterListItemDTO>>(() => new Map());
+  const pinnedSeqRef = useRef(0);
 
   const {
     privacyMode,
@@ -171,15 +210,20 @@ export function DiwanHomeView({
     return () => {
       healthAbortRef.current?.abort();
       refreshAbortRef.current?.abort();
+      printAbortRef.current?.abort();
     };
   }, [runHealthProbe]);
 
-  const refreshHome = useCallback(async (opts?: { silent?: boolean }) => {
+  const refreshHome = useCallback(async (opts?: { silent?: boolean; rolloverForDate?: string }) => {
     refreshAbortRef.current?.abort();
     const controller = new AbortController();
     refreshAbortRef.current = controller;
+    const seq = ++refreshSeqRef.current;
     if (!opts?.silent) setIsRefreshing(true);
     setLoadError(null);
+    if (opts?.rolloverForDate) {
+      lastRolloverAttemptDateRef.current = opts.rolloverForDate;
+    }
     try {
       const res = await fetch('/api/home', { cache: 'no-store', signal: controller.signal });
       const body = (await res.json().catch(() => null)) as ActionResult<HomeOverviewDTO> | null;
@@ -189,24 +233,236 @@ export function DiwanHomeView({
       ) {
         window.dispatchEvent(new Event('lawoffice:recheck-session'));
       }
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
       if (!res.ok || !body || !body.success) {
         throw new LocalizedApiError(
           body && !body.success ? body.error : 'تعذر تحميل بيانات الرئيسية من الخادم.'
         );
       }
+      const nextNow = Date.now();
+      const parsedServerMs = body.data.generatedAtIso ? Date.parse(body.data.generatedAtIso) : NaN;
+      setTimeAnchor({
+        serverMs: Number.isFinite(parsedServerMs) ? parsedServerMs : nextNow,
+        clientAnchorMs: nextNow,
+      });
+      setLiveNowMs(nextNow);
       setOverview(body.data);
+      setPrintTasksState((prev) =>
+        prev.cairoDate && prev.cairoDate !== body.data.cairoToday
+          ? { status: 'idle', cairoDate: null, items: [], total: 0, completedCount: 0, error: null }
+          : prev
+      );
       setHealthError(false);
     } catch (err) {
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
       setLoadError(toLocalizedErrorMessage(err, 'تعذر تحميل بيانات الرئيسية. يرجى المحاولة مجدداً.'));
     } finally {
       if (refreshAbortRef.current === controller) {
         refreshAbortRef.current = null;
+      }
+      if (seq === refreshSeqRef.current) {
         setIsRefreshing(false);
       }
     }
   }, []);
+
+  // R05: Compute skew-safe authoritative Cairo clock and schedule minute/midnight/focus updates
+  const authoritativeNowMs = liveNowMs + (timeAnchor.serverMs - timeAnchor.clientAnchorMs);
+  const nowParts = useMemo(() => {
+    return getCairoNowParts(new Date(authoritativeNowMs));
+  }, [authoritativeNowMs]);
+  const liveCairoHour = Math.floor(nowParts.minutes / 60) % 24;
+  const isStaleDate = Boolean(overview && nowParts.date !== overview.cairoToday);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const tick = () => setLiveNowMs(Date.now());
+    const now = Date.now();
+    const msToNextMinute = 60_000 - (now % 60_000) + 120;
+    const minuteTimer = window.setTimeout(tick, Math.min(msToNextMinute, 15_000));
+    const heartbeat = window.setInterval(tick, 15_000);
+    const onFocus = () => tick();
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') tick();
+    };
+    const onPageShow = (e: PageTransitionEvent) => {
+      if (e.persisted) tick();
+    };
+    const onOnline = () => tick();
+
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onPageShow);
+    window.addEventListener('online', onOnline);
+    return () => {
+      window.clearTimeout(minuteTimer);
+      window.clearInterval(heartbeat);
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onPageShow);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [liveNowMs]);
+
+  useEffect(() => {
+    if (!overview) return;
+    if (nowParts.date === overview.cairoToday) {
+      lastRolloverAttemptDateRef.current = null;
+      return;
+    }
+    if (lastRolloverAttemptDateRef.current === nowParts.date) return;
+    void refreshHome({ silent: true, rolloverForDate: nowParts.date });
+  }, [nowParts.date, overview, refreshHome]);
+
+  // R07: Resolve pinned matters not present in the top-12 recent slice
+  useEffect(() => {
+    if (!overview) return;
+    const knownIds = new Set<string>();
+    for (const m of overview.recentActiveMatters) knownIds.add(m.id);
+    for (const r of recentMatters) knownIds.add(r.id);
+    const missingIds = Array.from(pinnedMatterIds).filter(
+      (id) => !knownIds.has(id) && !resolvedPinnedMap.has(id)
+    );
+    if (missingIds.length === 0) return;
+
+    const seq = ++pinnedSeqRef.current;
+    void (async () => {
+      try {
+        const res = await getPinnedMattersAction(missingIds);
+        if (seq !== pinnedSeqRef.current) return;
+        if (!res.success) {
+          if (isAuthRecoveryCode(res.code) || res.code === 'FORBIDDEN') {
+            setResolvedPinnedMap(new Map());
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new Event('lawoffice:recheck-session'));
+            }
+          }
+          return;
+        }
+        setResolvedPinnedMap((prev) => {
+          const next = new Map(prev);
+          for (const item of res.data) next.set(item.id, item);
+          return next;
+        });
+      } catch {
+        // Keep existing UI state without crashing or caching errors
+      }
+    })();
+  }, [overview, pinnedMatterIds, recentMatters, resolvedPinnedMap]);
+
+  // R06: Fetch ALL pages of today's tasks before triggering window.print()
+  const handlePrintDay = useCallback(async () => {
+    if (!overview) return;
+    printAbortRef.current?.abort();
+    const controller = new AbortController();
+    printAbortRef.current = controller;
+    const seq = ++printSeqRef.current;
+    const targetDate = overview.cairoToday;
+
+    const triggerPrintAfterPaint = () => {
+      window.requestAnimationFrame(() => {
+        window.requestAnimationFrame(() => {
+          if (seq === printSeqRef.current && !controller.signal.aborted) {
+            window.print();
+          }
+        });
+      });
+    };
+
+    if (overview.todayTasksTotal <= overview.todayTasks.length) {
+      setPrintTasksState({
+        status: 'complete',
+        cairoDate: targetDate,
+        items: overview.todayTasks,
+        total: overview.todayTasksTotal,
+        completedCount: overview.todayTasksCompleted,
+        error: null,
+      });
+      triggerPrintAfterPaint();
+      return;
+    }
+
+    setPrintTasksState({
+      status: 'loading',
+      cairoDate: targetDate,
+      items: [],
+      total: overview.todayTasksTotal,
+      completedCount: overview.todayTasksCompleted,
+      error: null,
+    });
+
+    try {
+      const assembled = new Map<string, HomeTaskItemDTO>();
+      let page = 1;
+      let expectedTotal = overview.todayTasksTotal;
+      let expectedCompleted: number | null = null;
+      let totalPages = 1;
+
+      while (page <= totalPages && page <= 100) {
+        const res = await fetch(
+          `/api/home/print-tasks?date=${encodeURIComponent(targetDate)}&page=${page}&limit=100`,
+          { cache: 'no-store', signal: controller.signal }
+        );
+        const body = (await res.json().catch(() => null)) as ActionResult<HomePrintTasksPageDTO> | null;
+        if (
+          isAuthFailureResponse(res, body && !body.success ? body.code : null) &&
+          typeof window !== 'undefined'
+        ) {
+          window.dispatchEvent(new Event('lawoffice:recheck-session'));
+        }
+        if (controller.signal.aborted || seq !== printSeqRef.current) return;
+        if (!res.ok || !body || !body.success) {
+          throw new LocalizedApiError(
+            body && !body.success ? body.error : 'تعذر تحميل كامل مهام اليوم للطباعة.'
+          );
+        }
+        const pageData = body.data;
+        if (pageData.cairoDate !== targetDate) {
+          throw new LocalizedApiError('تغيّر تاريخ يوم العمل أثناء تجهيز الطباعة. حدّث الصفحة ثم أعد المحاولة.');
+        }
+        if (page === 1) {
+          expectedTotal = pageData.total;
+          expectedCompleted = pageData.completedCount;
+          totalPages = pageData.totalPages;
+        } else if (
+          pageData.total !== expectedTotal ||
+          pageData.completedCount !== expectedCompleted
+        ) {
+          throw new LocalizedApiError('تغيّرت قائمة مهام اليوم أثناء التحميل. يرجى إعادة المحاولة.');
+        }
+        for (const item of pageData.items) {
+          assembled.set(item.id, item);
+        }
+        if (!pageData.hasMore) break;
+        page += 1;
+      }
+
+      const items = Array.from(assembled.values());
+      if (items.length !== expectedTotal || expectedCompleted === null) {
+        throw new LocalizedApiError('لم تكتمل قائمة مهام اليوم المطلوبة للطباعة. أعد المحاولة.');
+      }
+
+      setPrintTasksState({
+        status: 'complete',
+        cairoDate: targetDate,
+        items,
+        total: expectedTotal,
+        completedCount: expectedCompleted,
+        error: null,
+      });
+      triggerPrintAfterPaint();
+    } catch (err) {
+      if (controller.signal.aborted || seq !== printSeqRef.current) return;
+      setPrintTasksState({
+        status: 'error',
+        cairoDate: targetDate,
+        items: [],
+        total: overview.todayTasksTotal,
+        completedCount: overview.todayTasksCompleted,
+        error: toLocalizedErrorMessage(err, 'تعذر تجهيز النسخة الكاملة لطباعة اليوم. يرجى إعادة المحاولة.'),
+      });
+    }
+  }, [overview]);
 
   const handleCompleteTask = async (task: HomeTaskItemDTO) => {
     if (task.status === 'DONE' || task.status === 'CANCELLED' || completingTaskId) return;
@@ -263,14 +519,7 @@ export function DiwanHomeView({
     }
   };
 
-  const nowParts = useMemo(() => {
-    if (overview?.generatedAtIso) {
-      return getCairoNowParts(new Date(overview.generatedAtIso));
-    }
-    return getCairoNowParts();
-  }, [overview]);
-
-  const greeting = getCairoGreeting(initialCairoHour, actorName);
+  const greeting = getCairoGreeting(overview ? liveCairoHour : initialCairoHour, actorName);
 
   const featuredInfo = useMemo(() => {
     if (!overview) return { featured: null, remaining: [] as AgendaHearingItemDTO[], isStaleDate: false };
@@ -309,10 +558,21 @@ export function DiwanHomeView({
         });
       }
     }
+    for (const [id, m] of resolvedPinnedMap.entries()) {
+      if (!byId.has(id)) {
+        byId.set(id, {
+          id: m.id,
+          title: m.title,
+          fileCode: m.fileCode,
+          clientName: m.primaryClientName || 'غير محدد',
+          kindLabel: matterKindLabel(m.kind),
+        });
+      }
+    }
     return Array.from(pinnedMatterIds)
       .map((id) => byId.get(id))
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
-  }, [overview, pinnedMatterIds, recentMatters]);
+  }, [overview, pinnedMatterIds, recentMatters, resolvedPinnedMap]);
 
   const displayRecentMatters = useMemo(() => {
     if (!overview) return [];
@@ -369,10 +629,19 @@ export function DiwanHomeView({
   const remainingHearingsCount = remainingTimed.length + untimedHearings.length;
   const fallbackTomorrowHearing = !featuredHearing ? overview.tomorrowHearings[0] ?? null : null;
 
-  const taskPct =
+  const taskRatio =
     overview.todayTasksTotal > 0
-      ? Math.round((overview.todayTasksCompleted / overview.todayTasksTotal) * 100)
+      ? Math.min(1, Math.max(0, overview.todayTasksCompleted / overview.todayTasksTotal))
       : 0;
+
+  const isPrintComplete =
+    printTasksState.status === 'complete' && printTasksState.cairoDate === overview.cairoToday;
+  const renderedPrintTasks = isPrintComplete ? printTasksState.items : overview.todayTasks;
+  const renderedPrintTasksTotal = isPrintComplete ? printTasksState.total : overview.todayTasksTotal;
+  const renderedPrintTasksCompleted = isPrintComplete
+    ? printTasksState.completedCount
+    : overview.todayTasksCompleted;
+  const isPrintTruncated = !isPrintComplete && overview.todayTasksTotal > overview.todayTasks.length;
 
   const urgentCount =
     consolidatedAlerts.conflictAlerts.length +
@@ -389,7 +658,12 @@ export function DiwanHomeView({
       ]
     : [];
   return (
-    <div className="space-y-5" data-testid="dashboard-home">
+    <div
+      className="space-y-5"
+      data-testid="dashboard-home"
+      data-snapshot-date={overview.cairoToday}
+      data-snapshot-generated-at={overview.generatedAtIso ?? ''}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3 print:hidden">
         <div className="min-w-0 flex-1 basis-[210px]">
           <h1 className="text-[1.67rem] max-[739px]:text-[1.32rem] font-bold text-[#162E2A] leading-[1.4]">
@@ -418,11 +692,12 @@ export function DiwanHomeView({
           <button
             type="button"
             data-testid="home-print-day-button"
-            onClick={() => window.print()}
-            className="hidden min-[740px]:inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] font-semibold text-[#162E2A] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
+            disabled={printTasksState.status === 'loading'}
+            onClick={() => void handlePrintDay()}
+            className="hidden min-[740px]:inline-flex items-center justify-center gap-2 min-h-[44px] px-3.5 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F9FBF7] hover:border-[#75948A] text-[0.92rem] font-semibold text-[#162E2A] disabled:opacity-60 diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2"
           >
             <IconPrint className="w-[18px] h-[18px] text-[#15594B] shrink-0" />
-            <span>طباعة اليوم</span>
+            <span>{printTasksState.status === 'loading' ? 'جارٍ تجهيز الطباعة...' : 'طباعة اليوم'}</span>
           </button>
 
           <button
@@ -437,6 +712,47 @@ export function DiwanHomeView({
           </button>
         </div>
       </div>
+
+      {isStaleDate && (
+        <div
+          role="alert"
+          data-testid="home-stale-date-banner"
+          className="print:hidden rounded-[12px] border border-[#EFCE89] bg-[#FFF1DA] text-[#895613] px-4 py-2.5 text-sm font-medium flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            تجاوز الوقت منتصف الليل بتوقيت القاهرة — البيانات المعروضة تخص يوم{' '}
+            <bdi dir="ltr">{overview.cairoToday}</bdi>. جارٍ أو يلزم التحديث ليوم{' '}
+            <bdi dir="ltr">{nowParts.date}</bdi>.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              lastRolloverAttemptDateRef.current = null;
+              void refreshHome({ rolloverForDate: nowParts.date });
+            }}
+            className="min-h-[44px] px-3 rounded-[8px] bg-[#15594B] text-white text-xs font-bold shrink-0"
+          >
+            تحديث الآن
+          </button>
+        </div>
+      )}
+
+      {printTasksState.status === 'error' && (
+        <div
+          role="alert"
+          data-testid="home-print-error"
+          className="print:hidden rounded-[12px] border border-[#A83828]/35 bg-[#FCECE8] text-[#A83828] px-4 py-2.5 text-sm font-medium flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>{printTasksState.error}</span>
+          <button
+            type="button"
+            onClick={() => void handlePrintDay()}
+            className="min-h-[44px] px-3 rounded-[8px] bg-[#A83828] text-white text-xs font-bold shrink-0"
+          >
+            إعادة المحاولة
+          </button>
+        </div>
+      )}
 
       {loadError && (
         <div
@@ -454,10 +770,9 @@ export function DiwanHomeView({
         </div>
       )}
 
-      <div className="grid grid-cols-1 min-[740px]:grid-cols-[minmax(0,1.45fr)_minmax(290px,1fr)] min-[1031px]:grid-cols-[minmax(0,1.94fr)_minmax(315px,1fr)] gap-[14px] min-[740px]:gap-3 min-[1031px]:gap-5 items-start print:hidden">
-        <div className="space-y-[18px] min-w-0">
-          <section className="diwan-hero flex items-center" aria-label="الجلسة القادمة">
-            <CourtElevationArt className="diwan-hero-arch absolute bottom-[-10px] start-0 w-[46%] max-[1030px]:w-[52%] max-[739px]:w-[62%] h-auto text-[#E4C789] opacity-[0.44] max-[1030px]:opacity-[0.23] -z-10" />
+      <div className="grid grid-cols-1 min-[740px]:grid-cols-[minmax(0,1.45fr)_minmax(290px,1fr)] min-[1031px]:grid-cols-[minmax(0,1.94fr)_minmax(315px,1fr)] gap-[14px] min-[740px]:gap-3 min-[1031px]:gap-5 items-stretch print:hidden">
+          <section data-diwan-section="hero" className="diwan-hero flex items-center min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-1" aria-label="الجلسة القادمة">
+            <CourtElevationArt className="diwan-hero-arch absolute bottom-[-10px] end-0 w-[46%] max-[1030px]:w-[52%] max-[739px]:w-[62%] h-auto text-[#E4C789] opacity-[0.44] max-[1030px]:opacity-[0.23] -z-10" />
             <div className="relative z-10 w-full p-[23px_27px] max-[1030px]:p-5 max-[739px]:p-[19px] max-[360px]:p-[15px]">
               {featuredHearing ? (
                 <>
@@ -604,7 +919,99 @@ export function DiwanHomeView({
             </div>
           </section>
 
-          <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0">
+          <section
+            data-diwan-section="urgent"
+            data-testid="home-urgent-panel"
+            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-2 min-[740px]:row-start-1"
+          >
+            <div className="min-h-[56px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+              <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A] flex items-center gap-2.5">
+                <span>يحتاج انتباهك</span>
+                <span
+                  className={`min-w-[25px] h-[25px] inline-grid place-content-center px-2 rounded-[8px] text-[0.83rem] font-bold ${
+                    urgentCount > 0 ? 'bg-[#FBE9E4] text-[#AB3828]' : 'bg-[#EAF2ED] text-[#15594B]'
+                  }`}
+                >
+                  <bdi dir="ltr">{urgentCount}</bdi>
+                </span>
+              </h2>
+            </div>
+
+            {urgentCount === 0 ? (
+              <div className="py-6 text-center text-[0.9rem] text-[#586E68]">
+                لا توجد تنبيهات عاجلة تتطلب إجراءً فورياً.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E8EDE8]">
+                {consolidatedAlerts.conflictAlerts.map((c) => (
+                  <Link
+                    key={c.key}
+                    href="/agenda"
+                    className="flex items-center gap-3 py-3 min-h-[70px] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
+                  >
+                    <span className="w-10 h-10 rounded-[12px] bg-[#FCECE8] text-[#A83828] inline-grid place-items-center shrink-0">
+                      <IconWarning className="w-5 h-5" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="font-semibold text-[0.9rem] text-[#162E2A] leading-snug">
+                        تعارض جلسات أمام أكثر من محكمة
+                      </div>
+                      <div className="text-[0.81rem] text-[#586E68] truncate"><bdi dir="rtl">{c.message}</bdi></div>
+                    </div>
+                    <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
+                  </Link>
+                ))}
+
+                {consolidatedAlerts.summaryItems.map((item) => {
+                  const tone =
+                    item.severity === 'danger'
+                      ? 'bg-[#FCECE8] text-[#A83828]'
+                      : item.severity === 'warning'
+                        ? 'bg-[#FFF1DA] text-[#895613]'
+                        : 'bg-[#F1EDFA] text-[#694C8C]';
+                  const icon =
+                    item.kind === 'OVERDUE_DEADLINES' || item.kind === 'DRAFT_DEADLINES' ? (
+                      <IconDeadline className="w-5 h-5" />
+                    ) : item.kind === 'OVERDUE_TASKS' ? (
+                      <IconTask className="w-5 h-5" />
+                    ) : (
+                      <IconWarning className="w-5 h-5" />
+                    );
+                  return (
+                    <Link
+                      key={item.key}
+                      href={item.href ?? '/today'}
+                      className="flex items-center gap-3 py-3 min-h-[70px] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
+                    >
+                      <span className={`w-10 h-10 rounded-[12px] inline-grid place-items-center shrink-0 ${tone}`}>
+                        {icon}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="font-semibold text-[0.9rem] text-[#162E2A] leading-snug">
+                          <bdi dir="rtl">{item.message}</bdi>
+                        </div>
+                        <div className="text-[0.81rem] text-[#586E68]">
+                          العدد: <bdi dir="ltr">{item.count}</bdi>
+                        </div>
+                      </div>
+                      <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
+                    </Link>
+                  );
+                })}
+
+                {consolidatedAlerts.extraNotes.map((note, idx) => (
+                  <div key={idx} className="py-3 text-[0.88rem] text-[#586E68]">
+                    <bdi dir="rtl">{note}</bdi>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="pt-2 border-t border-[#E9EDE7] text-[0.8rem] text-[#586E68]">
+              <bdi dir="rtl">{operatingAlerts.workerStatusNote}</bdi>
+            </div>
+          </section>
+
+          <section data-diwan-section="sessions" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-2">
             <div className="min-h-[56px] flex items-center justify-between gap-2 flex-wrap border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A] flex items-center gap-2.5">
                 <span>{featuredHearing ? 'باقي جلسات اليوم' : 'جلسات اليوم'}</span>
@@ -691,7 +1098,126 @@ export function DiwanHomeView({
             </div>
           </section>
 
-          <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0">
+          <section
+            data-diwan-section="todo"
+            data-testid="home-tasks-panel"
+            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-3 min-w-0 min-[740px]:col-start-2 min-[740px]:row-start-2"
+          >
+            <div className="min-h-[56px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+              <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
+                مهام اليوم
+              </h2>
+              <span className="text-[0.82rem] font-semibold text-[#586E68] tabular-nums">
+                <bdi dir="ltr">{overview.todayTasksCompleted}</bdi> من <bdi dir="ltr">{overview.todayTasksTotal}</bdi>
+              </span>
+            </div>
+
+            {overview.todayTasksTotal > 0 && (
+              <div
+                className="h-[5px] mt-3 mb-2 bg-[#E8EEEA] rounded-full overflow-hidden"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={overview.todayTasksTotal}
+                aria-valuenow={overview.todayTasksCompleted}
+                aria-label="تقدم مهام اليوم"
+              >
+                <div
+                  className="h-full bg-[#38806A] rounded-full diwan-progress-fill"
+                  data-animate="true"
+                  style={
+                    {
+                      '--diwan-progress-scale': String(taskRatio),
+                      transform: `scaleX(${taskRatio})`,
+                    } as React.CSSProperties
+                  }
+                />
+              </div>
+            )}
+
+            {taskError && (
+              <div role="alert" className="my-2 p-2.5 rounded-[9px] bg-[#FCECE8] text-[#A83828] text-xs font-medium">
+                {taskError}
+              </div>
+            )}
+
+            {overview.todayTasks.length === 0 ? (
+              <div className="py-6 text-center text-[0.9rem] text-[#586E68]">
+                لا توجد مهام مستحقة اليوم.
+              </div>
+            ) : (
+              <div className="divide-y divide-[#E8EDE8]">
+                {overview.todayTasks.map((task) => {
+                  const isDone = task.status === 'DONE';
+                  const isBusy = completingTaskId === task.id;
+                  const animateTick = justCheckedTaskIds.has(task.id);
+                  return (
+                    <div
+                      key={task.id}
+                      data-testid={`home-task-row-${task.id}`}
+                      className={`flex items-center gap-2 py-1.5 min-h-[56px] ${isDone ? 'opacity-80' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        disabled={isDone || isBusy}
+                        aria-label={isDone ? `مهمة منجزة: ${task.title}` : `تحديد المهمة كمنجزة: ${task.title}`}
+                        aria-pressed={isDone}
+                        onClick={() => void handleCompleteTask(task)}
+                        className="w-11 h-11 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 diwan-pressable shrink-0"
+                      >
+                        <span
+                          className={`w-[22px] h-[22px] rounded-[6px] border-[1.5px] inline-flex items-center justify-center transition-colors ${
+                            isDone
+                              ? 'bg-[#15594B] border-[#15594B] text-white'
+                              : 'border-[#95AAA0] text-transparent hover:border-[#15594B]'
+                          }`}
+                        >
+                          <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                            <path
+                              d="M20 6L9 17l-5-5"
+                              className={isDone && animateTick ? 'diwan-tick-path' : undefined}
+                            />
+                          </svg>
+                        </span>
+                      </button>
+
+                      <div className="min-w-0 flex-1">
+                        <div
+                          className={`text-[0.91rem] font-semibold leading-snug [overflow-wrap:anywhere] ${
+                            isDone ? 'line-through text-[#586E68]' : 'text-[#162E2A]'
+                          }`}
+                        >
+                          {task.title}
+                        </div>
+                        <div className="text-[0.79rem] text-[#586E68] truncate">
+                          {task.matterTitle ? task.matterTitle : 'مهمة عامة'}
+                          {task.dueTime ? (
+                            <>
+                              {' • '}
+                              {renderArabicTimeLabel(task.timeLabel)}
+                            </>
+                          ) : (
+                            ''
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="pt-2 border-t border-[#E9EDE7] flex items-center justify-between">
+              <Link href="/tasks" className="text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px] inline-flex items-center gap-1">
+                <span>كل المهام</span>
+                <IconChevronLeft className="w-3.5 h-3.5" />
+              </Link>
+              <Link href="/tasks?create=1" className="text-[0.84rem] text-[#586E68] hover:text-[#15594B] min-h-[44px] min-w-[44px] inline-flex items-center">
+                + مهمة جديدة
+              </Link>
+            </div>
+          </section>
+
+          <section data-diwan-section="pins" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-3">
             <div className="min-h-[56px] flex items-center justify-between gap-2 flex-wrap border-b border-[#E9EDE7]">
               <div className="flex items-center gap-3 flex-wrap">
                 <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
@@ -807,8 +1333,9 @@ export function DiwanHomeView({
           </section>
 
           <section
+            data-diwan-section="fin"
             data-testid="home-finance-summary"
-            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0"
+            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-2 min-[740px]:row-start-3"
           >
             <div className="min-h-[56px] flex items-center justify-between gap-2 flex-wrap border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A] flex items-center gap-2">
@@ -848,212 +1375,8 @@ export function DiwanHomeView({
               تُعرض الأتعاب والمصروفات المستردة وأمانات الموكلين بشكل منفصل دائماً دون دمج محاسبي.
             </p>
           </section>
-        </div>        <div className="space-y-[18px] min-w-0">
-          <section
-            data-testid="home-urgent-panel"
-            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0"
-          >
-            <div className="min-h-[56px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
-              <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A] flex items-center gap-2.5">
-                <span>يحتاج انتباهك</span>
-                <span
-                  className={`min-w-[25px] h-[25px] inline-grid place-content-center px-2 rounded-[8px] text-[0.83rem] font-bold ${
-                    urgentCount > 0 ? 'bg-[#FBE9E4] text-[#AB3828]' : 'bg-[#EAF2ED] text-[#15594B]'
-                  }`}
-                >
-                  <bdi dir="ltr">{urgentCount}</bdi>
-                </span>
-              </h2>
-            </div>
 
-            {urgentCount === 0 ? (
-              <div className="py-6 text-center text-[0.9rem] text-[#586E68]">
-                لا توجد تنبيهات عاجلة تتطلب إجراءً فورياً.
-              </div>
-            ) : (
-              <div className="divide-y divide-[#E8EDE8]">
-                {consolidatedAlerts.conflictAlerts.map((c) => (
-                  <Link
-                    key={c.key}
-                    href="/agenda"
-                    className="flex items-center gap-3 py-3 min-h-[70px] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
-                  >
-                    <span className="w-10 h-10 rounded-[12px] bg-[#FCECE8] text-[#A83828] inline-grid place-items-center shrink-0">
-                      <IconWarning className="w-5 h-5" />
-                    </span>
-                    <div className="min-w-0 flex-1">
-                      <div className="font-semibold text-[0.9rem] text-[#162E2A] leading-snug">
-                        تعارض جلسات أمام أكثر من محكمة
-                      </div>
-                      <div className="text-[0.81rem] text-[#586E68] truncate"><bdi dir="rtl">{c.message}</bdi></div>
-                    </div>
-                    <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
-                  </Link>
-                ))}
-
-                {consolidatedAlerts.summaryItems.map((item) => {
-                  const tone =
-                    item.severity === 'danger'
-                      ? 'bg-[#FCECE8] text-[#A83828]'
-                      : item.severity === 'warning'
-                        ? 'bg-[#FFF1DA] text-[#895613]'
-                        : 'bg-[#F1EDFA] text-[#694C8C]';
-                  const icon =
-                    item.kind === 'OVERDUE_DEADLINES' || item.kind === 'DRAFT_DEADLINES' ? (
-                      <IconDeadline className="w-5 h-5" />
-                    ) : item.kind === 'OVERDUE_TASKS' ? (
-                      <IconTask className="w-5 h-5" />
-                    ) : (
-                      <IconWarning className="w-5 h-5" />
-                    );
-                  return (
-                    <Link
-                      key={item.key}
-                      href={item.href ?? '/today'}
-                      className="flex items-center gap-3 py-3 min-h-[70px] hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
-                    >
-                      <span className={`w-10 h-10 rounded-[12px] inline-grid place-items-center shrink-0 ${tone}`}>
-                        {icon}
-                      </span>
-                      <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-[0.9rem] text-[#162E2A] leading-snug">
-                          <bdi dir="rtl">{item.message}</bdi>
-                        </div>
-                        <div className="text-[0.81rem] text-[#586E68]">
-                          العدد: <bdi dir="ltr">{item.count}</bdi>
-                        </div>
-                      </div>
-                      <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
-                    </Link>
-                  );
-                })}
-
-                {consolidatedAlerts.extraNotes.map((note, idx) => (
-                  <div key={idx} className="py-3 text-[0.88rem] text-[#586E68]">
-                    <bdi dir="rtl">{note}</bdi>
-                  </div>
-                ))}
-              </div>
-            )}
-            <div className="pt-2 border-t border-[#E9EDE7] text-[0.8rem] text-[#586E68]">
-              <bdi dir="rtl">{operatingAlerts.workerStatusNote}</bdi>
-            </div>
-          </section>
-
-          <section
-            data-testid="home-tasks-panel"
-            className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-3 min-w-0"
-          >
-            <div className="min-h-[56px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
-              <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
-                مهام اليوم
-              </h2>
-              <span className="text-[0.82rem] font-semibold text-[#586E68] tabular-nums">
-                <bdi dir="ltr">{overview.todayTasksCompleted}</bdi> من <bdi dir="ltr">{overview.todayTasksTotal}</bdi>
-              </span>
-            </div>
-
-            {overview.todayTasksTotal > 0 && (
-              <div
-                className="h-[5px] mt-3 mb-2 bg-[#E8EEEA] rounded-full overflow-hidden"
-                role="progressbar"
-                aria-valuemin={0}
-                aria-valuemax={overview.todayTasksTotal}
-                aria-valuenow={overview.todayTasksCompleted}
-                aria-label="تقدم مهام اليوم"
-              >
-                <div
-                  className="h-full bg-[#38806A] rounded-full diwan-progress-fill"
-                  data-animate="true"
-                  style={{ transform: `scaleX(${taskPct / 100})` }}
-                />
-              </div>
-            )}
-
-            {taskError && (
-              <div role="alert" className="my-2 p-2.5 rounded-[9px] bg-[#FCECE8] text-[#A83828] text-xs font-medium">
-                {taskError}
-              </div>
-            )}
-
-            {overview.todayTasks.length === 0 ? (
-              <div className="py-6 text-center text-[0.9rem] text-[#586E68]">
-                لا توجد مهام مستحقة اليوم.
-              </div>
-            ) : (
-              <div className="divide-y divide-[#E8EDE8]">
-                {overview.todayTasks.map((task) => {
-                  const isDone = task.status === 'DONE';
-                  const isBusy = completingTaskId === task.id;
-                  const animateTick = justCheckedTaskIds.has(task.id);
-                  return (
-                    <div
-                      key={task.id}
-                      data-testid={`home-task-row-${task.id}`}
-                      className={`flex items-center gap-2 py-1.5 min-h-[56px] ${isDone ? 'opacity-80' : ''}`}
-                    >
-                      <button
-                        type="button"
-                        disabled={isDone || isBusy}
-                        aria-label={isDone ? `مهمة منجزة: ${task.title}` : `تحديد المهمة كمنجزة: ${task.title}`}
-                        aria-pressed={isDone}
-                        onClick={() => void handleCompleteTask(task)}
-                        className="w-11 h-11 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 diwan-pressable shrink-0"
-                      >
-                        <span
-                          className={`w-[22px] h-[22px] rounded-[6px] border-[1.5px] inline-flex items-center justify-center transition-colors ${
-                            isDone
-                              ? 'bg-[#15594B] border-[#15594B] text-white'
-                              : 'border-[#95AAA0] text-transparent hover:border-[#15594B]'
-                          }`}
-                        >
-                          <svg viewBox="0 0 24 24" className="w-4 h-4 fill-none stroke-current" strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                            <path
-                              d="M20 6L9 17l-5-5"
-                              className={isDone && animateTick ? 'diwan-tick-path' : undefined}
-                            />
-                          </svg>
-                        </span>
-                      </button>
-
-                      <div className="min-w-0 flex-1">
-                        <div
-                          className={`text-[0.91rem] font-semibold leading-snug [overflow-wrap:anywhere] ${
-                            isDone ? 'line-through text-[#586E68]' : 'text-[#162E2A]'
-                          }`}
-                        >
-                          {task.title}
-                        </div>
-                        <div className="text-[0.79rem] text-[#586E68] truncate">
-                          {task.matterTitle ? task.matterTitle : 'مهمة عامة'}
-                          {task.dueTime ? (
-                            <>
-                              {' • '}
-                              {renderArabicTimeLabel(task.timeLabel)}
-                            </>
-                          ) : (
-                            ''
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            <div className="pt-2 border-t border-[#E9EDE7] flex items-center justify-between">
-              <Link href="/tasks" className="text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px] inline-flex items-center gap-1">
-                <span>كل المهام</span>
-                <IconChevronLeft className="w-3.5 h-3.5" />
-              </Link>
-              <Link href="/tasks?create=1" className="text-[0.84rem] text-[#586E68] hover:text-[#15594B] min-h-[44px] min-w-[44px] inline-flex items-center">
-                + مهمة جديدة
-              </Link>
-            </div>
-          </section>
-
-          <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0">
+          <section data-diwan-section="changes" className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 max-[1030px]:px-4 max-[360px]:px-3 pt-1.5 pb-2.5 min-w-0 min-[740px]:col-start-1 min-[740px]:row-start-4">
             <div className="min-h-[56px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
               <h2 className="text-[1.125rem] max-[739px]:text-[1.04rem] font-bold text-[#162E2A]">
                 آخر النشاطات
@@ -1098,10 +1421,13 @@ export function DiwanHomeView({
               </div>
             )}
           </section>
-        </div>
       </div>
 
-      <div className="hidden print:block text-black bg-white space-y-5" id="printDay">
+      <div
+        className="hidden print:block text-black bg-white space-y-5"
+        id="printDay"
+        data-print-ready={isPrintComplete ? 'complete' : 'incomplete'}
+      >
         <div className="border-b-2 border-black pb-3 flex items-start justify-between gap-4">
           <div>
             <h1 className="text-xl font-bold">ديوان — كشف عمل اليوم</h1>
@@ -1109,7 +1435,7 @@ export function DiwanHomeView({
           </div>
           <div className="text-xs text-end">
             <div>الجلسات: <bdi dir="ltr">{agenda.hearings.length}</bdi></div>
-            <div>المهام: <bdi dir="ltr">{overview.todayTasksCompleted} / {overview.todayTasksTotal}</bdi></div>
+            <div>المهام: <bdi dir="ltr">{renderedPrintTasksCompleted} / {renderedPrintTasksTotal}</bdi></div>
           </div>
         </div>
 
@@ -1148,12 +1474,23 @@ export function DiwanHomeView({
         </section>
 
         <section className="space-y-2">
-          <h2 className="text-base font-bold border-b border-black pb-1">مهام اليوم (<bdi dir="ltr">{overview.todayTasks.length}</bdi>)</h2>
-          {overview.todayTasks.length === 0 ? (
+          <h2 className="text-base font-bold border-b border-black pb-1">
+            مهام اليوم (<bdi dir="ltr">{renderedPrintTasks.length}</bdi>)
+          </h2>
+          {isPrintTruncated && (
+            <div
+              data-testid="home-print-incomplete-warning"
+              className="border border-black p-2 text-xs font-bold"
+            >
+              تنبيه: القائمة المعروضة جزئية (<bdi dir="ltr">{renderedPrintTasks.length}</bdi> من{' '}
+              <bdi dir="ltr">{renderedPrintTasksTotal}</bdi>). استخدم زر «طباعة اليوم» لتحميل جميع المهام قبل الطباعة.
+            </div>
+          )}
+          {renderedPrintTasks.length === 0 ? (
             <p className="text-xs">لا توجد مهام مستحقة اليوم.</p>
           ) : (
             <ul className="list-disc ps-5 text-xs space-y-1">
-              {overview.todayTasks.map((t) => (
+              {renderedPrintTasks.map((t) => (
                 <li key={t.id}>
                   {t.title} — {t.status === 'DONE' ? 'منجزة' : 'مفتوحة'}
                   {t.matterTitle ? ` (${t.matterTitle})` : ''}

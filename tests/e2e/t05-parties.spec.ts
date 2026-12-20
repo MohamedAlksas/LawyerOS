@@ -3,6 +3,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, T04Owner } from '../helpers/t04-auth';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
+import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
 
 function uniqueMobilePhone(prefix = '010'): string {
@@ -614,6 +615,97 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
       expect(savedNote!.communicationAt.toISOString()).toBe('2026-11-25T12:30:00.000Z');
     } finally {
       await context.close();
+    }
+  });
+
+  test('D2-R1-R08: /parties search finds party by linked matter fileCode 2026-041 and proceeding number 1420 / ١٤٢٠ @parties', async ({
+    page,
+  }) => {
+    const prisma = getPrismaClient();
+    const suffix = crypto.randomUUID().slice(0, 6);
+    const localPartyIds: string[] = [];
+    const localMatterIds: string[] = [];
+    const localCourtIds: string[] = [];
+
+    try {
+      const court = await prisma.court.create({
+        data: {
+          name: `محكمة بحث الأطراف ${suffix}`,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+      localCourtIds.push(court.id);
+
+      const party = await prisma.party.create({
+        data: {
+          kind: 'PERSON',
+          name: `موكل رقم قضية ${suffix}`,
+          nameNormalized: `موكل رقم قضية ${suffix}`,
+          createdById: owner.id,
+          updatedById: owner.id,
+          version: 1,
+        },
+      });
+      localPartyIds.push(party.id);
+
+      const matter = await prisma.matter.create({
+        data: {
+          fileCode: '2026-041',
+          title: `دعوى بحث بالرقم ${suffix}`,
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+          parties: {
+            create: {
+              partyId: party.id,
+              role: 'CLIENT',
+              isPrimaryContact: true,
+              createdById: owner.id,
+              updatedById: owner.id,
+            },
+          },
+        },
+      });
+      localMatterIds.push(matter.id);
+
+      await prisma.proceeding.create({
+        data: {
+          matterId: matter.id,
+          courtId: court.id,
+          instance: 'FIRST_INSTANCE',
+          numberText: '1420',
+          yearLabel: '2026',
+          registerType: 'مدني كلي',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+
+      await signInWithTotp(page, owner);
+      await page.goto('/parties');
+
+      const searchInput = page.getByTestId('party-search-input');
+      const searchSubmit = page.getByTestId('party-search-submit');
+      const expectedRow = page.getByTestId(`party-row-${party.id}`);
+
+      for (const term of ['2026-041', '1420', '١٤٢٠']) {
+        await searchInput.fill(term);
+        await searchSubmit.click();
+        await expect.soft(expectedRow, `Expected /parties search "${term}" to match party ${party.id}`).toBeVisible();
+      }
+    } finally {
+      if (localMatterIds.length > 0) {
+        await cleanupMatterFixtures(prisma, localMatterIds);
+      }
+      if (localPartyIds.length > 0) {
+        await cleanupPartyFixtures(prisma, localPartyIds);
+      }
+      if (localCourtIds.length > 0) {
+        await cleanupReferenceFixtures(prisma, { courtIds: localCourtIds });
+      }
     }
   });
 });

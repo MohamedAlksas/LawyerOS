@@ -3,7 +3,7 @@
 import React, { useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { searchPartiesAction } from '@/modules/parties/actions';
-import { PartyKind, SearchPartiesResult } from '@/modules/parties/types';
+import { PartyKind, PartyRoleFilter, MatterScopedPartyRole, SearchPartiesResult } from '@/modules/parties/types';
 import { isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import {
   PARTY_KIND_SHORT_LABELS,
@@ -20,18 +20,32 @@ interface PartyListClientProps {
   initialResult?: SearchPartiesResult | null;
   initialError?: string;
   initialKind?: PartyKind;
+  initialRole?: PartyRoleFilter;
   initialLimit?: number;
 }
+
+const MATTER_ROLE_BADGES: Record<Exclude<MatterScopedPartyRole, 'OTHER'>, { label: string; className: string }> = {
+  CLIENT: {
+    label: 'موكل في ملفات',
+    className: 'bg-[#E4F1EA] text-[#145C4A] border border-[#CFE3D9]',
+  },
+  OPPONENT: {
+    label: 'خصم في ملفات',
+    className: 'bg-[#FFF0E8] text-[#944224] border border-[#F3D5C6]',
+  },
+};
 
 export function PartyListClient({
   initialResult,
   initialError,
   initialKind,
+  initialRole,
   initialLimit = 20,
 }: PartyListClientProps) {
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
   const [selectedKind, setSelectedKind] = useState<PartyKind | undefined>(initialKind);
+  const [selectedRole, setSelectedRole] = useState<PartyRoleFilter | undefined>(initialRole);
   const [page, setPage] = useState(1);
 
   const [partiesResult, setPartiesResult] = useState<SearchPartiesResult | null>(
@@ -45,20 +59,25 @@ export function PartyListClient({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const requestGenRef = useRef(0);
-  const [prevInitialProps, setPrevInitialProps] = useState({ initialResult, initialError, initialKind });
+  const [prevInitialProps, setPrevInitialProps] = useState({ initialResult, initialError, initialKind, initialRole });
   if (
     prevInitialProps.initialResult !== initialResult ||
     prevInitialProps.initialError !== initialError ||
-    prevInitialProps.initialKind !== initialKind
+    prevInitialProps.initialKind !== initialKind ||
+    prevInitialProps.initialRole !== initialRole
   ) {
     const serverKindChanged = prevInitialProps.initialKind !== initialKind;
+    const serverRoleChanged = prevInitialProps.initialRole !== initialRole;
     const hasActiveClientFilters = Boolean(
-      appliedQuery.trim() || selectedKind !== initialKind || page > 1
+      appliedQuery.trim() || selectedKind !== initialKind || selectedRole !== initialRole || page > 1
     );
-    setPrevInitialProps({ initialResult, initialError, initialKind });
-    if (serverKindChanged || !hasActiveClientFilters) {
+    setPrevInitialProps({ initialResult, initialError, initialKind, initialRole });
+    if (serverKindChanged || serverRoleChanged || !hasActiveClientFilters) {
       if (serverKindChanged) {
         setSelectedKind(initialKind);
+      }
+      if (serverRoleChanged) {
+        setSelectedRole(initialRole);
       }
       setPartiesResult(
         initialResult || {
@@ -73,8 +92,21 @@ export function PartyListClient({
     }
   }
 
+  const syncFilterUrl = useCallback(
+    (kind?: PartyKind, role?: PartyRoleFilter) => {
+      if (typeof window === 'undefined') return;
+      const sp = new URLSearchParams();
+      if (kind) sp.set('kind', kind);
+      if (role) sp.set('role', role);
+      if (initialLimit !== 20) sp.set('limit', String(initialLimit));
+      const qs = sp.toString();
+      window.history.replaceState(null, '', qs ? `/parties?${qs}` : '/parties');
+    },
+    [initialLimit]
+  );
+
   const fetchParties = useCallback(
-    async (searchQuery: string, kind?: PartyKind, pageNum: number = 1) => {
+    async (searchQuery: string, kind?: PartyKind, role?: PartyRoleFilter, pageNum: number = 1) => {
       const currentGen = ++requestGenRef.current;
       setIsLoading(true);
       setError(null);
@@ -83,6 +115,7 @@ export function PartyListClient({
         const res = await searchPartiesAction({
           query: searchQuery.trim() || undefined,
           kind,
+          role,
           page: pageNum,
           limit: initialLimit,
         });
@@ -119,33 +152,44 @@ export function PartyListClient({
     e.preventDefault();
     setAppliedQuery(query);
     setPage(1);
-    fetchParties(query, selectedKind, 1);
+    fetchParties(query, selectedKind, selectedRole, 1);
   };
 
   const handleKindFilterChange = (kind?: PartyKind) => {
     setSelectedKind(kind);
     setAppliedQuery(query);
     setPage(1);
-    fetchParties(query, kind, 1);
+    syncFilterUrl(kind, selectedRole);
+    fetchParties(query, kind, selectedRole, 1);
+  };
+
+  const handleRoleFilterChange = (role?: PartyRoleFilter) => {
+    setSelectedRole(role);
+    setAppliedQuery(query);
+    setPage(1);
+    syncFilterUrl(selectedKind, role);
+    fetchParties(query, selectedKind, role, 1);
   };
 
   const handleClearFilters = () => {
     setQuery('');
     setAppliedQuery('');
     setSelectedKind(undefined);
+    setSelectedRole(undefined);
     setPage(1);
-    fetchParties('', undefined, 1);
+    syncFilterUrl(undefined, undefined);
+    fetchParties('', undefined, undefined, 1);
   };
 
   const handlePageChange = (newPage: number) => {
     setPage(newPage);
-    fetchParties(appliedQuery, selectedKind, newPage);
+    fetchParties(appliedQuery, selectedKind, selectedRole, newPage);
   };
 
   const parties = partiesResult?.parties || [];
   const totalCount = partiesResult?.totalCount ?? 0;
   const totalPages = partiesResult?.totalPages ?? 1;
-  const hasActiveFilters = Boolean(appliedQuery.trim() || selectedKind);
+  const hasActiveFilters = Boolean(appliedQuery.trim() || selectedKind || selectedRole);
 
   return (
     <div className="space-y-6">
@@ -177,7 +221,7 @@ export function PartyListClient({
         <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-3">
           <div className="flex-1 relative">
             <label htmlFor="party-search-input" className="sr-only">
-              البحث بالاسم أو رقم الهاتف
+              البحث بالاسم أو الهاتف أو كود الملف أو رقم القيد
             </label>
             <input
               id="party-search-input"
@@ -185,7 +229,7 @@ export function PartyListClient({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="البحث بالاسم أو رقم الهاتف..."
+              placeholder="البحث بالاسم أو الهاتف أو كود الملف أو رقم القيد..."
               className="w-full px-3.5 py-2.5 rounded-[9px] border border-[#A7B9C1] text-sm text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent min-h-[44px]"
             />
           </div>
@@ -247,6 +291,52 @@ export function PartyListClient({
             </button>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="تصفية حسب الصفة في الملفات">
+            <span className="text-xs font-semibold text-[#586B65] me-1">الصفة بالملفات:</span>
+
+            <button
+              type="button"
+              data-testid="filter-role-all"
+              onClick={() => handleRoleFilterChange(undefined)}
+              aria-pressed={selectedRole === undefined}
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
+                selectedRole === undefined
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
+              }`}
+            >
+              الكل
+            </button>
+
+            <button
+              type="button"
+              data-testid="filter-role-client"
+              onClick={() => handleRoleFilterChange('CLIENT')}
+              aria-pressed={selectedRole === 'CLIENT'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
+                selectedRole === 'CLIENT'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
+              }`}
+            >
+              موكلون
+            </button>
+
+            <button
+              type="button"
+              data-testid="filter-role-opponent"
+              onClick={() => handleRoleFilterChange('OPPONENT')}
+              aria-pressed={selectedRole === 'OPPONENT'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
+                selectedRole === 'OPPONENT'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
+              }`}
+            >
+              خصوم
+            </button>
+          </div>
+
           <div className="flex items-center gap-3">
             {hasActiveFilters && (
               <button
@@ -272,7 +362,7 @@ export function PartyListClient({
         <ErrorContainer
           title="تعذر تحميل دليل الأطراف"
           message={error}
-          onRetry={() => fetchParties(appliedQuery, selectedKind, page)}
+          onRetry={() => fetchParties(appliedQuery, selectedKind, selectedRole, page)}
           headingLevel="h2"
         />
       ) : parties.length === 0 ? (
@@ -341,6 +431,20 @@ export function PartyListClient({
                         >
                           {party.name}
                         </Link>
+                        {party.matterRoles && party.matterRoles.some((r) => r === 'CLIENT' || r === 'OPPONENT') && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {party.matterRoles
+                              .filter((r): r is 'CLIENT' | 'OPPONENT' => r === 'CLIENT' || r === 'OPPONENT')
+                              .map((role) => (
+                                <span
+                                  key={role}
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium ${MATTER_ROLE_BADGES[role].className}`}
+                                >
+                                  {MATTER_ROLE_BADGES[role].label}
+                                </span>
+                              ))}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3">
                         <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-[#E8F2ED] text-[#182E2A]">
@@ -399,9 +503,21 @@ export function PartyListClient({
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <span className="inline-block px-2 py-0.5 rounded text-[11px] font-medium bg-[#E8F2ED] text-[#182E2A] mb-1">
-                      {PARTY_KIND_SHORT_LABELS[party.kind]}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                      <span className="inline-block px-2 py-0.5 rounded text-[11px] font-medium bg-[#E8F2ED] text-[#182E2A]">
+                        {PARTY_KIND_SHORT_LABELS[party.kind]}
+                      </span>
+                      {party.matterRoles
+                        ?.filter((r): r is 'CLIENT' | 'OPPONENT' => r === 'CLIENT' || r === 'OPPONENT')
+                        .map((role) => (
+                          <span
+                            key={role}
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium ${MATTER_ROLE_BADGES[role].className}`}
+                          >
+                            {MATTER_ROLE_BADGES[role].label}
+                          </span>
+                        ))}
+                    </div>
                     <h2 className="min-w-0 [overflow-wrap:anywhere] text-base font-bold text-[#182E2A]">
                       <Link href={`/parties/${party.id}`} className="hover:underline">
                         {party.name}
