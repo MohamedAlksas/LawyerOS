@@ -664,7 +664,7 @@ export function DiwanHomeView({
 
                     <Link
                       href={`/hearings/${h.id}/result?returnTo=/`}
-                      className="inline-flex items-center justify-center min-h-[40px] px-2.5 rounded-[8px] bg-[#E4F1EA] hover:bg-[#D5EBDF] text-[#145C4A] text-[0.82rem] font-semibold shrink-0 diwan-pressable"
+                      className="inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2.5 rounded-[8px] bg-[#E4F1EA] hover:bg-[#D5EBDF] text-[#145C4A] text-[0.82rem] font-semibold shrink-0 diwan-pressable"
                     >
                       النتيجة
                     </Link>
@@ -676,14 +676,14 @@ export function DiwanHomeView({
             <div className="border-t border-[#DFE6DF] pt-2.5 mt-1 flex items-center justify-between flex-wrap gap-2">
               <Link
                 href={`/agenda?view=day&anchorDate=${encodeURIComponent(overview.tomorrowDate)}`}
-                className="inline-flex items-center gap-1.5 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[36px]"
+                className="inline-flex items-center gap-1.5 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
               >
                 <IconCalendar className="w-4 h-4" />
                 <span>تجهيز جلسات الغد (<bdi dir="ltr">{overview.tomorrowHearings.length}</bdi>)</span>
               </Link>
               <Link
                 href="/agenda?court=1"
-                className="inline-flex items-center gap-1.5 text-[0.84rem] text-[#586E68] hover:text-[#15594B] min-h-[36px]"
+                className="inline-flex items-center gap-1.5 text-[0.84rem] text-[#586E68] hover:text-[#15594B] min-h-[44px] min-w-[44px]"
               >
                 <span>عرض المحكمة</span>
                 <IconChevronLeft className="w-3.5 h-3.5" />
@@ -704,7 +704,7 @@ export function DiwanHomeView({
                     aria-selected={matterTab === 'recent'}
                     data-testid="home-matters-tab-recent"
                     onClick={() => setMatterTab('recent')}
-                    className={`px-3 min-h-[36px] rounded-[7px] text-[0.83rem] font-semibold diwan-pressable ${
+                    className={`px-3 min-h-[44px] min-w-[44px] rounded-[7px] text-[0.83rem] font-semibold diwan-pressable ${
                       matterTab === 'recent' ? 'bg-white text-[#15594B] shadow-xs' : 'text-[#586E68]'
                     }`}
                   >
@@ -716,7 +716,7 @@ export function DiwanHomeView({
                     aria-selected={matterTab === 'pinned'}
                     data-testid="home-matters-tab-pinned"
                     onClick={() => setMatterTab('pinned')}
-                    className={`px-3 min-h-[36px] rounded-[7px] text-[0.83rem] font-semibold diwan-pressable ${
+                    className={`px-3 min-h-[44px] min-w-[44px] rounded-[7px] text-[0.83rem] font-semibold diwan-pressable ${
                       matterTab === 'pinned' ? 'bg-white text-[#15594B] shadow-xs' : 'text-[#586E68]'
                     }`}
                   >
@@ -747,7 +747,7 @@ export function DiwanHomeView({
                         type="button"
                         aria-label={`إلغاء تثبيت ${m.title}`}
                         onClick={() => togglePinMatter(m.id)}
-                        className="w-10 h-10 min-w-[40px] min-h-[40px] rounded-[10px] inline-flex items-center justify-center text-[#A67124] hover:bg-[#FFF1DA] diwan-pressable"
+                        className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center text-[#A67124] hover:bg-[#FFF1DA] diwan-pressable"
                       >
                         <IconStar className="w-5 h-5" filled />
                       </button>
@@ -779,7 +779,7 @@ export function DiwanHomeView({
                         aria-label={pinned ? `إلغاء تثبيت ${m.title}` : `تثبيت ${m.title}`}
                         aria-pressed={pinned}
                         onClick={() => togglePinMatter(m.id)}
-                        className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-[10px] inline-flex items-center justify-center diwan-pressable ${
+                        className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center diwan-pressable ${
                           pinned
                             ? 'text-[#A67124] bg-[#FFF1DA]/60'
                             : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
@@ -998,7 +998,7 @@ export function DiwanHomeView({
                         aria-label={isDone ? `مهمة منجزة: ${task.title}` : `تحديد المهمة كمنجزة: ${task.title}`}
                         aria-pressed={isDone}
                         onClick={() => void handleCompleteTask(task)}
-                        className="w-10 h-11 min-w-[40px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 diwan-pressable shrink-0"
+                        className="w-11 h-11 min-w-[44px] min-h-[44px] inline-flex items-center justify-center rounded-[8px] focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 diwan-pressable shrink-0"
                       >
                         <span
                           className={`w-[22px] h-[22px] rounded-[6px] border-[1.5px] inline-flex items-center justify-center transition-colors ${
@@ -1043,11 +1043,11 @@ export function DiwanHomeView({
             )}
 
             <div className="pt-2 border-t border-[#E9EDE7] flex items-center justify-between">
-              <Link href="/tasks" className="text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[36px] inline-flex items-center gap-1">
+              <Link href="/tasks" className="text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px] inline-flex items-center gap-1">
                 <span>كل المهام</span>
                 <IconChevronLeft className="w-3.5 h-3.5" />
               </Link>
-              <Link href="/tasks?create=1" className="text-[0.84rem] text-[#586E68] hover:text-[#15594B] min-h-[36px] inline-flex items-center">
+              <Link href="/tasks?create=1" className="text-[0.84rem] text-[#586E68] hover:text-[#15594B] min-h-[44px] min-w-[44px] inline-flex items-center">
                 + مهمة جديدة
               </Link>
             </div>

@@ -525,7 +525,7 @@ export function MatterListClient({
                         togglePinMatter(rm.id);
                         showToast(pinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف');
                       }}
-                      className={`w-10 h-10 min-w-[40px] min-h-[40px] rounded-[10px] inline-flex items-center justify-center diwan-pressable ${
+                      className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] inline-flex items-center justify-center diwan-pressable ${
                         pinned ? 'text-[#A67124] bg-[#FFF1DA]/60' : 'text-[#8EA39B] hover:bg-[#F5F6F2]'
                       }`}
                     >
@@ -693,7 +693,7 @@ export function MatterListClient({
               data-testid="filter-status-all"
               onClick={() => handleStatusChange(undefined)}
               aria-pressed={selectedStatus === undefined}
-              className={`px-2.5 py-1 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
+              className={`px-2.5 py-1 text-xs font-medium rounded-[9px] min-h-[44px] min-w-[44px] transition-colors focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
                 selectedStatus === undefined
                   ? 'bg-[#15594B] text-white'
                   : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
@@ -1014,7 +1014,7 @@ export function MatterListClient({
                               togglePinMatter(matter.id);
                               showToast(isPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف');
                             }}
-                            className={`w-9 h-9 rounded-[9px] inline-flex items-center justify-center diwan-pressable ${
+                            className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-[9px] inline-flex items-center justify-center diwan-pressable ${
                               isPinned
                                 ? 'text-[#A67124] bg-[#FFF1DA]/70'
                                 : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
@@ -1152,7 +1152,7 @@ export function MatterListClient({
                             togglePinMatter(matter.id);
                             showToast(isPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف');
                           }}
-                          className={`w-9 h-9 rounded-[9px] inline-flex items-center justify-center diwan-pressable shrink-0 ${
+                          className={`w-11 h-11 min-w-[44px] min-h-[44px] rounded-[9px] inline-flex items-center justify-center diwan-pressable shrink-0 ${
                             isPinned ? 'text-[#A67124] bg-[#FFF1DA]/70' : 'text-[#8EA39B] hover:bg-[#F5F6F2]'
                           }`}
                         >

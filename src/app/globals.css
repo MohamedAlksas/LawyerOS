@@ -403,7 +403,16 @@
   }
 }
 
-/* Reduced motion preference (OS setting or user toggle) */
+/* Reduced motion preference (user toggle, overridden by OS setting below) */
+[data-diwan-reduced-motion="true"],
+[data-diwan-reduced-motion="true"] *,
+[data-diwan-reduced-motion="true"] *::before,
+[data-diwan-reduced-motion="true"] *::after {
+  animation: none !important;
+  transition-duration: 0.06s !important;
+  scroll-behavior: auto !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --diwan-feedback: 0ms;
@@ -415,15 +424,6 @@
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
-}
-
-[data-diwan-reduced-motion="true"],
-[data-diwan-reduced-motion="true"] *,
-[data-diwan-reduced-motion="true"] *::before,
-[data-diwan-reduced-motion="true"] *::after {
-  animation: none !important;
-  transition-duration: 0.06s !important;
-  scroll-behavior: auto !important;
 }
 
 /* Print styles */

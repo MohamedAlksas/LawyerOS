@@ -204,12 +204,16 @@ export function mapAuditRowToHomeActivityItem(
 export function sanitizeRecentAuditRows(
   rows: ReadonlyArray<RawSafeAuditRow>,
   resolveMatterRef: (row: RawSafeAuditRow) => ResolvedMatterRef | null,
-  options: { canReadFinance: boolean } = { canReadFinance: true }
+  options: { canReadFinance: boolean; canReadDocuments?: boolean } = {
+    canReadFinance: true,
+    canReadDocuments: true,
+  }
 ): HomeActivityItemDTO[] {
   const result: HomeActivityItemDTO[] = [];
   for (const row of rows) {
     if (isExcludedOfficeActivityAction(row.action)) continue;
     if (isExcludedOfficeActivityEntityType(row.entityType)) continue;
+    if (options.canReadDocuments === false && row.entityType === 'Document') continue;
     if (!options.canReadFinance && FINANCE_ACTIVITY_ACTION_SET.has(row.action)) continue;
     result.push(mapAuditRowToHomeActivityItem(row, resolveMatterRef(row)));
   }
@@ -256,6 +260,9 @@ export async function getHomeOverview(
   const excludedActions = canReadFinance
     ? [...EXCLUDED_OFFICE_ACTIVITY_ACTIONS]
     : [...EXCLUDED_OFFICE_ACTIVITY_ACTIONS, ...FINANCE_ACTIVITY_ACTIONS];
+  const excludedEntityTypes = canReadDocuments
+    ? [...EXCLUDED_OFFICE_ACTIVITY_ENTITY_TYPES]
+    : [...EXCLUDED_OFFICE_ACTIVITY_ENTITY_TYPES, 'Document'];
 
   const [
     tomorrowAgenda,
@@ -331,7 +338,7 @@ export async function getHomeOverview(
     prisma.auditEvent.findMany({
       where: {
         action: { notIn: excludedActions },
-        entityType: { notIn: [...EXCLUDED_OFFICE_ACTIVITY_ENTITY_TYPES] },
+        entityType: { notIn: excludedEntityTypes },
       },
       select: {
         id: true,
@@ -514,7 +521,7 @@ export async function getHomeOverview(
           return null;
       }
     },
-    { canReadFinance }
+    { canReadFinance, canReadDocuments }
   );
 
   return {

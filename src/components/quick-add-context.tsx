@@ -25,6 +25,15 @@ export function QuickAddProvider({ children }: { children: React.ReactNode }) {
     setMatterContextState(ctx);
   }, []);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleSessionEnded = () => {
+      setMatterContextState(null);
+    };
+    window.addEventListener('lawoffice:session-ended', handleSessionEnded);
+    return () => window.removeEventListener('lawoffice:session-ended', handleSessionEnded);
+  }, []);
+
   const value = useMemo(
     () => ({ matterContext, setMatterContext }),
     [matterContext, setMatterContext]

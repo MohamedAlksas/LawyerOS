@@ -1749,7 +1749,7 @@ export function MatterDetailClient({
                   togglePinMatter(matter.id);
                   showToast(wasPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف للوصول السريع');
                 }}
-                className={`inline-flex items-center justify-center w-10 h-10 min-w-[40px] min-h-[40px] rounded-[10px] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] ${
+                className={`inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
                   pinnedMatterIds.has(matter.id)
                     ? 'text-[#A67124] bg-[#FFF1DA]/70'
                     : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
@@ -1846,7 +1846,7 @@ export function MatterDetailClient({
             <button
               type="button"
               onClick={() => switchMatterTab('hearings')}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
+              className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
             >
               <IconGavel className="w-4 h-4 text-[#15594B]" />
               <span>جلسة</span>
@@ -1854,7 +1854,7 @@ export function MatterDetailClient({
             {canReadDocuments && (
               <Link
                 href={`/documents?upload=1&matterId=${encodeURIComponent(matter.id)}`}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
+                className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
               >
                 <IconDocument className="w-4 h-4 text-[#15594B]" />
                 <span>مستند</span>
@@ -1864,7 +1864,7 @@ export function MatterDetailClient({
               <button
                 type="button"
                 onClick={() => switchMatterTab('finance')}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
+                className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
               >
                 <IconWallet className="w-4 h-4 text-[#15594B]" />
                 <span>دفعة</span>
@@ -1872,7 +1872,7 @@ export function MatterDetailClient({
             )}
             <Link
               href={`/tasks?create=1&matterId=${encodeURIComponent(matter.id)}`}
-              className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
+              className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
             >
               <IconTask className="w-4 h-4 text-[#15594B]" />
               <span>مهمة</span>
@@ -2412,7 +2412,7 @@ export function MatterDetailClient({
                   <button
                     type="button"
                     onClick={() => switchMatterTab('hearings')}
-                    className="inline-flex items-center gap-1 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[40px]"
+                    className="inline-flex items-center gap-1 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
                   >
                     <span>كل الجلسات</span>
                     <IconChevronLeft className="w-4 h-4" />
@@ -2471,7 +2471,7 @@ export function MatterDetailClient({
                   <button
                     type="button"
                     onClick={() => switchMatterTab('authorizations')}
-                    className="inline-flex items-center gap-1 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[40px]"
+                    className="inline-flex items-center gap-1 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
                   >
                     <span>كل المستندات والتوكيلات</span>
                     <IconChevronLeft className="w-4 h-4" />
@@ -2515,7 +2515,7 @@ export function MatterDetailClient({
                   <button
                     type="button"
                     onClick={() => switchMatterTab('tasksDeadlines')}
-                    className="text-[0.84rem] font-semibold text-[#15594B] hover:underline min-h-[40px]"
+                    className="text-[0.84rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
                   >
                     + إضافة
                   </button>
@@ -2555,7 +2555,7 @@ export function MatterDetailClient({
                     <button
                       type="button"
                       onClick={() => switchMatterTab('finance')}
-                      className="inline-flex items-center gap-1 text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[40px]"
+                      className="inline-flex items-center gap-1 text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
                     >
                       <span>التفاصيل</span>
                       <IconChevronLeft className="w-4 h-4" />
@@ -2587,7 +2587,7 @@ export function MatterDetailClient({
                   <button
                     type="button"
                     onClick={() => switchMatterTab('summary')}
-                    className="inline-flex items-center gap-1 text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[40px]"
+                    className="inline-flex items-center gap-1 text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
                   >
                     <span>الكل</span>
                     <IconChevronLeft className="w-4 h-4" />
@@ -2691,14 +2691,14 @@ export function MatterDetailClient({
                   <div className="flex flex-wrap items-center gap-2 pt-1">
                     <Link
                       href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}?tab=hearings`)}`}
-                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] bg-[#E9F3ED] hover:bg-[#D5EBDF] text-[#145C4A] text-xs font-bold diwan-pressable"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#E9F3ED] hover:bg-[#D5EBDF] text-[#145C4A] text-xs font-bold diwan-pressable"
                     >
                       <IconGavel className="w-3.5 h-3.5" />
                       <span>تسجيل / تحديث النتيجة</span>
                     </Link>
                     <Link
                       href={`/matters/${matter.id}/proceedings/${h.proceedingId}/hearings/${h.id}`}
-                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3 rounded-[9px] border border-[#DFE6DF] bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-xs font-semibold diwan-pressable"
+                      className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] border border-[#DFE6DF] bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-xs font-semibold diwan-pressable"
                     >
                       <IconFolder className="w-3.5 h-3.5 text-[#15594B]" />
                       <span>تفاصيل الجلسة</span>
