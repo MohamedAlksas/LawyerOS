@@ -409,7 +409,7 @@ export async function releaseBackupWriteGate(params: {
   const db = getDb(params.prisma);
   const now = params.now ?? new Date();
   const unexpiredClause = params.requireUnexpired
-    ? Prisma.sql`AND ("expires_at" IS NULL OR "expires_at" > CURRENT_TIMESTAMP)`
+    ? Prisma.sql`AND "expires_at" IS NOT NULL AND "expires_at" > CURRENT_TIMESTAMP`
     : Prisma.empty;
 
   const updated = await db.$queryRaw<Array<{ id: string }>>`

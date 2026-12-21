@@ -137,6 +137,9 @@ export const reportRestoreDrillSchema = z
         if (recoveryCompletedMs < incidentMs) {
           fail('recoveryCompletedAt', 'recoveryCompletedAt must be >= incidentAt');
         }
+        if (data.verifiedAt && Date.parse(data.verifiedAt) < recoveryCompletedMs) {
+          fail('verifiedAt', 'verifiedAt must be >= recoveryCompletedAt');
+        }
 
         const rpoGapMs = incidentMs - snapshotMs;
         if (rpoGapMs >= 0) {
@@ -162,11 +165,11 @@ export const reportRestoreDrillSchema = z
 
         const scriptDurationMs = recoveryCompletedMs - restoreStartedMs;
         if (scriptDurationMs >= 0) {
-          const expectedScriptSec = Math.ceil(scriptDurationMs / 1000);
-          if (data.scriptDurationSeconds !== expectedScriptSec) {
+          const maxScriptSec = Math.ceil(scriptDurationMs / 1000);
+          if (data.scriptDurationSeconds < 0 || data.scriptDurationSeconds > maxScriptSec) {
             fail(
               'scriptDurationSeconds',
-              'scriptDurationSeconds does not match recoveryCompletedAt - restoreStartedAt'
+              'scriptDurationSeconds must be between 0 and recoveryCompletedAt - restoreStartedAt'
             );
           }
         }
@@ -730,6 +733,7 @@ export async function recordReportedRestoreDrill(
         ) AS "max_ts"
         FROM "restore_verification_record" r
         LEFT JOIN "restore_drill_evidence" e ON e."drill_id" = r."drill_id"
+        WHERE r."status"::text IN ('VERIFIED', 'FAILED', 'REJECTED')
       `;
       const maxTsRaw = maxRows[0]?.max_ts ?? null;
       const maxTs = maxTsRaw ? new Date(maxTsRaw) : null;

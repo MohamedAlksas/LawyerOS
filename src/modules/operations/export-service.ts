@@ -833,10 +833,10 @@ export async function runExportWorkerTick(options?: {
     } | null = null;
 
     const claimResult = await prisma.$transaction(async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${EXPORT_ADVISORY_LOCK_BASE})`;
       if (await isBackupWriteGateActiveInTx(tx, { now })) {
         return { job: null, recoveredHere: 0 };
       }
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${EXPORT_ADVISORY_LOCK_BASE})`;
 
       // Recover stale GENERATING jobs whose worker lease expired or died mid-flight
       const staleRows = await tx.$queryRaw<Array<{ id: string; job_run_id: string | null }>>`
