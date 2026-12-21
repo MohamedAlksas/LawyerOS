@@ -74,8 +74,32 @@ function parseForgetOutput(stdout) {
   if (!trimmed || trimmed === 'null') {
     return { plannedKeepIds: [], plannedRemoveIds: [] };
   }
-  const parsed = JSON.parse(trimmed);
-  const groups = Array.isArray(parsed) ? parsed : [];
+  let parsed;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) {
+      throw err;
+    }
+    const arrayLine = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.startsWith('['));
+    if (!arrayLine) {
+      const snippet = trimmed.replace(/\s+/g, ' ').slice(0, 120);
+      throw new Error(`RESTIC_FORGET_PARSE_ERROR: no JSON array line found (${snippet})`);
+    }
+    try {
+      parsed = JSON.parse(arrayLine);
+    } catch {
+      const snippet = arrayLine.replace(/\s+/g, ' ').slice(0, 120);
+      throw new Error(`RESTIC_FORGET_PARSE_ERROR: invalid JSON array line (${snippet})`);
+    }
+  }
+  if (!Array.isArray(parsed)) {
+    throw new Error('RESTIC_FORGET_PARSE_ERROR: expected JSON array of forget groups');
+  }
+  const groups = parsed;
   const keep = [];
   const remove = [];
   for (const group of groups) {
