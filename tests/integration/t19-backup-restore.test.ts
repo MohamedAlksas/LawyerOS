@@ -1019,6 +1019,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       ownerToken: 'tok-stale',
       now: staleStart,
     });
+    // Backdate updated_at so reconcileAbandonedBackups (F07 heartbeat liveness check) treats it as abandoned
+    await srcPrisma.$executeRaw`UPDATE "backup_run" SET "updated_at" = ${staleStart} WHERE "backup_id" = ${staleBackupId}`;
     await srcPrisma.systemMaintenanceGate.upsert({
       where: { id: 'backup-write-gate' },
       create: {
@@ -1047,13 +1049,18 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       },
     });
 
-    const rec = await reconcileAbandonedBackups({ prisma: srcPrisma, staleAfterMs: 15 * 60_000 });
-    expect(rec.reconciledBackupIds).toContain(staleBackupId);
-    expect(rec.releasedGatesCount).toBeGreaterThanOrEqual(1);
-    expect(rec.releasedPinsCount).toBeGreaterThanOrEqual(1);
-    expect((await getBackupWriteGateStatus({ prisma: srcPrisma })).active).toBe(false);
-    const runAfter = await srcPrisma.backupRun.findUnique({ where: { backupId: staleBackupId } });
-    expect(runAfter?.status).toBe('RECONCILED');
+    try {
+      const rec = await reconcileAbandonedBackups({ prisma: srcPrisma, staleAfterMs: 15 * 60_000 });
+      expect(rec.reconciledBackupIds).toContain(staleBackupId);
+      expect(rec.releasedGatesCount).toBeGreaterThanOrEqual(1);
+      expect(rec.releasedPinsCount).toBeGreaterThanOrEqual(1);
+      expect((await getBackupWriteGateStatus({ prisma: srcPrisma })).active).toBe(false);
+      const runAfter = await srcPrisma.backupRun.findUnique({ where: { backupId: staleBackupId } });
+      expect(runAfter?.status).toBe('RECONCILED');
+    } finally {
+      // Ensure a failed assertion cannot leave an active backup run blocking downstream F03/F07 tests
+      await reconcileAbandonedBackups({ prisma: srcPrisma, staleAfterMs: 15 * 60_000 }).catch(() => {});
+    }
   }, 120_000);
 
   it('T19-TC-03 / TC-04 / F06 / AC-17: Split-stage clean restore in RESTORE_MODE, real Next.js HTTP verification, negative auth/key/proof checks, job review & follow-up backup', async () => {
@@ -1062,8 +1069,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     fs.mkdirSync(dstStorageRoot, { recursive: true });
     const markerBeforeRestore = fs.readFileSync(markerPath);
     const drillId = `drill-f06-${Date.now()}`;
-    const incidentAt = new Date();
-    const hostReadyAt = new Date(incidentAt.getTime() + 1000);
+    const hostReadyAt = new Date(Date.now() - 1000);
+    const incidentAt = new Date(hostReadyAt.getTime() - 1000);
 
     const prevRestoreMode = process.env.RESTORE_MODE;
     let restorePrisma: PrismaClient | null = null;
@@ -1867,8 +1874,18 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         const origTok = `tok-inh-${crypto.randomBytes(8).toString('hex')}`;
         const now = new Date();
         try {
-          await dumpPrisma.backupRun.create({
-            data: {
+          await dumpPrisma.backupRun.upsert({
+            where: { backupId: baseManifest.backupId },
+            update: {
+              status: 'SNAPSHOTTING',
+              ownerToken: origTok,
+              startedAt: new Date(now.getTime() - 10_000),
+              updatedAt: new Date(now.getTime() - 10_000),
+              completedAt: null,
+              pinsReleasedAt: null,
+              repositoryTarget: 'LOCAL',
+            },
+            create: {
               backupId: baseManifest.backupId,
               status: 'SNAPSHOTTING',
               ownerToken: origTok,
@@ -2458,10 +2475,11 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       await oldPrisma.$disconnect().catch(() => {});
     }
 
-    // Create 15 monthly + 10 weekly + 16 daily snapshots (all on target backup-set with varied extra run tags)
+    // Create 15 monthly (2025-09..2026-11) + 10 weekly + 16 daily snapshots (all on target backup-set with varied extra run tags).
+    // Combined with the current wall-clock 2026-12 realOldBkp snapshot, keepMonthly: 12 keeps 2026-01 through 2026-12.
     const scopedSnaps: ExpectedRetentionInput[] = [];
     const anchor = new Date('2026-11-30T12:00:00.000Z');
-    const oldestRetainedDate = '2025-12-15T12:00:00.000Z';
+    const oldestRetainedDate = '2026-01-15T12:00:00.000Z';
 
     const timesToSeed = new Set<string>();
     // 15 monthly (2025-09 .. 2026-11)
