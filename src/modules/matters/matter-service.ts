@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
-import { assertWritesAllowed } from '@/modules/operations/backup-gate';
+import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import { DOCUMENT_TYPE_LABELS_AR } from '@/modules/documents/document-types';
 import { recordAuditEvent } from '@/lib/audit';
 import { MAX_SEARCH_PAGE } from '@/lib/search-params';
@@ -126,7 +126,11 @@ async function runMatterCommand<T>(
     return executeTx(txOverride);
   }
   return runWithIdempotencyRetry(
-    () => prisma.$transaction(executeTx),
+    () =>
+      prisma.$transaction(async (tx) => {
+        await assertWritesAllowedInTx(tx);
+        return executeTx(tx);
+      }),
     async () => {
       const resolved = await resolveConcurrentIdempotency(prisma, params);
       if (!resolved) return { resolved: false };

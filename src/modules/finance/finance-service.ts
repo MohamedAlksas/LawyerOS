@@ -17,7 +17,7 @@ import {
 import { normalizeArabicDigits, normalizeArabicText } from '@/lib/normalization';
 import { assertLinkableDocument } from '@/modules/documents/document-service';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
-import { assertWritesAllowed } from '@/modules/operations/backup-gate';
+import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { getCairoYear } from '@/modules/matters/file-code-allocator';
 import { allocateReceiptNumber } from './receipt-allocator';
@@ -249,6 +249,7 @@ async function runFinanceCommand<T>(
 ): Promise<T> {
   const runOnce = () =>
     prisma.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx);
       const claim = await claimIdempotencyKey(tx, params);
       if (claim.isReplay) {
         if (!claim.resultId) {

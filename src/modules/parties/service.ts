@@ -3,7 +3,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { getEnv } from '@/lib/env';
 import { Actor } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
-import { assertWritesAllowed } from '@/modules/operations/backup-gate';
+import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import { normalizeArabicDigits, normalizeArabicText, normalizePhone } from '@/lib/normalization';
 import { MAX_SEARCH_PAGE } from '@/lib/search-params';
 import { assertLinkableDocument } from '@/modules/documents/document-service';
@@ -334,6 +334,7 @@ export async function saveParty(
   const payloadForIdempotency = input;
 
   const executeSaveParty = async (tx: Prisma.TransactionClient): Promise<SavePartyResult> => {
+        await assertWritesAllowedInTx(tx);
         // 1. Claim or verify idempotency token
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
@@ -926,6 +927,7 @@ export async function addCommunicationNote(
   const executeAddCommunicationNote = async (
     tx: Prisma.TransactionClient
   ): Promise<CommunicationNoteSummaryDTO> => {
+        await assertWritesAllowedInTx(tx);
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
           commandType: 'addCommunicationNote',
@@ -1062,6 +1064,7 @@ export async function savePowerOfAttorney(
   const executeSavePowerOfAttorney = async (
     tx: Prisma.TransactionClient
   ): Promise<PoASummaryDTO> => {
+        await assertWritesAllowedInTx(tx);
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
           commandType: 'savePowerOfAttorney',

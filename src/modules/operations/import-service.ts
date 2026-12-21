@@ -21,7 +21,12 @@ import {
 import { normalizeArabicDigits, normalizeArabicText, normalizePhone } from '@/lib/normalization';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import { type Actor, AuthenticationError } from '@/modules/identity/types';
-import { assertWritesAllowed, isBackupWriteGateActive } from './backup-gate';
+import {
+  assertWritesAllowed,
+  assertWritesAllowedInTx,
+  isBackupWriteGateActive,
+  isBackupWriteGateActiveInTx,
+} from './backup-gate';
 import { addProceeding, openMatter } from '@/modules/matters/matter-service';
 import {
   hasCompleteProceedingRegistration,
@@ -975,6 +980,7 @@ export async function previewImport(
 
   try {
     const createdBatch = await prisma.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx, { now });
       const batch = await tx.importBatch.create({
         data: {
           id: batchId,
@@ -1258,6 +1264,7 @@ export async function commitImport(
     .digest('hex');
 
   const prep = await prisma.$transaction(async (tx) => {
+    await assertWritesAllowedInTx(tx, { now });
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT "id" FROM "import_batch" WHERE "id" = ${batchId} FOR UPDATE
     `;
@@ -1486,6 +1493,7 @@ export async function commitImport(
       let abortAllOrNothing = false;
       try {
         const rowOutcome = await prisma.$transaction(async (tx) => {
+          await assertWritesAllowedInTx(tx, { now });
           const lockedBatch = await tx.$queryRaw<
             Array<{ rolledBackAt: Date | null; commitIdempotencyKey: string | null }>
           >`
@@ -2365,6 +2373,7 @@ export async function rollbackImportBatch(
   }
 
   const outcome = await prisma.$transaction(async (tx) => {
+    await assertWritesAllowedInTx(tx, { now });
     const locked = await tx.$queryRaw<Array<{ id: string }>>`
       SELECT "id" FROM "import_batch" WHERE "id" = ${input.batchId} FOR UPDATE
     `;
@@ -2733,8 +2742,14 @@ export async function cleanupExpiredImportStaging(
   let deletedFilesCount = 0;
 
   for (const batch of candidates) {
+    if (await isBackupWriteGateActiveInTx(prisma, { now })) {
+      break;
+    }
     try {
       const txResult = await prisma.$transaction(async (tx) => {
+        if (await isBackupWriteGateActiveInTx(tx, { now })) {
+          return { skipped: true as const };
+        }
         const locked = await tx.$queryRaw<Array<{ id: string }>>`
           SELECT "id" FROM "import_batch" WHERE "id" = ${batch.id} FOR UPDATE SKIP LOCKED
         `;

@@ -511,6 +511,10 @@ const baseEnvSchema = z.object({
       .regex(/^[A-Za-z0-9._+-]{1,64}$/, 'APP_RELEASE_VERSION must match /^[A-Za-z0-9._+-]{1,64}$/')
       .optional()
   ),
+  OPS_DRILL_REPORT_TOKEN: z.preprocess(
+    (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
+    z.string().trim().min(32).max(256).optional()
+  ),
 }).superRefine((env, ctx) => {
   if (env.TRUSTED_PROXY_IPS !== undefined && env.TRUSTED_PROXY_IPS.trim().length > 0) {
     const { hasInvalid } = parseTrustedProxyEntries(env.TRUSTED_PROXY_IPS);

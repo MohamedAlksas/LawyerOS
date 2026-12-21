@@ -1,11 +1,16 @@
-import type { PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
 import { isWorkerDispatchDisabled } from '@/lib/env';
 
 export const BACKUP_WRITE_GATE_ID = 'backup-write-gate';
+export const BACKUP_GATE_LOCK_NS = 919001;
+export const BACKUP_GATE_LOCK_KEY = 1;
 export const DEFAULT_WRITE_GATE_TTL_MS = 10 * 60_000;
 export const DEFAULT_DRAIN_TIMEOUT_MS = 30_000;
 export const DEFAULT_DRAIN_POLL_INTERVAL_MS = 100;
+
+export type GateQueryable = Pick<PrismaClient, 'systemMaintenanceGate'> &
+  Partial<Pick<PrismaClient, '$queryRaw'>>;
 
 export class MaintenanceWriteBlockedError extends Error {
   readonly statusCode = 503;
@@ -167,6 +172,84 @@ export async function isBackupWriteGateActive(
   return status.active;
 }
 
+async function readGateStatusInTx(
+  tx: GateQueryable,
+  nowOverride?: Date
+): Promise<BackupWriteGateStatus> {
+  if (typeof tx.$queryRaw === 'function') {
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock_shared(${BACKUP_GATE_LOCK_NS}, ${BACKUP_GATE_LOCK_KEY})`;
+    const rows = await tx.$queryRaw<
+      Array<{
+        active: boolean;
+        reason_code: string | null;
+        owner_backup_id: string | null;
+        locked_at: Date | null;
+        expires_at: Date | null;
+        db_now: Date;
+      }>
+    >`
+      SELECT
+        "active",
+        "reason_code",
+        "owner_backup_id",
+        "locked_at",
+        "expires_at",
+        CURRENT_TIMESTAMP AS "db_now"
+      FROM "system_maintenance_gate"
+      WHERE "id" = ${BACKUP_WRITE_GATE_ID}
+    `;
+    if (rows.length === 0) {
+      return mapGateRow(null, nowOverride ?? new Date());
+    }
+    const row = rows[0]!;
+    const compareNow = nowOverride ?? (row.db_now instanceof Date ? row.db_now : new Date(row.db_now));
+    return mapGateRow(
+      {
+        active: row.active,
+        reasonCode: row.reason_code,
+        ownerBackupId: row.owner_backup_id,
+        lockedAt: row.locked_at,
+        expiresAt: row.expires_at,
+      },
+      compareNow
+    );
+  }
+
+  return getBackupWriteGateStatus({
+    prisma: tx as PrismaClient,
+    now: nowOverride,
+  });
+}
+
+export async function isBackupWriteGateActiveInTx(
+  tx: GateQueryable,
+  options?: { now?: Date }
+): Promise<boolean> {
+  const status = await readGateStatusInTx(tx, options?.now);
+  return status.active;
+}
+
+export async function assertWritesAllowedInTx(
+  tx: GateQueryable,
+  options?: { now?: Date; blockInRestoreMode?: boolean }
+): Promise<void> {
+  if (options?.blockInRestoreMode && isRestoreModeActive()) {
+    throw new MaintenanceWriteBlockedError(
+      'العملية موقوفة مؤقتاً أثناء تفعيل وضع الاستعادة (RESTORE_MODE).',
+      { code: 'RESTORE_MODE_ACTIVE', reasonCode: 'RESTORE_MODE' }
+    );
+  }
+  const status = await readGateStatusInTx(tx, options?.now);
+  if (status.active) {
+    throw new MaintenanceWriteBlockedError(undefined, {
+      code: 'BACKUP_MAINTENANCE_ACTIVE',
+      reasonCode: status.reasonCode ?? 'BACKUP_WINDOW',
+      ownerBackupId: status.ownerBackupId,
+      expiresAt: status.expiresAt,
+    });
+  }
+}
+
 export async function assertWritesAllowed(
   prismaOverride?: PrismaClient,
   options?: { now?: Date; blockInRestoreMode?: boolean }
@@ -206,79 +289,90 @@ export async function acquireBackupWriteGate(params: {
   }
   const db = getDb(params.prisma);
   const now = params.now ?? new Date();
-  const ttlMs = Math.max(5_000, params.ttlMs ?? DEFAULT_WRITE_GATE_TTL_MS);
+  const ttlMs = Math.max(1, params.ttlMs ?? DEFAULT_WRITE_GATE_TTL_MS);
   const expiresAt = new Date(now.getTime() + ttlMs);
   const reasonCode = (params.reasonCode ?? 'BACKUP_WINDOW').trim().slice(0, 64) || 'BACKUP_WINDOW';
 
-  const rows = await db.$queryRaw<
-    Array<{
-      active: boolean;
-      reason_code: string | null;
-      owner_backup_id: string | null;
-      owner_token: string | null;
-      locked_at: Date | null;
-      expires_at: Date | null;
-    }>
-  >`
-    INSERT INTO "system_maintenance_gate" (
-      "id", "active", "reason_code", "owner_backup_id", "owner_token", "locked_at", "expires_at", "updated_at"
-    )
-    VALUES (
-      ${BACKUP_WRITE_GATE_ID},
-      true,
-      ${reasonCode},
-      ${ownerBackupId},
-      ${ownerToken},
-      ${now},
-      ${expiresAt},
-      ${now}
-    )
-    ON CONFLICT ("id") DO UPDATE SET
-      "active" = true,
-      "reason_code" = EXCLUDED."reason_code",
-      "owner_backup_id" = EXCLUDED."owner_backup_id",
-      "owner_token" = EXCLUDED."owner_token",
-      "locked_at" = EXCLUDED."locked_at",
-      "expires_at" = EXCLUDED."expires_at",
-      "updated_at" = EXCLUDED."updated_at"
-    WHERE
-      "system_maintenance_gate"."active" = false
-      OR ("system_maintenance_gate"."expires_at" IS NOT NULL AND "system_maintenance_gate"."expires_at" <= ${now})
-      OR (
-        "system_maintenance_gate"."owner_backup_id" = ${ownerBackupId}
-        AND "system_maintenance_gate"."owner_token" = ${ownerToken}
+  const executeAcquire = async (tx: GateQueryable): Promise<AcquireGateResult> => {
+    if (typeof tx.$queryRaw !== 'function') {
+      throw new Error('BACKUP_GATE_REQUIRES_RAW_QUERY');
+    }
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(${BACKUP_GATE_LOCK_NS}, ${BACKUP_GATE_LOCK_KEY})`;
+    const rows = await tx.$queryRaw<
+      Array<{
+        active: boolean;
+        reason_code: string | null;
+        owner_backup_id: string | null;
+        owner_token: string | null;
+        locked_at: Date | null;
+        expires_at: Date | null;
+      }>
+    >`
+      INSERT INTO "system_maintenance_gate" (
+        "id", "active", "reason_code", "owner_backup_id", "owner_token", "locked_at", "expires_at", "updated_at"
       )
-    RETURNING
-      "active",
-      "reason_code",
-      "owner_backup_id",
-      "owner_token",
-      "locked_at",
-      "expires_at"
-  `;
+      VALUES (
+        ${BACKUP_WRITE_GATE_ID},
+        true,
+        ${reasonCode},
+        ${ownerBackupId},
+        ${ownerToken},
+        ${now},
+        ${expiresAt},
+        ${now}
+      )
+      ON CONFLICT ("id") DO UPDATE SET
+        "active" = true,
+        "reason_code" = EXCLUDED."reason_code",
+        "owner_backup_id" = EXCLUDED."owner_backup_id",
+        "owner_token" = EXCLUDED."owner_token",
+        "locked_at" = EXCLUDED."locked_at",
+        "expires_at" = EXCLUDED."expires_at",
+        "updated_at" = EXCLUDED."updated_at"
+      WHERE
+        "system_maintenance_gate"."active" = false
+        OR ("system_maintenance_gate"."expires_at" IS NOT NULL AND "system_maintenance_gate"."expires_at" <= ${now})
+        OR (
+          "system_maintenance_gate"."owner_backup_id" = ${ownerBackupId}
+          AND "system_maintenance_gate"."owner_token" = ${ownerToken}
+        )
+      RETURNING
+        "active",
+        "reason_code",
+        "owner_backup_id",
+        "owner_token",
+        "locked_at",
+        "expires_at"
+    `;
 
-  if (rows.length === 1) {
-    const row = rows[0]!;
+    if (rows.length === 1) {
+      const row = rows[0]!;
+      return {
+        acquired: true,
+        status: mapGateRow(
+          {
+            active: row.active,
+            reasonCode: row.reason_code,
+            ownerBackupId: row.owner_backup_id,
+            lockedAt: row.locked_at,
+            expiresAt: row.expires_at,
+          },
+          now
+        ),
+      };
+    }
+
+    const current = await getBackupWriteGateStatus({ prisma: tx as PrismaClient, now });
     return {
-      acquired: true,
-      status: mapGateRow(
-        {
-          active: row.active,
-          reasonCode: row.reason_code,
-          ownerBackupId: row.owner_backup_id,
-          lockedAt: row.locked_at,
-          expiresAt: row.expires_at,
-        },
-        now
-      ),
+      acquired: false,
+      status: current,
     };
-  }
-
-  const current = await getBackupWriteGateStatus({ prisma: db, now });
-  return {
-    acquired: false,
-    status: current,
   };
+
+  if (typeof db.$transaction === 'function') {
+    return db.$transaction((tx) => executeAcquire(tx));
+  }
+  return executeAcquire(db);
 }
 
 export async function renewBackupWriteGate(params: {
@@ -310,9 +404,13 @@ export async function releaseBackupWriteGate(params: {
   ownerBackupId: string;
   ownerToken: string;
   now?: Date;
+  requireUnexpired?: boolean;
 }): Promise<ReleaseGateResult> {
   const db = getDb(params.prisma);
   const now = params.now ?? new Date();
+  const unexpiredClause = params.requireUnexpired
+    ? Prisma.sql`AND ("expires_at" IS NULL OR "expires_at" > CURRENT_TIMESTAMP)`
+    : Prisma.empty;
 
   const updated = await db.$queryRaw<Array<{ id: string }>>`
     UPDATE "system_maintenance_gate"
@@ -327,6 +425,7 @@ export async function releaseBackupWriteGate(params: {
     WHERE "id" = ${BACKUP_WRITE_GATE_ID}
       AND "owner_backup_id" = ${params.ownerBackupId}
       AND "owner_token" = ${params.ownerToken}
+      ${unexpiredClause}
     RETURNING "id"
   `;
 

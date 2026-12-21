@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
-import { assertWritesAllowed, isBackupWriteGateActive } from './backup-gate';
+import {
+  assertWritesAllowed,
+  assertWritesAllowedInTx,
+  isBackupWriteGateActive,
+  isBackupWriteGateActiveInTx,
+} from './backup-gate';
 import { recordAuditEvent } from '@/lib/audit';
 import { getEnv, isWorkerDispatchDisabled, redactErrorMessage } from '@/lib/env';
 import {
@@ -354,6 +359,7 @@ export async function requestExport(
   let createdJob: ExportJobDTO;
   try {
     createdJob = await prisma.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx, { now });
       const existingIdemp = await tx.idempotencyRecord.findUnique({
         where: {
           actorId_commandType_key: {
@@ -574,6 +580,7 @@ export async function retryExportJob(
   const now = options?.now ?? new Date();
 
   const { dto, previousStorageKey } = await prisma.$transaction(async (tx) => {
+    await assertWritesAllowedInTx(tx, { now });
     const lockedRows = await tx.$queryRaw<
       Array<{
         id: string;
@@ -827,6 +834,9 @@ export async function runExportWorkerTick(options?: {
 
     const claimResult = await prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(${EXPORT_ADVISORY_LOCK_BASE})`;
+      if (await isBackupWriteGateActiveInTx(tx, { now })) {
+        return { job: null, recoveredHere: 0 };
+      }
 
       // Recover stale GENERATING jobs whose worker lease expired or died mid-flight
       const staleRows = await tx.$queryRaw<Array<{ id: string; job_run_id: string | null }>>`
@@ -1383,6 +1393,15 @@ export async function cleanupExpiredExports(options?: {
   let deletedFilesCount = 0;
 
   for (const target of targets) {
+    if (await isBackupWriteGateActiveInTx(prisma, { now })) {
+      return {
+        restoreMode: false,
+        expiredCount,
+        deletedFilesCount,
+        sweptTempCount: 0,
+        sweptOrphanCount: 0,
+      };
+    }
     try {
       if (target.storageKey) {
         const removed = await deleteExportArtifactIfExists({
@@ -1417,6 +1436,15 @@ export async function cleanupExpiredExports(options?: {
     }
   }
 
+  if (await isBackupWriteGateActiveInTx(prisma, { now })) {
+    return {
+      restoreMode: false,
+      expiredCount,
+      deletedFilesCount,
+      sweptTempCount: 0,
+      sweptOrphanCount: 0,
+    };
+  }
   const sweptTempCount = await sweepStaleExportTempFiles({
     overrideRoot: options?.storageRoot,
     now,
@@ -1445,6 +1473,9 @@ export async function cleanupExpiredExports(options?: {
           dbJobs.map((j) => j.storageKey).filter((k): k is string => Boolean(k))
         );
         for (const artifact of oldArtifacts) {
+          if (await isBackupWriteGateActiveInTx(prisma, { now })) {
+            break;
+          }
           if (!referencedKeys.has(artifact.storageKey)) {
             const removed = await deleteExportArtifactIfExists({
               storageKey: artifact.storageKey,

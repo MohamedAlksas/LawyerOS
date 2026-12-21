@@ -85,14 +85,16 @@ async function main() {
   let lastDocReconcileAt = 0;
   const DOC_RECONCILE_INTERVAL_MS = 60 * 60_000;
 
-  const executeTick = async () => {
-    let gateActive = false;
+  const isGatePaused = async () => {
     try {
-      gateActive = await isBackupWriteGateActive();
+      return await isBackupWriteGateActive();
     } catch {
-      gateActive = false;
+      return false;
     }
-    if (gateActive) {
+  };
+
+  const executeTick = async () => {
+    if (await isGatePaused()) {
       process.stdout.write(
         `[ReminderWorker] paused workerId=${workerId} reason=BACKUP_MAINTENANCE_ACTIVE\n`
       );
@@ -139,7 +141,7 @@ async function main() {
       }
     }
 
-    if (stopping) return;
+    if (stopping || (await isGatePaused())) return;
 
     try {
       const exportResult = await runExportWorkerTick({
@@ -155,7 +157,7 @@ async function main() {
       process.stderr.write(`[ExportWorker] tick error: ${redactErrorMessage(error)}\n`);
     }
 
-    if (stopping) return;
+    if (stopping || (await isGatePaused())) return;
 
     try {
       const cleanupResult = await cleanupExpiredExports();
@@ -168,7 +170,7 @@ async function main() {
       process.stderr.write(`[ExportCleanup] tick error: ${redactErrorMessage(error)}\n`);
     }
 
-    if (stopping) return;
+    if (stopping || (await isGatePaused())) return;
 
     try {
       const importCleanup = await cleanupExpiredImportStaging();
@@ -186,7 +188,7 @@ async function main() {
       process.stderr.write(`[ImportCleanup] tick error: ${redactErrorMessage(error)}\n`);
     }
 
-    if (stopping) return;
+    if (stopping || (await isGatePaused())) return;
 
     try {
       const uploadCleanup = await cleanupExpiredUploadAttempts();
@@ -199,7 +201,7 @@ async function main() {
       process.stderr.write(`[DocumentUploadCleanup] tick error: ${redactErrorMessage(error)}\n`);
     }
 
-    if (stopping) return;
+    if (stopping || (await isGatePaused())) return;
 
     const nowMs = Date.now();
     if (nowMs - lastDocReconcileAt >= DOC_RECONCILE_INTERVAL_MS) {

@@ -185,8 +185,13 @@ export interface LastRestoreDrillSummary {
   status: 'VERIFIED' | 'FAILED' | 'REJECTED';
   verifiedAt: string | null;
   recoveryCompletedAt: string | null;
+  restoreStartedAt: string | null;
+  hostReadyAt: string | null;
   rpoGapSeconds: number | null;
   rtoDurationSeconds: number | null;
+  scriptDurationSeconds: number | null;
+  rpoTargetMet: boolean | null;
+  rtoTargetMet: boolean | null;
   rpoTargetSeconds: number;
   rtoTargetSeconds: number;
   manifestFileCount: number;
@@ -194,6 +199,12 @@ export interface LastRestoreDrillSummary {
   identitiesVerifiedCount: number;
   oldSessionsRevoked: boolean;
   jobsBlockedVerified: boolean;
+  appLoginVerified: boolean;
+  recoveryCodeVerified: boolean;
+  oldSessionRejectedVerified: boolean;
+  pdfAndFinanceVerified: boolean;
+  reportedAt: string | null;
+  sourceEnvironment: string | null;
   errorCode: string | null;
 }
 
@@ -816,25 +827,67 @@ async function fetchBackupOpsDetailsBounded(now: Date): Promise<{
           appReleaseVersion: true,
         },
       }),
-      prisma.restoreVerificationRecord.findFirst({
-        where: { status: { in: ['VERIFIED', 'FAILED', 'REJECTED'] } },
-        orderBy: [{ createdAt: 'desc' }],
-        select: {
-          drillId: true,
-          backupId: true,
-          status: true,
-          verifiedAt: true,
-          recoveryCompletedAt: true,
-          rpoGapSeconds: true,
-          rtoDurationSeconds: true,
-          manifestFileCount: true,
-          verifiedFileCount: true,
-          identitiesVerifiedCount: true,
-          oldSessionsRevoked: true,
-          jobsBlockedVerified: true,
-          errorCode: true,
-        },
-      }),
+      prisma.$queryRaw<
+        Array<{
+          drill_id: string;
+          backup_id: string;
+          status: string;
+          verified_at: Date | null;
+          recovery_completed_at: Date | null;
+          restore_started_at: Date | null;
+          host_ready_at: Date | null;
+          rpo_gap_seconds: number | null;
+          rto_duration_seconds: number | null;
+          manifest_file_count: number;
+          verified_file_count: number;
+          identities_verified_count: number;
+          old_sessions_revoked: boolean;
+          jobs_blocked_verified: boolean;
+          error_code: string | null;
+          script_duration_seconds: number | null;
+          rpo_target_met: boolean | null;
+          rto_target_met: boolean | null;
+          app_login_verified: boolean | null;
+          recovery_code_verified: boolean | null;
+          old_session_rejected_verified: boolean | null;
+          pdf_and_finance_verified: boolean | null;
+          reported_at: Date | null;
+          source_environment: string | null;
+        }>
+      >`
+        SELECT
+          r."drill_id",
+          r."backup_id",
+          r."status"::text AS "status",
+          r."verified_at",
+          r."recovery_completed_at",
+          r."restore_started_at",
+          r."host_ready_at",
+          r."rpo_gap_seconds",
+          r."rto_duration_seconds",
+          r."manifest_file_count",
+          r."verified_file_count",
+          r."identities_verified_count",
+          r."old_sessions_revoked",
+          r."jobs_blocked_verified",
+          r."error_code",
+          e."script_duration_seconds",
+          e."rpo_target_met",
+          e."rto_target_met",
+          e."app_login_verified",
+          e."recovery_code_verified",
+          e."old_session_rejected_verified",
+          e."pdf_and_finance_verified",
+          e."reported_at",
+          e."source_environment"
+        FROM "restore_verification_record" r
+        LEFT JOIN "restore_drill_evidence" e ON e."drill_id" = r."drill_id"
+        WHERE r."status"::text IN ('VERIFIED', 'FAILED', 'REJECTED')
+        ORDER BY
+          COALESCE(e."event_timestamp", r."verified_at", r."recovery_completed_at", r."restore_started_at", r."created_at") DESC,
+          r."created_at" DESC
+        LIMIT 1
+      `,
     ]);
 
     const timeoutPromise = new Promise<null>((resolve) => {
@@ -849,7 +902,8 @@ async function fetchBackupOpsDetailsBounded(now: Date): Promise<{
         lastRestoreDrill: null,
       };
     }
-    const [gateRow, backupRow, drillRow] = result;
+    const [gateRow, backupRow, drillRows] = result;
+    const drillRow = drillRows[0] ?? null;
     const gateExpired = Boolean(
       gateRow?.active && gateRow.expiresAt && gateRow.expiresAt.getTime() <= now.getTime()
     );
@@ -884,23 +938,36 @@ async function fetchBackupOpsDetailsBounded(now: Date): Promise<{
 
     const lastRestoreDrill: LastRestoreDrillSummary | null = drillRow
       ? {
-          drillId: drillRow.drillId,
-          backupId: drillRow.backupId,
+          drillId: drillRow.drill_id,
+          backupId: drillRow.backup_id,
           status: drillRow.status as 'VERIFIED' | 'FAILED' | 'REJECTED',
-          verifiedAt: drillRow.verifiedAt ? drillRow.verifiedAt.toISOString() : null,
-          recoveryCompletedAt: drillRow.recoveryCompletedAt
-            ? drillRow.recoveryCompletedAt.toISOString()
+          verifiedAt: drillRow.verified_at ? new Date(drillRow.verified_at).toISOString() : null,
+          recoveryCompletedAt: drillRow.recovery_completed_at
+            ? new Date(drillRow.recovery_completed_at).toISOString()
             : null,
-          rpoGapSeconds: drillRow.rpoGapSeconds,
-          rtoDurationSeconds: drillRow.rtoDurationSeconds,
+          restoreStartedAt: drillRow.restore_started_at
+            ? new Date(drillRow.restore_started_at).toISOString()
+            : null,
+          hostReadyAt: drillRow.host_ready_at ? new Date(drillRow.host_ready_at).toISOString() : null,
+          rpoGapSeconds: drillRow.rpo_gap_seconds,
+          rtoDurationSeconds: drillRow.rto_duration_seconds,
+          scriptDurationSeconds: drillRow.script_duration_seconds,
+          rpoTargetMet: drillRow.rpo_target_met,
+          rtoTargetMet: drillRow.rto_target_met,
           rpoTargetSeconds: RPO_TARGET_SECONDS,
           rtoTargetSeconds: RTO_TARGET_SECONDS,
-          manifestFileCount: drillRow.manifestFileCount,
-          verifiedFileCount: drillRow.verifiedFileCount,
-          identitiesVerifiedCount: drillRow.identitiesVerifiedCount,
-          oldSessionsRevoked: drillRow.oldSessionsRevoked,
-          jobsBlockedVerified: drillRow.jobsBlockedVerified,
-          errorCode: drillRow.errorCode,
+          manifestFileCount: drillRow.manifest_file_count,
+          verifiedFileCount: drillRow.verified_file_count,
+          identitiesVerifiedCount: drillRow.identities_verified_count,
+          oldSessionsRevoked: drillRow.old_sessions_revoked,
+          jobsBlockedVerified: drillRow.jobs_blocked_verified,
+          appLoginVerified: Boolean(drillRow.app_login_verified),
+          recoveryCodeVerified: Boolean(drillRow.recovery_code_verified),
+          oldSessionRejectedVerified: Boolean(drillRow.old_session_rejected_verified),
+          pdfAndFinanceVerified: Boolean(drillRow.pdf_and_finance_verified),
+          reportedAt: drillRow.reported_at ? new Date(drillRow.reported_at).toISOString() : null,
+          sourceEnvironment: drillRow.source_environment,
+          errorCode: drillRow.error_code,
         }
       : null;
 

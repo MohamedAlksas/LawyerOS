@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
-import { assertWritesAllowed } from '@/modules/operations/backup-gate';
+import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import { recordAuditEvent } from '@/lib/audit';
 import {
   cancelSourceReminderJobs,
@@ -479,6 +479,7 @@ async function taskCommand<T>(
   const params = { actorId: actor.id, commandType, key, payload };
   const execute = () =>
     prisma.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx);
       const claim = await claimIdempotencyKey(tx, params);
       if (claim.isReplay && claim.resultId) {
         return replay(tx, claim.resultPayload as TaskAcknowledgment);

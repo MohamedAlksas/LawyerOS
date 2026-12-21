@@ -22,7 +22,10 @@ import { assertAuthorized } from '@/modules/identity/authorize';
 import type { Actor, Permission } from '@/modules/identity/types';
 import {
   assertWritesAllowed,
+  assertWritesAllowedInTx,
   isBackupWriteGateActive,
+  isBackupWriteGateActiveInTx,
+  isMaintenanceWriteBlockedError,
 } from '@/modules/operations/backup-gate';
 import {
   hasActivePdfFeatures,
@@ -155,6 +158,7 @@ export interface DocumentServiceOptions {
 export interface FinalizeUploadOptions extends DocumentServiceOptions {
   scanPolicyMode?: ScanPolicyMode | string;
   beforeCommit?: (tx: Prisma.TransactionClient) => Promise<void> | void;
+  _beforeClaimValidating?: () => Promise<void>;
   simulateDbFailure?: boolean;
 }
 
@@ -736,6 +740,7 @@ export async function beginUpload(
   const attemptId = await runWithIdempotencyRetry(
     async () =>
       await db.$transaction(async (tx) => {
+        await assertWritesAllowedInTx(tx, { now: options?.now });
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
           commandType: 'beginDocumentUpload',
@@ -1007,6 +1012,7 @@ export async function beginVersionUpload(
   const attemptId = await runWithIdempotencyRetry(
     async () =>
       await db.$transaction(async (tx) => {
+        await assertWritesAllowedInTx(tx, { now: options?.now });
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
           commandType: 'beginDocumentVersionUpload',
@@ -1183,20 +1189,23 @@ export async function uploadAttemptBytes(
       throw new DocumentValidationError(mismatchMsg, { file: mismatchMsg });
     }
 
-    const updatedRes = await db.uploadAttempt.updateMany({
-      where: {
-        id: attempt.id,
-        status: { in: OPEN_UPLOAD_STATUSES },
-        quarantineKey: attempt.quarantineKey,
-        expiresAt: { gt: now },
-      },
-      data: {
-        status: 'UPLOADED',
-        quarantineKey: newQuarantineKey,
-        bytesWritten: written.bytesWritten,
-        sha256: written.sha256,
-        failureReason: null,
-      },
+    const updatedRes = await db.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx, { now });
+      return tx.uploadAttempt.updateMany({
+        where: {
+          id: attempt.id,
+          status: { in: OPEN_UPLOAD_STATUSES },
+          quarantineKey: attempt.quarantineKey,
+          expiresAt: { gt: now },
+        },
+        data: {
+          status: 'UPLOADED',
+          quarantineKey: newQuarantineKey,
+          bytesWritten: written.bytesWritten,
+          sha256: written.sha256,
+          failureReason: null,
+        },
+      });
     });
 
     if (updatedRes.count === 0) {
@@ -1211,6 +1220,10 @@ export async function uploadAttemptBytes(
     const updated = await db.uploadAttempt.findUniqueOrThrow({ where: { id: attempt.id } });
     return mapUploadAttemptToDTO(updated);
   } catch (err) {
+    if (isMaintenanceWriteBlockedError(err)) {
+      await storage.deleteQuarantine(newQuarantineKey).catch(() => false);
+      throw err;
+    }
     if (alreadyRecordedFailure || err instanceof ConcurrencyConflictError) {
       throw err;
     }
@@ -1433,14 +1446,18 @@ export async function finalizeUpload(
     if (replayedDoc !== 'RETRY_CLAIM') {
       return await throwValidatingConflict();
     }
-    const retryClaim = await db.uploadAttempt.updateMany({
-      where: {
-        id: attempt.id,
-        status: 'UPLOADED',
-        quarantineKey: attempt.quarantineKey,
-        expiresAt: { gt: now },
-      },
-      data: { status: 'VALIDATING' },
+    await options?._beforeClaimValidating?.();
+    const retryClaim = await db.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx, { now });
+      return tx.uploadAttempt.updateMany({
+        where: {
+          id: attempt.id,
+          status: 'UPLOADED',
+          quarantineKey: attempt.quarantineKey,
+          expiresAt: { gt: now },
+        },
+        data: { status: 'VALIDATING' },
+      });
     });
     if (retryClaim.count === 0) {
       return await throwValidatingConflict();
@@ -1465,18 +1482,22 @@ export async function finalizeUpload(
       );
     }
 
-    // Atomically claim VALIDATING before reading quarantine bytes to eliminate TOCTOU races
-    const claimValidating = await db.uploadAttempt.updateMany({
-      where: {
-        id: attempt.id,
-        OR: [
-          { status: 'UPLOADED' },
-          { status: 'FAILED', bytesWritten: { gt: 0 } },
-        ],
-        quarantineKey: attempt.quarantineKey,
-        expiresAt: { gt: now },
-      },
-      data: { status: 'VALIDATING' },
+    // Atomically check backup write gate and claim VALIDATING before reading quarantine bytes
+    await options?._beforeClaimValidating?.();
+    const claimValidating = await db.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx, { now });
+      return tx.uploadAttempt.updateMany({
+        where: {
+          id: attempt.id,
+          OR: [
+            { status: 'UPLOADED' },
+            { status: 'FAILED', bytesWritten: { gt: 0 } },
+          ],
+          quarantineKey: attempt.quarantineKey,
+          expiresAt: { gt: now },
+        },
+        data: { status: 'VALIDATING' },
+      });
     });
 
     if (claimValidating.count === 0) {
@@ -1485,14 +1506,18 @@ export async function finalizeUpload(
         return replayedDoc;
       }
       if (replayedDoc === 'RETRY_CLAIM') {
-        const retryClaim = await db.uploadAttempt.updateMany({
-          where: {
-            id: attempt.id,
-            status: 'UPLOADED',
-            quarantineKey: attempt.quarantineKey,
-            expiresAt: { gt: now },
-          },
-          data: { status: 'VALIDATING' },
+        await options?._beforeClaimValidating?.();
+        const retryClaim = await db.$transaction(async (tx) => {
+          await assertWritesAllowedInTx(tx, { now });
+          return tx.uploadAttempt.updateMany({
+            where: {
+              id: attempt.id,
+              status: 'UPLOADED',
+              quarantineKey: attempt.quarantineKey,
+              expiresAt: { gt: now },
+            },
+            data: { status: 'VALIDATING' },
+          });
         });
         if (retryClaim.count > 0) {
           // Proceed with claimed VALIDATING attempt
@@ -2632,6 +2657,7 @@ export async function updateDocumentMetadata(
   const updatedDocId = await runWithIdempotencyRetry(
     async () =>
       await db.$transaction(async (tx) => {
+        await assertWritesAllowedInTx(tx, { now: options?.now });
         const claim = await claimIdempotencyKey(tx, {
           actorId: actor.id,
           commandType: 'updateDocumentMetadata',
@@ -3329,6 +3355,16 @@ async function runExpiredUploadAttemptCleanup(
   // so >200 rows are never stranded non-EXPIRED before Phase 2 reconciliation runs.
   let cursorId: string | undefined;
   for (let batchIdx = 0; batchIdx < MAX_CLEANUP_BATCHES; batchIdx++) {
+    if (await isBackupWriteGateActiveInTx(db, { now })) {
+      return {
+        skipped: true,
+        reason: 'BACKUP_MAINTENANCE_ACTIVE',
+        expiredAttemptCount,
+        deletedQuarantineCount,
+        skippedProtectedCount,
+        deletedKeys,
+      };
+    }
     const candidates = await db.uploadAttempt.findMany({
       where: {
         AND: [
@@ -3389,6 +3425,16 @@ async function runExpiredUploadAttemptCleanup(
   );
 
   for (let offset = 0; offset < candidateDiskKeys.length; offset += CLEANUP_BATCH_SIZE) {
+    if (await isBackupWriteGateActiveInTx(db, { now })) {
+      return {
+        skipped: true,
+        reason: 'BACKUP_MAINTENANCE_ACTIVE',
+        expiredAttemptCount,
+        deletedQuarantineCount,
+        skippedProtectedCount,
+        deletedKeys,
+      };
+    }
     const keyChunk = candidateDiskKeys.slice(offset, offset + CLEANUP_BATCH_SIZE);
     const terminalAttempts = await db.uploadAttempt.findMany({
       where: {
@@ -3701,6 +3747,9 @@ export async function reconcileAndCleanupDocumentStorage(
   }
 
   async function unlinkZoneFile(zone: 'quarantine' | 'ready', key: string): Promise<void> {
+    if (await isBackupWriteGateActiveInTx(db, { now })) {
+      return;
+    }
     const deleted =
       zone === 'ready'
         ? await storage.deleteReady(key).catch(() => false)

@@ -3,7 +3,7 @@ import { getPrismaClient } from '@/lib/auth';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
-import { assertWritesAllowed } from '@/modules/operations/backup-gate';
+import { assertWritesAllowed, assertWritesAllowedInTx } from '@/modules/operations/backup-gate';
 import { recordAuditEvent } from '@/lib/audit';
 import {
   formatUtcDateToIsoDate,
@@ -425,7 +425,11 @@ async function hearingCommand<T>(
     return runInTx(options.tx);
   }
   const db = options?.prismaOverride ?? prisma;
-  const execute = () => db.$transaction(runInTx);
+  const execute = () =>
+    db.$transaction(async (tx) => {
+      await assertWritesAllowedInTx(tx);
+      return runInTx(tx);
+    });
   return runWithIdempotencyRetry(execute, async () => {
     const claim = await resolveConcurrentIdempotency(db, params);
     if (!claim?.resultId) return { resolved: false };
