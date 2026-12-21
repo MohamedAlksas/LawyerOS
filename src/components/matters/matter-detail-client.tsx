@@ -6,6 +6,7 @@ import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-dat
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { useSlidingIndicator } from '@/components/diwan-motion';
 import { useAppShellViewLocked } from '@/components/app-shell';
+import { buildContextualReturnNoticeMessage } from '@/lib/contextual-return-notice';
 import {
   type ContextualReturnFocusIntent,
   useQuickAddContext,
@@ -282,6 +283,7 @@ export function MatterDetailClient({
   const tabRefs = useRef<Partial<Record<MatterDetailTabId, HTMLButtonElement | null>>>({});
   const mobileTabSelectRef = useRef<HTMLSelectElement | null>(null);
   const [contextualReturnNotice, setContextualReturnNotice] = useState<{
+    intentKey: string;
     message: string;
     entityKind: 'task' | 'deadline';
     createdId?: string;
@@ -290,6 +292,27 @@ export function MatterDetailClient({
   const activeReturnFocusRef = useRef<ContextualReturnFocusIntent | null>(null);
   const returnFocusUserInteractedRef = useRef(false);
   const returnFocusNoticeQueuedRef = useRef(false);
+  const prevNoticeMatterIdRef = useRef(matter.id);
+
+  useEffect(() => {
+    if (prevNoticeMatterIdRef.current !== matter.id) {
+      prevNoticeMatterIdRef.current = matter.id;
+      activeReturnFocusRef.current = null;
+      returnFocusNoticeQueuedRef.current = false;
+      setContextualReturnNotice(null);
+    }
+  }, [matter.id]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleSessionEnded = () => {
+      activeReturnFocusRef.current = null;
+      returnFocusNoticeQueuedRef.current = false;
+      setContextualReturnNotice(null);
+    };
+    window.addEventListener('lawoffice:session-ended', handleSessionEnded);
+    return () => window.removeEventListener('lawoffice:session-ended', handleSessionEnded);
+  }, []);
 
   // Party Linking Modal / Form State (C11 guarded async lifecycle)
   const [showAddPartyModal, setShowAddPartyModal] = useState(false);
@@ -754,13 +777,16 @@ export function MatterDetailClient({
       });
     };
 
+    const intentKey = `${intent.entityKind}:${intent.outcome}:${intent.createdId ?? ''}:${intent.savedAssociation ?? 'unknown'}:${intent.timestampMs}`;
+
     if (intent.outcome === 'saved') {
-      if (intent.createdId && activeTab === 'tasksDeadlines') {
+      if (intent.savedAssociation === 'same_matter' && intent.createdId && activeTab === 'tasksDeadlines') {
         const cardTestId = `${intent.entityKind === 'task' ? 'task-card' : 'deadline-card'}-${intent.createdId}`;
         const cardEl = Array.from(document.querySelectorAll<HTMLElement>('[data-testid]')).find(
           (el) => el.getAttribute('data-testid') === cardTestId && el.offsetParent !== null
         );
         if (cardEl) {
+          setContextualReturnNotice(null);
           scheduleFocus(cardEl);
           return () => {
             cancelled = true;
@@ -773,20 +799,24 @@ export function MatterDetailClient({
         }
       }
 
-      if (contextualReturnNotice && contextualReturnNoticeRef.current) {
+      if (contextualReturnNotice?.intentKey === intentKey && contextualReturnNoticeRef.current) {
         scheduleFocus(contextualReturnNoticeRef.current);
       } else if (!returnFocusNoticeQueuedRef.current) {
         returnFocusNoticeQueuedRef.current = true;
+        const message = buildContextualReturnNoticeMessage({
+          entityKind: intent.entityKind,
+          association: intent.savedAssociation ?? 'unknown',
+          savedStatus: intent.savedStatus,
+        });
         setContextualReturnNotice({
+          intentKey,
           entityKind: intent.entityKind,
           createdId: intent.createdId,
-          message:
-            intent.entityKind === 'task'
-              ? 'تم حفظ المهمة الجديدة وربطها بهذا الملف.'
-              : 'تم حفظ مسودة الموعد القانوني وربطها بهذا الملف (تحتاج مراجعة واعتماداً).',
+          message,
         });
       }
     } else {
+      setContextualReturnNotice(null);
       const mobileSelect = mobileTabSelectRef.current;
       const target =
         mobileSelect && mobileSelect.offsetParent !== null

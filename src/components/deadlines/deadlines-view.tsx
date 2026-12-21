@@ -40,6 +40,7 @@ import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } fro
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { sanitizeContextualReturnTo } from '@/lib/sanitize-return-to';
+import { classifySavedMatterAssociation } from '@/lib/contextual-return-notice';
 import { parseReturnMatterTarget, useQuickAddContext } from '@/components/quick-add-context';
 import {
   AccessibleDialog,
@@ -1854,7 +1855,12 @@ export function DeadlinesView({
             outcome: 'saved',
             entityKind: 'deadline',
             createdId: res.data.id,
-            createdTitle: res.data.title,
+            savedAssociation: classifySavedMatterAssociation({
+              entityKind: 'deadline',
+              destinationMatterId: target.matterId,
+              savedMatterId: res.data?.matterId,
+            }),
+            savedStatus: res.data?.status,
             timestampMs: Date.now(),
           });
         }

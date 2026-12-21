@@ -1,6 +1,7 @@
 'use client';
 
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import type { SavedMatterAssociation } from '@/lib/contextual-return-notice';
 
 export interface QuickAddMatterContext {
   matterId: string;
@@ -15,7 +16,8 @@ export interface ContextualReturnFocusIntent {
   outcome: 'saved' | 'cancelled';
   entityKind: 'task' | 'deadline';
   createdId?: string;
-  createdTitle?: string;
+  savedAssociation?: SavedMatterAssociation;
+  savedStatus?: string;
   timestampMs: number;
 }
 

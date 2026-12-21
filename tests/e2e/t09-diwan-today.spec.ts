@@ -1,4 +1,4 @@
-﻿import { randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { test, expect, type Route } from '@playwright/test';
 import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
@@ -5177,6 +5177,540 @@ test('D2-R3-R03b: Contextual task and deadline return restores visible unobstruc
     await page.getByRole('button', { name: 'إلغاء' }).click();
     await expect(page).toHaveURL(/\/deadlines$/);
   } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+// ============================================================================
+// Round 4 (R03c): Truthful contextual return linkage & focus regressions
+// ============================================================================
+
+async function assertR03cFocusedAndUnobstructed(
+  page: import('@playwright/test').Page,
+  locator: import('@playwright/test').Locator,
+) {
+  await expect(locator).toBeFocused();
+  const metrics = await page.evaluate(() => {
+    const active = document.activeElement as HTMLElement | null;
+    if (!active || active.tagName === 'BODY') {
+      return { ok: false, reason: 'activeElement is BODY or null' };
+    }
+    const rect = active.getBoundingClientRect();
+    const vh = window.innerHeight;
+    let headerBottom = 0;
+    const header = document.querySelector<HTMLElement>('[data-testid="app-header"]');
+    if (header) {
+      let node: HTMLElement | null = header;
+      let isStickyOrFixed = false;
+      while (node) {
+        const pos = window.getComputedStyle(node).position;
+        if (pos === 'fixed' || pos === 'sticky') {
+          isStickyOrFixed = true;
+          break;
+        }
+        node = node.parentElement;
+      }
+      if (isStickyOrFixed) {
+        const hr = header.getBoundingClientRect();
+        if (hr.bottom > 0 && hr.top < vh) headerBottom = Math.max(0, hr.bottom);
+      }
+    }
+    let bottomNavTop = vh;
+    const bottomNav = document.querySelector<HTMLElement>('[data-testid="mobile-bottom-nav"]');
+    if (bottomNav) {
+      const style = window.getComputedStyle(bottomNav);
+      const nr = bottomNav.getBoundingClientRect();
+      if (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        nr.height > 0 &&
+        (style.position === 'fixed' || style.position === 'sticky')
+      ) {
+        bottomNavTop = Math.min(vh, nr.top);
+      }
+    }
+    return {
+      ok: true,
+      top: rect.top,
+      bottom: rect.bottom,
+      height: rect.height,
+      vh,
+      headerBottom,
+      bottomNavTop,
+    };
+  });
+  expect(metrics.ok, metrics.reason).toBe(true);
+  expect(metrics.height!).toBeGreaterThan(0);
+  expect(metrics.top!).toBeGreaterThanOrEqual(Math.max(0, metrics.headerBottom! - 1));
+  expect(metrics.bottom!).toBeLessThanOrEqual(Math.min(metrics.vh!, metrics.bottomNavTop! + 1));
+}
+
+async function assertR03cTabMovesIntoOrAfter(
+  page: import('@playwright/test').Page,
+  containerLocator: import('@playwright/test').Locator,
+) {
+  const containerTestId = await containerLocator.getAttribute('data-testid');
+  await page.keyboard.press('Tab');
+  const tabResult = await page.evaluate((tid) => {
+    const active = document.activeElement as HTMLElement | null;
+    const container = tid ? document.querySelector(`[data-testid="${tid}"]`) : null;
+    const inside = Boolean(active && container && container.contains(active));
+    const follows = Boolean(
+      active && container && (container.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING),
+    );
+    return {
+      tag: active?.tagName ?? 'NONE',
+      insideOrFollows: inside || follows,
+    };
+  }, containerTestId);
+  expect(tabResult.tag).not.toBe('BODY');
+  expect(tabResult.insideOrFollows).toBe(true);
+}
+
+async function seedR03cMatters(seed: ScopedSeed, tag: string) {
+  const prisma = getPrismaClient();
+  const party = await prisma.party.create({
+    data: {
+      kind: 'PERSON',
+      name: `موكل سياق الربط ${tag}`,
+      nameNormalized: `موكل سياق الربط ${tag}`,
+      createdById: seed.owner.id,
+      updatedById: seed.owner.id,
+      version: 1,
+    },
+  });
+  seed.partyIds.push(party.id);
+
+  const matterA = await prisma.matter.create({
+    data: {
+      fileCode: `2026-041-${tag}`,
+      title: `قضية الأصل أ ${tag}`,
+      kind: 'LITIGATION',
+      status: 'ACTIVE',
+      createdById: seed.owner.id,
+      updatedById: seed.owner.id,
+      parties: {
+        create: {
+          partyId: party.id,
+          role: 'CLIENT',
+          isPrimaryContact: true,
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+      },
+    },
+  });
+  const matterB = await prisma.matter.create({
+    data: {
+      fileCode: `PX-0002-${tag}`,
+      title: `قضية بديلة ب ${tag}`,
+      kind: 'LITIGATION',
+      status: 'ACTIVE',
+      createdById: seed.owner.id,
+      updatedById: seed.owner.id,
+      parties: {
+        create: {
+          partyId: party.id,
+          role: 'CLIENT',
+          isPrimaryContact: true,
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+      },
+    },
+  });
+  seed.matterIds.push(matterA.id, matterB.id);
+  return { party, matterA, matterB };
+}
+
+function getR03cViewportSpec(projectName: string) {
+  if (projectName === 'mobile-390') {
+    return {
+      isMobile: true,
+      tab: 'tasksDeadlines' as const,
+      quickAddTestId: 'mobile-quick-add-button',
+      returnTabRegex: (matterId: string) => new RegExp(`/matters/${matterId}\\?tab=tasksDeadlines$`),
+    };
+  }
+  if (projectName === 'tablet-768') {
+    return {
+      isMobile: false,
+      tab: 'overview' as const,
+      quickAddTestId: 'mobile-quick-add-button',
+      returnTabRegex: (matterId: string) => new RegExp(`/matters/${matterId}$`),
+    };
+  }
+  return {
+    isMobile: false,
+    tab: 'overview' as const,
+    quickAddTestId: 'header-quick-add-button',
+    returnTabRegex: (matterId: string) => new RegExp(`/matters/${matterId}$`),
+  };
+}
+
+async function runR03cParameterizedScenario(
+  page: import('@playwright/test').Page,
+  testInfo: import('@playwright/test').TestInfo,
+  scenario: 'same-a-task' | 'general-task' | 'other-b-task' | 'other-b-deadline',
+) {
+  const tag = `r03c-${scenario.replace(/[^a-z0-9]/gi, '').slice(0, 6)}-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(tag);
+  const prisma = getPrismaClient();
+  const vp = getR03cViewportSpec(testInfo.project.name);
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const { matterA, matterB } = await seedR03cMatters(seed, tag);
+    const titleMarker = `R03C-${scenario.toUpperCase()}-${tag}`;
+    const itemTitle = `${titleMarker} — سجل اختبار سياقي`;
+
+    await signInWithTotp(page, seed.owner);
+    await page.goto(`/matters/${matterA.id}`);
+    await expectShellReady(page);
+
+    if (vp.isMobile) {
+      await page.getByTestId('matter-tab-select').selectOption('tasksDeadlines');
+      await expect(page.getByTestId('matter-tasks-deadlines-panel')).toBeVisible();
+    } else {
+      await expect(page.getByTestId('matter-overview-panel')).toBeVisible();
+    }
+
+    const isDeadline = scenario === 'other-b-deadline';
+    await page.getByTestId(vp.quickAddTestId).click();
+    await page
+      .getByTestId('quick-add-sheet')
+      .getByRole('link', { name: isDeadline ? 'موعد قانوني جديد' : 'مهمة' })
+      .click();
+
+    await expect(page).toHaveURL(new RegExp(`/${isDeadline ? 'deadlines' : 'tasks'}\\?.*matterId=${matterA.id}`));
+
+    if (isDeadline) {
+      await expect(page.getByTestId('deadline-matter-select')).toHaveValue(matterA.id);
+      await page.getByTestId('deadline-matter-select').selectOption(matterB.id);
+      await page.getByTestId('deadline-title-input').fill(itemTitle);
+      await page.getByTestId('deadline-date-input').fill(cairoToday);
+      await page.getByTestId('deadline-source-input').fill(`مصدر قانوني اختباري ${tag}`);
+      await page.getByTestId('save-deadline-draft-button').click();
+    } else {
+      await expect(page.getByTestId('task-matter-select')).toHaveValue(matterA.id);
+      if (scenario === 'general-task') {
+        await page.getByTestId('task-matter-select').selectOption('');
+        await expect(page.getByTestId('task-matter-unlinked-warning')).toBeVisible();
+      } else if (scenario === 'other-b-task') {
+        await page.getByTestId('task-matter-select').selectOption(matterB.id);
+      }
+      await page.getByTestId('task-title-input').fill(itemTitle);
+      await page.getByTestId('task-submit-button').click();
+    }
+
+    await expect(page).toHaveURL(vp.returnTabRegex(matterA.id));
+    if (vp.isMobile) {
+      await expect(page.getByTestId('matter-tasks-deadlines-panel')).toBeVisible();
+    } else {
+      await expect(page.getByTestId('matter-overview-panel')).toBeVisible();
+    }
+
+    // Independent DB readback across ALL matters (including matterId: null)
+    let savedId = '';
+    if (isDeadline) {
+      const rows = await prisma.deadline.findMany({
+        where: { title: itemTitle, createdById: seed.owner.id },
+        select: { id: true, matterId: true, status: true, confirmedAt: true },
+      });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.matterId).toBe(matterB.id);
+      expect(rows[0]!.status).toBe('DRAFT');
+      expect(rows[0]!.confirmedAt).toBeNull();
+      expect(await prisma.deadline.count({ where: { matterId: matterA.id, title: itemTitle } })).toBe(0);
+      savedId = rows[0]!.id;
+    } else {
+      const rows = await prisma.task.findMany({
+        where: { title: itemTitle, createdById: seed.owner.id },
+        select: { id: true, matterId: true, status: true },
+      });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.status).toBe('OPEN');
+      if (scenario === 'same-a-task') {
+        expect(rows[0]!.matterId).toBe(matterA.id);
+      } else if (scenario === 'general-task') {
+        expect(rows[0]!.matterId).toBeNull();
+        expect(await prisma.task.count({ where: { matterId: matterA.id, title: itemTitle } })).toBe(0);
+      } else {
+        expect(rows[0]!.matterId).toBe(matterB.id);
+        expect(await prisma.task.count({ where: { matterId: matterA.id, title: itemTitle } })).toBe(0);
+      }
+      savedId = rows[0]!.id;
+    }
+
+    // Verify unobstructed focus + confirmation text + Tab order BEFORE any scroll/focus
+    const statusBanner = page.getByTestId('matter-contextual-return-status');
+    const assertNoLeakAndNoMisleading = (text: string) => {
+      expect(text).not.toContain('ربطها بهذا الملف');
+      expect(text).not.toContain('هذا الملف');
+      expect(text).not.toContain(matterB.fileCode);
+      expect(text).not.toContain(matterB.title);
+      expect(text).not.toContain(matterB.id);
+    };
+
+    if (scenario === 'same-a-task' && vp.isMobile) {
+      const card = page.getByTestId(`task-card-${savedId}`);
+      await expect(card).toBeVisible();
+      await assertR03cFocusedAndUnobstructed(page, card);
+      await expect(statusBanner).toHaveCount(0);
+      await assertR03cTabMovesIntoOrAfter(page, card);
+    } else {
+      await assertR03cFocusedAndUnobstructed(page, statusBanner);
+      const bannerText = (await statusBanner.innerText()).replace(/\s+/g, ' ').trim();
+      if (scenario === 'same-a-task') {
+        expect(bannerText).toContain('تم حفظ المهمة الجديدة وربطها بهذا الملف.');
+      } else if (scenario === 'general-task') {
+        expect(bannerText).toContain('تم حفظ المهمة كمهمة عامة للمكتب.');
+        assertNoLeakAndNoMisleading(bannerText);
+      } else if (scenario === 'other-b-task') {
+        expect(bannerText).toContain('تم حفظ المهمة وربطها بملف آخر.');
+        assertNoLeakAndNoMisleading(bannerText);
+      } else {
+        expect(bannerText).toContain('تم حفظ مسودة الموعد القانوني في ملف آخر، وتحتاج إلى المراجعة والاعتماد.');
+        assertNoLeakAndNoMisleading(bannerText);
+      }
+      await assertR03cTabMovesIntoOrAfter(page, statusBanner);
+    }
+
+    // Back control creates no duplicate DB row and does not reopen a consumed create intent
+    await page.goBack();
+    await expect(page).not.toHaveURL(/\/(tasks|deadlines)\?.*create=1/);
+    if (isDeadline) {
+      expect(await prisma.deadline.count({ where: { title: itemTitle, createdById: seed.owner.id } })).toBe(1);
+    } else {
+      expect(await prisma.task.count({ where: { title: itemTitle, createdById: seed.owner.id } })).toBe(1);
+    }
+  } finally {
+    await prisma.task.deleteMany({ where: { createdById: seed.owner.id, matterId: null } });
+    await cleanupSeed(seed);
+  }
+}
+
+test('D2-R4-R03c: Contextual task save keeping matter A confirms linkage accurately @responsive', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  await runR03cParameterizedScenario(page, testInfo, 'same-a-task');
+});
+
+test('D2-R4-R03c: Contextual task save choosing general office task confirms unlinked general task @responsive', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  await runR03cParameterizedScenario(page, testInfo, 'general-task');
+});
+
+test('D2-R4-R03c: Contextual task save reassigned to matter B confirms other-file linkage without leaking B @responsive', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  await runR03cParameterizedScenario(page, testInfo, 'other-b-task');
+});
+
+test('D2-R4-R03c: Contextual legal deadline draft reassigned to matter B confirms other-file draft review notice @responsive', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  await runR03cParameterizedScenario(page, testInfo, 'other-b-deadline');
+});
+
+test('D2-R4-R03c: Contextual return controls cover same-A deadline, A->B->A switch, validation retry, cancel/discard, repeated mixed outcomes, session clear, and standalone @once', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const tag = `r03c-ctrl-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(tag);
+  const prisma = getPrismaClient();
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const { matterA, matterB } = await seedR03cMatters(seed, tag);
+    const statusBanner = page.getByTestId('matter-contextual-return-status');
+
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+
+    // 1. Same-A legal deadline DRAFT from overview -> exact same-file draft notice
+    await page.goto(`/matters/${matterA.id}`);
+    await expectShellReady(page);
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'موعد قانوني جديد' }).click();
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue(matterA.id);
+    const sameADeadlineOverview = `R03C-DEADLINE-OV-${tag}`;
+    await page.getByTestId('deadline-title-input').fill(sameADeadlineOverview);
+    await page.getByTestId('deadline-date-input').fill(cairoToday);
+    await page.getByTestId('deadline-source-input').fill(`مصدر محكمة أ ${tag}`);
+    await page.getByTestId('save-deadline-draft-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matterA.id}$`));
+    await assertR03cFocusedAndUnobstructed(page, statusBanner);
+    await expect(statusBanner).toContainText(
+      'تم حفظ مسودة الموعد القانوني في هذا الملف، وتحتاج إلى المراجعة والاعتماد.',
+    );
+
+    // Same-A legal deadline DRAFT from tasksDeadlines -> focuses visible deadline-card-*
+    await page.getByTestId('tab-tasks-deadlines').click();
+    await expect(page.getByTestId('matter-tasks-deadlines-panel')).toBeVisible();
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'موعد قانوني جديد' }).click();
+    await expect(page.getByTestId('deadline-matter-select')).toHaveValue(matterA.id);
+    const sameADeadlineTab = `R03C-DEADLINE-TAB-${tag}`;
+    await page.getByTestId('deadline-title-input').fill(sameADeadlineTab);
+    await page.getByTestId('deadline-date-input').fill(cairoToday);
+    await page.getByTestId('deadline-source-input').fill(`مصدر تبويب المهام ${tag}`);
+    await page.getByTestId('save-deadline-draft-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matterA.id}\\?tab=tasksDeadlines$`));
+    const savedTabDeadline = await prisma.deadline.findFirstOrThrow({
+      where: { matterId: matterA.id, title: sameADeadlineTab, status: 'DRAFT' },
+      select: { id: true },
+    });
+    const deadlineCard = page.getByTestId(`deadline-card-${savedTabDeadline.id}`);
+    await expect(deadlineCard).toBeVisible();
+    await assertR03cFocusedAndUnobstructed(page, deadlineCard);
+
+    // 2. Switch A -> B -> A before saving task -> matterId === A + same-matter notice
+    await page.goto(`/matters/${matterA.id}`);
+    await expectShellReady(page);
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await expect(page.getByTestId('task-matter-select')).toHaveValue(matterA.id);
+    await page.getByTestId('task-matter-select').selectOption(matterB.id);
+    await expect(page.getByTestId('task-matter-select')).toHaveValue(matterB.id);
+    await page.getByTestId('task-matter-select').selectOption(matterA.id);
+    await expect(page.getByTestId('task-matter-select')).toHaveValue(matterA.id);
+    const switchTaskTitle = `R03C-SWITCH-ABA-${tag}`;
+    await page.getByTestId('task-title-input').fill(switchTaskTitle);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matterA.id}$`));
+    const switchTask = await prisma.task.findFirstOrThrow({
+      where: { title: switchTaskTitle, createdById: seed.owner.id },
+      select: { matterId: true },
+    });
+    expect(switchTask.matterId).toBe(matterA.id);
+    await assertR03cFocusedAndUnobstructed(page, statusBanner);
+    await expect(statusBanner).toContainText('تم حفظ المهمة الجديدة وربطها بهذا الملف.');
+
+    // 3. Validation failure (empty title) then valid save to B -> stays open on error, succeeds with other-file notice
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await page.getByTestId('task-matter-select').selectOption(matterB.id);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page.locator('#task-title-error')).toBeVisible();
+    await expect(page).toHaveURL(/\/tasks\?/);
+    const retryOtherTitle = `R03C-RETRY-B-${tag}`;
+    await page.getByTestId('task-title-input').fill(retryOtherTitle);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matterA.id}$`));
+    await assertR03cFocusedAndUnobstructed(page, statusBanner);
+    await expect(statusBanner).toContainText('تم حفظ المهمة وربطها بملف آخر.');
+    expect(await prisma.task.count({ where: { matterId: matterB.id, title: retryOtherTitle } })).toBe(1);
+
+    // 4. Clean cancel & dirty cancel (dismiss keeps draft, accept returns with 0 new rows and NO success banner)
+    const countBeforeCancels = await prisma.task.count({ where: { createdById: seed.owner.id } });
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await page.getByRole('button', { name: 'إلغاء' }).click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matterA.id}$`));
+    await expect(statusBanner).toHaveCount(0);
+    await assertR03cFocusedAndUnobstructed(page, page.getByTestId('tab-overview'));
+
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    const discardedTitle = `R03C-DISCARD-${tag}`;
+    await page.getByTestId('task-title-input').fill(discardedTitle);
+    const dismissDlg = page.waitForEvent('dialog').then(async (d) => {
+      await d.dismiss();
+    });
+    await page.getByRole('button', { name: 'إلغاء' }).click();
+    await dismissDlg;
+    await expect(page.getByTestId('task-title-input')).toHaveValue(discardedTitle);
+    const acceptDlg = page.waitForEvent('dialog').then(async (d) => {
+      await d.accept();
+    });
+    await page.getByRole('button', { name: 'إلغاء' }).click();
+    await acceptDlg;
+    await expect(page).toHaveURL(new RegExp(`/matters/${matterA.id}$`));
+    await expect(statusBanner).toHaveCount(0);
+    expect(await prisma.task.count({ where: { createdById: seed.owner.id } })).toBe(countBeforeCancels);
+
+    // 5. Repeated mixed outcomes in one session (general -> other B -> same A) with MutationObserver
+    const startStaleObserver = () =>
+      page.evaluate(() => {
+        const w = window as unknown as { __r03cBadNotices?: string[]; __r03cObs?: MutationObserver };
+        w.__r03cBadNotices = [];
+        w.__r03cObs?.disconnect();
+        const root = document.querySelector('main') ?? document.body;
+        const check = () => {
+          const banner = document.querySelector('[data-testid="matter-contextual-return-status"]');
+          const txt = (banner?.textContent ?? '').replace(/\s+/g, ' ').trim();
+          if (txt.includes('ربطها بهذا الملف')) w.__r03cBadNotices!.push(txt);
+        };
+        const obs = new MutationObserver(check);
+        obs.observe(root, { childList: true, subtree: true, characterData: true });
+        w.__r03cObs = obs;
+      });
+    const stopStaleObserver = () =>
+      page.evaluate(() => {
+        const w = window as unknown as { __r03cBadNotices?: string[]; __r03cObs?: MutationObserver };
+        w.__r03cObs?.disconnect();
+        return w.__r03cBadNotices ?? [];
+      });
+
+    // General save
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await startStaleObserver();
+    await page.getByTestId('task-matter-select').selectOption('');
+    await page.getByTestId('task-title-input').fill(`R03C-SEQ-GEN-${tag}`);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matterA.id}$`));
+    await expect(statusBanner).toContainText('تم حفظ المهمة كمهمة عامة للمكتب.');
+    expect(await stopStaleObserver()).toEqual([]);
+
+    // Other-matter B save
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await startStaleObserver();
+    await page.getByTestId('task-matter-select').selectOption(matterB.id);
+    await page.getByTestId('task-title-input').fill(`R03C-SEQ-B-${tag}`);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matterA.id}$`));
+    await expect(statusBanner).toContainText('تم حفظ المهمة وربطها بملف آخر.');
+    expect(await stopStaleObserver()).toEqual([]);
+
+    // Same-matter A save
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await page.getByTestId('task-title-input').fill(`R03C-SEQ-A-${tag}`);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matterA.id}$`));
+    await expect(statusBanner).toContainText('تم حفظ المهمة الجديدة وربطها بهذا الملف.');
+
+    // 6. Session-end clears active contextual return banner
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('lawoffice:session-ended'));
+    });
+    await expect(statusBanner).toHaveCount(0);
+
+    // 7. Standalone controls unchanged
+    await page.goto('/tasks?create=1');
+    await expectShellReady(page);
+    const standaloneTitle = `R03C-STANDALONE-${tag}`;
+    await page.getByTestId('task-title-input').fill(standaloneTitle);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page).toHaveURL(/\/tasks$/);
+    const standalone = await prisma.task.findFirst({ where: { title: standaloneTitle, createdById: seed.owner.id } });
+    expect(standalone?.matterId).toBeNull();
+
+    await page.goto('/deadlines?create=1');
+    await expectShellReady(page);
+    await page.getByRole('button', { name: 'إلغاء' }).click();
+    await expect(page).toHaveURL(/\/deadlines$/);
+  } finally {
+    await prisma.task.deleteMany({ where: { createdById: seed.owner.id, matterId: null } });
     await cleanupSeed(seed);
   }
 });
