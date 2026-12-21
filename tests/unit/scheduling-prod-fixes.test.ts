@@ -8,6 +8,9 @@ const {
   recordAuditEventMock,
 } = vi.hoisted(() => ({
   mockPrisma: {
+    systemMaintenanceGate: {
+      findUnique: vi.fn().mockResolvedValue(null),
+    },
     $transaction: vi.fn(),
     deadline: {
       findMany: vi.fn(),

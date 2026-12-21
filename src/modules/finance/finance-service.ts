@@ -1750,7 +1750,6 @@ export async function saveFeeAgreementDraft(
   options?: FinanceExecutionOptions
 ): Promise<FeeAgreementDTO> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
-  await assertWritesAllowed(options?.prismaOverride);
 
   const parsed = saveFeeAgreementDraftSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -1783,6 +1782,7 @@ export async function saveFeeAgreementDraft(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
 
   return runFinanceCommand(
     prisma,
@@ -1991,7 +1991,6 @@ export async function approveFeeAgreement(
   options?: FinanceExecutionOptions
 ): Promise<ApproveFeeAgreementResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
-  await assertWritesAllowed(options?.prismaOverride);
 
   const parsed = approveFeeAgreementSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -2007,6 +2006,7 @@ export async function approveFeeAgreement(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
 
   return runFinanceCommand(
     prisma,
@@ -2774,7 +2774,6 @@ export async function postTransaction(
   options?: FinanceExecutionOptions
 ): Promise<PostTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
-  await assertWritesAllowed(options?.prismaOverride);
 
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
     throw new FinanceValidationError('بيانات الحركة المالية غير صالحة.');
@@ -2912,6 +2911,7 @@ async function postFeePaymentInternal(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
 
   const posted = await runFinanceCommand<{
     transactionId: string;
@@ -3435,6 +3435,7 @@ async function postReimbursableExpenseInternal(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
   const posted = await runFinanceCommand<{
     transactionId: string;
     matterId: string;
@@ -3699,6 +3700,7 @@ async function postAdvanceSpendInternal(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
   const posted = await runFinanceCommand<{
     transactionId: string;
     matterId: string;
@@ -3912,6 +3914,7 @@ async function postAdvanceReceiptInternal(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
   const posted = await runFinanceCommand<{
     transactionId: string;
     matterId: string;
@@ -4163,6 +4166,7 @@ async function postExpenseReimbursementInternal(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
   const posted = await runFinanceCommand<{
     transactionId: string;
     matterId: string;
@@ -4609,6 +4613,7 @@ async function postAdvanceToFeeInternal(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
   const posted = await runFinanceCommand<{
     transactionId: string;
     matterId: string;
@@ -4938,7 +4943,6 @@ export async function postMixedReceipt(
   options?: FinanceExecutionOptions
 ): Promise<PostReceiptTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
-  await assertWritesAllowed(options?.prismaOverride);
   return postMixedReceiptInternal(actor, rawInput, options);
 }
 
@@ -4990,6 +4994,7 @@ async function postMixedReceiptInternal(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
   const posted = await runFinanceCommand<{
     transactionId: string;
     matterId: string;
@@ -5599,7 +5604,6 @@ export async function postOpeningBalance(
   options?: FinanceExecutionOptions
 ): Promise<PostNonReceiptTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
-  await assertWritesAllowed(options?.prismaOverride);
   return postOpeningBalanceInternal(actor, rawInput, options);
 }
 
@@ -5646,6 +5650,7 @@ async function postOpeningBalanceInternal(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
   const posted = await runFinanceCommand<{
     transactionId: string;
     matterId: string;
@@ -8267,7 +8272,6 @@ export async function reverseTransaction(
   options?: FinanceExecutionOptions
 ): Promise<ReverseTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
-  await assertWritesAllowed(options?.prismaOverride);
   assertNoPartialReversalFields(rawInput);
 
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
@@ -8286,6 +8290,7 @@ export async function reverseTransaction(
     throw new FinanceValidationError('تاريخ قيد العكس غير صالح.');
   }
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
   const idempotencyPayload = {
@@ -8971,7 +8976,6 @@ export async function postRefund(
   options?: FinanceExecutionOptions
 ): Promise<PostNonReceiptTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
-  await assertWritesAllowed(options?.prismaOverride);
   return postRefundInternal(actor, rawInput, options);
 }
 
@@ -9010,6 +9014,7 @@ async function postRefundInternal(
   };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
   const lightResult = await runFinanceCommand<{
@@ -9601,7 +9606,6 @@ export async function postFeeAdjustment(
   options?: FinanceExecutionOptions
 ): Promise<PostNonReceiptTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
-  await assertWritesAllowed(options?.prismaOverride);
   return postFeeAdjustmentInternal(actor, rawInput, options);
 }
 
@@ -9652,6 +9656,7 @@ async function postFeeAdjustmentInternal(
         };
 
   const prisma = getDb(options);
+  await assertWritesAllowed(prisma);
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
 
   const lightResult = await runFinanceCommand<{

@@ -50,6 +50,9 @@ const { mockPrisma, mockTx, mockRevalidatePath } = vi.hoisted(() => {
 
   const mockPrisma = {
     ...mockTx,
+    systemMaintenanceGate: {
+      findUnique: vi.fn().mockResolvedValue(null),
+    },
     $transaction: vi.fn(async (fn: (tx: typeof mockTx) => Promise<unknown>) => fn(mockTx)),
   };
 

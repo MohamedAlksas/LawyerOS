@@ -1305,6 +1305,9 @@ describe('T11 & T12 Unit Tests: Document Content Validation, Storage Safety & AD
       const attemptId = '22222222-2222-4222-8222-222222222222';
       let findCalls = 0;
       const mockPrisma = {
+        systemMaintenanceGate: {
+          findUnique: async () => null,
+        },
         idempotencyRecord: {
           findUnique: async () => null,
         },

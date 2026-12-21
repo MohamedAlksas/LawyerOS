@@ -412,6 +412,7 @@ describe('T16 Export/Report bug fixes', () => {
     };
 
     const prismaMock = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       $transaction: vi.fn().mockImplementation(async (fn: (tx: typeof txMock) => Promise<unknown>) =>
         fn(txMock)
       ),

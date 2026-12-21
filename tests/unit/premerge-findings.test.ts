@@ -237,6 +237,7 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
       };
 
       const prismaMock = {
+        systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
         importBatch: {
           findFirst: vi.fn().mockResolvedValue(null),
           findUnique: vi.fn().mockImplementation(async () => storedBatch),
@@ -352,6 +353,7 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
         let capturedLockedBy = 'w';
         const now = new Date();
         const prisma = {
+          systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
           user: {
             findUnique: vi.fn().mockResolvedValue({
               id: ACTOR.id,

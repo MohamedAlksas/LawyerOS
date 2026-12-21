@@ -147,6 +147,7 @@ describe('T17 import-service fixes (#7, #8, #9, #10, #11, #32, #33, #37, #66)', 
     };
 
     const prismaMock = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       court: {
         findMany: vi.fn().mockResolvedValue([
           { id: 'court-1', name: 'محكمة القاهرة الابتدائية', nameNormalized: 'محكمه القاهره الابتداييه' },
@@ -364,6 +365,7 @@ describe('T17 import-service fixes (#7, #8, #9, #10, #11, #32, #33, #37, #66)', 
       .mockRejectedValueOnce(new ProceedingArchivedError('proc archived'));
 
     const prismaMock = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       importBatch: {
         findUnique: vi.fn().mockImplementation(async () => ({ ...batchState, rows: rowsState })),
         findUniqueOrThrow: vi.fn().mockImplementation(async () => ({ ...batchState, rows: rowsState })),
@@ -514,6 +516,7 @@ describe('T17 import-service fixes (#7, #8, #9, #10, #11, #32, #33, #37, #66)', 
     };
 
     const prismaMock = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       importBatch: {
         findUnique: vi.fn().mockImplementation(async () => ({ ...batchState, rows: rowsState })),
         findUniqueOrThrow: vi.fn().mockImplementation(async () => ({ ...batchState, rows: rowsState })),
@@ -681,6 +684,7 @@ describe('T17 import-service fixes (#7, #8, #9, #10, #11, #32, #33, #37, #66)', 
     });
 
     const prismaLockedByAnother = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       importBatch: {
         findMany: vi.fn().mockResolvedValue([
           {
