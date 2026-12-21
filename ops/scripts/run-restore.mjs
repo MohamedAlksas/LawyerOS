@@ -823,7 +823,7 @@ export async function certifyRestoredEnvironment({
         throw new Error('RESTORE_DRILL_INVALID_STATE: drill record changed during certification');
       }
 
-      await client.query(
+      const evidenceRes = await client.query(
         `INSERT INTO "restore_drill_evidence" (
            "id", "drill_id", "script_duration_seconds",
            "rpo_target_met", "rto_target_met",
@@ -846,7 +846,8 @@ export async function certifyRestoredEnvironment({
            "old_session_rejected_verified" = true,
            "pdf_and_finance_verified" = true,
            "event_timestamp" = EXCLUDED."event_timestamp",
-           "updated_at" = CURRENT_TIMESTAMP`,
+           "updated_at" = CURRENT_TIMESTAMP
+         RETURNING "script_duration_seconds"`,
         [
           crypto.randomUUID(),
           drillId,
@@ -856,39 +857,41 @@ export async function certifyRestoredEnvironment({
           timings.recoveryCompletedAtDate,
         ]
       );
+      const persistedScriptDurationSeconds =
+        evidenceRes.rows[0]?.script_duration_seconds ?? timings.scriptDurationSeconds;
       await client.query('COMMIT');
+
+      return {
+        ok: true,
+        status: 'VERIFIED',
+        drillId,
+        backupId: row.backup_id,
+        resticSnapshotId: row.restic_snapshot_id,
+        snapshotConsistentAt: timings.snapshotConsistentAt,
+        incidentAt: timings.incidentAt,
+        hostReadyAt: timings.hostReadyAt,
+        restoreStartedAt: timings.restoreStartedAt,
+        recoveryCompletedAt: timings.recoveryCompletedAt,
+        rpoGapMs: timings.rpoGapMs,
+        rpoGapSeconds: timings.rpoGapSeconds,
+        rpoTargetSeconds: timings.rpoTargetSeconds,
+        rpoTargetMet: timings.rpoTargetMet,
+        rtoDurationMs: timings.rtoDurationMs,
+        rtoDurationSeconds: timings.rtoDurationSeconds,
+        rtoTargetSeconds: timings.rtoTargetSeconds,
+        rtoTargetMet: timings.rtoTargetMet,
+        scriptDurationMs: timings.scriptDurationMs,
+        scriptDurationSeconds: persistedScriptDurationSeconds,
+        appLoginVerified: true,
+        recoveryCodeVerified: true,
+        oldSessionRejectedVerified: true,
+        pdfAndFinanceVerified: true,
+        jobsBlockedVerified: true,
+      };
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
       throw err;
     }
-
-    return {
-      ok: true,
-      status: 'VERIFIED',
-      drillId,
-      backupId: row.backup_id,
-      resticSnapshotId: row.restic_snapshot_id,
-      snapshotConsistentAt: timings.snapshotConsistentAt,
-      incidentAt: timings.incidentAt,
-      hostReadyAt: timings.hostReadyAt,
-      restoreStartedAt: timings.restoreStartedAt,
-      recoveryCompletedAt: timings.recoveryCompletedAt,
-      rpoGapMs: timings.rpoGapMs,
-      rpoGapSeconds: timings.rpoGapSeconds,
-      rpoTargetSeconds: timings.rpoTargetSeconds,
-      rpoTargetMet: timings.rpoTargetMet,
-      rtoDurationMs: timings.rtoDurationMs,
-      rtoDurationSeconds: timings.rtoDurationSeconds,
-      rtoTargetSeconds: timings.rtoTargetSeconds,
-      rtoTargetMet: timings.rtoTargetMet,
-      scriptDurationMs: timings.scriptDurationMs,
-      scriptDurationSeconds: timings.scriptDurationSeconds,
-      appLoginVerified: true,
-      recoveryCodeVerified: true,
-      oldSessionRejectedVerified: true,
-      pdfAndFinanceVerified: true,
-      jobsBlockedVerified: true,
-    };
   } catch (err) {
     const errorCode = sanitizeErrorCode(deriveErrorCode(err));
     if (row && row.status === 'STARTED') {
