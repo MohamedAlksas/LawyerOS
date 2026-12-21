@@ -8,17 +8,22 @@ import {
   readAndEvaluateBackupMarker,
 } from '@/modules/operations/ops-health';
 import {
+  assertBundleRootEntries,
   assertNoSecretCliFlags as assertNoSecretCliFlagsRaw,
   assertSafeRestoreDestination as assertSafeRestoreDestinationRaw,
   buildAndVerifyManifest as buildAndVerifyManifestRaw,
+  computeRecoveryTimings as computeRecoveryTimingsRaw,
   estimateR2StorageProjection,
   R2_FREE_TIER_BYTES,
+  REQUIRED_MANIFEST_TABLES,
+  resolveBackupSetIdentity as resolveBackupSetIdentityRaw,
   sha256Buffer,
   validateManifestObject,
   validateObjectKey,
   verifyManifestFilesOnDisk,
   writeBackupStatusMarkerAtomic as writeBackupStatusMarkerAtomicRaw,
 } from '../../ops/scripts/backup-lib.mjs';
+import { reportRestoreDrillSchema } from '@/modules/operations/restore-control-service';
 import {
   decryptKeyEscrowBundle as decryptKeyEscrowBundleRaw,
   encryptKeyEscrowBundle,
@@ -35,11 +40,73 @@ import {
 
 const assertNoSecretCliFlags = assertNoSecretCliFlagsRaw as unknown as (flags: Record<string, unknown>, forbidden: string[]) => void;
 const buildAndVerifyManifest = buildAndVerifyManifestRaw as unknown as (opts: Record<string, unknown>) => {
+  schemaVersion: number;
+  backupId: string;
+  generatedAtUtc: string;
+  snapshotConsistentAt: string;
+  schemaMigrationCount: number;
+  latestMigrationName: string;
+  tableCounts: Record<string, number>;
+  dump: { file: string; sizeBytes: number; sha256: string };
   documentVersionCount: number;
   totalBytes: string;
   requiredKeyIds: string[];
-  files: Array<{ objectKey: string }>;
+  files: Array<{
+    documentVersionId: string;
+    documentId: string;
+    versionNumber: number;
+    objectKey: string;
+    sizeBytes: number;
+    sha256: string;
+    uploadStatus: string;
+    scanStatus: string;
+    isCurrentVersion: boolean;
+  }>;
 };
+const computeRecoveryTimings = computeRecoveryTimingsRaw as unknown as (opts?: Record<string, unknown>) => {
+  snapshotConsistentAt: string | null;
+  incidentAt: string | null;
+  hostReadyAt: string | null;
+  restoreStartedAt: string | null;
+  recoveryCompletedAt: string | null;
+  rpoGapMs: number | null;
+  rpoGapSeconds: number | null;
+  rpoTargetSeconds: number;
+  rpoTargetMet: boolean | null;
+  rtoDurationMs: number | null;
+  rtoDurationSeconds: number | null;
+  rtoTargetSeconds: number;
+  rtoTargetMet: boolean | null;
+  scriptDurationMs: number | null;
+  scriptDurationSeconds: number | null;
+};
+const resolveBackupSetIdentity = resolveBackupSetIdentityRaw as unknown as (opts?: Record<string, unknown>) => {
+  officeId: string;
+  environment: string;
+  setName: string;
+  hostId: string;
+  backupSetId: string;
+  backupSetTag: string;
+};
+
+function makeCompleteTableCounts(overrides: Record<string, number> = {}): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const tbl of REQUIRED_MANIFEST_TABLES) {
+    counts[tbl] = 0;
+  }
+  return { ...counts, ...overrides };
+}
+
+function makeValidManifestMeta(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    snapshotConsistentAt: '2026-12-21T12:00:00.000Z',
+    schemaMigrationCount: 52,
+    latestMigrationName: '20261221010000_t19_restore_drill_evidence',
+    tableCounts: makeCompleteTableCounts({ document: 1, document_version: 2 }),
+    dump: { file: 'db.dump', sizeBytes: 123, sha256: 'a'.repeat(64) },
+    ...overrides,
+  };
+}
 const writeBackupStatusMarkerAtomic = writeBackupStatusMarkerAtomicRaw as unknown as (opts: Record<string, unknown>) => Record<string, unknown>;
 const assertSafeRestoreDestination = assertSafeRestoreDestinationRaw as unknown as (opts: Record<string, unknown>) => unknown;
 const decryptKeyEscrowBundle = decryptKeyEscrowBundleRaw as unknown as (opts: Record<string, unknown>) => {
@@ -83,6 +150,7 @@ describe('T19 unit: Manifest validation & safety guards', () => {
       backupId: 'bkp-20261221T120000Z-abcd1234',
       storageReadyRoot: readyRoot,
       requiredKeyIds: ['k-v2', 'k-v1', 'k-v1'],
+      meta: makeValidManifestMeta(),
       dbEntries: [
         {
           documentVersionId: 'ver-2',
@@ -117,6 +185,137 @@ describe('T19 unit: Manifest validation & safety guards', () => {
       verifiedCount: 2,
       verifiedBytes: String(bytesA.length + bytesB.length),
     });
+  });
+
+  it('F01: validates strict v1 manifest fields, rejects null DB metadata, extra files, and accepts empty document sets', () => {
+    const readyRoot = makeTempDir('t19-f01-');
+    const bytes = Buffer.from('%PDF-1.4\nvalid-content\n%%EOF\n', 'utf8');
+    const sha = sha256Buffer(bytes);
+    const key = 'docs/doc-1/v1.pdf';
+    fs.mkdirSync(path.join(readyRoot, 'docs/doc-1'), { recursive: true });
+    fs.writeFileSync(path.join(readyRoot, key), bytes);
+
+    const validManifest = buildAndVerifyManifest({
+      backupId: 'bkp-f01-valid',
+      storageReadyRoot: readyRoot,
+      requiredKeyIds: ['k-v1'],
+      meta: makeValidManifestMeta({ tableCounts: makeCompleteTableCounts({ document: 1, document_version: 1 }) }),
+      dbEntries: [
+        {
+          documentVersionId: 'ver-1',
+          documentId: 'doc-1',
+          versionNumber: 1,
+          objectKey: key,
+          sizeBytes: bytes.length,
+          sha256: sha,
+          uploadStatus: 'READY',
+          scanStatus: 'NOT_SCANNED_POLICY',
+          isCurrentVersion: true,
+        },
+      ],
+    });
+    expect(validateManifestObject(validManifest)).toBe(true);
+
+    // Reject missing dump, missing dump.sha256, missing dump.sizeBytes
+    expect(() => validateManifestObject({ ...validManifest, dump: undefined })).toThrow(/INVALID_MANIFEST/);
+    expect(() => validateManifestObject({ ...validManifest, dump: { file: 'db.dump', sizeBytes: 123 } })).toThrow(/dump\.sha256/);
+    expect(() => validateManifestObject({ ...validManifest, dump: { file: 'db.dump', sha256: 'a'.repeat(64) } })).toThrow(/dump\.sizeBytes/);
+
+    // Reject missing required tableCounts key
+    const missingTable = { ...validManifest.tableCounts };
+    delete missingTable.money_transaction;
+    expect(() => validateManifestObject({ ...validManifest, tableCounts: missingTable })).toThrow(/money_transaction/);
+
+    // Reject wrong documentVersionCount / totalBytes
+    expect(() => validateManifestObject({ ...validManifest, documentVersionCount: 2 })).toThrow(/documentVersionCount/);
+    expect(() => validateManifestObject({ ...validManifest, totalBytes: String(bytes.length + 1) })).toThrow(/totalBytes/);
+
+    // Reject missing documentId / versionNumber / isCurrentVersion
+    const baseFile = validManifest.files[0]!;
+    expect(() =>
+      validateManifestObject({ ...validManifest, files: [{ ...baseFile, documentId: '' }] })
+    ).toThrow(/documentId/);
+    expect(() =>
+      validateManifestObject({ ...validManifest, files: [{ ...baseFile, versionNumber: 0 }] })
+    ).toThrow(/versionNumber/);
+    expect(() =>
+      validateManifestObject({ ...validManifest, files: [{ ...baseFile, isCurrentVersion: 'yes' }] })
+    ).toThrow(/isCurrentVersion/);
+
+    // Reject duplicate (documentId, versionNumber)
+    expect(() =>
+      validateManifestObject({
+        ...validManifest,
+        documentVersionCount: 2,
+        totalBytes: String(bytes.length * 2),
+        files: [
+          baseFile,
+          { ...baseFile, documentVersionId: 'ver-2', objectKey: 'docs/doc-1/v1-copy.pdf' },
+        ],
+      })
+    ).toThrow(/DUPLICATE_MANIFEST_DOCUMENT_VERSION_NUMBER/);
+
+    // buildAndVerifyManifest rejects null/missing DB sha256 & sizeBytes (fail closed)
+    expect(() =>
+      buildAndVerifyManifest({
+        backupId: 'bkp-f01-null-sha',
+        storageReadyRoot: readyRoot,
+        meta: makeValidManifestMeta(),
+        dbEntries: [
+          {
+            documentVersionId: 'ver-1',
+            documentId: 'doc-1',
+            versionNumber: 1,
+            objectKey: key,
+            sizeBytes: bytes.length,
+            sha256: null,
+          },
+        ],
+      })
+    ).toThrow(/INVALID_MANIFEST_ENTRY/);
+    expect(() =>
+      buildAndVerifyManifest({
+        backupId: 'bkp-f01-missing-size',
+        storageReadyRoot: readyRoot,
+        meta: makeValidManifestMeta(),
+        dbEntries: [
+          {
+            documentVersionId: 'ver-1',
+            documentId: 'doc-1',
+            versionNumber: 1,
+            objectKey: key,
+            sha256: sha,
+          },
+        ],
+      })
+    ).toThrow(/INVALID_MANIFEST_ENTRY/);
+
+    // verifyManifestFilesOnDisk rejects extra unlisted file in readyRoot
+    fs.writeFileSync(path.join(readyRoot, 'docs/doc-1/unlisted.pdf'), bytes);
+    expect(() => verifyManifestFilesOnDisk(validManifest, readyRoot)).toThrow(/EXTRA_UNLISTED_FILE/);
+
+    // Empty document set succeeds cleanly
+    const emptyRoot = makeTempDir('t19-f01-empty-');
+    const emptyManifest = buildAndVerifyManifest({
+      backupId: 'bkp-f01-empty',
+      storageReadyRoot: emptyRoot,
+      requiredKeyIds: [],
+      meta: makeValidManifestMeta({ tableCounts: makeCompleteTableCounts() }),
+      dbEntries: [],
+    });
+    expect(verifyManifestFilesOnDisk(emptyManifest, emptyRoot)).toEqual({
+      verifiedCount: 0,
+      verifiedBytes: '0',
+    });
+
+    // assertBundleRootEntries rejects extra unlisted file at bundle root
+    const bundleDir = makeTempDir('t19-f01-bundle-');
+    fs.writeFileSync(path.join(bundleDir, 'manifest.json'), '{}', 'utf8');
+    fs.writeFileSync(path.join(bundleDir, 'db.dump'), 'dump', 'utf8');
+    fs.mkdirSync(path.join(bundleDir, 'files'), { recursive: true });
+    expect(() => assertBundleRootEntries(bundleDir, 'db.dump')).not.toThrow();
+    fs.writeFileSync(path.join(bundleDir, 'extra-rogue.txt'), 'nope', 'utf8');
+    expect(() => assertBundleRootEntries(bundleDir, 'db.dump')).toThrow(/EXTRA_UNLISTED_FILE/);
   });
 
   it('rejects traversal, absolute paths, backslashes, NUL bytes, and quarantine/tmp zones', () => {
@@ -155,10 +354,18 @@ describe('T19 unit: Manifest validation & safety guards', () => {
       validateManifestObject({
         schemaVersion: 1,
         backupId: 'bkp-dup-ver',
+        generatedAtUtc: '2026-12-21T12:00:00.000Z',
+        snapshotConsistentAt: '2026-12-21T12:00:00.000Z',
+        schemaMigrationCount: 52,
+        latestMigrationName: '20261221010000_t19_restore_drill_evidence',
+        tableCounts: makeCompleteTableCounts(),
+        dump: { file: 'db.dump', sizeBytes: 123, sha256: 'a'.repeat(64) },
         requiredKeyIds: [],
+        documentVersionCount: 2,
+        totalBytes: '2',
         files: [
-          { documentVersionId: 'v1', objectKey: 'docs/a.pdf', sizeBytes: 1, sha256: 'a'.repeat(64) },
-          { documentVersionId: 'v1', objectKey: 'docs/b.pdf', sizeBytes: 1, sha256: 'b'.repeat(64) },
+          { documentVersionId: 'v1', documentId: 'd1', versionNumber: 1, objectKey: 'docs/a.pdf', sizeBytes: 1, sha256: 'a'.repeat(64), uploadStatus: 'READY', isCurrentVersion: true },
+          { documentVersionId: 'v1', documentId: 'd1', versionNumber: 2, objectKey: 'docs/b.pdf', sizeBytes: 1, sha256: 'b'.repeat(64), uploadStatus: 'READY', isCurrentVersion: false },
         ],
       })
     ).toThrow(/DUPLICATE_MANIFEST_VERSION/);
@@ -512,32 +719,37 @@ describe('T19 unit: Restore destination isolation, R2 estimator & forward-safe m
     expect(large.estimatedMonthlyUsdAt12m).toBeGreaterThan(0);
   });
 
-  it('pins T19 forward-safe migration while preserving default T18 strict compatibility checks', () => {
-    const t19Pin = REVIEWED_FORWARD_SAFE_MIGRATIONS['20261221000000_t19_backup_runs_and_gate'];
-    expect(t19Pin).toBeTruthy();
-    const sqlText = fs.readFileSync(path.resolve(process.cwd(), t19Pin.path), 'utf8');
-    expect(verifyAdditiveForwardSafeSql(sqlText, t19Pin).ok).toBe(true);
+  it('pins both T19 forward-safe migrations while preserving default T18 strict compatibility checks', () => {
+    const t19Pin1 = REVIEWED_FORWARD_SAFE_MIGRATIONS['20261221000000_t19_backup_runs_and_gate'];
+    const t19Pin2 = REVIEWED_FORWARD_SAFE_MIGRATIONS['20261221010000_t19_restore_drill_evidence'];
+    expect(t19Pin1).toBeTruthy();
+    expect(t19Pin2).toBeTruthy();
+    const sqlText1 = fs.readFileSync(path.resolve(process.cwd(), t19Pin1.path), 'utf8');
+    const sqlText2 = fs.readFileSync(path.resolve(process.cwd(), t19Pin2.path), 'utf8');
+    expect(verifyAdditiveForwardSafeSql(sqlText1, t19Pin1).ok).toBe(true);
+    expect(verifyAdditiveForwardSafeSql(sqlText2, t19Pin2).ok).toBe(true);
 
     // Negative SQL controls
-    expect(() => verifyAdditiveForwardSafeSql('DROP TABLE "party";', t19Pin)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
-    expect(() => verifyAdditiveForwardSafeSql('TRUNCATE TABLE "backup_run";', t19Pin)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
-    expect(() => verifyAdditiveForwardSafeSql('ALTER TABLE "party" ADD COLUMN "x" TEXT;', t19Pin)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
-    expect(() => verifyAdditiveForwardSafeSql('CREATE TABLE "rogue" ("id" TEXT);', t19Pin)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
+    expect(() => verifyAdditiveForwardSafeSql('DROP TABLE "party";', t19Pin1)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
+    expect(() => verifyAdditiveForwardSafeSql('TRUNCATE TABLE "backup_run";', t19Pin1)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
+    expect(() => verifyAdditiveForwardSafeSql('ALTER TABLE "party" ADD COLUMN "x" TEXT;', t19Pin1)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
+    expect(() => verifyAdditiveForwardSafeSql('CREATE TABLE "rogue" ("id" TEXT);', t19Pin2)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
 
-    // Verify default verifyMigrationCompatibility still rejects T19 migration without opt-in
+    // Verify default verifyMigrationCompatibility still rejects T19 migrations without opt-in
     const targetDir = path.join(makeTempDir('t19-baseline-'), 'rel-a');
     const baselineInfo = resolveAndMaterializeBaseline({ repoRoot: process.cwd(), targetDir });
     expect(baselineInfo.gitRevision).toBe(REVIEWED_BASELINE_PINS['t18-r1-6aa090e'].gitRevision);
     const allApplied = [
       ...baselineInfo.migrations.map((m: { name: string; sha256: string }) => ({ name: m.name, checksum: m.sha256 })),
-      { name: t19Pin.name, checksum: t19Pin.sha256 },
+      { name: t19Pin1.name, checksum: t19Pin1.sha256 },
+      { name: t19Pin2.name, checksum: t19Pin2.sha256 },
     ];
 
     expect(() =>
       verifyMigrationCompatibility({ baselineInfo, appliedMigrations: allApplied })
     ).toThrow(/INCOMPATIBLE_MIGRATION_ABSENT/);
 
-    // With explicit allowlist, T19 migration passes with allMatched: false & forwardSafeAppliedCount: 1
+    // With explicit allowlist, both T19 migrations pass with allMatched: false & forwardSafeAppliedCount: 2
     const ok = verifyMigrationCompatibility({
       baselineInfo,
       appliedMigrations: allApplied,
@@ -546,10 +758,281 @@ describe('T19 unit: Restore destination isolation, R2 estimator & forward-safe m
     });
     expect(ok).toEqual({
       ok: true,
-      checkedCount: 51,
+      checkedCount: 52,
       baselineMigrationCount: 50,
-      forwardSafeAppliedCount: 1,
+      forwardSafeAppliedCount: 2,
       allMatched: false,
     });
+  });
+});
+
+describe('T19 unit: F04 recovery timing math, F05 backup-set identity & F08 drill report schema', () => {
+  it('F04: computes RPO/RTO accurately with strict millisecond boundaries, hostReadyAt semantics, and timestamp validation', () => {
+    const t0 = new Date('2026-12-20T00:00:00.000Z');
+
+    // 10-minute delayed hostReadyAt -> rto >= 600s, scriptDuration kept separate
+    const delayed = computeRecoveryTimings({
+      snapshotConsistentAt: t0.toISOString(),
+      incidentAt: new Date(t0.getTime() + 30 * 60_000).toISOString(),
+      hostReadyAt: new Date(t0.getTime() + 35 * 60_000).toISOString(),
+      restoreStartedAt: new Date(t0.getTime() + 45 * 60_000).toISOString(),
+      recoveryCompletedAt: new Date(t0.getTime() + 46 * 60_000).toISOString(),
+      requireMeasuredTimings: true,
+    });
+    expect(delayed.rtoDurationSeconds).toBe(660);
+    expect(delayed.rtoDurationSeconds).toBeGreaterThanOrEqual(600);
+    expect(delayed.scriptDurationSeconds).toBe(60);
+    expect(delayed.rpoTargetMet).toBe(true);
+    expect(delayed.rtoTargetMet).toBe(true);
+
+    // Exact 24h boundary -> true; 24h + 1ms -> false (never rounded down to pass)
+    const exact24h = computeRecoveryTimings({
+      snapshotConsistentAt: t0.toISOString(),
+      incidentAt: new Date(t0.getTime() + 86_400_000).toISOString(),
+      hostReadyAt: new Date(t0.getTime() + 86_400_000).toISOString(),
+      restoreStartedAt: new Date(t0.getTime() + 86_400_000).toISOString(),
+      recoveryCompletedAt: new Date(t0.getTime() + 86_400_000 + 14_400_000).toISOString(),
+      requireMeasuredTimings: true,
+    });
+    expect(exact24h.rpoGapMs).toBe(86_400_000);
+    expect(exact24h.rpoGapSeconds).toBe(86_400);
+    expect(exact24h.rpoTargetMet).toBe(true);
+    expect(exact24h.rtoDurationMs).toBe(14_400_000);
+    expect(exact24h.rtoDurationSeconds).toBe(14_400);
+    expect(exact24h.rtoTargetMet).toBe(true);
+
+    const over1ms = computeRecoveryTimings({
+      snapshotConsistentAt: t0.toISOString(),
+      incidentAt: new Date(t0.getTime() + 86_400_001).toISOString(),
+      hostReadyAt: new Date(t0.getTime() + 86_400_001).toISOString(),
+      restoreStartedAt: new Date(t0.getTime() + 86_400_001).toISOString(),
+      recoveryCompletedAt: new Date(t0.getTime() + 86_400_001 + 14_400_001).toISOString(),
+      requireMeasuredTimings: true,
+    });
+    expect(over1ms.rpoGapMs).toBe(86_400_001);
+    expect(over1ms.rpoGapSeconds).toBe(86_401);
+    expect(over1ms.rpoTargetMet).toBe(false);
+    expect(over1ms.rtoDurationMs).toBe(14_400_001);
+    expect(over1ms.rtoDurationSeconds).toBe(14_401);
+    expect(over1ms.rtoTargetMet).toBe(false);
+
+    // Missing required timestamps
+    expect(() =>
+      computeRecoveryTimings({
+        snapshotConsistentAt: t0.toISOString(),
+        incidentAt: null,
+        hostReadyAt: t0.toISOString(),
+        restoreStartedAt: t0.toISOString(),
+        recoveryCompletedAt: t0.toISOString(),
+        requireMeasuredTimings: true,
+      })
+    ).toThrow(/MISSING_RECOVERY_TIMESTAMP/);
+
+    // Invalid string & non-Z calendar rollover
+    expect(() =>
+      computeRecoveryTimings({ snapshotConsistentAt: 'not-a-date' })
+    ).toThrow(/INVALID_RECOVERY_TIMESTAMP/);
+    expect(() =>
+      computeRecoveryTimings({ snapshotConsistentAt: '2026-02-30T10:00:00+02:00' })
+    ).toThrow(/INVALID_RECOVERY_TIMESTAMP/);
+
+    // Reversed timestamps
+    expect(() =>
+      computeRecoveryTimings({
+        snapshotConsistentAt: '2026-12-21T12:00:00.000Z',
+        incidentAt: '2026-12-21T11:59:59.000Z',
+      })
+    ).toThrow(/REVERSED_RECOVERY_TIMESTAMP/);
+    expect(() =>
+      computeRecoveryTimings({
+        hostReadyAt: '2026-12-21T12:10:00.000Z',
+        restoreStartedAt: '2026-12-21T12:09:59.000Z',
+      })
+    ).toThrow(/REVERSED_RECOVERY_TIMESTAMP/);
+    expect(() =>
+      computeRecoveryTimings({
+        restoreStartedAt: '2026-12-21T12:10:00.000Z',
+        recoveryCompletedAt: '2026-12-21T12:09:59.000Z',
+      })
+    ).toThrow(/REVERSED_RECOVERY_TIMESTAMP/);
+  });
+
+  it('F05: resolves stable backup-set identities and rejects unsafe identifiers', () => {
+    const prevOffice = process.env.BACKUP_OFFICE_ID;
+    const prevEnv = process.env.BACKUP_ENV;
+    const prevSet = process.env.BACKUP_SET_NAME;
+    const prevSetId = process.env.BACKUP_SET_ID;
+    const prevHost = process.env.BACKUP_HOST_ID;
+    try {
+      delete process.env.BACKUP_OFFICE_ID;
+      delete process.env.BACKUP_ENV;
+      delete process.env.BACKUP_SET_NAME;
+      delete process.env.BACKUP_SET_ID;
+      delete process.env.BACKUP_HOST_ID;
+
+      expect(resolveBackupSetIdentity()).toEqual({
+        officeId: 'lawoffice-default',
+        environment: 'prod',
+        setName: 'primary',
+        hostId: 'lawoffice-lawoffice-default-prod',
+        backupSetId: 'lawoffice-default:prod:primary',
+        backupSetTag: 'backup-set:lawoffice-default:prod:primary',
+      });
+
+      expect(
+        resolveBackupSetIdentity({
+          officeId: 'cairo',
+          environment: 'staging',
+          setName: 'daily-1',
+          hostId: 'host-cairo-01',
+        })
+      ).toEqual({
+        officeId: 'cairo',
+        environment: 'staging',
+        setName: 'daily-1',
+        hostId: 'host-cairo-01',
+        backupSetId: 'cairo:staging:daily-1',
+        backupSetTag: 'backup-set:cairo:staging:daily-1',
+      });
+
+      process.env.BACKUP_SET_ID = 'firm-a:prod:archive';
+      process.env.BACKUP_HOST_ID = 'srv-firm-a';
+      expect(resolveBackupSetIdentity()).toEqual({
+        officeId: 'firm-a',
+        environment: 'prod',
+        setName: 'archive',
+        hostId: 'srv-firm-a',
+        backupSetId: 'firm-a:prod:archive',
+        backupSetTag: 'backup-set:firm-a:prod:archive',
+      });
+
+      // Invalid components rejected
+      expect(() => resolveBackupSetIdentity({ officeId: 'bad:colon' })).toThrow(/INVALID_BACKUP_OFFICE_ID/);
+      expect(() => resolveBackupSetIdentity({ environment: '../prod' })).toThrow(/INVALID_BACKUP_ENV/);
+      expect(() => resolveBackupSetIdentity({ setName: 'has space' })).toThrow(/INVALID_BACKUP_SET_NAME/);
+      expect(() => resolveBackupSetIdentity({ hostId: 'h'.repeat(65) })).toThrow(/INVALID_BACKUP_HOST_ID/);
+      expect(() => resolveBackupSetIdentity({ backupSetId: 'only:two' })).toThrow(/INVALID_BACKUP_SET_ID/);
+    } finally {
+      if (prevOffice === undefined) delete process.env.BACKUP_OFFICE_ID;
+      else process.env.BACKUP_OFFICE_ID = prevOffice;
+      if (prevEnv === undefined) delete process.env.BACKUP_ENV;
+      else process.env.BACKUP_ENV = prevEnv;
+      if (prevSet === undefined) delete process.env.BACKUP_SET_NAME;
+      else process.env.BACKUP_SET_NAME = prevSet;
+      if (prevSetId === undefined) delete process.env.BACKUP_SET_ID;
+      else process.env.BACKUP_SET_ID = prevSetId;
+      if (prevHost === undefined) delete process.env.BACKUP_HOST_ID;
+      else process.env.BACKUP_HOST_ID = prevHost;
+    }
+  });
+
+  it('F08: validates strict redacted restore drill reports and rejects PII, inconsistencies, and invalid states', () => {
+    const validVerified = {
+      drillId: 'drill-20261221T120000Z-abc123',
+      backupId: 'bkp-20261221T110000Z-xyz789',
+      resticSnapshotId: 'snap1234567890',
+      status: 'VERIFIED' as const,
+      snapshotConsistentAt: '2026-12-21T11:00:00.000Z',
+      incidentAt: '2026-12-21T11:30:00.000Z',
+      hostReadyAt: '2026-12-21T11:35:00.000Z',
+      restoreStartedAt: '2026-12-21T11:45:00.000Z',
+      recoveryCompletedAt: '2026-12-21T11:50:00.000Z',
+      verifiedAt: '2026-12-21T11:50:05.000Z',
+      rpoGapSeconds: 1800,
+      rtoDurationSeconds: 900,
+      // Stage 1 scriptDurationSeconds (< total recoveryCompletedAt - restoreStartedAt = 300s) MUST pass
+      scriptDurationSeconds: 120,
+      rpoTargetMet: true,
+      rtoTargetMet: true,
+      manifestFileCount: 2,
+      verifiedFileCount: 2,
+      identitiesVerifiedCount: 2,
+      oldSessionsRevoked: true,
+      jobsBlockedVerified: true,
+      appLoginVerified: true,
+      recoveryCodeVerified: true,
+      oldSessionRejectedVerified: true,
+      pdfAndFinanceVerified: true,
+      sourceEnvironment: 'DISPOSABLE_RESTORE_DRILL' as const,
+      errorCode: null,
+    };
+    expect(reportRestoreDrillSchema.safeParse(validVerified).success).toBe(true);
+
+    // Pre-schema FAILED report with backupId: 'unavailable'
+    expect(
+      reportRestoreDrillSchema.safeParse({
+        drillId: 'drill-fail-20261221',
+        backupId: 'unavailable',
+        resticSnapshotId: null,
+        status: 'FAILED',
+        restoreStartedAt: '2026-12-21T12:00:00.000Z',
+        manifestFileCount: 0,
+        verifiedFileCount: 0,
+        identitiesVerifiedCount: 0,
+        oldSessionsRevoked: false,
+        jobsBlockedVerified: false,
+        appLoginVerified: false,
+        recoveryCodeVerified: false,
+        oldSessionRejectedVerified: false,
+        pdfAndFinanceVerified: false,
+        errorCode: 'PG_DUMP_FAILED',
+      }).success
+    ).toBe(true);
+
+    // Extra / PII field rejected (.strict())
+    expect(
+      reportRestoreDrillSchema.safeParse({ ...validVerified, clientName: 'محمد أحمد' }).success
+    ).toBe(false);
+
+    // Any false proof boolean on VERIFIED rejected
+    expect(
+      reportRestoreDrillSchema.safeParse({ ...validVerified, appLoginVerified: false }).success
+    ).toBe(false);
+    expect(
+      reportRestoreDrillSchema.safeParse({ ...validVerified, pdfAndFinanceVerified: false }).success
+    ).toBe(false);
+
+    // Mismatched file counts rejected
+    expect(
+      reportRestoreDrillSchema.safeParse({ ...validVerified, verifiedFileCount: 1 }).success
+    ).toBe(false);
+
+    // rpoTargetMet mismatch rejected
+    expect(
+      reportRestoreDrillSchema.safeParse({ ...validVerified, rpoTargetMet: false }).success
+    ).toBe(false);
+
+    // errorCode present on VERIFIED rejected
+    expect(
+      reportRestoreDrillSchema.safeParse({ ...validVerified, errorCode: 'SOME_ERR' }).success
+    ).toBe(false);
+
+    // verifiedAt < recoveryCompletedAt rejected
+    expect(
+      reportRestoreDrillSchema.safeParse({
+        ...validVerified,
+        verifiedAt: '2026-12-21T11:49:00.000Z',
+      }).success
+    ).toBe(false);
+
+    // Missing errorCode on FAILED rejected
+    expect(
+      reportRestoreDrillSchema.safeParse({
+        ...validVerified,
+        status: 'FAILED',
+        verifiedAt: null,
+        errorCode: null,
+      }).success
+    ).toBe(false);
+
+    // Non-closed errorCode (spaces/lowercase/secrets) rejected
+    expect(
+      reportRestoreDrillSchema.safeParse({
+        ...validVerified,
+        status: 'FAILED',
+        verifiedAt: null,
+        errorCode: 'raw secret leak',
+      }).success
+    ).toBe(false);
   });
 });

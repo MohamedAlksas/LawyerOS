@@ -630,7 +630,7 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
     }
   });
 
-  test('T19 S14 @responsive @a11y: renders separate verified backup & restore drill cards, maintenance gate banner, long error wrapping, reduced motion, and zero PII', async ({
+  test('T19 S14 @responsive @a11y: renders real POST-reported drill evidence, distinct RPO/RTO targets, stale non-displacement, long FAILED error wrapping, reduced motion, and zero PII', async ({
     page,
   }, testInfo) => {
     const t19EvidenceDir = path.resolve(process.cwd(), 'test-results/t19/evidence');
@@ -641,10 +641,15 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
     const prisma = getPrismaClient();
     const suffix = crypto.randomUUID().slice(0, 8);
     const backupId = `bkp-e2e-${suffix}`;
-    const drillId = `drill-e2e-${suffix}`;
+    const verifiedDrillId = `drill-e2e-v-${suffix}`;
+    const staleDrillId = `drill-e2e-s-${suffix}`;
+    const failedDrillId = `drill-e2e-f-${suffix}`;
+    const allDrillIds = [verifiedDrillId, staleDrillId, failedDrillId];
     const now = new Date();
     const healthyIso = new Date(now.getTime() - 60 * 60_000).toISOString();
     const longErrorCode = 'ERR_T19_VERY_LONG_BACKUP_COPY_TIMEOUT_ON_OFFSITE_REPO_RETRY_MAX1';
+    const longDrillErrorCode = `ERR_T19_DRILL_FAILURE_CODE_${'X'.repeat(37)}`;
+    expect(longDrillErrorCode.length).toBe(64);
 
     try {
       await prisma.backupRun.create({
@@ -664,23 +669,6 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
           resticSnapshotId: 'snap12345678',
           requiredKeyIds: ['k-old', 'k-cur'],
           verifiedReadData: true,
-        },
-      });
-      await prisma.restoreVerificationRecord.create({
-        data: {
-          drillId,
-          backupId,
-          resticSnapshotId: 'snap12345678',
-          status: 'VERIFIED',
-          verifiedAt: new Date(now.getTime() - 30 * 60_000),
-          recoveryCompletedAt: new Date(now.getTime() - 30 * 60_000),
-          rpoGapSeconds: 45,
-          rtoDurationSeconds: 18,
-          manifestFileCount: 4,
-          verifiedFileCount: 4,
-          identitiesVerifiedCount: 2,
-          oldSessionsRevoked: true,
-          jobsBlockedVerified: true,
         },
       });
       await prisma.systemMaintenanceGate.upsert({
@@ -706,8 +694,7 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
 
       // Marker records FAILED attempt while preserving prior healthy timestamp
       fs.mkdirSync(opsDir!, { recursive: true });
-      fs.writeFileSync(
-        markerPath,
+      const markerBytesBefore = Buffer.from(
         JSON.stringify({
           schemaVersion: 1,
           lastAttemptStatus: 'FAILED',
@@ -719,20 +706,126 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
         }),
         'utf8'
       );
+      fs.writeFileSync(markerPath, markerBytesBefore);
 
       await page.emulateMedia({ reducedMotion: 'reduce' });
       await signInWithTotp(page, owner);
-      await page.goto('/settings/operations');
+      const origin = new URL(page.url()).origin;
 
-      // Separate cards visible
+      // Unauthenticated POST to /api/operations/restore-drills is rejected (401)
+      const unauthCtx = await page.context().browser()!.newContext();
+      try {
+        const unauthPost = await unauthCtx.request.post(`${origin}/api/operations/restore-drills`, {
+          data: { drillId: verifiedDrillId },
+        });
+        expect(unauthPost.status()).toBe(401);
+        const unauthGet = await unauthCtx.request.get(`${origin}/api/operations/status`);
+        expect(unauthGet.status()).toBe(401);
+      } finally {
+        await unauthCtx.close();
+      }
+
+      // 1. Report real VERIFIED drill with rpoTargetMet=true, rtoTargetMet=false (4h + 5s), Stage 1 scriptDurationSeconds=18
+      const recDone = new Date(now.getTime() - 2 * 60_000);
+      const hostReady = new Date(recDone.getTime() - (14_405 * 1000));
+      const restoreStart = new Date(recDone.getTime() - 60_000);
+      const incident = new Date(hostReady.getTime() - 10_000);
+      const snapConsistent = new Date(incident.getTime() - 45_000);
+
+      const verifiedPayload = {
+        drillId: verifiedDrillId,
+        backupId,
+        resticSnapshotId: 'snap12345678',
+        status: 'VERIFIED',
+        snapshotConsistentAt: snapConsistent.toISOString(),
+        incidentAt: incident.toISOString(),
+        hostReadyAt: hostReady.toISOString(),
+        restoreStartedAt: restoreStart.toISOString(),
+        recoveryCompletedAt: recDone.toISOString(),
+        verifiedAt: recDone.toISOString(),
+        rpoGapSeconds: 45,
+        rtoDurationSeconds: 14_405,
+        scriptDurationSeconds: 18,
+        rpoTargetMet: true,
+        rtoTargetMet: false,
+        manifestFileCount: 4,
+        verifiedFileCount: 4,
+        identitiesVerifiedCount: 2,
+        oldSessionsRevoked: true,
+        jobsBlockedVerified: true,
+        appLoginVerified: true,
+        recoveryCodeVerified: true,
+        oldSessionRejectedVerified: true,
+        pdfAndFinanceVerified: true,
+        sourceEnvironment: 'DISPOSABLE_RESTORE_DRILL',
+        errorCode: null,
+      };
+      const postVerified = await page.request.post('/api/operations/restore-drills', {
+        headers: { Origin: origin },
+        data: verifiedPayload,
+      });
+      expect(postVerified.status()).toBe(201);
+      const verifiedResJson = await postVerified.json();
+      expect(verifiedResJson.idempotentReplay).toBe(false);
+
+      // 2. Idempotent replay returns 200
+      const replayVerified = await page.request.post('/api/operations/restore-drills', {
+        headers: { Origin: origin },
+        data: verifiedPayload,
+      });
+      expect(replayVerified.status()).toBe(200);
+      expect((await replayVerified.json()).idempotentReplay).toBe(true);
+
+      // 3. Stale older drill reported later MUST NOT displace the newer drill on GET /api/operations/status
+      const staleDone = new Date(now.getTime() - 2 * 3600_000);
+      const postStale = await page.request.post('/api/operations/restore-drills', {
+        headers: { Origin: origin },
+        data: {
+          ...verifiedPayload,
+          drillId: staleDrillId,
+          snapshotConsistentAt: new Date(staleDone.getTime() - 120_000).toISOString(),
+          incidentAt: new Date(staleDone.getTime() - 90_000).toISOString(),
+          hostReadyAt: new Date(staleDone.getTime() - 60_000).toISOString(),
+          restoreStartedAt: new Date(staleDone.getTime() - 30_000).toISOString(),
+          recoveryCompletedAt: staleDone.toISOString(),
+          verifiedAt: staleDone.toISOString(),
+          rpoGapSeconds: 30,
+          rtoDurationSeconds: 60,
+          scriptDurationSeconds: 12,
+          rpoTargetMet: true,
+          rtoTargetMet: true,
+        },
+      });
+      expect(postStale.status()).toBe(201);
+      expect((await postStale.json()).displacedLatest).toBe(false);
+
+      const statusAfterStale = await page.request.get('/api/operations/status');
+      expect(statusAfterStale.status()).toBe(200);
+      const statusTextAfterStale = await statusAfterStale.text();
+      const statusJsonAfterStale = JSON.parse(statusTextAfterStale);
+      expect(statusJsonAfterStale.lastRestoreDrill?.drillId).toBe(verifiedDrillId);
+      expect(statusTextAfterStale).not.toContain('ownerToken');
+      expect(statusTextAfterStale).not.toContain(canaryMatterTitle);
+      expect(statusTextAfterStale).not.toContain(opsDir!);
+
+      // 4. Reload S14 and verify separate integrity vs RPO/RTO target rendering + read-only card
+      await page.goto('/settings/operations');
       await expect(page.getByTestId('ops-maintenance-gate-banner')).toBeVisible();
       await expect(page.getByTestId('ops-verified-backup-section')).toBeVisible();
       await expect(page.getByTestId('ops-verified-backup-id')).toContainText(backupId);
-      await expect(page.getByTestId('ops-restore-drill-section')).toBeVisible();
+      const drillSection = page.getByTestId('ops-restore-drill-section');
+      await expect(drillSection).toBeVisible();
+      await expect(drillSection.locator('button')).toHaveCount(0);
       await expect(page.getByTestId('ops-restore-drill-badge')).toContainText('موثقة');
-      await expect(page.getByTestId('ops-restore-drill-id')).toContainText(drillId);
+      await expect(page.getByTestId('ops-restore-drill-badge')).toContainText('VERIFIED');
+      await expect(page.getByTestId('ops-restore-drill-id')).toContainText(verifiedDrillId);
       await expect(page.getByTestId('ops-restore-drill-rpo')).toContainText('45');
-      await expect(page.getByTestId('ops-restore-drill-rto')).toContainText('18');
+      await expect(page.getByTestId('ops-restore-drill-rpo-target')).toContainText('ضمن الهدف');
+      await expect(page.getByTestId('ops-restore-drill-rto')).toContainText('4.00');
+      await expect(page.getByTestId('ops-restore-drill-rto-target')).toContainText('تجاوز الهدف');
+      await expect(page.getByTestId('ops-restore-drill-target-missed')).toBeVisible();
+      await expect(page.getByTestId('ops-restore-drill-script-duration')).toContainText('18');
+      await expect(page.getByTestId('ops-restore-drill-checks').locator('li')).toHaveCount(6);
       await expect(page.getByTestId('ops-backup-badge')).toContainText('حرج');
       await expect(page.getByTestId('ops-backup-section')).toContainText(longErrorCode);
 
@@ -751,32 +844,69 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
       await refreshBtn.focus();
       await expectVisibleFocus(page, refreshBtn);
 
-      // API JSON exposes zero secrets/ownerTokens/PII/storage paths
-      const apiRes = await page.request.get('/api/operations/status');
-      expect(apiRes.status()).toBe(200);
-      const apiText = await apiRes.text();
-      expect(apiText).not.toContain('ownerToken');
-      expect(apiText).not.toContain(canaryMatterTitle);
-      expect(apiText).not.toContain(opsDir!);
-
-      // Unauthenticated request blocked
-      const unauthCtx = await page.context().browser()!.newContext();
-      try {
-        const unauthRes = await unauthCtx.request.get(`${new URL(page.url()).origin}/api/operations/status`);
-        expect(unauthRes.status()).toBe(401);
-      } finally {
-        await unauthCtx.close();
-      }
-
       const width = page.viewportSize()?.width ?? 1440;
       await page.screenshot({
         path: path.join(t19EvidenceDir, `s14-t19-${testInfo.project.name}-${width}.png`),
         fullPage: true,
       });
+
+      // 5. Post newer FAILED drill with 64-char errorCode and verify wrapping at normal + 200% zoom
+      const failStartedAt = new Date(now.getTime() - 30_000);
+      const postFailed = await page.request.post('/api/operations/restore-drills', {
+        headers: { Origin: origin },
+        data: {
+          drillId: failedDrillId,
+          backupId,
+          resticSnapshotId: 'snap12345678',
+          status: 'FAILED',
+          restoreStartedAt: failStartedAt.toISOString(),
+          verifiedAt: null,
+          manifestFileCount: 4,
+          verifiedFileCount: 3,
+          identitiesVerifiedCount: 0,
+          oldSessionsRevoked: false,
+          jobsBlockedVerified: false,
+          appLoginVerified: false,
+          recoveryCodeVerified: false,
+          oldSessionRejectedVerified: false,
+          pdfAndFinanceVerified: false,
+          sourceEnvironment: 'DISPOSABLE_RESTORE_DRILL',
+          errorCode: longDrillErrorCode,
+        },
+      });
+      expect(postFailed.status()).toBe(201);
+
+      await page.goto('/settings/operations');
+      await expect(page.getByTestId('ops-restore-drill-badge')).toContainText('فاشلة');
+      await expect(page.getByTestId('ops-restore-drill-badge')).toContainText('FAILED');
+      await expect(page.getByTestId('ops-restore-drill-id')).toContainText(failedDrillId);
+      await expect(page.getByTestId('ops-restore-drill-error-code')).toHaveText(longDrillErrorCode);
+
+      await expectNoPageOverflow(page);
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      await expectNoPageOverflow(page);
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '';
+      });
+
+      await page.screenshot({
+        path: path.join(t19EvidenceDir, `s14-t19-failed-${testInfo.project.name}-${width}.png`),
+        fullPage: true,
+      });
+
+      // Backup marker MUST remain byte-for-byte unchanged by drill reporting
+      const markerBytesAfter = fs.readFileSync(markerPath);
+      expect(markerBytesAfter.equals(markerBytesBefore)).toBe(true);
     } finally {
       fs.rmSync(markerPath, { force: true });
       await prisma.systemMaintenanceGate.deleteMany({ where: { id: 'backup-write-gate' } }).catch(() => {});
-      await prisma.restoreVerificationRecord.deleteMany({ where: { drillId } }).catch(() => {});
+      await prisma.auditEvent.deleteMany({
+        where: { action: 'REPORT_RESTORE_DRILL', entityId: { in: allDrillIds } },
+      }).catch(() => {});
+      await prisma.restoreDrillEvidence.deleteMany({ where: { drillId: { in: allDrillIds } } }).catch(() => {});
+      await prisma.restoreVerificationRecord.deleteMany({ where: { drillId: { in: allDrillIds } } }).catch(() => {});
       await prisma.backupRun.deleteMany({ where: { backupId } }).catch(() => {});
     }
   });
