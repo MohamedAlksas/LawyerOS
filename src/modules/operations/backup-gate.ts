@@ -10,7 +10,7 @@ export const DEFAULT_DRAIN_TIMEOUT_MS = 30_000;
 export const DEFAULT_DRAIN_POLL_INTERVAL_MS = 100;
 
 export type GateQueryable = Pick<PrismaClient, 'systemMaintenanceGate'> &
-  Partial<Pick<PrismaClient, '$queryRaw'>>;
+  Partial<Pick<PrismaClient, '$queryRaw' | '$executeRaw'>>;
 
 export class MaintenanceWriteBlockedError extends Error {
   readonly statusCode = 503;
@@ -176,8 +176,8 @@ async function readGateStatusInTx(
   tx: GateQueryable,
   nowOverride?: Date
 ): Promise<BackupWriteGateStatus> {
-  if (typeof tx.$queryRaw === 'function') {
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock_shared(${BACKUP_GATE_LOCK_NS}, ${BACKUP_GATE_LOCK_KEY})`;
+  if (typeof tx.$queryRaw === 'function' && typeof tx.$executeRaw === 'function') {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(${BACKUP_GATE_LOCK_NS}, ${BACKUP_GATE_LOCK_KEY})`;
     const rows = await tx.$queryRaw<
       Array<{
         active: boolean;
@@ -294,10 +294,10 @@ export async function acquireBackupWriteGate(params: {
   const reasonCode = (params.reasonCode ?? 'BACKUP_WINDOW').trim().slice(0, 64) || 'BACKUP_WINDOW';
 
   const executeAcquire = async (tx: GateQueryable): Promise<AcquireGateResult> => {
-    if (typeof tx.$queryRaw !== 'function') {
+    if (typeof tx.$queryRaw !== 'function' || typeof tx.$executeRaw !== 'function') {
       throw new Error('BACKUP_GATE_REQUIRES_RAW_QUERY');
     }
-    await tx.$queryRaw`SELECT pg_advisory_xact_lock(${BACKUP_GATE_LOCK_NS}, ${BACKUP_GATE_LOCK_KEY})`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(${BACKUP_GATE_LOCK_NS}, ${BACKUP_GATE_LOCK_KEY})`;
     const rows = await tx.$queryRaw<
       Array<{
         active: boolean;
