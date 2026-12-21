@@ -483,6 +483,8 @@ async function runDrill(opts = {}) {
       const txAdvId = crypto.randomUUID();
       const feeDebitLineId = crypto.randomUUID();
       const payCreditLineId = crypto.randomUUID();
+      const expDebitLineId = crypto.randomUUID();
+      const feeAgreementId = crypto.randomUUID();
 
       await srcClient.query('BEGIN');
       try {
@@ -523,7 +525,7 @@ async function runDrill(opts = {}) {
             txFeeId, txPayId, txExpId, txAdvId,
             feeRecAccId, feeBasisAccId, cashAccId, expRecAccId, advAccId,
             matterId, mpId,
-            crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(),
+            crypto.randomUUID(), crypto.randomUUID(), expDebitLineId,
             crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(),
           ]
         );
@@ -538,6 +540,40 @@ async function runDrill(opts = {}) {
              "id", "settlement_line_id", "receivable_line_id", "amount_piastres", "currency", "action", "created_by_id", "created_at"
            ) VALUES ($1, $2, $3, 500000, 'EGP', 'APPLY', $4, NOW())`,
           [crypto.randomUUID(), payCreditLineId, feeDebitLineId, ownerId]
+        );
+        await srcClient.query(
+          `INSERT INTO "fee_agreement" (
+             "id", "matter_id", "client_matter_party_id", "description", "charging_method", "status",
+             "total_amount_piastres", "currency", "agreement_date", "approved_at", "approved_by_id",
+             "approved_transaction_id", "version", "created_by_id", "updated_by_id", "created_at", "updated_at"
+           ) VALUES (
+             $1, $2, $3, 'اتفاقية أتعاب تجربة استعادة', 'FIXED', 'APPROVED',
+             1500000, 'EGP', '2026-10-01', '2026-10-01T12:00:00.000Z', $4,
+             $5, 1, $4, $4, NOW(), NOW()
+           )`,
+          [feeAgreementId, matterId, mpId, ownerId, txFeeId]
+        );
+        await srcClient.query(
+          `INSERT INTO "fee_charge" (
+             "id", "fee_agreement_id", "matter_id", "client_matter_party_id", "installment_number",
+             "description", "amount_piastres", "currency", "receivable_line_id", "created_by_id", "created_at"
+           ) VALUES (
+             $1, $2, $3, $4, 1,
+             'أتعاب محاماة متفق عليها', 1500000, 'EGP', $5, $6, NOW()
+           )`,
+          [crypto.randomUUID(), feeAgreementId, matterId, mpId, feeDebitLineId, ownerId]
+        );
+        await srcClient.query(
+          `INSERT INTO "expense" (
+             "id", "expense_group_id", "matter_id", "client_matter_party_id", "description",
+             "category", "expense_date", "amount_piastres", "currency", "funding", "reimbursable",
+             "transaction_id", "ledger_line_id", "created_by_id", "created_at"
+           ) VALUES (
+             $1, $2, $3, $4, 'رسوم قضائية مستردة',
+             'COURT_FEES', '2026-10-03', 120000, 'EGP', 'LAWYER', true,
+             $5, $6, $7, NOW()
+           )`,
+          [crypto.randomUUID(), crypto.randomUUID(), matterId, mpId, txExpId, expDebitLineId, ownerId]
         );
         await srcClient.query('COMMIT');
       } catch (err) {
