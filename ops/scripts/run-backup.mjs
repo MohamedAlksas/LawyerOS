@@ -244,8 +244,11 @@ export async function runCoordinatedBackup(opts) {
   };
 
   const runHeartbeatTick = async () => {
-    if (heartbeatStopped || ownershipLostError || !heartbeatClient) return;
+    if (heartbeatStopped || ownershipLostError) return;
     try {
+      if (!heartbeatClient) {
+        throw new Error('HEARTBEAT_CLIENT_DISCONNECTED');
+      }
       if (!gateClosed && gateRenewalEnabled && !gateReleasing && canRenewGate) {
         const renewRes = await heartbeatClient.query(
           `UPDATE "system_maintenance_gate"
