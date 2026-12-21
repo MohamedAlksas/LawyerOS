@@ -171,20 +171,48 @@ export function computeTotpCode(secretBase32, nowMs = Date.now()) {
   return String(code % 1_000_000).padStart(6, '0');
 }
 
-function getFreeLoopbackPort() {
+const RESERVED_PORTS = new Set([1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667, 6668, 6669, 6697, 10080]);
+const MAX_PORT_ATTEMPTS = 25;
+
+function closeServerQuietly(srv) {
+  return new Promise((resolve) => {
+    try {
+      srv.close(() => resolve());
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function listenEphemeralLoopback() {
   return new Promise((resolve, reject) => {
     const srv = net.createServer();
     srv.unref();
+    const onError = (err) => reject(err);
+    srv.once('error', onError);
     srv.listen(0, '127.0.0.1', () => {
+      srv.removeListener('error', onError);
       const addr = srv.address();
       const port = typeof addr === 'object' && addr ? addr.port : 0;
-      srv.close((err) => {
-        if (err) reject(err);
-        else resolve(port);
-      });
+      resolve({ srv, port });
     });
-    srv.on('error', reject);
   });
+}
+
+async function getFreeLoopbackPort() {
+  const heldServers = [];
+  try {
+    for (let attempt = 1; attempt <= MAX_PORT_ATTEMPTS; attempt += 1) {
+      const { srv, port } = await listenEphemeralLoopback();
+      heldServers.push(srv);
+      if (port >= 1024 && !RESERVED_PORTS.has(port)) {
+        return port;
+      }
+    }
+    throw new Error(`Unable to allocate a non-reserved loopback port after ${MAX_PORT_ATTEMPTS} attempts`);
+  } finally {
+    await Promise.all(heldServers.map((srv) => closeServerQuietly(srv)));
+  }
 }
 
 function redactLogText(raw, secrets) {
