@@ -1066,11 +1066,11 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const hostReadyAt = new Date(incidentAt.getTime() + 1000);
 
     const prevRestoreMode = process.env.RESTORE_MODE;
-    process.env.RESTORE_MODE = 'true';
     let restorePrisma: PrismaClient | null = null;
     let restoredApp: Awaited<ReturnType<typeof startIsolatedAppServer>> | null = null;
     let badSecretApp: Awaited<ReturnType<typeof startIsolatedAppServer>> | null = null;
     try {
+      process.env.RESTORE_MODE = 'true';
       const res = await runCleanRestore({
         targetDbUrl: restoreDbUrl,
         sourceDbUrl: srcDbUrl,
@@ -1369,10 +1369,10 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
   it('T19-TC-05 / F01: rejects omitted/extra/corrupt manifest or files, bundle-root extra files, missing key, sentinel DB, and supports empty doc set', async () => {
     const prevRestoreMode = process.env.RESTORE_MODE;
-    process.env.RESTORE_MODE = 'true';
-    const markerBefore = fs.readFileSync(markerPath);
     const extraDbs: string[] = [];
     try {
+      process.env.RESTORE_MODE = 'true';
+      const markerBefore = fs.readFileSync(markerPath);
       const tamBase = path.join(workRoot, 'tamper-base');
       fs.mkdirSync(tamBase, { recursive: true });
       const bundleSrc = path.join(tamBase, 'orig');
@@ -2139,8 +2139,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     createdExtraDbNames.push(isoDstName);
     const isoDstUrl = await createEmptySiblingDb(baseTestDbUrl, isoDstName);
     const prevRestoreMode = process.env.RESTORE_MODE;
-    process.env.RESTORE_MODE = 'true';
     try {
+      process.env.RESTORE_MODE = 'true';
       const isoRst = await runCleanRestore({
         targetDbUrl: isoDstUrl,
         sourceDbUrl: srcDbUrl,
@@ -2272,9 +2272,10 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const f04DbUrl = await createEmptySiblingDb(baseTestDbUrl, f04DbName);
     const f04Storage = path.join(workRoot, 'f04-storage');
     const prevRestoreMode = process.env.RESTORE_MODE;
-    process.env.RESTORE_MODE = 'true';
-    const f04Prisma = makePrisma(f04DbUrl);
+    let f04Prisma: PrismaClient | null = null;
     try {
+      process.env.RESTORE_MODE = 'true';
+      f04Prisma = makePrisma(f04DbUrl);
       // 1. 10-minute delayed hostReadyAt
       const snapAt = new Date(verifiedBackupResult.snapshotConsistentAt);
       const incident1 = new Date(snapAt.getTime() + 60_000);
@@ -2380,7 +2381,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         })
       ).rejects.toThrow(/REVERSED_RECOVERY_TIMESTAMP/);
     } finally {
-      await f04Prisma.$disconnect().catch(() => {});
+      await f04Prisma?.$disconnect().catch(() => {});
       if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
       else process.env.RESTORE_MODE = prevRestoreMode;
     }
@@ -2401,9 +2402,10 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     };
     const targetTag = 'backup-set:firm-f05:prod:primary';
 
-    // Helper to create dated synthetic snapshot in restic
+    // Helper to create dated synthetic snapshot in restic (restic 0.17.3 --time expects "YYYY-MM-DD HH:MM:SS" in UTC)
     const createSnap = (dir: string, timeIso: string, host: string, tags: string[]) => {
-      const args = ['backup', '--json', '--host', host, '--time', timeIso];
+      const resticTime = timeIso.replace('T', ' ').replace(/\.\d+Z$/, '').replace(/Z$/, '');
+      const args = ['backup', '--json', '--host', host, '--time', resticTime];
       for (const t of tags) {
         args.push('--tag', t);
       }
@@ -2414,7 +2416,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         args: [...args, '/src'],
         hostArgs: [...args, dir],
       });
-      expect(res.status).toBe(0);
+      expect(res.status, `restic backup failed: ${res.stderr || res.stdout}`).toBe(0);
       for (const line of res.stdout.split(/\r?\n/)) {
         if (!line.trim()) continue;
         try {
@@ -2564,8 +2566,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       })
     );
     const prevRestoreMode = process.env.RESTORE_MODE;
-    process.env.RESTORE_MODE = 'true';
     try {
+      process.env.RESTORE_MODE = 'true';
       const rstOld = await runCleanRestore({
         targetDbUrl: oldDstUrl,
         sourceDbUrl: oldSrcUrl,
