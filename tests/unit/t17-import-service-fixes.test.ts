@@ -698,6 +698,7 @@ describe('T17 import-service fixes (#7, #8, #9, #10, #11, #32, #33, #37, #66)', 
       },
       $transaction: vi.fn().mockImplementation(async (cb: (tx: unknown) => Promise<unknown>) => {
         const tx = {
+          $executeRaw: vi.fn().mockResolvedValue(0),
           // Simulate FOR UPDATE SKIP LOCKED returning no rows because another worker holds the lock
           $queryRaw: vi.fn().mockResolvedValue([]),
         };

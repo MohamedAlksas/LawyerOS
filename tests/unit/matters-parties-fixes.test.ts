@@ -265,6 +265,7 @@ describe('Matters, Parties, and Settings bug fixes', () => {
     const now = new Date();
     const externalTx = {
       ...mockTx,
+      $executeRaw: vi.fn().mockResolvedValue(0),
       $queryRaw: vi.fn().mockImplementation(async (strings: TemplateStringsArray) => {
         const sql = strings.join('?');
         if (sql.includes('pg_advisory_xact_lock_shared') || sql.includes('system_maintenance_gate')) {

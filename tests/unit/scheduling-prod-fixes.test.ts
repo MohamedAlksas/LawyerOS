@@ -553,6 +553,7 @@ describe('scheduling-prod bug fixes', () => {
       hearing: {
         findUnique: vi.fn().mockResolvedValue(null),
       },
+      $executeRaw: vi.fn().mockResolvedValue(0),
       $queryRaw: vi.fn().mockImplementation((strings: TemplateStringsArray) => {
         const sql = strings.join(' ');
         if (sql.includes('FROM "matter"')) {
