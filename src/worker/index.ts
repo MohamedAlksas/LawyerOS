@@ -3,6 +3,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { isWorkerDispatchDisabled, redactErrorMessage, validateStartupEnv } from '@/lib/env';
 import { cleanupExpiredUploadAttempts, reconcileAndCleanupDocumentStorage } from '@/modules/documents/document-service';
+import { isBackupWriteGateActive } from '@/modules/operations/backup-gate';
 import { cleanupExpiredExports, runExportWorkerTick } from '@/modules/operations/export-service';
 import { cleanupExpiredImportStaging } from '@/modules/operations/import-service';
 import { classifyWorkerErrorCode } from '@/modules/operations/ops-health';
@@ -85,6 +86,19 @@ async function main() {
   const DOC_RECONCILE_INTERVAL_MS = 60 * 60_000;
 
   const executeTick = async () => {
+    let gateActive = false;
+    try {
+      gateActive = await isBackupWriteGateActive();
+    } catch {
+      gateActive = false;
+    }
+    if (gateActive) {
+      process.stdout.write(
+        `[ReminderWorker] paused workerId=${workerId} reason=BACKUP_MAINTENANCE_ACTIVE\n`
+      );
+      return;
+    }
+
     try {
       const result = await runReminderWorkerTick({
         workerId,

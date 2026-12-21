@@ -21,6 +21,10 @@ import { normalizeArabicDigits, normalizeArabicText } from '@/lib/normalization'
 import { assertAuthorized } from '@/modules/identity/authorize';
 import type { Actor, Permission } from '@/modules/identity/types';
 import {
+  assertWritesAllowed,
+  isBackupWriteGateActive,
+} from '@/modules/operations/backup-gate';
+import {
   hasActivePdfFeatures,
   inspectFileContent,
   sanitizeDisplayFilename,
@@ -690,6 +694,7 @@ export async function beginUpload(
   options?: DocumentServiceOptions
 ): Promise<UploadAttemptDTO> {
   assertActorAuthorized(actor, 'WRITE_DOCUMENTS');
+  await assertWritesAllowed(options?.prismaOverride, { now: options?.now });
   const parsed = parseOrThrow(beginUploadSchema, input, 'بيانات بدء رفع المستند غير صالحة.');
 
   const { displayFilename, extension } = sanitizeDisplayFilename(parsed.originalFilename);
@@ -978,6 +983,7 @@ export async function beginVersionUpload(
   options?: DocumentServiceOptions
 ): Promise<UploadAttemptDTO> {
   assertActorAuthorized(actor, 'WRITE_DOCUMENTS');
+  await assertWritesAllowed(options?.prismaOverride, { now: options?.now });
   const parsed = parseOrThrow(
     beginVersionUploadSchema,
     input,
@@ -1116,6 +1122,7 @@ export async function uploadAttemptBytes(
   options?: DocumentServiceOptions
 ): Promise<UploadAttemptDTO> {
   assertActorAuthorized(actor, 'WRITE_DOCUMENTS');
+  await assertWritesAllowed(options?.prismaOverride, { now: options?.now });
   const validAttemptId = assertUuidOrThrow(attemptId, 'محاولة الرفع');
 
   const db = getDb(options);
@@ -1266,6 +1273,7 @@ export async function finalizeUpload(
   options?: FinalizeUploadOptions
 ): Promise<DocumentDTO> {
   assertActorAuthorized(actor, 'WRITE_DOCUMENTS');
+  await assertWritesAllowed(options?.prismaOverride, { now: options?.now });
   const parsed = parseOrThrow(finalizeUploadSchema, input, 'بيانات اعتماد المستند غير صالحة.');
 
   const db = getDb(options);
@@ -2577,6 +2585,7 @@ export async function updateDocumentMetadata(
   options?: DocumentServiceOptions
 ): Promise<DocumentDetailDTO> {
   assertActorAuthorized(actor, 'WRITE_DOCUMENTS');
+  await assertWritesAllowed(options?.prismaOverride, { now: options?.now });
   const parsed = parseOrThrow(
     updateDocumentMetadataSchema,
     input,
@@ -3256,6 +3265,23 @@ async function runExpiredUploadAttemptCleanup(
     };
   }
 
+  const cleanupNow =
+    nowOrOptions instanceof Date
+      ? nowOrOptions
+      : (nowOrOptions?.now ?? new Date());
+  const cleanupPrisma =
+    nowOrOptions instanceof Date ? undefined : nowOrOptions?.prismaOverride;
+  if (await isBackupWriteGateActive(cleanupPrisma, cleanupNow)) {
+    return {
+      skipped: true,
+      reason: 'BACKUP_MAINTENANCE_ACTIVE',
+      expiredAttemptCount: 0,
+      deletedQuarantineCount: 0,
+      skippedProtectedCount: 0,
+      deletedKeys: [],
+    };
+  }
+
   const now =
     nowOrOptions instanceof Date
       ? nowOrOptions
@@ -3521,6 +3547,18 @@ export async function reconcileAndCleanupDocumentStorage(
   }
 
   const now = options?.now ?? new Date();
+  if (await isBackupWriteGateActive(options?.prismaOverride, now)) {
+    return {
+      skipped: true,
+      reason: 'BACKUP_MAINTENANCE_ACTIVE',
+      deletedKeys: [],
+      protectedKeys: [],
+      expiredAttemptCount: 0,
+      deletedQuarantineCount: 0,
+      skippedProtectedCount: 0,
+      checksums: {},
+    };
+  }
   const gracePeriodMs = options?.gracePeriodMs ?? DEFAULT_RECONCILE_GRACE_PERIOD_MS;
 
   const cleanupRes = await runExpiredUploadAttemptCleanup(storage, {

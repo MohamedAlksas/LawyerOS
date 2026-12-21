@@ -13,6 +13,9 @@ export * from './import-storage';
 export * from './import-service';
 export * from './import-http';
 export * from './ops-health';
+export * from './backup-gate';
+export * from './backup-service';
+export * from './restore-control-service';
 export {
   CANONICAL_BACKUP_MARKER_FILENAME,
   resolveBackupMarkerPath,

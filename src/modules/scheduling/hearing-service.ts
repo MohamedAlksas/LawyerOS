@@ -3,6 +3,7 @@ import { getPrismaClient } from '@/lib/auth';
 import type { Prisma, PrismaClient } from '@prisma/client';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
+import { assertWritesAllowed } from '@/modules/operations/backup-gate';
 import { recordAuditEvent } from '@/lib/audit';
 import {
   formatUtcDateToIsoDate,
@@ -439,6 +440,9 @@ export async function scheduleHearing(
   options?: { prismaOverride?: PrismaClient; tx?: Prisma.TransactionClient }
 ): Promise<HearingDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  if (!options?.tx) {
+    await assertWritesAllowed(options?.prismaOverride);
+  }
 
   const parsed = scheduleHearingSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -544,6 +548,7 @@ export async function recordHearingResult(
   rawInput: RecordHearingResultInput
 ): Promise<RecordHearingResultResult> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed();
 
   const parsed = recordHearingResultSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -885,6 +890,7 @@ export async function correctHearingResult(
   rawInput: CorrectHearingResultInput
 ): Promise<HearingResultDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed();
 
   const parsed = correctHearingResultSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -1062,6 +1068,7 @@ export async function rescheduleHearing(
   rawInput: RescheduleHearingInput
 ): Promise<RescheduleHearingResult> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed();
 
   const parsed = rescheduleHearingSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -1395,6 +1402,7 @@ export async function cancelHearing(
   rawInput: CancelHearingInput
 ): Promise<HearingDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed();
 
   const parsed = cancelHearingSchema.safeParse(rawInput);
   if (!parsed.success) {

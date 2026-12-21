@@ -157,6 +157,46 @@ export interface SanitizedReadinessSummary {
   disk: DiskSummary;
 }
 
+export interface MaintenanceGateSummary {
+  active: boolean;
+  reasonCode: string | null;
+  lockedAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface LastVerifiedBackupSummary {
+  backupId: string;
+  repositoryTarget: 'R2' | 'USB' | 'LOCAL';
+  snapshotConsistentAt: string | null;
+  verifiedAt: string;
+  verifiedReadData: boolean;
+  documentVersionCount: number;
+  pinnedFileCount: number;
+  measuredDowntimeMs: number | null;
+  resticSnapshotId: string | null;
+  requiredKeyIdCount: number;
+  schemaMigrationCount: number | null;
+  appReleaseVersion: string | null;
+}
+
+export interface LastRestoreDrillSummary {
+  drillId: string;
+  backupId: string;
+  status: 'VERIFIED' | 'FAILED' | 'REJECTED';
+  verifiedAt: string | null;
+  recoveryCompletedAt: string | null;
+  rpoGapSeconds: number | null;
+  rtoDurationSeconds: number | null;
+  rpoTargetSeconds: number;
+  rtoTargetSeconds: number;
+  manifestFileCount: number;
+  verifiedFileCount: number;
+  identitiesVerifiedCount: number;
+  oldSessionsRevoked: boolean;
+  jobsBlockedVerified: boolean;
+  errorCode: string | null;
+}
+
 export interface AuthorizedOperationalStatus {
   observedAtUtc: string;
   cairoFormatted: string;
@@ -178,6 +218,9 @@ export interface AuthorizedOperationalStatus {
   worker: WorkerHeartbeatEvaluation;
   backup: BackupStatusEvaluation;
   disk: DiskSummary;
+  maintenanceGate?: MaintenanceGateSummary;
+  lastVerifiedBackup?: LastVerifiedBackupSummary | null;
+  lastRestoreDrill?: LastRestoreDrillSummary | null;
   runtime: {
     uptimeSeconds: number;
   };
@@ -734,6 +777,143 @@ function isRestoreModeEnvActive(): boolean {
   return true;
 }
 
+const RPO_TARGET_SECONDS = 24 * 3600;
+const RTO_TARGET_SECONDS = 4 * 3600;
+
+async function fetchBackupOpsDetailsBounded(now: Date): Promise<{
+  maintenanceGate: MaintenanceGateSummary;
+  lastVerifiedBackup: LastVerifiedBackupSummary | null;
+  lastRestoreDrill: LastRestoreDrillSummary | null;
+}> {
+  const emptyGate: MaintenanceGateSummary = {
+    active: false,
+    reasonCode: null,
+    lockedAt: null,
+    expiresAt: null,
+  };
+  try {
+    const prisma = getPrismaClient();
+    const queryPromise = Promise.all([
+      prisma.systemMaintenanceGate.findUnique({
+        where: { id: 'backup-write-gate' },
+        select: { active: true, reasonCode: true, lockedAt: true, expiresAt: true },
+      }),
+      prisma.backupRun.findFirst({
+        where: { status: 'SUCCEEDED', verifiedAt: { not: null } },
+        orderBy: [{ verifiedAt: 'desc' }, { completedAt: 'desc' }],
+        select: {
+          backupId: true,
+          repositoryTarget: true,
+          snapshotConsistentAt: true,
+          verifiedAt: true,
+          verifiedReadData: true,
+          documentVersionCount: true,
+          pinnedFileCount: true,
+          measuredDowntimeMs: true,
+          resticSnapshotId: true,
+          requiredKeyIds: true,
+          schemaMigrationCount: true,
+          appReleaseVersion: true,
+        },
+      }),
+      prisma.restoreVerificationRecord.findFirst({
+        where: { status: { in: ['VERIFIED', 'FAILED', 'REJECTED'] } },
+        orderBy: [{ createdAt: 'desc' }],
+        select: {
+          drillId: true,
+          backupId: true,
+          status: true,
+          verifiedAt: true,
+          recoveryCompletedAt: true,
+          rpoGapSeconds: true,
+          rtoDurationSeconds: true,
+          manifestFileCount: true,
+          verifiedFileCount: true,
+          identitiesVerifiedCount: true,
+          oldSessionsRevoked: true,
+          jobsBlockedVerified: true,
+          errorCode: true,
+        },
+      }),
+    ]);
+
+    const timeoutPromise = new Promise<null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), HEARTBEAT_QUERY_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    const result = await Promise.race([queryPromise, timeoutPromise]);
+    if (!result) {
+      return {
+        maintenanceGate: emptyGate,
+        lastVerifiedBackup: null,
+        lastRestoreDrill: null,
+      };
+    }
+    const [gateRow, backupRow, drillRow] = result;
+    const gateExpired = Boolean(
+      gateRow?.active && gateRow.expiresAt && gateRow.expiresAt.getTime() <= now.getTime()
+    );
+    const maintenanceGate: MaintenanceGateSummary = gateRow
+      ? {
+          active: gateRow.active && !gateExpired,
+          reasonCode: gateRow.active && !gateExpired ? gateRow.reasonCode : null,
+          lockedAt: gateRow.active && !gateExpired && gateRow.lockedAt ? gateRow.lockedAt.toISOString() : null,
+          expiresAt: gateRow.active && !gateExpired && gateRow.expiresAt ? gateRow.expiresAt.toISOString() : null,
+        }
+      : emptyGate;
+
+    const lastVerifiedBackup: LastVerifiedBackupSummary | null =
+      backupRow && backupRow.verifiedAt
+        ? {
+            backupId: backupRow.backupId,
+            repositoryTarget: backupRow.repositoryTarget,
+            snapshotConsistentAt: backupRow.snapshotConsistentAt
+              ? backupRow.snapshotConsistentAt.toISOString()
+              : null,
+            verifiedAt: backupRow.verifiedAt.toISOString(),
+            verifiedReadData: backupRow.verifiedReadData,
+            documentVersionCount: backupRow.documentVersionCount,
+            pinnedFileCount: backupRow.pinnedFileCount,
+            measuredDowntimeMs: backupRow.measuredDowntimeMs,
+            resticSnapshotId: backupRow.resticSnapshotId,
+            requiredKeyIdCount: backupRow.requiredKeyIds.length,
+            schemaMigrationCount: backupRow.schemaMigrationCount,
+            appReleaseVersion: backupRow.appReleaseVersion,
+          }
+        : null;
+
+    const lastRestoreDrill: LastRestoreDrillSummary | null = drillRow
+      ? {
+          drillId: drillRow.drillId,
+          backupId: drillRow.backupId,
+          status: drillRow.status as 'VERIFIED' | 'FAILED' | 'REJECTED',
+          verifiedAt: drillRow.verifiedAt ? drillRow.verifiedAt.toISOString() : null,
+          recoveryCompletedAt: drillRow.recoveryCompletedAt
+            ? drillRow.recoveryCompletedAt.toISOString()
+            : null,
+          rpoGapSeconds: drillRow.rpoGapSeconds,
+          rtoDurationSeconds: drillRow.rtoDurationSeconds,
+          rpoTargetSeconds: RPO_TARGET_SECONDS,
+          rtoTargetSeconds: RTO_TARGET_SECONDS,
+          manifestFileCount: drillRow.manifestFileCount,
+          verifiedFileCount: drillRow.verifiedFileCount,
+          identitiesVerifiedCount: drillRow.identitiesVerifiedCount,
+          oldSessionsRevoked: drillRow.oldSessionsRevoked,
+          jobsBlockedVerified: drillRow.jobsBlockedVerified,
+          errorCode: drillRow.errorCode,
+        }
+      : null;
+
+    return { maintenanceGate, lastVerifiedBackup, lastRestoreDrill };
+  } catch {
+    return {
+      maintenanceGate: emptyGate,
+      lastVerifiedBackup: null,
+      lastRestoreDrill: null,
+    };
+  }
+}
+
 export async function getAuthorizedOperationalStatus(
   actor: Actor
 ): Promise<AuthorizedOperationalStatus> {
@@ -742,9 +922,10 @@ export async function getAuthorizedOperationalStatus(
   const config = readOpsConfigSafely();
   const now = new Date();
 
-  const [dbReadiness, summary] = await Promise.all([
+  const [dbReadiness, summary, backupOps] = await Promise.all([
     checkDatabaseReadiness(1500),
     getSanitizedReadinessSummary(),
+    fetchBackupOpsDetailsBounded(now),
   ]);
 
   return {
@@ -763,6 +944,9 @@ export async function getAuthorizedOperationalStatus(
     worker: summary.worker,
     backup: summary.backup,
     disk: summary.disk,
+    maintenanceGate: backupOps.maintenanceGate,
+    lastVerifiedBackup: backupOps.lastVerifiedBackup,
+    lastRestoreDrill: backupOps.lastRestoreDrill,
     runtime: {
       uptimeSeconds: Math.floor(process.uptime()),
     },

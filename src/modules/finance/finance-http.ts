@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { getTrustedOrigins, isTrustedHostHeader } from '@/lib/auth';
 import { requireActor } from '@/modules/identity/require-actor';
 import type { Actor } from '@/modules/identity/types';
+import { isMaintenanceWriteBlockedError } from '@/modules/operations/backup-gate';
 import { financeError } from './finance-errors';
 import { FinanceValidationError } from './finance-types';
 
@@ -48,6 +49,12 @@ export function statusFromFinanceErrorCode(code: string | undefined): number {
 }
 
 export function financeHttpErrorResponse(error: unknown) {
+  if (isMaintenanceWriteBlockedError(error)) {
+    return NextResponse.json(
+      { success: false, code: error.code, error: error.message },
+      { status: 503, headers: FINANCE_NO_STORE_HEADERS }
+    );
+  }
   const problem = financeError(error);
   const code = !problem.success ? problem.code : 'INTERNAL_ERROR';
   return NextResponse.json(problem, {

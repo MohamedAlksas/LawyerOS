@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { getPrismaClient } from '@/lib/auth';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
+import { assertWritesAllowed } from '@/modules/operations/backup-gate';
 import { recordAuditEvent, sanitizeAuditPayload } from '@/lib/audit';
 import {
   cancelSourceReminderJobs,
@@ -547,6 +548,7 @@ export async function createDeadline(
   opts?: DeadlineServiceOptions
 ): Promise<DeadlineDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(undefined);
 
   const input = parseOrThrow(createDeadlineSchema, rawInput, 'بيانات الموعد القانوني غير صالحة.');
 
@@ -639,6 +641,7 @@ export async function updateDeadlineDraft(
   opts?: DeadlineServiceOptions
 ): Promise<DeadlineDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(undefined);
 
   const input = parseOrThrow(updateDeadlineDraftSchema, rawInput, 'بيانات تحديث مسودة الموعد غير صالحة.');
   if (input.sourceDocumentId !== undefined && input.sourceDocumentId !== null) {
@@ -847,6 +850,7 @@ export async function confirmDeadline(
   opts?: DeadlineServiceOptions
 ): Promise<DeadlineDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(undefined);
 
   const input = parseOrThrow(confirmDeadlineSchema, rawInput, 'بيانات اعتماد الموعد القانوني غير مكتملة.');
   if (input.sourceDocumentId !== undefined && input.sourceDocumentId !== null) {
@@ -1005,6 +1009,7 @@ export async function changeDeadlineDate(
   opts?: DeadlineServiceOptions
 ): Promise<DeadlineDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(undefined);
 
   const input = parseOrThrow(changeDeadlineDateSchema, rawInput, 'بيانات تعديل تاريخ الموعد غير صالحة.');
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');
@@ -1115,6 +1120,7 @@ export async function completeDeadline(
   opts?: DeadlineServiceOptions
 ): Promise<DeadlineDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(undefined);
 
   const input = parseOrThrow(completeDeadlineSchema, rawInput, 'بيانات إتمام الموعد القانوني غير مكتملة.');
   rejectDeferredDocumentLink(input.evidenceDocumentId, 'evidenceDocumentId');
@@ -1205,6 +1211,7 @@ export async function cancelDeadline(
   opts?: DeadlineServiceOptions
 ): Promise<DeadlineDTO> {
   assertActorAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(undefined);
 
   const input = parseOrThrow(cancelDeadlineSchema, rawInput, 'بيانات إلغاء الموعد القانوني غير صالحة.');
   const canReadDocuments = authorize(actor, 'READ_DOCUMENTS');

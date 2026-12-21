@@ -21,6 +21,7 @@ import {
 import { normalizeArabicDigits, normalizeArabicText, normalizePhone } from '@/lib/normalization';
 import { assertAuthorized } from '@/modules/identity/authorize';
 import { type Actor, AuthenticationError } from '@/modules/identity/types';
+import { assertWritesAllowed, isBackupWriteGateActive } from './backup-gate';
 import { addProceeding, openMatter } from '@/modules/matters/matter-service';
 import {
   hasCompleteProceedingRegistration,
@@ -347,6 +348,7 @@ export async function previewImport(
   const authorizedActor = assertImportActor(actor);
   const prisma = options.prismaOverride ?? getPrismaClient();
   const now = options.now ? options.now() : new Date();
+  await assertWritesAllowed(prisma, { now });
 
   const sourceNamespace = input.sourceNamespace?.trim() ?? '';
   if (!SOURCE_NAMESPACE_RE.test(sourceNamespace)) {
@@ -1203,6 +1205,7 @@ export async function commitImport(
   const authorizedActor = assertImportActor(actor);
   const prisma = options.prismaOverride ?? getPrismaClient();
   const now = options.now ? options.now() : new Date();
+  await assertWritesAllowed(prisma, { now });
 
   const batchId = input.batchId?.trim();
   const idempotencyKey = input.idempotencyKey?.trim();
@@ -2352,6 +2355,7 @@ export async function rollbackImportBatch(
   const authorizedActor = assertImportActor(actor);
   const prisma = options.prismaOverride ?? getPrismaClient();
   const now = options.now ? options.now() : new Date();
+  await assertWritesAllowed(prisma, { now });
 
   const reason = input.reason?.trim() ?? '';
   if (reason.length < 3 || reason.length > 300) {
@@ -2686,6 +2690,15 @@ export async function cleanupExpiredImportStaging(
 
   const prisma = options.prismaOverride ?? getPrismaClient();
   const now = options.now ? options.now() : new Date();
+  if (await isBackupWriteGateActive(prisma, now)) {
+    return {
+      expiredBatchesCount: 0,
+      cleanedBatchesCount: 0,
+      deletedFilesCount: 0,
+      sweptTempCount: 0,
+      restoreMode: false,
+    };
+  }
 
   const candidates = await prisma.importBatch.findMany({
     where: {

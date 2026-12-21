@@ -1,0 +1,99 @@
+# Isolated Docker Compose overlay for LawOffice OS T19 coordinated backup & restic operations.
+# Keep ops/docker-compose.prod.yml clean and unchanged for T18 verification.
+# Usage example (operator host only; never commits secrets):
+#   docker compose -f ops/docker-compose.prod.yml -f ops/docker-compose.backup.yml --profile backup run --rm restic-check
+
+services:
+  pg-tools:
+    image: public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c
+    profiles: ["backup"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    networks:
+      - internal_db
+    environment:
+      PGHOST: postgres
+      PGPORT: "5432"
+      PGDATABASE: ${POSTGRES_DB:-lawoffice}
+      PGUSER: ${BACKUP_DB_USER:-lawoffice_migrator}
+      PGPASSWORD_FILE: /run/secrets/db_migrator_password
+    volumes:
+      - ${BACKUP_STAGE_DIR:-./backup-stage}:/stage
+    secrets:
+      - db_migrator_password
+
+  restic-backup:
+    image: docker.io/restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a
+    profiles: ["backup"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD_FILE: /run/secrets/restic_password
+      AWS_ACCESS_KEY_ID: ${R2_WRITE_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${R2_WRITE_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: auto
+    volumes:
+      - ${BACKUP_STAGE_DIR:-./backup-stage}:/backup-bundle:ro
+      - ${DOCUMENTS_STORAGE_DIR:-./storage}:/storage:ro
+    secrets:
+      - restic_password
+    command: ["snapshots"]
+
+  restic-check:
+    image: docker.io/restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a
+    profiles: ["backup"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
+      RESTIC_PASSWORD_FILE: /run/secrets/restic_password
+      AWS_ACCESS_KEY_ID: ${R2_READ_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${R2_READ_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: auto
+    secrets:
+      - restic_password
+    command: ["check", "--read-data"]
+
+  restic-prune:
+    image: docker.io/restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a
+    profiles: ["backup-prune"]
+    restart: "no"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      RESTIC_REPOSITORY: ${RESTIC_PRUNE_REPOSITORY:-${RESTIC_REPOSITORY:-}}
+      RESTIC_PASSWORD_FILE: /run/secrets/restic_password
+      AWS_ACCESS_KEY_ID: ${R2_PRUNE_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${R2_PRUNE_SECRET_ACCESS_KEY:-}
+      AWS_DEFAULT_REGION: auto
+    secrets:
+      - restic_password
+    command: ["forget", "--keep-daily", "14", "--keep-weekly", "8", "--keep-monthly", "12", "--prune"]
+
+secrets:
+  restic_password:
+    file: ${RESTIC_PASSWORD_HOST_FILE:-./secrets/restic_password}

@@ -629,4 +629,155 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
       fs.rmSync(markerPath, { force: true });
     }
   });
+
+  test('T19 S14 @responsive @a11y: renders separate verified backup & restore drill cards, maintenance gate banner, long error wrapping, reduced motion, and zero PII', async ({
+    page,
+  }, testInfo) => {
+    const t19EvidenceDir = path.resolve(process.cwd(), 'test-results/t19/evidence');
+    fs.mkdirSync(t19EvidenceDir, { recursive: true });
+    const opsDir = process.env.T18_E2E_OPS_DIR || process.env.LAWOFFICE_OPS_DIR;
+    expect(opsDir, 'Expected isolated T18_E2E_OPS_DIR / LAWOFFICE_OPS_DIR').toBeTruthy();
+    const markerPath = path.join(opsDir!, 'backup-status.json');
+    const prisma = getPrismaClient();
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const backupId = `bkp-e2e-${suffix}`;
+    const drillId = `drill-e2e-${suffix}`;
+    const now = new Date();
+    const healthyIso = new Date(now.getTime() - 60 * 60_000).toISOString();
+    const longErrorCode = 'ERR_T19_VERY_LONG_BACKUP_COPY_TIMEOUT_ON_OFFSITE_REPO_RETRY_MAX1';
+
+    try {
+      await prisma.backupRun.create({
+        data: {
+          backupId,
+          status: 'SUCCEEDED',
+          ownerToken: crypto.randomBytes(16).toString('hex'),
+          startedAt: new Date(now.getTime() - 65 * 60_000),
+          snapshotConsistentAt: new Date(healthyIso),
+          verifiedAt: new Date(now.getTime() - 55 * 60_000),
+          completedAt: new Date(now.getTime() - 55 * 60_000),
+          measuredDowntimeMs: 420,
+          repositoryTarget: 'R2',
+          documentVersionCount: 4,
+          pinnedFileCount: 4,
+          pinnedTotalBytes: 24576n,
+          resticSnapshotId: 'snap12345678',
+          requiredKeyIds: ['k-old', 'k-cur'],
+          verifiedReadData: true,
+        },
+      });
+      await prisma.restoreVerificationRecord.create({
+        data: {
+          drillId,
+          backupId,
+          resticSnapshotId: 'snap12345678',
+          status: 'VERIFIED',
+          verifiedAt: new Date(now.getTime() - 30 * 60_000),
+          recoveryCompletedAt: new Date(now.getTime() - 30 * 60_000),
+          rpoGapSeconds: 45,
+          rtoDurationSeconds: 18,
+          manifestFileCount: 4,
+          verifiedFileCount: 4,
+          identitiesVerifiedCount: 2,
+          oldSessionsRevoked: true,
+          jobsBlockedVerified: true,
+        },
+      });
+      await prisma.systemMaintenanceGate.upsert({
+        where: { id: 'backup-write-gate' },
+        create: {
+          id: 'backup-write-gate',
+          active: true,
+          reasonCode: 'BACKUP_WINDOW',
+          ownerBackupId: backupId,
+          ownerToken: crypto.randomBytes(16).toString('hex'),
+          lockedAt: now,
+          expiresAt: new Date(now.getTime() + 10 * 60_000),
+        },
+        update: {
+          active: true,
+          reasonCode: 'BACKUP_WINDOW',
+          ownerBackupId: backupId,
+          ownerToken: crypto.randomBytes(16).toString('hex'),
+          lockedAt: now,
+          expiresAt: new Date(now.getTime() + 10 * 60_000),
+        },
+      });
+
+      // Marker records FAILED attempt while preserving prior healthy timestamp
+      fs.mkdirSync(opsDir!, { recursive: true });
+      fs.writeFileSync(
+        markerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          lastAttemptStatus: 'FAILED',
+          lastAttemptAt: now.toISOString(),
+          lastHealthyBackupAt: healthyIso,
+          backupId,
+          repository: 'r2',
+          errorCode: longErrorCode,
+        }),
+        'utf8'
+      );
+
+      await page.emulateMedia({ reducedMotion: 'reduce' });
+      await signInWithTotp(page, owner);
+      await page.goto('/settings/operations');
+
+      // Separate cards visible
+      await expect(page.getByTestId('ops-maintenance-gate-banner')).toBeVisible();
+      await expect(page.getByTestId('ops-verified-backup-section')).toBeVisible();
+      await expect(page.getByTestId('ops-verified-backup-id')).toContainText(backupId);
+      await expect(page.getByTestId('ops-restore-drill-section')).toBeVisible();
+      await expect(page.getByTestId('ops-restore-drill-badge')).toContainText('موثقة');
+      await expect(page.getByTestId('ops-restore-drill-id')).toContainText(drillId);
+      await expect(page.getByTestId('ops-restore-drill-rpo')).toContainText('45');
+      await expect(page.getByTestId('ops-restore-drill-rto')).toContainText('18');
+      await expect(page.getByTestId('ops-backup-badge')).toContainText('حرج');
+      await expect(page.getByTestId('ops-backup-section')).toContainText(longErrorCode);
+
+      // Zero horizontal overflow at current viewport + 200% text scaling
+      await expectNoPageOverflow(page);
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '200%';
+      });
+      await expectNoPageOverflow(page);
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '';
+      });
+
+      // Keyboard focus on refresh
+      const refreshBtn = page.getByTestId('ops-refresh-button');
+      await refreshBtn.focus();
+      await expectVisibleFocus(page, refreshBtn);
+
+      // API JSON exposes zero secrets/ownerTokens/PII/storage paths
+      const apiRes = await page.request.get('/api/operations/status');
+      expect(apiRes.status()).toBe(200);
+      const apiText = await apiRes.text();
+      expect(apiText).not.toContain('ownerToken');
+      expect(apiText).not.toContain(canaryMatterTitle);
+      expect(apiText).not.toContain(opsDir!);
+
+      // Unauthenticated request blocked
+      const unauthCtx = await page.context().browser()!.newContext();
+      try {
+        const unauthRes = await unauthCtx.request.get(`${new URL(page.url()).origin}/api/operations/status`);
+        expect(unauthRes.status()).toBe(401);
+      } finally {
+        await unauthCtx.close();
+      }
+
+      const width = page.viewportSize()?.width ?? 1440;
+      await page.screenshot({
+        path: path.join(t19EvidenceDir, `s14-t19-${testInfo.project.name}-${width}.png`),
+        fullPage: true,
+      });
+    } finally {
+      fs.rmSync(markerPath, { force: true });
+      await prisma.systemMaintenanceGate.deleteMany({ where: { id: 'backup-write-gate' } }).catch(() => {});
+      await prisma.restoreVerificationRecord.deleteMany({ where: { drillId } }).catch(() => {});
+      await prisma.backupRun.deleteMany({ where: { backupId } }).catch(() => {});
+    }
+  });
 });

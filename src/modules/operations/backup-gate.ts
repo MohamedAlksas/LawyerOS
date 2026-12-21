@@ -1,0 +1,406 @@
+import type { PrismaClient } from '@prisma/client';
+import { getPrismaClient } from '@/lib/auth';
+import { isWorkerDispatchDisabled } from '@/lib/env';
+
+export const BACKUP_WRITE_GATE_ID = 'backup-write-gate';
+export const DEFAULT_WRITE_GATE_TTL_MS = 10 * 60_000;
+export const DEFAULT_DRAIN_TIMEOUT_MS = 30_000;
+export const DEFAULT_DRAIN_POLL_INTERVAL_MS = 100;
+
+export class MaintenanceWriteBlockedError extends Error {
+  readonly statusCode = 503;
+  readonly code: string;
+  readonly reasonCode: string | null;
+  readonly ownerBackupId: string | null;
+  readonly expiresAt: string | null;
+
+  constructor(
+    message = 'النظام في نافذة صيانة قصيرة لأخذ نسخة احتياطية متسقة؛ يرجى إعادة المحاولة بعد لحظات.',
+    details?: {
+      code?: string;
+      reasonCode?: string | null;
+      ownerBackupId?: string | null;
+      expiresAt?: Date | string | null;
+    }
+  ) {
+    super(message);
+    this.name = 'MaintenanceWriteBlockedError';
+    this.code = details?.code ?? 'BACKUP_MAINTENANCE_ACTIVE';
+    this.reasonCode = details?.reasonCode ?? 'BACKUP_WINDOW';
+    this.ownerBackupId = details?.ownerBackupId ?? null;
+    this.expiresAt =
+      details?.expiresAt instanceof Date
+        ? details.expiresAt.toISOString()
+        : (details?.expiresAt ?? null);
+  }
+}
+
+export class DrainTimeoutError extends Error {
+  readonly code = 'DRAIN_TIMEOUT';
+  readonly elapsedMs: number;
+  readonly activeWriteTransactions: number;
+  readonly validatingUploads: number;
+  readonly runningJobs: number;
+
+  constructor(details: {
+    elapsedMs: number;
+    activeWriteTransactions: number;
+    validatingUploads: number;
+    runningJobs: number;
+  }) {
+    super(
+      `انتهت مهلة انتظار انتهاء العمليات الجارية (${details.elapsedMs}ms): معاملات=${details.activeWriteTransactions}، رفع=${details.validatingUploads}، مهام=${details.runningJobs}.`
+    );
+    this.name = 'DrainTimeoutError';
+    this.elapsedMs = details.elapsedMs;
+    this.activeWriteTransactions = details.activeWriteTransactions;
+    this.validatingUploads = details.validatingUploads;
+    this.runningJobs = details.runningJobs;
+  }
+}
+
+export interface BackupWriteGateStatus {
+  active: boolean;
+  rawActive: boolean;
+  expired: boolean;
+  reasonCode: string | null;
+  ownerBackupId: string | null;
+  lockedAt: string | null;
+  expiresAt: string | null;
+}
+
+export interface AcquireGateResult {
+  acquired: boolean;
+  status: BackupWriteGateStatus;
+}
+
+export interface ReleaseGateResult {
+  released: boolean;
+}
+
+export interface DrainInFlightResult {
+  drainedAt: string;
+  elapsedMs: number;
+  polls: number;
+  activeWriteTransactions: number;
+  validatingUploads: number;
+  runningJobs: number;
+}
+
+export function isRestoreModeActive(): boolean {
+  return isWorkerDispatchDisabled({ RESTORE_MODE: process.env.RESTORE_MODE });
+}
+
+export function isMaintenanceWriteBlockedError(
+  error: unknown
+): error is MaintenanceWriteBlockedError {
+  return (
+    error instanceof MaintenanceWriteBlockedError ||
+    (error instanceof Error &&
+      error.name === 'MaintenanceWriteBlockedError' &&
+      ((error as { code?: unknown }).code === 'BACKUP_MAINTENANCE_ACTIVE' ||
+        (error as { code?: unknown }).code === 'RESTORE_MODE_ACTIVE'))
+  );
+}
+
+function getDb(prismaOverride?: PrismaClient): PrismaClient {
+  return prismaOverride ?? getPrismaClient();
+}
+
+function mapGateRow(
+  row: {
+    active: boolean;
+    reasonCode: string | null;
+    ownerBackupId: string | null;
+    lockedAt: Date | null;
+    expiresAt: Date | null;
+  } | null,
+  now: Date
+): BackupWriteGateStatus {
+  if (!row) {
+    return {
+      active: false,
+      rawActive: false,
+      expired: false,
+      reasonCode: null,
+      ownerBackupId: null,
+      lockedAt: null,
+      expiresAt: null,
+    };
+  }
+  const expired = Boolean(row.active && row.expiresAt && row.expiresAt.getTime() <= now.getTime());
+  return {
+    active: row.active && !expired,
+    rawActive: row.active,
+    expired,
+    reasonCode: row.reasonCode,
+    ownerBackupId: row.ownerBackupId,
+    lockedAt: row.lockedAt ? row.lockedAt.toISOString() : null,
+    expiresAt: row.expiresAt ? row.expiresAt.toISOString() : null,
+  };
+}
+
+export async function getBackupWriteGateStatus(options?: {
+  prisma?: PrismaClient;
+  now?: Date;
+}): Promise<BackupWriteGateStatus> {
+  const db = getDb(options?.prisma);
+  const now = options?.now ?? new Date();
+  const row = await db.systemMaintenanceGate.findUnique({
+    where: { id: BACKUP_WRITE_GATE_ID },
+    select: {
+      active: true,
+      reasonCode: true,
+      ownerBackupId: true,
+      lockedAt: true,
+      expiresAt: true,
+    },
+  });
+  return mapGateRow(row, now);
+}
+
+export async function isBackupWriteGateActive(
+  prismaOverride?: PrismaClient,
+  now?: Date
+): Promise<boolean> {
+  const status = await getBackupWriteGateStatus({ prisma: prismaOverride, now });
+  return status.active;
+}
+
+export async function assertWritesAllowed(
+  prismaOverride?: PrismaClient,
+  options?: { now?: Date; blockInRestoreMode?: boolean }
+): Promise<void> {
+  if (options?.blockInRestoreMode && isRestoreModeActive()) {
+    throw new MaintenanceWriteBlockedError(
+      'العملية موقوفة مؤقتاً أثناء تفعيل وضع الاستعادة (RESTORE_MODE).',
+      { code: 'RESTORE_MODE_ACTIVE', reasonCode: 'RESTORE_MODE' }
+    );
+  }
+  const status = await getBackupWriteGateStatus({
+    prisma: prismaOverride,
+    now: options?.now,
+  });
+  if (status.active) {
+    throw new MaintenanceWriteBlockedError(undefined, {
+      code: 'BACKUP_MAINTENANCE_ACTIVE',
+      reasonCode: status.reasonCode ?? 'BACKUP_WINDOW',
+      ownerBackupId: status.ownerBackupId,
+      expiresAt: status.expiresAt,
+    });
+  }
+}
+
+export async function acquireBackupWriteGate(params: {
+  prisma?: PrismaClient;
+  ownerBackupId: string;
+  ownerToken: string;
+  reasonCode?: string;
+  ttlMs?: number;
+  now?: Date;
+}): Promise<AcquireGateResult> {
+  const ownerBackupId = params.ownerBackupId.trim();
+  const ownerToken = params.ownerToken.trim();
+  if (!ownerBackupId || !ownerToken) {
+    throw new Error('INVALID_GATE_OWNER: ownerBackupId and ownerToken are required');
+  }
+  const db = getDb(params.prisma);
+  const now = params.now ?? new Date();
+  const ttlMs = Math.max(5_000, params.ttlMs ?? DEFAULT_WRITE_GATE_TTL_MS);
+  const expiresAt = new Date(now.getTime() + ttlMs);
+  const reasonCode = (params.reasonCode ?? 'BACKUP_WINDOW').trim().slice(0, 64) || 'BACKUP_WINDOW';
+
+  const rows = await db.$queryRaw<
+    Array<{
+      active: boolean;
+      reason_code: string | null;
+      owner_backup_id: string | null;
+      owner_token: string | null;
+      locked_at: Date | null;
+      expires_at: Date | null;
+    }>
+  >`
+    INSERT INTO "system_maintenance_gate" (
+      "id", "active", "reason_code", "owner_backup_id", "owner_token", "locked_at", "expires_at", "updated_at"
+    )
+    VALUES (
+      ${BACKUP_WRITE_GATE_ID},
+      true,
+      ${reasonCode},
+      ${ownerBackupId},
+      ${ownerToken},
+      ${now},
+      ${expiresAt},
+      ${now}
+    )
+    ON CONFLICT ("id") DO UPDATE SET
+      "active" = true,
+      "reason_code" = EXCLUDED."reason_code",
+      "owner_backup_id" = EXCLUDED."owner_backup_id",
+      "owner_token" = EXCLUDED."owner_token",
+      "locked_at" = EXCLUDED."locked_at",
+      "expires_at" = EXCLUDED."expires_at",
+      "updated_at" = EXCLUDED."updated_at"
+    WHERE
+      "system_maintenance_gate"."active" = false
+      OR ("system_maintenance_gate"."expires_at" IS NOT NULL AND "system_maintenance_gate"."expires_at" <= ${now})
+      OR (
+        "system_maintenance_gate"."owner_backup_id" = ${ownerBackupId}
+        AND "system_maintenance_gate"."owner_token" = ${ownerToken}
+      )
+    RETURNING
+      "active",
+      "reason_code",
+      "owner_backup_id",
+      "owner_token",
+      "locked_at",
+      "expires_at"
+  `;
+
+  if (rows.length === 1) {
+    const row = rows[0]!;
+    return {
+      acquired: true,
+      status: mapGateRow(
+        {
+          active: row.active,
+          reasonCode: row.reason_code,
+          ownerBackupId: row.owner_backup_id,
+          lockedAt: row.locked_at,
+          expiresAt: row.expires_at,
+        },
+        now
+      ),
+    };
+  }
+
+  const current = await getBackupWriteGateStatus({ prisma: db, now });
+  return {
+    acquired: false,
+    status: current,
+  };
+}
+
+export async function renewBackupWriteGate(params: {
+  prisma?: PrismaClient;
+  ownerBackupId: string;
+  ownerToken: string;
+  ttlMs?: number;
+  now?: Date;
+}): Promise<boolean> {
+  const db = getDb(params.prisma);
+  const now = params.now ?? new Date();
+  const ttlMs = Math.max(5_000, params.ttlMs ?? DEFAULT_WRITE_GATE_TTL_MS);
+  const expiresAt = new Date(now.getTime() + ttlMs);
+
+  const updated = await db.$queryRaw<Array<{ id: string }>>`
+    UPDATE "system_maintenance_gate"
+    SET "expires_at" = ${expiresAt}, "updated_at" = ${now}
+    WHERE "id" = ${BACKUP_WRITE_GATE_ID}
+      AND "active" = true
+      AND "owner_backup_id" = ${params.ownerBackupId}
+      AND "owner_token" = ${params.ownerToken}
+    RETURNING "id"
+  `;
+  return updated.length === 1;
+}
+
+export async function releaseBackupWriteGate(params: {
+  prisma?: PrismaClient;
+  ownerBackupId: string;
+  ownerToken: string;
+  now?: Date;
+}): Promise<ReleaseGateResult> {
+  const db = getDb(params.prisma);
+  const now = params.now ?? new Date();
+
+  const updated = await db.$queryRaw<Array<{ id: string }>>`
+    UPDATE "system_maintenance_gate"
+    SET
+      "active" = false,
+      "reason_code" = NULL,
+      "owner_backup_id" = NULL,
+      "owner_token" = NULL,
+      "locked_at" = NULL,
+      "expires_at" = NULL,
+      "updated_at" = ${now}
+    WHERE "id" = ${BACKUP_WRITE_GATE_ID}
+      AND "owner_backup_id" = ${params.ownerBackupId}
+      AND "owner_token" = ${params.ownerToken}
+    RETURNING "id"
+  `;
+
+  return { released: updated.length === 1 };
+}
+
+export async function drainInFlightTransactions(params?: {
+  prisma?: PrismaClient;
+  drainTimeoutMs?: number;
+  pollIntervalMs?: number;
+  excludePid?: number;
+}): Promise<DrainInFlightResult> {
+  const db = getDb(params?.prisma);
+  const drainTimeoutMs = Math.max(100, params?.drainTimeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS);
+  const pollIntervalMs = Math.max(25, params?.pollIntervalMs ?? DEFAULT_DRAIN_POLL_INTERVAL_MS);
+  const excludePid = typeof params?.excludePid === 'number' ? params.excludePid : -1;
+
+  const startMs = Date.now();
+  let polls = 0;
+  let lastWriteTxCount = 0;
+  let lastValidatingUploads = 0;
+  let lastRunningJobs = 0;
+
+  while (true) {
+    polls += 1;
+    const now = new Date();
+    const [txRows, validatingUploads, runningJobs] = await Promise.all([
+      db.$queryRaw<Array<{ cnt: bigint | number }>>`
+        SELECT COUNT(*)::bigint AS cnt
+        FROM pg_stat_activity
+        WHERE datname = current_database()
+          AND pid <> pg_backend_pid()
+          AND pid <> ${excludePid}
+          AND backend_xid IS NOT NULL
+          AND state <> 'idle'
+      `,
+      db.uploadAttempt.count({
+        where: { status: 'VALIDATING' },
+      }),
+      db.jobRun.count({
+        where: {
+          status: 'RUNNING',
+          leaseUntil: { gt: now },
+        },
+      }),
+    ]);
+
+    lastWriteTxCount = Number(txRows[0]?.cnt ?? 0);
+    lastValidatingUploads = validatingUploads;
+    lastRunningJobs = runningJobs;
+
+    const elapsedMs = Date.now() - startMs;
+    if (lastWriteTxCount === 0 && lastValidatingUploads === 0 && lastRunningJobs === 0) {
+      return {
+        drainedAt: now.toISOString(),
+        elapsedMs,
+        polls,
+        activeWriteTransactions: 0,
+        validatingUploads: 0,
+        runningJobs: 0,
+      };
+    }
+
+    if (elapsedMs >= drainTimeoutMs) {
+      throw new DrainTimeoutError({
+        elapsedMs,
+        activeWriteTransactions: lastWriteTxCount,
+        validatingUploads: lastValidatingUploads,
+        runningJobs: lastRunningJobs,
+      });
+    }
+
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.min(pollIntervalMs, Math.max(10, drainTimeoutMs - elapsedMs)))
+    );
+  }
+}

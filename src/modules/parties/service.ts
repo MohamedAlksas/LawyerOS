@@ -3,6 +3,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { getEnv } from '@/lib/env';
 import { Actor } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
+import { assertWritesAllowed } from '@/modules/operations/backup-gate';
 import { normalizeArabicDigits, normalizeArabicText, normalizePhone } from '@/lib/normalization';
 import { MAX_SEARCH_PAGE } from '@/lib/search-params';
 import { assertLinkableDocument } from '@/modules/documents/document-service';
@@ -319,6 +320,7 @@ export async function saveParty(
   options: ServiceExecutionOptions = {}
 ): Promise<SavePartyResult> {
   assertAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
   const input = validateInput(savePartySchema, rawInput);
   const prisma = options.prismaOverride ?? getPrismaClient();
 
@@ -917,6 +919,7 @@ export async function addCommunicationNote(
   options: ServiceExecutionOptions = {}
 ): Promise<CommunicationNoteSummaryDTO> {
   assertAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
   const input = validateInput(addCommunicationNoteSchema, rawInput);
   const prisma = options.prismaOverride ?? getPrismaClient();
 
@@ -1046,6 +1049,7 @@ export async function savePowerOfAttorney(
   options: ServiceExecutionOptions = {}
 ): Promise<PoASummaryDTO> {
   assertAuthorized(actor, 'WRITE_CLIENT_DATA');
+  await assertWritesAllowed(options.prismaOverride);
   const input = validateInput(savePowerOfAttorneySchema, rawInput);
   if (input.documentId) {
     assertAuthorized(actor, 'READ_DOCUMENTS');

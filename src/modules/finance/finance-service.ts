@@ -17,6 +17,7 @@ import {
 import { normalizeArabicDigits, normalizeArabicText } from '@/lib/normalization';
 import { assertLinkableDocument } from '@/modules/documents/document-service';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
+import { assertWritesAllowed } from '@/modules/operations/backup-gate';
 import type { Actor, Permission } from '@/modules/identity/types';
 import { getCairoYear } from '@/modules/matters/file-code-allocator';
 import { allocateReceiptNumber } from './receipt-allocator';
@@ -1749,6 +1750,7 @@ export async function saveFeeAgreementDraft(
   options?: FinanceExecutionOptions
 ): Promise<FeeAgreementDTO> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
+  await assertWritesAllowed(options?.prismaOverride);
 
   const parsed = saveFeeAgreementDraftSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -1989,6 +1991,7 @@ export async function approveFeeAgreement(
   options?: FinanceExecutionOptions
 ): Promise<ApproveFeeAgreementResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
+  await assertWritesAllowed(options?.prismaOverride);
 
   const parsed = approveFeeAgreementSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -2771,6 +2774,7 @@ export async function postTransaction(
   options?: FinanceExecutionOptions
 ): Promise<PostTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
+  await assertWritesAllowed(options?.prismaOverride);
 
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
     throw new FinanceValidationError('بيانات الحركة المالية غير صالحة.');
@@ -4934,6 +4938,7 @@ export async function postMixedReceipt(
   options?: FinanceExecutionOptions
 ): Promise<PostReceiptTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
+  await assertWritesAllowed(options?.prismaOverride);
   return postMixedReceiptInternal(actor, rawInput, options);
 }
 
@@ -5594,6 +5599,7 @@ export async function postOpeningBalance(
   options?: FinanceExecutionOptions
 ): Promise<PostNonReceiptTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
+  await assertWritesAllowed(options?.prismaOverride);
   return postOpeningBalanceInternal(actor, rawInput, options);
 }
 
@@ -8261,6 +8267,7 @@ export async function reverseTransaction(
   options?: FinanceExecutionOptions
 ): Promise<ReverseTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
+  await assertWritesAllowed(options?.prismaOverride);
   assertNoPartialReversalFields(rawInput);
 
   if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
@@ -8964,6 +8971,7 @@ export async function postRefund(
   options?: FinanceExecutionOptions
 ): Promise<PostNonReceiptTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
+  await assertWritesAllowed(options?.prismaOverride);
   return postRefundInternal(actor, rawInput, options);
 }
 
@@ -9593,6 +9601,7 @@ export async function postFeeAdjustment(
   options?: FinanceExecutionOptions
 ): Promise<PostNonReceiptTransactionResult> {
   assertActorAuthorized(actor, 'WRITE_FINANCE');
+  await assertWritesAllowed(options?.prismaOverride);
   return postFeeAdjustmentInternal(actor, rawInput, options);
 }
 

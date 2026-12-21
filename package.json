@@ -30,6 +30,12 @@
     "test:e2e:t17": "playwright test --config=playwright.t17.config.ts",
     "test:e2e:t18": "playwright test --config=playwright.t18.config.ts",
     "ops:verify:t18": "node ops/scripts/verify-t18-compose.mjs",
+    "ops:backup": "node ops/scripts/run-backup.mjs",
+    "ops:backup:reconcile": "node ops/scripts/reconcile-backups.mjs",
+    "ops:key-escrow": "node ops/scripts/key-escrow.mjs",
+    "ops:restore": "node ops/scripts/run-restore.mjs",
+    "ops:backup:retention": "node ops/scripts/run-retention.mjs",
+    "ops:drill:t19": "node ops/scripts/drill-t19-backup-restore.mjs",
     "postinstall": "prisma generate",
     "auth:provision-owner": "tsx src/cli/provision-owner.ts",
     "worker": "tsx src/worker/index.ts"

@@ -8,6 +8,7 @@ import {
   formatTimeOrUnspecified,
   formatUtcDateToIsoDate,
 } from '@/lib/cairo-date';
+import { isBackupWriteGateActive } from '@/modules/operations/backup-gate';
 import {
   listEnabledRulesForEventType,
   reminderEventTypeFromSourceType,
@@ -1071,6 +1072,26 @@ export async function runReminderWorkerTick(
     return {
       workerId,
       restoreMode: true,
+      claimedCount: 0,
+      deliveredCount: 0,
+      cancelledCount: 0,
+      skippedCount: 0,
+      failedCount: 0,
+      terminalFailedCount: 0,
+      processedJobIds: [],
+      deliveredIds: [],
+    };
+  }
+
+  if (await isBackupWriteGateActive(prisma, getNow())) {
+    await upsertHeartbeat(prisma, {
+      workerId,
+      lastPollAt: getNow(),
+      restoreMode: false,
+    });
+    return {
+      workerId,
+      restoreMode: false,
       claimedCount: 0,
       deliveredCount: 0,
       cancelledCount: 0,

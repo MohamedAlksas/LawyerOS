@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
+import { assertWritesAllowed, isBackupWriteGateActive } from './backup-gate';
 import { recordAuditEvent } from '@/lib/audit';
 import { getEnv, isWorkerDispatchDisabled, redactErrorMessage } from '@/lib/env';
 import {
@@ -246,6 +247,7 @@ export async function requestExport(
 ): Promise<ExportJobDTO> {
   assertAuthorized(actor, 'EXPORT_DATA');
   assertAuthorized(actor, 'READ_CLIENT_DATA');
+  await assertWritesAllowed(options?.prisma, { now: options?.now });
 
   const parsed = createExportJobSchema.safeParse(rawInput);
   if (!parsed.success) {
@@ -561,6 +563,7 @@ export async function retryExportJob(
 ): Promise<ExportJobDTO> {
   assertAuthorized(actor, 'EXPORT_DATA');
   assertAuthorized(actor, 'READ_CLIENT_DATA');
+  await assertWritesAllowed(options?.prisma, { now: options?.now });
 
   const parsed = retryExportJobSchema.safeParse({ exportJobId });
   if (!parsed.success) {
@@ -779,6 +782,15 @@ export async function runExportWorkerTick(options?: {
   }
 
   const prisma = options?.prisma ?? getPrismaClient();
+  if (await isBackupWriteGateActive(prisma, options?.now)) {
+    return {
+      restoreMode: false,
+      claimedCount: 0,
+      succeededCount: 0,
+      failedCount: 0,
+      recoveredStaleCount: 0,
+    };
+  }
   const env = getEnv();
   const maxConcurrency = Math.min(
     4,
@@ -1342,6 +1354,15 @@ export async function cleanupExpiredExports(options?: {
 
   const prisma = options?.prisma ?? getPrismaClient();
   const now = options?.now ?? new Date();
+  if (await isBackupWriteGateActive(prisma, now)) {
+    return {
+      restoreMode: false,
+      expiredCount: 0,
+      deletedFilesCount: 0,
+      sweptTempCount: 0,
+      sweptOrphanCount: 0,
+    };
+  }
   const orphanGraceMs = options?.orphanGraceMs ?? 60 * 60 * 1000;
 
   const targets = await prisma.exportJob.findMany({
