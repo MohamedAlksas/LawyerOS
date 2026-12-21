@@ -62,7 +62,7 @@ export default async function MatterEditPage({ params }: MatterEditPageProps) {
             action={
               <Link
                 href="/matters"
-                className="px-4 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] flex items-center justify-center"
+                className="px-4 py-2 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] min-h-[44px] flex items-center justify-center"
               >
                 العودة لدليل ملفات القضايا
               </Link>

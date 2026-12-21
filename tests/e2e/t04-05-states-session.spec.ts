@@ -16,18 +16,15 @@ test('authenticated home renders the office overview @once', async ({ t04Page: p
   await page.goto(T04_ROUTES.home);
   await expectShellReady(page);
 
+  const dashboardHome = page.getByTestId(T04_TEST_IDS.dashboardHome);
+  await expect(dashboardHome).toBeVisible();
+
   const heading = page.getByRole('heading', { level: 1 });
-  await expect(heading).toHaveText(T04_COPY.emptyStateHeading);
-
-  const emptyState = page.getByTestId(T04_TEST_IDS.emptyState);
-  await expect(emptyState).toBeVisible();
-
-  await expect(emptyState.getByRole('heading')).toHaveText('مساحة عمل المكتب');
-  await expect(emptyState).toContainText('أقسام النظام المتاحة لحسابك');
-
-  const action = page.getByTestId(T04_TEST_IDS.emptyStateSecurityAction);
-  await expect(action).toBeVisible();
-  await expect(action).toHaveAttribute('href', T04_ROUTES.security);
+  await expect(heading).toBeVisible();
+  await expect(dashboardHome.locator('time')).toBeVisible();
+  await expect(page.getByTestId('home-court-mode-link')).toHaveAttribute('href', '/agenda?court=1');
+  await expect(page.getByTestId('home-finance-summary')).toBeVisible();
+  await expect(page.getByTestId('home-tasks-panel')).toBeVisible();
 
   await expect(page.getByTestId(T04_TEST_IDS.loadingIndicator)).toBeHidden();
   await expect(page.getByTestId(T04_TEST_IDS.errorContainer)).toBeHidden();

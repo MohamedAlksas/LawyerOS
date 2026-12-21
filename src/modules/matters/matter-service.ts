@@ -48,6 +48,7 @@ import {
   UnlinkMatterAuthorizationInput,
   SearchMattersParams,
   SearchMattersResult,
+  MatterListItemDTO,
   ArchiveMatterInput,
   ReopenMatterInput,
   ArchiveProceedingInput,
@@ -3218,6 +3219,108 @@ function proceedingDocketPair(query: string): Prisma.ProceedingWhereInput[] {
   }] : [];
 }
 
+const PINNED_MATTERS_MAX_IDS = 50;
+const MATTER_UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const MATTER_LIST_ITEM_SELECT = {
+  id: true,
+  fileCode: true,
+  title: true,
+  kind: true,
+  status: true,
+  archivedAt: true,
+  openingDate: true,
+  paperFileCode: true,
+  verificationStatus: true,
+  verifiedByName: true,
+  verifiedDate: true,
+  practiceArea: { select: { name: true } },
+  paperLocation: { select: { name: true } },
+  parties: {
+    where: { role: 'CLIENT' as const, party: { archivedAt: null } },
+    orderBy: [{ isPrimaryContact: 'desc' as const }, { createdAt: 'asc' as const }, { id: 'asc' as const }],
+    take: 1,
+    select: { party: { select: { name: true } } },
+  },
+  _count: { select: { parties: { where: { role: 'CLIENT' as const, party: { archivedAt: null } } } } },
+} satisfies Prisma.MatterSelect;
+
+type MatterListItemRow = Prisma.MatterGetPayload<{ select: typeof MATTER_LIST_ITEM_SELECT }>;
+
+function mapMatterListItem(matter: MatterListItemRow): MatterListItemDTO {
+  return {
+    id: matter.id,
+    fileCode: matter.fileCode,
+    title: matter.title,
+    kind: matter.kind,
+    status: matter.status,
+    archivedAt: matter.archivedAt?.toISOString() ?? null,
+    openingDate: matter.openingDate?.toISOString().slice(0, 10) ?? null,
+    practiceAreaName: matter.practiceArea?.name ?? null,
+    paperLocationName: matter.paperLocation?.name ?? null,
+    paperFileCode: matter.paperFileCode ?? null,
+    verificationStatus: matter.verificationStatus ?? null,
+    verifiedByName: matter.verifiedByName ?? null,
+    verifiedDate: matter.verifiedDate?.toISOString().slice(0, 10) ?? null,
+    primaryClientName: matter.parties[0]?.party.name ?? null,
+    clientCount: matter._count.parties,
+  };
+}
+
+/**
+ * Resolves a bounded, authorized set of matters by ID (e.g., pinned matters).
+ * Preserves input order, deduplicates, filters invalid UUIDs, caps at 50 IDs,
+ * and returns matching matters including archived ones so the UI can badge them.
+ */
+export async function listMattersByIds(
+  actor: Actor,
+  rawIds: string[]
+): Promise<MatterListItemDTO[]> {
+  if (!actor || !actor.id) {
+    throw new UnauthorizedError('المستخدم غير مصرح له.');
+  }
+  assertActorAuthorized(actor, 'READ_CLIENT_DATA');
+
+  if (!Array.isArray(rawIds) || rawIds.length === 0) {
+    return [];
+  }
+
+  const seen = new Set<string>();
+  const validIds: string[] = [];
+  for (const raw of rawIds) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!MATTER_UUID_REGEX.test(trimmed)) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    validIds.push(lower);
+    if (validIds.length >= PINNED_MATTERS_MAX_IDS) break;
+  }
+
+  if (validIds.length === 0) {
+    return [];
+  }
+
+  const prisma = getPrismaClient();
+  const rows = await prisma.matter.findMany({
+    where: { id: { in: validIds } },
+    select: MATTER_LIST_ITEM_SELECT,
+  });
+
+  const byId = new Map<string, MatterListItemDTO>();
+  for (const row of rows) {
+    byId.set(row.id.toLowerCase(), mapMatterListItem(row));
+  }
+
+  const ordered: MatterListItemDTO[] = [];
+  for (const id of validIds) {
+    const item = byId.get(id);
+    if (item) ordered.push(item);
+  }
+  return ordered;
+}
+
 export async function searchMatters(
   rawParams: SearchMattersParams = {},
   actor?: Actor
@@ -3344,51 +3447,14 @@ export async function searchMatters(
 
   const matters = await prisma.matter.findMany({
       where,
-      select: {
-        id: true,
-        fileCode: true,
-        title: true,
-        kind: true,
-        status: true,
-        archivedAt: true,
-        openingDate: true,
-        paperFileCode: true,
-        verificationStatus: true,
-        verifiedByName: true,
-        verifiedDate: true,
-        practiceArea: { select: { name: true } },
-        paperLocation: { select: { name: true } },
-        parties: {
-          where: { role: 'CLIENT', party: { archivedAt: null } },
-          orderBy: [{ isPrimaryContact: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }],
-          take: 1,
-          select: { party: { select: { name: true } } },
-        },
-        _count: { select: { parties: { where: { role: 'CLIENT', party: { archivedAt: null } } } } },
-      },
+      select: MATTER_LIST_ITEM_SELECT,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: limit,
       skip,
   });
 
   return {
-    matters: matters.map((matter) => ({
-      id: matter.id,
-      fileCode: matter.fileCode,
-      title: matter.title,
-      kind: matter.kind,
-      status: matter.status,
-      archivedAt: matter.archivedAt?.toISOString() ?? null,
-      openingDate: matter.openingDate?.toISOString().slice(0, 10) ?? null,
-      practiceAreaName: matter.practiceArea?.name ?? null,
-      paperLocationName: matter.paperLocation?.name ?? null,
-      paperFileCode: matter.paperFileCode ?? null,
-      verificationStatus: matter.verificationStatus ?? null,
-      verifiedByName: matter.verifiedByName ?? null,
-      verifiedDate: matter.verifiedDate?.toISOString().slice(0, 10) ?? null,
-      primaryClientName: matter.parties[0]?.party.name ?? null,
-      clientCount: matter._count.parties,
-    })),
+    matters: matters.map(mapMatterListItem),
     total,
     page,
     totalPages,

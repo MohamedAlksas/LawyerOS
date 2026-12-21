@@ -81,7 +81,7 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
             action={
               <Link
                 href="/matters"
-                className="px-4 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] flex items-center justify-center"
+                className="px-4 py-2 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] min-h-[44px] flex items-center justify-center"
               >
                 العودة لدليل ملفات القضايا
               </Link>
@@ -105,7 +105,7 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
           action={
             <Link
               href={`/matters/${matter.id}`}
-              className="px-4 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] flex items-center justify-center"
+              className="px-4 py-2 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] min-h-[44px] flex items-center justify-center"
             >
               العودة لملف القضية
             </Link>
@@ -148,20 +148,20 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
   return (
     <div className="max-w-5xl mx-auto space-y-6" dir="rtl" lang="ar-EG">
       {/* Breadcrumb Navigation */}
-      <nav aria-label="مسار التنقل" className="text-xs text-[#4D606A] flex flex-wrap items-center gap-1.5">
-        <Link href="/" className="hover:text-[#172A35]">
+      <nav aria-label="مسار التنقل" className="text-xs text-[#586B65] flex flex-wrap items-center gap-1.5">
+        <Link href="/" className="hover:text-[#182E2A]">
           الرئيسية
         </Link>
         <span aria-hidden="true">/</span>
-        <Link href="/matters" className="hover:text-[#172A35]">
+        <Link href="/matters" className="hover:text-[#182E2A]">
           ملفات القضايا
         </Link>
         <span aria-hidden="true">/</span>
-        <Link href={`/matters/${matter.id}`} className="hover:text-[#172A35]">
+        <Link href={`/matters/${matter.id}`} className="hover:text-[#182E2A]">
           ملف <bdi dir="ltr">{matter.fileCode}</bdi>
         </Link>
         <span aria-hidden="true">/</span>
-        <span className="font-bold text-[#172A35]">تفاصيل القيد القضائي</span>
+        <span className="font-bold text-[#182E2A]">تفاصيل القيد القضائي</span>
       </nav>
 
       {/* Read-Only Banner for Archived Proceeding or Archived Parent Matter */}
@@ -169,7 +169,7 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
         <div
           role="alert"
           data-testid="proceeding-archived-banner"
-          className="p-4 bg-stone-100 border-2 border-stone-300 rounded-[6px] text-stone-900 space-y-1 shadow-xs"
+          className="p-4 bg-stone-100 border-2 border-stone-300 rounded-[9px] text-stone-900 space-y-1 shadow-xs"
         >
           <div className="flex items-center gap-2 font-bold text-sm text-stone-900">
             <span>
@@ -187,14 +187,14 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
       )}
 
       {/* Header */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-6 shadow-xs space-y-4">
+      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-6 shadow-xs space-y-4">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-bold text-[#172A35]" data-testid="proceeding-court-heading">
+              <h1 className="text-xl font-bold text-[#182E2A]" data-testid="proceeding-court-heading">
                 {proceeding.courtName}
               </h1>
-              <span className="text-xs font-semibold px-2.5 py-0.5 rounded bg-[#E8EEF1] text-[#14566B]">
+              <span className="text-xs font-semibold px-2.5 py-0.5 rounded bg-[#E8F2ED] text-[#15594B]">
                 {PROCEEDING_INSTANCE_LABELS[proceeding.instance]}
               </span>
               {isProcArchived ? (
@@ -223,10 +223,10 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
               )}
             </div>
 
-            <div className="text-xs text-[#4D606A] flex flex-wrap items-center gap-3 pt-1">
-              <span>الملف: <bdi dir="ltr" className="font-semibold text-[#172A35]">{matter.fileCode}</bdi></span>
+            <div className="text-xs text-[#586B65] flex flex-wrap items-center gap-3 pt-1">
+              <span>الملف: <bdi dir="ltr" className="font-semibold text-[#182E2A]">{matter.fileCode}</bdi></span>
               <span aria-hidden="true">•</span>
-              <span className="text-[#14566B] font-medium">{matter.title}</span>
+              <span className="text-[#15594B] font-medium">{matter.title}</span>
             </div>
           </div>
 
@@ -235,14 +235,14 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
               <Link
                 href={`/matters/${matter.id}/proceedings/${proceeding.id}/edit`}
                 data-testid="edit-proceeding-button"
-                className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors min-h-[44px] flex items-center gap-1.5"
+                className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] transition-colors min-h-[44px] flex items-center gap-1.5"
               >
                 <span>تعديل بيانات القيد</span>
               </Link>
             )}
             <Link
               href={`/matters/${matter.id}`}
-              className="px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-xs font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] flex items-center"
+              className="px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-xs font-semibold rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px] flex items-center"
             >
               العودة للملف
             </Link>
@@ -251,16 +251,16 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
       </div>
 
       {/* Docket Information Card */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-6 shadow-xs space-y-4" data-testid="proceeding-docket-card">
-        <h2 className="text-base font-bold text-[#172A35] pb-2 border-b border-[#E8EEF1]">
+      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-6 shadow-xs space-y-4" data-testid="proceeding-docket-card">
+        <h2 className="text-base font-bold text-[#182E2A] pb-2 border-b border-[#E8F2ED]">
           بيانات القيد والجدول القضائي
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-6 text-xs">
           <div className="space-y-1">
-            <span className="text-[#4D606A] block font-semibold">رقم الدعوى والسنة:</span>
+            <span className="text-[#586B65] block font-semibold">رقم الدعوى والسنة:</span>
             {proceeding.numberText && proceeding.yearLabel ? (
-              <span className="font-mono text-sm font-bold text-[#14566B] bg-slate-50 px-2.5 py-1 rounded border border-slate-200 inline-block">
+              <span className="font-mono text-sm font-bold text-[#15594B] bg-slate-50 px-2.5 py-1 rounded border border-slate-200 inline-block">
                 <bdi dir="ltr">{proceeding.numberText}</bdi> لسنة <bdi dir="ltr">{proceeding.yearLabel}</bdi>
               </span>
             ) : (
@@ -269,33 +269,33 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
           </div>
 
           <div className="space-y-1">
-            <span className="text-[#4D606A] block font-semibold">نوع الجدول / القيد:</span>
-            <span className="font-bold text-[#172A35]">{proceeding.registerType || '—'}</span>
+            <span className="text-[#586B65] block font-semibold">نوع الجدول / القيد:</span>
+            <span className="font-bold text-[#182E2A]">{proceeding.registerType || '—'}</span>
           </div>
 
           <div className="space-y-1">
-            <span className="text-[#4D606A] block font-semibold">درجة التقاضي:</span>
-            <span className="font-bold text-[#172A35]">{PROCEEDING_INSTANCE_LABELS[proceeding.instance]}</span>
+            <span className="text-[#586B65] block font-semibold">درجة التقاضي:</span>
+            <span className="font-bold text-[#182E2A]">{PROCEEDING_INSTANCE_LABELS[proceeding.instance]}</span>
           </div>
 
           <div className="space-y-1">
-            <span className="text-[#4D606A] block font-semibold">المحكمة:</span>
-            <span className="font-bold text-[#172A35]">{proceeding.courtName}</span>
+            <span className="text-[#586B65] block font-semibold">المحكمة:</span>
+            <span className="font-bold text-[#182E2A]">{proceeding.courtName}</span>
           </div>
 
           <div className="space-y-1">
-            <span className="text-[#4D606A] block font-semibold">الدائرة القضائية:</span>
-            <span className="font-bold text-[#172A35]">{proceeding.circuit || '—'}</span>
+            <span className="text-[#586B65] block font-semibold">الدائرة القضائية:</span>
+            <span className="font-bold text-[#182E2A]">{proceeding.circuit || '—'}</span>
           </div>
 
           <div className="space-y-1">
-            <span className="text-[#4D606A] block font-semibold">تاريخ رفع الدعوى / القيد:</span>
-            <span className="font-bold text-[#172A35]">{formatCairoDateOnly(proceeding.filingDate)}</span>
+            <span className="text-[#586B65] block font-semibold">تاريخ رفع الدعوى / القيد:</span>
+            <span className="font-bold text-[#182E2A]">{formatCairoDateOnly(proceeding.filingDate)}</span>
           </div>
 
           <div className="space-y-1">
-            <span className="text-[#4D606A] block font-semibold">قيمة المطالبة:</span>
-            <span className="font-bold text-[#172A35]">
+            <span className="text-[#586B65] block font-semibold">قيمة المطالبة:</span>
+            <span className="font-bold text-[#182E2A]">
               {formattedClaimAmount ? (
                 <>
                   <bdi dir="ltr">{formattedClaimAmount}</bdi>
@@ -308,8 +308,8 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
           </div>
 
           <div className="space-y-1">
-            <span className="text-[#4D606A] block font-semibold">حالة القيد الحالية:</span>
-            <span className="font-bold text-[#172A35]">{PROCEEDING_STATUS_LABELS[proceeding.status]}</span>
+            <span className="text-[#586B65] block font-semibold">حالة القيد الحالية:</span>
+            <span className="font-bold text-[#182E2A]">{PROCEEDING_STATUS_LABELS[proceeding.status]}</span>
           </div>
         </div>
 
@@ -317,7 +317,7 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
         {proceeding.parentProceedingSummary && (
           <div
             data-testid="parent-proceeding-link"
-            className="mt-4 p-3 bg-blue-50/70 border border-blue-200 rounded-[6px] text-xs text-blue-900 flex items-center justify-between gap-3"
+            className="mt-4 p-3 bg-blue-50/70 border border-blue-200 rounded-[9px] text-xs text-blue-900 flex items-center justify-between gap-3"
           >
             <div className="flex items-center gap-2">
               <span className="font-bold">مرتبط بالدعوى السابقة:</span>
@@ -326,7 +326,7 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
             {proceeding.parentProceedingId && (
               <Link
                 href={`/matters/${matter.id}/proceedings/${proceeding.parentProceedingId}`}
-                className="text-[#14566B] font-bold hover:underline shrink-0 min-h-[44px] inline-flex items-center"
+                className="text-[#15594B] font-bold hover:underline shrink-0 min-h-[44px] inline-flex items-center"
               >
                 عرض القيد السابق ←
               </Link>
@@ -336,13 +336,13 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
       </div>
 
       {/* Parties Legal Capacities in this Proceeding */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-6 shadow-xs space-y-4" data-testid="proceeding-parties-card">
-        <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
+      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-6 shadow-xs space-y-4" data-testid="proceeding-parties-card">
+        <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
           <div className="space-y-0.5">
-            <h2 className="text-base font-bold text-[#172A35]">
+            <h2 className="text-base font-bold text-[#182E2A]">
               الصفات الإجرائية لأطراف الدعوى في هذا القيد
             </h2>
-            <p className="text-xs text-[#4D606A]">
+            <p className="text-xs text-[#586B65]">
               تحديد صفة كل طرف في هذه الدرجة القضائية (مدعي، مدعى عليه، مستأنف، إلخ).
             </p>
           </div>
@@ -352,16 +352,16 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
           <div className="overflow-x-auto">
             <table className="w-full text-xs text-right border-collapse">
               <thead>
-                <tr className="bg-[#F4F6F7] text-[#4D606A] border-b border-[#D5DFE3]">
+                <tr className="bg-[#F7F8F5] text-[#586B65] border-b border-[#E1E5DF]">
                   <th scope="col" className="p-3 font-semibold">اسم الطرف</th>
                   <th scope="col" className="p-3 font-semibold">الصفة الإجرائية المقررة</th>
                   <th scope="col" className="p-3 font-semibold">الوصف التفصيلي للصفة</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E8EEF1]">
+              <tbody className="divide-y divide-[#E8F2ED]">
                 {proceeding.parties.map((pp) => (
                   <tr key={pp.id} data-testid={`proceeding-party-row-${pp.id}`} className="hover:bg-[#F9FBFC]">
-                    <td className="p-3 font-bold text-[#172A35]">
+                    <td className="p-3 font-bold text-[#182E2A]">
                       {pp.partyName}
                     </td>
                     <td className="p-3">
@@ -370,10 +370,10 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
                           {PROCEEDING_LEGAL_CAPACITY_LABELS[pp.legalCapacity]}
                         </span>
                       ) : (
-                        <span className="text-[#4D606A] italic">غير محدد</span>
+                        <span className="text-[#586B65] italic">غير محدد</span>
                       )}
                     </td>
-                    <td className="p-3 text-[#14566B] font-medium">
+                    <td className="p-3 text-[#15594B] font-medium">
                       {pp.capacityText || '—'}
                     </td>
                   </tr>
@@ -382,7 +382,7 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
             </table>
           </div>
         ) : (
-          <div className="p-6 text-center text-[#4D606A] bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] space-y-1">
+          <div className="p-6 text-center text-[#586B65] bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF] space-y-1">
             <p className="font-bold text-xs">لم يتم ربط أطراف بصفات إجرائية مخصصة لهذا القيد بعد.</p>
             <p className="text-[11px]">يمكنك إضافة الصفات الإجرائية وتحديثها من خلال صفحة تعديل القيد.</p>
           </div>
@@ -390,9 +390,9 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
       </div>
 
       {/* Hearings & Court Calendar Section (S05 & S06) */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-6 shadow-xs space-y-4">
+      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-6 shadow-xs space-y-4">
         {hearingsLoadError && (
-          <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-[6px] text-xs text-[#A4262C] font-semibold">
+          <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-[9px] text-xs text-[#A4262C] font-semibold">
             {hearingsLoadError}
           </div>
         )}
@@ -410,17 +410,17 @@ export default async function ProceedingDetailPage({ params }: ProceedingDetailP
 
       {/* Active Matter Documents Link */}
       {canReadDocuments && (
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 shadow-xs space-y-2">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 shadow-xs space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-sm font-bold text-[#172A35]">مستندات القضية والقيد</h2>
+            <h2 className="text-sm font-bold text-[#182E2A]">مستندات القضية والقيد</h2>
             <Link
               href={`/documents?matterId=${id}`}
-              className="text-xs font-semibold text-[#14566B] hover:underline min-h-[44px] inline-flex items-center"
+              className="text-xs font-semibold text-[#15594B] hover:underline min-h-[44px] inline-flex items-center"
             >
               عرض مستندات الملف في الأرشيف &larr;
             </Link>
           </div>
-          <p className="text-xs text-[#4D606A] leading-relaxed">
+          <p className="text-xs text-[#586B65] leading-relaxed">
             يمكنك استعراض ورفع المستندات والمذكرات المرتبطة بهذا الملف عبر أرشيف المستندات.
           </p>
         </div>

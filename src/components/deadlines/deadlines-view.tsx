@@ -2,16 +2,23 @@
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
-import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { Suspense, useState, useRef, useCallback, useEffect, useLayoutEffect } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createDeadlineAction,
+  getDeadlineAction,
   updateDeadlineDraftAction,
   confirmDeadlineAction,
   changeDeadlineDateAction,
   completeDeadlineAction,
   cancelDeadlineAction,
 } from '@/modules/scheduling/deadline-actions';
+import {
+  EDITABLE_DRAFT_TTL_MS,
+  type EditableDeadlineDraft,
+  revalidateCreateDraft,
+  revalidateReviewDraft,
+} from './deadline-draft-revalidation';
 import type {
   ActionResult,
   ChangeDeadlineDateInput,
@@ -29,9 +36,12 @@ import { DOCUMENT_TYPE_LABELS_AR, type DocumentDTO } from '@/modules/documents/d
 import { getLinkableDocumentScanBadgeClass } from '@/components/documents/document-ui-helpers';
 import type { SelectableMatterOptionDTO } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic, getCairoTodayDateString } from '@/lib/cairo-date';
-import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
+import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { sanitizeContextualReturnTo } from '@/lib/sanitize-return-to';
+import { classifySavedMatterAssociation } from '@/lib/contextual-return-notice';
+import { parseReturnMatterTarget, useQuickAddContext } from '@/components/quick-add-context';
 import {
   AccessibleDialog,
   AccessibleDialogDescription,
@@ -62,6 +72,9 @@ interface DeadlinesViewProps {
   lockedMatterId?: string;
   lockedMatterProceedings?: Array<{ id: string; label: string; courtId: string; courtName: string }>;
   isReadOnly?: boolean;
+  initialCreateOpen?: boolean;
+  initialMatterId?: string;
+  initialReturnTo?: string;
   onDataChanged?: () => void;
 }
 
@@ -82,6 +95,55 @@ type PendingDeadlineDraftOp =
 
 type PendingChangeDateOp = ChangeDeadlineDateInput;
 type PendingCompleteOp = CompleteDeadlineInput;
+
+const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+type ReviewEntry = {
+  draft: EditableDeadlineDraft;
+  reference: EditableDeadlineDraft | null;
+};
+
+// The shell survives browser Back. Never replace another deadline's unsaved work.
+function useReviewDrafts(owner: string, scopePath: string) {
+  const store = useFormDraft<ReadonlyMap<string, ReviewEntry>>(owner, scopePath);
+  const write = (id: string, entry?: ReviewEntry) => {
+    const next = new Map(store.read());
+    const cutoff = Date.now() - EDITABLE_DRAFT_TTL_MS;
+    for (const [key, value] of next) {
+      if (value.draft.savedAt <= cutoff) next.delete(key);
+    }
+    if (entry && entry.draft.savedAt > cutoff) next.set(id, entry);
+    else next.delete(id);
+    if (next.size) store.keep(next);
+    else store.clear();
+  };
+  return {
+    restored: (id: string) => store.restored?.get(id),
+    read: (id: string) => store.read()?.get(id),
+    keep: (draft: EditableDeadlineDraft, reference: EditableDeadlineDraft | null = null) => {
+      if (draft.deadlineId) write(draft.deadlineId, { draft, reference });
+    },
+    clear: (id?: string | null) => {
+      if (id) write(id);
+    },
+    clearAll: store.clear,
+  };
+}
+
+function buildReviewConflictMessage(
+  reason: 'version_mismatch' | 'missing_base_version' | 'not_editable',
+  serverRecord: DeadlineDTO | null,
+  baseVersion: number | null
+): string {
+  if (reason === 'not_editable') {
+    const statusLabel = serverRecord ? DEADLINE_STATUS_LABELS[serverRecord.status] : 'غير متاح';
+    return `تم تعديل هذا الموعد أو تغيّرت حالته على الخادم (${statusLabel}) ولم يعد قابلاً للتعديل كمسودة. يمكنك مراجعة تعديلاتك المحلية المحفوظة مؤقتاً ثم تحديث البيانات وإغلاق النافذة.`;
+  }
+  if (reason === 'missing_base_version') {
+    return 'تعذر التحقق من رقم النسخة الأساسية للمسودة المحفوظة محلياً. يرجى تحميل أحدث نسخة من الخادم ومراجعتها قبل الحفظ.';
+  }
+  return `تم تعديل البيانات من شاشة أخرى. النسخة الحالية على الخادم (${serverRecord?.version ?? 'غير معروفة'}) تختلف عن النسخة التي بدأت تعديلها (${baseVersion ?? 'غير معروفة'}). يرجى تحميل أحدث نسخة ومراجعتها قبل الحفظ.`;
+}
 
 function computeFallbackDeadlineCounts(list: DeadlineDTO[]): DeadlineTabCountsDTO {
   return {
@@ -105,6 +167,39 @@ function parseDeadlinesQueryFromSearch(search: string): { tab: DeadlineTab; page
   return { tab, page };
 }
 
+function DeadlinesCreateParamSync({
+  lockedMatterId,
+  isReadOnly,
+  onCreateParamChange,
+}: {
+  lockedMatterId?: string;
+  isReadOnly: boolean;
+  onCreateParamChange: (
+    wantsCreate: boolean,
+    hasReviewParam: boolean,
+    requestedMatterId?: string,
+    requestedReturnTo?: string
+  ) => void;
+}) {
+  const searchParams = useSearchParams();
+  const wantsCreate = !lockedMatterId && !isReadOnly && searchParams.get('create') === '1';
+  const hasReviewParam = Boolean(searchParams.get('review'));
+  const rawMatterId = !lockedMatterId ? searchParams.get('matterId')?.trim() || '' : '';
+  const requestedMatterId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawMatterId)
+    ? rawMatterId
+    : undefined;
+  const rawReturnTo = !lockedMatterId ? searchParams.get('returnTo') : null;
+  const requestedReturnTo = rawReturnTo
+    ? sanitizeContextualReturnTo(rawReturnTo, '/deadlines', requestedMatterId)
+    : undefined;
+
+  useEffect(() => {
+    onCreateParamChange(wantsCreate, hasReviewParam, requestedMatterId, requestedReturnTo);
+  }, [wantsCreate, hasReviewParam, requestedMatterId, requestedReturnTo, onCreateParamChange]);
+
+  return null;
+}
+
 export function DeadlinesView({
   actorId,
   initialDeadlines,
@@ -122,13 +217,28 @@ export function DeadlinesView({
   lockedMatterId,
   lockedMatterProceedings,
   isReadOnly = false,
+  initialCreateOpen = false,
+  initialMatterId,
+  initialReturnTo,
   onDataChanged,
 }: DeadlinesViewProps) {
   const router = useRouter();
+  const pathname = usePathname();
+  const canLeavePage = useCanLeavePage();
+  const { setPendingReturnFocus } = useQuickAddContext();
+  const newDeadlineButtonRef = useRef<HTMLButtonElement>(null);
   const scopePath = lockedMatterId ? `/matters/${lockedMatterId}` : '/deadlines';
 
   const draftModalDraft = useFormDraft<PendingDeadlineDraftOp>(
     `${actorId}:deadline-draft-op:${lockedMatterId ?? 'all'}`,
+    scopePath
+  );
+  const editableCreateDraft = useFormDraft<EditableDeadlineDraft>(
+    `${actorId}:deadline-editable-create:${lockedMatterId ?? 'all'}`,
+    scopePath
+  );
+  const editableReviewDraft = useReviewDrafts(
+    `${actorId}:deadline-editable-review:${lockedMatterId ?? 'all'}`,
     scopePath
   );
   const changeDateDraft = useFormDraft<PendingChangeDateOp>(
@@ -154,19 +264,29 @@ export function DeadlinesView({
   const [counts, setCounts] = useState<DeadlineTabCountsDTO>(
     () => initialDeadlinesMeta?.counts ?? computeFallbackDeadlineCounts(initialDeadlines)
   );
+  const prevInitialDeadlinesRef = useRef(initialDeadlines);
+  useEffect(() => {
+    if (initialDeadlines !== prevInitialDeadlinesRef.current) {
+      prevInitialDeadlinesRef.current = initialDeadlines;
+      setDeadlines(initialDeadlines);
+      setTotal(initialDeadlinesMeta?.total ?? initialDeadlines.length);
+      setTotalPages(initialDeadlinesMeta?.totalPages ?? 1);
+      setCounts(initialDeadlinesMeta?.counts ?? computeFallbackDeadlineCounts(initialDeadlines));
+    }
+  }, [initialDeadlines, initialDeadlinesMeta]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const initialReviewTarget = initialReviewDeadlineId
-    ? initialDeadlines.find((d) => d.id === initialReviewDeadlineId && d.status === 'DRAFT') ??
-      (initialReviewDeadline &&
-      initialReviewDeadline.id === initialReviewDeadlineId &&
-      initialReviewDeadline.status === 'DRAFT'
+  const initialReviewRecord = initialReviewDeadlineId
+    ? initialDeadlines.find((d) => d.id === initialReviewDeadlineId) ??
+      (initialReviewDeadline && initialReviewDeadline.id === initialReviewDeadlineId
         ? initialReviewDeadline
         : null)
     : null;
+  const initialReviewTarget =
+    initialReviewRecord && initialReviewRecord.status === 'DRAFT' ? initialReviewRecord : null;
 
   const restoredDraftOp = draftModalDraft.restored;
   const restoredTargetId =
@@ -177,16 +297,62 @@ export function DeadlinesView({
       : restoredDraftOp?.kind === 'updateAndConfirm'
       ? restoredDraftOp.updatePayload.deadlineId
       : undefined;
+  const initialReviewEntry = initialReviewDeadlineId
+    ? editableReviewDraft.restored(initialReviewDeadlineId)
+    : undefined;
+  const initialRevalidatedReview =
+    !restoredDraftOp && !isReadOnly && initialReviewDeadlineId
+      ? revalidateReviewDraft(initialReviewEntry?.draft, {
+          targetDeadline: initialReviewRecord,
+          expectedDeadlineId: initialReviewDeadlineId,
+          lockedMatterId,
+          lockedMatterProceedings,
+          selectableMatters,
+          canReadDocuments,
+          isReadOnly,
+        })
+      : ({ status: 'none' } as const);
+  const initialReviewConflict =
+    initialRevalidatedReview.status === 'conflict' ? initialRevalidatedReview : null;
+  const initialMatchedReview =
+    initialRevalidatedReview.status === 'matched' ? initialRevalidatedReview : null;
   const initialDraftTarget = restoredTargetId
     ? initialDeadlines.find((d) => d.id === restoredTargetId) ?? null
     : restoredDraftOp
     ? null
+    : initialReviewConflict
+    ? (initialReviewRecord?.status === 'DRAFT' ? initialReviewRecord : null)
     : initialReviewTarget;
   const initialDraftMissing = Boolean(restoredTargetId && !initialDraftTarget);
+  const restoredEditableCreate =
+    !restoredDraftOp &&
+    !lockedMatterId &&
+    !isReadOnly &&
+    !initialReviewDeadlineId &&
+    initialCreateOpen &&
+    !initialReviewTarget
+      ? revalidateCreateDraft(editableCreateDraft.restored, {
+          tab: initialTab,
+          lockedMatterId,
+          lockedMatterProceedings,
+          selectableMatters,
+          canReadDocuments,
+          isReadOnly,
+        })
+      : null;
+  const initialEditableDraft =
+    initialMatchedReview?.draft ?? initialReviewConflict?.draft ?? restoredEditableCreate;
 
   // Draft / Confirm Modal State
   const [isDraftModalOpen, setIsDraftModalOpen] = useState(
-    initialDraftMissing ? false : Boolean(restoredDraftOp || initialReviewTarget)
+    initialDraftMissing
+      ? false
+      : Boolean(
+          restoredDraftOp ||
+            initialReviewTarget ||
+            initialReviewConflict ||
+            (!lockedMatterId && !isReadOnly && !initialReviewDeadlineId && Boolean(initialCreateOpen))
+        )
   );
   const [editingDeadline, setEditingDeadline] = useState<DeadlineDTO | null>(
     initialDraftMissing ? null : initialDraftTarget
@@ -200,15 +366,46 @@ export function DeadlinesView({
       ? restoredDraftOp.payload.title ?? initialDraftTarget?.title ?? ''
       : restoredDraftOp?.kind === 'updateAndConfirm'
       ? restoredDraftOp.updatePayload.title ?? initialDraftTarget?.title ?? ''
-      : initialDraftTarget?.title ?? ''
+      : initialEditableDraft?.title ?? initialDraftTarget?.title ?? ''
   );
+  const initialPreselectedMatterId =
+    !lockedMatterId &&
+    !isReadOnly &&
+    !initialReviewDeadlineId &&
+    initialCreateOpen &&
+    initialMatterId &&
+    selectableMatters.some((m) => m.id === initialMatterId)
+      ? initialMatterId
+      : '';
+  const [requestedMatterId, setRequestedMatterId] = useState<string | undefined>(
+    !lockedMatterId && !isReadOnly && !initialReviewDeadlineId && initialCreateOpen
+      ? initialMatterId
+      : undefined
+  );
+  const [createReturnTo, setCreateReturnTo] = useState<string | undefined>(
+    !lockedMatterId && !isReadOnly && !initialReviewDeadlineId && initialCreateOpen
+      ? initialReturnTo
+      : undefined
+  );
+  const [matterDraftConflictId, setMatterDraftConflictId] = useState<string | null>(() => {
+    if (
+      initialPreselectedMatterId &&
+      initialEditableDraft &&
+      !initialReviewTarget &&
+      initialEditableDraft.matterId &&
+      initialEditableDraft.matterId !== initialPreselectedMatterId
+    ) {
+      return initialPreselectedMatterId;
+    }
+    return null;
+  });
   const [matterId, setMatterId] = useState(
     lockedMatterId ??
       (restoredDraftOp?.kind === 'createDraft'
         ? restoredDraftOp.payload.matterId
         : restoredDraftOp?.kind === 'createAndConfirm'
         ? restoredDraftOp.createPayload.matterId
-        : initialDraftTarget?.matterId) ??
+        : initialEditableDraft?.matterId || initialDraftTarget?.matterId || initialPreselectedMatterId) ??
       ''
   );
   const [proceedingId, setProceedingId] = useState(
@@ -224,7 +421,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.updatePayload.proceedingId !== undefined
           ? restoredDraftOp.updatePayload.proceedingId ?? ''
           : initialDraftTarget?.proceedingId ?? '')
-      : initialDraftTarget?.proceedingId ?? ''
+      : initialEditableDraft?.proceedingId ?? initialDraftTarget?.proceedingId ?? ''
   );
   const [dueDate, setDueDate] = useState(
     restoredDraftOp?.kind === 'createDraft'
@@ -239,7 +436,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.confirmPayload.dueDate !== undefined
           ? restoredDraftOp.confirmPayload.dueDate ?? ''
           : initialDraftTarget?.dueDate ?? '')
-      : initialDraftTarget?.dueDate ?? ''
+      : initialEditableDraft?.dueDate ?? initialDraftTarget?.dueDate ?? ''
   );
   const [dueTime, setDueTime] = useState(
     restoredDraftOp?.kind === 'createDraft'
@@ -254,7 +451,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.confirmPayload.dueTime !== undefined
           ? restoredDraftOp.confirmPayload.dueTime ?? ''
           : initialDraftTarget?.dueTime ?? '')
-      : initialDraftTarget?.dueTime ?? ''
+      : initialEditableDraft?.dueTime ?? initialDraftTarget?.dueTime ?? ''
   );
   const [source, setSource] = useState(
     restoredDraftOp?.kind === 'createDraft'
@@ -269,7 +466,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.confirmPayload.source !== undefined
           ? restoredDraftOp.confirmPayload.source ?? ''
           : initialDraftTarget?.source ?? '')
-      : initialDraftTarget?.source ?? ''
+      : initialEditableDraft?.source ?? initialDraftTarget?.source ?? ''
   );
   const [basisNotes, setBasisNotes] = useState(
     restoredDraftOp?.kind === 'createDraft'
@@ -284,7 +481,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.confirmPayload.basisNotes !== undefined
           ? restoredDraftOp.confirmPayload.basisNotes ?? ''
           : initialDraftTarget?.basisNotes ?? '')
-      : initialDraftTarget?.basisNotes ?? ''
+      : initialEditableDraft?.basisNotes ?? initialDraftTarget?.basisNotes ?? ''
   );
   const [sourceDocumentId, setSourceDocumentId] = useState(
     restoredDraftOp?.kind === 'createDraft'
@@ -299,7 +496,7 @@ export function DeadlinesView({
       ? (restoredDraftOp.confirmPayload.sourceDocumentId !== undefined
           ? restoredDraftOp.confirmPayload.sourceDocumentId ?? ''
           : initialDraftTarget?.sourceDocumentId ?? '')
-      : initialDraftTarget?.sourceDocumentId ?? ''
+      : initialEditableDraft?.sourceDocumentId ?? initialDraftTarget?.sourceDocumentId ?? ''
   );
   const [fetchedDocsByMatter, setFetchedDocsByMatter] = useState<Record<string, LinkableDocumentSummary[]>>(
     () => initialDocumentsByMatter ?? {}
@@ -325,7 +522,44 @@ export function DeadlinesView({
       ? 'تعذر تأكيد العملية السابقة على الخادم. يمكنك إعادة المحاولة بنفس المفتاح.'
       : null
   );
-  const [draftConflictError, setDraftConflictError] = useState<string | null>(null);
+  const [draftConflictError, setDraftConflictError] = useState<string | null>(
+    initialReviewConflict
+      ? buildReviewConflictMessage(
+          initialReviewConflict.reason,
+          initialReviewRecord,
+          initialReviewConflict.baseVersion
+        )
+      : null
+  );
+  const [draftBaseVersion, setDraftBaseVersion] = useState<number | null>(() => {
+    if (initialDraftMissing) return null;
+    if (restoredDraftOp) {
+      if (restoredDraftOp.kind === 'updateDraft' || restoredDraftOp.kind === 'confirm') {
+        return restoredDraftOp.payload.expectedVersion;
+      }
+      if (restoredDraftOp.kind === 'updateAndConfirm') {
+        return restoredDraftOp.updatePayload.expectedVersion;
+      }
+      return null;
+    }
+    if (initialMatchedReview) return initialMatchedReview.baseVersion;
+    if (initialReviewConflict) return initialReviewConflict.baseVersion;
+    return initialDraftTarget?.version ?? null;
+  });
+  const [staleConflictReason, setStaleConflictReason] = useState<
+    'version_mismatch' | 'missing_base_version' | 'not_editable' | null
+  >(initialReviewConflict?.reason ?? null);
+  const [staleConflictServerSnapshot, setStaleConflictServerSnapshot] = useState<DeadlineDTO | null>(
+    initialReviewConflict ? initialReviewRecord : null
+  );
+  const [preservedLocalDraft, setPreservedLocalDraft] = useState<EditableDeadlineDraft | null>(
+    initialReviewConflict ? initialReviewConflict.draft : null
+  );
+  const [reconciliationReferenceDraft, setReconciliationReferenceDraft] =
+    useState<EditableDeadlineDraft | null>(
+      initialMatchedReview ? initialReviewEntry?.reference ?? null : null
+    );
+  const conflictPrimaryActionRef = useRef<HTMLButtonElement>(null);
   const [draftFieldErrors, setDraftFieldErrors] = useState<Record<string, string>>({});
   const pendingDraftOpRef = useRef<PendingDeadlineDraftOp | undefined>(
     initialDraftMissing ? undefined : draftModalDraft.restored
@@ -430,6 +664,18 @@ export function DeadlinesView({
     isSubmittingComplete ||
     isSubmittingCancel;
 
+  const contextualBaselineMatterId =
+    lockedMatterId ??
+    (!editingDeadline &&
+    requestedMatterId &&
+    selectableMatters.some((m) => m.id === requestedMatterId)
+      ? requestedMatterId
+      : '');
+  const safeCreateReturnHref =
+    !editingDeadline && !lockedMatterId
+      ? (sanitizeContextualReturnTo(createReturnTo, '/deadlines', requestedMatterId) ?? null)
+      : null;
+
   const isDraftModalDirty = editingDeadline
     ? title !== editingDeadline.title ||
       proceedingId !== (editingDeadline.proceedingId ?? '') ||
@@ -437,8 +683,19 @@ export function DeadlinesView({
       dueTime !== (editingDeadline.dueTime ?? '') ||
       source !== (editingDeadline.source ?? '') ||
       basisNotes !== (editingDeadline.basisNotes ?? '') ||
-      sourceDocumentId !== (editingDeadline.sourceDocumentId ?? '')
-    : Boolean(title || proceedingId || dueDate || dueTime || source || basisNotes || sourceDocumentId);
+      sourceDocumentId !== (editingDeadline.sourceDocumentId ?? '') ||
+      lawyerReviewed
+    : Boolean(
+        title ||
+          matterId !== contextualBaselineMatterId ||
+          proceedingId ||
+          dueDate ||
+          dueTime ||
+          source ||
+          basisNotes ||
+          sourceDocumentId ||
+          lawyerReviewed
+      );
 
   const anyDirty =
     isFrozenDraftRetry ||
@@ -460,7 +717,7 @@ export function DeadlinesView({
       nextTab: DeadlineTab,
       nextPage: number,
       mode: 'push' | 'replace',
-      opts?: { keepReview?: boolean }
+      opts?: { keepReview?: boolean; keepCreate?: boolean }
     ) => {
       if (lockedMatterId || typeof window === 'undefined') return;
       const url = new URL(window.location.href);
@@ -477,28 +734,130 @@ export function DeadlinesView({
       if (!opts?.keepReview) {
         url.searchParams.delete('review');
       }
-      const nextRelativeUrl = `${url.pathname}${url.search}${url.hash}`;
+      if (!opts?.keepCreate) {
+        url.searchParams.delete('create');
+      }
+      const nextRelativeUrl = `${pathname || url.pathname}${url.search}${url.hash}`;
       const currentRelativeUrl = `${window.location.pathname}${window.location.search}${window.location.hash}`;
       if (nextRelativeUrl === currentRelativeUrl) return;
       if (mode === 'push') {
         window.history.pushState(null, '', nextRelativeUrl);
       } else {
-        window.history.replaceState(null, '', nextRelativeUrl);
+        router.replace(nextRelativeUrl, { scroll: false });
       }
     },
-    [lockedMatterId]
+    [lockedMatterId, pathname, router]
   );
+
+  const pendingCreateUrlClearRef = useRef(false);
+
+  const clearCreateQueryParam = useCallback(() => {
+    if (
+      !lockedMatterId &&
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('create') === '1'
+    ) {
+      pendingCreateUrlClearRef.current = true;
+    }
+    syncDeadlinesUrl(activeTabRef.current, pageRef.current, 'replace', {
+      keepReview: false,
+      keepCreate: false,
+    });
+  }, [lockedMatterId, syncDeadlinesUrl]);
 
   const closeDraftModal = useCallback(() => {
     if (isSubmittingDraftModal) return;
+    if (!editingDeadline && !lockedMatterId && safeCreateReturnHref) {
+      if (isFrozenDraftRetry) return;
+      if (isDraftModalDirty && !canLeavePage()) return;
+      editableCreateDraft.clear();
+      setIsDraftModalOpen(false);
+      setCreateReturnTo(undefined);
+      setRequestedMatterId(undefined);
+      setMatterDraftConflictId(null);
+      setTitle('');
+      setMatterId('');
+      setProceedingId('');
+      setDueDate('');
+      setDueTime('');
+      setSource('');
+      setBasisNotes('');
+      setSourceDocumentId('');
+      setLawyerReviewed(false);
+      setDraftFormError(null);
+      setDraftConflictError(null);
+      setDraftFieldErrors({});
+      const target = parseReturnMatterTarget(safeCreateReturnHref);
+      if (target) {
+        setPendingReturnFocus({
+          matterId: target.matterId,
+          tab: target.tab,
+          outcome: 'cancelled',
+          entityKind: 'deadline',
+          timestampMs: Date.now(),
+        });
+      }
+      router.replace(safeCreateReturnHref, { scroll: false });
+      return;
+    }
+    if (editingDeadline || staleConflictReason) {
+      editableReviewDraft.clear(editingDeadline?.id ?? preservedLocalDraft?.deadlineId);
+    } else {
+      editableCreateDraft.clear();
+    }
     setIsDraftModalOpen(false);
     if (!pendingDraftOpRef.current) {
+      setEditingDeadline(null);
+      setDraftBaseVersion(null);
+      setStaleConflictReason(null);
+      setStaleConflictServerSnapshot(null);
+      setPreservedLocalDraft(null);
+      setReconciliationReferenceDraft(null);
+      setTitle('');
+      setMatterId(lockedMatterId ?? '');
+      setProceedingId('');
+      setDueDate('');
+      setDueTime('');
+      setSource('');
+      setBasisNotes('');
+      setSourceDocumentId('');
+      setLawyerReviewed(false);
       setDraftFormError(null);
     }
     setDraftConflictError(null);
     setDraftFieldErrors({});
-    syncDeadlinesUrl(activeTabRef.current, pageRef.current, 'replace', { keepReview: false });
-  }, [isSubmittingDraftModal, syncDeadlinesUrl]);
+    clearCreateQueryParam();
+  }, [
+    isSubmittingDraftModal,
+    editingDeadline,
+    lockedMatterId,
+    safeCreateReturnHref,
+    isFrozenDraftRetry,
+    isDraftModalDirty,
+    canLeavePage,
+    router,
+    setPendingReturnFocus,
+    staleConflictReason,
+    preservedLocalDraft,
+    editableCreateDraft,
+    editableReviewDraft,
+    clearCreateQueryParam,
+    setIsDraftModalOpen,
+    setCreateReturnTo,
+    setRequestedMatterId,
+    setMatterDraftConflictId,
+    setEditingDeadline,
+    setTitle,
+    setMatterId,
+    setProceedingId,
+    setDueDate,
+    setDueTime,
+    setSource,
+    setBasisNotes,
+    setSourceDocumentId,
+    setLawyerReviewed,
+    setDraftFormError,
+  ]);
 
   const closeChangeDateModal = useCallback(() => {
     if (isSubmittingDateChange) return;
@@ -638,7 +997,13 @@ export function DeadlinesView({
         }
       }
     },
-    [lockedMatterId, syncDeadlinesUrl]
+    [
+      lockedMatterId,
+      syncDeadlinesUrl,
+      setFetchedDocsByMatter,
+      setDocsLoadErrorByMatter,
+      setDocsFetchNonce,
+    ]
   );
 
   useEffect(() => {
@@ -673,11 +1038,93 @@ export function DeadlinesView({
   };
 
   useEffect(() => {
+    if (isReadOnly) {
+      editableCreateDraft.clear();
+      editableReviewDraft.clearAll();
+    }
     if (initialDraftMissing) draftModalDraft.clear();
     if (initialChangeDateMissing) changeDateDraft.clear();
     if (initialCompleteMissing) completeDraft.clear();
+    if (!restoredDraftOp && initialCreateOpen && !initialReviewTarget && editableCreateDraft.restored && !restoredEditableCreate) {
+      editableCreateDraft.clear();
+    }
+    if (
+      !restoredDraftOp &&
+      initialReviewDeadlineId &&
+      initialRevalidatedReview.status === 'none' &&
+      initialReviewEntry
+    ) {
+      editableReviewDraft.clear(initialReviewDeadlineId);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useIsomorphicLayoutEffect(() => {
+    if (isReadOnly || !isDraftModalOpen || pendingDraftOpRef.current || !editableCreateDraft.isCurrent()) {
+      return;
+    }
+    if (staleConflictReason && preservedLocalDraft) {
+      editableReviewDraft.keep(preservedLocalDraft);
+      return;
+    }
+    if (!editingDeadline) {
+      if (isDraftModalDirty) {
+        editableCreateDraft.keep({
+          deadlineId: null,
+          baseVersion: null,
+          tab: activeTab,
+          title,
+          matterId,
+          proceedingId,
+          dueDate,
+          dueTime,
+          source,
+          basisNotes,
+          sourceDocumentId,
+          savedAt: Date.now(),
+        });
+      } else {
+        editableCreateDraft.clear();
+      }
+      return;
+    }
+    if (isDraftModalDirty || reconciliationReferenceDraft) {
+      editableReviewDraft.keep({
+        deadlineId: editingDeadline.id,
+        baseVersion: draftBaseVersion,
+        tab: activeTab,
+        title,
+        matterId: editingDeadline.matterId,
+        proceedingId,
+        dueDate,
+        dueTime,
+        source,
+        basisNotes,
+        sourceDocumentId,
+        savedAt: Date.now(),
+      }, reconciliationReferenceDraft);
+    } else {
+      editableReviewDraft.clear(editingDeadline.id);
+    }
+  }, [
+    isReadOnly,
+    isDraftModalOpen,
+    editingDeadline,
+    draftBaseVersion,
+    staleConflictReason,
+    preservedLocalDraft,
+    reconciliationReferenceDraft,
+    isDraftModalDirty,
+    activeTab,
+    title,
+    matterId,
+    proceedingId,
+    dueDate,
+    dueTime,
+    source,
+    basisNotes,
+    sourceDocumentId,
+  ]);
 
   useEffect(() => {
     const activeMatterId = lockedMatterId || matterId;
@@ -821,7 +1268,7 @@ export function DeadlinesView({
     return false;
   };
 
-  const openNewDeadlineModal = () => {
+  const openNewDeadlineModal = (options?: { restoreEditable?: boolean }) => {
     if (hasBlockingFrozenOp({ kind: 'new' })) {
       setStatusNotice(null);
       setActionError(FROZEN_OTHER_OP_NOTICE);
@@ -852,6 +1299,11 @@ export function DeadlinesView({
       return;
     }
     setEditingDeadline(null);
+    setDraftBaseVersion(null);
+    setStaleConflictReason(null);
+    setStaleConflictServerSnapshot(null);
+    setPreservedLocalDraft(null);
+    setReconciliationReferenceDraft(null);
     pendingDraftOpRef.current = undefined;
     draftModalDraft.clear();
     setIsFrozenDraftRetry(false);
@@ -860,6 +1312,32 @@ export function DeadlinesView({
     setDraftFormError(null);
     setDraftConflictError(null);
     setDraftFieldErrors({});
+
+    if (options?.restoreEditable) {
+      const restored = revalidateCreateDraft(editableCreateDraft.read(), {
+        tab: activeTabRef.current,
+        lockedMatterId,
+        lockedMatterProceedings,
+        selectableMatters,
+        canReadDocuments,
+        isReadOnly,
+      });
+      if (restored) {
+        setTitle(restored.title);
+        setMatterId(restored.matterId);
+        setProceedingId(restored.proceedingId);
+        setDueDate(restored.dueDate);
+        setDueTime(restored.dueTime);
+        setSource(restored.source);
+        setBasisNotes(restored.basisNotes);
+        setSourceDocumentId(restored.sourceDocumentId);
+        setLawyerReviewed(false);
+        setIsDraftModalOpen(true);
+        return;
+      }
+    }
+
+    editableCreateDraft.clear();
     setTitle('');
     setMatterId(lockedMatterId ?? '');
     setProceedingId('');
@@ -871,6 +1349,86 @@ export function DeadlinesView({
     setLawyerReviewed(false);
     setIsDraftModalOpen(true);
   };
+
+  const prevWantsCreateRef = useRef<boolean>(
+    Boolean(!lockedMatterId && !isReadOnly && !initialReviewTarget && initialCreateOpen)
+  );
+  const openNewDeadlineModalRef = useRef(openNewDeadlineModal);
+  useEffect(() => {
+    openNewDeadlineModalRef.current = openNewDeadlineModal;
+  });
+
+  const handleCreateParamChange = useCallback(
+    (
+      wantsCreate: boolean,
+      hasReviewParam: boolean,
+      nextRequestedMatterId?: string,
+      nextRequestedReturnTo?: string
+    ) => {
+      const prevWantsCreate = prevWantsCreateRef.current;
+      prevWantsCreateRef.current = wantsCreate;
+      if (wantsCreate) {
+        pendingCreateUrlClearRef.current = false;
+        setCreateReturnTo(nextRequestedReturnTo);
+        if (nextRequestedMatterId) {
+          setRequestedMatterId(nextRequestedMatterId);
+        }
+        if (!prevWantsCreate && !hasReviewParam && !editingDeadline && !isDraftModalOpen) {
+          openNewDeadlineModalRef.current({ restoreEditable: true });
+        }
+        if (nextRequestedMatterId && selectableMatters.some((m) => m.id === nextRequestedMatterId) && !editingDeadline) {
+          const pending = pendingDraftOpRef.current;
+          const pendingMatterId =
+            pending?.kind === 'createDraft'
+              ? pending.payload.matterId
+              : pending?.kind === 'createAndConfirm'
+                ? pending.createPayload.matterId
+                : null;
+          if (pendingMatterId && pendingMatterId !== nextRequestedMatterId) {
+            setMatterDraftConflictId(nextRequestedMatterId);
+          } else {
+            const restored = editableCreateDraft.read();
+            if (restored?.matterId && restored.matterId !== nextRequestedMatterId) {
+              setMatterDraftConflictId(nextRequestedMatterId);
+            } else if (!pendingMatterId) {
+              setMatterDraftConflictId(null);
+              setMatterId((prev) => (prev ? prev : nextRequestedMatterId));
+            }
+          }
+        }
+        return;
+      }
+      if (!wantsCreate && prevWantsCreate) {
+        if (pendingCreateUrlClearRef.current) {
+          pendingCreateUrlClearRef.current = false;
+          return;
+        }
+        if (
+          isDraftModalOpen &&
+          !editingDeadline &&
+          !isSubmittingDraftModal &&
+          !isFrozenDraftRetry
+        ) {
+          setIsDraftModalOpen(false);
+          setDraftConflictError(null);
+          setDraftFieldErrors({});
+        }
+      }
+    },
+    [
+      editingDeadline,
+      editableCreateDraft,
+      isDraftModalOpen,
+      isSubmittingDraftModal,
+      isFrozenDraftRetry,
+      selectableMatters,
+      setCreateReturnTo,
+      setIsDraftModalOpen,
+      setMatterDraftConflictId,
+      setMatterId,
+      setRequestedMatterId,
+    ]
+  );
 
   const openExistingDraftModal = (deadline: DeadlineDTO) => {
     if (hasBlockingFrozenOp({ kind: 'draft', deadlineId: deadline.id })) {
@@ -929,6 +1487,15 @@ export function DeadlinesView({
           : deadline.sourceDocumentId ?? ''
       );
       setLawyerReviewed(pending.kind === 'confirm' || pending.kind === 'updateAndConfirm');
+      setDraftBaseVersion(
+        pending.kind === 'updateAndConfirm'
+          ? pending.updatePayload.expectedVersion
+          : pending.payload.expectedVersion
+      );
+      setStaleConflictReason(null);
+      setStaleConflictServerSnapshot(null);
+      setPreservedLocalDraft(null);
+      setReconciliationReferenceDraft(null);
       setIsFrozenDraftRetry(true);
       setFrozenDraftKind(pending.kind);
       setDraftConflictError(null);
@@ -944,16 +1511,65 @@ export function DeadlinesView({
     setFrozenDraftKind(null);
     setDraftSessionExpired(false);
     setDraftFormError(null);
-    setDraftConflictError(null);
     setDraftFieldErrors({});
-    setTitle(deadline.title);
-    setMatterId(deadline.matterId);
-    setProceedingId(deadline.proceedingId ?? '');
-    setDueDate(deadline.dueDate ?? '');
-    setDueTime(deadline.dueTime ?? '');
-    setSource(deadline.source ?? '');
-    setBasisNotes(deadline.basisNotes ?? '');
-    setSourceDocumentId(deadline.sourceDocumentId ?? '');
+
+    const saved = editableReviewDraft.read(deadline.id);
+    const revalidated = revalidateReviewDraft(saved?.draft, {
+      targetDeadline: deadline,
+      expectedDeadlineId: deadline.id,
+      lockedMatterId,
+      lockedMatterProceedings,
+      selectableMatters,
+      canReadDocuments,
+      isReadOnly,
+    });
+
+    setReconciliationReferenceDraft(revalidated.status === 'matched' ? saved?.reference ?? null : null);
+    if (revalidated.status === 'matched') {
+      setDraftBaseVersion(revalidated.baseVersion);
+      setStaleConflictReason(null);
+      setStaleConflictServerSnapshot(null);
+      setPreservedLocalDraft(null);
+      setDraftConflictError(null);
+      setTitle(revalidated.draft.title);
+      setMatterId(revalidated.draft.matterId);
+      setProceedingId(revalidated.draft.proceedingId);
+      setDueDate(revalidated.draft.dueDate);
+      setDueTime(revalidated.draft.dueTime);
+      setSource(revalidated.draft.source);
+      setBasisNotes(revalidated.draft.basisNotes);
+      setSourceDocumentId(revalidated.draft.sourceDocumentId);
+    } else if (revalidated.status === 'conflict') {
+      setDraftBaseVersion(revalidated.baseVersion);
+      setStaleConflictReason(revalidated.reason);
+      setStaleConflictServerSnapshot(deadline);
+      setPreservedLocalDraft(revalidated.draft);
+      setDraftConflictError(
+        buildReviewConflictMessage(revalidated.reason, deadline, revalidated.baseVersion)
+      );
+      setTitle(revalidated.draft.title);
+      setMatterId(revalidated.draft.matterId);
+      setProceedingId(revalidated.draft.proceedingId);
+      setDueDate(revalidated.draft.dueDate);
+      setDueTime(revalidated.draft.dueTime);
+      setSource(revalidated.draft.source);
+      setBasisNotes(revalidated.draft.basisNotes);
+      setSourceDocumentId(revalidated.draft.sourceDocumentId);
+    } else {
+      setDraftBaseVersion(deadline.version);
+      setStaleConflictReason(null);
+      setStaleConflictServerSnapshot(null);
+      setPreservedLocalDraft(null);
+      setDraftConflictError(null);
+      setTitle(deadline.title);
+      setMatterId(deadline.matterId);
+      setProceedingId(deadline.proceedingId ?? '');
+      setDueDate(deadline.dueDate ?? '');
+      setDueTime(deadline.dueTime ?? '');
+      setSource(deadline.source ?? '');
+      setBasisNotes(deadline.basisNotes ?? '');
+      setSourceDocumentId(deadline.sourceDocumentId ?? '');
+    }
     setLawyerReviewed(false);
     setIsDraftModalOpen(true);
   };
@@ -984,6 +1600,22 @@ export function DeadlinesView({
     !doc.proceedingId || !proceedingId || doc.proceedingId === proceedingId;
   const scopedMatterDocs = rawMatterDocs.filter(isProceedingCompatible);
   const existingSourceDoc = editingDeadline?.sourceDocument ?? null;
+  const changeProceeding = (nextProceedingId: string) => {
+    setProceedingId(nextProceedingId);
+    if (sourceDocumentId && nextProceedingId) {
+      const selectedDoc =
+        rawMatterDocs.find((d) => d.id === sourceDocumentId) ??
+        (editingDeadline?.sourceDocument?.id === sourceDocumentId
+          ? editingDeadline.sourceDocument
+          : undefined);
+      if (
+        selectedDoc?.proceedingId &&
+        selectedDoc.proceedingId !== nextProceedingId
+      ) {
+        setSourceDocumentId('');
+      }
+    }
+  };
   const isExistingSourceDocMissingFromRaw =
     Boolean(existingSourceDoc) &&
     !isLoadingMatterDocs &&
@@ -998,6 +1630,27 @@ export function DeadlinesView({
     shouldPreserveExistingSourceDoc && existingSourceDoc
       ? [existingSourceDoc, ...scopedMatterDocs]
       : scopedMatterDocs;
+
+  if (
+    isDraftModalOpen &&
+    !isFrozenDraftRetry &&
+    !isSubmittingDraftModal &&
+    sourceDocumentId &&
+    canReadDocuments &&
+    activeDocsMatterId &&
+    !isLoadingMatterDocs &&
+    !docsLoadError &&
+    (hasPreloadedDocs || activeDocsMatterId in fetchedDocsByMatter)
+  ) {
+    const inScopedDocs = scopedMatterDocs.some((doc) => doc.id === sourceDocumentId);
+    const isCompatibleExisting =
+      Boolean(existingSourceDoc) &&
+      existingSourceDoc!.id === sourceDocumentId &&
+      isProceedingCompatible(existingSourceDoc!);
+    if (!inScopedDocs && !isCompatibleExisting) {
+      setSourceDocumentId('');
+    }
+  }
 
   const executePendingDraftOp = async (op: PendingDeadlineDraftOp) => {
     if (draftModalSubmittingRef.current) return;
@@ -1015,6 +1668,7 @@ export function DeadlinesView({
         } else {
           createdDraftDuringCombined = true;
           setEditingDeadline(createdRes.data);
+          setDraftBaseVersion(createdRes.data.version);
           upsertDeadline(createdRes.data);
           const nextConfirmOp: PendingDeadlineDraftOp = {
             kind: 'confirm',
@@ -1045,6 +1699,7 @@ export function DeadlinesView({
           res = updatedRes;
         } else {
           setEditingDeadline(updatedRes.data);
+          setDraftBaseVersion(updatedRes.data.version);
           upsertDeadline(updatedRes.data);
           const nextConfirmOp: PendingDeadlineDraftOp = {
             kind: 'confirm',
@@ -1086,11 +1741,54 @@ export function DeadlinesView({
           draftModalDraft.clear();
         }
         if (res.code === 'CONCURRENCY_CONFLICT') {
-          setDraftConflictError(
-            createdDraftDuringCombined
-              ? 'تم حفظ الموعد كمسودة، لكن تعذر اعتماده بسبب تعارض متزامن. يرجى تحديث القائمة ومراجعة أحدث نسخة.'
-              : 'تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل الحفظ.'
-          );
+          setLawyerReviewed(false);
+          if (!createdDraftDuringCombined && editingDeadline) {
+            const localSnapshot: EditableDeadlineDraft = {
+              deadlineId: editingDeadline.id,
+              baseVersion: draftBaseVersion,
+              tab: activeTabRef.current,
+              title,
+              matterId: editingDeadline.matterId,
+              proceedingId,
+              dueDate,
+              dueTime,
+              source,
+              basisNotes,
+              sourceDocumentId,
+              savedAt: Date.now(),
+            };
+            setPreservedLocalDraft(localSnapshot);
+            setReconciliationReferenceDraft(null);
+            editableReviewDraft.keep(localSnapshot);
+            const latestRes = await getDeadlineAction(editingDeadline.id);
+            if (latestRes.success && latestRes.data.status === 'DRAFT') {
+              setStaleConflictServerSnapshot(latestRes.data);
+              setEditingDeadline(latestRes.data);
+              upsertDeadline(latestRes.data);
+              setStaleConflictReason('version_mismatch');
+              setDraftConflictError(
+                buildReviewConflictMessage('version_mismatch', latestRes.data, draftBaseVersion)
+              );
+            } else {
+              const serverSnap = latestRes.success ? latestRes.data : null;
+              setStaleConflictServerSnapshot(serverSnap);
+              if (serverSnap) {
+                setEditingDeadline(serverSnap);
+                upsertDeadline(serverSnap);
+              }
+              setStaleConflictReason('not_editable');
+              setDraftConflictError(
+                buildReviewConflictMessage('not_editable', serverSnap, draftBaseVersion)
+              );
+            }
+            requestAnimationFrame(() => conflictPrimaryActionRef.current?.focus());
+          } else {
+            setDraftConflictError(
+              createdDraftDuringCombined
+                ? 'تم حفظ الموعد كمسودة، لكن تعذر اعتماده بسبب تعارض متزامن. يرجى تحديث القائمة ومراجعة أحدث نسخة.'
+                : 'تم تعديل البيانات من شاشة أخرى. يرجى تحديث القائمة ومراجعة أحدث نسخة قبل الحفظ.'
+            );
+          }
         } else {
           const baseErr = res.error || 'تعذر تنفيذ العملية.';
           setDraftFormError(
@@ -1120,17 +1818,62 @@ export function DeadlinesView({
 
       pendingDraftOpRef.current = undefined;
       draftModalDraft.clear();
+      if (op.kind === 'createDraft' || op.kind === 'createAndConfirm') editableCreateDraft.clear();
+      editableReviewDraft.clear(res.data.id);
       setIsFrozenDraftRetry(false);
       setFrozenDraftKind(null);
       setDraftSessionExpired(false);
       setIsDraftModalOpen(false);
       setEditingDeadline(null);
+      setDraftBaseVersion(null);
+      setStaleConflictReason(null);
+      setStaleConflictServerSnapshot(null);
+      setPreservedLocalDraft(null);
+      setReconciliationReferenceDraft(null);
+      setTitle('');
+      setMatterId(lockedMatterId ?? '');
+      setProceedingId('');
+      setDueDate('');
+      setDueTime('');
+      setSource('');
+      setBasisNotes('');
+      setSourceDocumentId('');
+      setLawyerReviewed(false);
+      const isContextualCreateSuccess =
+        (op.kind === 'createDraft' || op.kind === 'createAndConfirm') &&
+        !lockedMatterId &&
+        Boolean(safeCreateReturnHref);
+      if (isContextualCreateSuccess && safeCreateReturnHref) {
+        setCreateReturnTo(undefined);
+        setRequestedMatterId(undefined);
+        setMatterDraftConflictId(null);
+        const target = parseReturnMatterTarget(safeCreateReturnHref);
+        if (target) {
+          setPendingReturnFocus({
+            matterId: target.matterId,
+            tab: target.tab,
+            outcome: 'saved',
+            entityKind: 'deadline',
+            createdId: res.data.id,
+            savedAssociation: classifySavedMatterAssociation({
+              entityKind: 'deadline',
+              destinationMatterId: target.matterId,
+              savedMatterId: res.data?.matterId,
+            }),
+            savedStatus: res.data?.status,
+            timestampMs: Date.now(),
+          });
+        }
+        onDataChanged?.();
+        router.replace(safeCreateReturnHref, { scroll: false });
+        return;
+      }
       setStatusNotice(
         activeOp.kind === 'confirm'
           ? 'تمت مراجعة الموعد القانوني واعتماده وتسجيله في سجل التدقيق.'
           : 'تم حفظ مسودة الموعد القانوني (تحتاج مراجعة واعتماداً قبل التأكيد).'
       );
-      syncDeadlinesUrl(activeTabRef.current, pageRef.current, 'replace', { keepReview: false });
+      clearCreateQueryParam();
       await refreshDeadlines({ tab: activeTabRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
       if (lockedMatterId) {
@@ -1145,12 +1888,62 @@ export function DeadlinesView({
     }
   };
 
+  const handleLoadLatestForReconciliation = () => {
+    const latest = staleConflictServerSnapshot ?? editingDeadline;
+    if (!latest || latest.status !== 'DRAFT') return;
+    const priorLocal = preservedLocalDraft;
+    setEditingDeadline(latest);
+    setDraftBaseVersion(latest.version);
+    setTitle(latest.title);
+    setMatterId(latest.matterId);
+    setProceedingId(latest.proceedingId ?? '');
+    setDueDate(latest.dueDate ?? '');
+    setDueTime(latest.dueTime ?? '');
+    setSource(latest.source ?? '');
+    setBasisNotes(latest.basisNotes ?? '');
+    setSourceDocumentId(latest.sourceDocumentId ?? '');
+    setLawyerReviewed(false);
+    setStaleConflictReason(null);
+    setStaleConflictServerSnapshot(null);
+    setDraftConflictError(null);
+    setDraftFormError(null);
+    setDraftFieldErrors({});
+    setPreservedLocalDraft(null);
+    setReconciliationReferenceDraft(priorLocal);
+    requestAnimationFrame(() => titleInputRef.current?.focus());
+  };
+
   const handleSaveDraft = async () => {
     if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
     setDraftFormError(null);
+    setDraftFieldErrors({});
+
+    if (editingDeadline || staleConflictReason !== null) {
+      if (
+        staleConflictReason !== null ||
+        !editingDeadline ||
+        editingDeadline.status !== 'DRAFT' ||
+        draftBaseVersion === null ||
+        !Number.isInteger(draftBaseVersion) ||
+        draftBaseVersion !== editingDeadline.version
+      ) {
+        setLawyerReviewed(false);
+        setDraftConflictError(
+          (prev) =>
+            prev ??
+            buildReviewConflictMessage(
+              staleConflictReason ?? 'version_mismatch',
+              staleConflictServerSnapshot ?? editingDeadline,
+              draftBaseVersion
+            )
+        );
+        requestAnimationFrame(() => conflictPrimaryActionRef.current?.focus());
+        return;
+      }
+    }
+
     setDraftConflictError(null);
     setDraftSessionExpired(false);
-    setDraftFieldErrors({});
 
     if (pendingDraftOpRef.current) {
       await executePendingDraftOp(pendingDraftOpRef.current);
@@ -1186,7 +1979,7 @@ export function DeadlinesView({
           kind: 'updateDraft',
           payload: {
             deadlineId: editingDeadline.id,
-            expectedVersion: editingDeadline.version,
+            expectedVersion: draftBaseVersion!,
             proceedingId: proceedingId ? proceedingId : null,
             title: trimmedTitle,
             dueDate: trimmedDate || null,
@@ -1221,9 +2014,34 @@ export function DeadlinesView({
   const handleConfirmDeadline = async () => {
     if (draftModalSubmittingRef.current || isSubmittingDraftModal) return;
     setDraftFormError(null);
+    setDraftFieldErrors({});
+
+    if (editingDeadline || staleConflictReason !== null) {
+      if (
+        staleConflictReason !== null ||
+        !editingDeadline ||
+        editingDeadline.status !== 'DRAFT' ||
+        draftBaseVersion === null ||
+        !Number.isInteger(draftBaseVersion) ||
+        draftBaseVersion !== editingDeadline.version
+      ) {
+        setLawyerReviewed(false);
+        setDraftConflictError(
+          (prev) =>
+            prev ??
+            buildReviewConflictMessage(
+              staleConflictReason ?? 'version_mismatch',
+              staleConflictServerSnapshot ?? editingDeadline,
+              draftBaseVersion
+            )
+        );
+        requestAnimationFrame(() => conflictPrimaryActionRef.current?.focus());
+        return;
+      }
+    }
+
     setDraftConflictError(null);
     setDraftSessionExpired(false);
-    setDraftFieldErrors({});
 
     if (pendingDraftOpRef.current) {
       await executePendingDraftOp(pendingDraftOpRef.current);
@@ -1299,7 +2117,7 @@ export function DeadlinesView({
         kind: 'updateAndConfirm',
         updatePayload: {
           deadlineId: editingDeadline.id,
-          expectedVersion: editingDeadline.version,
+          expectedVersion: draftBaseVersion!,
           title: trimmedTitle,
           proceedingId: proceedingId ? proceedingId : null,
           ...(canReadDocuments ? { sourceDocumentId: sourceDocumentId || null } : {}),
@@ -1322,7 +2140,7 @@ export function DeadlinesView({
         kind: 'confirm',
         payload: {
           deadlineId: editingDeadline.id,
-          expectedVersion: editingDeadline.version,
+          expectedVersion: draftBaseVersion!,
           dueDate: trimmedDate,
           dueTime: trimmedTime || null,
           source: trimmedSource,
@@ -1711,21 +2529,23 @@ export function DeadlinesView({
     <article
       key={d.id}
       data-testid={`deadline-card-${d.id}`}
-      className={`bg-white rounded-[6px] border p-4 sm:p-5 shadow-xs space-y-3 ${
+      tabIndex={-1}
+      aria-label={`موعد قانوني: ${d.title}`}
+      className={`bg-white rounded-[9px] border p-4 sm:p-5 shadow-xs space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2 focus:ring-2 focus:ring-[#B67A21] focus:ring-offset-2 ${
         d.isOverdue
           ? 'border-[#A4262C]/60'
           : d.status === 'DRAFT'
           ? 'border-amber-300'
-          : 'border-[#D5DFE3]'
+          : 'border-[#E1E5DF]'
       }`}
     >
-      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
+      <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-2 border-b border-[#E8F2ED]">
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">{d.title}</h3>
+            <h3 className="text-base font-bold text-[#182E2A] [overflow-wrap:anywhere]">{d.title}</h3>
           </div>
-          <div className="flex flex-wrap items-center gap-2 text-sm text-[#4D606A]">
-            <Link href={`/matters/${d.matterId}`} className="text-[#14566B] font-semibold hover:underline">
+          <div className="flex flex-wrap items-center gap-2 text-sm text-[#586B65]">
+            <Link href={`/matters/${d.matterId}`} className="text-[#15594B] font-semibold hover:underline">
               ملف <bdi dir="ltr">{d.matterFileCode}</bdi> — {d.matterTitle}
             </Link>
             {d.proceedingLabel && <span>• {d.proceedingLabel}</span>}
@@ -1752,41 +2572,41 @@ export function DeadlinesView({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-sm">
         <div>
-          <span className="font-semibold text-[#4D606A]">التاريخ والوقت: </span>
+          <span className="font-semibold text-[#586B65]">التاريخ والوقت: </span>
           {d.dueDate ? (
-            <span className="font-bold text-[#172A35]">
+            <span className="font-bold text-[#182E2A]">
               {formatCairoDateArabic(d.dueDate)} (<bdi dir="ltr">{d.dueDate}</bdi>) — {d.dueTime ? renderArabicTimeLabel(d.timeLabel) : d.timeLabel}
             </span>
           ) : (
-            <span className="font-semibold text-[#7A4A00]">لم يُحدد التاريخ بعد</span>
+            <span className="font-semibold text-[#805C24]">لم يُحدد التاريخ بعد</span>
           )}
         </div>
 
         <div>
-          <span className="font-semibold text-[#4D606A]">المصدر: </span>
-          <span className="text-[#172A35]">{d.source || 'غير محدد بعد'}</span>
+          <span className="font-semibold text-[#586B65]">المصدر: </span>
+          <span className="text-[#182E2A]">{d.source || 'غير محدد بعد'}</span>
         </div>
       </div>
 
       {canReadDocuments && d.sourceDocumentId && (
-        <div className="flex flex-wrap items-center gap-2 text-sm bg-[#F9FBFC] px-3 py-2 rounded-[6px] border border-[#E8EEF1]">
-          <span className="font-semibold text-[#4D606A]">المستند المصدري:</span>
+        <div className="flex flex-wrap items-center gap-2 text-sm bg-[#F9FBFC] px-3 py-2 rounded-[9px] border border-[#E8F2ED]">
+          <span className="font-semibold text-[#586B65]">المستند المصدري:</span>
           <Link
             href={`/documents/${d.sourceDocumentId}`}
             data-testid={`deadline-source-document-link-${d.id}`}
-            className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-[6px] bg-white border border-[#D5DFE3] text-[#14566B] hover:bg-[#E8EEF1] font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="inline-flex flex-wrap items-center gap-2 px-2.5 py-1 rounded-[9px] bg-white border border-[#E1E5DF] text-[#15594B] hover:bg-[#E8F2ED] font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <bdi className="[overflow-wrap:anywhere]">
               {d.sourceDocument?.title ?? 'عرض المستند المصدري'}
             </bdi>
             {d.sourceDocument && (
-              <span className="text-xs text-[#4D606A]">
+              <span className="text-xs text-[#586B65]">
                 ({DOCUMENT_TYPE_LABELS_AR[d.sourceDocument.documentType]})
               </span>
             )}
             {d.sourceDocument?.scanStatusLabel && (
               <span
-                className={`inline-flex items-center px-2 py-0.5 rounded-[4px] text-xs font-semibold border ${getLinkableDocumentScanBadgeClass(d.sourceDocument)}`}
+                className={`inline-flex items-center px-2 py-0.5 rounded-[9px] text-xs font-semibold border ${getLinkableDocumentScanBadgeClass(d.sourceDocument)}`}
               >
                 {d.sourceDocument.scanStatusLabel}
               </span>
@@ -1796,14 +2616,14 @@ export function DeadlinesView({
       )}
 
       {d.basisNotes && (
-        <div className="text-sm bg-[#F9FBFC] p-3 rounded-[6px] border border-[#E8EEF1]">
-          <span className="font-semibold text-[#4D606A]">سند الاحتساب / ملاحظات المراجعة: </span>
-          <span className="text-[#172A35] whitespace-pre-wrap">{d.basisNotes}</span>
+        <div className="text-sm bg-[#F9FBFC] p-3 rounded-[9px] border border-[#E8F2ED]">
+          <span className="font-semibold text-[#586B65]">سند الاحتساب / ملاحظات المراجعة: </span>
+          <span className="text-[#182E2A] whitespace-pre-wrap">{d.basisNotes}</span>
         </div>
       )}
 
       {d.status === 'DRAFT' && (
-        <p className="text-sm text-[#7A4A00] bg-amber-50/70 px-3 py-2 rounded-[6px] border border-amber-200">
+        <p className="text-sm text-[#805C24] bg-amber-50/70 px-3 py-2 rounded-[9px] border border-amber-200">
           مسودة تحتاج مراجعة واعتماد المحامي — لا توجد تذكيرات مؤكدة قبل الاعتماد.
         </p>
       )}
@@ -1811,14 +2631,14 @@ export function DeadlinesView({
       {d.confirmedByName && d.confirmedAt && (
         <div
           data-testid={`deadline-reviewer-meta-${d.id}`}
-          className="text-sm text-[#176449] bg-emerald-50/60 px-3 py-2 rounded-[6px] border border-emerald-200 flex flex-wrap items-center justify-between gap-2"
+          className="text-sm text-[#206452] bg-emerald-50/60 px-3 py-2 rounded-[9px] border border-emerald-200 flex flex-wrap items-center justify-between gap-2"
         >
           <span>
             <span aria-hidden="true">✓</span> راجعه واعتمده: <strong>{d.confirmedByName}</strong> بتاريخ{' '}
             {formatCairoInstantArabic(d.confirmedAt)}
           </span>
           {d.pendingReminderCount > 0 && (
-            <span className="text-sm font-semibold text-[#14566B]">
+            <span className="text-sm font-semibold text-[#15594B]">
               تذكيرات مجدولة في الانتظار: {d.pendingReminderCount}
             </span>
           )}
@@ -1826,14 +2646,14 @@ export function DeadlinesView({
       )}
 
       {d.dateChangeReason && (
-        <div className="text-sm text-[#7A4A00] bg-amber-50 px-3 py-2 rounded-[6px] border border-amber-200">
+        <div className="text-sm text-[#805C24] bg-amber-50 px-3 py-2 rounded-[9px] border border-amber-200">
           <span className="font-bold">سبب تعديل التاريخ السابق: </span>
           <span>{d.dateChangeReason}</span>
         </div>
       )}
 
       {d.status === 'COMPLETED' && (
-        <div className="text-sm text-[#176449] bg-emerald-50 px-3 py-2 rounded-[6px] border border-emerald-200 space-y-1">
+        <div className="text-sm text-[#206452] bg-emerald-50 px-3 py-2 rounded-[9px] border border-emerald-200 space-y-1">
           <div>
             <strong>تاريخ التنفيذ:</strong> {d.completedDate ? formatCairoDateArabic(d.completedDate) : '—'}
           </div>
@@ -1846,19 +2666,19 @@ export function DeadlinesView({
       )}
 
       {d.status === 'CANCELLED' && d.cancellationReason && (
-        <div className="text-sm text-stone-800 bg-stone-100 px-3 py-2 rounded-[6px] border border-stone-300">
+        <div className="text-sm text-stone-800 bg-stone-100 px-3 py-2 rounded-[9px] border border-stone-300">
           <strong>سبب الإلغاء:</strong> {d.cancellationReason}
         </div>
       )}
 
       {!isReadOnly && (d.status === 'DRAFT' || d.status === 'CONFIRMED') && (
-        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E8EEF1]">
+        <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E8F2ED]">
           {d.status === 'DRAFT' && (
             <button
               type="button"
               data-testid={`open-deadline-button-${d.id}`}
               onClick={() => openExistingDraftModal(d)}
-              className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+              className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
             >
               <span aria-hidden="true">✓</span> مراجعة واعتماد الموعد
             </button>
@@ -1869,7 +2689,7 @@ export function DeadlinesView({
               type="button"
               data-testid={`complete-deadline-button-${d.id}`}
               onClick={() => openCompleteModal(d)}
-              className="px-4 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#176449] focus:ring-offset-2"
+              className="px-4 py-2 bg-[#206452] hover:bg-[#114D38] text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#206452] focus:ring-offset-2"
             >
               <span aria-hidden="true">✓</span> تسجيل تمام الإجراء
             </button>
@@ -1879,7 +2699,7 @@ export function DeadlinesView({
             type="button"
             data-testid={`change-deadline-date-button-${d.id}`}
             onClick={() => openChangeDateModal(d)}
-            className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+            className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
           >
             تعديل التاريخ
           </button>
@@ -1888,7 +2708,7 @@ export function DeadlinesView({
             type="button"
             data-testid={`cancel-deadline-button-${d.id}`}
             onClick={() => openCancelModal(d)}
-            className="px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] text-sm font-semibold rounded-[6px] border border-red-200 min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+            className="px-4 py-2 bg-white hover:bg-red-50 text-[#A4262C] text-sm font-semibold rounded-[9px] border border-red-200 min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
           >
             إلغاء الموعد
           </button>
@@ -1897,26 +2717,75 @@ export function DeadlinesView({
     </article>
   );
 
+  const local = preservedLocalDraft ?? reconciliationReferenceDraft;
+  const localProceeding = selectedMatterProceedings.find((p) => p.id === local?.proceedingId);
+  const localDocument = canReadDocuments && local?.sourceDocumentId
+    ? rawMatterDocs.find((doc) => doc.id === local?.sourceDocumentId)
+    : undefined;
+
+  const hasStaleReviewConflict = Boolean(
+    staleConflictReason ||
+      (editingDeadline &&
+        (draftBaseVersion === null ||
+          draftBaseVersion !== editingDeadline.version ||
+          editingDeadline.status !== 'DRAFT'))
+  );
+  const conflictServerRecord = staleConflictServerSnapshot ?? editingDeadline;
+  const canLoadLatestDraft = conflictServerRecord?.status === 'DRAFT';
+  const isDraftFieldsDisabled =
+    isSubmittingDraftModal || isFrozenDraftRetry || hasStaleReviewConflict;
+
+  const recoveryField = (
+    key: 'title' | 'date' | 'source' | 'time' | 'proceeding' | 'document',
+    label: string,
+    value: string,
+    restore?: () => void
+  ) => (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <p className="min-w-0 [overflow-wrap:anywhere]">
+        <strong>{label} </strong><bdi>{value || 'غير محدد'}</bdi>
+      </p>
+      {restore && (
+        <button
+          type="button"
+          data-testid={`deadline-copy-local-${key}-button`}
+          disabled={isDraftFieldsDisabled}
+          onClick={() => {
+            restore();
+            setLawyerReviewed(false);
+            const fieldId = key === 'document' ? 'deadline-source-document-select'
+              : key === 'proceeding' ? 'deadline-proceeding-select'
+              : `deadline-${key}-input`;
+            requestAnimationFrame(() => document.getElementById(fieldId)?.focus());
+          }}
+          className="min-h-[44px] rounded-[9px] border border-[#206452]/30 bg-white px-3 py-2 font-bold text-[#15594B] focus-visible:ring-2 focus-visible:ring-[#15594B]"
+        >
+          استعادة {label}
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-6" data-testid="deadlines-view">
       {/* Stitch S08b Header Card */}
-      <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+      <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-[#7A4A00] bg-[#FFF7E6] px-2.5 py-0.5 rounded-[4px] border border-[#E0B46A]">
+            <span className="text-xs font-semibold text-[#805C24] bg-[#FBF3DF] px-2.5 py-0.5 rounded-[9px] border border-[#EACA88]">
               بروتوكول التحقق البشري الإلزامي
             </span>
           </div>
           {lockedMatterId ? (
-            <h3 className="text-lg font-bold text-[#172A35]">
+            <h3 className="text-lg font-bold text-[#182E2A]">
               المواعيد القانونية الحرجة
             </h3>
           ) : (
-            <h1 className="text-2xl font-bold text-[#172A35]">
+            <h1 className="text-2xl font-bold text-[#182E2A]">
               المواعيد القانونية الحرجة
             </h1>
           )}
-          <p className="text-sm text-[#4D606A]">
+          <p className="text-sm text-[#586B65]">
             المواعيد القانونية تُحسب وتُعتمد يدوياً بواسطة المحامي ولا يُنشئها النظام أو يغلقها تلقائياً.
           </p>
         </div>
@@ -1927,16 +2796,17 @@ export function DeadlinesView({
             data-testid="deadlines-refresh-button"
             onClick={() => void refreshDeadlines()}
             disabled={isLoading}
-            className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             تحديث
           </button>
           {!isReadOnly && (
             <button
+              ref={newDeadlineButtonRef}
               type="button"
               data-testid="new-deadline-button"
-              onClick={openNewDeadlineModal}
-              className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] shadow-xs min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+              onClick={() => openNewDeadlineModal({ restoreEditable: false })}
+              className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] shadow-xs min-h-[44px] flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
             >
               <span>موعد قانوني جديد</span>
             </button>
@@ -1945,19 +2815,19 @@ export function DeadlinesView({
       </div>
 
       {/* Stitch S08b Strict Procedural Rule Banner */}
-      <div className="bg-white border-s-4 border-s-[#14566B] border border-[#D5DFE3] rounded-[6px] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
+      <div className="bg-white border-s-4 border-s-[#15594B] border border-[#E1E5DF] rounded-[9px] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 shadow-xs">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
             {lockedMatterId ? (
-              <h4 className="text-sm font-bold text-[#14566B]">الضابط الإجرائي المُلزم للمكتب</h4>
+              <h4 className="text-sm font-bold text-[#15594B]">الضابط الإجرائي المُلزم للمكتب</h4>
             ) : (
-              <h2 className="text-sm font-bold text-[#14566B]">الضابط الإجرائي المُلزم للمكتب</h2>
+              <h2 className="text-sm font-bold text-[#15594B]">الضابط الإجرائي المُلزم للمكتب</h2>
             )}
             <span className="bg-red-50 text-[#A4262C] border border-red-200 px-2 py-0.5 rounded text-xs font-semibold">
               مبدأ حتمي
             </span>
           </div>
-          <p className="text-xs text-[#172A35] leading-relaxed">
+          <p className="text-xs text-[#182E2A] leading-relaxed">
             «لا يوجد احتساب تلقائي للمواعيد القانونية؛ يتطلب كل ميعاد إجرائي تدقيقاً بشرياً واعتماداً رسمياً من المحامي بناءً على إعلان رسمي أو حكم قضائي».
           </p>
         </div>
@@ -1965,25 +2835,25 @@ export function DeadlinesView({
 
       {/* Stitch S08b Metric Summary Tiles */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex items-center justify-between shadow-xs">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex items-center justify-between shadow-xs">
           <div>
-            <span className="text-xs font-semibold text-[#7A4A00] block">مسودات مقترحة تحتاج مراجعة</span>
+            <span className="text-xs font-semibold text-[#805C24] block">مسودات مقترحة تحتاج مراجعة</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#7A4A00]">{counts.draft}</strong>
-              <span className="text-xs text-[#4D606A]">معلقة الاعتماد</span>
+              <strong className="text-2xl font-bold text-[#805C24]">{counts.draft}</strong>
+              <span className="text-xs text-[#586B65]">معلقة الاعتماد</span>
             </div>
           </div>
-          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] flex items-center justify-center text-[#7A4A00] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] flex items-center justify-center text-[#805C24] font-bold text-sm">
             {counts.draft}
           </span>
         </div>
 
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex items-center justify-between shadow-xs">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex items-center justify-between shadow-xs">
           <div>
-            <span className="text-xs font-semibold text-[#14566B] block">مواعيد معتمدة رسمياً</span>
+            <span className="text-xs font-semibold text-[#15594B] block">مواعيد معتمدة رسمياً</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#14566B]">{counts.confirmed}</strong>
-              <span className="text-xs text-[#4D606A]">مواعيد حاسمة قيد السريان</span>
+              <strong className="text-2xl font-bold text-[#15594B]">{counts.confirmed}</strong>
+              <span className="text-xs text-[#586B65]">مواعيد حاسمة قيد السريان</span>
             </div>
             {counts.overdue > 0 && (
               <span className="inline-block mt-1 text-xs font-bold text-[#A4262C] bg-red-50 border border-red-200 px-2 py-0.5 rounded">
@@ -1991,20 +2861,20 @@ export function DeadlinesView({
               </span>
             )}
           </div>
-          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#E9F2F5] border border-[#C2D9E2] flex items-center justify-center text-[#14566B] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[9px] bg-[#E8F2ED] border border-[#206452/20] flex items-center justify-center text-[#15594B] font-bold text-sm">
             {counts.confirmed}
           </span>
         </div>
 
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex items-center justify-between shadow-xs">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex items-center justify-between shadow-xs">
           <div>
-            <span className="text-xs font-semibold text-[#176449] block">مواعيد موثقة ومنتهية</span>
+            <span className="text-xs font-semibold text-[#206452] block">مواعيد موثقة ومنتهية</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#176449]">{counts.closed}</strong>
-              <span className="text-xs text-[#4D606A]">مقيدة بمحاضر التنفيذ</span>
+              <strong className="text-2xl font-bold text-[#206452]">{counts.closed}</strong>
+              <span className="text-xs text-[#586B65]">مقيدة بمحاضر التنفيذ</span>
             </div>
           </div>
-          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#176449] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[9px] bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#206452] font-bold text-sm">
             {counts.closed}
           </span>
         </div>
@@ -2027,10 +2897,10 @@ export function DeadlinesView({
             data-testid={`deadlines-filter-${tabItem.key.toLowerCase()}`}
             aria-pressed={activeTab === tabItem.key}
             onClick={() => handleTabChange(tabItem.key)}
-            className={`px-3.5 py-2 rounded-[6px] text-sm font-semibold border transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+            className={`px-3.5 py-2 rounded-[9px] text-sm font-semibold border transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
               activeTab === tabItem.key
-                ? 'bg-[#14566B] text-white border-[#14566B]'
-                : 'bg-white text-[#172A35] border-[#D5DFE3] hover:bg-[#F4F6F7]'
+                ? 'bg-[#15594B] text-white border-[#15594B]'
+                : 'bg-white text-[#182E2A] border-[#E1E5DF] hover:bg-[#F7F8F5]'
             }`}
           >
             {tabItem.label}
@@ -2042,14 +2912,14 @@ export function DeadlinesView({
         <div
           role="status"
           data-testid="deadline-status-notice"
-          className="p-3 bg-emerald-50 border border-emerald-200 text-[#176449] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2"
+          className="p-3 bg-emerald-50 border border-emerald-200 text-[#206452] rounded-[9px] text-sm font-medium flex items-center justify-between gap-2"
         >
           <span><span aria-hidden="true">✓</span> {statusNotice}</span>
           <button
             type="button"
             onClick={() => setStatusNotice(null)}
             aria-label="إغلاق التنبيه"
-            className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#176449]"
+            className="px-2 py-1 font-bold min-h-[44px] min-w-[44px] flex items-center justify-center rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#206452]"
           >
             <span aria-hidden="true">✕</span>
           </button>
@@ -2060,7 +2930,7 @@ export function DeadlinesView({
         <div
           role="alert"
           data-testid="deadline-action-error"
-          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2 print:hidden"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-sm font-medium flex items-center justify-between gap-2 print:hidden"
         >
           <span>{actionError}</span>
           <button
@@ -2082,7 +2952,7 @@ export function DeadlinesView({
           <div
             role="status"
             data-testid="deadline-frozen-fallback-banner"
-            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
+            className="p-3 bg-amber-50 border border-amber-300 text-[#805C24] rounded-[9px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
           >
             <span>
               توجد عملية مجمّدة لموعد قانوني لم يُحسم حفظها بعد. يمكنك فتح نافذة الموعد لإعادة المحاولة أو بدء طلب جديد.
@@ -2091,7 +2961,7 @@ export function DeadlinesView({
               type="button"
               data-testid="deadline-frozen-fallback-reset-button"
               onClick={clearAllFrozenDeadlineOps}
-              className="px-4 py-2 bg-white hover:bg-amber-100 text-[#7A4A00] font-bold rounded-[6px] border border-amber-300 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7A4A00]"
+              className="px-4 py-2 bg-white hover:bg-amber-100 text-[#805C24] font-bold rounded-[9px] border border-amber-300 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#805C24]"
             >
               بدء طلب جديد
             </button>
@@ -2104,14 +2974,14 @@ export function DeadlinesView({
           <div
             role="alert"
             data-testid="deadline-ssr-docs-warning"
-            className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm font-medium print:hidden"
+            className="p-3 bg-amber-50 border border-amber-300 text-[#805C24] rounded-[9px] text-sm font-medium print:hidden"
           >
             {ssrDocsLoadError} سيتم إعادة محاولة تحميل مستندات الملف تلقائياً عند فتح نموذج الموعد.
           </div>
         )}
 
       {isLoading ? (
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-8">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-8">
           <LoadingIndicator label="جارٍ تحميل المواعيد القانونية..." />
         </div>
       ) : loadError ? (
@@ -2139,15 +3009,15 @@ export function DeadlinesView({
               <button
                 type="button"
                 onClick={() => handleTabChange('ALL')}
-                className="px-4 py-2 bg-[#14566B] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                className="px-4 py-2 bg-[#15594B] text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 عرض كل المواعيد
               </button>
             ) : !isReadOnly ? (
               <button
                 type="button"
-                onClick={openNewDeadlineModal}
-                className="px-4 py-2 bg-[#14566B] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                onClick={() => openNewDeadlineModal({ restoreEditable: false })}
+                className="px-4 py-2 bg-[#15594B] text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 إضافة موعد قانوني
               </button>
@@ -2158,11 +3028,11 @@ export function DeadlinesView({
         <div className="space-y-8">
           {(activeTab === 'ALL' || activeTab === 'DRAFT') && (
             <section data-testid="deadlines-draft-section" className="space-y-3" aria-labelledby="draft-deadlines-heading">
-              <h2 id="draft-deadlines-heading" className="text-lg font-bold text-[#7A4A00] flex items-center gap-2">
+              <h2 id="draft-deadlines-heading" className="text-lg font-bold text-[#805C24] flex items-center gap-2">
                 <span>مواعيد تحتاج مراجعة واعتماد ({counts.draft})</span>
               </h2>
               {draftList.length === 0 ? (
-                <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
+                <p className="text-sm text-[#586B65] bg-white p-4 rounded-[9px] border border-[#E1E5DF]">
                   لا توجد مسودات مواعيد بانتظار المراجعة{totalPages > 1 ? ' في هذه الصفحة' : ''}.
                 </p>
               ) : (
@@ -2173,7 +3043,7 @@ export function DeadlinesView({
 
           {(activeTab === 'ALL' || activeTab === 'CONFIRMED' || activeTab === 'OVERDUE') && (
             <section data-testid="deadlines-confirmed-section" className="space-y-3" aria-labelledby="confirmed-deadlines-heading">
-              <h2 id="confirmed-deadlines-heading" className="text-lg font-bold text-[#14566B] flex items-center gap-2">
+              <h2 id="confirmed-deadlines-heading" className="text-lg font-bold text-[#15594B] flex items-center gap-2">
                 <span aria-hidden="true">✓</span>
                 <span>
                   {activeTab === 'OVERDUE'
@@ -2182,7 +3052,7 @@ export function DeadlinesView({
                 </span>
               </h2>
               {confirmedList.length === 0 ? (
-                <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
+                <p className="text-sm text-[#586B65] bg-white p-4 rounded-[9px] border border-[#E1E5DF]">
                   لا توجد مواعيد قانونية مؤكدة مفتوحة{totalPages > 1 ? ' في هذه الصفحة' : ' حالياً'}.
                 </p>
               ) : (
@@ -2193,11 +3063,11 @@ export function DeadlinesView({
 
           {(activeTab === 'ALL' || activeTab === 'CLOSED') && (
             <section data-testid="deadlines-completed-section" className="space-y-3" aria-labelledby="closed-deadlines-heading">
-              <h2 id="closed-deadlines-heading" className="text-lg font-bold text-[#172A35] flex items-center gap-2">
+              <h2 id="closed-deadlines-heading" className="text-lg font-bold text-[#182E2A] flex items-center gap-2">
                 <span>مواعيد منتهية أو ملغاة ({counts.closed})</span>
               </h2>
               {closedList.length === 0 ? (
-                <p className="text-sm text-[#4D606A] bg-white p-4 rounded-[6px] border border-[#D5DFE3]">
+                <p className="text-sm text-[#586B65] bg-white p-4 rounded-[9px] border border-[#E1E5DF]">
                   لا توجد مواعيد منتهية أو ملغاة مسجلة{totalPages > 1 ? ' في هذه الصفحة' : ''}.
                 </p>
               ) : (
@@ -2210,18 +3080,18 @@ export function DeadlinesView({
             <nav
               aria-label="ترقيم صفحات المواعيد القانونية"
               data-testid="deadlines-pagination"
-              className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#D5DFE3] rounded-[6px] p-3"
+              className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#E1E5DF] rounded-[9px] p-3"
             >
               <button
                 type="button"
                 data-testid="deadlines-prev-page"
                 disabled={page <= 1 || isLoading}
                 onClick={() => handlePageChange(page - 1)}
-                className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 الصفحة السابقة
               </button>
-              <span className="text-sm text-[#4D606A] font-medium">
+              <span className="text-sm text-[#586B65] font-medium">
                 صفحة {page} من {totalPages} — إجمالي {total}
               </span>
               <button
@@ -2229,7 +3099,7 @@ export function DeadlinesView({
                 data-testid="deadlines-next-page"
                 disabled={page >= totalPages || isLoading}
                 onClick={() => handlePageChange(page + 1)}
-                className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 الصفحة التالية
               </button>
@@ -2239,17 +3109,27 @@ export function DeadlinesView({
       )}
 
       {/* Draft / Review & Confirm Modal */}
+      {!lockedMatterId && (
+        <Suspense fallback={null}>
+          <DeadlinesCreateParamSync
+            lockedMatterId={lockedMatterId}
+            isReadOnly={isReadOnly}
+            onCreateParamChange={handleCreateParamChange}
+          />
+        </Suspense>
+      )}
       <AccessibleDialog
         isOpen={isDraftModalOpen}
         onClose={closeDraftModal}
         isSubmitting={isSubmittingDraftModal}
         hasPending={isFrozenDraftRetry}
         ariaLabelledBy="deadline-modal-title"
-        initialFocusRef={titleInputRef}
-        contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-xl p-6 space-y-4 text-right"
+        initialFocusRef={hasStaleReviewConflict ? conflictPrimaryActionRef : titleInputRef}
+        returnFocusRef={newDeadlineButtonRef}
+        contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-xl p-[12px] sm:p-6 space-y-4 text-right [overflow-wrap:anywhere]"
       >
-              <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
-                <AccessibleDialogTitle id="deadline-modal-title" className="text-lg font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-3 border-b border-[#E8F2ED]">
+                <AccessibleDialogTitle id="deadline-modal-title" className="text-lg font-bold text-[#182E2A]">
                   {editingDeadline ? 'مراجعة واعتماد الموعد القانوني' : 'تسجيل موعد قانوني جديد'}
                 </AccessibleDialogTitle>
                 <AccessibleDialogDescription className="sr-only">
@@ -2260,43 +3140,295 @@ export function DeadlinesView({
                   onClick={closeDraftModal}
                   disabled={isSubmittingDraftModal}
                   aria-label="إغلاق النافذة"
-                  className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="p-2 text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
               {draftSessionExpired && (
-                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2">
                   <p className="font-bold">انتهت صلاحية الجلسة أو يلزم استكمال التحقق</p>
                   <a
                     href="/login"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="inline-flex items-center px-4 py-2 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
                 </div>
               )}
 
-              {draftConflictError && (
+              {!editingDeadline && matterDraftConflictId && (
+                <div
+                  role="alert"
+                  data-testid="deadline-matter-draft-conflict-banner"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2"
+                >
+                  <p className="font-bold">
+                    توجد مسودة موعد سابقة مرتبطة بملف آخر. تم الاحتفاظ بالمسودة دون استبدالها تلقائياً.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      data-testid="deadline-keep-previous-draft-btn"
+                      onClick={() => {
+                        setMatterDraftConflictId(null);
+                        setCreateReturnTo(undefined);
+                        requestAnimationFrame(() => {
+                          document.getElementById('deadline-matter-select')?.focus();
+                        });
+                      }}
+                      className="px-3 py-1.5 bg-white border border-amber-400 text-[#805C24] text-xs font-bold rounded-[9px] min-h-[44px]"
+                    >
+                      الاحتفاظ بالمسودة السابقة
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="deadline-switch-requested-matter-btn"
+                      disabled={isFrozenDraftRetry || isSubmittingDraftModal}
+                      onClick={() => {
+                        if (isFrozenDraftRetry || isSubmittingDraftModal) return;
+                        editableCreateDraft.clear();
+                        pendingDraftOpRef.current = undefined;
+                        draftModalDraft.clear();
+                        setIsFrozenDraftRetry(false);
+                        setFrozenDraftKind(null);
+                        setDraftSessionExpired(false);
+                        setDraftFormError(null);
+                        setTitle('');
+                        setMatterId(matterDraftConflictId);
+                        setProceedingId('');
+                        setDueDate('');
+                        setDueTime('');
+                        setSource('');
+                        setBasisNotes('');
+                        setSourceDocumentId('');
+                        setLawyerReviewed(false);
+                        setMatterDraftConflictId(null);
+                        requestAnimationFrame(() => {
+                          document.getElementById('deadline-title-input')?.focus();
+                        });
+                      }}
+                      className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      التبديل للملف المطلوب
+                    </button>
+                  </div>
+                  {(isFrozenDraftRetry || isSubmittingDraftModal) && (
+                    <p className="text-xs font-medium text-[#805C24]">
+                      التبديل للملف المطلوب معطّل حالياً لحماية محاولة الحفظ المجمّدة أو الجارية من التكرار.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {!editingDeadline &&
+                !lockedMatterId &&
+                requestedMatterId &&
+                !selectableMatters.some((m) => m.id === requestedMatterId) && (
+                  <div
+                    role="alert"
+                    data-testid="deadline-matter-unavailable-banner"
+                    className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2"
+                  >
+                    <p className="font-bold">
+                      ملف القضية المطلوب غير متاح أو مؤرشف ولا يمكن تسجيل موعد قانوني مرتبط به حالياً.
+                    </p>
+                    {safeCreateReturnHref && (
+                      <Link
+                        href={safeCreateReturnHref}
+                        className="inline-flex items-center px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
+                      >
+                        العودة للمصدر
+                      </Link>
+                    )}
+                  </div>
+                )}
+
+              {(hasStaleReviewConflict || draftConflictError) && (
                 <div
                   role="alert"
                   data-testid="deadline-conflict-banner"
-                  className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-3"
                 >
-                  <span>{draftConflictError}</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      closeDraftModal();
-                      void refreshDeadlines();
-                    }}
-                    className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
-                  >
-                    تحديث البيانات
-                  </button>
+                  <p className="font-bold">
+                    {draftConflictError ??
+                      buildReviewConflictMessage(
+                        staleConflictReason ?? 'version_mismatch',
+                        conflictServerRecord,
+                        draftBaseVersion
+                      )}
+                  </p>
+
+                  {hasStaleReviewConflict && (
+                    <>
+                      <div
+                        data-testid="deadline-conflict-comparison"
+                        className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs"
+                      >
+                        <div className="p-2.5 bg-white border border-amber-200 rounded-[9px] space-y-1 text-[#182E2A]">
+                          <p className="font-bold text-[#15594B]">
+                            أحدث نسخة محفوظة على الخادم
+                          </p>
+                          {conflictServerRecord ? (
+                            <>
+                              <p>
+                                النسخة: <bdi dir="ltr">{conflictServerRecord.version}</bdi> — الحالة:{' '}
+                                {DEADLINE_STATUS_LABELS[conflictServerRecord.status]}
+                              </p>
+                              <p className="[overflow-wrap:anywhere]">
+                                <strong>العنوان:</strong> {conflictServerRecord.title}
+                              </p>
+                              <p>
+                                <strong>التاريخ:</strong>{' '}
+                                {conflictServerRecord.dueDate ? (
+                                  <bdi dir="ltr">{conflictServerRecord.dueDate}</bdi>
+                                ) : (
+                                  'غير محدد'
+                                )}
+                                {conflictServerRecord.dueTime ? (
+                                  <>
+                                    {' '}
+                                    (<bdi dir="ltr">{conflictServerRecord.dueTime}</bdi>)
+                                  </>
+                                ) : null}
+                              </p>
+                              {conflictServerRecord.source && (
+                                <p className="[overflow-wrap:anywhere]">
+                                  <strong>المصدر:</strong> {conflictServerRecord.source}
+                                </p>
+                              )}
+                              {conflictServerRecord.basisNotes && (
+                                <p className="[overflow-wrap:anywhere]">
+                                  <strong>سند الاحتساب:</strong> {conflictServerRecord.basisNotes}
+                                </p>
+                              )}
+                            </>
+                          ) : (
+                            <p className="text-[#586B65]">السجل غير متاح على الخادم.</p>
+                          )}
+                        </div>
+
+                        <div className="p-2.5 bg-white border border-amber-200 rounded-[9px] space-y-1 text-[#182E2A]">
+                          <p className="font-bold text-[#805C24]">
+                            تعديلاتك المحلية المحفوظة مؤقتاً
+                          </p>
+                          <p className="[overflow-wrap:anywhere]">
+                            <strong>العنوان:</strong> {(preservedLocalDraft?.title ?? title) || '—'}
+                          </p>
+                          <p>
+                            <strong>التاريخ:</strong>{' '}
+                            {(preservedLocalDraft?.dueDate ?? dueDate) ? (
+                              <bdi dir="ltr">{preservedLocalDraft?.dueDate ?? dueDate}</bdi>
+                            ) : (
+                              'غير محدد'
+                            )}
+                          </p>
+                          <p className="[overflow-wrap:anywhere]">
+                            <strong>الوقت </strong><bdi dir="ltr">{local?.dueTime || 'غير محدد'}</bdi>
+                          </p>
+                          <p className="[overflow-wrap:anywhere]">
+                            <strong>المصدر </strong>{local?.source || 'غير محدد'}
+                          </p>
+                          {localProceeding && <p className="[overflow-wrap:anywhere]"><strong>القيد </strong>{localProceeding.label}</p>}
+                          {localDocument && <p className="[overflow-wrap:anywhere]"><strong>المستند </strong>{localDocument.title}</p>}
+                          <p className="[overflow-wrap:anywhere]">
+                            <strong>سند الاحتساب:</strong>{' '}
+                            {(preservedLocalDraft?.basisNotes ?? basisNotes) || '—'}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        {canLoadLatestDraft && (
+                          <button
+                            ref={conflictPrimaryActionRef}
+                            type="button"
+                            data-testid="deadline-conflict-load-latest-button"
+                            onClick={handleLoadLatestForReconciliation}
+                            className="px-3 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                          >
+                            تحميل أحدث نسخة للمتابعة
+                          </button>
+                        )}
+                        <button
+                          ref={!canLoadLatestDraft ? conflictPrimaryActionRef : undefined}
+                          type="button"
+                          data-testid="deadline-conflict-refresh-close-button"
+                          onClick={() => {
+                            closeDraftModal();
+                            void refreshDeadlines();
+                          }}
+                          className="px-3 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] font-bold rounded-[9px] border border-amber-300 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                        >
+                          تحديث البيانات وإغلاق
+                        </button>
+                      </div>
+                    </>
+                  )}
+                </div>
+              )}
+
+              {!hasStaleReviewConflict && reconciliationReferenceDraft && (
+                <div
+                  data-testid="deadline-preserved-local-draft"
+                  className="p-[12px] bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] text-xs text-[#182E2A] space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="min-w-0 font-bold text-[#15594B]">
+                      مرجع تعديلاتك المحلية السابقة (غير مدموج تلقائياً)
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setReconciliationReferenceDraft(null)}
+                      className="px-2 py-1 text-xs font-semibold text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[36px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                    >
+                      إخفاء
+                    </button>
+                  </div>
+                  {reconciliationReferenceDraft.title !== title &&
+                    recoveryField('title', 'العنوان السابق', reconciliationReferenceDraft.title,
+                      () => setTitle(reconciliationReferenceDraft.title))}
+                  {reconciliationReferenceDraft.dueDate !== dueDate &&
+                    recoveryField('date', 'التاريخ السابق', reconciliationReferenceDraft.dueDate,
+                      () => setDueDate(reconciliationReferenceDraft.dueDate))}
+                  {reconciliationReferenceDraft.dueTime !== dueTime &&
+                    recoveryField('time', 'الوقت السابق', reconciliationReferenceDraft.dueTime,
+                      () => setDueTime(reconciliationReferenceDraft.dueTime))}
+                  {reconciliationReferenceDraft.source !== source &&
+                    recoveryField('source', 'المصدر السابق', reconciliationReferenceDraft.source,
+                      () => setSource(reconciliationReferenceDraft.source))}
+                  {reconciliationReferenceDraft.proceedingId !== proceedingId &&
+                    (!reconciliationReferenceDraft.proceedingId || localProceeding) &&
+                    recoveryField('proceeding', 'القيد السابق', localProceeding?.label ?? '',
+                      () => changeProceeding(reconciliationReferenceDraft.proceedingId))}
+                  {canReadDocuments && reconciliationReferenceDraft.sourceDocumentId !== sourceDocumentId &&
+                    (!reconciliationReferenceDraft.sourceDocumentId || localDocument) &&
+                    recoveryField('document', 'المستند السابق', localDocument?.title ?? '',
+                      localDocument && !isProceedingCompatible(localDocument)
+                        ? undefined
+                        : () => setSourceDocumentId(reconciliationReferenceDraft.sourceDocumentId))}
+                  <p className="[overflow-wrap:anywhere]">
+                    <strong>ملاحظاتك السابقة:</strong>{' '}
+                    {reconciliationReferenceDraft.basisNotes || '—'}
+                  </p>
+                  {(reconciliationReferenceDraft.basisNotes || basisNotes) && (
+                    <button
+                      type="button"
+                      data-testid="deadline-copy-local-notes-button"
+                      disabled={isDraftFieldsDisabled}
+                      onClick={() => {
+                        setLawyerReviewed(false);
+                        setBasisNotes(reconciliationReferenceDraft.basisNotes);
+                        requestAnimationFrame(() => basisInputRef.current?.focus());
+                      }}
+                      className="px-3 py-1.5 bg-white hover:bg-[#E8F2ED] text-[#15594B] font-bold rounded-[9px] border border-[#206452]/30 min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
+                    >
+                      {reconciliationReferenceDraft.basisNotes ? 'نسخ ملاحظاتي إلى سند الاحتساب' : 'استعادة الملاحظات الفارغة'}
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -2304,7 +3436,7 @@ export function DeadlinesView({
                 <div
                   role="alert"
                   data-testid="deadline-form-error"
-                  className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] font-semibold"
+                  className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-sm text-[#A4262C] font-semibold"
                 >
                   {draftFormError}
                 </div>
@@ -2312,7 +3444,7 @@ export function DeadlinesView({
 
               <form onSubmit={(e) => e.preventDefault()} noValidate className="space-y-4">
                 <div className="space-y-1">
-                  <label htmlFor="deadline-title-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-title-input" className="block text-sm font-bold text-[#182E2A]">
                     وصف الإجراء / الموعد القانوني <span className="text-[#A4262C]">*</span>
                   </label>
                   <input
@@ -2322,11 +3454,11 @@ export function DeadlinesView({
                     type="text"
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
-                    disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                    disabled={isDraftFieldsDisabled}
                     aria-invalid={Boolean(draftFieldErrors.title)}
                     aria-describedby={draftFieldErrors.title ? 'deadline-title-error' : undefined}
                     placeholder="مثال: آخر ميعاد لإيداع صحيفة الاستئناف"
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   />
                   {draftFieldErrors.title && (
                     <p id="deadline-title-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -2337,7 +3469,7 @@ export function DeadlinesView({
 
                 {!lockedMatterId && (
                   <div className="space-y-1">
-                    <label htmlFor="deadline-matter-select" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="deadline-matter-select" className="block text-sm font-bold text-[#182E2A]">
                       ملف القضية <span className="text-[#A4262C]">*</span>
                     </label>
                     <select
@@ -2349,10 +3481,10 @@ export function DeadlinesView({
                         setProceedingId('');
                         setSourceDocumentId('');
                       }}
-                      disabled={Boolean(editingDeadline) || isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={Boolean(editingDeadline) || isDraftFieldsDisabled}
                       aria-invalid={Boolean(draftFieldErrors.matterId)}
                       aria-describedby={draftFieldErrors.matterId ? 'deadline-matter-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     >
                       <option value="">— اختر ملف القضية —</option>
                       {selectableMatters.map((m) => (
@@ -2371,7 +3503,7 @@ export function DeadlinesView({
 
                 {selectedMatterProceedings.length > 0 && (
                   <div className="space-y-1">
-                    <label htmlFor="deadline-proceeding-select" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="deadline-proceeding-select" className="block text-sm font-bold text-[#182E2A]">
                       القيد القضائي المرتبط (اختياري)
                     </label>
                     <select
@@ -2379,24 +3511,10 @@ export function DeadlinesView({
                       data-testid="deadline-proceeding-select"
                       value={proceedingId}
                       onChange={(e) => {
-                        const nextProceedingId = e.target.value;
-                        setProceedingId(nextProceedingId);
-                        if (sourceDocumentId && nextProceedingId) {
-                          const selectedDoc =
-                            rawMatterDocs.find((d) => d.id === sourceDocumentId) ??
-                            (editingDeadline?.sourceDocument?.id === sourceDocumentId
-                              ? editingDeadline.sourceDocument
-                              : undefined);
-                          if (
-                            selectedDoc?.proceedingId &&
-                            selectedDoc.proceedingId !== nextProceedingId
-                          ) {
-                            setSourceDocumentId('');
-                          }
-                        }
+                        changeProceeding(e.target.value);
                       }}
-                      disabled={isSubmittingDraftModal || isFrozenDraftRetry}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      disabled={isDraftFieldsDisabled}
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     >
                       <option value="">غير مرتبط بقيد محدد</option>
                       {selectedMatterProceedings.map((p) => (
@@ -2410,7 +3528,7 @@ export function DeadlinesView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label htmlFor="deadline-date-input" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="deadline-date-input" className="block text-sm font-bold text-[#182E2A]">
                       التاريخ النهائي للموعد (مطلوب للاعتماد)
                     </label>
                     <input
@@ -2421,10 +3539,10 @@ export function DeadlinesView({
                       dir="ltr"
                       value={dueDate}
                       onChange={(e) => setDueDate(e.target.value)}
-                      disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={isDraftFieldsDisabled}
                       aria-invalid={Boolean(draftFieldErrors.dueDate)}
                       aria-describedby={draftFieldErrors.dueDate ? 'deadline-date-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     />
                     {draftFieldErrors.dueDate && (
                       <p id="deadline-date-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -2434,7 +3552,7 @@ export function DeadlinesView({
                   </div>
 
                   <div className="space-y-1">
-                    <label htmlFor="deadline-time-input" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="deadline-time-input" className="block text-sm font-bold text-[#182E2A]">
                       الوقت (اختياري)
                     </label>
                     <input
@@ -2444,10 +3562,10 @@ export function DeadlinesView({
                       dir="ltr"
                       value={dueTime}
                       onChange={(e) => setDueTime(e.target.value)}
-                      disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={isDraftFieldsDisabled}
                       aria-invalid={Boolean(draftFieldErrors.dueTime)}
                       aria-describedby={draftFieldErrors.dueTime ? 'deadline-time-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     />
                     {draftFieldErrors.dueTime && (
                       <p id="deadline-time-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -2458,7 +3576,7 @@ export function DeadlinesView({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="deadline-source-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-source-input" className="block text-sm font-bold text-[#182E2A]">
                     مصدر الموعد القانوني (مطلوب للاعتماد)
                   </label>
                   <input
@@ -2468,11 +3586,11 @@ export function DeadlinesView({
                     type="text"
                     value={source}
                     onChange={(e) => setSource(e.target.value)}
-                    disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                    disabled={isDraftFieldsDisabled}
                     aria-invalid={Boolean(draftFieldErrors.source)}
                     aria-describedby={draftFieldErrors.source ? 'deadline-source-error' : undefined}
                     placeholder="مثال: إعلان الحكم الصادر بجلسة ... / مادة 227 مرافعات"
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   />
                   {draftFieldErrors.source && (
                     <p id="deadline-source-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -2483,7 +3601,7 @@ export function DeadlinesView({
 
                 {canReadDocuments && (
                   <div className="space-y-1">
-                    <label htmlFor="deadline-source-document-select" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="deadline-source-document-select" className="block text-sm font-bold text-[#182E2A]">
                       المستند المصدري المرتبط (اختياري)
                     </label>
                     <select
@@ -2491,7 +3609,7 @@ export function DeadlinesView({
                       data-testid="deadline-source-document-select"
                       value={sourceDocumentId}
                       onChange={(e) => setSourceDocumentId(e.target.value)}
-                      disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={isDraftFieldsDisabled}
                       aria-invalid={Boolean(draftFieldErrors.sourceDocumentId)}
                       aria-describedby={
                         draftFieldErrors.sourceDocumentId
@@ -2500,7 +3618,7 @@ export function DeadlinesView({
                           ? 'deadline-source-docs-error'
                           : undefined
                       }
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     >
                       <option value="">بدون مستند مصدري مرتبط (اختياري)</option>
                       {availableSourceDocs.map((doc) => {
@@ -2523,7 +3641,7 @@ export function DeadlinesView({
                       </p>
                     )}
                     {isLoadingMatterDocs && (
-                      <p role="status" aria-live="polite" className="text-xs text-[#4D606A]">
+                      <p role="status" aria-live="polite" className="text-xs text-[#586B65]">
                         جارٍ تحميل مستندات الملف الجاهزة...
                       </p>
                     )}
@@ -2532,7 +3650,7 @@ export function DeadlinesView({
                         id="deadline-source-docs-error"
                         role="alert"
                         data-testid="deadline-source-docs-error"
-                        className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
+                        className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[9px] border border-red-200 bg-red-50 px-3 py-2 text-xs text-[#A4262C]"
                       >
                         <span>{docsLoadError}</span>
                         <button
@@ -2547,7 +3665,7 @@ export function DeadlinesView({
                             });
                             setDocsFetchNonce((n) => n + 1);
                           }}
-                          className="px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-semibold rounded-[6px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                          className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-semibold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
                           إعادة المحاولة
                         </button>
@@ -2557,7 +3675,7 @@ export function DeadlinesView({
                 )}
 
                 <div className="space-y-1">
-                  <label htmlFor="deadline-basis-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-basis-input" className="block text-sm font-bold text-[#182E2A]">
                     سند الاحتساب وملاحظات المراجعة (مطلوب للاعتماد)
                   </label>
                   <textarea
@@ -2567,11 +3685,11 @@ export function DeadlinesView({
                     rows={3}
                     value={basisNotes}
                     onChange={(e) => setBasisNotes(e.target.value)}
-                    disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                    disabled={isDraftFieldsDisabled}
                     aria-invalid={Boolean(draftFieldErrors.basisNotes)}
                     aria-describedby={draftFieldErrors.basisNotes ? 'deadline-basis-error' : undefined}
                     placeholder="مثال: 40 يوماً من تاريخ صدور الحكم الحضوري مضافاً إليها مسافة..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   />
                   {draftFieldErrors.basisNotes && (
                     <p id="deadline-basis-error" className="text-xs text-[#A4262C] font-medium mt-1">
@@ -2580,7 +3698,7 @@ export function DeadlinesView({
                   )}
                 </div>
 
-                <div className="p-3 bg-sky-50 border border-sky-200 rounded-[6px]">
+                <div className="p-3 bg-sky-50 border border-sky-200 rounded-[9px]">
                   <label className="flex items-center gap-3 cursor-pointer min-h-[44px]">
                     <input
                       ref={reviewCheckboxRef}
@@ -2588,12 +3706,12 @@ export function DeadlinesView({
                       data-testid="deadline-review-checkbox"
                       checked={lawyerReviewed}
                       onChange={(e) => setLawyerReviewed(e.target.checked)}
-                      disabled={isSubmittingDraftModal || isFrozenDraftRetry}
+                      disabled={isDraftFieldsDisabled}
                       aria-invalid={Boolean(draftFieldErrors.confirmationAccepted)}
                       aria-describedby={draftFieldErrors.confirmationAccepted ? 'deadline-review-error' : undefined}
-                      className="w-5 h-5 text-[#14566B] rounded border-[#7B909B] focus:ring-[#14566B]"
+                      className="w-5 h-5 text-[#15594B] rounded border-[#7B909B] focus:ring-[#15594B]"
                     />
-                    <span className="text-sm font-bold text-[#172A35]">
+                    <span className="text-sm font-bold text-[#182E2A]">
                       راجعت الموعد واعتمدته يدوياً بعد التحقق من أوراق الدعوى
                     </span>
                   </label>
@@ -2610,7 +3728,7 @@ export function DeadlinesView({
                     (frozenDraftKind === 'createDraft' || frozenDraftKind === 'updateDraft');
                   const isFrozenConfirmOp = isFrozenDraftRetry && !isFrozenDraftSaveOp;
                   return (
-                    <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8EEF1]">
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-3 border-t border-[#E8F2ED]">
                       {isFrozenDraftRetry && !isSubmittingDraftModal && (
                         <button
                           type="button"
@@ -2624,7 +3742,7 @@ export function DeadlinesView({
                             setDraftFieldErrors({});
                           }}
                           data-testid="deadline-draft-start-new-button"
-                          className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                          className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
                           بدء طلب جديد
                         </button>
@@ -2633,7 +3751,7 @@ export function DeadlinesView({
                         type="button"
                         onClick={closeDraftModal}
                         disabled={isSubmittingDraftModal}
-                        className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                       >
                         إلغاء
                       </button>
@@ -2642,9 +3760,9 @@ export function DeadlinesView({
                           type="button"
                           data-testid="save-deadline-draft-button"
                           data-modal-retry={isFrozenDraftSaveOp ? 'true' : undefined}
-                          disabled={isSubmittingDraftModal}
+                          disabled={isSubmittingDraftModal || hasStaleReviewConflict}
                           onClick={handleSaveDraft}
-                          className="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-[#7A4A00] text-sm font-bold rounded-[6px] border border-amber-300 min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                          className="px-4 py-2 bg-amber-100 hover:bg-amber-200 text-[#805C24] text-sm font-bold rounded-[9px] border border-amber-300 min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
                           {isSubmittingDraftModal
                             ? 'جارٍ الحفظ...'
@@ -2658,9 +3776,9 @@ export function DeadlinesView({
                           type="button"
                           data-testid="confirm-deadline-button"
                           data-modal-retry={isFrozenConfirmOp ? 'true' : undefined}
-                          disabled={isSubmittingDraftModal}
+                          disabled={isSubmittingDraftModal || hasStaleReviewConflict}
                           onClick={handleConfirmDeadline}
-                          className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                          className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                         >
                           {isSubmittingDraftModal
                             ? 'جارٍ الاعتماد...'
@@ -2684,10 +3802,10 @@ export function DeadlinesView({
           hasPending={isFrozenDateRetry}
           ariaLabelledBy="change-deadline-date-title"
           initialFocusRef={changeDateInputRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-md p-6 space-y-4 text-right"
         >
-              <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <AccessibleDialogTitle id="change-deadline-date-title" className="text-lg font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+                <AccessibleDialogTitle id="change-deadline-date-title" className="text-lg font-bold text-[#182E2A]">
                   تعديل تاريخ الموعد القانوني
                 </AccessibleDialogTitle>
                 <AccessibleDialogDescription className="sr-only">
@@ -2698,26 +3816,26 @@ export function DeadlinesView({
                   onClick={closeChangeDateModal}
                   disabled={isSubmittingDateChange}
                   aria-label="إغلاق النافذة"
-                  className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="p-2 text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
               {changeDateTarget.status === 'CONFIRMED' && (
-                <div className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00]">
+                <div className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24]">
                   تغيير تاريخ الموعد المؤكد سيعيده تلقائياً إلى <strong>«مسودة تحتاج مراجعة»</strong> ويلغي الاعتماد والتذكيرات السابقة لحين إعادة الاعتماد.
                 </div>
               )}
 
               {dateChangeSessionExpired && (
-                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2">
                   <p className="font-bold">انتهت صلاحية الجلسة أو يلزم التحقق</p>
                   <a
                     href="/login"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="inline-flex items-center px-4 py-2 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
@@ -2728,7 +3846,7 @@ export function DeadlinesView({
                 <div
                   role="alert"
                   data-testid="deadline-conflict-banner"
-                  className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] flex flex-col gap-2"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] flex flex-col gap-2"
                 >
                   <span>{dateChangeConflict}</span>
                   <button
@@ -2737,7 +3855,7 @@ export function DeadlinesView({
                       closeChangeDateModal();
                       void refreshDeadlines();
                     }}
-                    className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-3 py-2 bg-[#15594B] text-white font-bold rounded-[9px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     تحديث البيانات
                   </button>
@@ -2749,7 +3867,7 @@ export function DeadlinesView({
                   id="deadline-date-change-error"
                   role="alert"
                   data-testid="deadline-form-error"
-                  className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] font-semibold"
+                  className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-sm text-[#A4262C] font-semibold"
                 >
                   {dateChangeError}
                 </div>
@@ -2758,7 +3876,7 @@ export function DeadlinesView({
               <form onSubmit={handleSubmitDateChange} noValidate className="space-y-4">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label htmlFor="change-dl-date" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="change-dl-date" className="block text-sm font-bold text-[#182E2A]">
                       التاريخ الجديد
                     </label>
                     <input
@@ -2772,11 +3890,11 @@ export function DeadlinesView({
                       disabled={isSubmittingDateChange || isFrozenDateRetry}
                       aria-invalid={dateChangeErrorField === 'dueDate'}
                       aria-describedby={dateChangeErrorField === 'dueDate' ? 'deadline-date-change-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     />
                   </div>
                   <div className="space-y-1">
-                    <label htmlFor="change-dl-time" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="change-dl-time" className="block text-sm font-bold text-[#182E2A]">
                       الوقت (اختياري)
                     </label>
                     <input
@@ -2789,13 +3907,13 @@ export function DeadlinesView({
                       disabled={isSubmittingDateChange || isFrozenDateRetry}
                       aria-invalid={dateChangeErrorField === 'dueTime'}
                       aria-describedby={dateChangeErrorField === 'dueTime' ? 'deadline-date-change-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     />
                   </div>
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="deadline-date-change-reason-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-date-change-reason-input" className="block text-sm font-bold text-[#182E2A]">
                     سبب تعديل التاريخ {changeDateTarget.status === 'CONFIRMED' && <span className="text-[#A4262C]">*</span>}
                   </label>
                   <textarea
@@ -2809,7 +3927,7 @@ export function DeadlinesView({
                     aria-invalid={dateChangeErrorField === 'reason'}
                     aria-describedby={dateChangeErrorField === 'reason' ? 'deadline-date-change-error' : undefined}
                     placeholder="اكتب سبب تعديل التاريخ..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   />
                 </div>
 
@@ -2826,7 +3944,7 @@ export function DeadlinesView({
                         setDateChangeErrorField(null);
                       }}
                       data-testid="deadline-date-start-new-button"
-                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     >
                       بدء طلب جديد
                     </button>
@@ -2835,7 +3953,7 @@ export function DeadlinesView({
                     type="button"
                     onClick={closeChangeDateModal}
                     disabled={isSubmittingDateChange}
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-4 py-2 bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     إلغاء
                   </button>
@@ -2843,7 +3961,7 @@ export function DeadlinesView({
                     type="submit"
                     data-testid="save-deadline-date-change-button"
                     disabled={isSubmittingDateChange}
-                    className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                    className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                   >
                     {isSubmittingDateChange
                       ? 'جارٍ الحفظ...'
@@ -2865,10 +3983,10 @@ export function DeadlinesView({
           hasPending={isFrozenCompleteRetry}
           ariaLabelledBy="complete-deadline-title"
           initialFocusRef={completionNotesInputRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-md p-6 space-y-4 text-right"
         >
-              <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <AccessibleDialogTitle id="complete-deadline-title" className="text-lg font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+                <AccessibleDialogTitle id="complete-deadline-title" className="text-lg font-bold text-[#182E2A]">
                   <span aria-hidden="true">✓</span> تسجيل تمام تنفيذ الموعد القانوني
                 </AccessibleDialogTitle>
                 <AccessibleDialogDescription className="sr-only">
@@ -2879,24 +3997,24 @@ export function DeadlinesView({
                   onClick={closeCompleteModal}
                   disabled={isSubmittingComplete}
                   aria-label="إغلاق النافذة"
-                  className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="p-2 text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
-              <p className="text-sm text-[#4D606A]">
-                الموعد: <strong className="text-[#172A35]">{completeTarget.title}</strong>
+              <p className="text-sm text-[#586B65]">
+                الموعد: <strong className="text-[#182E2A]">{completeTarget.title}</strong>
               </p>
 
               {completeSessionExpired && (
-                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2">
                   <p className="font-bold">انتهت صلاحية الجلسة أو يلزم التحقق</p>
                   <a
                     href="/login"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="inline-flex items-center px-4 py-2 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
@@ -2907,7 +4025,7 @@ export function DeadlinesView({
                 <div
                   role="alert"
                   data-testid="deadline-conflict-banner"
-                  className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] flex flex-col gap-2"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] flex flex-col gap-2"
                 >
                   <span>{completeConflict}</span>
                   <button
@@ -2916,7 +4034,7 @@ export function DeadlinesView({
                       closeCompleteModal();
                       void refreshDeadlines();
                     }}
-                    className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-3 py-2 bg-[#15594B] text-white font-bold rounded-[9px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     تحديث البيانات
                   </button>
@@ -2928,7 +4046,7 @@ export function DeadlinesView({
                   id="deadline-completion-error"
                   role="alert"
                   data-testid="deadline-completion-error"
-                  className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] font-semibold"
+                  className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-sm text-[#A4262C] font-semibold"
                 >
                   {completeError}
                 </div>
@@ -2936,7 +4054,7 @@ export function DeadlinesView({
 
               <form onSubmit={handleSubmitComplete} noValidate className="space-y-4">
                 <div className="space-y-1">
-                  <label htmlFor="deadline-completion-date-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-completion-date-input" className="block text-sm font-bold text-[#182E2A]">
                     تاريخ التنفيذ الفعلي <span className="text-[#A4262C]">*</span>
                   </label>
                   <input
@@ -2950,12 +4068,12 @@ export function DeadlinesView({
                     disabled={isSubmittingComplete || isFrozenCompleteRetry}
                     aria-invalid={completeErrorField === 'completionDate'}
                     aria-describedby={completeErrorField === 'completionDate' ? 'deadline-completion-error' : undefined}
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   />
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="deadline-completion-notes-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-completion-notes-input" className="block text-sm font-bold text-[#182E2A]">
                     وصف ما تم تنفيذه <span className="text-[#A4262C]">*</span>
                   </label>
                   <textarea
@@ -2969,7 +4087,7 @@ export function DeadlinesView({
                     aria-invalid={completeErrorField === 'completionNotes'}
                     aria-describedby={completeErrorField === 'completionNotes' ? 'deadline-completion-error' : undefined}
                     placeholder="مثال: تم إيداع صحيفة الاستئناف بقلم المحكمة برقم ..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   />
                 </div>
 
@@ -2986,7 +4104,7 @@ export function DeadlinesView({
                         setCompleteErrorField(null);
                       }}
                       data-testid="deadline-complete-start-new-button"
-                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     >
                       بدء طلب جديد
                     </button>
@@ -2995,7 +4113,7 @@ export function DeadlinesView({
                     type="button"
                     onClick={closeCompleteModal}
                     disabled={isSubmittingComplete}
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-4 py-2 bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     إلغاء
                   </button>
@@ -3003,7 +4121,7 @@ export function DeadlinesView({
                     type="submit"
                     data-testid="deadline-completion-submit-button"
                     disabled={isSubmittingComplete}
-                    className="px-5 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#176449] focus-visible:ring-offset-2"
+                    className="px-5 py-2 bg-[#206452] hover:bg-[#114D38] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#206452] focus-visible:ring-offset-2"
                   >
                     {isSubmittingComplete
                       ? 'جارٍ الحفظ...'
@@ -3025,10 +4143,10 @@ export function DeadlinesView({
           hasPending={Boolean(frozenCancelRequest)}
           ariaLabelledBy="cancel-deadline-title"
           initialFocusRef={cancelReasonInputRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-md p-6 space-y-4 text-right"
         >
-              <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <AccessibleDialogTitle id="cancel-deadline-title" className="text-lg font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+                <AccessibleDialogTitle id="cancel-deadline-title" className="text-lg font-bold text-[#182E2A]">
                   إلغاء الموعد القانوني
                 </AccessibleDialogTitle>
                 <AccessibleDialogDescription className="sr-only">
@@ -3039,24 +4157,24 @@ export function DeadlinesView({
                   onClick={closeCancelModal}
                   disabled={isSubmittingCancel}
                   aria-label="إغلاق النافذة"
-                  className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="p-2 text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
-              <p className="text-sm text-[#4D606A]">
-                إلغاء الموعد: <strong className="text-[#172A35]">{cancelTarget.title}</strong>
+              <p className="text-sm text-[#586B65]">
+                إلغاء الموعد: <strong className="text-[#182E2A]">{cancelTarget.title}</strong>
               </p>
 
               {cancelSessionExpired && (
-                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2">
                   <p className="font-bold">انتهت صلاحية الجلسة أو يلزم التحقق</p>
                   <a
                     href="/login"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="inline-flex items-center px-4 py-2 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
@@ -3067,7 +4185,7 @@ export function DeadlinesView({
                 <div
                   role="alert"
                   data-testid="deadline-conflict-banner"
-                  className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] flex flex-col gap-2"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] flex flex-col gap-2"
                 >
                   <span>{cancelConflict}</span>
                   <button
@@ -3076,7 +4194,7 @@ export function DeadlinesView({
                       closeCancelModal();
                       void refreshDeadlines();
                     }}
-                    className="px-3 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-3 py-2 bg-[#15594B] text-white font-bold rounded-[9px] min-h-[44px] self-start focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     تحديث البيانات
                   </button>
@@ -3084,14 +4202,14 @@ export function DeadlinesView({
               )}
 
               {cancelError && (
-                <div id="deadline-cancel-error" role="alert" data-testid="deadline-form-error" className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C]">
+                <div id="deadline-cancel-error" role="alert" data-testid="deadline-form-error" className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-sm text-[#A4262C]">
                   {cancelError}
                 </div>
               )}
 
               <form onSubmit={handleConfirmCancelDeadline} noValidate className="space-y-4">
                 <div className="space-y-1">
-                  <label htmlFor="deadline-cancel-reason-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="deadline-cancel-reason-input" className="block text-sm font-bold text-[#182E2A]">
                     سبب الإلغاء <span className="text-[#A4262C]">*</span>
                   </label>
                   <textarea
@@ -3105,7 +4223,7 @@ export function DeadlinesView({
                     aria-invalid={Boolean(cancelError)}
                     aria-describedby={cancelError ? 'deadline-cancel-error' : undefined}
                     placeholder="اكتب سبب إلغاء الموعد القانوني..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   />
                 </div>
 
@@ -3120,7 +4238,7 @@ export function DeadlinesView({
                         setCancelConflict(null);
                       }}
                       data-testid="deadline-cancel-start-new-button"
-                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     >
                       بدء طلب جديد
                     </button>
@@ -3129,7 +4247,7 @@ export function DeadlinesView({
                     type="button"
                     onClick={closeCancelModal}
                     disabled={isSubmittingCancel}
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-4 py-2 bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     رجوع
                   </button>
@@ -3137,7 +4255,7 @@ export function DeadlinesView({
                     type="submit"
                     data-testid="confirm-cancel-deadline-button"
                     disabled={isSubmittingCancel}
-                    className="px-5 py-2 bg-[#A4262C] hover:bg-[#881D22] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] focus-visible:ring-offset-2"
+                    className="px-5 py-2 bg-[#A4262C] hover:bg-[#881D22] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] focus-visible:ring-offset-2"
                   >
                     {isSubmittingCancel
                       ? 'جارٍ الإلغاء...'

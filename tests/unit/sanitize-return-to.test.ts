@@ -1,5 +1,5 @@
 ﻿import { describe, it, expect } from 'vitest';
-import { sanitizeReturnTo } from '../../src/lib/sanitize-return-to';
+import { sanitizeContextualReturnTo, sanitizeReturnTo } from '../../src/lib/sanitize-return-to';
 
 describe('sanitizeReturnTo (C21 / R04-06)', () => {
   const VALID_UUID_1 = '3fa85f64-5717-4562-b3fc-2c963f66afa6';
@@ -245,6 +245,87 @@ describe('sanitizeReturnTo (C21 / R04-06)', () => {
       expect(sanitizeReturnTo('/imports')).toBe('/imports');
       expect(sanitizeReturnTo('/reports/extra')).toBe('/');
       expect(sanitizeReturnTo('/imports/extra')).toBe('/');
+    });
+  });
+
+  describe('Custom fallback parameter', () => {
+    it('returns safe custom fallback when raw is empty, hostile, or non-allowlisted', () => {
+      expect(sanitizeReturnTo(null, '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('', '/matters')).toBe('/matters');
+      expect(sanitizeReturnTo('https://evil.com', '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('//evil.com/phish', '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('/\\evil.com', '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('/matters\r\nX-Injected: 1', '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('javascript:alert(1)', '/parties')).toBe('/parties');
+      expect(sanitizeReturnTo('/admin', '/parties')).toBe('/parties');
+    });
+
+    it('preserves valid allowlisted returnTo when custom fallback is supplied', () => {
+      expect(sanitizeReturnTo('/matters', '/parties')).toBe('/matters');
+      expect(sanitizeReturnTo(`/parties/${VALID_UUID_1}`, '/matters')).toBe(`/parties/${VALID_UUID_1}`);
+    });
+
+    it('neutralizes hostile custom fallback values back to "/"', () => {
+      expect(sanitizeReturnTo(null, '//evil.com')).toBe('/');
+      expect(sanitizeReturnTo(null, '/agenda//evil')).toBe('/');
+      expect(sanitizeReturnTo(null, 'https://evil.com')).toBe('/');
+      expect(sanitizeReturnTo(null, '/\\evil.com')).toBe('/');
+      expect(sanitizeReturnTo(null, 'javascript:alert(1)')).toBe('/');
+      expect(sanitizeReturnTo(null, '/parties\n')).toBe('/');
+    });
+  });
+
+  describe('sanitizeContextualReturnTo (D2-R2-R03a)', () => {
+    it('allows valid /matters/<uuid> and allowed tab query parameter', () => {
+      expect(sanitizeContextualReturnTo(`/matters/${VALID_UUID_1}`, '/tasks', VALID_UUID_1)).toBe(
+        `/matters/${VALID_UUID_1}`
+      );
+      expect(
+        sanitizeContextualReturnTo(`/matters/${VALID_UUID_1}?tab=tasksDeadlines`, '/tasks', VALID_UUID_1)
+      ).toBe(`/matters/${VALID_UUID_1}?tab=tasksDeadlines`);
+      expect(
+        sanitizeContextualReturnTo(
+          `/matters/${VALID_UUID_1}?tab=hearings&extra=drop`,
+          '/deadlines',
+          VALID_UUID_1
+        )
+      ).toBe(`/matters/${VALID_UUID_1}?tab=hearings`);
+    });
+
+    it('rejects self-referential /tasks or /deadlines return targets', () => {
+      expect(sanitizeContextualReturnTo('/tasks', '/tasks')).toBeUndefined();
+      expect(sanitizeContextualReturnTo('/tasks?filter=ACTIVE', '/tasks')).toBeUndefined();
+      expect(sanitizeContextualReturnTo('/deadlines', '/deadlines')).toBeUndefined();
+      expect(sanitizeContextualReturnTo('/deadlines?tab=DRAFT', '/deadlines')).toBeUndefined();
+    });
+
+    it('rejects mismatched matter UUID when expectedMatterId is provided', () => {
+      expect(
+        sanitizeContextualReturnTo(`/matters/${VALID_UUID_2}?tab=tasksDeadlines`, '/tasks', VALID_UUID_1)
+      ).toBeUndefined();
+      expect(
+        sanitizeContextualReturnTo(`/matters/${VALID_UUID_2}`, '/deadlines', VALID_UUID_1)
+      ).toBeUndefined();
+    });
+
+    it('rejects external, protocol-relative, backslash, and scheme vectors', () => {
+      expect(sanitizeContextualReturnTo('https://evil.com', '/tasks')).toBeUndefined();
+      expect(sanitizeContextualReturnTo('//evil.com/path', '/tasks')).toBeUndefined();
+      expect(sanitizeContextualReturnTo('/\\evil.com', '/deadlines')).toBeUndefined();
+      expect(sanitizeContextualReturnTo('javascript:alert(1)', '/tasks')).toBeUndefined();
+      expect(sanitizeContextualReturnTo('data:text/html,<svg>', '/deadlines')).toBeUndefined();
+    });
+
+    it('preserves selectedDate query parameter on /agenda', () => {
+      expect(
+        sanitizeReturnTo('/agenda?view=month&anchorDate=2026-05-01&selectedDate=2026-05-17', '/agenda')
+      ).toBe('/agenda?view=month&anchorDate=2026-05-01&selectedDate=2026-05-17');
+      expect(
+        sanitizeContextualReturnTo(
+          '/agenda?view=month&anchorDate=2026-05-01&selectedDate=2026-05-17',
+          '/tasks'
+        )
+      ).toBe('/agenda?view=month&anchorDate=2026-05-01&selectedDate=2026-05-17');
     });
   });
 });

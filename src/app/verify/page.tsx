@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { twoFactor } from '@/lib/auth-client';
 import { normalizeOtpDigits, parseAndValidateOtp } from '@/modules/identity/otp-input';
 import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
+import { DiwanMark } from '@/components/diwan-artwork';
 
 function formatVerifyError(error: { status?: number; code?: string }, fallback: string): string {
   if (error.code === 'TOO_MANY_ATTEMPTS_REQUEST_NEW_CODE') {
@@ -157,24 +158,30 @@ function VerifyForm() {
   };
 
   return (
-    <main className="min-h-screen bg-[#F4F6F7] flex items-center justify-center p-4" dir="rtl" lang="ar-EG">
-      <div className="w-full max-w-md bg-white rounded-lg shadow-sm border border-[#D5DFE3] p-6 sm:p-8">
-        <div className="text-center mb-6">
-          <h1 className="text-2xl font-bold text-[#172A35]">التحقق الثنائي</h1>
-          <p className="text-sm text-[#4D606A] mt-1">تأكيد الهوية عبر خطوة أمان إضافية</p>
+    <main className="min-h-screen bg-[#F7F8F5] flex items-center justify-center p-4" dir="rtl" lang="ar-EG">
+      <div className="w-full max-w-md bg-white rounded-[15px] shadow-xs border border-[#E1E5DF] p-6 sm:p-8">
+        <div className="text-center mb-6 space-y-2">
+          <div
+            className="w-12 h-12 mx-auto rounded-[9px] bg-[#102F2B] flex items-center justify-center select-none"
+            aria-hidden="true"
+          >
+            <DiwanMark className="w-7 h-7 text-[#EACA88]" />
+          </div>
+          <h1 className="text-2xl font-bold text-[#182E2A]">التحقق الثنائي</h1>
+          <p className="text-sm text-[#586B65]">تأكيد الهوية عبر خطوة أمان إضافية</p>
         </div>
 
         {error && (
           <div
             id="verify-error-alert"
             role="alert"
-            className="mb-4 p-3 bg-red-50 border border-red-200 text-[#A4262C] text-sm rounded flex items-center gap-2"
+            className="mb-4 p-3 bg-[#FFF4F4] border border-[#A4262C]/30 text-[#A4262C] text-sm rounded-[9px] flex items-center gap-2"
           >
             <span>{error}</span>
           </div>
         )}
 
-        <div className="flex border-b border-[#D5DFE3] mb-5" role="tablist" aria-label="طريقة التحقق">
+        <div className="flex border-b border-[#E1E5DF] mb-5" role="tablist" aria-label="طريقة التحقق">
           <button
             ref={totpTabRef}
             id="verify-tab-totp"
@@ -190,8 +197,8 @@ function VerifyForm() {
             onKeyDown={handleMethodTabKeyDown}
             className={`flex-1 py-2 text-sm font-medium border-b-2 text-center transition-colors min-h-[44px] ${
               method === 'totp'
-                ? 'border-[#14566B] text-[#14566B]'
-                : 'border-transparent text-[#4D606A] hover:text-[#172A35]'
+                ? 'border-[#15594B] text-[#15594B]'
+                : 'border-transparent text-[#586B65] hover:text-[#182E2A]'
             }`}
           >
             رمز تطبيق المصادقة (<bdi dir="ltr">TOTP</bdi>)
@@ -211,8 +218,8 @@ function VerifyForm() {
             onKeyDown={handleMethodTabKeyDown}
             className={`flex-1 py-2 text-sm font-medium border-b-2 text-center transition-colors min-h-[44px] ${
               method === 'backup'
-                ? 'border-[#14566B] text-[#14566B]'
-                : 'border-transparent text-[#4D606A] hover:text-[#172A35]'
+                ? 'border-[#15594B] text-[#15594B]'
+                : 'border-transparent text-[#586B65] hover:text-[#182E2A]'
             }`}
           >
             رمز استرداد للطوارئ
@@ -222,7 +229,7 @@ function VerifyForm() {
         <form onSubmit={handleSubmit} noValidate className="space-y-4">
           {method === 'totp' ? (
             <div id="verify-panel-totp" role="tabpanel" aria-labelledby="verify-tab-totp">
-              <label htmlFor="totpCode" className="block text-sm font-medium text-[#172A35] mb-1">
+              <label htmlFor="totpCode" className="block text-sm font-medium text-[#182E2A] mb-1">
                 رمز التحقق المكوّن من 6 أرقام
               </label>
               <input
@@ -240,10 +247,10 @@ function VerifyForm() {
                 }}
                 aria-invalid={Boolean(error)}
                 aria-describedby={error ? 'verify-error-alert' : undefined}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] text-center tracking-widest text-xl font-mono bg-white focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#74877E] rounded-[9px] text-[#182E2A] text-center tracking-widest text-xl font-mono bg-white focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent min-h-[44px]"
                 placeholder="123456"
               />
-              <div className="flex justify-between items-center text-xs text-[#4D606A] mt-1.5">
+              <div className="flex justify-between items-center text-xs text-[#586B65] mt-1.5">
                 <span>أدخل الرمز من تطبيق المصادقة (يدعم الأرقام العربية والإنجليزية).</span>
                 {totpCode.length > 0 && (() => {
                   const normalizedTotp = normalizeOtpDigits(totpCode).trim();
@@ -251,7 +258,7 @@ function VerifyForm() {
                   const hasInvalidChars = /[^\d\s-]/.test(normalizedTotp);
                   return (
                     <span
-                      className={`font-mono font-medium ${hasInvalidChars ? 'text-[#A4262C]' : 'text-[#14566B]'}`}
+                      className={`font-mono font-medium ${hasInvalidChars ? 'text-[#A4262C]' : 'text-[#15594B]'}`}
                       dir="ltr"
                     >
                       <bdi dir="ltr">{hasInvalidChars ? `${digitCount}/6 (!)` : `${digitCount}/6`}</bdi>
@@ -262,7 +269,7 @@ function VerifyForm() {
             </div>
           ) : (
             <div id="verify-panel-backup" role="tabpanel" aria-labelledby="verify-tab-backup">
-              <label htmlFor="backupCode" className="block text-sm font-medium text-[#172A35] mb-1">
+              <label htmlFor="backupCode" className="block text-sm font-medium text-[#182E2A] mb-1">
                 رمز الاسترداد المطبوع
               </label>
               <input
@@ -282,10 +289,10 @@ function VerifyForm() {
                 }}
                 aria-invalid={Boolean(error)}
                 aria-describedby={error ? 'verify-error-alert' : undefined}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded text-[#172A35] text-center font-mono text-base bg-white focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#74877E] rounded-[9px] text-[#182E2A] text-center font-mono text-base bg-white focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent min-h-[44px]"
                 placeholder="xxxxx-xxxxx"
               />
-              <p className="text-xs text-[#4D606A] mt-1.5">
+              <p className="text-xs text-[#586B65] mt-1.5">
                 تنبيه: رموز الاسترداد صالحة للاستخدام مرة واحدة فقط للطوارئ.
               </p>
             </div>
@@ -294,7 +301,7 @@ function VerifyForm() {
           <button
             type="submit"
             disabled={isLoading}
-            className="w-full py-2.5 px-4 bg-[#14566B] hover:bg-[#0f4354] disabled:opacity-50 text-white font-medium rounded transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px]"
+            className="w-full py-2.5 px-4 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white font-semibold rounded-[9px] transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 min-h-[44px]"
           >
             {isLoading ? 'جارٍ التحقق...' : 'تأكيد ومتابعة'}
           </button>
@@ -306,7 +313,7 @@ function VerifyForm() {
             onClick={() =>
               router.push(returnTo !== '/' ? `/login?returnTo=${encodeURIComponent(returnTo)}` : '/login')
             }
-            className="text-xs text-[#14566B] hover:underline min-h-[44px] inline-flex items-center justify-center p-2"
+            className="text-xs text-[#15594B] hover:underline min-h-[44px] inline-flex items-center justify-center p-2"
           >
             العودة إلى شاشة تسجيل الدخول
           </button>

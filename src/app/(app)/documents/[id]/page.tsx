@@ -27,7 +27,7 @@ function renderForbidden() {
     <div
       role="alert"
       data-testid="document-detail-forbidden"
-      className="max-w-4xl mx-auto p-6 bg-white rounded-[6px] border border-red-200 text-[#A4262C]"
+      className="max-w-4xl mx-auto p-6 bg-white rounded-[9px] border border-red-200 text-[#A4262C]"
     >
       <h1 className="text-xl font-bold mb-2">وصول مرفوض</h1>
       <p>لا تمتلك الصلاحيات الكافية لاستعراض هذا المستند.</p>
@@ -68,7 +68,7 @@ export default async function DocumentDetailPage({ params }: DocumentDetailPageP
             action={
               <Link
                 href="/documents"
-                className="inline-flex items-center justify-center px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-medium rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                className="inline-flex items-center justify-center px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-medium rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
               >
                 العودة إلى أرشيف المستندات
               </Link>

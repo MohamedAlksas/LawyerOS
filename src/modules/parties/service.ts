@@ -3,7 +3,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { getEnv } from '@/lib/env';
 import { Actor } from '@/modules/identity/types';
 import { assertAuthorized, authorize } from '@/modules/identity/authorize';
-import { normalizeArabicText, normalizePhone } from '@/lib/normalization';
+import { normalizeArabicDigits, normalizeArabicText, normalizePhone } from '@/lib/normalization';
 import { MAX_SEARCH_PAGE } from '@/lib/search-params';
 import { assertLinkableDocument } from '@/modules/documents/document-service';
 import {
@@ -660,10 +660,29 @@ export async function searchParties(
     where.kind = params.kind;
   }
 
+  const matterArchiveFilter: Prisma.MatterWhereInput = params.includeArchived
+    ? {}
+    : { archivedAt: null };
+  const proceedingArchiveFilter: Prisma.ProceedingWhereInput = params.includeArchived
+    ? {}
+    : { archivedAt: null };
+
+  const roleFilter: Prisma.MatterPartyWhereInput = params.role ? { role: params.role } : {};
+
+  if (params.role) {
+    where.matterParties = {
+      some: {
+        ...roleFilter,
+        ...(!params.includeArchived ? { matter: { archivedAt: null } } : {}),
+      },
+    };
+  }
+
   const rawQuery = params.query?.trim();
   if (rawQuery) {
     const textNorm = normalizeArabicText(rawQuery);
     const phoneNorm = normalizePhone(rawQuery);
+    const digitQuery = normalizeArabicDigits(rawQuery).trim();
 
     const orClauses: Prisma.PartyWhereInput[] = [];
     if (textNorm) {
@@ -691,6 +710,68 @@ export async function searchParties(
           orClauses.push({ id: { in: additionalMatches.map((m) => m.id) } });
         }
       }
+    }
+
+    if (digitQuery) {
+      orClauses.push({
+        matterParties: {
+          some: {
+            ...roleFilter,
+            matter: {
+              ...matterArchiveFilter,
+              fileCode: { contains: digitQuery, mode: 'insensitive' },
+            },
+          },
+        },
+      });
+
+      const proceedingOrClauses: Prisma.ProceedingWhereInput[] = [
+        { numberText: { contains: digitQuery, mode: 'insensitive' } },
+        { numberNormalized: { contains: digitQuery, mode: 'insensitive' } },
+      ];
+      if (rawQuery !== digitQuery) {
+        proceedingOrClauses.push({ numberText: { contains: rawQuery, mode: 'insensitive' } });
+      }
+      const slashIndex = digitQuery.indexOf('/');
+      if (slashIndex > 0 && slashIndex < digitQuery.length - 1) {
+        const numPart = digitQuery.slice(0, slashIndex).trim();
+        const yearPart = digitQuery.slice(slashIndex + 1).trim();
+        if (numPart && yearPart && !yearPart.includes('/')) {
+          proceedingOrClauses.push({
+            AND: [
+              {
+                OR: [
+                  { numberText: { contains: numPart, mode: 'insensitive' } },
+                  { numberNormalized: { contains: numPart, mode: 'insensitive' } },
+                ],
+              },
+              {
+                OR: [
+                  { yearLabel: { contains: yearPart, mode: 'insensitive' } },
+                  { yearNormalized: { contains: yearPart, mode: 'insensitive' } },
+                ],
+              },
+            ],
+          });
+        }
+      }
+
+      orClauses.push({
+        matterParties: {
+          some: {
+            ...roleFilter,
+            matter: {
+              ...matterArchiveFilter,
+              proceedings: {
+                some: {
+                  ...proceedingArchiveFilter,
+                  OR: proceedingOrClauses,
+                },
+              },
+            },
+          },
+        },
+      });
     }
 
     if (orClauses.length > 0) {
@@ -726,20 +807,30 @@ export async function searchParties(
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         select: { identificationType: true, ciphertext: true, lastFour: true },
       },
+      matterParties: {
+        where: !params.includeArchived ? { matter: { archivedAt: null } } : undefined,
+        select: { role: true },
+      },
     },
   });
 
   return {
-    parties: records.map(({ id, kind, name, primaryPhone, createdAt, identities: [identity] }) => ({
-      id,
-      kind,
-      name,
-      primaryPhone,
-      createdAt: createdAt.toISOString(),
-      identityMask: identity
-        ? { identificationType: identity.identificationType, lastFour: getIdentityMaskSuffix(identity) }
-        : null,
-    })),
+    parties: records.map(
+      ({ id, kind, name, primaryPhone, createdAt, identities: [identity], matterParties }) => ({
+        id,
+        kind,
+        name,
+        primaryPhone,
+        createdAt: createdAt.toISOString(),
+        identityMask: identity
+          ? {
+              identificationType: identity.identificationType,
+              lastFour: getIdentityMaskSuffix(identity),
+            }
+          : null,
+        matterRoles: Array.from(new Set(matterParties.map((mp) => mp.role))).sort(),
+      })
+    ),
     totalCount,
     page,
     totalPages,

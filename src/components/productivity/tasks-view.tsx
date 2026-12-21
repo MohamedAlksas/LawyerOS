@@ -2,8 +2,8 @@
 
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
 
-import React, { useState, useRef, useCallback, useEffect } from 'react';
-import { useRouter } from 'next/navigation';
+import React, { Suspense, useState, useRef, useCallback, useEffect } from 'react';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   createTaskAction,
   updateTaskAction,
@@ -23,9 +23,12 @@ import type {
   UpdateTaskInput,
 } from '@/modules/productivity/productivity-types';
 import { formatCairoDateArabic } from '@/lib/cairo-date';
-import { GuardedLink as Link, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
+import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
+import { sanitizeContextualReturnTo } from '@/lib/sanitize-return-to';
+import { classifySavedMatterAssociation } from '@/lib/contextual-return-notice';
+import { parseReturnMatterTarget, useQuickAddContext } from '@/components/quick-add-context';
 import {
   AccessibleDialog,
   AccessibleDialogDescription,
@@ -45,6 +48,9 @@ interface TasksViewProps {
   initialTasks: TaskItemDTO[];
   initialTasksMeta?: Omit<TaskListPageDTO, 'items'>;
   initialFilterMode?: TaskFilterMode;
+  initialCreateOpen?: boolean;
+  initialMatterId?: string;
+  initialReturnTo?: string;
   selectableMatters: SelectableMatterOptionDTO[];
   initialError?: string;
   lockedMatterId?: string;
@@ -75,11 +81,43 @@ function parseTasksQueryFromSearch(search: string): { filterMode: TaskFilterMode
   return { filterMode, page };
 }
 
+function TasksCreateParamSync({
+  lockedMatterId,
+  onCreateParamChange,
+}: {
+  lockedMatterId?: string;
+  onCreateParamChange: (params: {
+    wantsCreate: boolean;
+    requestedMatterId?: string;
+    requestedReturnTo?: string;
+  }) => void;
+}) {
+  const searchParams = useSearchParams();
+  const wantsCreate = !lockedMatterId && searchParams.get('create') === '1';
+  const rawMatterId = !lockedMatterId ? searchParams.get('matterId')?.trim() || '' : '';
+  const requestedMatterId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawMatterId)
+    ? rawMatterId
+    : undefined;
+  const rawReturnTo = !lockedMatterId ? searchParams.get('returnTo') : null;
+  const requestedReturnTo = rawReturnTo
+    ? sanitizeContextualReturnTo(rawReturnTo, '/tasks', requestedMatterId)
+    : undefined;
+
+  useEffect(() => {
+    onCreateParamChange({ wantsCreate, requestedMatterId, requestedReturnTo });
+  }, [wantsCreate, requestedMatterId, requestedReturnTo, onCreateParamChange]);
+
+  return null;
+}
+
 export function TasksView({
   actorId,
   initialTasks,
   initialTasksMeta,
   initialFilterMode = 'ALL',
+  initialCreateOpen = false,
+  initialMatterId,
+  initialReturnTo,
   selectableMatters,
   initialError,
   lockedMatterId,
@@ -88,6 +126,9 @@ export function TasksView({
   onDataChanged,
 }: TasksViewProps) {
   const router = useRouter();
+  const pathname = usePathname();
+  const canLeavePage = useCanLeavePage();
+  const { setPendingReturnFocus } = useQuickAddContext();
   const scopePath = lockedMatterId ? `/matters/${lockedMatterId}` : '/tasks';
   const createDraft = useFormDraft<CreateTaskInput>(`${actorId}:create-task:${lockedMatterId ?? 'all'}`, scopePath);
 
@@ -105,6 +146,16 @@ export function TasksView({
   const [counts, setCounts] = useState<TaskTabCountsDTO>(
     () => initialTasksMeta?.counts ?? computeFallbackTaskCounts(initialTasks)
   );
+  const prevInitialTasksRef = useRef(initialTasks);
+  useEffect(() => {
+    if (initialTasks !== prevInitialTasksRef.current) {
+      prevInitialTasksRef.current = initialTasks;
+      setTasks(initialTasks);
+      setTotal(initialTasksMeta?.total ?? initialTasks.length);
+      setTotalPages(initialTasksMeta?.totalPages ?? 1);
+      setCounts(initialTasksMeta?.counts ?? computeFallbackTaskCounts(initialTasks));
+    }
+  }, [initialTasks, initialTasksMeta]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -112,15 +163,89 @@ export function TasksView({
   const [conflictNotice, setConflictNotice] = useState<string | null>(null);
 
   // Create / Edit Modal State
-  const [isCreateOpen, setIsCreateOpen] = useState(Boolean(createDraft.restored));
+  const [isCreateOpen, setIsCreateOpen] = useState(
+    () => Boolean(createDraft.restored) || (!lockedMatterId && Boolean(initialCreateOpen)),
+  );
+  const [isCreateRequestedByUrl, setIsCreateRequestedByUrl] = useState(
+    () => !lockedMatterId && Boolean(initialCreateOpen),
+  );
+  const [requestedMatterId, setRequestedMatterId] = useState<string | undefined>(
+    !lockedMatterId && initialCreateOpen ? initialMatterId : undefined
+  );
+  const [createReturnTo, setCreateReturnTo] = useState<string | undefined>(
+    !lockedMatterId && initialCreateOpen ? initialReturnTo : undefined
+  );
+  const [dismissedUnavailableMatterBlock, setDismissedUnavailableMatterBlock] = useState(false);
+  const [matterDraftConflictId, setMatterDraftConflictId] = useState<string | null>(() => {
+    if (
+      !lockedMatterId &&
+      initialCreateOpen &&
+      initialMatterId &&
+      createDraft.restored &&
+      createDraft.restored.matterId !== initialMatterId &&
+      selectableMatters.some((m) => m.id === initialMatterId)
+    ) {
+      return initialMatterId;
+    }
+    return null;
+  });
+
+  const effectiveCreateOpen = isCreateOpen || (!lockedMatterId && isCreateRequestedByUrl);
+
+  const clearCreateQueryParam = () => {
+    if (lockedMatterId) return;
+    setIsCreateRequestedByUrl(false);
+    setRequestedMatterId(undefined);
+    setMatterDraftConflictId(null);
+    setDismissedUnavailableMatterBlock(false);
+    if (typeof window === 'undefined') return;
+    const nextParams = new URLSearchParams(window.location.search);
+    if (nextParams.get('create') !== '1' && !nextParams.has('matterId') && !nextParams.has('returnTo')) {
+      return;
+    }
+    nextParams.delete('create');
+    nextParams.delete('matterId');
+    nextParams.delete('returnTo');
+    const nextQuery = nextParams.toString();
+    router.replace(nextQuery ? `${pathname}?${nextQuery}` : pathname, { scroll: false });
+  };
   const [editingTask, setEditingTask] = useState<TaskItemDTO | null>(null);
+  const requestedMatterIsAvailable = Boolean(
+    requestedMatterId && selectableMatters.some((m) => m.id === requestedMatterId)
+  );
+  const showUnavailableMatterWarning = Boolean(
+    !lockedMatterId &&
+      !editingTask &&
+      requestedMatterId &&
+      !requestedMatterIsAvailable &&
+      !dismissedUnavailableMatterBlock
+  );
+  const safeCreateReturnHref =
+    !editingTask && !lockedMatterId
+      ? (sanitizeContextualReturnTo(createReturnTo, '/tasks', requestedMatterId) ?? null)
+      : null;
+  const contextualBaselineMatterId =
+    lockedMatterId ??
+    (!editingTask && requestedMatterId && requestedMatterIsAvailable ? requestedMatterId : '');
   const [title, setTitle] = useState(createDraft.restored?.title ?? '');
   const [details, setDetails] = useState(createDraft.restored?.details ?? '');
   const [dueDate, setDueDate] = useState(createDraft.restored?.dueDate ?? '');
   const [dueTime, setDueTime] = useState(createDraft.restored?.dueTime ?? '');
   const [priority, setPriority] = useState<TaskPriority>(createDraft.restored?.priority ?? 'NORMAL');
   const [editStatus, setEditStatus] = useState<'OPEN' | 'IN_PROGRESS'>('OPEN');
-  const [matterId, setMatterId] = useState(lockedMatterId ?? createDraft.restored?.matterId ?? '');
+  const [matterId, setMatterId] = useState(() => {
+    if (lockedMatterId) return lockedMatterId;
+    if (createDraft.restored?.matterId) return createDraft.restored.matterId;
+    if (
+      initialCreateOpen &&
+      initialMatterId &&
+      !createDraft.restored &&
+      selectableMatters.some((m) => m.id === initialMatterId)
+    ) {
+      return initialMatterId;
+    }
+    return '';
+  });
   const [proceedingId, setProceedingId] = useState(createDraft.restored?.proceedingId ?? '');
   const [isSubmittingCreate, setIsSubmittingCreate] = useState(false);
   const [isFrozenCreateRetry, setIsFrozenCreateRetry] = useState(Boolean(createDraft.restored));
@@ -133,6 +258,29 @@ export function TasksView({
   const [updateError, setUpdateError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const pendingCreateRef = useRef<CreateTaskInput | undefined>(createDraft.restored);
+  const handleCreateParamChange = useCallback(
+    (next: { wantsCreate: boolean; requestedMatterId?: string; requestedReturnTo?: string }) => {
+      setIsCreateRequestedByUrl(next.wantsCreate);
+      if (!next.wantsCreate || lockedMatterId) {
+        return;
+      }
+      setCreateReturnTo(next.requestedReturnTo);
+      if (next.requestedMatterId) {
+        setRequestedMatterId(next.requestedMatterId);
+        setDismissedUnavailableMatterBlock(false);
+        const isAvailable = selectableMatters.some((m) => m.id === next.requestedMatterId);
+        if (isAvailable) {
+          if (pendingCreateRef.current && pendingCreateRef.current.matterId !== next.requestedMatterId) {
+            setMatterDraftConflictId(next.requestedMatterId);
+          } else if (!pendingCreateRef.current) {
+            setMatterDraftConflictId(null);
+            setMatterId((prev) => (prev ? prev : next.requestedMatterId!));
+          }
+        }
+      }
+    },
+    [lockedMatterId, selectableMatters]
+  );
   const pendingUpdateRef = useRef<UpdateTaskInput | undefined>(undefined);
   const submitCreateOrUpdateRef = useRef(false);
   const mutatingTaskRef = useRef(false);
@@ -176,7 +324,7 @@ export function TasksView({
           dueDate ||
           dueTime ||
           priority !== 'NORMAL' ||
-          (!lockedMatterId && Boolean(matterId)) ||
+          matterId !== contextualBaselineMatterId ||
           proceedingId
       );
 
@@ -184,7 +332,7 @@ export function TasksView({
     isFrozenCreateRetry ||
     Boolean(frozenUpdateTaskId) ||
     Boolean(frozenCancelRequest) ||
-    (isCreateOpen && isTaskModalDirty) ||
+    (effectiveCreateOpen && isTaskModalDirty) ||
     (Boolean(cancelTarget) && Boolean(cancelReason));
   const hasPendingOperations =
     isSubmittingCreate ||
@@ -195,7 +343,36 @@ export function TasksView({
 
   const closeCreateModal = () => {
     if (isSubmittingCreate) return;
+    if (!editingTask && !lockedMatterId && safeCreateReturnHref) {
+      if (isFrozenCreateRetry) return;
+      if (isTaskModalDirty && !canLeavePage()) return;
+      pendingCreateRef.current = undefined;
+      createDraft.clear();
+      setIsCreateOpen(false);
+      setIsCreateRequestedByUrl(false);
+      setCreateReturnTo(undefined);
+      setRequestedMatterId(undefined);
+      setMatterDraftConflictId(null);
+      setDismissedUnavailableMatterBlock(false);
+      setIsFrozenCreateRetry(false);
+      setCreateSessionExpired(false);
+      setCreateError(null);
+      setFieldErrors({});
+      const target = parseReturnMatterTarget(safeCreateReturnHref);
+      if (target) {
+        setPendingReturnFocus({
+          matterId: target.matterId,
+          tab: target.tab,
+          outcome: 'cancelled',
+          entityKind: 'task',
+          timestampMs: Date.now(),
+        });
+      }
+      router.replace(safeCreateReturnHref, { scroll: false });
+      return;
+    }
     setIsCreateOpen(false);
+    clearCreateQueryParam();
     setEditingTask(null);
     if (!pendingCreateRef.current) {
       setIsFrozenCreateRetry(false);
@@ -614,10 +791,13 @@ export function TasksView({
       if (trimmedTime && !trimmedDate) {
         nextErrors.dueTime = 'لا يمكن تحديد وقت بدون تحديد التاريخ.';
       }
+      if (showUnavailableMatterWarning && !matterId) {
+        nextErrors.matterId = 'ملف القضية المطلوب غير متاح أو مؤرشف. اختر ملفاً متاحاً أو اضغط "متابعة كمهمة عامة".';
+      }
 
       if (Object.keys(nextErrors).length > 0) {
         setFieldErrors(nextErrors);
-        setCreateError(nextErrors.title ?? nextErrors.dueTime ?? 'بيانات المهمة غير صالحة.');
+        setCreateError(nextErrors.title ?? nextErrors.dueTime ?? nextErrors.matterId ?? 'بيانات المهمة غير صالحة.');
         if (nextErrors.title) {
           titleInputRef.current?.focus();
         } else if (nextErrors.dueTime) {
@@ -688,6 +868,34 @@ export function TasksView({
       setIsFrozenCreateRetry(false);
       setCreateSessionExpired(false);
       setIsCreateOpen(false);
+      if (!lockedMatterId && safeCreateReturnHref) {
+        setIsCreateRequestedByUrl(false);
+        setCreateReturnTo(undefined);
+        setRequestedMatterId(undefined);
+        setMatterDraftConflictId(null);
+        setDismissedUnavailableMatterBlock(false);
+        const target = parseReturnMatterTarget(safeCreateReturnHref);
+        if (target) {
+          setPendingReturnFocus({
+            matterId: target.matterId,
+            tab: target.tab,
+            outcome: 'saved',
+            entityKind: 'task',
+            createdId: res.data.id,
+            savedAssociation: classifySavedMatterAssociation({
+              entityKind: 'task',
+              destinationMatterId: target.matterId,
+              savedMatterId: res.data?.matterId,
+            }),
+            savedStatus: res.data?.status,
+            timestampMs: Date.now(),
+          });
+        }
+        onDataChanged?.();
+        router.replace(safeCreateReturnHref, { scroll: false });
+        return;
+      }
+      clearCreateQueryParam();
       setStatusNotice('تم حفظ المهمة بنجاح.');
       await refreshTasks({ filterMode: filterModeRef.current, page: pageRef.current, clampPage: true });
       onDataChanged?.();
@@ -885,24 +1093,30 @@ export function TasksView({
 
   return (
     <div className="space-y-6" data-testid="tasks-view">
+      <Suspense fallback={null}>
+        <TasksCreateParamSync
+          lockedMatterId={lockedMatterId}
+          onCreateParamChange={handleCreateParamChange}
+        />
+      </Suspense>
       {/* Stitch S08a Header Card */}
-      <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+      <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
         <div className="space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-[#14566B] bg-[#E9F2F5] px-2.5 py-0.5 rounded-[4px] border border-[#C2D9E2]">
+            <span className="text-xs font-semibold text-[#15594B] bg-[#E8F2ED] px-2.5 py-0.5 rounded-[9px] border border-[#206452/20]">
               سجل المتابعة الإدارية والإجرائية
             </span>
           </div>
           {lockedMatterId ? (
-            <h2 className="text-lg font-bold text-[#172A35]">
+            <h2 className="text-lg font-bold text-[#182E2A]">
               المهام الإجرائية ومهام المتابعة
             </h2>
           ) : (
-            <h1 className="text-2xl font-bold text-[#172A35]">
+            <h1 className="text-2xl font-bold text-[#182E2A]">
               المهام الإجرائية ومهام المتابعة
             </h1>
           )}
-          <p className="text-sm text-[#4D606A]">
+          <p className="text-sm text-[#586B65]">
             إتمام مهمة متابعة أو قراءة إشعار لا يُغلق أو يعتمد أي موعد قانوني — المواعيد القانونية تُدار بشكل مستقل.
           </p>
         </div>
@@ -913,7 +1127,7 @@ export function TasksView({
             data-testid="tasks-refresh-button"
             onClick={() => void refreshTasks()}
             disabled={isLoading}
-            className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             تحديث
           </button>
@@ -922,7 +1136,7 @@ export function TasksView({
               type="button"
               data-testid="new-task-button"
               onClick={openNewTaskModal}
-              className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] flex items-center gap-1.5 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+              className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] transition-colors shadow-xs min-h-[44px] flex items-center gap-1.5 focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
             >
               <span>{isFrozenCreateRetry ? 'إعادة محاولة حفظ المهمة' : 'مهمة جديدة'}</span>
             </button>
@@ -932,41 +1146,41 @@ export function TasksView({
 
       {/* Stitch S08a Metric Summary Tiles */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex items-center justify-between shadow-xs">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex items-center justify-between shadow-xs">
           <div>
-            <span className="text-xs font-semibold text-[#4D606A] block">المهام الإجرائية المفتوحة</span>
+            <span className="text-xs font-semibold text-[#586B65] block">المهام الإجرائية المفتوحة</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#14566B]">{openCount}</strong>
-              <span className="text-xs text-[#4D606A]">مهمة قيد المتابعة</span>
+              <strong className="text-2xl font-bold text-[#15594B]">{openCount}</strong>
+              <span className="text-xs text-[#586B65]">مهمة قيد المتابعة</span>
             </div>
           </div>
-          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#E9F2F5] border border-[#C2D9E2] flex items-center justify-center text-[#14566B] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[9px] bg-[#E8F2ED] border border-[#206452/20] flex items-center justify-center text-[#15594B] font-bold text-sm">
             {openCount}
           </span>
         </div>
 
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex items-center justify-between shadow-xs">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex items-center justify-between shadow-xs">
           <div>
             <span className="text-xs font-semibold text-[#A4262C] block">المهام المتأخرة عن موعدها</span>
             <div className="flex items-baseline gap-2 mt-1">
               <strong className="text-2xl font-bold text-[#A4262C]">{overdueCount}</strong>
-              <span className="text-xs text-[#4D606A]">تتطلب إجراءً عاجلاً</span>
+              <span className="text-xs text-[#586B65]">تتطلب إجراءً عاجلاً</span>
             </div>
           </div>
-          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-red-50 border border-red-200 flex items-center justify-center text-[#A4262C] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[9px] bg-red-50 border border-red-200 flex items-center justify-center text-[#A4262C] font-bold text-sm">
             {overdueCount}
           </span>
         </div>
 
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex items-center justify-between shadow-xs">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex items-center justify-between shadow-xs">
           <div>
-            <span className="text-xs font-semibold text-[#4D606A] block">مهام بدون تاريخ استحقاق</span>
+            <span className="text-xs font-semibold text-[#586B65] block">مهام بدون تاريخ استحقاق</span>
             <div className="flex items-baseline gap-2 mt-1">
-              <strong className="text-2xl font-bold text-[#172A35]">{undatedCount}</strong>
-              <span className="text-xs text-[#4D606A]">مفصولة عن أيام التقويم</span>
+              <strong className="text-2xl font-bold text-[#182E2A]">{undatedCount}</strong>
+              <span className="text-xs text-[#586B65]">مفصولة عن أيام التقويم</span>
             </div>
           </div>
-          <span aria-hidden="true" className="w-10 h-10 rounded-[6px] bg-[#F8FAFB] border border-[#D5DFE3] flex items-center justify-center text-[#172A35] font-bold text-sm">
+          <span aria-hidden="true" className="w-10 h-10 rounded-[9px] bg-[#F7F8F5] border border-[#E1E5DF] flex items-center justify-center text-[#182E2A] font-bold text-sm">
             {undatedCount}
           </span>
         </div>
@@ -977,14 +1191,14 @@ export function TasksView({
         <div
           role="status"
           data-testid="task-status-notice"
-          className="p-3 bg-emerald-50 border border-emerald-200 text-[#176449] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2"
+          className="p-3 bg-emerald-50 border border-emerald-200 text-[#206452] rounded-[9px] text-sm font-medium flex items-center justify-between gap-2"
         >
           <span><span aria-hidden="true">✓</span> {statusNotice}</span>
           <button
             type="button"
             onClick={() => setStatusNotice(null)}
             aria-label="إغلاق التنبيه"
-            className="px-2 py-1 font-bold hover:underline min-h-[44px] min-w-[44px] flex items-center justify-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#176449]"
+            className="px-2 py-1 font-bold hover:underline min-h-[44px] min-w-[44px] flex items-center justify-center rounded focus:outline-none focus-visible:ring-2 focus-visible:ring-[#206452]"
           >
             <span aria-hidden="true">✕</span>
           </button>
@@ -995,13 +1209,13 @@ export function TasksView({
         <div
           role="alert"
           data-testid="task-conflict-banner"
-          className="p-4 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
+          className="p-4 bg-amber-50 border border-amber-300 text-[#805C24] rounded-[9px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
         >
           <span>{conflictNotice}</span>
           <button
             type="button"
             onClick={() => void refreshTasks()}
-            className="px-4 py-2 bg-[#14566B] text-white font-bold rounded-[6px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="px-4 py-2 bg-[#15594B] text-white font-bold rounded-[9px] min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             تحديث البيانات
           </button>
@@ -1012,7 +1226,7 @@ export function TasksView({
         <div
           role="alert"
           data-testid="task-action-error"
-          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-medium flex items-center justify-between gap-2 print:hidden"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-sm font-medium flex items-center justify-between gap-2 print:hidden"
         >
           <span>{actionError}</span>
           <button
@@ -1026,14 +1240,14 @@ export function TasksView({
         </div>
       )}
 
-      {((isFrozenCreateRetry && !isCreateOpen) ||
-        (Boolean(frozenUpdateTaskId) && !isCreateOpen) ||
+      {((isFrozenCreateRetry && !effectiveCreateOpen) ||
+        (Boolean(frozenUpdateTaskId) && !effectiveCreateOpen) ||
         (Boolean(frozenCancelRequest) && !cancelTarget) ||
         uncertainCompleteTaskIds.length > 0) && (
         <div
           role="status"
           data-testid="task-frozen-fallback-banner"
-          className="p-3 bg-amber-50 border border-amber-300 text-[#7A4A00] rounded-[6px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
+          className="p-3 bg-amber-50 border border-amber-300 text-[#805C24] rounded-[9px] text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-3 print:hidden"
         >
           <span>
             توجد عملية مجمّدة لمهمة لم يُحسم حفظها بعد. يمكنك فتح المهمة لإعادة المحاولة أو بدء طلب جديد.
@@ -1067,7 +1281,7 @@ export function TasksView({
               setUncertainCompleteTaskIds([]);
               setActionError(null);
             }}
-            className="px-4 py-2 bg-white hover:bg-amber-100 text-[#7A4A00] font-bold rounded-[6px] border border-amber-300 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7A4A00]"
+            className="px-4 py-2 bg-white hover:bg-amber-100 text-[#805C24] font-bold rounded-[9px] border border-amber-300 min-h-[44px] shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#805C24]"
           >
             بدء طلب جديد
           </button>
@@ -1091,10 +1305,10 @@ export function TasksView({
             data-testid={`tasks-filter-${tab.key.toLowerCase()}`}
             aria-pressed={filterMode === tab.key}
             onClick={() => handleFilterChange(tab.key)}
-            className={`px-3.5 py-2 rounded-[6px] text-sm font-semibold border transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+            className={`px-3.5 py-2 rounded-[9px] text-sm font-semibold border transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
               filterMode === tab.key
-                ? 'bg-[#14566B] text-white border-[#14566B]'
-                : 'bg-white text-[#172A35] border-[#D5DFE3] hover:bg-[#F4F6F7]'
+                ? 'bg-[#15594B] text-white border-[#15594B]'
+                : 'bg-white text-[#182E2A] border-[#E1E5DF] hover:bg-[#F7F8F5]'
             }`}
           >
             {tab.label}
@@ -1104,7 +1318,7 @@ export function TasksView({
 
       {/* Main Content */}
       {isLoading ? (
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-8">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-8">
           <LoadingIndicator label="جارٍ تحميل المهام..." />
         </div>
       ) : loadError ? (
@@ -1128,7 +1342,7 @@ export function TasksView({
               <button
                 type="button"
                 onClick={() => handleFilterChange('ALL')}
-                className="px-4 py-2 bg-[#14566B] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-4 py-2 bg-[#15594B] text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 غيّر الفلاتر لعرض الكل
               </button>
@@ -1136,7 +1350,7 @@ export function TasksView({
               <button
                 type="button"
                 onClick={openNewTaskModal}
-                className="px-4 py-2 bg-[#14566B] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-4 py-2 bg-[#15594B] text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 إضافة أول مهمة
               </button>
@@ -1153,26 +1367,28 @@ export function TasksView({
               <article
                 key={task.id}
                 data-testid={`task-card-${task.id}`}
-                className={`bg-white rounded-[6px] border p-4 sm:p-5 shadow-xs space-y-3 ${
+                tabIndex={-1}
+                aria-label={`مهمة: ${task.title}`}
+                className={`bg-white rounded-[9px] border p-4 sm:p-5 shadow-xs space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2 focus:ring-2 focus:ring-[#B67A21] focus:ring-offset-2 ${
                   task.isOverdue
                     ? 'border-[#A4262C]/50'
                     : isOpenTask
-                    ? 'border-[#D5DFE3]'
-                    : 'border-[#D5DFE3] bg-[#FAFBFB]'
+                    ? 'border-[#E1E5DF]'
+                    : 'border-[#E1E5DF] bg-[#FAFBFB]'
                 }`}
               >
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-2 border-b border-[#E8F2ED]">
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <TaskTitleTag className="text-base font-bold text-[#172A35] [overflow-wrap:anywhere]">
+                      <TaskTitleTag className="text-base font-bold text-[#182E2A] [overflow-wrap:anywhere]">
                         {task.title}
                       </TaskTitleTag>
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 text-sm text-[#4D606A]">
+                    <div className="flex flex-wrap items-center gap-2 text-sm text-[#586B65]">
                       {task.matterId && task.matterTitle ? (
                         <Link
                           href={`/matters/${task.matterId}`}
-                          className="text-[#14566B] font-semibold hover:underline"
+                          className="text-[#15594B] font-semibold hover:underline"
                         >
                           ملف <bdi dir="ltr">{task.matterFileCode}</bdi> — {task.matterTitle}
                         </Link>
@@ -1185,7 +1401,7 @@ export function TasksView({
                       {task.deadlineTitle && (
                         <span>
                           • مرتبطة بموعد:{' '}
-                          <Link href="/deadlines" className="text-[#14566B] underline">
+                          <Link href="/deadlines" className="text-[#15594B] underline">
                             {task.deadlineTitle}
                           </Link>
                         </span>
@@ -1214,19 +1430,19 @@ export function TasksView({
                 </div>
 
                 {task.details && (
-                  <p className="text-sm text-[#172A35] whitespace-pre-wrap leading-relaxed">
+                  <p className="text-sm text-[#182E2A] whitespace-pre-wrap leading-relaxed">
                     {task.details}
                   </p>
                 )}
 
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 text-sm">
-                  <div className="flex flex-wrap items-center gap-2 text-[#4D606A]">
+                  <div className="flex flex-wrap items-center gap-2 text-[#586B65]">
                     {task.dueDate ? (
                       <>
-                        <span className="font-semibold text-[#172A35]">الاستحقاق:</span>
+                        <span className="font-semibold text-[#182E2A]">الاستحقاق:</span>
                         <span>{formatCairoDateArabic(task.dueDate)}</span>
                         <span>(<bdi dir="ltr">{task.dueDate}</bdi>)</span>
-                        <span className="bg-[#F4F6F7] px-2 py-0.5 rounded border border-[#D5DFE3]">
+                        <span className="bg-[#F7F8F5] px-2 py-0.5 rounded border border-[#E1E5DF]">
                           {task.dueTime ? renderArabicTimeLabel(task.timeLabel) : task.timeLabel}
                         </span>
                       </>
@@ -1244,7 +1460,7 @@ export function TasksView({
                         data-testid={`reopen-task-button-${task.id}`}
                         disabled={Boolean(mutatingTaskId)}
                         onClick={() => handleReopenTask(task)}
-                        className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-sm font-bold rounded-[6px] border border-[#14566B] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                        className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#15594B] text-sm font-bold rounded-[9px] border border-[#15594B] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
                       >
                         {isBusy ? 'جارٍ التنفيذ...' : 'إعادة فتح المهمة'}
                       </button>
@@ -1262,7 +1478,7 @@ export function TasksView({
                           frozenCancelRequest?.taskId === task.id
                         }
                         onClick={() => handleCompleteTask(task)}
-                        className="px-4 py-2 bg-[#176449] hover:bg-[#114D38] text-white text-sm font-bold rounded-[6px] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#176449] focus:ring-offset-2"
+                        className="px-4 py-2 bg-[#206452] hover:bg-[#114D38] text-white text-sm font-bold rounded-[9px] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#206452] focus:ring-offset-2"
                       >
                         {isBusy ? 'جارٍ التنفيذ...' : <><span aria-hidden="true">✓</span> تمت</>}
                       </button>
@@ -1275,7 +1491,7 @@ export function TasksView({
                           frozenCancelRequest?.taskId === task.id
                         }
                         onClick={() => openEditTaskModal(task)}
-                        className="px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                        className="px-3.5 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
                       >
                         تعديل
                       </button>
@@ -1298,7 +1514,7 @@ export function TasksView({
                             setCancelSessionExpired(false);
                           }
                         }}
-                        className="px-3.5 py-2 bg-white hover:bg-red-50 text-[#A4262C] text-sm font-semibold rounded-[6px] border border-red-200 transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#A4262C] focus:ring-offset-2"
+                        className="px-3.5 py-2 bg-white hover:bg-red-50 text-[#A4262C] text-sm font-semibold rounded-[9px] border border-red-200 transition-colors min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#A4262C] focus:ring-offset-2"
                       >
                         إلغاء المهمة
                       </button>
@@ -1313,18 +1529,18 @@ export function TasksView({
             <nav
               aria-label="ترقيم صفحات المهام"
               data-testid="tasks-pagination"
-              className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#D5DFE3] rounded-[6px] p-3"
+              className="flex flex-wrap items-center justify-between gap-3 bg-white border border-[#E1E5DF] rounded-[9px] p-3"
             >
               <button
                 type="button"
                 data-testid="tasks-prev-page"
                 disabled={page <= 1 || isLoading}
                 onClick={() => handlePageChange(page - 1)}
-                className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 الصفحة السابقة
               </button>
-              <span className="text-sm text-[#4D606A] font-medium">
+              <span className="text-sm text-[#586B65] font-medium">
                 صفحة {page} من {totalPages} — إجمالي {total}
               </span>
               <button
@@ -1332,7 +1548,7 @@ export function TasksView({
                 data-testid="tasks-next-page"
                 disabled={page >= totalPages || isLoading}
                 onClick={() => handlePageChange(page + 1)}
-                className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 الصفحة التالية
               </button>
@@ -1343,16 +1559,16 @@ export function TasksView({
 
       {/* Create Task Modal */}
       <AccessibleDialog
-        isOpen={isCreateOpen}
+        isOpen={effectiveCreateOpen}
         onClose={closeCreateModal}
         isSubmitting={isSubmittingCreate}
         hasPending={isCurrentModalFrozen}
         ariaLabelledBy="create-task-modal-title"
         initialFocusRef={titleInputRef}
-        contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-lg p-6 space-y-5 text-right"
+        contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-lg p-6 space-y-5 text-right"
       >
-              <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
-                <AccessibleDialogTitle id="create-task-modal-title" className="text-lg font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-3 border-b border-[#E8F2ED]">
+                <AccessibleDialogTitle id="create-task-modal-title" className="text-lg font-bold text-[#182E2A]">
                   {editingTask ? 'تعديل بيانات المهمة' : 'إضافة مهمة متابعة جديدة'}
                 </AccessibleDialogTitle>
                 <AccessibleDialogDescription className="sr-only">
@@ -1363,23 +1579,121 @@ export function TasksView({
                   onClick={closeCreateModal}
                   disabled={isSubmittingCreate}
                   aria-label="إغلاق النافذة"
-                  className="p-2 text-[#4D606A] hover:text-[#172A35] hover:bg-[#F4F6F7] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="p-2 text-[#586B65] hover:text-[#182E2A] hover:bg-[#F7F8F5] rounded-[9px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
               {currentSessionExpired && (
-                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-sm text-[#7A4A00] space-y-2">
+                <div role="alert" className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2">
                   <p className="font-bold">انتهت صلاحية الجلسة أو يلزم استكمال التحقق</p>
                   <a
                     href="/login"
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center px-4 py-2 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="inline-flex items-center px-4 py-2 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     فتح تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                   </a>
+                </div>
+              )}
+
+              {!editingTask && matterDraftConflictId && (
+                <div
+                  role="alert"
+                  data-testid="task-matter-draft-conflict-banner"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2"
+                >
+                  <p className="font-bold">
+                    توجد مسودة مهمة سابقة مرتبطة بملف آخر. تم الاحتفاظ بالمسودة دون استبدالها تلقائياً.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      data-testid="task-keep-previous-draft-btn"
+                      onClick={() => {
+                        setMatterDraftConflictId(null);
+                        setCreateReturnTo(undefined);
+                      }}
+                      className="px-3 py-1.5 bg-white border border-amber-400 text-[#805C24] text-xs font-bold rounded-[9px] min-h-[44px]"
+                    >
+                      الاحتفاظ بالمسودة السابقة
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="task-switch-requested-matter-btn"
+                      disabled={isFrozenCreateRetry || isSubmittingCreate}
+                      onClick={() => {
+                        if (isFrozenCreateRetry || isSubmittingCreate) return;
+                        pendingCreateRef.current = undefined;
+                        createDraft.clear();
+                        setIsFrozenCreateRetry(false);
+                        setCreateSessionExpired(false);
+                        setCreateError(null);
+                        setTitle('');
+                        setDetails('');
+                        setDueDate('');
+                        setDueTime('');
+                        setPriority('NORMAL');
+                        setMatterId(matterDraftConflictId);
+                        setProceedingId('');
+                        setMatterDraftConflictId(null);
+                        requestAnimationFrame(() => {
+                          document.getElementById('task-title-input')?.focus();
+                        });
+                      }}
+                      className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      التبديل للملف المطلوب
+                    </button>
+                  </div>
+                  {(isFrozenCreateRetry || isSubmittingCreate) && (
+                    <p className="text-xs font-medium text-[#805C24]">
+                      التبديل للملف المطلوب معطّل حالياً لحماية محاولة الحفظ المجمّدة أو الجارية من التكرار.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {showUnavailableMatterWarning && (
+                <div
+                  role="alert"
+                  data-testid="task-matter-unavailable-banner"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-sm text-[#805C24] space-y-2"
+                >
+                  <p className="font-bold">
+                    ملف القضية المطلوب غير متاح أو مؤرشف ولا يمكن الربط به حالياً. لن يتم حفظ المهمة كمهمة عامة دون اختيارك الصريح.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      data-testid="task-allow-general-btn"
+                      onClick={() => {
+                        setDismissedUnavailableMatterBlock(true);
+                        setCreateReturnTo(undefined);
+                        setFieldErrors((prev) => {
+                          const next = { ...prev };
+                          delete next.matterId;
+                          return next;
+                        });
+                        requestAnimationFrame(() => {
+                          document.getElementById('task-matter-select')?.focus();
+                        });
+                      }}
+                      className="px-3 py-1.5 bg-white border border-amber-400 text-[#805C24] text-xs font-bold rounded-[9px] min-h-[44px]"
+                    >
+                      متابعة كمهمة عامة
+                    </button>
+                    {safeCreateReturnHref && (
+                      <Link
+                        href={safeCreateReturnHref}
+                        className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] inline-flex items-center"
+                      >
+                        العودة للمصدر
+                      </Link>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -1387,7 +1701,7 @@ export function TasksView({
                 <div
                   role="alert"
                   data-testid="task-form-error"
-                  className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] font-semibold"
+                  className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-sm text-[#A4262C] font-semibold"
                 >
                   {currentFormError}
                 </div>
@@ -1395,7 +1709,7 @@ export function TasksView({
 
               <form onSubmit={handleCreateSubmit} noValidate className="space-y-4">
                 <div className="space-y-1">
-                  <label htmlFor="task-title-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="task-title-input" className="block text-sm font-bold text-[#182E2A]">
                     عنوان المهمة <span className="text-[#A4262C]">*</span>
                   </label>
                   <input
@@ -1409,7 +1723,7 @@ export function TasksView({
                     aria-invalid={Boolean(fieldErrors.title)}
                     aria-describedby={fieldErrors.title ? 'task-title-error' : undefined}
                     placeholder="مثال: مراجعة حافظة المستندات أو استخراج صورة رسمية"
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   />
                   {fieldErrors.title && (
                     <p id="task-title-error" role="alert" className="text-xs text-[#A4262C] font-semibold">
@@ -1419,7 +1733,7 @@ export function TasksView({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="task-details-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="task-details-input" className="block text-sm font-bold text-[#182E2A]">
                     تفاصيل إضافية (اختياري)
                   </label>
                   <textarea
@@ -1430,13 +1744,13 @@ export function TasksView({
                     onChange={(e) => setDetails(e.target.value)}
                     disabled={isSubmittingCreate || isCurrentModalFrozen}
                     placeholder="تفاصيل العمل المطلوب..."
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   />
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label htmlFor="task-due-date-input" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="task-due-date-input" className="block text-sm font-bold text-[#182E2A]">
                       تاريخ الاستحقاق (اختياري)
                     </label>
                     <input
@@ -1450,7 +1764,7 @@ export function TasksView({
                       disabled={isSubmittingCreate || isCurrentModalFrozen}
                       aria-invalid={Boolean(fieldErrors.dueDate)}
                       aria-describedby={fieldErrors.dueDate ? 'task-due-date-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     />
                     {fieldErrors.dueDate && (
                       <p id="task-due-date-error" role="alert" className="text-xs text-[#A4262C] font-semibold">
@@ -1460,7 +1774,7 @@ export function TasksView({
                   </div>
 
                   <div className="space-y-1">
-                    <label htmlFor="task-due-time-input" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="task-due-time-input" className="block text-sm font-bold text-[#182E2A]">
                       الوقت (اختياري — يتطلب تحديد اليوم)
                     </label>
                     <input
@@ -1473,7 +1787,7 @@ export function TasksView({
                       disabled={isSubmittingCreate || isCurrentModalFrozen}
                       aria-invalid={Boolean(fieldErrors.dueTime)}
                       aria-describedby={fieldErrors.dueTime ? 'task-due-time-error' : undefined}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     />
                     {fieldErrors.dueTime && (
                       <p id="task-due-time-error" role="alert" className="text-xs text-[#A4262C] font-semibold">
@@ -1485,7 +1799,7 @@ export function TasksView({
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1">
-                    <label htmlFor="task-priority-select" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="task-priority-select" className="block text-sm font-bold text-[#182E2A]">
                       الأولوية
                     </label>
                     <select
@@ -1494,7 +1808,7 @@ export function TasksView({
                       value={priority}
                       onChange={(e) => setPriority(e.target.value as TaskPriority)}
                       disabled={isSubmittingCreate || isCurrentModalFrozen}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     >
                       <option value="LOW">{TASK_PRIORITY_LABELS.LOW}</option>
                       <option value="NORMAL">{TASK_PRIORITY_LABELS.NORMAL}</option>
@@ -1505,7 +1819,7 @@ export function TasksView({
 
                   {editingTask ? (
                     <div className="space-y-1">
-                      <label htmlFor="task-status-select" className="block text-sm font-bold text-[#172A35]">
+                      <label htmlFor="task-status-select" className="block text-sm font-bold text-[#182E2A]">
                         الحالة
                       </label>
                       <select
@@ -1514,7 +1828,7 @@ export function TasksView({
                         value={editStatus}
                         onChange={(e) => setEditStatus(e.target.value as 'OPEN' | 'IN_PROGRESS')}
                         disabled={isSubmittingCreate || isCurrentModalFrozen}
-                        className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                        className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                       >
                         <option value="OPEN">{TASK_STATUS_LABELS.OPEN}</option>
                         <option value="IN_PROGRESS">{TASK_STATUS_LABELS.IN_PROGRESS}</option>
@@ -1523,7 +1837,7 @@ export function TasksView({
                   ) : (
                     !lockedMatterId && (
                       <div className="space-y-1">
-                        <label htmlFor="task-matter-select" className="block text-sm font-bold text-[#172A35]">
+                        <label htmlFor="task-matter-select" className="block text-sm font-bold text-[#182E2A]">
                           ملف القضية (اختياري)
                         </label>
                         <select
@@ -1535,7 +1849,7 @@ export function TasksView({
                             setProceedingId('');
                           }}
                           disabled={isSubmittingCreate || isFrozenCreateRetry}
-                          className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                          className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                         >
                           <option value="">مهمة عامة (بدون ربط بملف)</option>
                           {selectableMatters.map((m) => (
@@ -1544,6 +1858,18 @@ export function TasksView({
                             </option>
                           ))}
                         </select>
+                        {!lockedMatterId &&
+                          requestedMatterId &&
+                          requestedMatterIsAvailable &&
+                          !matterId && (
+                            <p
+                              role="status"
+                              data-testid="task-matter-unlinked-warning"
+                              className="text-xs text-[#805C24] bg-amber-50 border border-amber-200 rounded-[8px] px-2.5 py-1.5 mt-1"
+                            >
+                              تم إلغاء الربط بالملف المطلوب — ستُحفظ المهمة كمهمة عامة للمكتب ما لم تختر ملفاً.
+                            </p>
+                          )}
                       </div>
                     )
                   )}
@@ -1551,7 +1877,7 @@ export function TasksView({
 
                 {!editingTask && (lockedMatterId || matterId) && selectedMatterProceedings.length > 0 && (
                   <div className="space-y-1">
-                    <label htmlFor="task-proceeding-select" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="task-proceeding-select" className="block text-sm font-bold text-[#182E2A]">
                       القيد القضائي داخل الملف (اختياري)
                     </label>
                     <select
@@ -1560,7 +1886,7 @@ export function TasksView({
                       value={proceedingId}
                       onChange={(e) => setProceedingId(e.target.value)}
                       disabled={isSubmittingCreate || isFrozenCreateRetry}
-                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     >
                       <option value="">غير محدد بقيد معين</option>
                       {selectedMatterProceedings.map((p) => (
@@ -1572,13 +1898,13 @@ export function TasksView({
                   </div>
                 )}
 
-                <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-[#E8EEF1]">
+                <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-[#E8F2ED]">
                   {isCurrentModalFrozen && !isSubmittingCreate && (
                     <button
                       type="button"
                       onClick={handleStartNewModalRequest}
                       data-testid="task-start-new-button"
-                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                      className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                     >
                       بدء طلب جديد
                     </button>
@@ -1587,7 +1913,7 @@ export function TasksView({
                     type="button"
                     onClick={closeCreateModal}
                     disabled={isSubmittingCreate}
-                    className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     إلغاء
                   </button>
@@ -1595,7 +1921,7 @@ export function TasksView({
                     type="submit"
                     data-testid="task-submit-button"
                     disabled={isSubmittingCreate}
-                    className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-1"
+                    className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
                   >
                     {isSubmittingCreate
                       ? 'جارٍ الحفظ...'
@@ -1618,10 +1944,10 @@ export function TasksView({
           hasPending={isCancelFrozen}
           ariaLabelledBy="cancel-task-modal-title"
           initialFocusRef={cancelReasonInputRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl max-w-md p-6 space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] shadow-xl max-w-md p-6 space-y-4 text-right"
         >
-              <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <AccessibleDialogTitle id="cancel-task-modal-title" className="text-lg font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+                <AccessibleDialogTitle id="cancel-task-modal-title" className="text-lg font-bold text-[#182E2A]">
                   إلغاء المهمة
                 </AccessibleDialogTitle>
                 <AccessibleDialogDescription className="sr-only">
@@ -1632,25 +1958,25 @@ export function TasksView({
                   onClick={closeCancelModal}
                   disabled={isSubmittingCancel}
                   aria-label="إغلاق النافذة"
-                  className="p-2 text-[#4D606A] hover:text-[#172A35] rounded-[6px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="p-2 text-[#586B65] hover:text-[#182E2A] rounded-[9px] min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <span aria-hidden="true">✕</span>
                 </button>
               </div>
 
-              <p className="text-sm text-[#4D606A]">
-                هل ترغب في إلغاء المهمة: <strong className="text-[#172A35]">{cancelTarget.title}</strong>؟
+              <p className="text-sm text-[#586B65]">
+                هل ترغب في إلغاء المهمة: <strong className="text-[#182E2A]">{cancelTarget.title}</strong>؟
               </p>
 
               {cancelError && (
-                <div role="alert" className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-sm text-[#A4262C] space-y-2">
+                <div role="alert" className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-sm text-[#A4262C] space-y-2">
                   <div>{cancelError}</div>
                   {cancelSessionExpired && (
                     <a
                       href="/login"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white text-xs font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-1"
+                      className="inline-flex items-center px-3 py-1.5 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
                     >
                       تسجيل الدخول في نافذة جديدة
                     </a>
@@ -1661,14 +1987,14 @@ export function TasksView({
               {isCancelFrozen && (
                 <div
                   role="status"
-                  className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-[#7A4A00] flex flex-wrap items-center justify-between gap-2"
+                  className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-[#805C24] flex flex-wrap items-center justify-between gap-2"
                 >
                   <span>الحقل مقفول مؤقتاً لحماية طلب الإلغاء المعلق من التكرار.</span>
                   <button
                     type="button"
                     disabled={isSubmittingCancel}
                     onClick={handleStartNewCancelRequest}
-                    className="px-3 py-1.5 bg-white hover:bg-amber-100 border border-amber-400 text-[#7A4A00] font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#7A4A00]"
+                    className="px-3 py-1.5 bg-white hover:bg-amber-100 border border-amber-400 text-[#805C24] font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#805C24]"
                   >
                     بدء طلب جديد
                   </button>
@@ -1677,7 +2003,7 @@ export function TasksView({
 
               <form onSubmit={handleConfirmCancelTask} noValidate className="space-y-4">
                 <div className="space-y-1">
-                  <label htmlFor="cancel-task-reason" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="cancel-task-reason" className="block text-sm font-bold text-[#182E2A]">
                     سبب الإلغاء (اختياري)
                   </label>
                   <textarea
@@ -1687,7 +2013,7 @@ export function TasksView({
                     value={cancelReason}
                     onChange={(e) => setCancelReason(e.target.value)}
                     disabled={isSubmittingCancel || isCancelFrozen}
-                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:bg-gray-100"
+                    className="w-full px-3 py-2 text-base bg-white border border-[#7B909B] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:bg-gray-100"
                   />
                 </div>
 
@@ -1696,14 +2022,14 @@ export function TasksView({
                     type="button"
                     onClick={closeCancelModal}
                     disabled={isSubmittingCancel}
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="px-4 py-2 bg-[#F7F8F5] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   >
                     رجوع
                   </button>
                   <button
                     type="submit"
                     disabled={isSubmittingCancel}
-                    className="px-4 py-2 bg-[#A4262C] hover:bg-[#881D22] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] focus-visible:ring-offset-1"
+                    className="px-4 py-2 bg-[#A4262C] hover:bg-[#881D22] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C] focus-visible:ring-offset-1"
                   >
                     {isSubmittingCancel ? 'جارٍ الإلغاء...' : isCancelFrozen ? 'إعادة المحاولة بنفس الطلب' : 'تأكيد إلغاء المهمة'}
                   </button>

@@ -38,6 +38,13 @@ export const T04_TEST_IDS = {
   navReference: 'nav-link-reference',
   navOperations: 'nav-link-operations',
   navSecurity: 'nav-link-security',
+  navSettings: 'nav-link-settings',
+  drawerSubSecurity: 'drawer-sub-nav-link-security',
+  drawerSubSearch: 'drawer-sub-nav-link-search',
+  mobileQuickAdd: 'mobile-quick-add-button',
+  mobileNavMenu: 'mobile-nav-menu',
+  navOperationsMobile: 'nav-link-operations-mobile',
+  dashboardHome: 'dashboard-home',
   navSearch: 'nav-link-search',
   navLogout: 'nav-button-logout',
 } as const;
@@ -59,6 +66,7 @@ export const T04_ROUTES = {
   finance: '/finance',
   reports: '/reports',
   imports: '/imports',
+  settings: '/settings',
   reference: '/settings/reference',
   operations: '/settings/operations',
   security: '/settings/security',
@@ -82,6 +90,7 @@ export const T04_ALLOWED_NAV_HREFS: readonly string[] = [
   T04_ROUTES.finance,
   T04_ROUTES.reports,
   T04_ROUTES.imports,
+  T04_ROUTES.settings,
   T04_ROUTES.security,
   T04_ROUTES.reference,
   T04_ROUTES.operations,
@@ -96,7 +105,6 @@ export const T04_FORBIDDEN_MODULE_ROUTES: readonly string[] = [
   '/proceedings',
   '/hearings',
   '/clients',
-  '/settings',
 ];
 
 export const T04_COPY = {

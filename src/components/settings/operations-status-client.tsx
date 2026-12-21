@@ -31,17 +31,17 @@ function StatusBadge({
   testId?: string;
 }) {
   const styles: Record<BadgeTone, string> = {
-    healthy: 'text-[#176449] bg-[#E8F5F0] border-[#B6DFD0]',
-    warning: 'text-[#7A4A00] bg-[#FFF4E5] border-[#F2D09B]',
+    healthy: 'text-[#206452] bg-[#E8F5F0] border-[#B6DFD0]',
+    warning: 'text-[#805C24] bg-[#FFF4E5] border-[#F2D09B]',
     critical: 'text-[#A4262C] bg-red-50 border-red-200',
-    unknown: 'text-[#4D606A] bg-[#F4F6F7] border-[#D5DFE3]',
-    restore: 'text-[#7A4A00] bg-[#FFF4E5] border-[#F2D09B]',
+    unknown: 'text-[#586B65] bg-[#F7F8F5] border-[#E1E5DF]',
+    restore: 'text-[#805C24] bg-[#FFF4E5] border-[#F2D09B]',
   };
 
   return (
     <span
       data-testid={testId}
-      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[4px] border text-xs font-bold shrink-0 ${styles[tone]}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-[9px] border text-xs font-bold whitespace-normal break-words max-w-full ${styles[tone]}`}
     >
       {tone === 'healthy' && <IconCheck className="w-3.5 h-3.5 shrink-0" />}
       {(tone === 'warning' || tone === 'critical') && (
@@ -204,12 +204,12 @@ function formatVolumeName(label: string): string {
 
 function formatInstantPair(iso: string | null) {
   if (!iso) {
-    return <span className="text-[#4D606A]">غير متوفر</span>;
+    return <span className="text-[#586B65]">غير متوفر</span>;
   }
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
-      <span className="text-[#172A35] font-medium">{formatCairoInstantArabic(iso)}</span>
-      <bdi dir="ltr" className="text-xs font-mono text-[#4D606A] break-all">
+      <span className="text-[#182E2A] font-medium">{formatCairoInstantArabic(iso)}</span>
+      <bdi dir="ltr" className="text-xs font-mono text-[#586B65] break-all">
         ({iso})
       </bdi>
     </span>
@@ -284,7 +284,7 @@ export function OperationsStatusClient({
         <div
           role="alert"
           data-testid="ops-refresh-error"
-          className="p-4 rounded-[6px] border border-red-200 bg-red-50 text-[#A4262C] flex items-start gap-2.5 text-sm min-w-0"
+          className="p-4 rounded-[9px] border border-red-200 bg-red-50 text-[#A4262C] flex items-start gap-2.5 text-sm min-w-0"
         >
           <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
           <div className="min-w-0 break-words">
@@ -298,7 +298,7 @@ export function OperationsStatusClient({
         <div
           role="status"
           data-testid="ops-restore-mode-banner"
-          className="p-4 rounded-[6px] border border-[#F2D09B] bg-[#FFF4E5] text-[#7A4A00] flex items-start gap-2.5 text-sm min-w-0"
+          className="p-4 rounded-[9px] border border-[#F2D09B] bg-[#FFF4E5] text-[#805C24] flex items-start gap-2.5 text-sm min-w-0"
         >
           <IconShield className="w-5 h-5 shrink-0 mt-0.5" />
           <div className="min-w-0 break-words space-y-1">
@@ -319,12 +319,12 @@ export function OperationsStatusClient({
       <section
         aria-labelledby="ops-summary-heading"
         data-testid="ops-summary-section"
-        className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
+        className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
       >
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-[#D5DFE3] min-w-0">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-[#E1E5DF] min-w-0">
           <div className="space-y-1.5 min-w-0">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h2 id="ops-summary-heading" className="text-lg font-bold text-[#172A35]">
+              <h2 id="ops-summary-heading" className="text-lg font-bold text-[#182E2A]">
                 ملخص الحالة التشغيلية
               </h2>
               <StatusBadge
@@ -340,7 +340,7 @@ export function OperationsStatusClient({
                 />
               )}
             </div>
-            <p className="text-xs text-[#4D606A] break-words">
+            <p className="text-xs text-[#586B65] break-words">
               تُعرض هذه البيانات للمراقبة فقط بدون أي محتوى سري للموكلين أو القضايا.
             </p>
           </div>
@@ -351,7 +351,7 @@ export function OperationsStatusClient({
             onClick={() => void handleRefresh()}
             disabled={isRefreshing}
             aria-busy={isRefreshing}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] min-w-[44px] rounded-[6px] bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-60 text-white text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 self-start sm:self-auto shrink-0"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[44px] min-w-[44px] rounded-[9px] bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-60 text-white text-sm font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 self-start sm:self-auto shrink-0"
           >
             <IconRefresh className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
             <span>{isRefreshing ? 'جارٍ التحديث...' : 'تحديث الحالة'}</span>
@@ -360,18 +360,18 @@ export function OperationsStatusClient({
 
         <dl className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm min-w-0">
           <div className="space-y-1 min-w-0">
-            <dt className="text-xs font-medium text-[#4D606A]">آخر وقت فحص (توقيت القاهرة)</dt>
-            <dd className="text-[#172A35] font-medium break-words" data-testid="ops-cairo-time">
+            <dt className="text-xs font-medium text-[#586B65]">آخر وقت فحص (توقيت القاهرة)</dt>
+            <dd className="text-[#182E2A] font-medium break-words" data-testid="ops-cairo-time">
               {status.cairoFormatted}{' '}
-              <bdi dir="ltr" className="text-xs font-mono text-[#4D606A]">
+              <bdi dir="ltr" className="text-xs font-mono text-[#586B65]">
                 ({status.timezone})
               </bdi>
             </dd>
           </div>
 
           <div className="space-y-1 min-w-0">
-            <dt className="text-xs font-medium text-[#4D606A]">الطابع الزمني العالمي (UTC)</dt>
-            <dd className="text-[#172A35] break-all" data-testid="ops-utc-time">
+            <dt className="text-xs font-medium text-[#586B65]">الطابع الزمني العالمي (UTC)</dt>
+            <dd className="text-[#182E2A] break-all" data-testid="ops-utc-time">
               <bdi dir="ltr" className="font-mono text-xs">
                 {status.observedAtUtc}
               </bdi>
@@ -379,28 +379,28 @@ export function OperationsStatusClient({
           </div>
 
           <div className="space-y-1 min-w-0">
-            <dt className="text-xs font-medium text-[#4D606A]">إصدار التطبيق</dt>
-            <dd className="text-[#172A35]">
+            <dt className="text-xs font-medium text-[#586B65]">إصدار التطبيق</dt>
+            <dd className="text-[#182E2A]">
               {status.releaseVersion ? (
                 <bdi dir="ltr" className="font-mono text-xs break-all">
                   {status.releaseVersion}
                 </bdi>
               ) : (
-                <span className="text-[#4D606A]">غير محدد</span>
+                <span className="text-[#586B65]">غير محدد</span>
               )}
             </dd>
           </div>
 
           <div className="space-y-1 min-w-0">
-            <dt className="text-xs font-medium text-[#4D606A]">مدة تشغيل الخادم وإرسال التنبيهات</dt>
-            <dd className="text-[#172A35] flex flex-wrap items-center gap-2">
+            <dt className="text-xs font-medium text-[#586B65]">مدة تشغيل الخادم وإرسال التنبيهات</dt>
+            <dd className="text-[#182E2A] flex flex-wrap items-center gap-2">
               <span>
                 مدة التشغيل:{' '}
                 <bdi dir="ltr" className="font-mono text-xs">
                   {status.runtime.uptimeSeconds}s
                 </bdi>
               </span>
-              <span aria-hidden="true" className="text-[#D5DFE3]">•</span>
+              <span aria-hidden="true" className="text-[#E1E5DF]">•</span>
               <span>
                 إرسال التذكيرات:{' '}
                 {status.reminderDispatchDisabled ? 'معطّل بالبيئة' : 'مفعّل'}
@@ -415,10 +415,10 @@ export function OperationsStatusClient({
         <section
           aria-labelledby="ops-db-heading"
           data-testid="ops-database-section"
-          className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
+          className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
-            <h2 id="ops-db-heading" className="text-base font-bold text-[#172A35]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
+            <h2 id="ops-db-heading" className="text-base font-bold text-[#182E2A]">
               قاعدة البيانات وجاهزية الاتصال
             </h2>
             <StatusBadge
@@ -430,20 +430,20 @@ export function OperationsStatusClient({
 
           <dl className="space-y-3 text-sm min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt className="text-[#4D606A]">حالة الاتصال</dt>
-              <dd className="font-medium text-[#172A35]">
+              <dt className="text-[#586B65]">حالة الاتصال</dt>
+              <dd className="font-medium text-[#182E2A]">
                 {status.database.status === 'connected' ? 'متصلة وتستجيب' : 'تعذر الاتصال بقاعدة البيانات'}
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt className="text-[#4D606A]">زمن الاستجابة</dt>
-              <dd className="font-medium text-[#172A35]">
+              <dt className="text-[#586B65]">زمن الاستجابة</dt>
+              <dd className="font-medium text-[#182E2A]">
                 {status.database.latencyMs !== null ? (
                   <bdi dir="ltr" className="font-mono text-xs">
                     {status.database.latencyMs} ms
                   </bdi>
                 ) : (
-                  <span className="text-[#4D606A]">غير متوفر</span>
+                  <span className="text-[#586B65]">غير متوفر</span>
                 )}
               </dd>
             </div>
@@ -454,10 +454,10 @@ export function OperationsStatusClient({
         <section
           aria-labelledby="ops-worker-heading"
           data-testid="ops-worker-section"
-          className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
+          className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
-            <h2 id="ops-worker-heading" className="text-base font-bold text-[#172A35]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
+            <h2 id="ops-worker-heading" className="text-base font-bold text-[#182E2A]">
               عامل الخلفية (<bdi dir="ltr">Worker Heartbeat</bdi>)
             </h2>
             <StatusBadge tone={worker.tone} label={worker.label} testId="ops-worker-badge" />
@@ -465,22 +465,22 @@ export function OperationsStatusClient({
 
           <dl className="space-y-3 text-sm min-w-0">
             <div className="space-y-1 min-w-0">
-              <dt className="text-xs text-[#4D606A]">آخر دورة فحص</dt>
+              <dt className="text-xs text-[#586B65]">آخر دورة فحص</dt>
               <dd className="break-words">{formatInstantPair(status.worker.lastPollAt)}</dd>
             </div>
             <div className="space-y-1 min-w-0">
-              <dt className="text-xs text-[#4D606A]">آخر نجاح</dt>
+              <dt className="text-xs text-[#586B65]">آخر نجاح</dt>
               <dd className="break-words">{formatInstantPair(status.worker.lastSuccessAt)}</dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt className="text-[#4D606A]">عمر النبضة / مهلة التقادم</dt>
-              <dd className="text-[#172A35]">
+              <dt className="text-[#586B65]">عمر النبضة / مهلة التقادم</dt>
+              <dd className="text-[#182E2A]">
                 {status.worker.ageSeconds !== null ? (
                   <bdi dir="ltr" className="font-mono text-xs">
                     {status.worker.ageSeconds}s / {status.worker.staleThresholdSeconds}s
                   </bdi>
                 ) : (
-                  <span className="text-[#4D606A]">
+                  <span className="text-[#586B65]">
                     غير متوفر (المهلة{' '}
                     <bdi dir="ltr" className="font-mono text-xs">
                       {status.worker.staleThresholdSeconds}s
@@ -491,17 +491,17 @@ export function OperationsStatusClient({
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt className="text-[#4D606A]">
+              <dt className="text-[#586B65]">
                 حالة <bdi dir="ltr">RESTORE_MODE</bdi> في العامل
               </dt>
-              <dd className="font-medium text-[#172A35]">
+              <dd className="font-medium text-[#182E2A]">
                 {status.worker.restoreMode ? 'مفعّل' : 'غير مفعّل'}
               </dd>
             </div>
             {status.worker.lastErrorCode && (
               <div
                 data-testid="ops-worker-error-box"
-                className="p-3 rounded-[4px] border border-[#F2D09B] bg-[#FFF4E5] text-[#7A4A00] space-y-1.5 min-w-0"
+                className="p-3 rounded-[9px] border border-[#F2D09B] bg-[#FFF4E5] text-[#805C24] space-y-1.5 min-w-0"
               >
                 <dt className="text-xs font-bold flex flex-wrap items-center gap-2">
                   <span>آخر رمز خطأ</span>
@@ -531,37 +531,37 @@ export function OperationsStatusClient({
         <section
           aria-labelledby="ops-backup-heading"
           data-testid="ops-backup-section"
-          className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
+          className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
-            <h2 id="ops-backup-heading" className="text-base font-bold text-[#172A35]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
+            <h2 id="ops-backup-heading" className="text-base font-bold text-[#182E2A]">
               النسخ الاحتياطي (قراءة فقط)
             </h2>
             <StatusBadge tone={backup.tone} label={backup.label} testId="ops-backup-badge" />
           </div>
 
-          <p className="text-xs text-[#4D606A] break-words">{backup.detail}</p>
+          <p className="text-xs text-[#586B65] break-words">{backup.detail}</p>
 
           <dl className="space-y-3 text-sm min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt className="text-[#4D606A]">حالة المحاولة الأخيرة</dt>
-              <dd className="font-medium text-[#172A35]">
+              <dt className="text-[#586B65]">حالة المحاولة الأخيرة</dt>
+              <dd className="font-medium text-[#182E2A]">
                 {status.backup.lastAttemptStatus === 'SUCCESS' && 'ناجحة (SUCCESS)'}
                 {status.backup.lastAttemptStatus === 'FAILED' && 'فاشلة (FAILED)'}
                 {status.backup.lastAttemptStatus === null && 'غير متوفرة'}
               </dd>
             </div>
             <div className="space-y-1 min-w-0">
-              <dt className="text-xs text-[#4D606A]">وقت آخر محاولة</dt>
+              <dt className="text-xs text-[#586B65]">وقت آخر محاولة</dt>
               <dd className="break-words">{formatInstantPair(status.backup.lastAttemptAt)}</dd>
             </div>
             <div className="space-y-1 min-w-0">
-              <dt className="text-xs text-[#4D606A]">آخر نسخة احتياطية سليمة</dt>
+              <dt className="text-xs text-[#586B65]">آخر نسخة احتياطية سليمة</dt>
               <dd className="break-words">{formatInstantPair(status.backup.lastHealthyBackupAt)}</dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <dt className="text-[#4D606A]">عمر آخر نسخة سليمة (الحد: 24 ساعة)</dt>
-              <dd className="font-medium text-[#172A35]">
+              <dt className="text-[#586B65]">عمر آخر نسخة سليمة (الحد: 24 ساعة)</dt>
+              <dd className="font-medium text-[#182E2A]">
                 {status.backup.ageHours !== null ? (
                   <span>
                     <bdi dir="ltr" className="font-mono text-xs">
@@ -570,20 +570,20 @@ export function OperationsStatusClient({
                     / <bdi dir="ltr" className="font-mono text-xs">24h</bdi>
                   </span>
                 ) : (
-                  <span className="text-[#4D606A]">غير متوفر</span>
+                  <span className="text-[#586B65]">غير متوفر</span>
                 )}
               </dd>
             </div>
             {(status.backup.backupId || status.backup.repository || status.backup.errorCode) && (
-              <div className="pt-2 border-t border-[#D5DFE3] flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#4D606A]">
+              <div className="pt-2 border-t border-[#E1E5DF] flex flex-wrap gap-x-4 gap-y-1 text-xs text-[#586B65]">
                 {status.backup.repository && (
                   <span>
-                    المستودع: <bdi dir="ltr" className="font-mono text-[#172A35]">{status.backup.repository}</bdi>
+                    المستودع: <bdi dir="ltr" className="font-mono text-[#182E2A]">{status.backup.repository}</bdi>
                   </span>
                 )}
                 {status.backup.backupId && (
                   <span>
-                    المعرف: <bdi dir="ltr" className="font-mono text-[#172A35] break-all">{status.backup.backupId}</bdi>
+                    المعرف: <bdi dir="ltr" className="font-mono text-[#182E2A] break-all">{status.backup.backupId}</bdi>
                   </span>
                 )}
                 {status.backup.errorCode && (
@@ -600,19 +600,19 @@ export function OperationsStatusClient({
         <section
           aria-labelledby="ops-disk-heading"
           data-testid="ops-disk-section"
-          className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
+          className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-4 min-w-0"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
-            <h2 id="ops-disk-heading" className="text-base font-bold text-[#172A35]">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
+            <h2 id="ops-disk-heading" className="text-base font-bold text-[#182E2A]">
               سعة التخزين والقرص
             </h2>
             <StatusBadge tone={disk.tone} label={disk.label} testId="ops-disk-badge" />
           </div>
 
-          <div className="flex flex-wrap items-center gap-3 text-xs text-[#4D606A]">
+          <div className="flex flex-wrap items-center gap-3 text-xs text-[#586B65]">
             <span>
               عتبة التحذير:{' '}
-              <bdi dir="ltr" className="font-mono font-bold text-[#7A4A00]">
+              <bdi dir="ltr" className="font-mono font-bold text-[#805C24]">
                 {status.disk.warnPercent}%
               </bdi>
             </span>
@@ -626,7 +626,7 @@ export function OperationsStatusClient({
           </div>
 
           {status.disk.volumes.length === 0 ? (
-            <p className="text-sm text-[#4D606A]">حالة سعة التخزين غير معروفة.</p>
+            <p className="text-sm text-[#586B65]">حالة سعة التخزين غير معروفة.</p>
           ) : (
             <ul className="space-y-3 min-w-0">
               {status.disk.volumes.map((vol) => {
@@ -634,24 +634,24 @@ export function OperationsStatusClient({
                 return (
                   <li
                     key={vol.label}
-                    className="p-3 rounded-[4px] border border-[#D5DFE3] bg-[#F8FAFB] space-y-1.5 min-w-0"
+                    className="p-3 rounded-[9px] border border-[#E1E5DF] bg-[#F7F8F5] space-y-1.5 min-w-0"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="min-w-0">
-                        <span className="text-sm font-bold text-[#172A35]">
+                        <span className="text-sm font-bold text-[#182E2A]">
                           {formatVolumeName(vol.label)}
                         </span>{' '}
-                        <bdi dir="ltr" className="text-xs font-mono text-[#4D606A]">
+                        <bdi dir="ltr" className="text-xs font-mono text-[#586B65]">
                           ({vol.label})
                         </bdi>
                       </div>
                       <StatusBadge tone={volBadge.tone} label={volBadge.label} />
                     </div>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#4D606A]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#586B65]">
                       <span>
                         نسبة الاستخدام:{' '}
                         {vol.usedPercent !== null ? (
-                          <bdi dir="ltr" className="font-mono font-bold text-[#172A35]">
+                          <bdi dir="ltr" className="font-mono font-bold text-[#182E2A]">
                             {vol.usedPercent}%
                           </bdi>
                         ) : (
@@ -671,7 +671,7 @@ export function OperationsStatusClient({
             </ul>
           )}
 
-          <div className="p-3 rounded-[4px] border border-[#D5DFE3] bg-[#F4F6F7] text-xs text-[#172A35] leading-relaxed">
+          <div className="p-3 rounded-[9px] border border-[#E1E5DF] bg-[#F7F8F5] text-xs text-[#182E2A] leading-relaxed">
             <strong>تنبيه:</strong> لا يقوم النظام بأي حذف تلقائي للمستندات أو الملفات عند امتلاء القرص؛ يتطلب ارتفاع الاستخدام تدخلاً يدوياً من مسؤول التشغيل.
           </div>
         </section>
@@ -681,17 +681,17 @@ export function OperationsStatusClient({
       <section
         aria-labelledby="ops-scan-policy-heading"
         data-testid="ops-scan-policy-section"
-        className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-6 shadow-xs space-y-3 min-w-0"
+        className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-6 shadow-xs space-y-3 min-w-0"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#D5DFE3]">
-          <h2 id="ops-scan-policy-heading" className="text-base font-bold text-[#172A35]">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E1E5DF]">
+          <h2 id="ops-scan-policy-heading" className="text-base font-bold text-[#182E2A]">
             سياسة فحص المستندات (<bdi dir="ltr">ADR 0003</bdi>)
           </h2>
           <StatusBadge tone="unknown" label="لم يُفحص ضد الفيروسات" testId="ops-scan-badge" />
         </div>
-        <p className="text-sm text-[#172A35] leading-relaxed break-words">
+        <p className="text-sm text-[#182E2A] leading-relaxed break-words">
           الوضع الحالي:{' '}
-          <bdi dir="ltr" className="font-mono text-xs font-bold px-1.5 py-0.5 rounded bg-[#F4F6F7] border border-[#D5DFE3]">
+          <bdi dir="ltr" className="font-mono text-xs font-bold px-1.5 py-0.5 rounded bg-[#F7F8F5] border border-[#E1E5DF]">
             {status.scanPolicy.policyCode ?? 'NOT_SCANNED_POLICY'}
           </bdi>{' '}
           — المستندات المرفوعة تحمل وسم «لم يُفحص ضد الفيروسات»، مع تعطيل محرك{' '}
@@ -700,7 +700,7 @@ export function OperationsStatusClient({
           </bdi>{' '}
           في الإصدار الأولي حسب قرار البنية المعتمد.
         </p>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#4D606A]">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#586B65]">
           <span>
             وضع السياسة: <bdi dir="ltr" className="font-mono">{status.scanPolicy.mode}</bdi>
           </span>
@@ -716,7 +716,7 @@ export function OperationsStatusClient({
       <section
         aria-label="إشعار إجراءات التشغيل"
         data-testid="ops-manual-runbook-notice"
-        className="rounded-[6px] border border-[#C2D9E2] bg-[#E9F2F5] p-4 text-sm text-[#172A35] leading-relaxed"
+        className="rounded-[9px] border border-[#206452/20] bg-[#E8F2ED] p-4 text-sm text-[#182E2A] leading-relaxed"
       >
         <strong>ملاحظة تشغيلية:</strong> تُنفذ عمليات النسخ الاحتياطي واستعادة الخادم عبر إجراءات التشغيل المعتمدة على مستوى البنية التحتية فقط، وليست من الواجهة اليومية للنظام.
       </section>

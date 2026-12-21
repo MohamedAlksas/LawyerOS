@@ -199,20 +199,20 @@ export function PartyProfileClient({
   return (
     <div className="space-y-6 max-w-4xl">
       {/* 1. Header / Breadcrumb */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#D5DFE3]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#E1E5DF]">
         <div className="space-y-1 min-w-0">
-          <nav aria-label="مسار التصفح" className="text-xs text-[#4D606A] flex flex-wrap items-center gap-1.5 min-w-0">
-            <Link href="/parties" className="hover:text-[#14566B] hover:underline">
+          <nav aria-label="مسار التصفح" className="text-xs text-[#586B65] flex flex-wrap items-center gap-1.5 min-w-0">
+            <Link href="/parties" className="hover:text-[#15594B] hover:underline">
               دليل الأطراف
             </Link>
             <span aria-hidden="true">/</span>
-            <span className="text-[#172A35] font-medium min-w-0 [overflow-wrap:anywhere]">{party.name}</span>
+            <span className="text-[#182E2A] font-medium min-w-0 [overflow-wrap:anywhere]">{party.name}</span>
           </nav>
           <div className="flex flex-wrap items-center gap-3 min-w-0">
-            <h1 className="min-w-0 [overflow-wrap:anywhere] text-2xl font-bold text-[#172A35] tracking-tight">
+            <h1 className="min-w-0 [overflow-wrap:anywhere] text-2xl font-bold text-[#182E2A] tracking-tight">
               {party.name}
             </h1>
-            <span className="inline-block px-2.5 py-0.5 rounded text-xs font-semibold bg-[#E8EEF1] text-[#14566B]">
+            <span className="inline-block px-2.5 py-0.5 rounded text-xs font-semibold bg-[#E8F2ED] text-[#15594B]">
               {PARTY_KIND_LABELS[party.kind]}
             </span>
             {isArchived && (
@@ -231,7 +231,7 @@ export function PartyProfileClient({
             <Link
               href={`/parties/${party.id}/edit`}
               data-testid="edit-party-button"
-              className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors min-h-[44px]"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] transition-colors min-h-[44px]"
             >
               <span>تعديل البيانات</span>
             </Link>
@@ -250,7 +250,7 @@ export function PartyProfileClient({
         <div
           role="alert"
           data-testid="party-archived-banner"
-          className="p-4 bg-stone-100 border-2 border-stone-300 rounded-[6px] text-stone-900 space-y-1 shadow-xs"
+          className="p-4 bg-stone-100 border-2 border-stone-300 rounded-[9px] text-stone-900 space-y-1 shadow-xs"
         >
           <div className="flex items-center gap-2 font-bold text-sm text-stone-900">
             <span>ملف الطرف مؤرشف — وضع القراءة فقط</span>
@@ -264,30 +264,30 @@ export function PartyProfileClient({
       {/* 2. Core Profile Details Card */}
       <div
         data-testid="party-summary-card"
-        className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 space-y-6 shadow-xs"
+        className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 sm:p-6 space-y-6 shadow-xs"
       >
-        <h2 className="text-base font-bold text-[#172A35] pb-2 border-b border-[#E8EEF1]">
+        <h2 className="text-base font-bold text-[#182E2A] pb-2 border-b border-[#E8F2ED]">
           البيانات الأساسية ومعلومات الاتصال
         </h2>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-5 text-sm">
           {/* Primary Phone */}
           <div>
-            <span className="block text-xs font-semibold text-[#4D606A] mb-1">
+            <span className="block text-xs font-semibold text-[#586B65] mb-1">
               رقم الهاتف الأساسي
             </span>
             {party.primaryPhone ? (
-              <bdi dir="ltr" className="font-mono text-base font-semibold text-[#172A35]">
+              <bdi dir="ltr" className="font-mono text-base font-semibold text-[#182E2A]">
                 {party.primaryPhone}
               </bdi>
             ) : (
-              <span className="text-[#4D606A]">غير محدد</span>
+              <span className="text-[#586B65]">غير محدد</span>
             )}
           </div>
 
           {/* Additional Phones */}
           <div>
-            <span className="block text-xs font-semibold text-[#4D606A] mb-1">
+            <span className="block text-xs font-semibold text-[#586B65] mb-1">
               أرقام هواتف إضافية
             </span>
             {party.additionalPhones && party.additionalPhones.length > 0 ? (
@@ -296,64 +296,64 @@ export function PartyProfileClient({
                   <bdi
                     key={idx}
                     dir="ltr"
-                    className="inline-block bg-[#F4F6F7] px-2 py-0.5 rounded border border-[#D5DFE3]"
+                    className="inline-block bg-[#F7F8F5] px-2 py-0.5 rounded border border-[#E1E5DF]"
                   >
                     {phone}
                   </bdi>
                 ))}
               </div>
             ) : (
-              <span className="text-[#4D606A]">لا يوجد</span>
+              <span className="text-[#586B65]">لا يوجد</span>
             )}
           </div>
 
           {/* Email */}
           <div>
-            <span className="block text-xs font-semibold text-[#4D606A] mb-1">
+            <span className="block text-xs font-semibold text-[#586B65] mb-1">
               البريد الإلكتروني
             </span>
             {party.email ? (
-              <bdi dir="ltr" className="text-sm font-medium text-[#172A35] break-all">
+              <bdi dir="ltr" className="text-sm font-medium text-[#182E2A] break-all">
                 {party.email}
               </bdi>
             ) : (
-              <span className="text-[#4D606A]">غير محدد</span>
+              <span className="text-[#586B65]">غير محدد</span>
             )}
           </div>
 
           {/* Address */}
           <div className="sm:col-span-2">
-            <span className="block text-xs font-semibold text-[#4D606A] mb-1">
+            <span className="block text-xs font-semibold text-[#586B65] mb-1">
               العنوان الوطني / المختار
             </span>
-            <p className="text-sm text-[#172A35]">
+            <p className="text-sm text-[#182E2A]">
               {party.address || 'غير محدد'}
             </p>
           </div>
 
           {/* Registration Date */}
           <div>
-            <span className="block text-xs font-semibold text-[#4D606A] mb-1">
+            <span className="block text-xs font-semibold text-[#586B65] mb-1">
               تاريخ التسجيل بالمنظومة
             </span>
-            <span className="text-xs text-[#172A35]">
+            <span className="text-xs text-[#182E2A]">
               {formatCairoDateOnly(party.createdAt)}
             </span>
           </div>
         </div>
 
         {/* Masked Identity Section */}
-        <div className="pt-4 border-t border-[#E8EEF1] space-y-2">
-          <span className="block text-xs font-semibold text-[#4D606A]">
+        <div className="pt-4 border-t border-[#E8F2ED] space-y-2">
+          <span className="block text-xs font-semibold text-[#586B65]">
             وثيقة إثبات الهوية المشفرة
           </span>
 
           {party.identityMask ? (
-            <div className="p-3.5 bg-[#F9FBFC] rounded-[6px] border border-[#D5DFE3] space-y-3">
+            <div className="p-3.5 bg-[#F9FBFC] rounded-[9px] border border-[#E1E5DF] space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-1">
                   <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-[#172A35]">
+                    <span className="text-xs font-bold text-[#182E2A]">
                       {IDENTIFICATION_TYPE_LABELS[party.identityMask.identificationType]}
                     </span>
                     {!revealedNumber ? (
@@ -370,7 +370,7 @@ export function PartyProfileClient({
                     )}
                   </div>
 
-                  <p className="text-[11px] text-[#4D606A]">
+                  <p className="text-[11px] text-[#586B65]">
                     مشفرة بتقنية <bdi dir="ltr">AES-256-GCM</bdi>. الرقم الكامل محجوب افتراضياً لحماية الخصوصية.
                   </p>
                 </div>
@@ -383,7 +383,7 @@ export function PartyProfileClient({
                         data-testid="reveal-identity-button"
                         onClick={handleRevealIdentity}
                         disabled={isRevealing}
-                        className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-[#172A35] text-xs font-semibold rounded-[6px] transition-colors min-h-[44px]"
+                        className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-[#182E2A] text-xs font-semibold rounded-[9px] transition-colors min-h-[44px]"
                       >
                         {isRevealing ? 'جارٍ كشف الهوية...' : 'عرض الرقم الكامل'}
                       </button>
@@ -392,7 +392,7 @@ export function PartyProfileClient({
                         type="button"
                         data-testid="hide-identity-button"
                         onClick={handleHideIdentity}
-                        className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-[#172A35] text-xs font-semibold rounded-[6px] transition-colors min-h-[44px]"
+                        className="px-3 py-1.5 bg-slate-200 hover:bg-slate-300 text-[#182E2A] text-xs font-semibold rounded-[9px] transition-colors min-h-[44px]"
                       >
                         إخفاء الرقم
                       </button>
@@ -418,7 +418,7 @@ export function PartyProfileClient({
               )}
             </div>
           ) : (
-            <p className="text-xs text-[#4D606A] italic">
+            <p className="text-xs text-[#586B65] italic">
               لم يتم تسجيل وثيقة إثبات هوية لهذا الطرف.
             </p>
           )}
@@ -426,11 +426,11 @@ export function PartyProfileClient({
 
         {/* Notes if present */}
         {party.notes && (
-          <div className="pt-4 border-t border-[#E8EEF1]">
-            <span className="block text-xs font-semibold text-[#4D606A] mb-1">
+          <div className="pt-4 border-t border-[#E8F2ED]">
+            <span className="block text-xs font-semibold text-[#586B65] mb-1">
               ملاحظات عامة
             </span>
-            <p className="text-xs text-[#172A35] whitespace-pre-wrap leading-relaxed bg-[#F9FBFC] p-3 rounded border border-[#E8EEF1]">
+            <p className="text-xs text-[#182E2A] whitespace-pre-wrap leading-relaxed bg-[#F9FBFC] p-3 rounded border border-[#E8F2ED]">
               {party.notes}
             </p>
           </div>
@@ -452,15 +452,15 @@ export function PartyProfileClient({
       />
 
       {/* 5. Linked Matters Section */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 shadow-xs space-y-4" data-testid="party-matters-section">
-        <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-          <h2 className="text-base font-bold text-[#172A35]">
+      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 sm:p-6 shadow-xs space-y-4" data-testid="party-matters-section">
+        <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+          <h2 className="text-base font-bold text-[#182E2A]">
             ملفات القضايا والنزاعات المرتبطة ({mattersError ? '—' : isLoadingMatters && mattersTotal === 0 ? '…' : mattersTotal})
           </h2>
           {!isArchived && (
             <Link
               href="/matters/new"
-              className="text-xs font-semibold text-[#14566B] hover:underline min-h-[44px] inline-flex items-center"
+              className="text-xs font-semibold text-[#15594B] hover:underline min-h-[44px] inline-flex items-center"
             >
               + فتح ملف جديد
             </Link>
@@ -471,7 +471,7 @@ export function PartyProfileClient({
           <div
             role="alert"
             data-testid="party-matters-error-banner"
-            className="p-3 bg-red-50 border border-red-200 rounded-[6px] text-xs text-[#A4262C] flex items-center justify-between gap-2"
+            className="p-3 bg-red-50 border border-red-200 rounded-[9px] text-xs text-[#A4262C] flex items-center justify-between gap-2"
           >
             <span>{mattersError}</span>
             <button
@@ -483,12 +483,12 @@ export function PartyProfileClient({
             </button>
           </div>
         ) : isLoadingMatters ? (
-          <p className="text-xs text-[#4D606A] italic">جارٍ تحميل ملفات القضايا المرتبطة...</p>
+          <p className="text-xs text-[#586B65] italic">جارٍ تحميل ملفات القضايا المرتبطة...</p>
         ) : mattersTotal === 0 ? (
-          <p className="text-xs text-[#4D606A] italic">لا توجد ملفات قضايا مسجلة لهذا الطرف بعد.</p>
+          <p className="text-xs text-[#586B65] italic">لا توجد ملفات قضايا مسجلة لهذا الطرف بعد.</p>
         ) : (
           <div className="space-y-3">
-            <div className="divide-y divide-[#E8EEF1]">
+            <div className="divide-y divide-[#E8F2ED]">
             {linkedMatters.map((m) => (
               <div
                 key={m.matterPartyId}
@@ -497,12 +497,12 @@ export function PartyProfileClient({
               >
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 min-w-0">
-                    <bdi dir="ltr" className="font-mono font-bold text-[#14566B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200">
+                    <bdi dir="ltr" className="font-mono font-bold text-[#15594B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200">
                       {m.fileCode}
                     </bdi>
                     <Link
                       href={`/matters/${m.matterId}`}
-                      className="min-w-0 [overflow-wrap:anywhere] font-bold text-sm text-[#172A35] hover:text-[#14566B] hover:underline"
+                      className="min-w-0 [overflow-wrap:anywhere] font-bold text-sm text-[#182E2A] hover:text-[#15594B] hover:underline"
                     >
                       {m.title}
                     </Link>
@@ -524,14 +524,14 @@ export function PartyProfileClient({
                       </span>
                     )}
                   </div>
-                  <span className="text-[#4D606A] block">
+                  <span className="text-[#586B65] block">
                     الحالة: {MATTER_STATUS_LABELS[m.status] || m.status}
                   </span>
                 </div>
 
                 <Link
                   href={`/matters/${m.matterId}`}
-                  className="px-3 py-1.5 text-xs font-semibold text-[#14566B] bg-[#F4F6F7] hover:bg-[#E8EEF1] rounded border border-[#D5DFE3] min-h-[44px] flex items-center"
+                  className="px-3 py-1.5 text-xs font-semibold text-[#15594B] bg-[#F7F8F5] hover:bg-[#E8F2ED] rounded border border-[#E1E5DF] min-h-[44px] flex items-center"
                 >
                   عرض الملف
                 </Link>
@@ -539,7 +539,7 @@ export function PartyProfileClient({
             ))}
             </div>
 
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-1 text-[11px] text-[#4D606A]">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pt-1 text-[11px] text-[#586B65]">
               <span data-testid="party-matters-count">
                 عرض {linkedMatters.length} من {mattersTotal} ارتباط — صفحة {mattersPage + 1} من{' '}
                 {mattersTotalPages}
@@ -550,7 +550,7 @@ export function PartyProfileClient({
                   onClick={() => loadMatters(mattersPage - 1)}
                   disabled={mattersPage <= 0 || isLoadingMatters}
                   data-testid="party-matters-prev"
-                  className="px-2.5 py-1 rounded border border-[#D5DFE3] bg-white disabled:opacity-40 min-h-[44px]"
+                  className="px-2.5 py-1 rounded border border-[#E1E5DF] bg-white disabled:opacity-40 min-h-[44px]"
                 >
                   السابق
                 </button>
@@ -559,7 +559,7 @@ export function PartyProfileClient({
                   onClick={() => loadMatters(mattersPage + 1)}
                   disabled={mattersPage + 1 >= mattersTotalPages || isLoadingMatters}
                   data-testid="party-matters-next"
-                  className="px-2.5 py-1 rounded border border-[#D5DFE3] bg-white disabled:opacity-40 min-h-[44px]"
+                  className="px-2.5 py-1 rounded border border-[#E1E5DF] bg-white disabled:opacity-40 min-h-[44px]"
                 >
                   التالي
                 </button>
@@ -571,19 +571,19 @@ export function PartyProfileClient({
 
       {/* 6. Financial Accounts & Fees Access */}
       {canReadFinance && (
-        <div className="p-4 bg-white rounded-[6px] border border-[#D5DFE3] shadow-xs flex flex-wrap items-center justify-between gap-3">
+        <div className="p-4 bg-white rounded-[9px] border border-[#E1E5DF] shadow-xs flex flex-wrap items-center justify-between gap-3">
           <div className="space-y-1 min-w-0">
-            <span className="font-bold text-sm text-[#172A35] block">
+            <span className="font-bold text-sm text-[#182E2A] block">
               الحسابات المالية والأتعاب
             </span>
-            <p className="text-xs text-[#4D606A]">
+            <p className="text-xs text-[#586B65]">
               إدارة اتفاقات الأتعاب وتحصيل الدفعات وإصدار الإيصالات وكشوف حساب الموكلين من وحدة الحسابات المالية.
             </p>
           </div>
           <Link
             href={`/finance?partyId=${party.id}`}
             data-testid="party-finance-link"
-            className="px-3.5 py-2 text-xs font-bold text-white bg-[#14566B] hover:bg-[#0F4354] rounded-[6px] min-h-[44px] inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+            className="px-3.5 py-2 text-xs font-bold text-white bg-[#15594B] hover:bg-[#0E4338] rounded-[9px] min-h-[44px] inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
           >
             فتح الحسابات المالية
           </Link>

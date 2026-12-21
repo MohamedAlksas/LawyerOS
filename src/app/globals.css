@@ -19,47 +19,203 @@
 }
 
 :root {
-  --background: #F4F6F7;
-  --foreground: #172A35;
+  /* Diwan 2.0 core tokens */
+  --bg: #f5f6f2;
+  --ink: #162e2a;
+  --mut: #586e68;
+  --pine: #15594b;
+  --rail: #102f2b;
+  --line: #dfe6df;
+  --soft: #e9f3ed;
+  --gold: #efce89;
+  --rad: 16px;
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+
+  --diwan-canvas: #f5f6f2;
+  --diwan-paper: #ffffff;
+  --diwan-ink: #162e2a;
+  --diwan-muted: #586e68;
+  --diwan-divider: #dfe6df;
+  --diwan-nav: #102f2b;
+  --diwan-active: #28564c;
+  --diwan-nav-text: #dce9e4;
+  --diwan-nav-muted: #a3bfb5;
+  --diwan-action: #15594b;
+  --diwan-action-hover: #0d473b;
+  --diwan-accent: #efce89;
+  --diwan-feature: #154d43;
+  --diwan-feature-text: #f2f8f4;
+  --diwan-feature-art: #e4c789;
+  --diwan-feature-button: #f7dda4;
+  --diwan-feature-button-text: #183d34;
+  --diwan-positive: #145c4a;
+  --diwan-positive-bg: #e4f1ea;
+  --diwan-review: #944224;
+  --diwan-review-bg: #fff0e8;
+  --diwan-pending: #895613;
+  --diwan-pending-bg: #fff1da;
+  --diwan-danger: #a83828;
+  --diwan-danger-bg: #fcece8;
+  --diwan-input-border: #b6c7bf;
+  --diwan-focus-light: #b67a21;
+  --diwan-focus-dark: #ffdb91;
+  --diwan-font: "Noto Sans Arabic", Tahoma, Arial, sans-serif;
+  --diwan-body: 1rem;
+  --diwan-support: .875rem;
+  --diwan-heading: 1.67rem;
+  --diwan-leading: 1.65;
+  --diwan-rail: 228px;
+  --diwan-rail-w: 0px;
+  --diwan-header-min: 75px;
+  --diwan-touch: 44px;
+  --diwan-gap: 20px;
+  --diwan-panel-radius: 16px;
+  --diwan-control-radius: 10px;
+  --diwan-feedback: 160ms;
+
+  --background: #F5F6F2;
+  --foreground: #162E2A;
   --surface: #FFFFFF;
-  --muted: #4D606A;
-  --border: #D5DFE3;
-  --primary: #14566B;
-  --primary-hover: #0F4354;
-  --danger: #A4262C;
-  --warning: #7A4A00;
-  --success: #176449;
-  --radius: 6px;
+  --muted: #586E68;
+  --border: #DFE6DF;
+  --primary: #15594B;
+  --primary-hover: #0D473B;
+  --danger: #A83828;
+  --warning: #895613;
+  --success: #145C4A;
+  --radius: 10px;
+}
+
+@media (min-width: 1031px) and (max-width: 1230px) {
+  :root {
+    --diwan-rail: 200px;
+    --diwan-rail-w: clamp(200px, 12.5rem, 300px);
+  }
+}
+
+@media (min-width: 1231px) {
+  :root {
+    --diwan-rail: 228px;
+    --diwan-rail-w: clamp(228px, 14.25rem, 360px);
+  }
+}
+
+@media (max-width: 1230px) {
+  :root {
+    --diwan-rail: 200px;
+  }
+}
+
+@media (max-width: 739px) {
+  :root {
+    --diwan-heading: 1.32rem;
+    --diwan-header-min: 62px;
+    --diwan-gap: 14px;
+  }
 }
 
 @layer base {
   html {
-    font-family: "Noto Sans Arabic", Tahoma, Arial, sans-serif;
+    font-family: var(--diwan-font);
+    font-size: 16px;
     color: var(--foreground);
     background-color: var(--background);
-    scroll-padding-top: var(--shell-top-height, 0px);
-    scroll-padding-bottom: var(--mobile-nav-height, 0px);
+    font-variant-numeric: tabular-nums;
+    scroll-padding-top: calc(var(--shell-top-height, 0px) + clamp(8px, 0.5rem, 16px));
+    scroll-padding-bottom: calc(var(--mobile-nav-height, 0px) + clamp(8px, 0.5rem, 16px));
+  }
+
+  @media (max-height: 500px) {
+    html {
+      scroll-padding-top: 1rem;
+      scroll-padding-bottom: 1rem;
+    }
   }
 
   body {
     color: var(--foreground);
     background-color: var(--background);
-    font-family: "Noto Sans Arabic", Tahoma, Arial, sans-serif;
+    font-family: var(--diwan-font);
+    font-size: 1rem;
     line-height: 1.65;
     min-height: 100vh;
+    font-variant-numeric: tabular-nums;
+  }
+
+  input, select, textarea {
+    font-size: 1rem;
+    accent-color: var(--pine);
+    caret-color: var(--pine);
+  }
+
+  :focus-visible {
+    outline: 3px solid #b67a21;
+    outline-offset: 2px;
   }
 }
 
-/* Reduced motion preference */
-@media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-    scroll-behavior: auto !important;
+::selection {
+  background: #cbe5d7;
+  color: var(--rail);
+}
+
+/* Diwan 2.0 Toast */
+.diwan-toast {
+  position: fixed;
+  z-index: 60;
+  bottom: 28px;
+  left: 50%;
+  color: #ffffff;
+  background: var(--rail);
+  padding: 12px 22px;
+  max-width: 90vw;
+  width: max-content;
+  border-radius: 12px;
+  font-size: 0.9rem;
+  font-weight: 600;
+  box-shadow: 0 12px 32px rgba(7, 30, 37, 0.25);
+  transform: translate(-50%, 20px);
+  opacity: 0;
+  transition: transform 220ms var(--ease), opacity 220ms var(--ease);
+  pointer-events: none;
+}
+
+.diwan-toast.open {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+@media (max-width: 1030px) {
+  .diwan-toast {
+    bottom: calc(var(--mobile-nav-height, 74px) + 18px);
   }
 }
 
+/* Diwan 2.0 Hero Court Elevation */
+.diwan-hero {
+  position: relative;
+  isolation: isolate;
+  background: #154d43;
+  color: #ffffff;
+  border-radius: var(--rad);
+  overflow: hidden;
+}
+
+.diwan-hero::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse at 7% 100%, #256558, transparent 70%);
+  z-index: -2;
+  pointer-events: none;
+}
+
+.diwan-hero-arch {
+  mask-image: linear-gradient(to right, black 30%, transparent 99%);
+  -webkit-mask-image: linear-gradient(to right, black 30%, transparent 99%);
+}
+
+/* Diwan 2.0 Keyframes */
 @keyframes loFadeIn {
   from {
     opacity: 0;
@@ -80,21 +236,193 @@
   }
 }
 
+@keyframes diwanArrive {
+  from {
+    opacity: 0.45;
+    transform: translateY(9px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes diwanSlide {
+  from {
+    opacity: 0.4;
+    transform: translateX(var(--diwan-slide-off, 16px));
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes diwanUnfold {
+  from {
+    opacity: 0.78;
+    clip-path: inset(0 0 74% 0 round 16px);
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    clip-path: inset(0 round 0);
+    transform: translateY(0);
+  }
+}
+
+@keyframes diwanAppear {
+  from {
+    opacity: 0.3;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes diwanDialogIn {
+  from {
+    opacity: 0;
+    transform: translateY(22px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes diwanSheetIn {
+  from {
+    opacity: 0.65;
+    transform: translateY(80%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes diwanTick {
+  from {
+    stroke-dasharray: 26;
+    stroke-dashoffset: 26;
+  }
+  to {
+    stroke-dasharray: 26;
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes diwanProgressTrace {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(var(--diwan-progress-scale, 0));
+  }
+}
+
 @media (prefers-reduced-motion: no-preference) {
   .lo-animate-fade-in {
     animation: loFadeIn 150ms ease-out both;
   }
 
   .lo-animate-dialog-in {
-    animation: loScaleFadeIn 160ms cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: loScaleFadeIn 160ms var(--ease) both;
   }
 
-  .lo-pressable {
-    transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, scale 150ms ease-out;
+  .lo-pressable,
+  .diwan-pressable {
+    transition: background-color 180ms ease-out, border-color 180ms ease-out, color 180ms ease-out, transform 150ms ease-out;
   }
 
-  .lo-pressable:active:not(:disabled) {
-    scale: 0.985;
+  .lo-pressable:active:not(:disabled),
+  .diwan-pressable:active:not(:disabled) {
+    transform: scale(0.974);
+  }
+
+  .diwan-arrive {
+    animation: diwanArrive 280ms var(--ease) backwards;
+  }
+
+  .diwan-slide-next {
+    --diwan-slide-off: 16px;
+    animation: diwanSlide 240ms var(--ease) both;
+  }
+
+  .diwan-slide-prev {
+    --diwan-slide-off: -16px;
+    animation: diwanSlide 240ms var(--ease) both;
+  }
+
+  .diwan-unfold {
+    animation: diwanUnfold 390ms var(--ease) both;
+  }
+
+  .diwan-appear {
+    animation: diwanAppear 180ms ease-out both;
+  }
+
+  .diwan-backdrop-in {
+    animation: diwanAppear 190ms ease-out both;
+  }
+
+  .diwan-dialog-in {
+    animation: diwanDialogIn 290ms var(--ease) both;
+  }
+
+  @media (max-width: 739px) {
+    .diwan-dialog-in,
+    .diwan-sheet-in {
+      animation: diwanSheetIn 310ms var(--ease) both;
+    }
+  }
+
+  .diwan-sheet-in {
+    animation: diwanSheetIn 310ms var(--ease) both;
+  }
+
+  .diwan-dialog-exit {
+    animation: diwanAppear 155ms ease-in reverse both;
+    pointer-events: none;
+  }
+
+  .diwan-tick-path {
+    stroke-dasharray: 26;
+    stroke-dashoffset: 0;
+    animation: diwanTick 320ms ease-out both;
+  }
+
+  .diwan-progress-fill {
+    transform-origin: right center;
+    transition: transform 340ms var(--ease);
+  }
+
+  .diwan-progress-fill[data-animate="true"] {
+    animation: diwanProgressTrace 340ms var(--ease) backwards;
+  }
+}
+
+/* Reduced motion preference (user toggle, overridden by OS setting below) */
+[data-diwan-reduced-motion="true"],
+[data-diwan-reduced-motion="true"] *,
+[data-diwan-reduced-motion="true"] *::before,
+[data-diwan-reduced-motion="true"] *::after {
+  animation: none !important;
+  transition-duration: 0.06s !important;
+  scroll-behavior: auto !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --diwan-feedback: 0ms;
+  }
+
+  *, ::before, ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }
 
@@ -108,8 +436,15 @@
   [data-testid="connectivity-banner"],
   [data-testid="session-expired-alert"],
   [data-testid="skip-to-content"],
+  [data-testid="diwan-toast"],
+  [data-decorative-art="true"],
   button:not(.print-visible) {
     display: none !important;
+  }
+
+  *, ::before, ::after {
+    animation: none !important;
+    transition: none !important;
   }
 
   body, html {

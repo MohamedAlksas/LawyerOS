@@ -13,10 +13,10 @@ import type {
 } from '@/modules/finance/finance-types';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
 import {
-  formatEgpPiastres,
   parseEgpToPiastres,
   piastresToEgpDecimalString,
 } from '@/lib/egp-money';
+import { EgpAmount, useMaskedMoney } from './finance-ui-helpers';
 import {
   isAuthErrorResponse,
   isUncertainMutationOutcome,
@@ -95,6 +95,7 @@ export function MixedReceiptSection({
   onPendingChange,
 }: MixedReceiptSectionProps) {
   const SectionHeading = headingLevel;
+  const { formatMoney } = useMaskedMoney();
   const effectiveDefaultMatterId = lockedMatterId ?? defaultMatterId;
   const initialMatter = useMemo(
     () =>
@@ -376,7 +377,7 @@ export function MixedReceiptSection({
         },
       ]);
       setSuccessMessage(
-        `تم ترحيل الإيصال المجمع رقم ${result.receipt.receiptNumber} بنجاح بقيمة ${formatEgpPiastres(result.transaction.totalAmountPiastres)}.`
+        `تم ترحيل الإيصال المجمع رقم ${result.receipt.receiptNumber} بنجاح بقيمة ${formatMoney(result.transaction.totalAmountPiastres)}.`
       );
       onDirtyChange?.(false);
       onPendingChange?.(false);
@@ -582,7 +583,7 @@ export function MixedReceiptSection({
         const charge = mergedOpenCharges.find((c) => c.id === row.feeChargeId);
         if (charge && rowPiastres > BigInt(charge.remainingPiastres)) {
           setErrorMessage(
-            `المبلغ المخصص لقسط الأتعاب يتجاوز المتبقي (${formatEgpPiastres(charge.remainingPiastres)}).`
+            `المبلغ المخصص لقسط الأتعاب يتجاوز المتبقي (${formatMoney(charge.remainingPiastres)}).`
           );
           return;
         }
@@ -607,7 +608,7 @@ export function MixedReceiptSection({
         const exp = mergedOpenExpenses.find((x) => x.id === row.expenseId);
         if (exp && rowPiastres > BigInt(exp.remainingPiastres)) {
           setErrorMessage(
-            `المبلغ المخصص للمصروف يتجاوز المتبقي (${formatEgpPiastres(exp.remainingPiastres)}).`
+            `المبلغ المخصص للمصروف يتجاوز المتبقي (${formatMoney(exp.remainingPiastres)}).`
           );
           return;
         }
@@ -635,7 +636,7 @@ export function MixedReceiptSection({
         const opening = mergedOpeningLines.find((l) => l.lineId === row.receivableLineId);
         if (opening && rowPiastres > BigInt(opening.remainingPiastres)) {
           setErrorMessage(
-            `المبلغ المخصص للرصيد الافتتاحي يتجاوز المتبقي (${formatEgpPiastres(opening.remainingPiastres)}).`
+            `المبلغ المخصص للرصيد الافتتاحي يتجاوز المتبقي (${formatMoney(opening.remainingPiastres)}).`
           );
           return;
         }
@@ -664,7 +665,7 @@ export function MixedReceiptSection({
 
     if (sum !== totalPiastres) {
       setErrorMessage(
-        `مجموع التوزيعات (${formatEgpPiastres(sum)}) لا يطابق إجمالي المبلغ المدفوع (${formatEgpPiastres(totalPiastres)}).`
+        `مجموع التوزيعات (${formatMoney(sum)}) لا يطابق إجمالي المبلغ المدفوع (${formatMoney(totalPiastres)}).`
       );
       return;
     }
@@ -696,16 +697,16 @@ export function MixedReceiptSection({
   return (
     <section
       data-testid="mixed-receipt-section"
-      className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-5 space-y-4"
+      className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-5 space-y-4"
       dir="rtl"
       lang="ar-EG"
     >
-      <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E8EEF1]">
+      <div className="flex flex-wrap items-start justify-between gap-2 pb-3 border-b border-[#E8F2ED]">
         <div>
-          <SectionHeading className="text-base sm:text-lg font-bold text-[#172A35]">
+          <SectionHeading className="text-base sm:text-lg font-bold text-[#182E2A]">
             توزيع دفعة مجمعة / سداد متعدد البنود أو الموكلين
           </SectionHeading>
-          <p className="text-xs text-[#4D606A] mt-1">
+          <p className="text-xs text-[#586B65] mt-1">
             افتراضياً يتم التوزيع لموكل واحد، ويمكنك إضافة توزيع لموكل أو ملف آخر صراحةً مع تحديد الدافع الفعلي وإصدار إيصال موحد.
           </p>
         </div>
@@ -714,7 +715,7 @@ export function MixedReceiptSection({
           data-testid="mixed-add-distribution-btn"
           disabled={isSubmitting || frozenPayload !== null}
           onClick={handleAddDistribution}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] rounded-[6px] text-xs font-semibold border border-[#1E566E] text-[#1E566E] hover:bg-[#F2F7F9] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:opacity-50"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[44px] rounded-[9px] text-xs font-semibold border border-[#1E566E] text-[#1E566E] hover:bg-[#F2F7F9] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:opacity-50"
         >
           <IconPlus className="w-4 h-4" />
           <span>{lockedMatterId ? 'إضافة بند توزيع آخر' : 'إضافة توزيع لموكل/ملف آخر'}</span>
@@ -727,7 +728,7 @@ export function MixedReceiptSection({
           tabIndex={-1}
           role="alert"
           data-testid="mixed-receipt-error"
-          className="flex flex-col gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C] focus:outline-none"
+          className="flex flex-col gap-2 p-3 rounded-[9px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C] focus:outline-none"
         >
           <div className="flex items-start gap-2">
             <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
@@ -741,7 +742,7 @@ export function MixedReceiptSection({
                 setTargetLoadError(false);
                 setTargetRetryNonce((n) => n + 1);
               }}
-              className="self-start inline-flex items-center px-3 py-1.5 rounded-[6px] bg-white border border-red-300 text-[#A4262C] text-xs font-bold hover:bg-red-100 min-h-[44px]"
+              className="self-start inline-flex items-center px-3 py-1.5 rounded-[9px] bg-white border border-red-300 text-[#A4262C] text-xs font-bold hover:bg-red-100 min-h-[44px]"
             >
               إعادة المحاولة
             </button>
@@ -751,7 +752,7 @@ export function MixedReceiptSection({
               href="/login"
               target="_blank"
               rel="noopener noreferrer"
-              className="self-start inline-flex items-center px-3 py-2 rounded-[6px] bg-[#14566B] text-white text-xs font-bold hover:bg-[#0F4354] min-h-[44px]"
+              className="self-start inline-flex items-center px-3 py-2 rounded-[9px] bg-[#15594B] text-white text-xs font-bold hover:bg-[#0E4338] min-h-[44px]"
             >
               تسجيل الدخول في نافذة جديدة
             </NextLink>
@@ -763,7 +764,7 @@ export function MixedReceiptSection({
         <div
           role="status"
           data-testid="mixed-receipt-success"
-          className="flex items-start gap-2 p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-[#1F5E3B]"
+          className="flex items-start gap-2 p-3 rounded-[9px] bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-[#1F5E3B]"
         >
           <IconCheck className="w-4 h-4 mt-0.5 shrink-0" />
           <span>{successMessage}</span>
@@ -775,7 +776,7 @@ export function MixedReceiptSection({
           <div>
             <label
               htmlFor="mixed-payer"
-              className="block text-sm font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#182E2A] mb-1"
             >
               الدافع الفعلي
             </label>
@@ -789,7 +790,7 @@ export function MixedReceiptSection({
                 setPayerPartyId(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               <option value="">اختر الدافع الفعلي...</option>
               {payerOptions.map((p) => (
@@ -803,7 +804,7 @@ export function MixedReceiptSection({
           <div>
             <label
               htmlFor="mixed-date"
-              className="block text-sm font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#182E2A] mb-1"
             >
               تاريخ التحصيل
             </label>
@@ -818,14 +819,14 @@ export function MixedReceiptSection({
                 setTransactionDate(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
           <div>
             <label
               htmlFor="mixed-method"
-              className="block text-sm font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#182E2A] mb-1"
             >
               طريقة السداد
             </label>
@@ -838,7 +839,7 @@ export function MixedReceiptSection({
                 setPaymentMethod(e.target.value as PaymentMethod);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               {Object.entries(PAYMENT_METHOD_LABELS).map(([k, label]) => (
                 <option key={k} value={k}>
@@ -851,7 +852,7 @@ export function MixedReceiptSection({
           <div>
             <label
               htmlFor="mixed-total"
-              className="block text-sm font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#182E2A] mb-1"
             >
               إجمالي المبلغ المدفوع (ج.م)
             </label>
@@ -868,7 +869,7 @@ export function MixedReceiptSection({
                 setTotalAmountEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
@@ -877,7 +878,7 @@ export function MixedReceiptSection({
           <div>
             <label
               htmlFor="mixed-reference"
-              className="block text-sm font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#182E2A] mb-1"
             >
               مرجع التحويل / الشيك (اختياري)
             </label>
@@ -893,13 +894,13 @@ export function MixedReceiptSection({
                 setReference(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
           <div>
             <label
               htmlFor="mixed-description"
-              className="block text-sm font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#182E2A] mb-1"
             >
               بيان الإيصال (اختياري)
             </label>
@@ -915,7 +916,7 @@ export function MixedReceiptSection({
                 setFrozenPayload(null);
               }}
               placeholder="تحصيل مجمع موزع"
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
@@ -957,10 +958,10 @@ export function MixedReceiptSection({
               <div
                 key={row.rowKey}
                 data-testid={`mixed-dist-row-${idx}`}
-                className="rounded-[6px] border border-[#D5DFE3] bg-[#F8FAFB] p-3 space-y-2.5"
+                className="rounded-[9px] border border-[#E1E5DF] bg-[#F7F8F5] p-3 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-[#172A35]">
+                  <span className="text-xs font-bold text-[#182E2A]">
                     بند التوزيع رقم {idx + 1}
                   </span>
                   {distributions.length > 1 && (
@@ -979,7 +980,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-matter-${row.rowKey}`}
-                      className="block text-sm font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#586B65] mb-1"
                     >
                       ملف القضية
                     </label>
@@ -1000,7 +1001,7 @@ export function MixedReceiptSection({
                           receivableLineId: '',
                         });
                       }}
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+                      className="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">اختر الملف...</option>
                       {selectableMatters.map((m) => (
@@ -1014,7 +1015,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-client-${row.rowKey}`}
-                      className="block text-sm font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#586B65] mb-1"
                     >
                       الموكل المدين / المستفيد
                     </label>
@@ -1031,7 +1032,7 @@ export function MixedReceiptSection({
                           receivableLineId: '',
                         })
                       }
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+                      className="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">اختر الموكل...</option>
                       {clients.map((c) => (
@@ -1045,7 +1046,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-kind-${row.rowKey}`}
-                      className="block text-sm font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#586B65] mb-1"
                     >
                       التصنيف المالي
                     </label>
@@ -1062,7 +1063,7 @@ export function MixedReceiptSection({
                           receivableLineId: '',
                         })
                       }
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+                      className="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="FEE_CHARGE">قسط أتعاب مستحق</option>
                       <option value="OPENING_FEE_LINE">رصيد افتتاحي — أتعاب</option>
@@ -1075,7 +1076,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-amount-${row.rowKey}`}
-                      className="block text-sm font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#586B65] mb-1"
                     >
                       المبلغ المخصص (ج.م)
                     </label>
@@ -1089,7 +1090,7 @@ export function MixedReceiptSection({
                       placeholder="1000"
                       value={row.amountEgp}
                       onChange={(e) => updateRow(row.rowKey, { amountEgp: e.target.value })}
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+                      className="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     />
                   </div>
                 </div>
@@ -1098,7 +1099,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-target-${row.rowKey}`}
-                      className="block text-sm font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#586B65] mb-1"
                     >
                       بند الأتعاب المستحق
                     </label>
@@ -1117,12 +1118,12 @@ export function MixedReceiptSection({
                               : row.amountEgp,
                         });
                       }}
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+                      className="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">اختر قسط الأتعاب...</option>
                       {matterCharges.map((c) => (
                         <option key={c.id} value={c.id}>
-                          {c.description} — المتبقي {formatEgpPiastres(c.remainingPiastres)}
+                          {c.description} — المتبقي {formatMoney(c.remainingPiastres)}
                         </option>
                       ))}
                     </select>
@@ -1133,7 +1134,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-target-${row.rowKey}`}
-                      className="block text-sm font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#586B65] mb-1"
                     >
                       بند المصروف المسترد
                     </label>
@@ -1152,12 +1153,12 @@ export function MixedReceiptSection({
                               : row.amountEgp,
                         });
                       }}
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+                      className="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">اختر المصروف...</option>
                       {matterExpenses.map((exp) => (
                         <option key={exp.id} value={exp.id}>
-                          {exp.description} — المتبقي {formatEgpPiastres(exp.remainingPiastres)}
+                          {exp.description} — المتبقي {formatMoney(exp.remainingPiastres)}
                         </option>
                       ))}
                     </select>
@@ -1169,7 +1170,7 @@ export function MixedReceiptSection({
                   <div>
                     <label
                       htmlFor={`mixed-row-target-${row.rowKey}`}
-                      className="block text-sm font-medium text-[#4D606A] mb-1"
+                      className="block text-sm font-medium text-[#586B65] mb-1"
                     >
                       بند الرصيد الافتتاحي
                     </label>
@@ -1192,7 +1193,7 @@ export function MixedReceiptSection({
                               : row.amountEgp,
                         });
                       }}
-                      className="w-full rounded-[6px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+                      className="w-full rounded-[9px] border border-[#C3D1D7] bg-white px-2.5 py-1.5 min-h-[44px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
                     >
                       <option value="">اختر الرصيد الافتتاحي...</option>
                       {(row.targetKind === 'OPENING_FEE_LINE'
@@ -1201,7 +1202,7 @@ export function MixedReceiptSection({
                       ).map((l) => (
                         <option key={l.lineId} value={l.lineId}>
                           {l.description} ({l.sourceReference}) — المتبقي{' '}
-                          {formatEgpPiastres(l.remainingPiastres)}
+                          {formatMoney(l.remainingPiastres)}
                         </option>
                       ))}
                     </select>
@@ -1214,20 +1215,15 @@ export function MixedReceiptSection({
 
         <div
           data-testid="mixed-parity-summary"
-          className="space-y-3 rounded-[6px] border border-[#D5DFE3] bg-[#F2F7F9] px-3 py-2.5 text-xs sm:text-sm"
+          className="space-y-3 rounded-[9px] border border-[#E1E5DF] bg-[#F2F7F9] px-3 py-2.5 text-xs sm:text-sm"
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-4">
               <span>
                 إجمالي المدفوع:{' '}
-                <strong className="text-[#172A35]">
+                <strong className="text-[#182E2A]">
                   {totalEnteredPiastres !== null ? (
-                    <>
-                      <bdi dir="ltr">
-                        {formatEgpPiastres(totalEnteredPiastres, { includeCurrency: false })}
-                      </bdi>{' '}
-                      <span>ج.م.</span>
-                    </>
+                    <EgpAmount piastres={totalEnteredPiastres} />
                   ) : (
                     '—'
                   )}
@@ -1235,14 +1231,9 @@ export function MixedReceiptSection({
               </span>
               <span>
                 مجموع التوزيعات:{' '}
-                <strong className="text-[#172A35]">
+                <strong className="text-[#182E2A]">
                   {distributionsSumPiastres !== null ? (
-                    <>
-                      <bdi dir="ltr">
-                        {formatEgpPiastres(distributionsSumPiastres, { includeCurrency: false })}
-                      </bdi>{' '}
-                      <span>ج.م.</span>
-                    </>
+                    <EgpAmount piastres={distributionsSumPiastres} />
                   ) : (
                     '—'
                   )}
@@ -1260,12 +1251,7 @@ export function MixedReceiptSection({
                   }
                 >
                   {remainingToAllocate !== null ? (
-                    <>
-                      <bdi dir="ltr">
-                        {formatEgpPiastres(remainingToAllocate, { includeCurrency: false })}
-                      </bdi>{' '}
-                      <span>ج.م.</span>
-                    </>
+                    <EgpAmount piastres={remainingToAllocate} />
                   ) : (
                     '—'
                   )}
@@ -1279,7 +1265,7 @@ export function MixedReceiptSection({
                   type="button"
                   disabled={isSubmitting}
                   onClick={() => setConfirmDiscardFrozen(true)}
-                  className="px-3 py-2 min-h-[44px] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] hover:text-[#172A35] text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1E566E] disabled:opacity-50"
+                  className="px-3 py-2 min-h-[44px] rounded-[9px] border border-[#E1E5DF] text-[#586B65] hover:text-[#182E2A] text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1E566E] disabled:opacity-50"
                 >
                   إلغاء المحاولة وتعديل البيانات
                 </button>
@@ -1288,7 +1274,7 @@ export function MixedReceiptSection({
                 type="submit"
                 data-testid="mixed-submit-btn"
                 disabled={isSubmitting}
-                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-[6px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-[9px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
               >
                 {frozenPayload ? (
                   <>
@@ -1303,8 +1289,8 @@ export function MixedReceiptSection({
           </div>
 
           {distributions.some((r) => r.amountEgp.trim() && r.matterId && r.clientMatterPartyId) && (
-            <div className="pt-2 border-t border-[#D5DFE3] text-xs text-[#4D606A] space-y-1">
-              <p className="font-bold text-[#172A35]">
+            <div className="pt-2 border-t border-[#E1E5DF] text-xs text-[#586B65] space-y-1">
+              <p className="font-bold text-[#182E2A]">
                 ملخص الأثر قبل الترحيل (الدافع:{' '}
                 {payerOptions.find((p) => p.id === effectivePayerPartyId)?.name ?? 'غير محدد'})
               </p>
@@ -1323,9 +1309,8 @@ export function MixedReceiptSection({
                   return (
                     <li key={r.rowKey}>
                       {c?.partyName ?? 'موكل'} (<bdi dir="ltr">{m?.fileCode ?? ''}</bdi>) — {kindAr}:{' '}
-                      <strong className="text-[#172A35]">
-                        <bdi dir="ltr">{formatEgpPiastres(pVal, { includeCurrency: false })}</bdi>{' '}
-                        <span>ج.م.</span>
+                      <strong className="text-[#182E2A]">
+                        <EgpAmount piastres={pVal} />
                       </strong>
                     </li>
                   );
@@ -1337,7 +1322,7 @@ export function MixedReceiptSection({
           {confirmDiscardFrozen && frozenPayload && (
             <div
               role="alert"
-              className="p-3 rounded-[6px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
+              className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
             >
               <p className="font-bold">
                 تنبيه: قد يكون الخادم قد سجّل هذا الإيصال المجمع أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
@@ -1346,7 +1331,7 @@ export function MixedReceiptSection({
                 <button
                   type="button"
                   onClick={() => setConfirmDiscardFrozen(false)}
-                  className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[6px] font-semibold min-h-[44px]"
+                  className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[9px] font-semibold min-h-[44px]"
                 >
                   الاحتفاظ بالطلب
                 </button>
@@ -1358,7 +1343,7 @@ export function MixedReceiptSection({
                     setErrorMessage(null);
                     setSessionExpired(false);
                   }}
-                  className="px-3 py-1.5 bg-amber-800 text-white rounded-[6px] font-bold min-h-[44px]"
+                  className="px-3 py-1.5 bg-amber-800 text-white rounded-[9px] font-bold min-h-[44px]"
                 >
                   تأكيد إلغاء المحاولة
                 </button>

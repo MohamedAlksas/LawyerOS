@@ -31,18 +31,18 @@ export default async function NewPartyPage() {
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       {/* Header & Breadcrumb */}
-      <div className="space-y-1 pb-4 border-b border-[#D5DFE3]">
-        <nav aria-label="مسار التصفح" className="text-xs text-[#4D606A] flex items-center gap-1.5">
-          <Link href="/parties" className="hover:text-[#14566B] hover:underline">
+      <div className="space-y-1 pb-4 border-b border-[#E1E5DF]">
+        <nav aria-label="مسار التصفح" className="text-xs text-[#586B65] flex items-center gap-1.5">
+          <Link href="/parties" className="hover:text-[#15594B] hover:underline">
             دليل الأطراف
           </Link>
           <span aria-hidden="true">/</span>
-          <span className="text-[#172A35] font-medium">إضافة طرف جديد</span>
+          <span className="text-[#182E2A] font-medium">إضافة طرف جديد</span>
         </nav>
-        <h1 className="text-2xl font-bold text-[#172A35] tracking-tight">
+        <h1 className="text-2xl font-bold text-[#182E2A] tracking-tight">
           إضافة طرف أو موكل جديد
         </h1>
-        <p className="text-sm text-[#4D606A]">
+        <p className="text-sm text-[#586B65]">
           تسجيل بيانات أطراف الدعاوى، والموكلين، والشركات، وجهات الاتصال الرسمية
         </p>
       </div>

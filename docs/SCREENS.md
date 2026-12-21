@@ -18,21 +18,24 @@ Version: implementation plan 1, 10 November 2026. Visual reference: [DESIGN.md](
 
 | ID | Title and proposed route | Content and primary action |
 |---|---|---|
+| S00 | Home `/` | Diwan 2.0 daily overview for `OWNER` (greeting, live Cairo date, single featured hearing, urgent panel, remaining/untimed hearings, tasks with progress, pinned/recent files, 5-line finance summary, sanitized activity); restricted readiness/operations home for `MAINTAINER` |
 | S01 | Login `/login` and `/verify` | Login, additional verification, recovery |
-| S02 | Today `/today` | Hearings, confirmed deadlines, tasks, operating alerts |
-| S03 | Matters `/matters` and `/matters/new` | Search, filters, and matter creation |
-| S04 | Matter file `/matters/:id` | Summary and tabs for all related work |
-| S05 | Court proceeding `/proceedings/:id` | One court case number, its instance, and hearings |
+| S02 | Today `/today` | Deeper daily agenda workspace: hearings, confirmed deadlines, tasks, stale-date rollover guards, operating alerts |
+| S03 | Matters `/matters` and `/matters/new` | Search, quick tabs (`النشطة`, `المثبّتة`, `استشارات`, `الأرشيف`, `آخر زيارة`), collapsible mobile filters, pins, and matter creation |
+| S04 | Matter file `/matters/:id` | Defaults to `نظرة عامة` with exact 8 tabs (`نظرة عامة`, `الأطراف`, `القيود القضائية`, `الجلسات والقرارات`, `المستندات والتوكيلات`, `المهام والمواعيد`, `الحسابات`, `سجل النشاط`), `<740px` `<select>` switcher, contextual `إضافة للملف` |
+| S05 | Court proceeding `/matters/:id/proceedings/:proceedingId` | One court case number, its instance, and hearings |
 | S06 | Hearing `/hearings/:id` and `/hearings/:id/result` | Appointment, result, and adjournment |
-| S07 | Agenda `/agenda` | List, week, month, and printing |
-| S08 | Tasks and deadlines `/tasks` and `/deadlines` | Work follow-up and a distinct legal deadline |
-| S09 | Parties `/parties` and `/parties/:id` | Clients, opponents, and contact details |
-| S10 | Documents `/documents` and `/documents/:id` | Upload, preview, versions, and original location |
-| S11 | Accounts `/finance` | Payments, expenses, client money, and statements |
-| S12 | Search `/search` | Categorized results and secure links |
-| S13 | Reports `/reports` | Hearing list, matter summary, client account, period report |
-| S14 | Settings `/settings` | Office, account, security, reference lists, operations |
-| S15 | Paper migration `/imports` | Trial import, review, and approval |
+| S07 | Agenda `/agenda` | Shared 5-tab bar (`النهارده`, `الجلسات`, `المواعيد القانونية`, `المهام`, `التقويم`), list/day/week/interactive Saturday-first month calendar, `?court=1` Court Mode, and A4 printing |
+| S08 | Tasks and deadlines `/tasks` and `/deadlines` | Work follow-up and a distinct legal deadline (under `الأجندة` group) |
+| S09 | Parties `/parties` and `/parties/:id` | Clients, opponents, companies/entities, matter-scoped roles, and contact details |
+| S10 | Documents `/documents` and `/documents/:id` | Upload (`?upload=1` supported), preview, versions, ADR-0003 deferred scan notice, and original location |
+| S11 | Accounts `/finance` | Payments, expenses, client money, statements, and presentation-only privacy masking with unmasked print/export warning |
+| S12 | Search `/search` | Unified categorized search (also reached via header `Ctrl+K` command palette and drawer) and secure links |
+| S13 | Reports `/reports` | Hearing list, matter summary, client account, period report, A4 print/CSV/PDF/ZIP exports with privacy warning when masked |
+| S14 | Settings `/settings` (`/settings/security`, `/settings/reference`, `/settings/operations`) | Hub grouping live motion & privacy toggles, office/reference lists, security/sessions, operations status (`MAINTAINER` restricted strictly to motion toggle + `/settings/operations`) |
+| S15 | Paper migration `/imports` | Trial import, review, and approval (grouped under `الإعدادات` for `OWNER`) |
+
+> **Diwan 2.0 URL & shortcut compatibility:** All existing routes (`/today`, `/agenda`, `/deadlines`, `/tasks`, `/hearings/*`, `/matters/*`, `/parties/*`, `/documents/*`, `/finance`, `/reports`, `/search`, `/inbox`, `/imports`, `/settings/security`, `/settings/reference`, `/settings/operations`) remain directly addressable with preserved query parameters (`?create=1`, `?review=`, `?tab=`, `?view=`, `?anchorDate=`, `?court=1`, `?upload=1`). `البحث الموحد` moved from a flat desktop sidebar link to the persistent header `Ctrl+K` search bar and the tablet/mobile drawer. `إعدادات الأمان`, `إعدادات المراجع`, `حالة التشغيل`, and `استيراد البيانات` are grouped under the new `/settings` hub (while `MAINTAINER` retains a direct `التشغيل` link). All pins, recents, privacy-masking, and reduced-motion preferences live strictly in actor-scoped session memory and clear automatically on logout, revocation, or actor switch — never persisted to `localStorage`, `sessionStorage`, `IndexedDB`, or Service Worker caches.
 
 ## S01 — Login and recovery
 
@@ -62,7 +65,7 @@ Order: today's date, today's hearings, legal deadlines needing confirmation or a
 | Date the office opened the matter | Date, required | Today suggested and editable; separate from the court case year |
 | Notes | Text, optional | With an edit history |
 
-Matter details use the literal tabs "نظرة عامة، الأرقام القضائية، الجلسات، المستندات، المهام والمواعيد، الحسابات، سجل الإجراءات" (overview, court case numbers, hearings, documents, tasks and deadlines, accounts, activity history). The latest action and next hearing are derived values. The chronological timeline identifies the author and source; editing a note is different from changing the original event. QR support is **deferred to P1**: it opens the matter link after login, includes no client name, national ID, or access authorization, and is not a V1 delivery condition.
+Matter details open on `نظرة عامة` by default and use the exact 8 Diwan 2.0 tabs: "نظرة عامة، الأطراف، القيود القضائية، الجلسات والقرارات، المستندات والتوكيلات، المهام والمواعيد، الحسابات، سجل النشاط" (overview, parties, proceedings, hearings & decisions, documents & powers of attorney, tasks & deadlines, accounts, activity history), with a compact `<select>` tab switcher on `<= 739px`. Existing `?tab=` deep links (`parties`, `proceedings`, `authorizations`/`documents`, `tasksDeadlines`, `finance`, `summary`/`activity`, `hearings`, `overview`) remain supported. The latest decision, next hearing, and sanitized activity history are derived values; editing a note is different from changing the original event. QR support is **deferred to P1**: it opens the matter link after login, includes no client name, national ID, or access authorization, and is not a V1 delivery condition.
 
 ## S05 — Court proceeding and links
 

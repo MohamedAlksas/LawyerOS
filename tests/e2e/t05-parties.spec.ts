@@ -3,6 +3,7 @@ import { getPrismaClient } from '@/lib/auth';
 import { closeDbPool } from '@/lib/db';
 import { seedT04Owner, deleteT04Owner, signInWithTotp, T04Owner } from '../helpers/t04-auth';
 import { cleanupPartyFixtures, setupTestEncryptionKeys } from '../helpers/party-test-helper';
+import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
 import { formatCairoOffsetYmd } from '../helpers/cairo-test-date';
 
 function uniqueMobilePhone(prefix = '010'): string {
@@ -37,8 +38,8 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
     const name = page.getByTestId('party-name-input');
     await name.fill('مسودة غير محفوظة');
     for (const link of [
-      page.getByTestId('nav-link-search').filter({ visible: true }).first(),
-      page.getByTestId('user-identity-badge'),
+      page.getByTestId('nav-link-agenda').filter({ visible: true }).first(),
+      page.getByTestId('nav-link-settings').filter({ visible: true }).first(),
     ]) {
       const confirmation = page.waitForEvent('dialog').then(async (dialog) => {
         expect(dialog.message()).toContain('تغييرات غير محفوظة');
@@ -67,7 +68,7 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
     // 2. Visit Parties Directory (/parties)
     await page.goto('/parties');
     await expect(page).toHaveURL(/\/parties/);
-    await expect(page.locator('h1')).toContainText('دليل الأطراف والموكلين');
+    await expect(page.locator('h1')).toContainText('الأشخاص والجهات');
 
     // 3. Navigate to /parties/new via CTA
     const addPartyBtn = page.getByTestId('add-party-button');
@@ -614,6 +615,328 @@ test.describe('T05 Parties & Client Profiles Browser Journeys', () => {
       expect(savedNote!.communicationAt.toISOString()).toBe('2026-11-25T12:30:00.000Z');
     } finally {
       await context.close();
+    }
+  });
+
+  test('D2-R1-R08: /parties search finds party by linked matter fileCode 2026-041 and proceeding number 1420 / ١٤٢٠ @parties', async ({
+    page,
+  }) => {
+    const prisma = getPrismaClient();
+    const suffix = crypto.randomUUID().slice(0, 6);
+    const localPartyIds: string[] = [];
+    const localMatterIds: string[] = [];
+    const localCourtIds: string[] = [];
+
+    try {
+      const court = await prisma.court.create({
+        data: {
+          name: `محكمة بحث الأطراف ${suffix}`,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+      localCourtIds.push(court.id);
+
+      const party = await prisma.party.create({
+        data: {
+          kind: 'PERSON',
+          name: `موكل رقم قضية ${suffix}`,
+          nameNormalized: `موكل رقم قضية ${suffix}`,
+          createdById: owner.id,
+          updatedById: owner.id,
+          version: 1,
+        },
+      });
+      localPartyIds.push(party.id);
+
+      const matter = await prisma.matter.create({
+        data: {
+          fileCode: '2026-041',
+          title: `دعوى بحث بالرقم ${suffix}`,
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+          parties: {
+            create: {
+              partyId: party.id,
+              role: 'CLIENT',
+              isPrimaryContact: true,
+              createdById: owner.id,
+              updatedById: owner.id,
+            },
+          },
+        },
+      });
+      localMatterIds.push(matter.id);
+
+      await prisma.proceeding.create({
+        data: {
+          matterId: matter.id,
+          courtId: court.id,
+          instance: 'FIRST_INSTANCE',
+          numberText: '1420',
+          yearLabel: '2026',
+          registerType: 'مدني كلي',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+
+      await signInWithTotp(page, owner);
+      await page.goto('/parties');
+
+      const searchInput = page.getByTestId('party-search-input');
+      const searchSubmit = page.getByTestId('party-search-submit');
+      const expectedRow = page.getByTestId(`party-row-${party.id}`);
+
+      for (const term of ['2026-041', '1420', '١٤٢٠']) {
+        await searchInput.fill(term);
+        await searchSubmit.click();
+        await expect.soft(expectedRow, `Expected /parties search "${term}" to match party ${party.id}`).toBeVisible();
+      }
+    } finally {
+      if (localMatterIds.length > 0) {
+        await cleanupMatterFixtures(prisma, localMatterIds);
+      }
+      if (localPartyIds.length > 0) {
+        await cleanupPartyFixtures(prisma, localPartyIds);
+      }
+      if (localCourtIds.length > 0) {
+        await cleanupReferenceFixtures(prisma, { courtIds: localCourtIds });
+      }
+    }
+  });
+
+  test('D2-R2-R08a: /parties combines search terms with matter role filter symmetrically across multi-role parties @parties', async ({
+    page,
+  }) => {
+    const prisma = getPrismaClient();
+    const suffix = crypto.randomUUID().slice(0, 6);
+    const localPartyIds: string[] = [];
+    const localMatterIds: string[] = [];
+    const localCourtIds: string[] = [];
+
+    const waitForPartiesPost = async (action: () => Promise<void>) => {
+      const responsePromise = page.waitForResponse(
+        (res) =>
+          res.request().method() === 'POST' &&
+          new URL(res.url()).pathname === '/parties' &&
+          res.status() === 200,
+      );
+      await action();
+      await responsePromise;
+    };
+
+    try {
+      const court = await prisma.court.create({
+        data: {
+          name: `محكمة تقاطع الأدوار ${suffix}`,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+      localCourtIds.push(court.id);
+
+      const phoneX = uniqueMobilePhone('010');
+      const phoneY = uniqueMobilePhone('011');
+      const phoneZ = uniqueMobilePhone('012');
+
+      const partyX = await prisma.party.create({
+        data: {
+          kind: 'PERSON',
+          name: `سعيد متعدد الصفات ${suffix}`,
+          nameNormalized: `سعيد متعدد الصفات ${suffix}`,
+          primaryPhone: phoneX,
+          primaryPhoneNormalized: phoneX,
+          createdById: owner.id,
+          updatedById: owner.id,
+          version: 1,
+        },
+      });
+      const partyY = await prisma.party.create({
+        data: {
+          kind: 'PERSON',
+          name: `محمود خصم أول ${suffix}`,
+          nameNormalized: `محمود خصم اول ${suffix}`,
+          primaryPhone: phoneY,
+          primaryPhoneNormalized: phoneY,
+          createdById: owner.id,
+          updatedById: owner.id,
+          version: 1,
+        },
+      });
+      const partyZ = await prisma.party.create({
+        data: {
+          kind: 'PERSON',
+          name: `طارق موكل ثان ${suffix}`,
+          nameNormalized: `طارق موكل ثان ${suffix}`,
+          primaryPhone: phoneZ,
+          primaryPhoneNormalized: phoneZ,
+          createdById: owner.id,
+          updatedById: owner.id,
+          version: 1,
+        },
+      });
+      localPartyIds.push(partyX.id, partyY.id, partyZ.id);
+
+      // Matter A: 2026-041 / proceeding 1420/2025 — X is CLIENT, Y is OPPONENT
+      const matterA = await prisma.matter.create({
+        data: {
+          fileCode: '2026-041',
+          title: `دعوى أصلية أ ${suffix}`,
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+          parties: {
+            create: [
+              {
+                partyId: partyX.id,
+                role: 'CLIENT',
+                isPrimaryContact: true,
+                createdById: owner.id,
+                updatedById: owner.id,
+              },
+              {
+                partyId: partyY.id,
+                role: 'OPPONENT',
+                isPrimaryContact: false,
+                createdById: owner.id,
+                updatedById: owner.id,
+              },
+            ],
+          },
+        },
+      });
+      localMatterIds.push(matterA.id);
+
+      await prisma.proceeding.create({
+        data: {
+          matterId: matterA.id,
+          courtId: court.id,
+          instance: 'FIRST_INSTANCE',
+          numberText: '1420',
+          yearLabel: '2025',
+          registerType: 'مدني كلي',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+
+      // Matter B: PX-0002 / proceeding 8831/2025 — Z is CLIENT, same X is OPPONENT
+      const matterB = await prisma.matter.create({
+        data: {
+          fileCode: 'PX-0002',
+          title: `دعوى عكسية ب ${suffix}`,
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+          parties: {
+            create: [
+              {
+                partyId: partyZ.id,
+                role: 'CLIENT',
+                isPrimaryContact: true,
+                createdById: owner.id,
+                updatedById: owner.id,
+              },
+              {
+                partyId: partyX.id,
+                role: 'OPPONENT',
+                isPrimaryContact: false,
+                createdById: owner.id,
+                updatedById: owner.id,
+              },
+            ],
+          },
+        },
+      });
+      localMatterIds.push(matterB.id);
+
+      await prisma.proceeding.create({
+        data: {
+          matterId: matterB.id,
+          courtId: court.id,
+          instance: 'FIRST_INSTANCE',
+          numberText: '8831',
+          yearLabel: '2025',
+          registerType: 'مدني كلي',
+          status: 'ACTIVE',
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      });
+
+      await signInWithTotp(page, owner);
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await page.goto('/parties');
+
+      const searchInput = page.getByTestId('party-search-input');
+      const searchSubmit = page.getByTestId('party-search-submit');
+      const totalCount = page.getByTestId('party-total-count');
+      const rowX = page.getByTestId(`party-row-${partyX.id}`);
+      const rowY = page.getByTestId(`party-row-${partyY.id}`);
+      const rowZ = page.getByTestId(`party-row-${partyZ.id}`);
+
+      const expectExactSet = async (present: Array<typeof rowX>, absent: Array<typeof rowX>, count: number) => {
+        for (const r of present) await expect(r).toBeVisible();
+        for (const r of absent) await expect(r).toHaveCount(0);
+        await expect(totalCount).toContainText(String(count));
+      };
+
+      // Order 1: Search then role
+      await searchInput.fill('2026-041');
+      await waitForPartiesPost(() => searchSubmit.click());
+      await waitForPartiesPost(() => page.getByTestId('filter-role-opponent').click());
+      await expectExactSet([rowY], [rowX, rowZ], 1);
+
+      for (const procTerm of ['1420', '١٤٢٠', '1420/2025']) {
+        await searchInput.fill(procTerm);
+        await waitForPartiesPost(() => searchSubmit.click());
+        await expectExactSet([rowY], [rowX, rowZ], 1);
+      }
+
+      await searchInput.fill('2026-041');
+      await waitForPartiesPost(() => searchSubmit.click());
+      await waitForPartiesPost(() => page.getByTestId('filter-role-client').click());
+      await expectExactSet([rowX], [rowY, rowZ], 1);
+
+      await waitForPartiesPost(() => page.getByTestId('filter-role-all').click());
+      await expectExactSet([rowX, rowY], [rowZ], 2);
+
+      // Order 2: Role then search
+      await waitForPartiesPost(() => page.getByTestId('clear-party-filters').click());
+      await waitForPartiesPost(() => page.getByTestId('filter-role-opponent').click());
+      await searchInput.fill('PX-0002');
+      await waitForPartiesPost(() => searchSubmit.click());
+      await expectExactSet([rowX], [rowY, rowZ], 1);
+
+      await waitForPartiesPost(() => page.getByTestId('filter-role-client').click());
+      await expectExactSet([rowZ], [rowX, rowY], 1);
+
+      // Multi-role badges on Party X and zero financial exposure
+      await waitForPartiesPost(() => page.getByTestId('clear-party-filters').click());
+      await searchInput.fill(suffix);
+      await waitForPartiesPost(() => searchSubmit.click());
+      await expect(rowX).toContainText('موكل في ملفات');
+      await expect(rowX).toContainText('خصم في ملفات');
+
+      const tableText = await page.getByTestId('parties-table').innerText();
+      expect(tableText).not.toMatch(/الأتعاب المتفق عليها|أمانات الموكلين|مصروفات مستردة|ج\.م/);
+    } finally {
+      if (localMatterIds.length > 0) {
+        await cleanupMatterFixtures(prisma, localMatterIds);
+      }
+      if (localPartyIds.length > 0) {
+        await cleanupPartyFixtures(prisma, localPartyIds);
+      }
+      if (localCourtIds.length > 0) {
+        await cleanupReferenceFixtures(prisma, { courtIds: localCourtIds });
+      }
     }
   });
 });

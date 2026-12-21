@@ -51,13 +51,7 @@ export function ConfirmModal({
     return () => unregisterModalLayer(layerId);
   }, [isOpen]);
 
-  if (!isOpen) return null;
-
-  const portalContainer =
-    mountedRoot ??
-    (typeof document !== 'undefined'
-      ? (document.getElementById('app-shell-modal-root') ?? document.body)
-      : undefined);
+  if (!isOpen || !mountedRoot) return null;
 
   return (
     <Dialog.Root
@@ -69,7 +63,7 @@ export function ConfirmModal({
         }
       }}
     >
-      <Dialog.Portal container={portalContainer}>
+      <Dialog.Portal container={mountedRoot}>
         <Dialog.Overlay
           className="fixed inset-0 z-[60] bg-black/50 backdrop-blur-xs print:hidden lo-animate-fade-in"
         />
@@ -99,22 +93,22 @@ export function ConfirmModal({
           onInteractOutside={(e) => {
             e.preventDefault();
           }}
-          className="fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[6px] border border-[#D5DFE3] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none lo-animate-dialog-in"
+          className="fixed left-1/2 top-1/2 z-[61] -translate-x-1/2 -translate-y-1/2 bg-white rounded-[15px] border border-[#E1E5DF] shadow-xl w-[calc(100%-2rem)] max-w-md p-6 space-y-4 text-right max-h-[90vh] overflow-y-auto print:hidden focus:outline-none lo-animate-dialog-in"
         >
-          <Dialog.Title className="text-base font-bold text-[#172A35]">
+          <Dialog.Title className="text-base font-bold text-[#182E2A]">
             {title}
           </Dialog.Title>
-          <Dialog.Description className="text-sm text-[#4D606A] leading-relaxed">
+          <Dialog.Description className="text-sm text-[#586B65] leading-relaxed">
             {message}
           </Dialog.Description>
-          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
+          <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E1E5DF]">
             <button
               ref={cancelButtonRef}
               type="button"
               data-testid="confirm-modal-cancel"
               disabled={isSubmitting}
               onClick={onCancel}
-              className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               {cancelLabel}
             </button>
@@ -123,10 +117,10 @@ export function ConfirmModal({
               data-testid="confirm-modal-confirm"
               disabled={isSubmitting}
               onClick={onConfirm}
-              className={`px-4 py-2 text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
+              className={`px-4 py-2 text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 ${
                 tone === 'danger'
                   ? 'bg-[#A4262C] hover:bg-[#881D22] focus-visible:ring-[#A4262C]'
-                  : 'bg-[#14566B] hover:bg-[#0F4354] focus-visible:ring-[#14566B]'
+                  : 'bg-[#15594B] hover:bg-[#0E4338] focus-visible:ring-[#15594B]'
               }`}
             >
               {confirmLabel}

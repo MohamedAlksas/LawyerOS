@@ -3,7 +3,7 @@
 import React, { useState, useCallback, useRef } from 'react';
 import Link from 'next/link';
 import { searchPartiesAction } from '@/modules/parties/actions';
-import { PartyKind, SearchPartiesResult } from '@/modules/parties/types';
+import { PartyKind, PartyRoleFilter, MatterScopedPartyRole, SearchPartiesResult } from '@/modules/parties/types';
 import { isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import {
   PARTY_KIND_SHORT_LABELS,
@@ -20,18 +20,32 @@ interface PartyListClientProps {
   initialResult?: SearchPartiesResult | null;
   initialError?: string;
   initialKind?: PartyKind;
+  initialRole?: PartyRoleFilter;
   initialLimit?: number;
 }
+
+const MATTER_ROLE_BADGES: Record<Exclude<MatterScopedPartyRole, 'OTHER'>, { label: string; className: string }> = {
+  CLIENT: {
+    label: 'موكل في ملفات',
+    className: 'bg-[#E4F1EA] text-[#145C4A] border border-[#CFE3D9]',
+  },
+  OPPONENT: {
+    label: 'خصم في ملفات',
+    className: 'bg-[#FFF0E8] text-[#944224] border border-[#F3D5C6]',
+  },
+};
 
 export function PartyListClient({
   initialResult,
   initialError,
   initialKind,
+  initialRole,
   initialLimit = 20,
 }: PartyListClientProps) {
   const [query, setQuery] = useState('');
   const [appliedQuery, setAppliedQuery] = useState('');
   const [selectedKind, setSelectedKind] = useState<PartyKind | undefined>(initialKind);
+  const [selectedRole, setSelectedRole] = useState<PartyRoleFilter | undefined>(initialRole);
   const [page, setPage] = useState(1);
 
   const [partiesResult, setPartiesResult] = useState<SearchPartiesResult | null>(
@@ -45,20 +59,25 @@ export function PartyListClient({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(initialError ?? null);
   const requestGenRef = useRef(0);
-  const [prevInitialProps, setPrevInitialProps] = useState({ initialResult, initialError, initialKind });
+  const [prevInitialProps, setPrevInitialProps] = useState({ initialResult, initialError, initialKind, initialRole });
   if (
     prevInitialProps.initialResult !== initialResult ||
     prevInitialProps.initialError !== initialError ||
-    prevInitialProps.initialKind !== initialKind
+    prevInitialProps.initialKind !== initialKind ||
+    prevInitialProps.initialRole !== initialRole
   ) {
     const serverKindChanged = prevInitialProps.initialKind !== initialKind;
+    const serverRoleChanged = prevInitialProps.initialRole !== initialRole;
     const hasActiveClientFilters = Boolean(
-      appliedQuery.trim() || selectedKind !== initialKind || page > 1
+      appliedQuery.trim() || selectedKind !== initialKind || selectedRole !== initialRole || page > 1
     );
-    setPrevInitialProps({ initialResult, initialError, initialKind });
-    if (serverKindChanged || !hasActiveClientFilters) {
+    setPrevInitialProps({ initialResult, initialError, initialKind, initialRole });
+    if (serverKindChanged || serverRoleChanged || !hasActiveClientFilters) {
       if (serverKindChanged) {
         setSelectedKind(initialKind);
+      }
+      if (serverRoleChanged) {
+        setSelectedRole(initialRole);
       }
       setPartiesResult(
         initialResult || {
@@ -73,8 +92,21 @@ export function PartyListClient({
     }
   }
 
+  const syncFilterUrl = useCallback(
+    (kind?: PartyKind, role?: PartyRoleFilter) => {
+      if (typeof window === 'undefined') return;
+      const sp = new URLSearchParams();
+      if (kind) sp.set('kind', kind);
+      if (role) sp.set('role', role);
+      if (initialLimit !== 20) sp.set('limit', String(initialLimit));
+      const qs = sp.toString();
+      window.history.replaceState(null, '', qs ? `/parties?${qs}` : '/parties');
+    },
+    [initialLimit]
+  );
+
   const fetchParties = useCallback(
-    async (searchQuery: string, kind?: PartyKind, pageNum: number = 1) => {
+    async (searchQuery: string, kind?: PartyKind, role?: PartyRoleFilter, pageNum: number = 1) => {
       const currentGen = ++requestGenRef.current;
       setIsLoading(true);
       setError(null);
@@ -83,6 +115,7 @@ export function PartyListClient({
         const res = await searchPartiesAction({
           query: searchQuery.trim() || undefined,
           kind,
+          role,
           page: pageNum,
           limit: initialLimit,
         });
@@ -119,44 +152,55 @@ export function PartyListClient({
     e.preventDefault();
     setAppliedQuery(query);
     setPage(1);
-    fetchParties(query, selectedKind, 1);
+    fetchParties(query, selectedKind, selectedRole, 1);
   };
 
   const handleKindFilterChange = (kind?: PartyKind) => {
     setSelectedKind(kind);
     setAppliedQuery(query);
     setPage(1);
-    fetchParties(query, kind, 1);
+    syncFilterUrl(kind, selectedRole);
+    fetchParties(query, kind, selectedRole, 1);
+  };
+
+  const handleRoleFilterChange = (role?: PartyRoleFilter) => {
+    setSelectedRole(role);
+    setAppliedQuery(query);
+    setPage(1);
+    syncFilterUrl(selectedKind, role);
+    fetchParties(query, selectedKind, role, 1);
   };
 
   const handleClearFilters = () => {
     setQuery('');
     setAppliedQuery('');
     setSelectedKind(undefined);
+    setSelectedRole(undefined);
     setPage(1);
-    fetchParties('', undefined, 1);
+    syncFilterUrl(undefined, undefined);
+    fetchParties('', undefined, undefined, 1);
   };
 
   const handlePageChange = (newPage: number) => {
     setPage(newPage);
-    fetchParties(appliedQuery, selectedKind, newPage);
+    fetchParties(appliedQuery, selectedKind, selectedRole, newPage);
   };
 
   const parties = partiesResult?.parties || [];
   const totalCount = partiesResult?.totalCount ?? 0;
   const totalPages = partiesResult?.totalPages ?? 1;
-  const hasActiveFilters = Boolean(appliedQuery.trim() || selectedKind);
+  const hasActiveFilters = Boolean(appliedQuery.trim() || selectedKind || selectedRole);
 
   return (
     <div className="space-y-6">
       {/* 1. Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#D5DFE3]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-3 border-b border-[#DFE6DF]">
         <div className="min-w-0">
-          <h1 className="min-w-0 [overflow-wrap:anywhere] text-2xl font-bold text-[#172A35] tracking-tight">
-            دليل الأطراف والموكلين
+          <h1 className="min-w-0 [overflow-wrap:anywhere] text-[1.67rem] max-[739px]:text-[1.32rem] font-bold text-[#162E2A] tracking-tight">
+            الأشخاص والجهات
           </h1>
-          <p className="text-sm text-[#4D606A] mt-1">
-            إدارة بيانات الموكلين والخصوم، وسجلات التوكيلات، وملاحظات التواصل
+          <p className="text-[0.88rem] text-[#586E68] mt-1">
+            دليل الموكلين والخصوم والأطراف الأخرى — صفة كل شخص محددة داخل كل ملف قضية على حدة.
           </p>
         </div>
 
@@ -164,7 +208,7 @@ export function PartyListClient({
           <Link
             href="/parties/new"
             data-testid="add-party-button"
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-medium text-sm rounded-[6px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] min-w-[44px]"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-medium text-sm rounded-[9px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 min-h-[44px] min-w-[44px]"
           >
             <span aria-hidden="true" className="text-base font-bold">＋</span>
             <span>إضافة طرف جديد</span>
@@ -173,11 +217,11 @@ export function PartyListClient({
       </div>
 
       {/* 2. Filters & Search Section */}
-      <div className="bg-white p-4 rounded-[6px] border border-[#D5DFE3] space-y-4 shadow-xs print:hidden">
+      <div className="bg-white p-4 rounded-[16px] border border-[#DFE6DF] space-y-4 print:hidden">
         <form onSubmit={handleSearchSubmit} className="flex flex-col sm:flex-row gap-3">
           <div className="flex-1 relative">
             <label htmlFor="party-search-input" className="sr-only">
-              البحث بالاسم أو رقم الهاتف
+              البحث بالاسم أو الهاتف أو كود الملف أو رقم القيد
             </label>
             <input
               id="party-search-input"
@@ -185,34 +229,34 @@ export function PartyListClient({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="البحث بالاسم أو رقم الهاتف..."
-              className="w-full px-3.5 py-2.5 rounded-[6px] border border-[#A7B9C1] text-sm text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:border-transparent min-h-[44px]"
+              placeholder="البحث بالاسم أو الهاتف أو كود الملف أو رقم القيد..."
+              className="w-full px-3.5 py-2.5 rounded-[9px] border border-[#A7B9C1] text-sm text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:border-transparent min-h-[44px]"
             />
           </div>
 
           <button
             type="submit"
             data-testid="party-search-submit"
-            className="px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-medium text-sm rounded-[6px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] shrink-0"
+            className="px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-medium text-sm rounded-[9px] shadow-xs transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2 min-h-[44px] shrink-0"
           >
             بحث
           </button>
         </form>
 
         {/* Kind Filters */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8EEF1]">
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E8F2ED]">
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="تصفية حسب نوع الطرف">
-            <span className="text-xs font-semibold text-[#4D606A] me-1">التصنيف:</span>
+            <span className="text-xs font-semibold text-[#586B65] me-1">التصنيف:</span>
 
             <button
               type="button"
               data-testid="filter-all"
               onClick={() => handleKindFilterChange(undefined)}
               aria-pressed={selectedKind === undefined}
-              className={`px-3 py-1.5 text-xs font-medium rounded-[6px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
                 selectedKind === undefined
-                  ? 'bg-[#14566B] text-white shadow-xs'
-                  : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
               }`}
             >
               الكل
@@ -223,10 +267,10 @@ export function PartyListClient({
               data-testid="filter-person"
               onClick={() => handleKindFilterChange('PERSON')}
               aria-pressed={selectedKind === 'PERSON'}
-              className={`px-3 py-1.5 text-xs font-medium rounded-[6px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
                 selectedKind === 'PERSON'
-                  ? 'bg-[#14566B] text-white shadow-xs'
-                  : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
               }`}
             >
               أفراد (طبيعي)
@@ -237,13 +281,59 @@ export function PartyListClient({
               data-testid="filter-organization"
               onClick={() => handleKindFilterChange('ORGANIZATION')}
               aria-pressed={selectedKind === 'ORGANIZATION'}
-              className={`px-3 py-1.5 text-xs font-medium rounded-[6px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
                 selectedKind === 'ORGANIZATION'
-                  ? 'bg-[#14566B] text-white shadow-xs'
-                  : 'bg-[#F4F6F7] text-[#172A35] hover:bg-[#E8EEF1]'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
               }`}
             >
               شركات ومؤسسات (اعتباري)
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2" role="group" aria-label="تصفية حسب الصفة في الملفات">
+            <span className="text-xs font-semibold text-[#586B65] me-1">الصفة بالملفات:</span>
+
+            <button
+              type="button"
+              data-testid="filter-role-all"
+              onClick={() => handleRoleFilterChange(undefined)}
+              aria-pressed={selectedRole === undefined}
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
+                selectedRole === undefined
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
+              }`}
+            >
+              الكل
+            </button>
+
+            <button
+              type="button"
+              data-testid="filter-role-client"
+              onClick={() => handleRoleFilterChange('CLIENT')}
+              aria-pressed={selectedRole === 'CLIENT'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
+                selectedRole === 'CLIENT'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
+              }`}
+            >
+              موكلون
+            </button>
+
+            <button
+              type="button"
+              data-testid="filter-role-opponent"
+              onClick={() => handleRoleFilterChange('OPPONENT')}
+              aria-pressed={selectedRole === 'OPPONENT'}
+              className={`px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] ${
+                selectedRole === 'OPPONENT'
+                  ? 'bg-[#15594B] text-white shadow-xs'
+                  : 'bg-[#F7F8F5] text-[#182E2A] hover:bg-[#E8F2ED]'
+              }`}
+            >
+              خصوم
             </button>
           </div>
 
@@ -253,13 +343,13 @@ export function PartyListClient({
                 type="button"
                 onClick={handleClearFilters}
                 data-testid="clear-party-filters"
-                className="px-3 py-1.5 text-xs font-medium rounded-[6px] min-h-[44px] border border-[#D5DFE3] text-[#14566B] hover:bg-[#E9F2F5]"
+                className="px-3 py-1.5 text-xs font-medium rounded-[9px] min-h-[44px] border border-[#E1E5DF] text-[#15594B] hover:bg-[#E8F2ED]"
               >
                 مسح الفلاتر
               </button>
             )}
-            <div role="status" aria-live="polite" className="text-xs font-medium text-[#4D606A]" data-testid="party-total-count">
-              إجمالي الأطراف: <span className="font-bold text-[#172A35]">{totalCount}</span>
+            <div role="status" aria-live="polite" className="text-xs font-medium text-[#586B65]" data-testid="party-total-count">
+              إجمالي الأطراف: <span className="font-bold text-[#182E2A]">{totalCount}</span>
             </div>
           </div>
         </div>
@@ -272,7 +362,7 @@ export function PartyListClient({
         <ErrorContainer
           title="تعذر تحميل دليل الأطراف"
           message={error}
-          onRetry={() => fetchParties(appliedQuery, selectedKind, page)}
+          onRetry={() => fetchParties(appliedQuery, selectedKind, selectedRole, page)}
           headingLevel="h2"
         />
       ) : parties.length === 0 ? (
@@ -286,7 +376,7 @@ export function PartyListClient({
               <button
                 type="button"
                 onClick={handleClearFilters}
-                className="px-4 py-2 bg-[#14566B] text-white text-sm font-medium rounded-[6px] min-h-[44px]"
+                className="px-4 py-2 bg-[#15594B] text-white text-sm font-medium rounded-[9px] min-h-[44px]"
               >
                 مسح الفلاتر وعرض الكل
               </button>
@@ -301,7 +391,7 @@ export function PartyListClient({
             action={
               <Link
                 href="/parties/new"
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#14566B] text-white text-sm font-medium rounded-[6px] min-h-[44px]"
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15594B] text-white text-sm font-medium rounded-[9px] min-h-[44px]"
               >
                 <span>إضافة طرف جديد</span>
               </Link>
@@ -311,13 +401,13 @@ export function PartyListClient({
       ) : (
         <div className="space-y-4">
           {/* Desktop Table */}
-          <div className="hidden md:block bg-white rounded-[6px] border border-[#D5DFE3] overflow-hidden shadow-xs">
+          <div className="hidden md:block bg-white rounded-[9px] border border-[#E1E5DF] overflow-hidden shadow-xs">
             <div className="overflow-x-auto">
               <table
                 data-testid="parties-table"
-                className="w-full text-right text-sm text-[#172A35] border-collapse"
+                className="w-full text-right text-sm text-[#182E2A] border-collapse"
               >
-                <thead className="bg-[#F4F6F7] text-xs font-semibold text-[#4D606A] border-b border-[#D5DFE3]">
+                <thead className="bg-[#F7F8F5] text-xs font-semibold text-[#586B65] border-b border-[#E1E5DF]">
                   <tr>
                     <th scope="col" className="px-4 py-3">الاسم</th>
                     <th scope="col" className="px-4 py-3">النوع</th>
@@ -327,33 +417,47 @@ export function PartyListClient({
                     <th scope="col" className="px-4 py-3 text-center">الإجراءات</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[#E8EEF1]">
+                <tbody className="divide-y divide-[#E8F2ED]">
                   {parties.map((party) => (
                     <tr
                       key={party.id}
                       data-testid={`party-row-${party.id}`}
                       className="hover:bg-[#F9FBFC] transition-colors"
                     >
-                      <td className="px-4 py-3 font-semibold text-[#172A35] min-w-0 [overflow-wrap:anywhere]">
+                      <td className="px-4 py-3 font-semibold text-[#182E2A] min-w-0 [overflow-wrap:anywhere]">
                         <Link
                           href={`/parties/${party.id}`}
-                          className="hover:text-[#14566B] hover:underline focus:outline-none focus:ring-1 focus:ring-[#14566B] rounded"
+                          className="hover:text-[#15594B] hover:underline focus:outline-none focus:ring-1 focus:ring-[#15594B] rounded"
                         >
                           {party.name}
                         </Link>
+                        {party.matterRoles && party.matterRoles.some((r) => r === 'CLIENT' || r === 'OPPONENT') && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {party.matterRoles
+                              .filter((r): r is 'CLIENT' | 'OPPONENT' => r === 'CLIENT' || r === 'OPPONENT')
+                              .map((role) => (
+                                <span
+                                  key={role}
+                                  className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium ${MATTER_ROLE_BADGES[role].className}`}
+                                >
+                                  {MATTER_ROLE_BADGES[role].label}
+                                </span>
+                              ))}
+                          </div>
+                        )}
                       </td>
                       <td className="px-4 py-3">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-[#E8EEF1] text-[#172A35]">
+                        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-[#E8F2ED] text-[#182E2A]">
                           {PARTY_KIND_SHORT_LABELS[party.kind]}
                         </span>
                       </td>
                       <td className="px-4 py-3">
                         {party.primaryPhone ? (
-                          <bdi dir="ltr" className="font-mono text-xs text-[#172A35]">
+                          <bdi dir="ltr" className="font-mono text-xs text-[#182E2A]">
                             {party.primaryPhone}
                           </bdi>
                         ) : (
-                          <span className="text-xs text-[#4D606A]">—</span>
+                          <span className="text-xs text-[#586B65]">—</span>
                         )}
                       </td>
                       <td className="px-4 py-3">
@@ -367,17 +471,17 @@ export function PartyListClient({
                             </bdi>
                           </span>
                         ) : (
-                          <span className="text-xs text-[#4D606A]">غير مسجلة</span>
+                          <span className="text-xs text-[#586B65]">غير مسجلة</span>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-xs text-[#4D606A]">
+                      <td className="px-4 py-3 text-xs text-[#586B65]">
                         {formatCairoDateOnly(party.createdAt)}
                       </td>
                       <td className="px-4 py-3 text-center">
                         <Link
                           href={`/parties/${party.id}`}
                           data-testid={`view-party-${party.id}`}
-                          className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium text-[#14566B] hover:bg-[#E8EEF1] rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px]"
+                          className="inline-flex items-center justify-center px-3 py-1.5 text-xs font-medium text-[#15594B] hover:bg-[#E8F2ED] rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px]"
                         >
                           عرض الملف
                         </Link>
@@ -395,14 +499,26 @@ export function PartyListClient({
               <div
                 key={party.id}
                 data-testid={`party-card-${party.id}`}
-                className="bg-white p-4 rounded-[6px] border border-[#D5DFE3] space-y-3 shadow-xs"
+                className="bg-white p-4 rounded-[9px] border border-[#E1E5DF] space-y-3 shadow-xs"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div className="min-w-0">
-                    <span className="inline-block px-2 py-0.5 rounded text-[11px] font-medium bg-[#E8EEF1] text-[#172A35] mb-1">
-                      {PARTY_KIND_SHORT_LABELS[party.kind]}
-                    </span>
-                    <h2 className="min-w-0 [overflow-wrap:anywhere] text-base font-bold text-[#172A35]">
+                    <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                      <span className="inline-block px-2 py-0.5 rounded text-[11px] font-medium bg-[#E8F2ED] text-[#182E2A]">
+                        {PARTY_KIND_SHORT_LABELS[party.kind]}
+                      </span>
+                      {party.matterRoles
+                        ?.filter((r): r is 'CLIENT' | 'OPPONENT' => r === 'CLIENT' || r === 'OPPONENT')
+                        .map((role) => (
+                          <span
+                            key={role}
+                            className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-medium ${MATTER_ROLE_BADGES[role].className}`}
+                          >
+                            {MATTER_ROLE_BADGES[role].label}
+                          </span>
+                        ))}
+                    </div>
+                    <h2 className="min-w-0 [overflow-wrap:anywhere] text-base font-bold text-[#182E2A]">
                       <Link href={`/parties/${party.id}`} className="hover:underline">
                         {party.name}
                       </Link>
@@ -412,17 +528,17 @@ export function PartyListClient({
                   <Link
                     href={`/parties/${party.id}`}
                     data-testid={`mobile-view-party-${party.id}`}
-                    className="shrink-0 px-3 py-1.5 text-xs font-medium text-[#14566B] bg-[#F4F6F7] hover:bg-[#E8EEF1] border border-[#D5DFE3] rounded-[6px] min-h-[44px] flex items-center justify-center"
+                    className="shrink-0 px-3 py-1.5 text-xs font-medium text-[#15594B] bg-[#F7F8F5] hover:bg-[#E8F2ED] border border-[#E1E5DF] rounded-[9px] min-h-[44px] flex items-center justify-center"
                   >
                     عرض الملف
                   </Link>
                 </div>
 
-                <div className="text-xs text-[#4D606A] space-y-1 pt-2 border-t border-[#E8EEF1]">
+                <div className="text-xs text-[#586B65] space-y-1 pt-2 border-t border-[#E8F2ED]">
                   {party.primaryPhone && (
                     <div className="flex items-center justify-between">
                       <span>الهاتف:</span>
-                      <bdi dir="ltr" className="font-mono text-[#172A35]">
+                      <bdi dir="ltr" className="font-mono text-[#182E2A]">
                         {party.primaryPhone}
                       </bdi>
                     </div>
@@ -438,7 +554,7 @@ export function PartyListClient({
                     </div>
                   )}
 
-                  <div className="flex items-center justify-between text-[11px] text-[#4D606A] pt-1">
+                  <div className="flex items-center justify-between text-[11px] text-[#586B65] pt-1">
                     <span>تاريخ الإضافة:</span>
                     <span>{formatCairoDateOnly(party.createdAt)}</span>
                   </div>
@@ -451,21 +567,21 @@ export function PartyListClient({
           {totalPages > 1 && (
             <div
               data-testid="pagination-controls"
-              className="flex items-center justify-between bg-white px-4 py-3 rounded-[6px] border border-[#D5DFE3] text-sm"
+              className="flex items-center justify-between bg-white px-4 py-3 rounded-[9px] border border-[#E1E5DF] text-sm"
             >
               <button
                 type="button"
                 data-testid="prev-page-button"
                 onClick={() => handlePageChange(page - 1)}
                 disabled={page <= 1}
-                className="px-3 py-1.5 text-xs font-medium rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px]"
+                className="px-3 py-1.5 text-xs font-medium rounded-[9px] border border-[#E1E5DF] text-[#182E2A] hover:bg-[#E8F2ED] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px]"
               >
                 السابق
               </button>
 
-              <span className="text-xs text-[#4D606A]">
-                صفحة <span className="font-bold text-[#172A35]">{page}</span> من{' '}
-                <span className="font-bold text-[#172A35]">{totalPages}</span>
+              <span className="text-xs text-[#586B65]">
+                صفحة <span className="font-bold text-[#182E2A]">{page}</span> من{' '}
+                <span className="font-bold text-[#182E2A]">{totalPages}</span>
               </span>
 
               <button
@@ -473,7 +589,7 @@ export function PartyListClient({
                 data-testid="next-page-button"
                 onClick={() => handlePageChange(page + 1)}
                 disabled={page >= totalPages}
-                className="px-3 py-1.5 text-xs font-medium rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px]"
+                className="px-3 py-1.5 text-xs font-medium rounded-[9px] border border-[#E1E5DF] text-[#182E2A] hover:bg-[#E8F2ED] disabled:opacity-40 disabled:cursor-not-allowed min-h-[44px]"
               >
                 التالي
               </button>

@@ -3,7 +3,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isAuthFailureResponse } from '@/components/matters/matter-ui-types';
 import { formatCairoInstantArabic } from '@/lib/cairo-date';
-import { formatEgpPiastres } from '@/lib/egp-money';
+import { EgpAmount, useMaskedMoney } from '@/components/finance/finance-ui-helpers';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
 import type {
   ExportFormat,
   ExportJobDTO,
@@ -842,23 +843,34 @@ export function ReportsWorkspace({
   const showReceiptPicker = reportType === 'ADMINISTRATIVE_RECEIPT';
   const showOptionalToggles =
     reportType === 'MATTER_SUMMARY' || reportType === 'MATTER_ARCHIVE_ZIP';
+  const { privacyMode } = useDiwanPreferences();
+  const { formatMoney } = useMaskedMoney();
   return (
     <div className="space-y-6 max-w-6xl mx-auto" data-testid="reports-workspace">
-      <header className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 sm:p-6 flex flex-wrap items-start justify-between gap-4">
+      {privacyMode && (
+        <div
+          role="status"
+          data-testid="reports-privacy-warning"
+          className="rounded-[12px] border border-[#EFCE89] bg-[#FFF1DA]/70 px-4 py-2.5 text-sm font-medium text-[#895613] print:hidden"
+        >
+          تنبيه خصوصية: وضع إخفاء المبالغ مفعّل على الشاشة، لكن التقارير المطبوعة وملفات التصدير PDF / CSV تتضمن الأرقام الفعلية المصرح لك بها.
+        </div>
+      )}
+      <header className="bg-white border border-[#DFE6DF] rounded-[16px] p-4 sm:p-6 flex flex-wrap items-start justify-between gap-4">
         <div className="space-y-1">
-          <div className="inline-flex items-center gap-2 text-xs font-bold text-[#14566B] bg-[#E9F2F5] px-2.5 py-1 rounded-[4px]">
+          <div className="inline-flex items-center gap-2 text-xs font-bold text-[#15594B] bg-[#E9F3ED] px-2.5 py-1 rounded-[9px]">
             <IconPrint className="w-4 h-4" />
-            <span>S13 — التقارير والطباعة والتصدير الخاص</span>
+            <span>التقارير والطباعة والتصدير الخاص</span>
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold text-[#172A35]">
-            مركز التقارير والطباعة العربية
+          <h1 className="text-[1.5rem] sm:text-[1.67rem] font-bold text-[#162E2A]">
+            التقارير
           </h1>
-          <p className="text-sm text-[#4D606A]">
+          <p className="text-sm text-[#586E68]">
             معاينة وتوليد ملفات PDF العربية وتصديرات CSV وملفات أرشيف القضايا الخاصة (تنتهي صلاحية
             التنزيل بعد 24 ساعة).
           </p>
         </div>
-        <div className="text-xs text-[#4D606A] bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px] px-3 py-2">
+        <div className="text-xs text-[#586E68] bg-[#F5F6F2] border border-[#DFE6DF] rounded-[10px] px-3 py-2">
           <div>المستخدم الحالي: {actorName}</div>
           <div>حفظ الملفات على الجهاز الشخصي فقط — لا تخزين محلي سري</div>
         </div>
@@ -868,7 +880,7 @@ export function ReportsWorkspace({
         <div
           role="alert"
           data-testid="reports-error-banner"
-          className="p-3.5 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-semibold flex items-start gap-2 max-w-full whitespace-normal break-words"
+          className="p-3.5 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-sm font-semibold flex items-start gap-2 max-w-full whitespace-normal break-words"
         >
           <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
           <span className="min-w-0 max-w-full whitespace-normal break-words">{errorMessage}</span>
@@ -880,7 +892,7 @@ export function ReportsWorkspace({
           role="status"
           aria-live="polite"
           data-testid="reports-status-banner"
-          className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[6px] text-sm font-semibold flex items-start gap-2 max-w-full whitespace-normal break-words"
+          className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[9px] text-sm font-semibold flex items-start gap-2 max-w-full whitespace-normal break-words"
         >
           <IconCheck className="w-5 h-5 shrink-0 mt-0.5" />
           <span className="min-w-0 max-w-full whitespace-normal break-words">{statusMessage}</span>
@@ -889,7 +901,7 @@ export function ReportsWorkspace({
 
       <section
         aria-label="إعدادات التقرير والفلاتر"
-        className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 sm:p-6 space-y-5"
+        className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 sm:p-6 space-y-5"
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           {REPORT_TYPE_OPTIONS.map((opt) => {
@@ -905,14 +917,14 @@ export function ReportsWorkspace({
                   invalidatePreviewScope();
                   setReportType(opt.value);
                 }}
-                className={`text-right p-3 rounded-[6px] border transition-colors min-h-[44px] max-w-full whitespace-normal break-words focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+                className={`text-right p-3 rounded-[9px] border transition-colors min-h-[44px] max-w-full whitespace-normal break-words focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                   active
-                    ? 'bg-[#E9F2F5] border-[#14566B] text-[#14566B]'
-                    : 'bg-white border-[#D5DFE3] text-[#172A35] hover:bg-[#F4F6F7]'
+                    ? 'bg-[#E8F2ED] border-[#15594B] text-[#15594B]'
+                    : 'bg-white border-[#E1E5DF] text-[#182E2A] hover:bg-[#F7F8F5]'
                 }`}
               >
                 <div className="font-bold text-sm max-w-full whitespace-normal break-words">{opt.label}</div>
-                <div className="text-xs text-[#4D606A] mt-1 line-clamp-2 max-w-full whitespace-normal break-words">{opt.description}</div>
+                <div className="text-xs text-[#586B65] mt-1 line-clamp-2 max-w-full whitespace-normal break-words">{opt.description}</div>
               </button>
             );
           })}
@@ -923,7 +935,7 @@ export function ReportsWorkspace({
             {showDateRange && (
               <>
                 <label className="block space-y-1 text-sm">
-                  <span className="font-semibold text-[#172A35]">من تاريخ</span>
+                  <span className="font-semibold text-[#182E2A]">من تاريخ</span>
                   <input
                     type="date"
                     data-testid="filter-date-from"
@@ -933,11 +945,11 @@ export function ReportsWorkspace({
                       invalidatePreviewScope();
                       setDateFrom(e.target.value);
                     }}
-                    className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   />
                 </label>
                 <label className="block space-y-1 text-sm">
-                  <span className="font-semibold text-[#172A35]">إلى تاريخ</span>
+                  <span className="font-semibold text-[#182E2A]">إلى تاريخ</span>
                   <input
                     type="date"
                     data-testid="filter-date-to"
@@ -947,7 +959,7 @@ export function ReportsWorkspace({
                       invalidatePreviewScope();
                       setDateTo(e.target.value);
                     }}
-                    className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                    className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                   />
                 </label>
               </>
@@ -955,7 +967,7 @@ export function ReportsWorkspace({
 
             {showMatterPicker && (
               <label className="block space-y-1 text-sm">
-                <span className="font-semibold text-[#172A35]">
+                <span className="font-semibold text-[#182E2A]">
                   القضية{' '}
                   {reportType === 'MATTER_SUMMARY' || reportType === 'MATTER_ARCHIVE_ZIP'
                     ? '(مطلوب)'
@@ -969,7 +981,7 @@ export function ReportsWorkspace({
                     invalidatePreviewScope();
                     setMatterId(e.target.value);
                   }}
-                  className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <option value="">— اختر القضية —</option>
                   {matters.map((m) => (
@@ -983,7 +995,7 @@ export function ReportsWorkspace({
 
             {showCourtPicker && (
               <label className="block space-y-1 text-sm">
-                <span className="font-semibold text-[#172A35]">المحكمة (اختياري)</span>
+                <span className="font-semibold text-[#182E2A]">المحكمة (اختياري)</span>
                 <select
                   data-testid="filter-court-id"
                   value={courtId}
@@ -992,7 +1004,7 @@ export function ReportsWorkspace({
                     invalidatePreviewScope();
                     setCourtId(e.target.value);
                   }}
-                  className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <option value="">كل المحاكم</option>
                   {courts.map((c) => (
@@ -1006,7 +1018,7 @@ export function ReportsWorkspace({
 
             {showPartyPicker && (
               <label className="block space-y-1 text-sm">
-                <span className="font-semibold text-[#172A35]">الموكل (اختياري)</span>
+                <span className="font-semibold text-[#182E2A]">الموكل (اختياري)</span>
                 <select
                   data-testid="filter-party-id"
                   value={partyId}
@@ -1015,7 +1027,7 @@ export function ReportsWorkspace({
                     invalidatePreviewScope();
                     setPartyId(e.target.value);
                   }}
-                  className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <option value="">— اختر الموكل —</option>
                   {parties.map((p) => (
@@ -1029,7 +1041,7 @@ export function ReportsWorkspace({
 
             {showReceiptPicker && (
               <label className="block space-y-1 text-sm sm:col-span-2">
-                <span className="font-semibold text-[#172A35]">الإيصال الإداري (مطلوب)</span>
+                <span className="font-semibold text-[#182E2A]">الإيصال الإداري (مطلوب)</span>
                 <select
                   data-testid="filter-receipt-id"
                   value={receiptId}
@@ -1038,13 +1050,13 @@ export function ReportsWorkspace({
                     invalidatePreviewScope();
                     setReceiptId(e.target.value);
                   }}
-                  className="w-full min-h-[44px] px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-[#172A35] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="w-full min-h-[44px] px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-[#182E2A] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   <option value="">— اختر الإيصال —</option>
                   {receipts.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.receiptNumber} — {r.payerName} (
-                      {formatEgpPiastres(r.amountPiastres, { showZeroDecimals: true })})
+                      {formatMoney(r.amountPiastres, { showZeroDecimals: true })})
                     </option>
                   ))}
                 </select>
@@ -1054,7 +1066,7 @@ export function ReportsWorkspace({
 
           {showOptionalToggles && (
             <div className="flex flex-wrap gap-4 pt-1">
-              <label className="inline-flex items-center gap-2 text-sm text-[#172A35] min-h-[44px]">
+              <label className="inline-flex items-center gap-2 text-sm text-[#182E2A] min-h-[44px]">
                 <input
                   type="checkbox"
                   checked={includeFinancialDetails}
@@ -1063,11 +1075,11 @@ export function ReportsWorkspace({
                     invalidatePreviewScope();
                     setIncludeFinancialDetails(e.target.checked);
                   }}
-                  className="w-4 h-4 accent-[#14566B]"
+                  className="w-4 h-4 accent-[#15594B]"
                 />
                 <span>تضمين الملخص المالي</span>
               </label>
-              <label className="inline-flex items-center gap-2 text-sm text-[#172A35] min-h-[44px]">
+              <label className="inline-flex items-center gap-2 text-sm text-[#182E2A] min-h-[44px]">
                 <input
                   type="checkbox"
                   checked={includeDocuments}
@@ -1076,7 +1088,7 @@ export function ReportsWorkspace({
                     invalidatePreviewScope();
                     setIncludeDocuments(e.target.checked);
                   }}
-                  className="w-4 h-4 accent-[#14566B]"
+                  className="w-4 h-4 accent-[#15594B]"
                 />
                 <span>تضمين قائمة المستندات</span>
               </label>
@@ -1088,9 +1100,9 @@ export function ReportsWorkspace({
               type="submit"
               data-testid="preview-report-button"
               disabled={isPreviewLoading}
-              className="px-4 py-2.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-sm font-bold rounded-[6px] border border-[#D5DFE3] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-4 py-2.5 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-sm font-bold rounded-[9px] border border-[#E1E5DF] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
-              <IconDocument className="w-4 h-4 text-[#14566B] shrink-0" />
+              <IconDocument className="w-4 h-4 text-[#15594B] shrink-0" />
               <span>{isPreviewLoading ? 'جاري المعاينة...' : 'معاينة التقرير'}</span>
             </button>
 
@@ -1103,7 +1115,7 @@ export function ReportsWorkspace({
                   data-testid={`export-request-${fmt}`}
                   disabled={isCurrentViewSubmittingExport || zipBlocked}
                   onClick={() => void handleRequestExport(fmt)}
-                  className="px-4 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                  className="px-4 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                 >
                   <IconPrint className="w-4 h-4 shrink-0" />
                   <span>تصدير {fmt}</span>
@@ -1118,7 +1130,7 @@ export function ReportsWorkspace({
         <div
           role="alert"
           data-testid="archive-stale-inventory-alert"
-          className="p-4 bg-amber-50 border border-amber-300 text-amber-950 rounded-[6px] flex flex-wrap items-center justify-between gap-3 max-w-full whitespace-normal break-words"
+          className="p-4 bg-amber-50 border border-amber-300 text-amber-950 rounded-[9px] flex flex-wrap items-center justify-between gap-3 max-w-full whitespace-normal break-words"
         >
           <div className="flex items-start gap-2.5 min-w-0 flex-1">
             <IconWarning className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
@@ -1131,7 +1143,7 @@ export function ReportsWorkspace({
             data-testid="archive-refresh-stale-preview-button"
             disabled={isPreviewLoading}
             onClick={() => void handlePreview()}
-            className="px-4 py-2 bg-white hover:bg-amber-100 text-amber-950 text-sm font-bold rounded-[6px] border border-amber-400 min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="px-4 py-2 bg-white hover:bg-amber-100 text-amber-950 text-sm font-bold rounded-[9px] border border-amber-400 min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <IconRefresh className="w-4 h-4 shrink-0" />
             <span>تحديث المعاينة ومراجعة المستندات</span>
@@ -1143,7 +1155,7 @@ export function ReportsWorkspace({
         <div
           role="alert"
           data-testid="archive-recovery-required-alert"
-          className="p-4 bg-amber-50 border border-amber-300 text-amber-950 rounded-[6px] flex flex-wrap items-center justify-between gap-3 max-w-full whitespace-normal break-words"
+          className="p-4 bg-amber-50 border border-amber-300 text-amber-950 rounded-[9px] flex flex-wrap items-center justify-between gap-3 max-w-full whitespace-normal break-words"
         >
           <div className="flex items-start gap-2.5 min-w-0 flex-1">
             <IconWarning className="w-5 h-5 text-amber-800 shrink-0 mt-0.5" />
@@ -1157,7 +1169,7 @@ export function ReportsWorkspace({
             data-testid="archive-retry-preview-button"
             disabled={isPreviewLoading}
             onClick={() => void handlePreview()}
-            className="px-4 py-2 bg-white hover:bg-amber-100 text-amber-950 text-sm font-bold rounded-[6px] border border-amber-400 min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="px-4 py-2 bg-white hover:bg-amber-100 text-amber-950 text-sm font-bold rounded-[9px] border border-amber-400 min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center justify-center gap-2 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <IconRefresh className="w-4 h-4 shrink-0" />
             <span>إعادة تحديث المعاينة</span>
@@ -1168,21 +1180,21 @@ export function ReportsWorkspace({
         <section
           aria-label="معاينة التقرير"
           data-testid="report-preview-panel"
-          className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 sm:p-6 space-y-4"
+          className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 sm:p-6 space-y-4"
         >
-          <div className="border-b border-[#D5DFE3] pb-3 flex flex-wrap justify-between gap-3">
+          <div className="border-b border-[#E1E5DF] pb-3 flex flex-wrap justify-between gap-3">
             <div>
-              <h2 className="text-lg font-bold text-[#172A35]">{activePreview.meta.titleAr}</h2>
-              <p className="text-xs text-[#4D606A]">{activePreview.meta.office.officeName}</p>
+              <h2 className="text-lg font-bold text-[#182E2A]">{activePreview.meta.titleAr}</h2>
+              <p className="text-xs text-[#586B65]">{activePreview.meta.office.officeName}</p>
             </div>
-            <div className="text-xs text-[#4D606A] space-y-0.5">
+            <div className="text-xs text-[#586B65] space-y-0.5">
               <div>مُعد التقرير: {activePreview.meta.generatedByName}</div>
               <div>وقت الإنشاء: {activePreview.meta.generatedAtArabic}</div>
               <div>النطاق: {activePreview.meta.filterSummary}</div>
             </div>
           </div>
 
-          <div className="p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-[6px] text-xs font-semibold">
+          <div className="p-3 bg-amber-50 border border-amber-200 text-amber-900 rounded-[9px] text-xs font-semibold">
             {activePreview.privacyNotice}
           </div>
 
@@ -1192,7 +1204,7 @@ export function ReportsWorkspace({
                 <div
                   role="status"
                   data-testid="hearing-list-truncated-notice"
-                  className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold"
+                  className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[9px] text-xs font-semibold"
                 >
                   تنبيه: تعرض المعاينة وتصدير PDF أول 1,000 جلسة فقط من أصل{' '}
                   {(activePreview.data.totalRowCount ?? activePreview.data.rows.length).toLocaleString('ar-EG')} جلسة مطابقة،
@@ -1202,35 +1214,35 @@ export function ReportsWorkspace({
               <div className="overflow-x-auto">
               <table className="w-full text-sm border-collapse">
                 <thead>
-                  <tr className="bg-[#F4F6F7] text-[#172A35]">
-                    <th className="p-2 border border-[#D5DFE3] text-right">التاريخ</th>
-                    <th className="p-2 border border-[#D5DFE3] text-right">الوقت</th>
-                    <th className="p-2 border border-[#D5DFE3] text-right">الملف</th>
-                    <th className="p-2 border border-[#D5DFE3] text-right">الموكل</th>
-                    <th className="p-2 border border-[#D5DFE3] text-right">المحكمة / الرقم</th>
-                    <th className="p-2 border border-[#D5DFE3] text-right">الملف الورقي</th>
+                  <tr className="bg-[#F7F8F5] text-[#182E2A]">
+                    <th className="p-2 border border-[#E1E5DF] text-right">التاريخ</th>
+                    <th className="p-2 border border-[#E1E5DF] text-right">الوقت</th>
+                    <th className="p-2 border border-[#E1E5DF] text-right">الملف</th>
+                    <th className="p-2 border border-[#E1E5DF] text-right">الموكل</th>
+                    <th className="p-2 border border-[#E1E5DF] text-right">المحكمة / الرقم</th>
+                    <th className="p-2 border border-[#E1E5DF] text-right">الملف الورقي</th>
                   </tr>
                 </thead>
                 <tbody>
                   {activePreview.data.rows.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="p-4 text-center text-[#4D606A] border border-[#D5DFE3]">
+                      <td colSpan={6} className="p-4 text-center text-[#586B65] border border-[#E1E5DF]">
                         لا توجد جلسات مطابقة للفلاتر المحددة.
                       </td>
                     </tr>
                   ) : (
                     activePreview.data.rows.map((r) => (
                       <tr key={r.hearingId}>
-                        <td className="p-2 border border-[#D5DFE3]">{r.hearingDateArabic}</td>
-                        <td className="p-2 border border-[#D5DFE3]">{r.hearingTimeDisplay}</td>
-                        <td className="p-2 border border-[#D5DFE3]">
+                        <td className="p-2 border border-[#E1E5DF]">{r.hearingDateArabic}</td>
+                        <td className="p-2 border border-[#E1E5DF]">{r.hearingTimeDisplay}</td>
+                        <td className="p-2 border border-[#E1E5DF]">
                           <bdi dir="ltr">{r.matterFileCode}</bdi> — {r.matterTitle}
                         </td>
-                        <td className="p-2 border border-[#D5DFE3]">{r.clientNames}</td>
-                        <td className="p-2 border border-[#D5DFE3]">
+                        <td className="p-2 border border-[#E1E5DF]">{r.clientNames}</td>
+                        <td className="p-2 border border-[#E1E5DF]">
                           {r.courtName} (<bdi dir="ltr">{r.caseNumberLabel}</bdi>)
                         </td>
-                        <td className="p-2 border border-[#D5DFE3]">
+                        <td className="p-2 border border-[#E1E5DF]">
                           {r.paperLocationName ?? 'غير محدد'}
                         </td>
                       </tr>
@@ -1244,44 +1256,38 @@ export function ReportsWorkspace({
 
           {activePreview.data.kind === 'ADMINISTRATIVE_RECEIPT' && (
             <div className="space-y-3">
-              <div className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-sm font-bold">
+              <div className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[9px] text-sm font-bold">
                 {activePreview.data.receipt.administrativeNotice}
               </div>
               {activePreview.data.receipt.isReversed && (
-                <div className="p-3 bg-red-50 border border-red-300 text-red-900 rounded-[6px] text-sm font-bold">
+                <div className="p-3 bg-red-50 border border-red-300 text-red-900 rounded-[9px] text-sm font-bold">
                   تنبيه: تم عكس هذا القيد محاسبياً بتاريخ {activePreview.data.receipt.reversalTransactionDate ?? '—'} — السبب:{' '}
                   {activePreview.data.receipt.reversalReason ?? '—'}
                 </div>
               )}
               {activePreview.data.receipt.refundCount > 0 &&
                 BigInt(activePreview.data.receipt.refundedTotalPiastres || '0') > 0n && (
-                <div className="p-3 bg-amber-50 border border-amber-300 text-amber-950 rounded-[6px] text-sm font-bold">
+                <div className="p-3 bg-amber-50 border border-amber-300 text-amber-950 rounded-[9px] text-sm font-bold">
                   تنبيه استرداد: تم رد مبلغ{' '}
-                  <bdi dir="ltr">
-                    {formatEgpPiastres(activePreview.data.receipt.refundedTotalPiastres, { showZeroDecimals: true })}
-                  </bdi>{' '}
+                  <EgpAmount piastres={activePreview.data.receipt.refundedTotalPiastres} showZeroDecimals />{' '}
                   من هذا الإيصال ({activePreview.data.receipt.refundCount} حركة رد).
                 </div>
               )}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-                <div className="p-3 bg-[#F4F6F7] rounded-[6px]">
-                  <div className="text-xs text-[#4D606A]">رقم الإيصال</div>
+                <div className="p-3 bg-[#F7F8F5] rounded-[9px]">
+                  <div className="text-xs text-[#586B65]">رقم الإيصال</div>
                   <div className="font-bold">
                     <bdi dir="ltr">{activePreview.data.receipt.receiptNumber}</bdi>
                   </div>
                 </div>
-                <div className="p-3 bg-[#F4F6F7] rounded-[6px]">
-                  <div className="text-xs text-[#4D606A]">الدافع</div>
+                <div className="p-3 bg-[#F7F8F5] rounded-[9px]">
+                  <div className="text-xs text-[#586B65]">الدافع</div>
                   <div className="font-bold">{activePreview.data.receipt.payerName}</div>
                 </div>
-                <div className="p-3 bg-[#F4F6F7] rounded-[6px]">
-                  <div className="text-xs text-[#4D606A]">المبلغ</div>
+                <div className="p-3 bg-[#F7F8F5] rounded-[9px]">
+                  <div className="text-xs text-[#586B65]">المبلغ</div>
                   <div className="font-bold">
-                    <bdi dir="ltr">
-                      {formatEgpPiastres(activePreview.data.receipt.amountPiastres, {
-                        showZeroDecimals: true,
-                      })}
-                    </bdi>
+                    <EgpAmount piastres={activePreview.data.receipt.amountPiastres} showZeroDecimals />
                   </div>
                 </div>
               </div>
@@ -1290,34 +1296,22 @@ export function ReportsWorkspace({
 
           {activePreview.data.kind === 'CLIENT_STATEMENT' && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-              <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px]">
-                <div className="text-xs text-[#4D606A]">الأتعاب المستحقة</div>
+              <div className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px]">
+                <div className="text-xs text-[#586B65]">الأتعاب المستحقة</div>
                 <div className="font-bold text-base">
-                  <bdi dir="ltr">
-                    {formatEgpPiastres(activePreview.data.statement.feesDuePiastres, {
-                      showZeroDecimals: true,
-                    })}
-                  </bdi>
+                  <EgpAmount piastres={activePreview.data.statement.feesDuePiastres} showZeroDecimals />
                 </div>
               </div>
-              <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px]">
-                <div className="text-xs text-[#4D606A]">مصاريف القضايا المستحقة</div>
+              <div className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px]">
+                <div className="text-xs text-[#586B65]">مصاريف القضايا المستحقة</div>
                 <div className="font-bold text-base">
-                  <bdi dir="ltr">
-                    {formatEgpPiastres(activePreview.data.statement.expensesDuePiastres, {
-                      showZeroDecimals: true,
-                    })}
-                  </bdi>
+                  <EgpAmount piastres={activePreview.data.statement.expensesDuePiastres} showZeroDecimals />
                 </div>
               </div>
-              <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px]">
-                <div className="text-xs text-[#4D606A]">رصيد أمانات الموكل المتاح</div>
+              <div className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px]">
+                <div className="text-xs text-[#586B65]">رصيد أمانات الموكل المتاح</div>
                 <div className="font-bold text-base">
-                  <bdi dir="ltr">
-                    {formatEgpPiastres(activePreview.data.statement.advanceAvailablePiastres, {
-                      showZeroDecimals: true,
-                    })}
-                  </bdi>
+                  <EgpAmount piastres={activePreview.data.statement.advanceAvailablePiastres} showZeroDecimals />
                 </div>
               </div>
             </div>
@@ -1328,7 +1322,7 @@ export function ReportsWorkspace({
               <div className="font-bold">
                 <bdi dir="ltr">{activePreview.data.matter.fileCode}</bdi> — {activePreview.data.matter.title}
               </div>
-              <div className="text-xs text-[#4D606A]">
+              <div className="text-xs text-[#586B65]">
                 الجلسات: {activePreview.data.hearings.length} | المواعيد: {activePreview.data.deadlines.length} |
                 المهام: {activePreview.data.tasks.length} | المستندات: {activePreview.data.documents.length}
               </div>
@@ -1353,16 +1347,16 @@ export function ReportsWorkspace({
                 return (
                   <>
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="font-bold text-[#172A35]">
+                      <div className="font-bold text-[#182E2A]">
                         أرشيف القضية <bdi dir="ltr">{archiveData.summary.matter.fileCode}</bdi>
                       </div>
-                      <div className="text-xs text-[#4D606A] flex flex-wrap items-center gap-x-3 gap-y-1">
+                      <div className="text-xs text-[#586B65] flex flex-wrap items-center gap-x-3 gap-y-1">
                         <span>
                           إجمالي المستندات الجاهزة: {archiveData.totalReadyDocumentsCount} (
                           {formatMb(archiveData.totalReadyDocumentsBytes)})
                         </span>
                         {archiveData.unavailableDocumentsCount > 0 && (
-                          <span className="text-[#7A4A00] font-semibold">
+                          <span className="text-[#805C24] font-semibold">
                             • مستندات غير جاهزة أو مستبعدة: {archiveData.unavailableDocumentsCount}
                           </span>
                         )}
@@ -1379,7 +1373,7 @@ export function ReportsWorkspace({
                         <div
                           role="status"
                           data-testid="archive-documents-excluded-notice"
-                          className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold max-w-full whitespace-normal break-words"
+                          className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[9px] text-xs font-semibold max-w-full whitespace-normal break-words"
                         >
                           تم استبعاد قائمة المستندات عمداً (0 من أصل{' '}
                           {archiveData.totalReadyDocumentsCount} مستندات جاهزة). حزمة ZIP الناتجة
@@ -1388,18 +1382,18 @@ export function ReportsWorkspace({
                       )}
 
                     <div className="space-y-3">
-                      <div className="p-3 bg-[#F4F6F7] border border-[#D5DFE3] rounded-[6px] flex flex-wrap items-center justify-between gap-3 text-xs">
+                      <div className="p-3 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] flex flex-wrap items-center justify-between gap-3 text-xs">
                         <div className="space-y-1">
                           <div>
-                            <span className="font-semibold text-[#172A35]">
+                            <span className="font-semibold text-[#182E2A]">
                               المحدد للتصدير:{' '}
                             </span>
-                            <strong className={isOversized ? 'text-[#A4262C]' : 'text-[#14566B]'}>
+                            <strong className={isOversized ? 'text-[#A4262C]' : 'text-[#15594B]'}>
                               {selectedCount} من {archiveData.totalReadyDocumentsCount} مستند —{' '}
                               {formatMb(selectedBytes)}
                             </strong>
                           </div>
-                          <div className="text-[#4D606A]">
+                          <div className="text-[#586B65]">
                             الحد الأقصى لحزمة ZIP: 200 ميجابايت و{archiveData.maxArchiveDocuments}{' '}
                             مستند
                           </div>
@@ -1412,7 +1406,7 @@ export function ReportsWorkspace({
                               data-testid="archive-select-all-button"
                               disabled={!canSelectAllFullMode}
                               onClick={() => updateArchiveSelection(selectAllArchiveDocuments())}
-                              className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] max-w-full whitespace-normal break-words text-center disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                              className="px-3 py-1.5 bg-white hover:bg-[#E8F2ED] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] max-w-full whitespace-normal break-words text-center disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                             >
                               تحديد الكل ({archiveData.totalReadyDocumentsCount})
                             </button>
@@ -1424,7 +1418,7 @@ export function ReportsWorkspace({
                                   selectArchivePage(prev, archiveData.readyDocuments, isOversized)
                                 )
                               }
-                              className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] max-w-full whitespace-normal break-words text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                              className="px-3 py-1.5 bg-white hover:bg-[#E8F2ED] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] max-w-full whitespace-normal break-words text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                             >
                               {archiveSelection.mode === 'ALL_MINUS_EXCLUDED' && isOversized
                                 ? `تحديد هذه الصفحة فقط (${archiveData.readyDocuments.length})`
@@ -1434,7 +1428,7 @@ export function ReportsWorkspace({
                               type="button"
                               data-testid="archive-deselect-all-button"
                               onClick={() => updateArchiveSelection(clearArchiveSelection())}
-                              className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] max-w-full whitespace-normal break-words text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                              className="px-3 py-1.5 bg-white hover:bg-[#E8F2ED] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] max-w-full whitespace-normal break-words text-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                             >
                               إلغاء التحديد — اختيار يدوي
                             </button>
@@ -1446,7 +1440,7 @@ export function ReportsWorkspace({
                         <div
                           role="alert"
                           data-testid="archive-size-limit-alert"
-                          className="p-3 bg-red-50 border border-red-300 text-[#A4262C] rounded-[6px] text-xs font-semibold space-y-1 max-w-full whitespace-normal break-words"
+                          className="p-3 bg-red-50 border border-red-300 text-[#A4262C] rounded-[9px] text-xs font-semibold space-y-1 max-w-full whitespace-normal break-words"
                         >
                           <p>
                             يتجاوز النطاق المحدد ({selectedCount} مستنداً —{' '}
@@ -1465,7 +1459,7 @@ export function ReportsWorkspace({
                         <div
                           role="status"
                           data-testid="archive-partial-coverage-notice"
-                          className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold max-w-full whitespace-normal break-words"
+                          className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[9px] text-xs font-semibold max-w-full whitespace-normal break-words"
                         >
                           تغطية جزئية: سيتم تضمين {selectedCount} مستنداً فقط من أصل{' '}
                           {archiveData.totalReadyDocumentsCount} مستندات جاهزة داخل حزمة ZIP.
@@ -1476,7 +1470,7 @@ export function ReportsWorkspace({
                         <div
                           role="alert"
                           data-testid="archive-empty-selection-alert"
-                          className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[6px] text-xs font-semibold max-w-full whitespace-normal break-words"
+                          className="p-3 bg-amber-50 border border-amber-300 text-amber-900 rounded-[9px] text-xs font-semibold max-w-full whitespace-normal break-words"
                         >
                           لم يتم تحديد أي مستند لتضمينه في الحزمة. حدد مستنداً واحداً على الأقل أو
                           ألغِ خيار «تضمين قائمة المستندات».
@@ -1484,7 +1478,7 @@ export function ReportsWorkspace({
                       )}
 
                       {archiveData.readyDocuments.length === 0 ? (
-                        <p className="text-xs text-[#4D606A]">
+                        <p className="text-xs text-[#586B65]">
                           {archiveData.documentsIntentionallyExcluded
                             ? 'تم استبعاد المستندات من المعاينة.'
                             : 'لا توجد مستندات جاهزة للتضمين في الحزمة.'}
@@ -1507,7 +1501,7 @@ export function ReportsWorkspace({
                                 <li
                                   key={doc.documentId}
                                   data-testid={`archive-doc-row-${doc.documentId}`}
-                                  className="p-3 border border-[#D5DFE3] rounded-[6px] flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 bg-[#FAFBFB]"
+                                  className="p-3 border border-[#E1E5DF] rounded-[9px] flex flex-col sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-3 bg-[#FAFBFB]"
                                 >
                                   <label className="flex items-start gap-3 min-h-[44px] w-full sm:w-auto sm:min-w-[min(100%,16rem)] flex-1 cursor-pointer min-w-0">
                                     <input
@@ -1520,18 +1514,18 @@ export function ReportsWorkspace({
                                           toggleArchiveDocument(prev, doc, checked)
                                         );
                                       }}
-                                      className="w-4 h-4 mt-1 accent-[#14566B] shrink-0"
+                                      className="w-4 h-4 mt-1 accent-[#15594B] shrink-0"
                                     />
                                     <div className="min-w-0 flex-1 space-y-1">
                                       <div
                                         data-testid={`archive-doc-title-${doc.documentId}`}
-                                        className="font-semibold text-[#172A35] text-sm leading-snug max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                                        className="font-semibold text-[#182E2A] text-sm leading-snug max-w-full whitespace-normal [overflow-wrap:anywhere]"
                                       >
                                         {doc.title}
                                       </div>
                                       <div
                                         data-testid={`archive-doc-meta-${doc.documentId}`}
-                                        className="text-xs text-[#4D606A] leading-relaxed max-w-full whitespace-normal [overflow-wrap:anywhere]"
+                                        className="text-xs text-[#586B65] leading-relaxed max-w-full whitespace-normal [overflow-wrap:anywhere]"
                                       >
                                         <bdi
                                           dir="ltr"
@@ -1547,7 +1541,7 @@ export function ReportsWorkspace({
                                   <a
                                     href={downloadHref}
                                     data-testid={`archive-doc-download-${doc.documentId}`}
-                                    className="px-3 py-2 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#14566B] min-h-[44px] w-full sm:w-auto shrink-0 max-w-full whitespace-normal break-words inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                                    className="px-3 py-2 bg-white hover:bg-[#F7F8F5] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#15594B] min-h-[44px] w-full sm:w-auto shrink-0 max-w-full whitespace-normal break-words inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                                   >
                                     تحميل فردي
                                   </a>
@@ -1557,8 +1551,8 @@ export function ReportsWorkspace({
                           </ul>
 
                           {archiveData.documentsTotalPages > 1 && (
-                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#D5DFE3] text-xs">
-                              <span className="text-[#4D606A]">
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E1E5DF] text-xs">
+                              <span className="text-[#586B65]">
                                 صفحة {archiveDocPage} من {archiveData.documentsTotalPages}
                               </span>
                               <div className="flex flex-wrap items-center gap-2 max-w-full">
@@ -1569,7 +1563,7 @@ export function ReportsWorkspace({
                                   onClick={() =>
                                     void handleArchivePageChange(archiveData.documentsPage - 1)
                                   }
-                                  className="px-3 py-1.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] max-w-full whitespace-normal break-words disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                                  className="px-3 py-1.5 bg-white hover:bg-[#F7F8F5] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] max-w-full whitespace-normal break-words disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                                 >
                                   السابق
                                 </button>
@@ -1583,7 +1577,7 @@ export function ReportsWorkspace({
                                   onClick={() =>
                                     void handleArchivePageChange(archiveData.documentsPage + 1)
                                   }
-                                  className="px-3 py-1.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] max-w-full whitespace-normal break-words disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                                  className="px-3 py-1.5 bg-white hover:bg-[#F7F8F5] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] max-w-full whitespace-normal break-words disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                                 >
                                   التالي
                                 </button>
@@ -1604,23 +1598,23 @@ export function ReportsWorkspace({
       <section
         aria-label="سجل طلبات التصدير"
         data-testid="export-jobs-section"
-        className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 sm:p-6 space-y-4"
+        className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 sm:p-6 space-y-4"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-bold text-[#172A35]">سجل وطابور التصدير الخاص</h2>
+          <h2 className="text-lg font-bold text-[#182E2A]">سجل وطابور التصدير الخاص</h2>
                           <button
             type="button"
             data-testid="refresh-export-jobs-button"
             onClick={() => void refreshJobs()}
-            className="px-3 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-xs font-bold rounded-[6px] border border-[#D5DFE3] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="px-3 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-xs font-bold rounded-[9px] border border-[#E1E5DF] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
-            <IconRefresh className="w-4 h-4 text-[#14566B] shrink-0" />
+            <IconRefresh className="w-4 h-4 text-[#15594B] shrink-0" />
             <span>تحديث الحالة</span>
           </button>
         </div>
 
         {jobs.length === 0 ? (
-          <div className="p-6 text-center text-sm text-[#4D606A] border border-dashed border-[#D5DFE3] rounded-[6px]">
+          <div className="p-6 text-center text-sm text-[#586B65] border border-dashed border-[#E1E5DF] rounded-[9px]">
             لا توجد طلبات تصدير مسجلة حتى الآن.
           </div>
         ) : (
@@ -1633,33 +1627,33 @@ export function ReportsWorkspace({
                 <article
                   key={job.id}
                   data-testid={`export-job-card-${job.id}`}
-                  className="border border-[#D5DFE3] rounded-[6px] p-3.5 flex flex-wrap items-center justify-between gap-3"
+                  className="border border-[#E1E5DF] rounded-[9px] p-3.5 flex flex-wrap items-center justify-between gap-3"
                 >
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span
                         data-testid={`export-job-status-${job.id}`}
-                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-bold border rounded-[4px] ${badge.className}`}
+                        className={`inline-flex items-center gap-1 px-2.5 py-0.5 text-xs font-bold border rounded-[9px] ${badge.className}`}
                       >
                         {badge.icon === 'check' && <IconCheck className="w-3.5 h-3.5" />}
                         {badge.icon === 'clock' && <IconClock className="w-3.5 h-3.5" />}
                         {badge.icon === 'warn' && <IconWarning className="w-3.5 h-3.5" />}
                         <span>{badge.label}</span>
                       </span>
-                      <span className="font-bold text-sm text-[#172A35]">
+                      <span className="font-bold text-sm text-[#182E2A]">
                         {REPORT_TYPE_OPTIONS.find((o) => o.value === job.reportType)?.label ??
                           job.reportType}{' '}
                         (<bdi dir="ltr">{job.format}</bdi>)
                       </span>
                     </div>
-                    <div className="text-xs text-[#4D606A] break-words">{job.filterSummary}</div>
+                    <div className="text-xs text-[#586B65] break-words">{job.filterSummary}</div>
                     {job.lastError && (
                       <div className="text-xs text-[#A4262C] font-semibold" role="alert">
                         سبب الفشل: {job.lastError}
                       </div>
                     )}
                     {job.expiresAt && effectiveStatus === 'READY' && (
-                      <div className="text-xs text-[#4D606A]">
+                      <div className="text-xs text-[#586B65]">
                         متاح للتحميل لمدة 24 ساعة — ينتهي في:{' '}
                         <span>{formatCairoInstantArabic(job.expiresAt)}</span>
                       </div>
@@ -1671,7 +1665,7 @@ export function ReportsWorkspace({
                       <a
                         href={`/api/exports/${encodeURIComponent(job.id)}/download`}
                         data-testid={`export-download-link-${job.id}`}
-                        className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                        className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center gap-1.5 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                       >
                         <IconDocument className="w-4 h-4 shrink-0" />
                         <span>تحميل الملف ({job.format})</span>
@@ -1683,9 +1677,9 @@ export function ReportsWorkspace({
                         data-testid={`export-retry-button-${job.id}`}
                         disabled={retryingJobIds.has(job.id)}
                         onClick={() => void handleRetryJob(job.id)}
-                        className="px-4 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] text-xs font-bold rounded-[6px] border border-[#D5DFE3] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center gap-1.5 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                        className="px-4 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] text-xs font-bold rounded-[9px] border border-[#E1E5DF] min-h-[44px] max-w-full whitespace-normal break-words inline-flex items-center gap-1.5 disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                       >
-                        <IconRefresh className="w-4 h-4 text-[#14566B] shrink-0" />
+                        <IconRefresh className="w-4 h-4 text-[#15594B] shrink-0" />
                         <span>
                           {retryingJobIds.has(job.id) ? 'جاري الإعادة...' : 'إعادة المحاولة'}
                         </span>

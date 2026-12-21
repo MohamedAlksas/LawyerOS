@@ -15,6 +15,9 @@ import { NavigationGuardProvider, bypassBeforeUnload } from './navigation-guard'
 import { setDrawerShellInert } from './productivity/productivity-ui-types';
 import { CommandPalette } from './command-palette';
 import { isCommandPaletteShortcut } from '@/lib/command-palette';
+import { DiwanPreferencesProvider } from './diwan-preferences';
+import { DiwanPageTransition } from './diwan-motion';
+import { QuickAddProvider } from './quick-add-context';
 
 interface AppShellProps {
   children: React.ReactNode;
@@ -38,6 +41,7 @@ export function AppShell({ children }: AppShellProps) {
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState(false);
   const handleOpenCommandPalette = useCallback(() => setIsCommandPaletteOpen(true), []);
   const handleCloseCommandPalette = useCallback(() => setIsCommandPaletteOpen(false), []);
+  const [isQuickAddOpen, setIsQuickAddOpen] = useState(false);
   const [sessionStatus, setSessionStatus] = useState<'checking' | 'ready' | 'expired' | 'unavailable'>('checking');
   const sessionStatusRef = useRef(sessionStatus);
   useEffect(() => {
@@ -45,6 +49,7 @@ export function AppShell({ children }: AppShellProps) {
   }, [sessionStatus]);
   const [draftResetKey, setDraftResetKey] = useState(0);
   const [viewUser, setViewUser] = useState<{ name?: string; email?: string; role?: UserRole } | null>(null);
+  const [actorKey, setActorKey] = useState<string | null>(null);
   const [refreshingSession, startSessionRefresh] = useTransition();
   const privateViewRef = useRef<HTMLDivElement>(null);
   const topBarRef = useRef<HTMLDivElement>(null);
@@ -54,6 +59,8 @@ export function AppShell({ children }: AppShellProps) {
   const triggerRef = useRef<HTMLButtonElement>(null);
   const drawerOpenerRef = useRef<HTMLButtonElement | null>(null);
   const commandPaletteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const desktopQuickAddTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const quickAddReturnFocusRef = useRef<HTMLButtonElement | null>(null);
 
   // Safely register public-only service worker
   useEffect(() => {
@@ -69,7 +76,7 @@ export function AppShell({ children }: AppShellProps) {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
-    const mediaQuery = window.matchMedia('(min-width: 1024px)');
+    const mediaQuery = window.matchMedia('(min-width: 1031px)');
     const handleBreakpointChange = (e: MediaQueryListEvent | MediaQueryList) => {
       if (e.matches) {
         setIsDrawerOpen(false);
@@ -98,8 +105,10 @@ export function AppShell({ children }: AppShellProps) {
     if (isPublicAuthPage) {
       setIsDrawerOpen(false);
       setIsCommandPaletteOpen(false);
+      setIsQuickAddOpen(false);
       setSessionStatus('checking');
       setViewUser(null);
+      setActorKey(null);
     }
   }
 
@@ -113,27 +122,55 @@ export function AppShell({ children }: AppShellProps) {
     if (!nav) return;
 
     const rootStyle = document.documentElement.style;
-    const reserveSpace = () => rootStyle.setProperty('--mobile-nav-height', `${nav.offsetHeight}px`);
+    const reserveSpace = () => {
+      const pos = getComputedStyle(nav).position;
+      rootStyle.setProperty('--mobile-nav-height', pos === 'static' ? '0px' : `${nav.offsetHeight}px`);
+    };
     reserveSpace();
     const observer = new ResizeObserver(reserveSpace);
     observer.observe(nav);
+    const shortMq = window.matchMedia('(max-height: 500px)');
+    if (typeof shortMq.addEventListener === 'function') {
+      shortMq.addEventListener('change', reserveSpace);
+    } else {
+      shortMq.addListener(reserveSpace);
+    }
     return () => {
       observer.disconnect();
+      if (typeof shortMq.removeEventListener === 'function') {
+        shortMq.removeEventListener('change', reserveSpace);
+      } else {
+        shortMq.removeListener(reserveSpace);
+      }
       rootStyle.removeProperty('--mobile-nav-height');
     };
-  }, [isPublicAuthPage, draftResetKey]);
+  }, [isPublicAuthPage, sessionStatus, draftResetKey]);
 
   useIsomorphicLayoutEffect(() => {
     const topBar = topBarRef.current;
     if (!topBar) return;
 
     const rootStyle = document.documentElement.style;
-    const reserveTop = () => rootStyle.setProperty('--shell-top-height', `${topBar.offsetHeight}px`);
+    const reserveTop = () => {
+      const pos = getComputedStyle(topBar).position;
+      rootStyle.setProperty('--shell-top-height', pos === 'static' ? '0px' : `${topBar.offsetHeight}px`);
+    };
     reserveTop();
     const observer = new ResizeObserver(reserveTop);
     observer.observe(topBar);
+    const shortMq = window.matchMedia('(max-height: 500px)');
+    if (typeof shortMq.addEventListener === 'function') {
+      shortMq.addEventListener('change', reserveTop);
+    } else {
+      shortMq.addListener(reserveTop);
+    }
     return () => {
       observer.disconnect();
+      if (typeof shortMq.removeEventListener === 'function') {
+        shortMq.removeEventListener('change', reserveTop);
+      } else {
+        shortMq.removeListener(reserveTop);
+      }
       rootStyle.removeProperty('--shell-top-height');
     };
   }, [isPublicAuthPage, sessionStatus, draftResetKey]);
@@ -159,6 +196,7 @@ export function AppShell({ children }: AppShellProps) {
       if (privateViewRef.current) privateViewRef.current.hidden = true;
       setIsDrawerOpen(false);
       setIsCommandPaletteOpen(false);
+      setIsQuickAddOpen(false);
       sessionStatusRef.current = 'checking';
       setSessionStatus('checking');
     };
@@ -186,6 +224,7 @@ export function AppShell({ children }: AppShellProps) {
           sessionRef.current = null;
           clearSearchSessionStore();
           setViewUser(null);
+          setActorKey(null);
           conceal();
           sessionStatusRef.current = 'expired';
           setSessionStatus('expired');
@@ -194,6 +233,8 @@ export function AppShell({ children }: AppShellProps) {
         if (!response.ok) throw new Error('Session check unavailable');
         const session: ViewSession = await response.json();
         if (request.signal.aborted) return;
+        const nextActorKey = `${session.actorId}:${session.role}:${session.sessionId}`;
+        setActorKey((prev) => (prev === nextActorKey ? prev : nextActorKey));
         setViewUser((prev) =>
           prev &&
           prev.name === session.name &&
@@ -260,6 +301,9 @@ export function AppShell({ children }: AppShellProps) {
     const endSession = () => {
       sessionRef.current = null;
       lastSessionRef.current = null;
+      setActorKey(null);
+      setViewUser(null);
+      setIsQuickAddOpen(false);
       setDraftResetKey((k) => k + 1);
       conceal();
     };
@@ -321,7 +365,7 @@ export function AppShell({ children }: AppShellProps) {
     <>
       {viewLocked && <ConnectivityBanner />}
       {viewLocked && (
-        <main className="pointer-events-auto mx-auto max-w-xl space-y-3 p-6 text-[#172A35]" aria-live="polite" data-testid="protected-view-lock">
+        <main className="pointer-events-auto mx-auto max-w-xl space-y-3 p-6 text-[#182E2A]" aria-live="polite" data-testid="protected-view-lock">
           {sessionStatus === 'expired' ? (
             <>
               <p role="alert">انتهت الجلسة. يرجى تسجيل الدخول مرة أخرى.</p>
@@ -344,16 +388,21 @@ export function AppShell({ children }: AppShellProps) {
       )}
       <div ref={privateViewRef} hidden={viewLocked}>
     <AppShellViewLockedContext.Provider value={viewLocked}>
+    <DiwanPreferencesProvider actorKey={actorKey}>
+    <QuickAddProvider>
     <NavigationGuardProvider key={draftResetKey}>
       <div
         id="app-shell-content"
-        className="min-h-screen flex flex-col bg-[#F4F6F7] text-[#172A35] overflow-x-clip max-w-full"
+        className="min-h-screen flex flex-col bg-[#F5F6F2] text-[#162E2A] overflow-x-clip max-w-full"
       >
         {/* 1. Skip to Content Link */}
         <SkipLink />
 
         {/* 2-4. Sticky Top Bar (Accessible Header) */}
-        <div ref={topBarRef} className="sticky top-0 z-40">
+        <div
+          ref={topBarRef}
+          className="sticky top-0 [@media(max-height:500px)]:static z-40 min-[1031px]:ms-[var(--diwan-rail-w)]"
+        >
           {!viewLocked && <ConnectivityBanner />}
           <AppHeader
             onToggleDrawer={() => {
@@ -368,13 +417,24 @@ export function AppShell({ children }: AppShellProps) {
             isCommandPaletteOpen={isCommandPaletteOpen}
             onOpenCommandPalette={handleOpenCommandPalette}
             commandPaletteTriggerRef={commandPaletteTriggerRef}
+            quickAddOpen={isQuickAddOpen}
+            onQuickAddOpenChange={(nextOpen) => {
+              if (nextOpen) {
+                quickAddReturnFocusRef.current = desktopQuickAddTriggerRef.current;
+              }
+              setIsQuickAddOpen(nextOpen);
+            }}
+            quickAddReturnFocusRef={quickAddReturnFocusRef}
+            onRegisterDesktopQuickAddTrigger={(el) => {
+              desktopQuickAddTriggerRef.current = el;
+            }}
           />
         </div>
 
         {/* 5. Desktop Body: Sidebar + Main Content */}
         <div className="flex-1 flex flex-row">
-          {/* Right Desktop Sidebar (232px) */}
-          <DesktopSidebar userRole={viewUser?.role} />
+          {/* Right Desktop Sidebar (228px wide, 200px medium desktop) */}
+          <DesktopSidebar userRole={viewUser?.role} user={viewUser} />
 
           {/* Primary Main Landmark */}
           <main
@@ -383,19 +443,25 @@ export function AppShell({ children }: AppShellProps) {
             dir="rtl"
             tabIndex={-1}
             data-testid="main-content"
-            className="flex-1 min-w-0 p-4 sm:p-6 lg:p-8 pb-[max(5rem,calc(var(--mobile-nav-height,0px)+1rem))] sm:pb-8 overflow-x-clip lg:ms-[232px] focus:outline-hidden"
+            className="flex-1 min-w-0 px-[14px] max-[360px]:px-[10px] pt-[17px] min-[740px]:px-[18px] min-[740px]:pt-[22px] min-[1031px]:px-[clamp(20px,2.55vw,46px)] min-[1031px]:pt-[26px] pb-[max(5.5rem,calc(var(--mobile-nav-height,0px)+1rem))] [@media(max-height:500px)]:pb-4 min-[1031px]:pb-[46px] overflow-x-clip min-[1031px]:ms-[var(--diwan-rail-w)] focus:outline-hidden"
           >
-            {children}
+            <div className="max-w-[1580px] mx-auto w-full">
+              <DiwanPageTransition>{children}</DiwanPageTransition>
+            </div>
           </main>
         </div>
 
-        {/* 6. Mobile Bottom Nav Bar */}
+        {/* 6. Mobile / Tablet Bottom Nav Bar */}
         <MobileBottomNav
           navRef={mobileNavRef}
           isDrawerOpen={isDrawerOpen}
           onOpenDrawer={(opener) => {
             drawerOpenerRef.current = opener;
             setIsDrawerOpen(true);
+          }}
+          onOpenQuickAdd={(opener) => {
+            quickAddReturnFocusRef.current = opener;
+            setIsQuickAddOpen(true);
           }}
           userRole={viewUser?.role}
         />
@@ -416,6 +482,8 @@ export function AppShell({ children }: AppShellProps) {
       />
       <div id="app-shell-modal-root" />
     </NavigationGuardProvider>
+    </QuickAddProvider>
+    </DiwanPreferencesProvider>
     </AppShellViewLockedContext.Provider>
       </div>
     </>

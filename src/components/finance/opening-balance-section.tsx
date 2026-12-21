@@ -8,7 +8,8 @@ import type {
   SelectableFinanceMatterDTO,
 } from '@/modules/finance/finance-types';
 import { getCairoTodayDateString } from '@/lib/cairo-date';
-import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
+import { parseEgpToPiastres } from '@/lib/egp-money';
+import { EgpAmount, useMaskedMoney } from './finance-ui-helpers';
 import {
   isAuthErrorResponse,
   isUncertainMutationOutcome,
@@ -46,6 +47,7 @@ export function OpeningBalanceSection({
   onPendingChange,
 }: OpeningBalanceSectionProps) {
   const SectionHeading = headingLevel;
+  const { formatMoney } = useMaskedMoney();
   const effectiveDefaultMatterId = lockedMatterId ?? defaultMatterId;
   const initialMatter = useMemo(
     () =>
@@ -198,7 +200,7 @@ export function OpeningBalanceSection({
       setDescription('');
       setOwnerReviewConfirmed(false);
       setSuccessMessage(
-        `تم تسجيل الرصيد الافتتاحي المراجع (${formatEgpPiastres(result.transaction.totalAmountPiastres)}) بدون أي تحصيل نقدي جديد.`
+        `تم تسجيل الرصيد الافتتاحي المراجع (${formatMoney(result.transaction.totalAmountPiastres)}) بدون أي تحصيل نقدي جديد.`
       );
       onDirtyChange?.(false);
       onPendingChange?.(false);
@@ -293,15 +295,15 @@ export function OpeningBalanceSection({
   return (
     <section
       data-testid="opening-balance-section"
-      className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-5 space-y-4"
+      className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-5 space-y-4"
       dir="rtl"
       lang="ar-EG"
     >
-      <div className="pb-3 border-b border-[#E8EEF1]">
-        <SectionHeading className="text-base sm:text-lg font-bold text-[#172A35]">
+      <div className="pb-3 border-b border-[#E8F2ED]">
+        <SectionHeading className="text-base sm:text-lg font-bold text-[#182E2A]">
           تسجيل رصيد افتتاحي مراجَع للانتقال
         </SectionHeading>
-        <p className="text-xs text-[#4D606A] mt-1">
+        <p className="text-xs text-[#586B65] mt-1">
           مخصص لنقل أرصدة الدفتر الورقي بعد المراجعة: تُفصل ذمم الأتعاب والمصاريف المستردة وأموال الموكلين المقدمة، ولا يُسجّل أي تحصيل نقدي جديد.
         </p>
       </div>
@@ -312,7 +314,7 @@ export function OpeningBalanceSection({
           tabIndex={-1}
           role="alert"
           data-testid="opening-balance-error"
-          className="flex flex-col gap-2 p-3 rounded-[6px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C] focus:outline-none"
+          className="flex flex-col gap-2 p-3 rounded-[9px] bg-red-50 border border-red-200 text-xs sm:text-sm text-[#A4262C] focus:outline-none"
         >
           <div className="flex items-start gap-2">
             <IconWarning className="w-4 h-4 mt-0.5 shrink-0" />
@@ -323,7 +325,7 @@ export function OpeningBalanceSection({
               href="/login"
               target="_blank"
               rel="noopener noreferrer"
-              className="self-start inline-flex items-center px-3 py-2 rounded-[6px] bg-[#14566B] text-white text-xs font-bold hover:bg-[#0F4354] min-h-[44px]"
+              className="self-start inline-flex items-center px-3 py-2 rounded-[9px] bg-[#15594B] text-white text-xs font-bold hover:bg-[#0E4338] min-h-[44px]"
             >
               تسجيل الدخول في نافذة جديدة
             </NextLink>
@@ -335,7 +337,7 @@ export function OpeningBalanceSection({
         <div
           role="status"
           data-testid="opening-balance-success"
-          className="flex items-start gap-2 p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-[#1F5E3B]"
+          className="flex items-start gap-2 p-3 rounded-[9px] bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-[#1F5E3B]"
         >
           <IconCheck className="w-4 h-4 mt-0.5 shrink-0" />
           <span>{successMessage}</span>
@@ -345,7 +347,7 @@ export function OpeningBalanceSection({
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
           <div>
-            <label htmlFor="open-matter" className="block text-sm font-semibold text-[#172A35] mb-1">
+            <label htmlFor="open-matter" className="block text-sm font-semibold text-[#182E2A] mb-1">
               ملف القضية
             </label>
             <select
@@ -359,7 +361,7 @@ export function OpeningBalanceSection({
                 setClientMatterPartyId(next?.clients[0]?.clientMatterPartyId ?? '');
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               {selectableMatters.length === 0 && <option value="">اختر الملف...</option>}
               {(lockedMatterId
@@ -374,7 +376,7 @@ export function OpeningBalanceSection({
           </div>
 
           <div>
-            <label htmlFor="open-client" className="block text-sm font-semibold text-[#172A35] mb-1">
+            <label htmlFor="open-client" className="block text-sm font-semibold text-[#182E2A] mb-1">
               الموكل المسؤول
             </label>
             <select
@@ -386,7 +388,7 @@ export function OpeningBalanceSection({
                 setClientMatterPartyId(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             >
               {(effectiveMatter?.clients.length ?? 0) === 0 && <option value="">اختر الموكل...</option>}
               {(effectiveMatter?.clients ?? []).map((c) => (
@@ -398,7 +400,7 @@ export function OpeningBalanceSection({
           </div>
 
           <div>
-            <label htmlFor="open-cutover" className="block text-sm font-semibold text-[#172A35] mb-1">
+            <label htmlFor="open-cutover" className="block text-sm font-semibold text-[#182E2A] mb-1">
               تاريخ القطع الافتتاحي
             </label>
             <input
@@ -412,12 +414,12 @@ export function OpeningBalanceSection({
                 setCutoverDate(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
           <div>
-            <label htmlFor="open-source" className="block text-sm font-semibold text-[#172A35] mb-1">
+            <label htmlFor="open-source" className="block text-sm font-semibold text-[#182E2A] mb-1">
               مرجع المصدر / الدفتر الورقي
             </label>
             <input
@@ -433,14 +435,14 @@ export function OpeningBalanceSection({
                 setSourceReference(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
-            <label htmlFor="open-fees" className="block text-sm font-semibold text-[#172A35] mb-1">
+            <label htmlFor="open-fees" className="block text-sm font-semibold text-[#182E2A] mb-1">
               أتعاب افتتاحية مستحقة (ج.م)
             </label>
             <input
@@ -456,14 +458,14 @@ export function OpeningBalanceSection({
                 setOpeningFeesEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
           <div>
             <label
               htmlFor="open-expenses"
-              className="block text-sm font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#182E2A] mb-1"
             >
               مصاريف افتتاحية مستردة (ج.م)
             </label>
@@ -480,14 +482,14 @@ export function OpeningBalanceSection({
                 setOpeningExpensesEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
 
           <div>
             <label
               htmlFor="open-advance"
-              className="block text-sm font-semibold text-[#172A35] mb-1"
+              className="block text-sm font-semibold text-[#182E2A] mb-1"
             >
               دفعة مقدمة افتتاحية للموكل (ج.م)
             </label>
@@ -504,13 +506,13 @@ export function OpeningBalanceSection({
                 setOpeningAdvanceEgp(e.target.value);
                 setFrozenPayload(null);
               }}
-              className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+              className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
             />
           </div>
         </div>
 
         <div>
-          <label htmlFor="open-desc" className="block text-sm font-semibold text-[#172A35] mb-1">
+          <label htmlFor="open-desc" className="block text-sm font-semibold text-[#182E2A] mb-1">
             ملاحظة المراجعة (اختياري)
           </label>
           <input
@@ -525,11 +527,11 @@ export function OpeningBalanceSection({
               setFrozenPayload(null);
             }}
             placeholder="رصيد افتتاحي منقول من السجل الورقي بعد مراجعة المكتب"
-            className="w-full min-h-[44px] rounded-[6px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
+            className="w-full min-h-[44px] rounded-[9px] border border-[#C3D1D7] bg-white px-3 py-2 text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#1E566E] disabled:bg-[#F3F6F8]"
           />
         </div>
 
-        <label className="flex items-center gap-2 min-h-[44px] text-xs sm:text-sm text-[#172A35] cursor-pointer">
+        <label className="flex items-center gap-2 min-h-[44px] text-xs sm:text-sm text-[#182E2A] cursor-pointer">
           <input
             type="checkbox"
             data-testid="opening-confirm-checkbox"
@@ -562,9 +564,8 @@ export function OpeningBalanceSection({
           if (!feesPreview && !expensesPreview && !advancePreview) return null;
           const renderPreviewAmount = (pv: { valid: true; piastres: bigint } | { valid: false }) =>
             pv.valid ? (
-              <strong className="text-[#172A35]">
-                <bdi dir="ltr">{formatEgpPiastres(pv.piastres, { includeCurrency: false })}</bdi>{' '}
-                <span>ج.م.</span>
+              <strong className="text-[#182E2A]">
+                <EgpAmount piastres={pv.piastres} />
               </strong>
             ) : (
               <strong className="text-[#A4262C]">قيمة غير صالحة</strong>
@@ -572,9 +573,9 @@ export function OpeningBalanceSection({
           return (
             <div
               data-testid="opening-effect-preview"
-              className="p-3 rounded-[6px] bg-[#F9FBFC] border border-[#D5DFE3] text-xs text-[#4D606A] space-y-1.5"
+              className="p-3 rounded-[9px] bg-[#F9FBFC] border border-[#E1E5DF] text-xs text-[#586B65] space-y-1.5"
             >
-              <p className="font-bold text-[#172A35]">معاينة الأثر قبل الترحيل</p>
+              <p className="font-bold text-[#182E2A]">معاينة الأثر قبل الترحيل</p>
               <div className="flex flex-wrap gap-x-4 gap-y-1">
                 {feesPreview && (
                   <span>
@@ -594,8 +595,8 @@ export function OpeningBalanceSection({
               </div>
               <p>
                 النقدية الجديدة المحصّلة:{' '}
-                <strong className="text-[#172A35]">
-                  <bdi dir="ltr">0</bdi> <span>ج.م.</span>
+                <strong className="text-[#182E2A]">
+                  <EgpAmount piastres="0" />
                 </strong>{' '}
                 (قيد انتقال مراجَع فقط بدون تحصيل نقدي).
               </p>
@@ -606,7 +607,7 @@ export function OpeningBalanceSection({
         {confirmDiscardFrozen && frozenPayload && (
           <div
             role="alert"
-            className="p-3 rounded-[6px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
+            className="p-3 rounded-[9px] bg-amber-50 border border-amber-300 text-amber-950 text-xs space-y-2"
           >
             <p className="font-bold">
               تنبيه: قد يكون الخادم قد سجّل هذا الرصيد الافتتاحي أثناء انقطاع الاتصال. تحقق من السجل المالي قبل إلغاء المحاولة وإصدار مفتاح جديد.
@@ -615,7 +616,7 @@ export function OpeningBalanceSection({
               <button
                 type="button"
                 onClick={() => setConfirmDiscardFrozen(false)}
-                className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[6px] font-semibold min-h-[44px]"
+                className="px-3 py-1.5 bg-white border border-amber-300 text-amber-950 rounded-[9px] font-semibold min-h-[44px]"
               >
                 الاحتفاظ بالطلب
               </button>
@@ -627,7 +628,7 @@ export function OpeningBalanceSection({
                   setErrorMessage(null);
                   setSessionExpired(false);
                 }}
-                className="px-3 py-1.5 bg-amber-800 text-white rounded-[6px] font-bold min-h-[44px]"
+                className="px-3 py-1.5 bg-amber-800 text-white rounded-[9px] font-bold min-h-[44px]"
               >
                 تأكيد إلغاء المحاولة
               </button>
@@ -641,7 +642,7 @@ export function OpeningBalanceSection({
               type="button"
               disabled={isSubmitting}
               onClick={() => setConfirmDiscardFrozen(true)}
-              className="px-3 py-2 min-h-[44px] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] hover:text-[#172A35] text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1E566E] disabled:opacity-50"
+              className="px-3 py-2 min-h-[44px] rounded-[9px] border border-[#E1E5DF] text-[#586B65] hover:text-[#182E2A] text-xs font-semibold focus:outline-none focus-visible:ring-2 focus-visible:ring-[#1E566E] disabled:opacity-50"
             >
               إلغاء المحاولة وتعديل البيانات
             </button>
@@ -650,7 +651,7 @@ export function OpeningBalanceSection({
             type="submit"
             data-testid="opening-submit-btn"
             disabled={isSubmitting}
-            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-[6px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
+            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[44px] rounded-[9px] bg-[#1E566E] text-white text-xs sm:text-sm font-semibold hover:bg-[#174356] disabled:opacity-60 focus:outline-none focus:ring-2 focus:ring-[#1E566E]"
           >
             {frozenPayload ? (
               <>

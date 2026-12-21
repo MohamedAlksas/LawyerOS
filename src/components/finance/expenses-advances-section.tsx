@@ -4,7 +4,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { ConfirmModal } from '@/components/confirm-modal';
 import { GuardedLink } from '@/components/navigation-guard';
-import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
+import { parseEgpToPiastres } from '@/lib/egp-money';
+import { EgpAmount } from './finance-ui-helpers';
 import type {
   ExpenseCategory,
   ExpenseDTO,
@@ -35,14 +36,6 @@ const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   WALLET: 'محفظة إلكترونية',
   OTHER: 'وسيلة أخرى',
 };
-
-function EgpAmount({ piastres, className = '' }: { piastres: string | bigint; className?: string }) {
-  return (
-    <span className={`whitespace-nowrap ${className}`}>
-      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi> <span>ج.م.</span>
-    </span>
-  );
-}
 
 function tryParseEgpSafe(raw: string): bigint | null {
   try {
@@ -747,14 +740,14 @@ export function ExpensesAdvancesSection({
   return (
     <section
       data-testid="expenses-advances-section"
-      className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-4"
+      className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 shadow-xs space-y-4"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8F2ED]">
         <div>
-          <SectionHeading className="text-base font-bold text-[#172A35]">
+          <SectionHeading className="text-base font-bold text-[#182E2A]">
             مصاريف القضايا وأموال الموكل (العُهد)
           </SectionHeading>
-          <p className="text-sm text-[#4D606A]">
+          <p className="text-sm text-[#586B65]">
             فصل تام بين مصاريف القضايا المستردة وعُهد الموكلين والأتعاب. مصاريف التشغيل المكتبية (الإيجار والإنترنت والمرافق) مستبعدة من هذا النظام.
           </p>
         </div>
@@ -765,7 +758,7 @@ export function ExpensesAdvancesSection({
               data-testid="toggle-record-expense-button"
               disabled={isSubmitting || Boolean(frozenPayload)}
               onClick={() => switchOrCloseTab('expense')}
-              className="px-3 py-2 text-sm font-bold rounded-[6px] min-h-[44px] bg-[#14566B] text-white hover:bg-[#0F4354] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
+              className="px-3 py-2 text-sm font-bold rounded-[9px] min-h-[44px] bg-[#15594B] text-white hover:bg-[#0E4338] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] disabled:opacity-50"
             >
               تسجيل مصروف قضية
             </button>
@@ -774,7 +767,7 @@ export function ExpensesAdvancesSection({
               data-testid="toggle-receive-advance-button"
               disabled={isSubmitting || Boolean(frozenPayload)}
               onClick={() => switchOrCloseTab('advance_receipt')}
-              className="px-3 py-2 text-sm font-bold rounded-[6px] min-h-[44px] border border-[#14566B] text-[#14566B] bg-white hover:bg-[#E9F2F5] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
+              className="px-3 py-2 text-sm font-bold rounded-[9px] min-h-[44px] border border-[#15594B] text-[#15594B] bg-white hover:bg-[#E8F2ED] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] disabled:opacity-50"
             >
               استلام دفعة مقدمة
             </button>
@@ -783,7 +776,7 @@ export function ExpensesAdvancesSection({
               data-testid="toggle-reimburse-expense-button"
               disabled={isSubmitting || Boolean(frozenPayload)}
               onClick={() => switchOrCloseTab('reimburse')}
-              className="px-3 py-2 text-sm font-bold rounded-[6px] min-h-[44px] border border-[#D5DFE3] text-[#172A35] bg-white hover:bg-[#F9FBFC] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
+              className="px-3 py-2 text-sm font-bold rounded-[9px] min-h-[44px] border border-[#E1E5DF] text-[#182E2A] bg-white hover:bg-[#F9FBFC] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] disabled:opacity-50"
             >
               سداد مصروف مسترد
             </button>
@@ -792,7 +785,7 @@ export function ExpensesAdvancesSection({
               data-testid="toggle-advance-to-fee-button"
               disabled={isSubmitting || Boolean(frozenPayload)}
               onClick={() => switchOrCloseTab('advance_to_fee')}
-              className="px-3 py-2 text-sm font-bold rounded-[6px] min-h-[44px] border border-[#D5DFE3] text-[#172A35] bg-white hover:bg-[#F9FBFC] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] disabled:opacity-50"
+              className="px-3 py-2 text-sm font-bold rounded-[9px] min-h-[44px] border border-[#E1E5DF] text-[#182E2A] bg-white hover:bg-[#F9FBFC] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] disabled:opacity-50"
             >
               تحويل صريح للأتعاب
             </button>
@@ -807,7 +800,7 @@ export function ExpensesAdvancesSection({
           tabIndex={-1}
           role="alert"
           data-testid="expenses-advances-error"
-          className="p-3 rounded-[6px] bg-red-50 border border-red-200 text-sm text-[#A4262C] space-y-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
+          className="p-3 rounded-[9px] bg-red-50 border border-red-200 text-sm text-[#A4262C] space-y-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#A4262C]"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <p>{statusError}</p>
@@ -816,7 +809,7 @@ export function ExpensesAdvancesSection({
                 href="/login"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-3 py-2 bg-[#14566B] text-white rounded-[6px] min-h-[44px] inline-flex items-center text-sm font-semibold"
+                className="px-3 py-2 bg-[#15594B] text-white rounded-[9px] min-h-[44px] inline-flex items-center text-sm font-semibold"
               >
                 تسجيل الدخول في نافذة جديدة
               </Link>
@@ -836,7 +829,7 @@ export function ExpensesAdvancesSection({
         <div
           role="status"
           data-testid="frozen-expense-banner"
-          className="p-3 rounded-[6px] bg-amber-50 border border-amber-200 text-sm text-[#7A4A00] flex flex-wrap items-center justify-between gap-2"
+          className="p-3 rounded-[9px] bg-amber-50 border border-amber-200 text-sm text-[#805C24] flex flex-wrap items-center justify-between gap-2"
         >
           <span className="font-semibold">
             تم تجميد الطلب بنفس مفتاح منع التكرار لحمايته من التكرار. يمكنك إعادة المحاولة أو إلغاء الطلب لتعديله.
@@ -847,7 +840,7 @@ export function ExpensesAdvancesSection({
               data-testid="retry-frozen-expense-tx-button"
               disabled={isSubmitting}
               onClick={() => void submitFrozenOrNew(frozenPayload, 'تمت إعادة المحاولة وتأكيد الترحيل بنجاح.')}
-              className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               إعادة المحاولة بنفس مفتاح منع التكرار
             </button>
@@ -856,7 +849,7 @@ export function ExpensesAdvancesSection({
               data-testid="reset-frozen-expense-tx-button"
               disabled={isSubmitting}
               onClick={() => setConfirmCancelFrozen(true)}
-              className="px-3 py-2 bg-white hover:bg-red-50 border border-red-300 text-[#A4262C] text-xs font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-3 py-2 bg-white hover:bg-red-50 border border-red-300 text-[#A4262C] text-xs font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               إلغاء وتعديل الطلب
             </button>
@@ -868,7 +861,7 @@ export function ExpensesAdvancesSection({
         <div
           role="status"
           data-testid="expenses-advances-success"
-          className="p-3 rounded-[6px] bg-emerald-50 border border-emerald-200 text-sm text-emerald-900"
+          className="p-3 rounded-[9px] bg-emerald-50 border border-emerald-200 text-sm text-emerald-900"
         >
           {statusSuccess}
         </div>
@@ -879,13 +872,13 @@ export function ExpensesAdvancesSection({
           noValidate
           onSubmit={(e) => void handleExpenseSubmit(e)}
           data-testid="record-expense-form"
-          className="p-4 bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] space-y-4"
+          className="p-4 bg-[#F9FBFC] border border-[#E1E5DF] rounded-[9px] space-y-4"
         >
-          <SubHeading className="text-sm font-bold text-[#14566B]">تسجيل مصروف قضية</SubHeading>
+          <SubHeading className="text-sm font-bold text-[#15594B]">تسجيل مصروف قضية</SubHeading>
           <fieldset disabled={isSubmitting || Boolean(frozenPayload)} className="space-y-4 min-w-0">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
-              <label htmlFor="exp-client" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="exp-client" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 الموكل
               </label>
               <select
@@ -893,7 +886,7 @@ export function ExpensesAdvancesSection({
                 data-testid="exp-client-select"
                 value={expClientId}
                 onChange={(e) => setExpClientId(e.target.value)}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               >
                 {clients.map((cl) => (
                   <option key={cl.clientMatterPartyId} value={cl.clientMatterPartyId}>
@@ -903,7 +896,7 @@ export function ExpensesAdvancesSection({
               </select>
             </div>
             <div>
-              <label htmlFor="exp-category" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="exp-category" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 تصنيف مصروف القضية
               </label>
               <select
@@ -911,7 +904,7 @@ export function ExpensesAdvancesSection({
                 data-testid="exp-category-select"
                 value={expCategory}
                 onChange={(e) => setExpCategory(e.target.value as ExpenseCategory)}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               >
                 {Object.entries(EXPENSE_CATEGORY_LABELS).map(([k, label]) => (
                   <option key={k} value={k}>
@@ -921,7 +914,7 @@ export function ExpensesAdvancesSection({
               </select>
             </div>
             <div>
-              <label htmlFor="exp-date" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="exp-date" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 تاريخ الصرف
               </label>
               <input
@@ -932,15 +925,15 @@ export function ExpensesAdvancesSection({
                 value={expDate}
                 onChange={(e) => setExpDate(e.target.value)}
                 required
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               />
             </div>
           </div>
 
-          <fieldset className="space-y-2 border border-[#D5DFE3] rounded-[6px] p-3 bg-white">
-            <legend className="text-xs font-bold text-[#172A35] px-1">مصدر تمويل المصروف</legend>
+          <fieldset className="space-y-2 border border-[#E1E5DF] rounded-[9px] p-3 bg-white">
+            <legend className="text-xs font-bold text-[#182E2A] px-1">مصدر تمويل المصروف</legend>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
-              <label className="flex items-start gap-2 p-2 rounded border border-[#E8EEF1] cursor-pointer min-h-[44px]">
+              <label className="flex items-start gap-2 p-2 rounded border border-[#E8F2ED] cursor-pointer min-h-[44px]">
                 <input
                   type="radio"
                   name="exp-funding"
@@ -951,11 +944,11 @@ export function ExpensesAdvancesSection({
                   className="mt-1"
                 />
                 <span>
-                  <strong className="block text-[#172A35]">تمويل المحامي (مسترد من الموكل)</strong>
-                  <span className="text-[#4D606A]">يفتح ذمة مصاريف مستحقة على الموكل ولا يمس العهدة.</span>
+                  <strong className="block text-[#182E2A]">تمويل المحامي (مسترد من الموكل)</strong>
+                  <span className="text-[#586B65]">يفتح ذمة مصاريف مستحقة على الموكل ولا يمس العهدة.</span>
                 </span>
               </label>
-              <label className="flex items-start gap-2 p-2 rounded border border-[#E8EEF1] cursor-pointer min-h-[44px]">
+              <label className="flex items-start gap-2 p-2 rounded border border-[#E8F2ED] cursor-pointer min-h-[44px]">
                 <input
                   type="radio"
                   name="exp-funding"
@@ -966,11 +959,11 @@ export function ExpensesAdvancesSection({
                   className="mt-1"
                 />
                 <span>
-                  <strong className="block text-[#172A35]">صرف من الدفعة المقدمة للموكل</strong>
-                  <span className="text-[#4D606A]">يُخصم من رصيد أمانة الموكل دون إنشاء مديونية جديدة.</span>
+                  <strong className="block text-[#182E2A]">صرف من الدفعة المقدمة للموكل</strong>
+                  <span className="text-[#586B65]">يُخصم من رصيد أمانة الموكل دون إنشاء مديونية جديدة.</span>
                 </span>
               </label>
-              <label className="flex items-start gap-2 p-2 rounded border border-[#E8EEF1] cursor-pointer min-h-[44px]">
+              <label className="flex items-start gap-2 p-2 rounded border border-[#E8F2ED] cursor-pointer min-h-[44px]">
                 <input
                   type="radio"
                   name="exp-funding"
@@ -981,8 +974,8 @@ export function ExpensesAdvancesSection({
                   className="mt-1"
                 />
                 <span>
-                  <strong className="block text-[#172A35]">تمويل مختلط (دفعة مقدمة + المحامي)</strong>
-                  <span className="text-[#4D606A]">يقسم المصروف بين العهدة المتاحة وذمة المصاريف في قيد واحد.</span>
+                  <strong className="block text-[#182E2A]">تمويل مختلط (دفعة مقدمة + المحامي)</strong>
+                  <span className="text-[#586B65]">يقسم المصروف بين العهدة المتاحة وذمة المصاريف في قيد واحد.</span>
                 </span>
               </label>
             </div>
@@ -990,7 +983,7 @@ export function ExpensesAdvancesSection({
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
-              <label htmlFor="exp-amount" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="exp-amount" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 المبلغ الإجمالي (ج.م.)
               </label>
               <input
@@ -1003,11 +996,11 @@ export function ExpensesAdvancesSection({
                 onChange={(e) => setExpAmountEgp(e.target.value)}
                 placeholder="مثال: 1200"
                 required
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               />
             </div>
             <div>
-              <label htmlFor="exp-method" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="exp-method" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 وسيلة الصرف
               </label>
               <select
@@ -1015,7 +1008,7 @@ export function ExpensesAdvancesSection({
                 data-testid="exp-method-select"
                 value={expPaymentMethod}
                 onChange={(e) => setExpPaymentMethod(e.target.value as PaymentMethod)}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               >
                 {Object.entries(PAYMENT_METHOD_LABELS).map(([k, label]) => (
                   <option key={k} value={k}>
@@ -1025,7 +1018,7 @@ export function ExpensesAdvancesSection({
               </select>
             </div>
             <div>
-              <label htmlFor="exp-desc" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="exp-desc" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 البيان
               </label>
               <input
@@ -1036,15 +1029,15 @@ export function ExpensesAdvancesSection({
                 onChange={(e) => setExpDescription(e.target.value)}
                 placeholder="مثال: رسوم إقامة دعوى"
                 required
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               />
             </div>
           </div>
 
           {expFundingChoice === 'MIXED' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 bg-white border border-[#D5DFE3] rounded-[6px]">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 bg-white border border-[#E1E5DF] rounded-[9px]">
               <div>
-                <label htmlFor="exp-adv-part" className="block text-xs font-semibold text-[#172A35] mb-1">
+                <label htmlFor="exp-adv-part" className="block text-xs font-semibold text-[#182E2A] mb-1">
                   حصة الدفعة المقدمة (ج.م.)
                 </label>
                 <input
@@ -1056,11 +1049,11 @@ export function ExpensesAdvancesSection({
                   value={expAdvancePartEgp}
                   onChange={(e) => setExpAdvancePartEgp(e.target.value)}
                   required
-                  className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
                 />
               </div>
               <div>
-                <label htmlFor="exp-law-part" className="block text-xs font-semibold text-[#172A35] mb-1">
+                <label htmlFor="exp-law-part" className="block text-xs font-semibold text-[#182E2A] mb-1">
                   حصة المحامي المستردة (ج.م.)
                 </label>
                 <input
@@ -1072,7 +1065,7 @@ export function ExpensesAdvancesSection({
                   value={expLawyerPartEgp}
                   onChange={(e) => setExpLawyerPartEgp(e.target.value)}
                   required
-                  className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
                 />
               </div>
             </div>
@@ -1081,14 +1074,14 @@ export function ExpensesAdvancesSection({
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             {summary && summary.proceedings.length > 0 && (
               <div>
-                <label htmlFor="exp-proc" className="block text-xs font-semibold text-[#172A35] mb-1">
+                <label htmlFor="exp-proc" className="block text-xs font-semibold text-[#182E2A] mb-1">
                   الإجراء القضائي (اختياري)
                 </label>
                 <select
                   id="exp-proc"
                   value={expProceedingId}
                   onChange={(e) => setExpProceedingId(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
                 >
                   <option value="">-- بدون تحديد إجراء --</option>
                   {summary.proceedings.map((p) => (
@@ -1101,7 +1094,7 @@ export function ExpensesAdvancesSection({
             )}
             {summary && summary.linkableDocuments.length > 0 && (
               <div>
-                <label htmlFor="exp-doc" className="block text-xs font-semibold text-[#172A35] mb-1">
+                <label htmlFor="exp-doc" className="block text-xs font-semibold text-[#182E2A] mb-1">
                   مستند الإثبات الجاهز (اختياري)
                 </label>
                 <select
@@ -1109,7 +1102,7 @@ export function ExpensesAdvancesSection({
                   data-testid="exp-evidence-select"
                   value={expEvidenceDocId}
                   onChange={(e) => setExpEvidenceDocId(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
                 >
                   <option value="">-- بدون مستند مرفق --</option>
                   {summary.linkableDocuments.map((d) => (
@@ -1121,7 +1114,7 @@ export function ExpensesAdvancesSection({
               </div>
             )}
             <div>
-              <label htmlFor="exp-ref" className="block text-xs font-semibold text-[#172A35] mb-1">
+              <label htmlFor="exp-ref" className="block text-xs font-semibold text-[#182E2A] mb-1">
                 مرجع (اختياري)
               </label>
               <input
@@ -1129,25 +1122,25 @@ export function ExpensesAdvancesSection({
                 type="text"
                 value={expReference}
                 onChange={(e) => setExpReference(e.target.value)}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               />
             </div>
           </div>
 
           <div
             data-testid="exp-preview-effects"
-            className="p-3 bg-[#E9F2F5] border border-[#B9D3DC] rounded-[6px] text-xs text-[#172A35] grid grid-cols-2 md:grid-cols-4 gap-2"
+            className="p-3 bg-[#E8F2ED] border border-[#B9D3DC] rounded-[9px] text-xs text-[#182E2A] grid grid-cols-2 md:grid-cols-4 gap-2"
           >
             <div>
-              <span className="block text-[#4D606A]">الأتعاب المستحقة بعد القيد:</span>
+              <span className="block text-[#586B65]">الأتعاب المستحقة بعد القيد:</span>
               <EgpAmount piastres={baseFeesDue} className="font-bold" />
             </div>
             <div>
-              <span className="block text-[#4D606A]">ذمم المصاريف بعد القيد:</span>
+              <span className="block text-[#586B65]">ذمم المصاريف بعد القيد:</span>
               <EgpAmount piastres={baseExpensesDue + expPreviewLawyerDelta} className="font-bold" />
             </div>
             <div>
-              <span className="block text-[#4D606A]">الدفعة المقدمة بعد القيد:</span>
+              <span className="block text-[#586B65]">الدفعة المقدمة بعد القيد:</span>
               <EgpAmount
                 piastres={baseAdvanceAvail - expPreviewAdvDelta}
                 className={`font-bold ${baseAdvanceAvail - expPreviewAdvDelta < 0n ? 'text-[#A4262C]' : ''}`}
@@ -1159,7 +1152,7 @@ export function ExpensesAdvancesSection({
               )}
             </div>
             <div>
-              <span className="block text-[#4D606A]">
+              <span className="block text-[#586B65]">
                 {clients.length > 1 ? 'صافي النقدية المسجلة (للملف):' : 'صافي النقدية المسجلة:'}
               </span>
               <EgpAmount piastres={baseCashNet - parsedExpTotal} className="font-bold" />
@@ -1170,7 +1163,7 @@ export function ExpensesAdvancesSection({
             <button
               type="button"
               onClick={closeActiveTab}
-              className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-4 py-2 border border-[#E1E5DF] rounded-[9px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               إلغاء
             </button>
@@ -1178,7 +1171,7 @@ export function ExpensesAdvancesSection({
               type="submit"
               data-testid="submit-record-expense-button"
               disabled={isSubmitting || Boolean(frozenPayload)}
-              className="px-5 py-2 bg-[#14566B] text-white rounded-[6px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-5 py-2 bg-[#15594B] text-white rounded-[9px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               {isSubmitting ? 'جارٍ الترحيل...' : 'حفظ وترحيل المصروف'}
             </button>
@@ -1192,10 +1185,10 @@ export function ExpensesAdvancesSection({
           noValidate
           onSubmit={(e) => void handleAdvanceReceiptSubmit(e)}
           data-testid="receive-advance-form"
-          className="p-4 bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] space-y-4"
+          className="p-4 bg-[#F9FBFC] border border-[#E1E5DF] rounded-[9px] space-y-4"
         >
-          <SubHeading className="text-sm font-bold text-[#14566B]">استلام دفعة مقدمة على حساب المصاريف</SubHeading>
-          <p className="text-xs text-[#4D606A]">
+          <SubHeading className="text-sm font-bold text-[#15594B]">استلام دفعة مقدمة على حساب المصاريف</SubHeading>
+          <p className="text-xs text-[#586B65]">
             تُقيد هذه الأموال كأمانة للموكل في ملف القضية ولا تُحتسب كتحصيل أتعاب.
           </p>
           <fieldset disabled={isSubmitting || Boolean(frozenPayload)} className="space-y-4 min-w-0">
@@ -1207,7 +1200,7 @@ export function ExpensesAdvancesSection({
                 data-testid="adv-client-select"
                 value={advClientId}
                 onChange={(e) => setAdvClientId(e.target.value)}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               >
                 {clients.map((cl) => (
                   <option key={cl.clientMatterPartyId} value={cl.clientMatterPartyId}>{cl.partyName}</option>
@@ -1223,7 +1216,7 @@ export function ExpensesAdvancesSection({
                 value={advDate}
                 onChange={(e) => setAdvDate(e.target.value)}
                 required
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               />
             </div>
             <div>
@@ -1232,7 +1225,7 @@ export function ExpensesAdvancesSection({
                 id="adv-method"
                 value={advPaymentMethod}
                 onChange={(e) => setAdvPaymentMethod(e.target.value as PaymentMethod)}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               >
                 {Object.entries(PAYMENT_METHOD_LABELS).map(([k, label]) => (
                   <option key={k} value={k}>{label}</option>
@@ -1250,7 +1243,7 @@ export function ExpensesAdvancesSection({
                 value={advAmountEgp}
                 onChange={(e) => setAdvAmountEgp(e.target.value)}
                 required
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               />
             </div>
           </div>
@@ -1262,7 +1255,7 @@ export function ExpensesAdvancesSection({
                 type="text"
                 value={advReference}
                 onChange={(e) => setAdvReference(e.target.value)}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               />
             </div>
             <div>
@@ -1272,19 +1265,19 @@ export function ExpensesAdvancesSection({
                 type="text"
                 value={advDescription}
                 onChange={(e) => setAdvDescription(e.target.value)}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               />
             </div>
           </div>
-          <div className="p-3 bg-[#E9F2F5] border border-[#B9D3DC] rounded-[6px] text-xs grid grid-cols-2 md:grid-cols-4 gap-2">
-            <div><span className="block text-[#4D606A]">الأتعاب المستحقة:</span><EgpAmount piastres={baseFeesDue} className="font-bold" /></div>
-            <div><span className="block text-[#4D606A]">ذمم المصاريف:</span><EgpAmount piastres={baseExpensesDue} className="font-bold" /></div>
-            <div><span className="block text-[#4D606A]">الدفعة المقدمة بعد الاستلام:</span><EgpAmount piastres={baseAdvanceAvail + parsedAdvAmt} className="font-bold" /></div>
-            <div><span className="block text-[#4D606A]">{clients.length > 1 ? 'صافي النقدية المسجلة (للملف):' : 'صافي النقدية المسجلة:'}</span><EgpAmount piastres={baseCashNet + parsedAdvAmt} className="font-bold" /></div>
+          <div className="p-3 bg-[#E8F2ED] border border-[#B9D3DC] rounded-[9px] text-xs grid grid-cols-2 md:grid-cols-4 gap-2">
+            <div><span className="block text-[#586B65]">الأتعاب المستحقة:</span><EgpAmount piastres={baseFeesDue} className="font-bold" /></div>
+            <div><span className="block text-[#586B65]">ذمم المصاريف:</span><EgpAmount piastres={baseExpensesDue} className="font-bold" /></div>
+            <div><span className="block text-[#586B65]">الدفعة المقدمة بعد الاستلام:</span><EgpAmount piastres={baseAdvanceAvail + parsedAdvAmt} className="font-bold" /></div>
+            <div><span className="block text-[#586B65]">{clients.length > 1 ? 'صافي النقدية المسجلة (للملف):' : 'صافي النقدية المسجلة:'}</span><EgpAmount piastres={baseCashNet + parsedAdvAmt} className="font-bold" /></div>
           </div>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={closeActiveTab} className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">إلغاء</button>
-            <button type="submit" data-testid="submit-receive-advance-button" disabled={isSubmitting || Boolean(frozenPayload)} className="px-5 py-2 bg-[#14566B] text-white rounded-[6px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">
+            <button type="button" onClick={closeActiveTab} className="px-4 py-2 border border-[#E1E5DF] rounded-[9px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]">إلغاء</button>
+            <button type="submit" data-testid="submit-receive-advance-button" disabled={isSubmitting || Boolean(frozenPayload)} className="px-5 py-2 bg-[#15594B] text-white rounded-[9px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]">
               {isSubmitting ? 'جارٍ الترحيل...' : 'استلام الدفعة وإصدار الإيصال'}
             </button>
           </div>
@@ -1297,10 +1290,10 @@ export function ExpensesAdvancesSection({
           noValidate
           onSubmit={(e) => void handleReimburseSubmit(e)}
           data-testid="reimburse-expense-form"
-          className="p-4 bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] space-y-4"
+          className="p-4 bg-[#F9FBFC] border border-[#E1E5DF] rounded-[9px] space-y-4"
         >
-          <SubHeading className="text-sm font-bold text-[#14566B]">سداد مصروف قضية مسترد من الموكل</SubHeading>
-          <p className="text-xs text-[#4D606A]">
+          <SubHeading className="text-sm font-bold text-[#15594B]">سداد مصروف قضية مسترد من الموكل</SubHeading>
+          <p className="text-xs text-[#586B65]">
             يسوّي هذا التحصيل ذمة المصاريف المستردة فقط دون زيادة رصيد تحصيل الأتعاب.
           </p>
           <fieldset disabled={isSubmitting || Boolean(frozenPayload)} className="space-y-4 min-w-0">
@@ -1314,7 +1307,7 @@ export function ExpensesAdvancesSection({
                   setReimbClientId(e.target.value);
                   setReimbAllocInputs({});
                 }}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               >
                 {clients.map((cl) => (
                   <option key={cl.clientMatterPartyId} value={cl.clientMatterPartyId}>{cl.partyName}</option>
@@ -1323,11 +1316,11 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="reimb-date" className="block text-xs font-semibold mb-1">تاريخ السداد</label>
-              <input id="reimb-date" type="date" dir="ltr" value={reimbDate} onChange={(e) => setReimbDate(e.target.value)} required className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]" />
+              <input id="reimb-date" type="date" dir="ltr" value={reimbDate} onChange={(e) => setReimbDate(e.target.value)} required className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]" />
             </div>
             <div>
               <label htmlFor="reimb-method" className="block text-xs font-semibold mb-1">وسيلة السداد</label>
-              <select id="reimb-method" value={reimbPaymentMethod} onChange={(e) => setReimbPaymentMethod(e.target.value as PaymentMethod)} className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]">
+              <select id="reimb-method" value={reimbPaymentMethod} onChange={(e) => setReimbPaymentMethod(e.target.value as PaymentMethod)} className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]">
                 {Object.entries(PAYMENT_METHOD_LABELS).map(([k, label]) => (
                   <option key={k} value={k}>{label}</option>
                 ))}
@@ -1335,7 +1328,7 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="reimb-amount" className="block text-xs font-semibold mb-1">المبلغ الإجمالي (ج.م.)</label>
-              <input id="reimb-amount" type="text" dir="ltr" inputMode="decimal" data-testid="reimb-amount-input" value={reimbAmountEgp} onChange={(e) => setReimbAmountEgp(e.target.value)} required className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]" />
+              <input id="reimb-amount" type="text" dir="ltr" inputMode="decimal" data-testid="reimb-amount-input" value={reimbAmountEgp} onChange={(e) => setReimbAmountEgp(e.target.value)} required className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]" />
             </div>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1346,7 +1339,7 @@ export function ExpensesAdvancesSection({
                 type="text"
                 value={reimbReference}
                 onChange={(e) => setReimbReference(e.target.value)}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               />
             </div>
             <div>
@@ -1356,18 +1349,18 @@ export function ExpensesAdvancesSection({
                 type="text"
                 value={reimbDescription}
                 onChange={(e) => setReimbDescription(e.target.value)}
-                className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]"
+                className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]"
               />
             </div>
           </div>
           {openReimbursableExpenses.length === 0 && openOpeningExpensesForReimb.length === 0 ? (
-            <p className="text-xs text-[#4D606A]">لا توجد مصاريف مستردة مفتوحة لهذا الموكل حالياً.</p>
+            <p className="text-xs text-[#586B65]">لا توجد مصاريف مستردة مفتوحة لهذا الموكل حالياً.</p>
           ) : (
             <div className="space-y-2">
               {openReimbursableExpenses.map((exp) => (
-                <div key={exp.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-xs">
+                <div key={exp.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-xs">
                   <div className="min-w-0">
-                    <span className="font-bold text-[#172A35]">{exp.description}</span>
+                    <span className="font-bold text-[#182E2A]">{exp.description}</span>
                     {exp.isReversed && (
                       <span
                         data-testid={`expense-reversed-badge-${exp.id}`}
@@ -1376,7 +1369,7 @@ export function ExpensesAdvancesSection({
                         معكوس دفترياً
                       </span>
                     )}{' '}
-                    <span className="text-[#4D606A]">(المتبقي: <EgpAmount piastres={exp.remainingPiastres} />)</span>
+                    <span className="text-[#586B65]">(المتبقي: <EgpAmount piastres={exp.remainingPiastres} />)</span>
                   </div>
                   <input
                     type="text"
@@ -1387,15 +1380,15 @@ export function ExpensesAdvancesSection({
                     value={reimbAllocInputs[exp.id] ?? ''}
                     onChange={(e) => setReimbAllocInputs((prev) => ({ ...prev, [exp.id]: e.target.value }))}
                     placeholder="المبلغ المسدد (ج.م.)"
-                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] min-h-[44px]"
                   />
                 </div>
               ))}
               {openOpeningExpensesForReimb.map((ol) => (
-                <div key={ol.lineId} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-xs">
+                <div key={ol.lineId} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-xs">
                   <div className="min-w-0">
-                    <span className="font-bold text-[#172A35]">رصيد افتتاحي — {ol.description}</span>{' '}
-                    <span className="text-[#4D606A]">(المتبقي: <EgpAmount piastres={ol.remainingPiastres} />)</span>
+                    <span className="font-bold text-[#182E2A]">رصيد افتتاحي — {ol.description}</span>{' '}
+                    <span className="text-[#586B65]">(المتبقي: <EgpAmount piastres={ol.remainingPiastres} />)</span>
                   </div>
                   <input
                     type="text"
@@ -1408,16 +1401,16 @@ export function ExpensesAdvancesSection({
                       setReimbAllocInputs((prev) => ({ ...prev, [`opening:${ol.lineId}`]: e.target.value }))
                     }
                     placeholder="المبلغ المسدد (ج.م.)"
-                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] min-h-[44px]"
                   />
                 </div>
               ))}
             </div>
           )}
-          <div className="p-3 bg-[#E9F2F5] border border-[#B9D3DC] rounded-[6px] text-xs grid grid-cols-2 md:grid-cols-4 gap-2">
-            <div><span className="block text-[#4D606A]">الأتعاب المستحقة:</span><EgpAmount piastres={baseFeesDue} className="font-bold" /></div>
+          <div className="p-3 bg-[#E8F2ED] border border-[#B9D3DC] rounded-[9px] text-xs grid grid-cols-2 md:grid-cols-4 gap-2">
+            <div><span className="block text-[#586B65]">الأتعاب المستحقة:</span><EgpAmount piastres={baseFeesDue} className="font-bold" /></div>
             <div>
-              <span className="block text-[#4D606A]">ذمم المصاريف بعد السداد:</span>
+              <span className="block text-[#586B65]">ذمم المصاريف بعد السداد:</span>
               <EgpAmount
                 piastres={baseExpensesDue - parsedReimbAmt}
                 className={`font-bold ${baseExpensesDue - parsedReimbAmt < 0n ? 'text-[#A4262C]' : ''}`}
@@ -1428,12 +1421,12 @@ export function ExpensesAdvancesSection({
                 </span>
               )}
             </div>
-            <div><span className="block text-[#4D606A]">الدفعة المقدمة:</span><EgpAmount piastres={baseAdvanceAvail} className="font-bold" /></div>
-            <div><span className="block text-[#4D606A]">{clients.length > 1 ? 'صافي النقدية المسجلة (للملف):' : 'صافي النقدية المسجلة:'}</span><EgpAmount piastres={baseCashNet + parsedReimbAmt} className="font-bold" /></div>
+            <div><span className="block text-[#586B65]">الدفعة المقدمة:</span><EgpAmount piastres={baseAdvanceAvail} className="font-bold" /></div>
+            <div><span className="block text-[#586B65]">{clients.length > 1 ? 'صافي النقدية المسجلة (للملف):' : 'صافي النقدية المسجلة:'}</span><EgpAmount piastres={baseCashNet + parsedReimbAmt} className="font-bold" /></div>
           </div>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={closeActiveTab} className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">إلغاء</button>
-            <button type="submit" data-testid="submit-reimburse-expense-button" disabled={isSubmitting || Boolean(frozenPayload)} className="px-5 py-2 bg-[#14566B] text-white rounded-[6px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">
+            <button type="button" onClick={closeActiveTab} className="px-4 py-2 border border-[#E1E5DF] rounded-[9px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]">إلغاء</button>
+            <button type="submit" data-testid="submit-reimburse-expense-button" disabled={isSubmitting || Boolean(frozenPayload)} className="px-5 py-2 bg-[#15594B] text-white rounded-[9px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]">
               {isSubmitting ? 'جارٍ الترحيل...' : 'تسجيل الاسترداد وإصدار الإيصال'}
             </button>
           </div>
@@ -1446,17 +1439,17 @@ export function ExpensesAdvancesSection({
           noValidate
           onSubmit={(e) => void handleAdvanceToFeeSubmit(e)}
           data-testid="advance-to-fee-form"
-          className="p-4 bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] space-y-4"
+          className="p-4 bg-[#F9FBFC] border border-[#E1E5DF] rounded-[9px] space-y-4"
         >
-          <SubHeading className="text-sm font-bold text-[#14566B]">تحويل صريح من الدفعة المقدمة إلى الأتعاب المستحقة</SubHeading>
-          <p className="text-xs text-[#7A4A00] bg-amber-50 border border-amber-200 p-2 rounded">
+          <SubHeading className="text-sm font-bold text-[#15594B]">تحويل صريح من الدفعة المقدمة إلى الأتعاب المستحقة</SubHeading>
+          <p className="text-xs text-[#805C24] bg-amber-50 border border-amber-200 p-2 rounded">
             تنبيه: هذه العملية غير نقدية (لا حركة بالخزينة) ولا تتم تلقائياً أبداً؛ تتطلب موافقة صريحة من الموكل وسبباً مكتوباً.
           </p>
           <fieldset disabled={isSubmitting || Boolean(frozenPayload)} className="space-y-4 min-w-0">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div>
               <label htmlFor="atf-client" className="block text-xs font-semibold mb-1">الموكل</label>
-              <select id="atf-client" value={atfClientId} onChange={(e) => { setAtfClientId(e.target.value); setAtfAllocInputs({}); }} className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]">
+              <select id="atf-client" value={atfClientId} onChange={(e) => { setAtfClientId(e.target.value); setAtfAllocInputs({}); }} className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]">
                 {clients.map((cl) => (
                   <option key={cl.clientMatterPartyId} value={cl.clientMatterPartyId}>{cl.partyName}</option>
                 ))}
@@ -1464,30 +1457,30 @@ export function ExpensesAdvancesSection({
             </div>
             <div>
               <label htmlFor="atf-date" className="block text-xs font-semibold mb-1">التاريخ</label>
-              <input id="atf-date" type="date" dir="ltr" value={atfDate} onChange={(e) => setAtfDate(e.target.value)} required className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]" />
+              <input id="atf-date" type="date" dir="ltr" value={atfDate} onChange={(e) => setAtfDate(e.target.value)} required className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]" />
             </div>
             <div>
               <label htmlFor="atf-amount" className="block text-xs font-semibold mb-1">المبلغ المحول (ج.م.)</label>
-              <input id="atf-amount" type="text" dir="ltr" inputMode="decimal" data-testid="atf-amount-input" value={atfAmountEgp} onChange={(e) => setAtfAmountEgp(e.target.value)} required className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]" />
+              <input id="atf-amount" type="text" dir="ltr" inputMode="decimal" data-testid="atf-amount-input" value={atfAmountEgp} onChange={(e) => setAtfAmountEgp(e.target.value)} required className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]" />
             </div>
           </div>
           <div>
             <label htmlFor="atf-reason" className="block text-xs font-semibold mb-1">سبب التحويل الصريح</label>
-            <input id="atf-reason" type="text" data-testid="atf-reason-input" value={atfReason} onChange={(e) => setAtfReason(e.target.value)} required placeholder="مثال: موافقة الموكل على تسوية القسط من رصيد العهدة" className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px]" />
+            <input id="atf-reason" type="text" data-testid="atf-reason-input" value={atfReason} onChange={(e) => setAtfReason(e.target.value)} required placeholder="مثال: موافقة الموكل على تسوية القسط من رصيد العهدة" className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px]" />
           </div>
-          <label className="flex items-center gap-2 text-xs font-semibold text-[#172A35] min-h-[44px] cursor-pointer">
-            <input type="checkbox" data-testid="atf-confirm-checkbox" checked={atfConfirmed} onChange={(e) => setAtfConfirmed(e.target.checked)} className="focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]" />
+          <label className="flex items-center gap-2 text-xs font-semibold text-[#182E2A] min-h-[44px] cursor-pointer">
+            <input type="checkbox" data-testid="atf-confirm-checkbox" checked={atfConfirmed} onChange={(e) => setAtfConfirmed(e.target.checked)} className="focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]" />
             <span>أؤكد موافقة الموكل الصريحة على تحويل هذا الجزء من الدفعة المقدمة لسداد الأتعاب.</span>
           </label>
           {openFeeChargesForAtf.length === 0 && openOpeningFeesForAtf.length === 0 ? (
-            <p className="text-xs text-[#4D606A]">لا توجد أقساط أتعاب مفتوحة لهذا الموكل.</p>
+            <p className="text-xs text-[#586B65]">لا توجد أقساط أتعاب مفتوحة لهذا الموكل.</p>
           ) : (
             <div className="space-y-2">
               {openFeeChargesForAtf.map((ch) => (
-                <div key={ch.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-xs">
+                <div key={ch.id} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-xs">
                   <div>
                     <span className="font-bold">{ch.description}</span>{' '}
-                    <span className="text-[#4D606A]">(المتبقي: <EgpAmount piastres={ch.remainingPiastres} />)</span>
+                    <span className="text-[#586B65]">(المتبقي: <EgpAmount piastres={ch.remainingPiastres} />)</span>
                   </div>
                   <input
                     type="text"
@@ -1498,15 +1491,15 @@ export function ExpensesAdvancesSection({
                     value={atfAllocInputs[ch.id] ?? ''}
                     onChange={(e) => setAtfAllocInputs((prev) => ({ ...prev, [ch.id]: e.target.value }))}
                     placeholder="المبلغ المحول (ج.م.)"
-                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] min-h-[44px]"
                   />
                 </div>
               ))}
               {openOpeningFeesForAtf.map((ol) => (
-                <div key={ol.lineId} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-xs">
+                <div key={ol.lineId} className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-xs">
                   <div>
                     <span className="font-bold">رصيد افتتاحي — {ol.description}</span>{' '}
-                    <span className="text-[#4D606A]">(المتبقي: <EgpAmount piastres={ol.remainingPiastres} />)</span>
+                    <span className="text-[#586B65]">(المتبقي: <EgpAmount piastres={ol.remainingPiastres} />)</span>
                   </div>
                   <input
                     type="text"
@@ -1519,15 +1512,15 @@ export function ExpensesAdvancesSection({
                       setAtfAllocInputs((prev) => ({ ...prev, [`opening:${ol.lineId}`]: e.target.value }))
                     }
                     placeholder="المبلغ المحول (ج.م.)"
-                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px]"
+                    className="w-40 px-2.5 py-1.5 text-base sm:text-sm border border-[#E1E5DF] rounded-[9px] min-h-[44px]"
                   />
                 </div>
               ))}
             </div>
           )}
-          <div className="p-3 bg-[#E9F2F5] border border-[#B9D3DC] rounded-[6px] text-xs grid grid-cols-2 md:grid-cols-4 gap-2">
+          <div className="p-3 bg-[#E8F2ED] border border-[#B9D3DC] rounded-[9px] text-xs grid grid-cols-2 md:grid-cols-4 gap-2">
             <div>
-              <span className="block text-[#4D606A]">الأتعاب المستحقة بعد التحويل:</span>
+              <span className="block text-[#586B65]">الأتعاب المستحقة بعد التحويل:</span>
               <EgpAmount
                 piastres={baseFeesDue - parsedAtfAmt}
                 className={`font-bold ${baseFeesDue - parsedAtfAmt < 0n ? 'text-[#A4262C]' : ''}`}
@@ -1538,9 +1531,9 @@ export function ExpensesAdvancesSection({
                 </span>
               )}
             </div>
-            <div><span className="block text-[#4D606A]">ذمم المصاريف:</span><EgpAmount piastres={baseExpensesDue} className="font-bold" /></div>
+            <div><span className="block text-[#586B65]">ذمم المصاريف:</span><EgpAmount piastres={baseExpensesDue} className="font-bold" /></div>
             <div>
-              <span className="block text-[#4D606A]">الدفعة المقدمة بعد التحويل:</span>
+              <span className="block text-[#586B65]">الدفعة المقدمة بعد التحويل:</span>
               <EgpAmount
                 piastres={baseAdvanceAvail - parsedAtfAmt}
                 className={`font-bold ${baseAdvanceAvail - parsedAtfAmt < 0n ? 'text-[#A4262C]' : ''}`}
@@ -1551,11 +1544,11 @@ export function ExpensesAdvancesSection({
                 </span>
               )}
             </div>
-            <div><span className="block text-[#4D606A]">{clients.length > 1 ? 'صافي النقدية المسجلة (للملف — لا يتغير):' : 'صافي النقدية المسجلة (لا يتغير):'}</span><EgpAmount piastres={baseCashNet} className="font-bold" /></div>
+            <div><span className="block text-[#586B65]">{clients.length > 1 ? 'صافي النقدية المسجلة (للملف — لا يتغير):' : 'صافي النقدية المسجلة (لا يتغير):'}</span><EgpAmount piastres={baseCashNet} className="font-bold" /></div>
           </div>
           <div className="flex justify-end gap-2">
-            <button type="button" onClick={closeActiveTab} className="px-4 py-2 border border-[#D5DFE3] rounded-[6px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">إلغاء</button>
-            <button type="submit" data-testid="submit-advance-to-fee-button" disabled={isSubmitting || Boolean(frozenPayload)} className="px-5 py-2 bg-[#14566B] text-white rounded-[6px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]">
+            <button type="button" onClick={closeActiveTab} className="px-4 py-2 border border-[#E1E5DF] rounded-[9px] text-sm font-semibold min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]">إلغاء</button>
+            <button type="submit" data-testid="submit-advance-to-fee-button" disabled={isSubmitting || Boolean(frozenPayload)} className="px-5 py-2 bg-[#15594B] text-white rounded-[9px] text-sm font-bold min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]">
               {isSubmitting ? 'جارٍ الترحيل...' : 'تنفيذ التحويل الصريح'}
             </button>
           </div>
@@ -1564,20 +1557,20 @@ export function ExpensesAdvancesSection({
       )}
 
       <div data-testid="expenses-list" className="space-y-2">
-        <SubHeading className="text-sm font-bold text-[#172A35]">سجل مصاريف القضايا المسجلة</SubHeading>
+        <SubHeading className="text-sm font-bold text-[#182E2A]">سجل مصاريف القضايا المسجلة</SubHeading>
         {expensesList.length === 0 ? (
-          <p className="text-sm text-[#4D606A]">لا توجد مصاريف قضايا مسجلة في هذا النطاق بعد.</p>
+          <p className="text-sm text-[#586B65]">لا توجد مصاريف قضايا مسجلة في هذا النطاق بعد.</p>
         ) : (
           <div className="space-y-2">
             {expensesList.map((exp) => (
               <div
                 key={exp.id}
                 data-testid={`expense-row-${exp.id}`}
-                className="p-3 border border-[#D5DFE3] rounded-[6px] bg-[#F9FBFC] flex flex-wrap items-center justify-between gap-2 text-sm"
+                className="p-3 border border-[#E1E5DF] rounded-[9px] bg-[#F9FBFC] flex flex-wrap items-center justify-between gap-2 text-sm"
               >
                 <div className="min-w-0 space-y-0.5 [overflow-wrap:anywhere]">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-bold text-[#172A35]">{exp.description}</span>
+                    <span className="font-bold text-[#182E2A]">{exp.description}</span>
                     {exp.isReversed && (
                       <span
                         data-testid={`expense-reversed-badge-${exp.id}`}
@@ -1590,14 +1583,14 @@ export function ExpensesAdvancesSection({
                       className={`text-xs font-semibold px-2 py-0.5 rounded ${
                         exp.funding === 'LAWYER'
                           ? 'bg-amber-100 text-amber-900'
-                          : 'bg-[#E9F2F5] text-[#14566B]'
+                          : 'bg-[#E8F2ED] text-[#15594B]'
                       }`}
                     >
                       {exp.funding === 'LAWYER' ? 'تمويل المحامي — مسترد' : 'من الدفعة المقدمة'}
                     </span>
-                    <span className="text-xs text-[#4D606A]">{EXPENSE_CATEGORY_LABELS[exp.category]}</span>
+                    <span className="text-xs text-[#586B65]">{EXPENSE_CATEGORY_LABELS[exp.category]}</span>
                   </div>
-                  <div className="text-xs text-[#4D606A] flex flex-wrap items-center gap-3">
+                  <div className="text-xs text-[#586B65] flex flex-wrap items-center gap-3">
                     <span>التاريخ: {formatCairoDateArabic(exp.expenseDate)}</span>
                     <span>الموكل: {exp.clientName}</span>
                     {exp.proceedingLabel && <span>الإجراء: {exp.proceedingLabel}</span>}
@@ -1605,7 +1598,7 @@ export function ExpensesAdvancesSection({
                       <GuardedLink
                         href={`/documents/${exp.evidenceDocumentId}`}
                         data-testid={`expense-evidence-link-${exp.id}`}
-                        className="text-[#14566B] underline font-semibold inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] rounded"
+                        className="text-[#15594B] underline font-semibold inline-flex items-center min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] rounded"
                       >
                         مستند الإثبات: {exp.evidenceDocumentTitle ?? 'عرض المستند'}
                       </GuardedLink>
@@ -1613,11 +1606,11 @@ export function ExpensesAdvancesSection({
                   </div>
                 </div>
                 <div className="text-end space-y-0.5">
-                  <div className="font-bold text-[#172A35]">
+                  <div className="font-bold text-[#182E2A]">
                     <EgpAmount piastres={exp.amountPiastres} />
                   </div>
                   {exp.funding === 'LAWYER' && (
-                    <div className="text-xs text-[#4D606A]">
+                    <div className="text-xs text-[#586B65]">
                       {exp.isReversed ? (
                         <span className="text-amber-900 font-semibold">تم عكس هذا المصروف دفترياً</span>
                       ) : (

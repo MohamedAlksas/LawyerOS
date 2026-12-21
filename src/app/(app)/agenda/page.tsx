@@ -6,6 +6,7 @@ import { listAgenda, ProductivityValidationError } from '@/modules/productivity'
 import type { AgendaDTO, AgendaItemType, AgendaView as AgendaViewMode } from '@/modules/productivity/productivity-types';
 import { getCairoTodayDateString, validateStrictCalendarDate } from '@/lib/cairo-date';
 import { readParam } from '@/lib/search-params';
+import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import { AgendaView } from '@/components/productivity/agenda-view';
 
 export const metadata = {
@@ -30,7 +31,7 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
     }
     if (error instanceof AuthorizationError) {
       return (
-        <div role="alert" className="max-w-4xl mx-auto p-6 bg-white rounded-[6px] border border-red-200 text-[#A4262C]">
+        <div role="alert" className="max-w-4xl mx-auto p-6 bg-white rounded-[9px] border border-red-200 text-[#A4262C]">
           <h1 className="text-xl font-bold mb-2">وصول مرفوض</h1>
           <p>لا تمتلك الصلاحيات الكافية لاستعراض الأجندة.</p>
         </div>
@@ -39,16 +40,31 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
     throw error;
   }
 
+  const rawCourtMode = readParam(params, 'court');
+  const initialCourtMode = rawCourtMode === '1';
+  const rawReturnTo = readParam(params, 'returnTo');
+  const initialCourtReturnTo =
+    initialCourtMode && rawReturnTo ? sanitizeReturnTo(rawReturnTo, '/agenda?view=day') : undefined;
   const rawView = readParam(params, 'view');
   const view: AgendaViewMode =
     rawView && (VALID_VIEWS as readonly string[]).includes(rawView)
       ? (rawView as AgendaViewMode)
-      : 'list';
+      : initialCourtMode
+        ? 'day'
+        : 'list';
   const rawAnchorDate = readParam(params, 'anchorDate');
   const anchorDate =
     rawAnchorDate && validateStrictCalendarDate(rawAnchorDate)
       ? rawAnchorDate
       : getCairoTodayDateString();
+  const rawSelectedDate = readParam(params, 'selectedDate');
+  const selectedDate =
+    view === 'month' &&
+    rawSelectedDate &&
+    validateStrictCalendarDate(rawSelectedDate) &&
+    rawSelectedDate.slice(0, 7) === anchorDate.slice(0, 7)
+      ? rawSelectedDate
+      : undefined;
   const rawCourtId = readParam(params, 'courtId')?.trim() || '';
   const courtId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawCourtId)
     ? rawCourtId
@@ -64,10 +80,14 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
   let initialError: string | undefined;
   try {
     initialAgenda = await listAgenda(actor, {
-      view,
+      view: initialCourtMode ? 'day' : view,
       anchorDate,
       ...(courtId ? { courtId } : {}),
-      ...(itemType !== 'ALL' ? { types: [itemType] } : {}),
+      ...(initialCourtMode
+        ? { types: ['HEARING'] }
+        : itemType !== 'ALL'
+          ? { types: [itemType] }
+          : {}),
       includeCompleted,
     });
   } catch (error) {
@@ -81,17 +101,20 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
 
   return (
     <AgendaView
-      key={`${actor.sessionId}:${view}:${anchorDate}:${courtId ?? ''}:${itemType ?? ''}:${includeCompleted ? '1' : '0'}`}
+      key={`${actor.sessionId}:${initialCourtMode ? '1' : '0'}:${view}:${anchorDate}:${selectedDate ?? ''}:${courtId ?? ''}:${itemType ?? ''}:${includeCompleted ? '1' : '0'}:${initialCourtReturnTo ?? ''}`}
       initialAgenda={initialAgenda}
       initialError={initialError}
       initialGeneratedAtIso={new Date().toISOString()}
       initialFilters={{
         view,
         anchorDate,
+        selectedDate,
         courtId,
         itemType,
         includeCompleted,
       }}
+      initialCourtMode={initialCourtMode}
+      initialCourtReturnTo={initialCourtReturnTo}
     />
   );
 }

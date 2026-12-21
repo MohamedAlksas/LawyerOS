@@ -7,6 +7,8 @@ import { getHearingPageData } from '@/modules/scheduling/hearing-service';
 import { listDocuments } from '@/modules/documents/document-service';
 import type { LinkableDocumentRow } from '@/modules/documents/document-types';
 import { mapLinkableDocumentSummary, type LinkableDocumentSummary } from '@/modules/scheduling/hearing-types';
+import { readParam } from '@/lib/search-params';
+import { sanitizeReturnTo } from '@/lib/sanitize-return-to';
 import { HearingResultClient } from './hearing-result-client';
 
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i;
@@ -15,12 +17,15 @@ interface HearingResultPageProps {
   params: Promise<{
     id: string;
   }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }
 
 export const metadata = { title: 'تسجيل نتيجة الجلسة — LawOffice OS' };
 
-export default async function HearingResultPage({ params }: HearingResultPageProps) {
+export default async function HearingResultPage({ params, searchParams }: HearingResultPageProps) {
   const { id } = await params;
+  const resolvedSearchParams = searchParams ? await searchParams : {};
+  const safeReturnTo = sanitizeReturnTo(readParam(resolvedSearchParams, 'returnTo'), `/hearings/${id}`);
 
   let actor;
   try {
@@ -111,6 +116,7 @@ export default async function HearingResultPage({ params }: HearingResultPagePro
       canReadDocuments={canReadDocuments}
       availableDocuments={availableDocuments}
       documentsLoadError={documentsLoadError}
+      returnTo={safeReturnTo}
       history={hearing.results.map(({ revision, decisionText, correctionReason }) => ({ revision, decisionText, correctionReason }))}
       nextHearing={nextHearing && {
         id: nextHearing.id, date: nextHearing.hearingDate.toISOString().slice(0, 10), status: nextHearing.status,

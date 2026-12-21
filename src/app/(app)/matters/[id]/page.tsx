@@ -6,7 +6,9 @@ import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
 import { authorize } from '@/modules/identity/authorize';
 import { getMatter } from '@/modules/matters/matter-service';
+import { getMatterDetailExtras, type MatterDetailExtrasDTO } from '@/modules/matters';
 import { MatterValidationError, NotFoundError } from '@/modules/matters/matter-types';
+import { readParam } from '@/lib/search-params';
 import { MatterDetailClient } from '@/components/matters/matter-detail-client';
 import { EmptyStateContainer } from '@/components/presentation-state';
 import { listDocuments } from '@/modules/documents/document-service';
@@ -22,14 +24,30 @@ interface MatterDetailPageProps {
   params: Promise<{
     id: string;
   }>;
+  searchParams?: Promise<Record<string, string | string[] | undefined>>;
 }
 
 export const metadata = { title: 'ملف القضية — LawOffice OS' };
 
 const UUID_REGEX = /^[\da-f]{8}-[\da-f]{4}-[1-8][\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/i;
+const VALID_MATTER_TABS = new Set([
+  'overview',
+  'parties',
+  'proceedings',
+  'hearings',
+  'documents',
+  'authorizations',
+  'tasksDeadlines',
+  'finance',
+  'activity',
+  'summary',
+]);
 
-export default async function MatterDetailPage({ params }: MatterDetailPageProps) {
+export default async function MatterDetailPage({ params, searchParams }: MatterDetailPageProps) {
   const { id } = await params;
+  const sp = searchParams ? await searchParams : {};
+  const rawTab = readParam(sp, 'tab');
+  const initialTab = rawTab && VALID_MATTER_TABS.has(rawTab) ? rawTab : undefined;
   let actor;
   try {
     actor = await requireActor({ requiredPermission: 'READ_CLIENT_DATA' });
@@ -70,7 +88,7 @@ export default async function MatterDetailPage({ params }: MatterDetailPageProps
             action={
               <Link
                 href="/matters"
-                className="px-4 py-2 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] flex items-center justify-center"
+                className="px-4 py-2 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] min-h-[44px] flex items-center justify-center"
               >
                 العودة لدليل ملفات القضايا
               </Link>
@@ -86,13 +104,14 @@ export default async function MatterDetailPage({ params }: MatterDetailPageProps
   const canReadFinance = authorize(actor, 'READ_FINANCE');
   const canWriteFinance = authorize(actor, 'WRITE_FINANCE');
   const canWriteClientData = authorize(actor, 'WRITE_CLIENT_DATA');
-  const [tasksResult, deadlinesResult, docsResult, financeResult] = await Promise.allSettled([
+  const [tasksResult, deadlinesResult, docsResult, financeResult, extrasResult] = await Promise.allSettled([
     listTasksPage(actor, { matterId: id, filterMode: 'ALL', page: 1, limit: 50 }),
     listDeadlinesPage(actor, { matterId: id, tab: 'ALL', page: 1, limit: 50 }),
     canReadDocuments
       ? listDocuments(actor, { matterId: id, limit: 100 })
       : Promise.resolve(null),
     canReadFinance ? getMatterFinanceSummary(actor, id) : Promise.resolve(null),
+    getMatterDetailExtras(actor, id),
   ]);
 
   const initialTasks = tasksResult.status === 'fulfilled' ? tasksResult.value.items : ([] as TaskItemDTO[]);
@@ -154,6 +173,12 @@ export default async function MatterDetailPage({ params }: MatterDetailPageProps
     canReadFinance && financeResult.status === 'rejected'
       ? 'تعذر تحميل البيانات المالية للملف من الخادم.'
       : undefined;
+  const initialExtras: MatterDetailExtrasDTO | undefined =
+    extrasResult.status === 'fulfilled' ? extrasResult.value : undefined;
+  const extrasError =
+    extrasResult.status === 'rejected'
+      ? 'تعذر تحميل ملخص الجلسات وسجل النشاط من الخادم.'
+      : undefined;
 
   return (
     <div className="py-2">
@@ -176,6 +201,9 @@ export default async function MatterDetailPage({ params }: MatterDetailPageProps
         documentsError={documentsError}
         tasksError={tasksError}
         deadlinesError={deadlinesError}
+        initialExtras={initialExtras}
+        extrasError={extrasError}
+        initialTab={initialTab}
       />
     </div>
   );

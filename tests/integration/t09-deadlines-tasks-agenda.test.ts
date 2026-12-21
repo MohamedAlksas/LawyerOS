@@ -68,7 +68,11 @@ import {
   setupTestEncryptionKeys,
 } from '../helpers/party-test-helper';
 import { cleanupMatterFixtures, cleanupReferenceFixtures } from '../helpers/matter-test-helper';
-import { createDedicatedTestDatabase, deleteAuditEventsForTest } from '../helpers/test-db';
+import {
+  createDedicatedTestDatabase,
+  createValidatedTestPool,
+  deleteAuditEventsForTest,
+} from '../helpers/test-db';
 
 function runPrismaMigrateDeploy(dbUrl: string, schema?: string) {
   const prismaJs = path.resolve(process.cwd(), 'node_modules/prisma/build/index.js');
@@ -1679,4 +1683,147 @@ describe('T09 Integration Tests: Deadlines, Tasks, Agenda & Archive Guards (PG)'
       fs.rmSync(stageDir, { recursive: true, force: true });
     }
   }, 60_000);
+
+  it('R04a — partial-startup disposable database cleanup: drops disposable _test database on simulated migration/startup failure without touching base test DB', async () => {
+    const dbName = `r04a_partial_cleanup_${crypto.randomUUID().slice(0, 8)}_test`;
+    const dedicated = await createDedicatedTestDatabase(dbName);
+    let caughtError: Error | null = null;
+
+    try {
+      throw new Error('simulated partial startup failure');
+    } catch (err) {
+      caughtError = err as Error;
+    } finally {
+      await dedicated.drop();
+    }
+
+    expect(caughtError?.message).toBe('simulated partial startup failure');
+
+    const { pool, env } = createValidatedTestPool();
+    try {
+      const baseDbName = new URL(env.TEST_DATABASE_URL!).pathname.replace(/^\//, '');
+      const res = await pool.query<{ datname: string }>(
+        'SELECT datname FROM pg_database WHERE datname = ANY($1::text[])',
+        [[dbName, baseDbName]],
+      );
+      const found = res.rows.map((r) => r.datname);
+      expect(found).not.toContain(dbName);
+      expect(found).toContain(baseDbName);
+    } finally {
+      await pool.end();
+    }
+  });
+
+  it('D2-R4-R03c: persists exact matterId and status across task (A/general/B) and deadline DRAFT (A/B) creation and idempotent replays', async () => {
+    const suffix = crypto.randomUUID().slice(0, 8);
+    const client = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `موكل سياقي ${suffix}`,
+        nameNormalized: `موكل سياقي ${suffix}`,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    createdPartyIds.push(client.id);
+
+    const ctxMatterA = await openMatter(owner, {
+      title: `ملف سياقي أ ${suffix}`,
+      kind: 'LITIGATION',
+      initialClientId: client.id,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    const ctxMatterB = await openMatter(owner, {
+      title: `ملف سياقي ب ${suffix}`,
+      kind: 'LITIGATION',
+      initialClientId: client.id,
+      idempotencyKey: crypto.randomUUID(),
+    });
+    createdMatterIds.push(ctxMatterA.matter.id, ctxMatterB.matter.id);
+
+    const taskCases: Array<{
+      label: string;
+      matterId: string | null;
+      expectedMatterId: string | null;
+    }> = [
+      { label: 'matter-A', matterId: ctxMatterA.matter.id, expectedMatterId: ctxMatterA.matter.id },
+      { label: 'general', matterId: null, expectedMatterId: null },
+      { label: 'matter-B', matterId: ctxMatterB.matter.id, expectedMatterId: ctxMatterB.matter.id },
+    ];
+
+    for (const tc of taskCases) {
+      const key = crypto.randomUUID();
+      const input = {
+        title: `R03C task ${tc.label} ${suffix}`,
+        matterId: tc.matterId,
+        idempotencyKey: key,
+      };
+      const first = await createTask(owner, input);
+      const replay = await createTask(owner, input);
+      if (tc.expectedMatterId === null) {
+        createdStandaloneTaskIds.push(first.id);
+      }
+
+      expect({ id: first.id, matterId: first.matterId, status: first.status }).toEqual({
+        id: replay.id,
+        matterId: tc.expectedMatterId,
+        status: 'OPEN',
+      });
+      expect({ id: replay.id, matterId: replay.matterId, status: replay.status }).toEqual({
+        id: first.id,
+        matterId: tc.expectedMatterId,
+        status: 'OPEN',
+      });
+
+      const dbRow = await prisma.task.findUniqueOrThrow({
+        where: { id: first.id },
+        select: { id: true, matterId: true, status: true },
+      });
+      expect(dbRow).toEqual({
+        id: first.id,
+        matterId: tc.expectedMatterId,
+        status: 'OPEN',
+      });
+    }
+
+    const deadlineCases: Array<{ label: string; matterId: string }> = [
+      { label: 'matter-A', matterId: ctxMatterA.matter.id },
+      { label: 'matter-B', matterId: ctxMatterB.matter.id },
+    ];
+
+    for (const dc of deadlineCases) {
+      const key = crypto.randomUUID();
+      const input = {
+        matterId: dc.matterId,
+        title: `R03C deadline ${dc.label} ${suffix}`,
+        dueDate: '2027-09-15',
+        source: `مصدر سياقي ${suffix}`,
+        idempotencyKey: key,
+      };
+      const first = await createDeadline(owner, input);
+      const replay = await createDeadline(owner, input);
+
+      expect({ id: first.id, matterId: first.matterId, status: first.status }).toEqual({
+        id: replay.id,
+        matterId: dc.matterId,
+        status: 'DRAFT',
+      });
+      expect({ id: replay.id, matterId: replay.matterId, status: replay.status }).toEqual({
+        id: first.id,
+        matterId: dc.matterId,
+        status: 'DRAFT',
+      });
+
+      const dbRow = await prisma.deadline.findUniqueOrThrow({
+        where: { id: first.id },
+        select: { id: true, matterId: true, status: true, confirmedAt: true },
+      });
+      expect(dbRow).toEqual({
+        id: first.id,
+        matterId: dc.matterId,
+        status: 'DRAFT',
+        confirmedAt: null,
+      });
+    }
+  });
 });

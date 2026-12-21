@@ -681,21 +681,24 @@ test.describe('T09 Deadlines, Tasks & Cairo Agenda E2E Tests', () => {
           .getByTestId(`agenda-item-hearing-${timedDstHearing.id}`)
       ).toHaveCount(0);
 
-      // 3. Switch to Month View -> must stay on 2027-04-30
+      // 3. Switch to Month View (Diwan 2.0 two-column calendar + selected-day panel) -> must stay on 2027-04-30
       await page.getByTestId('agenda-view-month').click();
       const dstMonthDay = page.getByTestId('agenda-month-day-2027-04-30');
       await expect(dstMonthDay).toBeVisible();
-      await expect(dstMonthDay.getByTestId(`agenda-item-hearing-${timedDstHearing.id}`)).toBeVisible();
+      await dstMonthDay.click();
+      const selectedPanel = page.getByTestId('agenda-selected-day-panel');
+      await expect(selectedPanel).toBeVisible();
+      await expect(selectedPanel.getByTestId(`agenda-item-hearing-${timedDstHearing.id}`)).toBeVisible();
       await expect(
-        dstMonthDay.getByTestId(`agenda-item-hearing-${untimedDstHearing.id}`)
+        selectedPanel.getByTestId(`agenda-item-hearing-${untimedDstHearing.id}`)
       ).toBeVisible();
       await expect(
-        dstMonthDay.getByTestId(`agenda-item-deadline-${dstConfirmedDeadline.id}`)
+        selectedPanel.getByTestId(`agenda-item-deadline-${dstConfirmedDeadline.id}`)
       ).toBeVisible();
+      const prevMonthDay = page.getByTestId('agenda-month-day-2027-04-29');
+      await prevMonthDay.click();
       await expect(
-        page
-          .getByTestId('agenda-month-day-2027-04-29')
-          .getByTestId(`agenda-item-hearing-${timedDstHearing.id}`)
+        selectedPanel.getByTestId(`agenda-item-hearing-${timedDstHearing.id}`)
       ).toHaveCount(0);
 
       // 4. Cairo midnight boundary week (2026-04-23 23:59 vs 2026-04-24 00:01)

@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
@@ -7,26 +7,53 @@ import { useAppShellViewLocked } from './app-shell';
 import { GuardedLink as Link, useCanLeavePage } from './navigation-guard';
 import { usePathname } from 'next/navigation';
 import { signOutAndReset } from '@/lib/auth-client';
+import {
+  OWNER_DRAWER_SUB_LINKS,
+  getDrawerDestinations,
+  isDestinationActive,
+  type DiwanNavIconKey,
+} from '@/lib/diwan-navigation';
+import { useDiwanPreferences } from './diwan-preferences';
 import { ConfirmModal } from './confirm-modal';
+import { DiwanMark } from './diwan-artwork';
 import {
   IconCalendar,
+  IconChart,
   IconDashboard,
-  IconDeadline,
   IconDocument,
+  IconEye,
+  IconEyeOff,
   IconFolder,
   IconLogout,
-  IconPrint,
-  IconSearch,
   IconSettings,
-  IconShield,
-  IconTask,
-  IconToday,
-  IconUpload,
   IconUsers,
   IconWallet,
 } from './stitch-icons';
 
 const useIsomorphicLayoutEffect = typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+function renderDrawerIcon(icon: DiwanNavIconKey, className: string) {
+  switch (icon) {
+    case 'home':
+      return <IconDashboard className={className} />;
+    case 'agenda':
+      return <IconCalendar className={className} />;
+    case 'matters':
+      return <IconFolder className={className} />;
+    case 'parties':
+      return <IconUsers className={className} />;
+    case 'documents':
+      return <IconDocument className={className} />;
+    case 'finance':
+      return <IconWallet className={className} />;
+    case 'reports':
+      return <IconChart className={className} />;
+    case 'settings':
+    case 'operations':
+    default:
+      return <IconSettings className={className} />;
+  }
+}
 
 interface TabletDrawerProps {
   isOpen: boolean;
@@ -38,6 +65,14 @@ interface TabletDrawerProps {
 export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDrawerProps) {
   const pathname = usePathname();
   const canLeavePage = useCanLeavePage();
+  const {
+    privacyMode,
+    togglePrivacyMode,
+    reducedMotionPref,
+    toggleReducedMotion,
+    prefersReducedMotion,
+  } = useDiwanPreferences();
+
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
@@ -45,7 +80,7 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
   const [mountedRoot, setMountedRoot] = useState<HTMLElement | null>(null);
   const viewLocked = useAppShellViewLocked();
   const isOwner = userRole === 'OWNER';
-  const canReadOperations = userRole === 'OWNER' || userRole === 'MAINTAINER';
+  const destinations = getDrawerDestinations(userRole);
   const prevPathnameRef = useRef(pathname);
   const shouldRestoreFocusRef = useRef(true);
 
@@ -118,35 +153,6 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
     setShowLogoutConfirm(true);
   };
 
-  const isHomeActive = pathname === '/';
-  const isTodayActive = pathname === '/today' || pathname.startsWith('/today/');
-  const isAgendaActive = pathname === '/agenda' || pathname.startsWith('/agenda/');
-  const isTasksActive = pathname === '/tasks' || pathname.startsWith('/tasks/');
-  const isDeadlinesActive = pathname === '/deadlines' || pathname.startsWith('/deadlines/');
-  const isSearchActive = pathname === '/search' || pathname.startsWith('/search/');
-  const isMattersActive = pathname === '/matters' || pathname.startsWith('/matters/');
-  const isPartiesActive = pathname === '/parties' || pathname.startsWith('/parties/');
-  const isDocumentsActive = pathname === '/documents' || pathname.startsWith('/documents/');
-  const isFinanceActive = pathname === '/finance' || pathname.startsWith('/finance/');
-  const isReportsActive = pathname === '/reports' || pathname.startsWith('/reports/');
-  const isImportsActive = pathname === '/imports' || pathname.startsWith('/imports/');
-  const isSecurityActive = pathname === '/settings/security';
-  const isReferenceActive = pathname === '/settings/reference';
-  const isOperationsActive = pathname === '/settings/operations';
-
-  const navItemClass = (active: boolean) =>
-    `flex items-center gap-2.5 px-3 py-2.5 text-sm transition-colors min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1 ${
-      active
-        ? 'bg-[#E9F2F5] text-[#14566B] border-s-4 border-[#14566B] font-bold rounded-e-[4px]'
-        : 'text-[#4D606A] hover:bg-[#F4F6F7] hover:text-[#172A35] font-medium rounded-[4px]'
-    }`;
-
-  const portalContainer =
-    mountedRoot ??
-    (typeof document !== 'undefined'
-      ? (document.getElementById('app-shell-modal-root') ?? document.body)
-      : undefined);
-
   return (
     <>
       <Dialog.Root
@@ -158,295 +164,217 @@ export function TabletDrawer({ isOpen, onClose, triggerRef, userRole }: TabletDr
           }
         }}
       >
-        <Dialog.Portal container={portalContainer}>
-          <Dialog.Overlay
-            data-testid="drawer-backdrop"
-            aria-hidden="true"
-            onClick={() => {
-              if (!viewLocked && !isLoggingOut && !showLogoutConfirm) {
-                handleClose();
-              }
-            }}
-            className="fixed inset-0 z-50 lg:hidden bg-black/40 backdrop-blur-xs lo-animate-fade-in print:hidden"
-          />
+        {mountedRoot && (
+          <Dialog.Portal container={mountedRoot}>
+            <Dialog.Overlay
+              data-testid="drawer-backdrop"
+              aria-hidden="true"
+              onClick={() => {
+                if (!viewLocked && !isLoggingOut && !showLogoutConfirm) {
+                  handleClose();
+                }
+              }}
+              className="fixed inset-0 z-50 min-[1031px]:hidden bg-[#09201D]/50 backdrop-blur-xs diwan-backdrop-in print:hidden"
+            />
 
-          <Dialog.Content
-            id="tablet-drawer"
-            data-testid="tablet-drawer"
-            aria-modal="true"
-            aria-label="قائمة التنقل"
-            dir="rtl"
-            lang="ar-EG"
-            onOpenAutoFocus={(e) => {
-              e.preventDefault();
-              closeButtonRef.current?.focus();
-            }}
-            onCloseAutoFocus={(e) => {
-              if (!shouldRestoreFocusRef.current) {
+            <Dialog.Content
+              id="tablet-drawer"
+              data-testid="tablet-drawer"
+              aria-modal="true"
+              aria-label="قائمة التنقل"
+              dir="rtl"
+              lang="ar-EG"
+              onOpenAutoFocus={(e) => {
                 e.preventDefault();
-                return;
-              }
-              const target = triggerRef?.current;
-              if (
-                target &&
-                (target.offsetWidth > 0 ||
-                  target.offsetHeight > 0 ||
-                  target.getClientRects().length > 0)
-              ) {
-                e.preventDefault();
-                target.focus();
-                if (document.activeElement === target) {
+                closeButtonRef.current?.focus();
+              }}
+              onCloseAutoFocus={(e) => {
+                if (!shouldRestoreFocusRef.current) {
+                  e.preventDefault();
                   return;
                 }
-              }
-              const mainContent = document.getElementById('main-content');
-              if (mainContent && typeof mainContent.focus === 'function') {
-                e.preventDefault();
-                mainContent.focus();
-              }
-            }}
-            onEscapeKeyDown={(e) => {
-              if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
-            }}
-            onPointerDownOutside={(e) => {
-              if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
-            }}
-            onInteractOutside={(e) => {
-              if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
-            }}
-            className="fixed inset-y-0 start-0 z-[51] lg:hidden w-full max-w-xs sm:w-80 bg-white h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none lo-animate-fade-in print:hidden"
-          >
-            <div>
-              <div className="flex items-center justify-between pb-4 border-b border-[#D5DFE3] mb-4">
-                <div className="flex items-center gap-2.5">
-                  <span
-                    className="w-8 h-8 rounded-[6px] bg-[#14566B] flex items-center justify-center text-white font-bold text-xs tracking-wider select-none"
-                    aria-hidden="true"
-                    dir="ltr"
+                const target = triggerRef?.current;
+                if (
+                  target &&
+                  (target.offsetWidth > 0 ||
+                    target.offsetHeight > 0 ||
+                    target.getClientRects().length > 0)
+                ) {
+                  e.preventDefault();
+                  target.focus();
+                  if (document.activeElement === target) {
+                    return;
+                  }
+                }
+                const mainContent = document.getElementById('main-content');
+                if (mainContent && typeof mainContent.focus === 'function') {
+                  e.preventDefault();
+                  mainContent.focus();
+                }
+              }}
+              onEscapeKeyDown={(e) => {
+                if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
+              }}
+              onPointerDownOutside={(e) => {
+                if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
+              }}
+              onInteractOutside={(e) => {
+                if (viewLocked || isLoggingOut || showLogoutConfirm) e.preventDefault();
+              }}
+              className="fixed inset-y-0 start-0 z-[51] min-[1031px]:hidden w-full max-w-xs sm:w-80 bg-[#102F2B] text-[#DCE9E4] h-full shadow-2xl flex flex-col justify-between p-4 overflow-y-auto focus:outline-none diwan-slide-next print:hidden"
+            >
+              <div>
+                <div className="flex items-center justify-between pb-4 border-b border-white/15 mb-4">
+                  <div className="flex items-center gap-2.5">
+                    <DiwanMark className="w-8 h-8 shrink-0 text-[#EFCE89]" />
+                    <div>
+                      <Dialog.Title className="font-bold text-lg text-white leading-tight">
+                        ديوان
+                      </Dialog.Title>
+                      <p className="text-[11px] text-[#BFD3CA] leading-tight">قائمة التنقل</p>
+                    </div>
+                  </div>
+
+                  <Dialog.Description className="sr-only">
+                    روابط التنقل السريع وتفضيلات العرض وتسجيل الخروج
+                  </Dialog.Description>
+
+                  <button
+                    ref={closeButtonRef}
+                    type="button"
+                    aria-label="إغلاق القائمة"
+                    data-testid="drawer-close-button"
+                    onClick={handleClose}
+                    className="flex items-center justify-center w-11 h-11 rounded-[10px] border border-[#28564C] bg-[#154D43]/70 text-[#DCE9E4] hover:bg-[#28564C] hover:text-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFDB91] min-h-[44px] min-w-[44px] diwan-pressable"
                   >
-                    LO
-                  </span>
-                  <Dialog.Title className="font-bold text-base text-[#172A35]">
-                    قائمة التنقل
-                  </Dialog.Title>
+                    <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                    </svg>
+                  </button>
                 </div>
 
-                <Dialog.Description className="sr-only">
-                  روابط التنقل السريع وتسجيل الخروج
-                </Dialog.Description>
+                <nav aria-label="التنقل الرئيسي" className="grid gap-1.5">
+                  {destinations.map((dest) => {
+                    const active = isDestinationActive(pathname, dest);
+                    return (
+                      <React.Fragment key={dest.id}>
+                        {dest.dividerBefore && (
+                          <hr className="border-0 border-b border-white/15 w-[92%] mx-auto my-2" aria-hidden="true" />
+                        )}
+                        <Link
+                          href={dest.href}
+                          data-testid={dest.testId}
+                          aria-current={active ? 'page' : undefined}
+                          onNavigate={handleNavigateClose}
+                          className={`flex items-center gap-3 px-3 min-h-[46px] rounded-[10px] text-[0.95rem] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFDB91] ${
+                            active
+                              ? 'bg-[#28564C] text-white font-bold'
+                              : 'text-[#DCE9E4] hover:bg-[#21493F] hover:text-white font-medium'
+                          }`}
+                        >
+                          {renderDrawerIcon(
+                            dest.icon,
+                            `w-5 h-5 shrink-0 ${active ? 'text-[#FFDB91]' : 'text-[#A3BFB5]'}`
+                          )}
+                          <span>{dest.label}</span>
+                        </Link>
+                      </React.Fragment>
+                    );
+                  })}
+                </nav>
 
-                <button
-                  ref={closeButtonRef}
-                  type="button"
-                  aria-label="إغلاق القائمة"
-                  data-testid="drawer-close-button"
-                  onClick={handleClose}
-                  className="flex items-center justify-center w-11 h-11 rounded-[6px] border border-[#D5DFE3] text-[#172A35] hover:bg-[#E8EEF1] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2 min-h-[44px] min-w-[44px] transition-colors"
-                >
-                  <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" aria-hidden="true">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
-                  </svg>
-                </button>
+                {isOwner && (
+                  <div className="mt-4 pt-3 border-t border-white/15 space-y-2">
+                    <div className="px-2 text-xs font-semibold text-[#A3BFB5]">اختصارات سريعة</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {OWNER_DRAWER_SUB_LINKS.map((sub) => {
+                        const active = pathname === sub.href || pathname.startsWith(`${sub.href}/`);
+                        return (
+                          <Link
+                            key={sub.id}
+                            href={sub.href}
+                            data-testid={`drawer-sub-${sub.testId}`}
+                            aria-current={active ? 'page' : undefined}
+                            onNavigate={handleNavigateClose}
+                            className={`flex items-center px-2.5 min-h-[44px] rounded-[10px] text-xs font-medium diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFDB91] ${
+                              active
+                                ? 'bg-[#28564C] text-[#FFDB91] font-bold'
+                                : 'bg-white/5 text-[#DCE9E4] hover:bg-[#21493F]'
+                            }`}
+                          >
+                            <span className="truncate">{sub.label}</span>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="mt-4 pt-3 border-t border-white/15 space-y-1.5">
+                  <div className="px-2 text-xs font-semibold text-[#A3BFB5]">تفضيلات العرض</div>
+                  {isOwner && (
+                    <button
+                      type="button"
+                      data-testid="drawer-privacy-toggle"
+                      aria-pressed={privacyMode}
+                      onClick={togglePrivacyMode}
+                      className="w-full flex items-center justify-between gap-2 px-3 min-h-[44px] rounded-[10px] text-sm font-medium text-[#DCE9E4] hover:bg-[#21493F] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFDB91] diwan-pressable"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        {privacyMode ? (
+                          <IconEyeOff className="w-4 h-4 text-[#FFDB91]" />
+                        ) : (
+                          <IconEye className="w-4 h-4 text-[#A3BFB5]" />
+                        )}
+                        <span>إخفاء المبالغ</span>
+                      </span>
+                      <span className="text-xs font-bold text-[#EFCE89]">
+                        {privacyMode ? 'مفعّل' : 'متوقف'}
+                      </span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    data-testid="drawer-motion-toggle"
+                    aria-pressed={reducedMotionPref}
+                    onClick={toggleReducedMotion}
+                    disabled={prefersReducedMotion}
+                    className="w-full flex items-center justify-between gap-2 px-3 min-h-[44px] rounded-[10px] text-sm font-medium text-[#DCE9E4] hover:bg-[#21493F] disabled:opacity-65 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFDB91] diwan-pressable"
+                  >
+                    <span>الحركة والانتقالات</span>
+                    <span className="text-xs font-bold text-[#EFCE89]">
+                      {prefersReducedMotion || reducedMotionPref ? 'مخفّضة' : 'ناعمة'}
+                    </span>
+                  </button>
+                </div>
               </div>
 
-          <nav aria-label="التنقل الرئيسي" className="flex flex-col gap-1.5">
-            <Link
-              href="/"
-              data-testid="nav-link-home"
-              aria-current={isHomeActive ? 'page' : undefined}
-              onNavigate={handleNavigateClose}
-              className={navItemClass(isHomeActive)}
-            >
-              <IconDashboard className="w-5 h-5 shrink-0" />
-              <span>الرئيسية</span>
-            </Link>
-
-            {isOwner && (
-              <>
-                <Link
-                  href="/today"
-                  data-testid="nav-link-today"
-                  aria-current={isTodayActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isTodayActive)}
+              <div className="pt-4 mt-4 border-t border-white/15 space-y-2">
+                {logoutError && (
+                  <div
+                    role="alert"
+                    data-testid="logout-error-alert"
+                    className="p-2 text-xs text-[#FCA5A5] bg-[#3B1518] border border-[#A83828] rounded-[10px] leading-snug"
+                  >
+                    {logoutError}
+                  </div>
+                )}
+                <button
+                  type="button"
+                  data-testid="nav-button-logout"
+                  onClick={handleLogout}
+                  disabled={isLoggingOut}
+                  aria-busy={isLoggingOut}
+                  className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[10px] text-sm font-medium text-[#FCA5A5] hover:bg-[#A83828]/30 hover:text-white disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#FFDB91] diwan-pressable min-h-[44px]"
                 >
-                  <IconToday className="w-5 h-5 shrink-0" />
-                  <span>أجندة اليوم</span>
-                </Link>
-
-                <Link
-                  href="/agenda"
-                  data-testid="nav-link-agenda"
-                  aria-current={isAgendaActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isAgendaActive)}
-                >
-                  <IconCalendar className="w-5 h-5 shrink-0" />
-                  <span>جدول الجلسات والأجندة</span>
-                </Link>
-
-                <Link
-                  href="/tasks"
-                  data-testid="nav-link-tasks"
-                  aria-current={isTasksActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isTasksActive)}
-                >
-                  <IconTask className="w-5 h-5 shrink-0" />
-                  <span>المهام الإجرائية</span>
-                </Link>
-
-                <Link
-                  href="/deadlines"
-                  data-testid="nav-link-deadlines"
-                  aria-current={isDeadlinesActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isDeadlinesActive)}
-                >
-                  <IconDeadline className="w-5 h-5 shrink-0" />
-                  <span>المواعيد القانونية</span>
-                </Link>
-
-                <Link
-                  href="/matters"
-                  data-testid="nav-link-matters"
-                  aria-current={isMattersActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isMattersActive)}
-                >
-                  <IconFolder className="w-5 h-5 shrink-0" />
-                  <span>ملفات القضايا</span>
-                </Link>
-
-                <Link
-                  href="/parties"
-                  data-testid="nav-link-parties"
-                  aria-current={isPartiesActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isPartiesActive)}
-                >
-                  <IconUsers className="w-5 h-5 shrink-0" />
-                  <span>دليل الأطراف</span>
-                </Link>
-
-                <Link
-                  href="/documents"
-                  data-testid="nav-link-documents"
-                  aria-current={isDocumentsActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isDocumentsActive)}
-                >
-                  <IconDocument className="w-5 h-5 shrink-0" />
-                  <span>المستندات</span>
-                </Link>
-
-                <Link
-                  href="/finance"
-                  data-testid="nav-link-finance"
-                  aria-current={isFinanceActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isFinanceActive)}
-                >
-                  <IconWallet className="w-5 h-5 shrink-0" />
-                  <span>الحسابات</span>
-                </Link>
-
-                <Link
-                  href="/reports"
-                  data-testid="nav-link-reports"
-                  aria-current={isReportsActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isReportsActive)}
-                >
-                  <IconPrint className="w-5 h-5 shrink-0" />
-                  <span>التقارير والطباعة</span>
-                </Link>
-
-                <Link
-                  href="/imports"
-                  data-testid="nav-link-imports"
-                  aria-current={isImportsActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isImportsActive)}
-                >
-                  <IconUpload className="w-5 h-5 shrink-0" />
-                  <span>استيراد البيانات</span>
-                </Link>
-
-                <Link
-                  href="/settings/security"
-                  data-testid="nav-link-security"
-                  aria-current={isSecurityActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isSecurityActive)}
-                >
-                  <IconShield className="w-5 h-5 shrink-0" />
-                  <span>إعدادات الأمان</span>
-                </Link>
-
-                <Link
-                  href="/search"
-                  data-testid="nav-link-search"
-                  aria-current={isSearchActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isSearchActive)}
-                >
-                  <IconSearch className="w-5 h-5 shrink-0" />
-                  <span>البحث الموحد</span>
-                </Link>
-
-                <Link
-                  href="/settings/reference"
-                  data-testid="nav-link-reference"
-                  aria-current={isReferenceActive ? 'page' : undefined}
-                  onNavigate={handleNavigateClose}
-                  className={navItemClass(isReferenceActive)}
-                >
-                  <IconSettings className="w-5 h-5 shrink-0" />
-                  <span>إعدادات المراجع</span>
-                </Link>
-              </>
-            )}
-
-            {canReadOperations && (
-              <Link
-                href="/settings/operations"
-                data-testid="nav-link-operations"
-                aria-current={isOperationsActive ? 'page' : undefined}
-                onNavigate={handleNavigateClose}
-                className={navItemClass(isOperationsActive)}
-              >
-                <IconSettings className="w-5 h-5 shrink-0" />
-                <span>حالة التشغيل</span>
-              </Link>
-            )}
-          </nav>
-        </div>
-
-        <div className="pt-4 border-t border-[#D5DFE3] space-y-2">
-          {logoutError && (
-            <div
-              role="alert"
-              data-testid="logout-error-alert"
-              className="p-2 text-xs text-[#A4262C] bg-red-50 border border-red-200 rounded leading-snug"
-            >
-              {logoutError}
-            </div>
-          )}
-          <button
-            type="button"
-            data-testid="nav-button-logout"
-            onClick={handleLogout}
-            disabled={isLoggingOut}
-            aria-busy={isLoggingOut}
-            className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-[4px] text-sm font-medium text-[#A4262C] hover:bg-red-50 disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#A4262C] focus:ring-offset-1 transition-colors min-h-[44px]"
-          >
-            <IconLogout className="w-5 h-5 shrink-0" />
-            <span>{isLoggingOut ? 'جارٍ تسجيل الخروج...' : 'تسجيل الخروج'}</span>
-          </button>
-        </div>
-          </Dialog.Content>
-        </Dialog.Portal>
+                  <IconLogout className="w-5 h-5 shrink-0" />
+                  <span>{isLoggingOut ? 'جارٍ تسجيل الخروج...' : 'تسجيل الخروج'}</span>
+                </button>
+              </div>
+            </Dialog.Content>
+          </Dialog.Portal>
+        )}
       </Dialog.Root>
       <ConfirmModal
         isOpen={showLogoutConfirm}

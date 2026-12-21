@@ -53,6 +53,7 @@ import {
   TaskListPageDTO,
   TaskStatus,
   TaskTabCountsDTO,
+  TodayOperatingAlertItemDTO,
   TodayOverviewDTO,
   UpdateTaskInput,
   cancelTaskSchema,
@@ -1935,26 +1936,90 @@ export async function getTodayOverview(
   const workerHealth = computeWorkerHealth(workerHeartbeat, failedRemindersCount, now);
 
   const notes: string[] = [];
+  const alertItems: TodayOperatingAlertItemDTO[] = [];
   if (unrecordedPastHearingsCount > 0) {
-    notes.push(`يوجد ${unrecordedPastHearingsCount} جلسة قضائية سابقة بحالة مجدولة لم تُسجل نتيجتها بعد.`);
+    const message = `يوجد ${unrecordedPastHearingsCount} جلسة قضائية سابقة بحالة مجدولة لم تُسجل نتيجتها بعد.`;
+    notes.push(message);
+    alertItems.push({
+      key: 'past-hearings',
+      kind: 'PAST_HEARINGS_UNRECORDED',
+      message,
+      count: unrecordedPastHearingsCount,
+      href: '/agenda',
+      severity: 'warning',
+    });
   }
   if (draftDeadlinesCount > 0) {
-    notes.push(`يوجد ${draftDeadlinesCount} موعداً قانونياً في حالة مسودة تحتاج مراجعة واعتماداً يدوياً.`);
+    const message = `يوجد ${draftDeadlinesCount} موعداً قانونياً في حالة مسودة تحتاج مراجعة واعتماداً يدوياً.`;
+    notes.push(message);
+    alertItems.push({
+      key: 'draft-deadlines',
+      kind: 'DRAFT_DEADLINES',
+      message,
+      count: draftDeadlinesCount,
+      href: '#today-deadlines-review-section',
+      severity: 'warning',
+    });
   }
   if (overdueDeadlinesCount > 0) {
-    notes.push(`يوجد ${overdueDeadlinesCount} موعداً قانونياً مؤكداً متأخراً عن تاريخ اليوم.`);
+    const message = `يوجد ${overdueDeadlinesCount} موعداً قانونياً مؤكداً متأخراً عن تاريخ اليوم.`;
+    notes.push(message);
+    alertItems.push({
+      key: 'overdue-deadlines',
+      kind: 'OVERDUE_DEADLINES',
+      message,
+      count: overdueDeadlinesCount,
+      href: '#today-deadlines-upcoming-section',
+      severity: 'danger',
+    });
   }
   if (overdueTasksCount > 0) {
-    notes.push(`يوجد ${overdueTasksCount} مهمة متأخرة عن تاريخ استحقاقها.`);
+    const message = `يوجد ${overdueTasksCount} مهمة متأخرة عن تاريخ استحقاقها.`;
+    notes.push(message);
+    alertItems.push({
+      key: 'overdue-tasks',
+      kind: 'OVERDUE_TASKS',
+      message,
+      count: overdueTasksCount,
+      href: '#today-overdue-tasks-section',
+      severity: 'warning',
+    });
   }
   if (sameDayCourtConflictsCount > 0) {
-    notes.push(`تنبيه: يوجد تعارض جلسات في نفس اليوم أمام محاكم متعددة.`);
+    const message = `تنبيه: يوجد تعارض جلسات في نفس اليوم أمام محاكم متعددة.`;
+    notes.push(message);
+    alertItems.push({
+      key: 'court-conflicts',
+      kind: 'CONFLICT',
+      message,
+      count: sameDayCourtConflictsCount,
+      href: '#today-hearings-section',
+      severity: 'warning',
+    });
   }
   if (failedRemindersCount > 0) {
-    notes.push(`تنبيه تشغيل: يوجد ${failedRemindersCount} مهمة تذكير متعثرة في صندوق التنبيهات.`);
+    const message = `تنبيه تشغيل: يوجد ${failedRemindersCount} مهمة تذكير متعثرة في صندوق التنبيهات.`;
+    notes.push(message);
+    alertItems.push({
+      key: 'failed-reminders',
+      kind: 'FAILED_REMINDERS',
+      message,
+      count: failedRemindersCount,
+      href: '/inbox',
+      severity: 'danger',
+    });
   }
   if (unreadRemindersCount > 0) {
-    notes.push(`يوجد ${unreadRemindersCount} تنبيه غير مقروء في صندوق التنبيهات.`);
+    const message = `يوجد ${unreadRemindersCount} تنبيه غير مقروء في صندوق التنبيهات.`;
+    notes.push(message);
+    alertItems.push({
+      key: 'unread-reminders',
+      kind: 'UNREAD_REMINDERS',
+      message,
+      count: unreadRemindersCount,
+      href: '/inbox',
+      severity: 'info',
+    });
   }
 
   let workerStatusNote: string;
@@ -1977,6 +2042,7 @@ export async function getTodayOverview(
   return {
     cairoToday,
     cairoTodayFormatted: formatCairoDateArabic(cairoToday),
+    generatedAtIso: now.toISOString(),
     agenda,
     operatingAlerts: {
       draftDeadlinesCount,
@@ -1987,6 +2053,7 @@ export async function getTodayOverview(
       failedRemindersCount,
       workerStatus: workerHealth.status,
       notes,
+      alertItems,
       workerStatusNote,
     },
     weeklySummary: {

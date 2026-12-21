@@ -53,7 +53,7 @@ export function ConnectivityBanner({ sticky = true }: { sticky?: boolean } = {})
       role="status"
       aria-live="polite"
       data-testid="connectivity-banner"
-      className={`bg-[#7A4A00] text-white text-sm font-semibold py-2.5 px-4 text-center ${
+      className={`bg-[#805C24] text-white text-sm font-semibold py-2.5 px-4 text-center ${
         sticky ? 'sticky top-0 z-50' : 'relative z-30'
       } shadow-md flex items-center justify-center gap-2 min-h-[44px]`}
     >

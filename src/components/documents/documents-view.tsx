@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import {
   GuardedLink as Link,
   useCanLeavePage,
@@ -70,9 +71,9 @@ interface DocumentFilters {
 const PAGE_SIZE = 50;
 
 const SELECT_CLASS =
-  'w-full max-w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#172A35] border border-[#6E828C] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B]';
+  'w-full max-w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#182E2A] border border-[#6E828C] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B]';
 const LINK_CLASS =
-  'text-[#14566B] hover:underline font-medium rounded-[4px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]';
+  'text-[#15594B] hover:underline font-medium rounded-[9px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]';
 
 function syncUrl(filters: DocumentFilters, page: number, sessionId?: string) {
   const sp = new URLSearchParams();
@@ -126,7 +127,10 @@ export function DocumentsView({
   const [totalPages, setTotalPages] = useState<number>(initialTotalPages);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
-  const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const searchParams = useSearchParams();
+  const [isUploadOpen, setIsUploadOpen] = useState(
+    () => Boolean(canWriteDocuments && searchParams.get('upload') === '1')
+  );
   const canLeavePage = useCanLeavePage();
 
   const [query, setQuery] = useState<string>(initialFilters.q ?? '');
@@ -420,23 +424,23 @@ export function DocumentsView({
   return (
     <div className="space-y-6 min-w-0 max-w-full" data-testid="documents-view">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#D5DFE3]">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#E1E5DF]">
         <div className="space-y-1 min-w-0">
-          <h1 className="text-2xl font-bold text-[#172A35]">المستندات</h1>
-          <p className="text-sm text-[#4D606A]">
+          <h1 className="text-2xl font-bold text-[#182E2A]">المستندات</h1>
+          <p className="text-sm text-[#586B65]">
             أرشيف المستندات الخاصة المرتبطة بملفات القضايا والأطراف.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
           <button
             type="button"
             data-testid="documents-refresh-button"
             onClick={() => void fetchDocuments(appliedFilters, page)}
             disabled={isLoading}
-            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-sm font-medium rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-sm font-medium rounded-[9px] min-h-[44px] max-w-full disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
           >
-            <IconRefresh className="w-4 h-4 text-[#14566B]" />
+            <IconRefresh className="w-4 h-4 text-[#15594B] shrink-0" />
             <span>تحديث</span>
           </button>
 
@@ -447,9 +451,9 @@ export function DocumentsView({
               aria-expanded={isUploadOpen}
               aria-controls={isUploadOpen ? 'document-upload-section' : undefined}
               onClick={handleToggleUpload}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-semibold rounded-[6px] shadow-xs min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-semibold rounded-[9px] shadow-xs min-h-[44px] max-w-full focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
             >
-              <IconPlus className="w-4 h-4" />
+              <IconPlus className="w-4 h-4 shrink-0" />
               <span>{isUploadOpen ? 'إخفاء نموذج الرفع' : 'رفع مستند جديد'}</span>
             </button>
           )}
@@ -459,7 +463,7 @@ export function DocumentsView({
       {/* Truthful ADR 0003 workspace banner */}
       <div
         data-testid="documents-adr0003-banner"
-        className="rounded-[6px] bg-[#FFF7E6] border border-[#E0B46A] px-4 py-3 text-sm text-[#7A4A00] flex items-start gap-2.5"
+        className="rounded-[9px] bg-[#FBF3DF] border border-[#EACA88] px-4 py-3 text-sm text-[#805C24] flex items-start gap-2.5"
       >
         <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
         <p className="leading-relaxed">
@@ -484,13 +488,13 @@ export function DocumentsView({
       <form
         onSubmit={handleFilterSubmit}
         data-testid="documents-filter-form"
-        className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-3 min-w-0 max-w-full print:hidden"
+        className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-3 min-w-0 max-w-full print:hidden"
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 min-w-0">
           <div className="min-w-0">
             <label
               htmlFor="documents-search-input"
-              className="block text-xs font-semibold text-[#4D606A] mb-1"
+              className="block text-xs font-semibold text-[#586B65] mb-1"
             >
               بحث في العنوان أو اسم الملف
             </label>
@@ -501,14 +505,14 @@ export function DocumentsView({
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="ابحث بعنوان المستند أو اسم الملف..."
-              className="w-full max-w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#172A35] border border-[#6E828C] rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+              className="w-full max-w-full min-w-0 min-h-[44px] px-3 py-2 text-base bg-white text-[#182E2A] border border-[#6E828C] rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
             />
           </div>
 
           <div className="min-w-0">
             <label
               htmlFor="documents-type-filter"
-              className="block text-xs font-semibold text-[#4D606A] mb-1"
+              className="block text-xs font-semibold text-[#586B65] mb-1"
             >
               نوع المستند
             </label>
@@ -535,7 +539,7 @@ export function DocumentsView({
           <div className="min-w-0">
             <label
               htmlFor="documents-matter-filter"
-              className="block text-xs font-semibold text-[#4D606A] mb-1"
+              className="block text-xs font-semibold text-[#586B65] mb-1"
             >
               ملف القضية
             </label>
@@ -567,7 +571,7 @@ export function DocumentsView({
           <div className="min-w-0">
             <label
               htmlFor="documents-party-filter"
-              className="block text-xs font-semibold text-[#4D606A] mb-1"
+              className="block text-xs font-semibold text-[#586B65] mb-1"
             >
               الطرف / الموكل
             </label>
@@ -600,7 +604,7 @@ export function DocumentsView({
             <button
               type="submit"
               data-testid="documents-filter-submit"
-              className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
             >
               <IconSearch className="w-4 h-4" />
               <span>بحث</span>
@@ -610,7 +614,7 @@ export function DocumentsView({
                 type="button"
                 data-testid="documents-clear-filters"
                 onClick={handleClearFilters}
-                className="inline-flex items-center justify-center px-3.5 py-2.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-sm font-medium rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="inline-flex items-center justify-center px-3.5 py-2.5 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-sm font-medium rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
               >
                 مسح الفلاتر
               </button>
@@ -618,7 +622,7 @@ export function DocumentsView({
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-xs text-[#4D606A] pt-1">
+        <div className="flex items-center justify-between text-xs text-[#586B65] pt-1">
           <span
             data-testid="documents-total-count"
             role="status"
@@ -631,7 +635,7 @@ export function DocumentsView({
 
       {/* Content */}
       {isLoading && (
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-8">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-8">
           <LoadingIndicator label="جارٍ تحميل المستندات..." />
         </div>
       )}
@@ -659,7 +663,7 @@ export function DocumentsView({
               <button
                 type="button"
                 onClick={handleClearFilters}
-                className="inline-flex items-center justify-center px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                className="inline-flex items-center justify-center px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
               >
                 مسح الفلاتر
               </button>
@@ -667,7 +671,7 @@ export function DocumentsView({
               <button
                 type="button"
                 onClick={() => setIsUploadOpen(true)}
-                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
               >
                 <IconPlus className="w-4 h-4" />
                 <span>رفع مستند جديد</span>
@@ -690,17 +694,17 @@ export function DocumentsView({
               <article
                 key={doc.id}
                 data-testid={`document-card-${doc.id}`}
-                className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 sm:p-5 shadow-xs space-y-3"
+                className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 sm:p-5 shadow-xs space-y-3"
               >
                 <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
                   <div className="space-y-1.5 min-w-0">
                     <div className="flex items-start gap-2.5 min-w-0">
-                      <IconDocument className="w-5 h-5 text-[#14566B] shrink-0 mt-1" />
-                      <h2 className="text-base font-bold text-[#172A35] break-words [overflow-wrap:anywhere]">
+                      <IconDocument className="w-5 h-5 text-[#15594B] shrink-0 mt-1" />
+                      <h2 className="text-base font-bold text-[#182E2A] break-words [overflow-wrap:anywhere]">
                         <Link
                           href={`/documents/${doc.id}`}
                           data-testid={`document-link-${doc.id}`}
-                          className="hover:text-[#14566B] hover:underline focus:outline-none focus:ring-2 focus:ring-[#14566B] rounded-[4px]"
+                          className="hover:text-[#15594B] hover:underline focus:outline-none focus:ring-2 focus:ring-[#15594B] rounded-[9px]"
                         >
                           {doc.title}
                         </Link>
@@ -708,17 +712,17 @@ export function DocumentsView({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 text-xs">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-[4px] border bg-[#E9F2F5] text-[#14566B] border-[#C2D9E2] font-semibold">
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-[9px] border bg-[#E8F2ED] text-[#15594B] border-[#206452/20] font-semibold">
                         {DOCUMENT_TYPE_LABELS_AR[doc.documentType]}
                       </span>
                       <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-[4px] border font-semibold ${SENSITIVITY_BADGE_CLASSES[doc.sensitivity]}`}
+                        className={`inline-flex items-center px-2 py-0.5 rounded-[9px] border font-semibold ${SENSITIVITY_BADGE_CLASSES[doc.sensitivity]}`}
                       >
                         {SENSITIVITY_LABELS[doc.sensitivity]}
                       </span>
                       <span
                         data-testid={`document-scan-badge-${doc.id}`}
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[4px] border font-semibold ${scanBadgeClass}`}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-[9px] border font-semibold ${scanBadgeClass}`}
                       >
                         {ver?.scanStatus === 'CLEAN' ? (
                           <IconCheck className="w-3.5 h-3.5 shrink-0" />
@@ -736,7 +740,7 @@ export function DocumentsView({
                     <Link
                       href={`/documents/${doc.id}`}
                       data-testid={`document-open-detail-${doc.id}`}
-                      className="inline-flex items-center justify-center px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+                      className="inline-flex items-center justify-center px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
                     >
                       معاينة والتفاصيل
                     </Link>
@@ -746,18 +750,18 @@ export function DocumentsView({
                         href={`/api/documents/${doc.id}/content?disposition=attachment&versionId=${ver.id}`}
                         download
                         data-testid={`document-card-download-${doc.id}`}
-                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-xs font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-xs font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                       >
-                        <IconDownload className="w-4 h-4 text-[#14566B]" />
+                        <IconDownload className="w-4 h-4 text-[#15594B]" />
                         <span>تحميل</span>
                       </a>
                     )}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2 border-t border-[#E5ECEE] text-xs text-[#4D606A]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2 border-t border-[#E1E5DF] text-xs text-[#586B65]">
                   <div className="min-w-0 break-words">
-                    <span className="font-semibold text-[#172A35]">الربط: </span>
+                    <span className="font-semibold text-[#182E2A]">الربط: </span>
                     {doc.matterId ? (
                       <Link href={`/matters/${doc.matterId}`} className={LINK_CLASS}>
                         <bdi dir="ltr">{doc.matterFileCode}</bdi> — {doc.matterTitle}
@@ -770,7 +774,7 @@ export function DocumentsView({
                       '—'
                     )}
                     {doc.matterId && doc.proceedingId && doc.proceedingLabel && (
-                      <span className="block mt-0.5 text-[#4D606A]">
+                      <span className="block mt-0.5 text-[#586B65]">
                         القيد:{' '}
                         <Link
                           href={`/matters/${doc.matterId}/proceedings/${doc.proceedingId}`}
@@ -781,7 +785,7 @@ export function DocumentsView({
                       </span>
                     )}
                     {doc.hearingId && (
-                      <span className="block mt-0.5 text-[#4D606A]">
+                      <span className="block mt-0.5 text-[#586B65]">
                         الجلسة:{' '}
                         <Link href={`/hearings/${doc.hearingId}`} className={LINK_CLASS}>
                           <bdi>
@@ -794,7 +798,7 @@ export function DocumentsView({
 
                   {ver && (
                     <div className="min-w-0 break-all">
-                      <span className="font-semibold text-[#172A35]">الملف: </span>
+                      <span className="font-semibold text-[#182E2A]">الملف: </span>
                       <bdi dir="ltr">{ver.originalFilename}</bdi>
                       <span aria-hidden="true" className="mx-1">•</span>
                       <span>{formatFileSizeArabic(ver.sizeBytes)}</span>
@@ -802,7 +806,7 @@ export function DocumentsView({
                   )}
 
                   <div>
-                    <span className="font-semibold text-[#172A35]">تاريخ المستند: </span>
+                    <span className="font-semibold text-[#182E2A]">تاريخ المستند: </span>
                     <span>
                       {doc.documentDate ? formatCairoDateArabic(doc.documentDate) : 'غير محدد'}
                     </span>
@@ -812,7 +816,7 @@ export function DocumentsView({
                 <p
                   role="note"
                   data-testid={`document-device-retention-notice-${doc.id}`}
-                  className="text-xs text-[#4D606A] bg-[#F8FAFB] border border-[#D5DFE3] rounded-[4px] p-2 leading-relaxed"
+                  className="text-xs text-[#586B65] bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px] p-2 leading-relaxed"
                 >
                   {doc.downloadDeviceNotice || DOWNLOAD_DEVICE_RETENTION_NOTICE_AR}
                 </p>
@@ -833,11 +837,11 @@ export function DocumentsView({
             data-testid="documents-prev-page"
             disabled={page <= 1}
             onClick={() => void fetchDocuments(appliedFilters, Math.min(page - 1, lastPage))}
-            className="inline-flex items-center justify-center px-4 py-2.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-sm font-medium rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+            className="inline-flex items-center justify-center px-4 py-2.5 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-sm font-medium rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
           >
             السابق
           </button>
-          <span data-testid="documents-page-indicator" role="status" aria-live="polite" className="text-sm text-[#4D606A]">
+          <span data-testid="documents-page-indicator" role="status" aria-live="polite" className="text-sm text-[#586B65]">
             صفحة {page} من {lastPage}
           </span>
           <button
@@ -845,7 +849,7 @@ export function DocumentsView({
             data-testid="documents-next-page"
             disabled={page >= lastPage}
             onClick={() => void fetchDocuments(appliedFilters, page + 1)}
-            className="inline-flex items-center justify-center px-4 py-2.5 bg-white hover:bg-[#F4F6F7] text-[#172A35] border border-[#D5DFE3] text-sm font-medium rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+            className="inline-flex items-center justify-center px-4 py-2.5 bg-white hover:bg-[#F7F8F5] text-[#182E2A] border border-[#E1E5DF] text-sm font-medium rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus:ring-2 focus:ring-[#15594B]"
           >
             التالي
           </button>

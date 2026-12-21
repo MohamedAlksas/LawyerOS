@@ -1,10 +1,38 @@
 'use client';
 
 import { toLocalizedErrorMessage } from '@/lib/localized-error';
+import { formatEgpPiastres } from '@/lib/egp-money';
+import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-date';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
+import { useSlidingIndicator } from '@/components/diwan-motion';
+import { useAppShellViewLocked } from '@/components/app-shell';
+import { buildContextualReturnNoticeMessage } from '@/lib/contextual-return-notice';
+import {
+  type ContextualReturnFocusIntent,
+  useQuickAddContext,
+  useRegisterQuickAddMatter,
+} from '@/components/quick-add-context';
+import {
+  IconBack,
+  IconBox,
+  IconCalendar,
+  IconChevronLeft,
+  IconDeadline,
+  IconDocument,
+  IconFolder,
+  IconGavel,
+  IconStar,
+  IconTask,
+  IconWallet,
+} from '@/components/stitch-icons';
+import { renderArabicTimeLabel } from '@/components/productivity/productivity-ui-types';
+import { HEARING_STATUS_CLASSES, HEARING_STATUS_LABELS } from '@/components/hearings/hearing-ui-types';
+import { ScheduleHearingModal } from '@/components/hearings/schedule-hearing-modal';
+import type { MatterDetailExtrasDTO } from '@/modules/matters';
 
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import React, { Suspense, useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import NextLink from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } from '@/components/navigation-guard';
 import { ConfirmModal } from '@/components/confirm-modal';
 import {
@@ -74,6 +102,60 @@ interface MatterDetailClientProps {
   documentsError?: string;
   tasksError?: string;
   deadlinesError?: string;
+  initialExtras?: MatterDetailExtrasDTO;
+  extrasError?: string;
+  initialTab?: string;
+}
+
+type MatterDetailTabId =
+  | 'overview'
+  | 'parties'
+  | 'proceedings'
+  | 'hearings'
+  | 'authorizations'
+  | 'tasksDeadlines'
+  | 'finance'
+  | 'summary';
+
+function resolveInitialMatterTab(rawTab: string | undefined, canReadFinance: boolean): MatterDetailTabId {
+  switch (rawTab) {
+    case 'parties':
+      return 'parties';
+    case 'proceedings':
+      return 'proceedings';
+    case 'hearings':
+      return 'hearings';
+    case 'documents':
+    case 'authorizations':
+      return 'authorizations';
+    case 'tasksDeadlines':
+      return 'tasksDeadlines';
+    case 'finance':
+      return canReadFinance ? 'finance' : 'overview';
+    case 'activity':
+    case 'summary':
+      return 'summary';
+    case 'overview':
+    default:
+      return 'overview';
+  }
+}
+
+function MatterSearchParamSync({
+  onParamsChange,
+}: {
+  onParamsChange: (params: { tab: string | null; create: boolean; recordResult: boolean }) => void;
+}) {
+  const searchParams = useSearchParams();
+  const tab = searchParams.get('tab');
+  const create = searchParams.get('create') === '1';
+  const recordResult = searchParams.get('recordResult') === '1';
+
+  useEffect(() => {
+    onParamsChange({ tab, create, recordResult });
+  }, [tab, create, recordResult, onParamsChange]);
+
+  return null;
 }
 
 export function MatterDetailClient({
@@ -94,9 +176,16 @@ export function MatterDetailClient({
   documentsError,
   tasksError,
   deadlinesError,
+  initialExtras,
+  extrasError,
+  initialTab,
 }: MatterDetailClientProps) {
   const router = useRouter();
   const canLeavePage = useCanLeavePage();
+  const viewLocked = useAppShellViewLocked();
+  const { consumePendingReturnFocus } = useQuickAddContext();
+  const { privacyMode, maskMoneyDisplay, pinnedMatterIds, togglePinMatter, recordRecentMatter, showToast } =
+    useDiwanPreferences();
   const [matter, setMatter] = useState<MatterDTO>(initialMatter);
   // U8: router.refresh() supplies a newly confirmed aggregate. Replace the
   // optimistic local copy with it instead of keeping the first server render.
@@ -107,9 +196,44 @@ export function MatterDetailClient({
       setMatter(initialMatter);
     }
   }, [initialMatter]);
-  const [activeTab, setActiveTab] = useState<
-    'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
-  >('parties');
+  const [activeTab, setActiveTab] = useState<MatterDetailTabId>(() =>
+    resolveInitialMatterTab(initialTab, canReadFinance)
+  );
+  const tabUnderlineRef = useSlidingIndicator(activeTab);
+  const [scheduleProceedingId, setScheduleProceedingId] = useState<string | null>(null);
+  const [showProceedingPicker, setShowProceedingPicker] = useState(false);
+  const [showResultHearingPicker, setShowResultHearingPicker] = useState(false);
+  const [shortcutAlertMessage, setShortcutAlertMessage] = useState<string | null>(null);
+  const handledCreateShortcutRef = useRef(false);
+  const handledResultShortcutRef = useRef(false);
+  const scheduleHearingTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const primaryClientNameForCtx = useMemo(
+    () => (matter.parties || []).find((p) => p.role === 'CLIENT')?.partyName ?? '',
+    [matter.parties]
+  );
+
+  const urlTabKey =
+    activeTab === 'authorizations' ? 'documents' : activeTab === 'summary' ? 'activity' : activeTab;
+
+  useRegisterQuickAddMatter({
+    matterId: matter.id,
+    matterTitle: matter.title,
+    matterFileCode: matter.fileCode,
+    activeTab: urlTabKey,
+  });
+
+  const recordedVisitIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (recordedVisitIdRef.current === matter.id) return;
+    recordedVisitIdRef.current = matter.id;
+    recordRecentMatter({
+      id: matter.id,
+      title: matter.title,
+      fileCode: matter.fileCode,
+      clientName: primaryClientNameForCtx || 'غير محدد',
+    });
+  }, [matter.id, matter.title, matter.fileCode, primaryClientNameForCtx, recordRecentMatter]);
   const financeInitialOverview = useMemo<FinanceOverviewDTO | null>(() => {
     if (!initialFinanceSummary) return null;
     return {
@@ -156,7 +280,39 @@ export function MatterDetailClient({
       totalAgreements: initialFinanceSummary.agreements.length,
     };
   }, [initialFinanceSummary, matter.id, matter.fileCode, matter.title, matter.status]);
-  const tabRefs = useRef<Partial<Record<'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary', HTMLButtonElement | null>>>({});
+  const tabRefs = useRef<Partial<Record<MatterDetailTabId, HTMLButtonElement | null>>>({});
+  const mobileTabSelectRef = useRef<HTMLSelectElement | null>(null);
+  const [contextualReturnNotice, setContextualReturnNotice] = useState<{
+    intentKey: string;
+    message: string;
+    entityKind: 'task' | 'deadline';
+    createdId?: string;
+  } | null>(null);
+  const contextualReturnNoticeRef = useRef<HTMLDivElement | null>(null);
+  const activeReturnFocusRef = useRef<ContextualReturnFocusIntent | null>(null);
+  const returnFocusUserInteractedRef = useRef(false);
+  const returnFocusNoticeQueuedRef = useRef(false);
+  const prevNoticeMatterIdRef = useRef(matter.id);
+
+  useEffect(() => {
+    if (prevNoticeMatterIdRef.current !== matter.id) {
+      prevNoticeMatterIdRef.current = matter.id;
+      activeReturnFocusRef.current = null;
+      returnFocusNoticeQueuedRef.current = false;
+      setContextualReturnNotice(null);
+    }
+  }, [matter.id]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleSessionEnded = () => {
+      activeReturnFocusRef.current = null;
+      returnFocusNoticeQueuedRef.current = false;
+      setContextualReturnNotice(null);
+    };
+    window.addEventListener('lawoffice:session-ended', handleSessionEnded);
+    return () => window.removeEventListener('lawoffice:session-ended', handleSessionEnded);
+  }, []);
 
   // Party Linking Modal / Form State (C11 guarded async lifecycle)
   const [showAddPartyModal, setShowAddPartyModal] = useState(false);
@@ -370,9 +526,7 @@ export function MatterDetailClient({
     | null
   >(null);
 
-  const switchMatterTab = (
-    nextTab: 'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
-  ): boolean => {
+  const switchMatterTab = (nextTab: MatterDetailTabId): boolean => {
     if (nextTab === activeTab) return true;
     if (
       isAssocSubmitting ||
@@ -390,17 +544,30 @@ export function MatterDetailClient({
       return false;
     }
     setActiveTab(nextTab);
+    if (typeof window !== 'undefined' && window.location.pathname === `/matters/${matter.id}`) {
+      const sp = new URLSearchParams(window.location.search);
+      const urlKey =
+        nextTab === 'authorizations' ? 'documents' : nextTab === 'summary' ? 'activity' : nextTab;
+      if (urlKey === 'overview') sp.delete('tab');
+      else sp.set('tab', urlKey);
+      const qs = sp.toString();
+      window.history.replaceState(
+        window.history.state,
+        '',
+        qs ? `/matters/${matter.id}?${qs}` : `/matters/${matter.id}`
+      );
+    }
     return true;
   };
 
   const handleMatterTabKeyDown = (
     e: React.KeyboardEvent<HTMLButtonElement>,
-    currentTab: 'parties' | 'proceedings' | 'authorizations' | 'tasksDeadlines' | 'finance' | 'summary'
+    currentTab: MatterDetailTabId
   ) => {
-    const tabs = canReadFinance
-      ? (['parties', 'proceedings', 'authorizations', 'tasksDeadlines', 'finance', 'summary'] as const)
-      : (['parties', 'proceedings', 'authorizations', 'tasksDeadlines', 'summary'] as const);
-    const idx = (tabs as readonly string[]).indexOf(currentTab);
+    const tabs: readonly MatterDetailTabId[] = canReadFinance
+      ? ['overview', 'parties', 'proceedings', 'hearings', 'authorizations', 'tasksDeadlines', 'finance', 'summary']
+      : ['overview', 'parties', 'proceedings', 'hearings', 'authorizations', 'tasksDeadlines', 'summary'];
+    const idx = tabs.indexOf(currentTab);
     let nextIdx = -1;
     if (e.key === 'ArrowLeft') nextIdx = (idx + 1) % tabs.length;
     else if (e.key === 'ArrowRight') nextIdx = (idx - 1 + tabs.length) % tabs.length;
@@ -415,8 +582,271 @@ export function MatterDetailClient({
   };
 
   const parties = matter.parties || [];
-  const proceedings = matter.proceedings || [];
+  const proceedings = useMemo(() => matter.proceedings || [], [matter.proceedings]);
   const authorizations = matter.authorizations || [];
+  const switchMatterTabRef = useRef(switchMatterTab);
+  useEffect(() => {
+    switchMatterTabRef.current = switchMatterTab;
+  });
+  const activeProceedings = useMemo(
+    () => proceedings.filter((p) => !p.archivedAt && p.status !== 'CLOSED'),
+    [proceedings]
+  );
+  const scheduledHearings = useMemo(
+    () => (initialExtras?.hearings ?? []).filter((h) => h.status === 'SCHEDULED'),
+    [initialExtras?.hearings]
+  );
+
+  const openScheduleHearingFlow = useCallback(() => {
+    setShortcutAlertMessage(null);
+    if (matter.status === 'ARCHIVED' || Boolean(matter.archivedAt)) {
+      setShortcutAlertMessage('لا يمكن جدولة جلسة داخل ملف قضية مؤرشف.');
+      return;
+    }
+    if (activeProceedings.length === 0) {
+      setShortcutAlertMessage('لا يوجد قيد قضائي نشط داخل هذا الملف. أضف قيداً قضائياً من تبويب «القيود القضائية» أولاً ثم جدول الجلسة.');
+      return;
+    }
+    if (activeProceedings.length === 1) {
+      setScheduleProceedingId(activeProceedings[0].id);
+      return;
+    }
+    setShowProceedingPicker(true);
+  }, [activeProceedings, matter.archivedAt, matter.status]);
+
+  const openRecordResultFlow = useCallback(() => {
+    setShortcutAlertMessage(null);
+    if (scheduledHearings.length === 0) {
+      setShortcutAlertMessage('لا توجد جلسات مجدولة حالياً لتسجيل نتيجتها في هذا الملف.');
+      return;
+    }
+    if (scheduledHearings.length === 1) {
+      const returnUrl = `/matters/${matter.id}?tab=hearings`;
+      router.push(`/hearings/${scheduledHearings[0].id}/result?returnTo=${encodeURIComponent(returnUrl)}`);
+      return;
+    }
+    setShowResultHearingPicker(true);
+  }, [matter.id, router, scheduledHearings]);
+
+  const handleMatterSearchParams = useCallback(
+    ({ tab, create, recordResult }: { tab: string | null; create: boolean; recordResult: boolean }) => {
+      if (tab) {
+        const nextTab = resolveInitialMatterTab(tab, canReadFinance);
+        if (nextTab !== activeTab) {
+          switchMatterTabRef.current(nextTab);
+        }
+      }
+      if (create && !handledCreateShortcutRef.current) {
+        handledCreateShortcutRef.current = true;
+        if (typeof window !== 'undefined' && window.location.pathname === `/matters/${matter.id}`) {
+          const sp = new URLSearchParams(window.location.search);
+          sp.delete('create');
+          if (!sp.get('tab')) sp.set('tab', 'hearings');
+          router.replace(`/matters/${matter.id}?${sp.toString()}`, { scroll: false });
+        }
+        openScheduleHearingFlow();
+      } else if (!create) {
+        handledCreateShortcutRef.current = false;
+      }
+
+      if (recordResult && !handledResultShortcutRef.current) {
+        handledResultShortcutRef.current = true;
+        if (typeof window !== 'undefined' && window.location.pathname === `/matters/${matter.id}`) {
+          const sp = new URLSearchParams(window.location.search);
+          sp.delete('recordResult');
+          if (!sp.get('tab')) sp.set('tab', 'hearings');
+          router.replace(`/matters/${matter.id}?${sp.toString()}`, { scroll: false });
+        }
+        openRecordResultFlow();
+      } else if (!recordResult) {
+        handledResultShortcutRef.current = false;
+      }
+    },
+    [activeTab, canReadFinance, matter.id, openRecordResultFlow, openScheduleHearingFlow, router]
+  );
+
+  // R03b: Restore focus & unobstructed scroll after returning from contextual task/deadline create/cancel
+  useEffect(() => {
+    if (viewLocked || typeof window === 'undefined') return;
+
+    if (!activeReturnFocusRef.current) {
+      const consumed = consumePendingReturnFocus(matter.id);
+      if (consumed) {
+        activeReturnFocusRef.current = consumed;
+        returnFocusUserInteractedRef.current = false;
+        returnFocusNoticeQueuedRef.current = false;
+      }
+    }
+
+    const intent = activeReturnFocusRef.current;
+    if (!intent) return;
+
+    const currentUrlTab = new URLSearchParams(window.location.search).get('tab');
+    const expectedTab = resolveInitialMatterTab(
+      currentUrlTab ?? intent.tab,
+      canReadFinance
+    );
+    if (currentUrlTab && activeTab !== expectedTab) {
+      return;
+    }
+
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    let chosenTarget: HTMLElement | null = null;
+
+    const abortForUserInteraction = () => {
+      returnFocusUserInteractedRef.current = true;
+      activeReturnFocusRef.current = null;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+
+    const onPointerDown = () => abortForUserInteraction();
+    const onKeyDown = () => abortForUserInteraction();
+    const onFocusIn = (e: FocusEvent) => {
+      const t = e.target;
+      if (t instanceof HTMLElement && t !== document.body && t !== chosenTarget) {
+        abortForUserInteraction();
+      }
+    };
+
+    const focusAndScrollUnobstructed = (target: HTMLElement) => {
+      target.focus({ preventScroll: true });
+      let topSafe = 12;
+      const headerEl = document.querySelector<HTMLElement>('[data-testid="app-header"]');
+      if (headerEl) {
+        const headerPos = getComputedStyle(headerEl).position;
+        const parentEl = headerEl.parentElement;
+        const parentPos = parentEl ? getComputedStyle(parentEl).position : '';
+        const stickyWrapper =
+          headerPos === 'sticky' || headerPos === 'fixed'
+            ? headerEl
+            : parentEl && (parentPos === 'sticky' || parentPos === 'fixed')
+              ? parentEl
+              : null;
+        if (stickyWrapper) {
+          const headerRect = stickyWrapper.getBoundingClientRect();
+          if (headerRect.bottom > 0) {
+            topSafe = Math.max(topSafe, headerRect.bottom + 12);
+          }
+        }
+      }
+      let bottomSafe = window.innerHeight - 12;
+      const bottomNav = document.querySelector<HTMLElement>('[data-testid="mobile-bottom-nav"]');
+      if (bottomNav) {
+        const navStyle = getComputedStyle(bottomNav);
+        const navPos = navStyle.position;
+        if (
+          navStyle.display !== 'none' &&
+          navStyle.visibility !== 'hidden' &&
+          (navPos === 'fixed' || navPos === 'sticky')
+        ) {
+          const navRect = bottomNav.getBoundingClientRect();
+          if (navRect.height > 0 && navRect.top > 0 && navRect.top < window.innerHeight) {
+            bottomSafe = Math.min(bottomSafe, navRect.top - 12);
+          }
+        }
+      }
+      const rect = target.getBoundingClientRect();
+      let deltaY = 0;
+      if (rect.top < topSafe) {
+        deltaY = rect.top - topSafe;
+      } else if (rect.bottom > bottomSafe) {
+        deltaY = Math.min(rect.bottom - bottomSafe, rect.top - topSafe);
+      }
+      if (Math.abs(deltaY) > 1) {
+        window.scrollBy({ top: deltaY, behavior: 'auto' });
+      }
+    };
+
+    const scheduleFocus = (target: HTMLElement) => {
+      chosenTarget = target;
+      window.addEventListener('pointerdown', onPointerDown, true);
+      window.addEventListener('keydown', onKeyDown, true);
+      window.addEventListener('focusin', onFocusIn, true);
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          if (cancelled || returnFocusUserInteractedRef.current) return;
+          activeReturnFocusRef.current = null;
+          window.removeEventListener('pointerdown', onPointerDown, true);
+          window.removeEventListener('keydown', onKeyDown, true);
+          window.removeEventListener('focusin', onFocusIn, true);
+          focusAndScrollUnobstructed(target);
+        });
+      });
+    };
+
+    const intentKey = `${intent.entityKind}:${intent.outcome}:${intent.createdId ?? ''}:${intent.savedAssociation ?? 'unknown'}:${intent.timestampMs}`;
+
+    if (intent.outcome === 'saved') {
+      if (intent.savedAssociation === 'same_matter' && intent.createdId && activeTab === 'tasksDeadlines') {
+        const cardTestId = `${intent.entityKind === 'task' ? 'task-card' : 'deadline-card'}-${intent.createdId}`;
+        const cardEl = Array.from(document.querySelectorAll<HTMLElement>('[data-testid]')).find(
+          (el) => el.getAttribute('data-testid') === cardTestId && el.offsetParent !== null
+        );
+        if (cardEl) {
+          setContextualReturnNotice(null);
+          scheduleFocus(cardEl);
+          return () => {
+            cancelled = true;
+            window.cancelAnimationFrame(raf1);
+            window.cancelAnimationFrame(raf2);
+            window.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('keydown', onKeyDown, true);
+            window.removeEventListener('focusin', onFocusIn, true);
+          };
+        }
+      }
+
+      if (contextualReturnNotice?.intentKey === intentKey && contextualReturnNoticeRef.current) {
+        scheduleFocus(contextualReturnNoticeRef.current);
+      } else if (!returnFocusNoticeQueuedRef.current) {
+        returnFocusNoticeQueuedRef.current = true;
+        const message = buildContextualReturnNoticeMessage({
+          entityKind: intent.entityKind,
+          association: intent.savedAssociation ?? 'unknown',
+          savedStatus: intent.savedStatus,
+        });
+        setContextualReturnNotice({
+          intentKey,
+          entityKind: intent.entityKind,
+          createdId: intent.createdId,
+          message,
+        });
+      }
+    } else {
+      setContextualReturnNotice(null);
+      const mobileSelect = mobileTabSelectRef.current;
+      const target =
+        mobileSelect && mobileSelect.offsetParent !== null
+          ? mobileSelect
+          : (tabRefs.current[activeTab] ?? null);
+      if (target) {
+        scheduleFocus(target);
+      } else {
+        activeReturnFocusRef.current = null;
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('focusin', onFocusIn, true);
+    };
+  }, [
+    viewLocked,
+    activeTab,
+    matter.id,
+    canReadFinance,
+    contextualReturnNotice,
+    consumePendingReturnFocus,
+    initialTasks,
+    initialDeadlines,
+  ]);
 
   const clients = parties.filter((p) => p.role === 'CLIENT');
   const opponents = parties.filter((p) => p.role === 'OPPONENT');
@@ -1617,95 +2047,170 @@ export function MatterDetailClient({
   };
 
   return (
-    <div className="space-y-6 max-w-5xl mx-auto">
-      {/* 1. Header & Breadcrumbs */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-4 border-b border-[#D5DFE3]">
-        <div className="space-y-1">
-          <nav aria-label="مسار التنقل" className="text-xs text-[#4D606A] flex items-center gap-1.5">
-            <Link href="/matters" className="hover:text-[#14566B] hover:underline">
-              ملفات القضايا
-            </Link>
-            <span aria-hidden="true">/</span>
-            <bdi dir="ltr" className="font-mono text-[#14566B] font-bold">
-              {matter.fileCode}
-            </bdi>
-          </nav>
-          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-            <h1 className="min-w-0 max-w-full text-2xl font-bold text-[#172A35] tracking-tight [overflow-wrap:anywhere]">
-              {matter.title}
-            </h1>
-            {isMatterArchived ? (
-              <span
-                data-testid="matter-status-badge"
-                className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-bold border bg-stone-100 text-stone-700 border-stone-300"
-              >
-                مؤرشف
-              </span>
-            ) : (
-              <span
-                data-testid="matter-status-badge"
-                className={`inline-flex items-center px-2.5 py-0.5 rounded text-xs font-bold border ${
-                  MATTER_STATUS_CLASSES[matter.status]
+    <div className="space-y-5 max-w-[1280px] mx-auto">
+      {/* 1. Diwan 2.0 Folder Header Card (390ms unfold reveal) */}
+      <div className="bg-white border border-[#DFE6DF] rounded-[16px] px-6 max-[739px]:px-3.5 py-[18px] max-[739px]:py-3.5 space-y-3.5 diwan-unfold">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1.5 min-w-0 flex-1">
+            <nav aria-label="مسار التنقل" className="text-[0.84rem] text-[#586E68] flex flex-wrap items-center gap-1.5">
+              <Link href="/matters" className="inline-flex items-center gap-1 hover:text-[#15594B] font-medium">
+                <IconBack className="w-3.5 h-3.5" />
+                <span>رجوع</span>
+              </Link>
+              <span aria-hidden="true" className="opacity-45">/</span>
+              <Link href="/matters" className="hover:text-[#15594B] hover:underline">
+                القضايا
+              </Link>
+              <span aria-hidden="true" className="opacity-45">/</span>
+              <bdi dir="ltr" className="font-mono text-[#15594B] font-bold">
+                {matter.fileCode}
+              </bdi>
+            </nav>
+
+            <div className="flex flex-wrap items-center gap-2 sm:gap-2.5">
+              <h1 className="min-w-0 max-w-full text-[1.5rem] max-[739px]:text-[1.24rem] font-bold text-[#162E2A] leading-snug [overflow-wrap:anywhere]">
+                {matter.title}
+              </h1>
+              <button
+                type="button"
+                data-testid="matter-pin-toggle"
+                aria-label={pinnedMatterIds.has(matter.id) ? 'إلغاء تثبيت الملف' : 'تثبيت الملف'}
+                aria-pressed={pinnedMatterIds.has(matter.id)}
+                onClick={() => {
+                  const wasPinned = pinnedMatterIds.has(matter.id);
+                  togglePinMatter(matter.id);
+                  showToast(wasPinned ? 'تم إلغاء تثبيت الملف' : 'تم تثبيت الملف للوصول السريع');
+                }}
+                className={`inline-flex items-center justify-center w-11 h-11 min-w-[44px] min-h-[44px] rounded-[10px] diwan-pressable focus-visible:outline-[3px] focus-visible:outline-[#B67A21] focus-visible:outline-offset-2 ${
+                  pinnedMatterIds.has(matter.id)
+                    ? 'text-[#A67124] bg-[#FFF1DA]/70'
+                    : 'text-[#8EA39B] hover:bg-[#F5F6F2] hover:text-[#15594B]'
                 }`}
               >
-                {MATTER_STATUS_LABELS[matter.status]}
+                <IconStar className="w-5 h-5" filled={pinnedMatterIds.has(matter.id)} />
+              </button>
+              {isMatterArchived ? (
+                <span
+                  data-testid="matter-status-badge"
+                  className="inline-flex items-center px-2.5 py-0.5 rounded-[7px] text-xs font-bold border bg-stone-100 text-stone-700 border-stone-300"
+                >
+                  مؤرشف
+                </span>
+              ) : (
+                <span
+                  data-testid="matter-status-badge"
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-[7px] text-xs font-bold border ${
+                    MATTER_STATUS_CLASSES[matter.status]
+                  }`}
+                >
+                  {MATTER_STATUS_LABELS[matter.status]}
+                </span>
+              )}
+              <span className="inline-flex items-center px-2.5 py-0.5 rounded-[7px] text-xs font-medium bg-[#EFF2EF] text-[#586E68]">
+                {MATTER_KIND_LABELS[matter.kind]}
               </span>
+            </div>
+
+            {clients.length > 0 && (
+              <p className="text-[0.88rem] text-[#586E68]">
+                الموكل: <strong className="text-[#162E2A]">{clients.map((c) => c.partyName).join('، ')}</strong>
+              </p>
             )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {!isMatterArchived ? (
+              <>
+                {canWriteClientData && (
+                  <button
+                    type="button"
+                    data-testid="archive-matter-button"
+                    disabled={Boolean(pendingLifecycleOp && pendingLifecycleOp.kind !== 'archiveMatter')}
+                    onClick={openArchiveMatterModal}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold rounded-[10px] border border-amber-300 diwan-pressable min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
+                  >
+                    <span>أرشفة الملف</span>
+                  </button>
+                )}
+                <Link
+                  href={`/reports?reportType=MATTER_SUMMARY&matterId=${encodeURIComponent(matter.id)}`}
+                  data-testid="matter-export-report-link"
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-white hover:bg-[#E9F3ED] text-[#15594B] text-xs font-bold rounded-[10px] border border-[#15594B]/35 diwan-pressable min-h-[44px]"
+                >
+                  <span>تصدير / طباعة</span>
+                </Link>
+                {canWriteClientData && (
+                  <>
+                    <Link
+                      href={`/matters/${matter.id}/edit`}
+                      data-testid="edit-matter-button"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-xs font-bold rounded-[10px] border border-[#DFE6DF] diwan-pressable min-h-[44px]"
+                    >
+                      <span>تعديل بيانات الملف</span>
+                    </Link>
+                    <Link
+                      href={`/matters/${matter.id}/proceedings/new`}
+                      data-testid="add-proceeding-button"
+                      className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold rounded-[10px] diwan-pressable min-h-[44px]"
+                    >
+                      <span>+ إضافة قيد قضائي</span>
+                    </Link>
+                  </>
+                )}
+              </>
+            ) : canWriteClientData ? (
+              <button
+                type="button"
+                data-testid="reopen-matter-button"
+                disabled={Boolean(pendingLifecycleOp && pendingLifecycleOp.kind !== 'reopenMatter')}
+                onClick={openReopenMatterModal}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold rounded-[10px] diwan-pressable min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                <span>إعادة فتح الملف</span>
+              </button>
+            ) : null}
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          {!isMatterArchived ? (
-            <>
-              {canWriteClientData && (
-                <button
-                  type="button"
-                  data-testid="archive-matter-button"
-                  disabled={Boolean(pendingLifecycleOp && pendingLifecycleOp.kind !== 'archiveMatter')}
-                  onClick={openArchiveMatterModal}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-bold rounded-[6px] border border-amber-300 transition-colors min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <span>أرشفة الملف</span>
-                </button>
-              )}
-              <Link
-                href={`/reports?reportType=MATTER_SUMMARY&matterId=${encodeURIComponent(matter.id)}`}
-                data-testid="matter-export-report-link"
-                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-white hover:bg-[#E9F2F5] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#14566B]/40 transition-colors min-h-[44px]"
-              >
-                <span>تصدير / طباعة</span>
-              </Link>
-              {canWriteClientData && (
-                <>
-                  <Link
-                    href={`/matters/${matter.id}/edit`}
-                    data-testid="edit-matter-button"
-                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-xs font-bold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px]"
-                  >
-                    <span>تعديل بيانات الملف</span>
-                  </Link>
-                  <Link
-                    href={`/matters/${matter.id}/proceedings/new`}
-                    data-testid="add-proceeding-button"
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px]"
-                  >
-                    <span>+ إضافة قيد قضائي</span>
-                  </Link>
-                </>
-              )}
-            </>
-          ) : canWriteClientData ? (
+        {/* Quick Contextual Actions Strip */}
+        {!isMatterArchived && (
+          <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#E9EDE7]">
             <button
               type="button"
-              data-testid="reopen-matter-button"
-              disabled={Boolean(pendingLifecycleOp && pendingLifecycleOp.kind !== 'reopenMatter')}
-              onClick={openReopenMatterModal}
-              className="inline-flex items-center justify-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] disabled:opacity-40 disabled:cursor-not-allowed"
+              onClick={() => switchMatterTab('hearings')}
+              className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
             >
-              <span>إعادة فتح الملف</span>
+              <IconGavel className="w-4 h-4 text-[#15594B]" />
+              <span>جلسة</span>
             </button>
-          ) : null}
-        </div>
+            {canReadDocuments && (
+              <Link
+                href={`/documents?upload=1&matterId=${encodeURIComponent(matter.id)}`}
+                className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
+              >
+                <IconDocument className="w-4 h-4 text-[#15594B]" />
+                <span>مستند</span>
+              </Link>
+            )}
+            {canReadFinance && (
+              <button
+                type="button"
+                onClick={() => switchMatterTab('finance')}
+                className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
+              >
+                <IconWallet className="w-4 h-4 text-[#15594B]" />
+                <span>دفعة</span>
+              </button>
+            )}
+            <Link
+              href={`/tasks?create=1&matterId=${encodeURIComponent(matter.id)}`}
+              className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#F5F6F2] hover:bg-[#E9F3ED] text-[#162E2A] text-[0.84rem] font-semibold diwan-pressable"
+            >
+              <IconTask className="w-4 h-4 text-[#15594B]" />
+              <span>مهمة</span>
+            </Link>
+          </div>
+        )}
       </div>
 
       {/* Unresolved Lifecycle Banner */}
@@ -1713,7 +2218,7 @@ export function MatterDetailClient({
         <div
           role="alert"
           data-testid="unresolved-lifecycle-banner"
-          className="p-3.5 bg-amber-50 border-2 border-amber-300 rounded-[6px] text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs shadow-xs"
+          className="p-3.5 bg-amber-50 border-2 border-amber-300 rounded-[9px] text-amber-950 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-xs shadow-xs"
         >
           <div className="space-y-0.5">
             <div className="font-bold flex items-center gap-1.5 text-amber-900 text-sm">
@@ -1748,7 +2253,7 @@ export function MatterDetailClient({
                   }
                 }
               }}
-              className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded-[6px] transition-colors whitespace-nowrap min-h-[44px]"
+              className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white font-bold rounded-[9px] transition-colors whitespace-nowrap min-h-[44px]"
             >
               متابعة وإعادة المحاولة
             </button>
@@ -1762,7 +2267,7 @@ export function MatterDetailClient({
                 setLifecycleError(null);
                 setProceedingLifecycleError(null);
               }}
-              className="px-3.5 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-400 font-semibold rounded-[6px] transition-colors whitespace-nowrap min-h-[44px]"
+              className="px-3.5 py-1.5 bg-white hover:bg-amber-100 text-amber-900 border border-amber-400 font-semibold rounded-[9px] transition-colors whitespace-nowrap min-h-[44px]"
             >
               بدء طلب جديد
             </button>
@@ -1775,7 +2280,7 @@ export function MatterDetailClient({
         <div
           role="alert"
           data-testid="matter-archived-banner"
-          className="p-4 bg-stone-100 border-2 border-stone-300 rounded-[6px] text-stone-900 space-y-1 shadow-xs"
+          className="p-4 bg-stone-100 border-2 border-stone-300 rounded-[9px] text-stone-900 space-y-1 shadow-xs"
         >
           <div className="flex items-center gap-2 font-bold text-sm text-stone-900">
             <span>ملف القضية مؤرشف — وضع القراءة فقط</span>
@@ -1791,7 +2296,7 @@ export function MatterDetailClient({
         <div
           role="status"
           data-testid="detail-action-message"
-          className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[6px] text-xs flex items-center justify-between"
+          className="p-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[9px] text-xs flex items-center justify-between"
         >
           <span><span aria-hidden="true">✓</span> {actionMessage}</span>
           <button
@@ -1809,7 +2314,7 @@ export function MatterDetailClient({
         <div
           role="alert"
           data-testid="detail-action-error"
-          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs flex items-center justify-between"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-xs flex items-center justify-between"
         >
           <span>{actionError}</span>
           <button
@@ -1827,7 +2332,7 @@ export function MatterDetailClient({
         <div
           role="alert"
           data-testid="party-action-error"
-          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs flex items-center justify-between"
+          className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-xs flex items-center justify-between"
         >
           <span>{partyActionError}</span>
           <button
@@ -1846,7 +2351,7 @@ export function MatterDetailClient({
         <div
           role="alert"
           data-testid="assoc-session-recovery-alert"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-900 space-y-3 text-xs"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-3 text-xs"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>انتهت صلاحية الجلسة أو يلزم استكمال التحقق أثناء تعديل العلاقات</span>
@@ -1860,7 +2365,7 @@ export function MatterDetailClient({
               target="_blank"
               rel="noopener noreferrer"
               data-testid="assoc-session-login-link"
-              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
+              className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
             >
               فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
             </a>
@@ -1869,7 +2374,7 @@ export function MatterDetailClient({
               onClick={handleRetryPendingAssoc}
               disabled={isAssocSubmitting}
               data-testid="assoc-session-retry-button"
-              className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] disabled:opacity-50 transition-colors min-h-[44px]"
+              className="px-3 py-1.5 border border-[#15594B] text-[#15594B] bg-white text-xs font-semibold rounded-[9px] hover:bg-[#F7F8F5] disabled:opacity-50 transition-colors min-h-[44px]"
             >
               إعادة محاولة العملية
             </button>
@@ -1884,7 +2389,7 @@ export function MatterDetailClient({
                 setActionError(null);
               }}
               data-testid="assoc-session-reset-button"
-              className="px-3 py-1.5 border border-amber-400 text-amber-900 bg-white text-xs font-semibold rounded-[6px] hover:bg-amber-100 disabled:opacity-50 transition-colors min-h-[44px]"
+              className="px-3 py-1.5 border border-amber-400 text-amber-900 bg-white text-xs font-semibold rounded-[9px] hover:bg-amber-100 disabled:opacity-50 transition-colors min-h-[44px]"
             >
               بدء طلب جديد
             </button>
@@ -1897,7 +2402,7 @@ export function MatterDetailClient({
         <div
           role="alert"
           data-testid="assoc-operation-pending-banner"
-          className="p-4 bg-sky-50 border border-sky-300 rounded-[6px] text-sky-950 space-y-3 text-xs"
+          className="p-4 bg-sky-50 border border-sky-300 rounded-[9px] text-sky-950 space-y-3 text-xs"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>عملية ({pendingAssocOp.description}) معلّقة بانتظار نتيجة مؤكدة</span>
@@ -1911,7 +2416,7 @@ export function MatterDetailClient({
               onClick={handleRetryPendingAssoc}
               disabled={isAssocSubmitting}
               data-testid="assoc-operation-retry-button"
-              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] disabled:opacity-50 min-h-[44px]"
+              className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] disabled:opacity-50 min-h-[44px]"
             >
               إعادة محاولة العملية الأصلية
             </button>
@@ -1926,7 +2431,7 @@ export function MatterDetailClient({
                 setActionError(null);
               }}
               data-testid="assoc-operation-reset-button"
-              className="px-3 py-1.5 bg-white border border-sky-400 text-sky-900 text-xs font-semibold rounded-[6px] disabled:opacity-50 min-h-[44px]"
+              className="px-3 py-1.5 bg-white border border-sky-400 text-sky-900 text-xs font-semibold rounded-[9px] disabled:opacity-50 min-h-[44px]"
             >
               بدء طلب جديد
             </button>
@@ -1939,7 +2444,7 @@ export function MatterDetailClient({
         <div
           role="alert"
           data-testid="missing-paper-location-warning"
-          className="bg-amber-50 border border-amber-300 rounded-[6px] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-amber-900 shadow-xs"
+          className="bg-amber-50 border border-amber-300 rounded-[9px] p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 text-amber-900 shadow-xs"
         >
           <div className="flex items-start sm:items-center gap-2.5">
             <div className="text-xs leading-relaxed">
@@ -1952,7 +2457,7 @@ export function MatterDetailClient({
           {canWriteClientData && (
             <Link
               href={`/matters/${matter.id}/edit`}
-              className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-[6px] shrink-0 self-start sm:self-center transition-colors min-h-[44px] flex items-center justify-center"
+              className="px-3.5 py-1.5 bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold rounded-[9px] shrink-0 self-start sm:self-center transition-colors min-h-[44px] flex items-center justify-center"
             >
               تحديد مكان الحفظ
             </Link>
@@ -1961,16 +2466,16 @@ export function MatterDetailClient({
       ) : matter.paperLocationName ? (
         <div
           data-testid="paper-location-card"
-          className="bg-white rounded-[6px] border border-[#D5DFE3] px-4 py-3 flex items-center justify-between text-xs text-[#172A35]"
+          className="bg-white rounded-[9px] border border-[#E1E5DF] px-4 py-3 flex items-center justify-between text-xs text-[#182E2A]"
         >
           <div className="flex items-center gap-2">
-            <span className="font-semibold text-[#4D606A]">مكان الحفظ الورقي بالمكتب:</span>
-            <span className="font-bold text-[#14566B]">{matter.paperLocationName}</span>
+            <span className="font-semibold text-[#586B65]">مكان الحفظ الورقي بالمكتب:</span>
+            <span className="font-bold text-[#15594B]">{matter.paperLocationName}</span>
           </div>
           {!isMatterArchived && canWriteClientData && (
             <Link
               href={`/matters/${matter.id}/edit`}
-              className="text-[#14566B] hover:underline font-medium min-h-[44px] inline-flex items-center"
+              className="text-[#15594B] hover:underline font-medium min-h-[44px] inline-flex items-center"
             >
               تغيير
             </Link>
@@ -1982,15 +2487,15 @@ export function MatterDetailClient({
         <div
           dir="rtl"
           data-testid="matter-migration-verification-card"
-          className="bg-white rounded-[6px] border border-[#D5DFE3] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#172A35]"
+          className="bg-white rounded-[9px] border border-[#E1E5DF] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-[#182E2A]"
         >
           <div className="flex flex-wrap items-center gap-3">
             {matter.paperFileCode && (
               <div className="flex items-center gap-1.5">
-                <span className="font-semibold text-[#4D606A]">كود الملف الورقي:</span>
+                <span className="font-semibold text-[#586B65]">كود الملف الورقي:</span>
                 <bdi
                   dir="ltr"
-                  className="font-mono font-bold text-[#14566B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200"
+                  className="font-mono font-bold text-[#15594B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200"
                 >
                   {matter.paperFileCode}
                 </bdi>
@@ -1998,7 +2503,7 @@ export function MatterDetailClient({
             )}
             {matter.verificationStatus && (
               <div className="flex items-center gap-1.5">
-                <span className="font-semibold text-[#4D606A]">حالة مراجعة البيانات:</span>
+                <span className="font-semibold text-[#586B65]">حالة مراجعة البيانات:</span>
                 <span
                   className={`inline-flex items-center px-2 py-0.5 rounded font-semibold border ${
                     matter.verificationStatus === 'VERIFIED'
@@ -2018,16 +2523,16 @@ export function MatterDetailClient({
             )}
           </div>
           {(matter.verifiedByName || matter.verifiedDate) && (
-            <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+            <div className="flex flex-wrap items-center gap-3 text-[#586B65]">
               {matter.verifiedByName && (
                 <span>
-                  المراجع: <strong className="text-[#172A35]">{matter.verifiedByName}</strong>
+                  المراجع: <strong className="text-[#182E2A]">{matter.verifiedByName}</strong>
                 </span>
               )}
               {matter.verifiedDate && (
                 <span>
                   تاريخ المراجعة:{' '}
-                  <bdi dir="ltr" className="font-mono text-[#172A35]">
+                  <bdi dir="ltr" className="font-mono text-[#182E2A]">
                     {matter.verifiedDate}
                   </bdi>
                 </span>
@@ -2038,185 +2543,570 @@ export function MatterDetailClient({
       )}
 
       {/* 3. Core Meta Summary Card */}
-      <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 shadow-xs grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
+      <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 shadow-xs grid grid-cols-2 sm:grid-cols-4 gap-4 text-xs">
         <div>
-          <span className="block text-[#4D606A] mb-1 font-medium">كود الملف الداخلي:</span>
-          <bdi dir="ltr" className="font-mono text-sm font-bold text-[#14566B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200 inline-block">
+          <span className="block text-[#586B65] mb-1 font-medium">كود الملف الداخلي:</span>
+          <bdi dir="ltr" className="font-mono text-sm font-bold text-[#15594B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200 inline-block">
             {matter.fileCode}
           </bdi>
         </div>
 
         <div>
-          <span className="block text-[#4D606A] mb-1 font-medium">طبيعة العمل:</span>
-          <span className="font-bold text-[#172A35] text-sm">
+          <span className="block text-[#586B65] mb-1 font-medium">طبيعة العمل:</span>
+          <span className="font-bold text-[#182E2A] text-sm">
             {MATTER_KIND_LABELS[matter.kind]}
           </span>
         </div>
 
         <div>
-          <span className="block text-[#4D606A] mb-1 font-medium">دائرة التخصص:</span>
-          <span className="font-bold text-[#172A35] text-sm">
+          <span className="block text-[#586B65] mb-1 font-medium">دائرة التخصص:</span>
+          <span className="font-bold text-[#182E2A] text-sm">
             {matter.practiceAreaName || '—'}
           </span>
         </div>
 
         <div>
-          <span className="block text-[#4D606A] mb-1 font-medium">تاريخ الفتح:</span>
-          <span className="font-bold text-[#172A35] text-sm">
+          <span className="block text-[#586B65] mb-1 font-medium">تاريخ الفتح:</span>
+          <span className="font-bold text-[#182E2A] text-sm">
             {formatCairoDateOnly(matter.openingDate)}
           </span>
         </div>
       </div>
 
-      {/* 4. Navigation Tabs */}
-      <div className="border-b border-[#D5DFE3]">
-        <div className="flex flex-wrap gap-1 sm:gap-2" aria-label="أقسام ملف القضية" role="tablist">
-          <button
-            ref={(el) => {
-              tabRefs.current.parties = el;
-            }}
-            id="matter-tab-parties"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'parties'}
-            aria-controls={activeTab === 'parties' ? 'matter-tabpanel-parties' : undefined}
-            tabIndex={activeTab === 'parties' ? 0 : -1}
-            data-testid="tab-parties"
-            onClick={() => switchMatterTab('parties')}
-            onKeyDown={(e) => handleMatterTabKeyDown(e, 'parties')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
-              activeTab === 'parties'
-                ? 'border-[#14566B] text-[#14566B]'
-                : 'border-transparent text-[#4D606A] hover:text-[#172A35] hover:border-gray-300'
-            }`}
-          >
-            الأطراف والصفات ({parties.length})
-          </button>
-
-          <button
-            ref={(el) => {
-              tabRefs.current.proceedings = el;
-            }}
-            id="matter-tab-proceedings"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'proceedings'}
-            aria-controls={activeTab === 'proceedings' ? 'matter-tabpanel-proceedings' : undefined}
-            tabIndex={activeTab === 'proceedings' ? 0 : -1}
-            data-testid="tab-proceedings"
-            onClick={() => switchMatterTab('proceedings')}
-            onKeyDown={(e) => handleMatterTabKeyDown(e, 'proceedings')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
-              activeTab === 'proceedings'
-                ? 'border-[#14566B] text-[#14566B]'
-                : 'border-transparent text-[#4D606A] hover:text-[#172A35] hover:border-gray-300'
-            }`}
-          >
-            القيود والدعاوى القضائية ({proceedings.length})
-          </button>
-
-          <button
-            ref={(el) => {
-              tabRefs.current.authorizations = el;
-            }}
-            id="matter-tab-authorizations"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'authorizations'}
-            aria-controls={activeTab === 'authorizations' ? 'matter-tabpanel-authorizations' : undefined}
-            tabIndex={activeTab === 'authorizations' ? 0 : -1}
-            data-testid="tab-authorizations"
-            onClick={() => switchMatterTab('authorizations')}
-            onKeyDown={(e) => handleMatterTabKeyDown(e, 'authorizations')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
-              activeTab === 'authorizations'
-                ? 'border-[#14566B] text-[#14566B]'
-                : 'border-transparent text-[#4D606A] hover:text-[#172A35] hover:border-gray-300'
-            }`}
-          >
-            سندات الوكالة والتوكيلات ({authorizations.length})
-          </button>
-
-          <button
-            ref={(el) => {
-              tabRefs.current.tasksDeadlines = el;
-            }}
-            id="matter-tab-tasksDeadlines"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'tasksDeadlines'}
-            aria-controls={activeTab === 'tasksDeadlines' ? 'matter-tabpanel-tasksDeadlines' : undefined}
-            tabIndex={activeTab === 'tasksDeadlines' ? 0 : -1}
-            data-testid="tab-tasks-deadlines"
-            onClick={() => switchMatterTab('tasksDeadlines')}
-            onKeyDown={(e) => handleMatterTabKeyDown(e, 'tasksDeadlines')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
-              activeTab === 'tasksDeadlines'
-                ? 'border-[#14566B] text-[#14566B]'
-                : 'border-transparent text-[#4D606A] hover:text-[#172A35] hover:border-gray-300'
-            }`}
-          >
-            المهام والمواعيد (
-            {tasksError || deadlinesError
-              ? '—'
-              : (initialTasksMeta?.counts.all ?? initialTasks.length) +
-                (initialDeadlinesMeta?.counts.all ?? initialDeadlines.length)}
-            )
-          </button>
-
-          {canReadFinance && (
-            <button
-              ref={(el) => {
-                tabRefs.current.finance = el;
-              }}
-              id="matter-tab-finance"
-              type="button"
-              role="tab"
-              aria-selected={activeTab === 'finance'}
-              aria-controls={activeTab === 'finance' ? 'matter-tabpanel-finance' : undefined}
-              tabIndex={activeTab === 'finance' ? 0 : -1}
-              data-testid="tab-finance"
-              onClick={() => switchMatterTab('finance')}
-              onKeyDown={(e) => handleMatterTabKeyDown(e, 'finance')}
-              className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
-                activeTab === 'finance'
-                  ? 'border-[#14566B] text-[#14566B]'
-                  : 'border-transparent text-[#4D606A] hover:text-[#172A35] hover:border-gray-300'
-              }`}
+      {/* 4. Diwan 2.0 Navigation Tabs (8 tabs, select on <=739px, sliding underline on >=740px) */}
+      <div>
+        <div className="min-[740px]:hidden mb-3">
+          <label className="flex items-center gap-2.5 text-[0.9rem] font-semibold text-[#162E2A]">
+            <span className="shrink-0">أقسام الملف</span>
+            <select
+              ref={mobileTabSelectRef}
+              aria-label="أقسام ملف القضية"
+              data-testid="matter-tab-select"
+              value={activeTab}
+              onChange={(e) => switchMatterTab(e.target.value as MatterDetailTabId)}
+              className="flex-1 min-h-[45px] rounded-[9px] border border-[#B6C7BF] bg-white px-3 text-[#15594B] font-bold"
             >
-              الحسابات
-            </button>
-          )}
+              <option value="overview">نظرة عامة</option>
+              <option value="parties">الأطراف ({parties.length})</option>
+              <option value="proceedings">القيود القضائية ({proceedings.length})</option>
+              <option value="hearings">الجلسات والقرارات ({initialExtras?.hearings.length ?? 0})</option>
+              <option value="authorizations">المستندات والتوكيلات ({(initialDocuments?.length ?? 0) + authorizations.length})</option>
+              <option value="tasksDeadlines">
+                المهام والمواعيد ({tasksError || deadlinesError ? '—' : (initialTasksMeta?.counts.all ?? initialTasks.length) + (initialDeadlinesMeta?.counts.all ?? initialDeadlines.length)})
+              </option>
+              {canReadFinance && <option value="finance">الحسابات</option>}
+              <option value="summary">سجل النشاط</option>
+            </select>
+          </label>
+        </div>
 
-          <button
-            ref={(el) => {
-              tabRefs.current.summary = el;
-            }}
-            id="matter-tab-summary"
-            type="button"
-            role="tab"
-            aria-selected={activeTab === 'summary'}
-            aria-controls={activeTab === 'summary' ? 'matter-tabpanel-summary' : undefined}
-            tabIndex={activeTab === 'summary' ? 0 : -1}
-            data-testid="tab-summary"
-            onClick={() => switchMatterTab('summary')}
-            onKeyDown={(e) => handleMatterTabKeyDown(e, 'summary')}
-            className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 ${
-              activeTab === 'summary'
-                ? 'border-[#14566B] text-[#14566B]'
-                : 'border-transparent text-[#4D606A] hover:text-[#172A35] hover:border-gray-300'
-            }`}
-          >
-            الملخص والملاحظات
-          </button>
+        <div className="hidden min-[740px]:block border-b border-[#D6DFD8]">
+          <div className="flex items-center gap-1 min-[1031px]:gap-2 overflow-x-auto" aria-label="أقسام ملف القضية" role="tablist">
+            {(
+              [
+                { id: 'overview', domId: 'matter-tab-overview', testId: 'tab-overview', label: 'نظرة عامة' },
+                { id: 'parties', domId: 'matter-tab-parties', testId: 'tab-parties', label: `الأطراف (${parties.length})` },
+                { id: 'proceedings', domId: 'matter-tab-proceedings', testId: 'tab-proceedings', label: `القيود القضائية (${proceedings.length})` },
+                { id: 'hearings', domId: 'matter-tab-hearings', testId: 'tab-hearings', label: `الجلسات والقرارات (${initialExtras?.hearings.length ?? 0})` },
+                {
+                  id: 'authorizations',
+                  domId: 'matter-tab-authorizations',
+                  testId: 'tab-authorizations',
+                  label: `المستندات والتوكيلات (${(initialDocuments?.length ?? 0) + authorizations.length})`,
+                },
+                {
+                  id: 'tasksDeadlines',
+                  domId: 'matter-tab-tasksDeadlines',
+                  testId: 'tab-tasks-deadlines',
+                  label: `المهام والمواعيد (${
+                    tasksError || deadlinesError
+                      ? '—'
+                      : (initialTasksMeta?.counts.all ?? initialTasks.length) +
+                        (initialDeadlinesMeta?.counts.all ?? initialDeadlines.length)
+                  })`,
+                },
+                ...(canReadFinance
+                  ? [{ id: 'finance' as const, domId: 'matter-tab-finance', testId: 'tab-finance', label: 'الحسابات' }]
+                  : []),
+                { id: 'summary', domId: 'matter-tab-summary', testId: 'tab-summary', label: 'سجل النشاط' },
+              ] as const
+            ).map((tab) => {
+              const isSelected = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  ref={(el) => {
+                    tabRefs.current[tab.id] = el;
+                  }}
+                  id={tab.domId}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  aria-controls={isSelected ? `matter-tabpanel-${tab.id}` : undefined}
+                  tabIndex={isSelected ? 0 : -1}
+                  data-testid={tab.testId}
+                  onClick={() => switchMatterTab(tab.id)}
+                  onKeyDown={(e) => handleMatterTabKeyDown(e, tab.id)}
+                  className={`relative flex-none whitespace-nowrap py-2.5 px-2.5 text-[0.88rem] min-h-[44px] diwan-pressable focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-1 ${
+                    isSelected
+                      ? 'text-[#15594B] font-bold'
+                      : 'text-[#586E68] hover:text-[#15594B] font-medium'
+                  }`}
+                >
+                  {tab.label}
+                  {isSelected && (
+                    <span
+                      ref={tabUnderlineRef}
+                      aria-hidden="true"
+                      className="absolute bottom-0 inset-x-0 h-[3px] rounded-[2px] bg-[#15594B]"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
+
+      {contextualReturnNotice && (
+        <div
+          ref={contextualReturnNoticeRef}
+          role="status"
+          data-testid="matter-contextual-return-status"
+          tabIndex={-1}
+          className="rounded-[12px] border border-[#15594B]/30 bg-[#EDF5F1] text-[#145C4A] px-4 py-2.5 text-sm font-semibold flex items-center justify-between gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2 focus:ring-2 focus:ring-[#B67A21] focus:ring-offset-2"
+        >
+          <span>{contextualReturnNotice.message}</span>
+          <button
+            type="button"
+            onClick={() => setContextualReturnNotice(null)}
+            aria-label="إغلاق الإشعار"
+            className="min-h-[44px] min-w-[44px] px-3 rounded-[8px] hover:bg-[#D5EBDF] text-xs font-bold shrink-0"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
+
+      {/* Tab 0: Overview (Diwan 2.0 Default 2-column Layout) */}
+      {activeTab === 'overview' && (() => {
+        const allHearings = initialExtras?.hearings ?? [];
+        const upcomingHearing = allHearings.find((h) => h.status === 'SCHEDULED') ?? null;
+        const lastDecisionHearing = allHearings.find((h) => Boolean(h.latestResultSummary)) ?? null;
+        const openDeadlines = initialDeadlines.filter(
+          (d) => d.status === 'DRAFT' || d.status === 'CONFIRMED'
+        );
+        const latestDocs = (initialDocuments ?? []).slice(0, 3);
+        const latestActivity = (initialExtras?.activity ?? []).slice(0, 3);
+        const financeLines = initialFinanceSummary
+          ? [
+              { label: 'الأتعاب المتفق عليها', value: formatEgpPiastres(initialFinanceSummary.feesChargedPiastres) },
+              { label: 'المحصّل من الأتعاب', value: formatEgpPiastres(initialFinanceSummary.feesCollectedPiastres) },
+              { label: 'الأتعاب المتبقية', value: formatEgpPiastres(initialFinanceSummary.feesDuePiastres) },
+              { label: 'مصروفات القضايا المستردة', value: formatEgpPiastres(initialFinanceSummary.expensesDuePiastres) },
+              { label: 'أمانات الموكلين المتاحة', value: formatEgpPiastres(initialFinanceSummary.advanceAvailablePiastres) },
+            ]
+          : [];
+
+        return (
+          <div
+            id="matter-tabpanel-overview"
+            role="tabpanel"
+            aria-labelledby="matter-tab-overview"
+            data-testid="matter-overview-panel"
+            className="grid grid-cols-1 min-[740px]:grid-cols-[minmax(0,1.45fr)_minmax(290px,1fr)] min-[1031px]:grid-cols-[minmax(0,1.94fr)_minmax(315px,1fr)] gap-4 min-[1031px]:gap-5 items-start diwan-appear"
+          >
+            <div className="space-y-[18px] min-w-0">
+              {/* Case Summary Panel */}
+              <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-3">
+                <div className="min-h-[54px] flex items-center justify-between border-b border-[#E9EDE7]">
+                  <h2 className="text-[1.08rem] font-bold text-[#162E2A]">ملخص القضية</h2>
+                </div>
+                <div className="divide-y divide-[#E8EDE8] text-[0.92rem]">
+                  <div className="flex items-center justify-between gap-3 py-3">
+                    <span className="text-[#586E68] inline-flex items-center gap-1.5">
+                      <IconBox className="w-4 h-4 text-[#15594B]" />
+                      <span>مكان الحفظ الورقي</span>
+                    </span>
+                    <strong className="text-[#162E2A]">{matter.paperLocationName || 'غير محدد'}</strong>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 py-3">
+                    <span className="text-[#586E68]">الموكل</span>
+                    <strong className="text-[#162E2A] text-end">{clients.map((c) => c.partyName).join('، ') || 'غير مرتبط'}</strong>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 py-3">
+                    <span className="text-[#586E68]">الخصم</span>
+                    <strong className="text-[#162E2A] text-end">{opponents.map((o) => o.partyName).join('، ') || 'غير مسجّل'}</strong>
+                  </div>
+                  <div className="flex items-start justify-between gap-3 py-3">
+                    <span className="text-[#586E68] shrink-0">آخر قرار مسجّل</span>
+                    <strong className="text-[#162E2A] text-end [overflow-wrap:anywhere]">
+                      {lastDecisionHearing?.latestResultSummary || 'لا يوجد قرار مسجّل بعد'}
+                    </strong>
+                  </div>
+                  {upcomingHearing?.purpose && (
+                    <div className="flex items-start justify-between gap-3 py-3">
+                      <span className="text-[#586E68] shrink-0">المطلوب القادم</span>
+                      <strong className="text-[#895613] text-end [overflow-wrap:anywhere]">
+                        {upcomingHearing.purpose}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Next Upcoming Hearing */}
+              <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-4">
+                <div className="min-h-[54px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+                  <h2 className="text-[1.08rem] font-bold text-[#162E2A] flex items-center gap-2">
+                    <IconGavel className="w-[18px] h-[18px] text-[#15594B]" />
+                    <span>الجلسة القادمة</span>
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => switchMatterTab('hearings')}
+                    className="inline-flex items-center gap-1 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
+                  >
+                    <span>كل الجلسات</span>
+                    <IconChevronLeft className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {extrasError ? (
+                  <p className="py-5 text-sm text-[#A83828]">{extrasError}</p>
+                ) : !upcomingHearing ? (
+                  <p className="py-5 text-sm text-[#586E68]">لا توجد جلسة مجدولة قادمة لهذا الملف حالياً.</p>
+                ) : (
+                  <div className="pt-3.5 space-y-3">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`text-[0.84rem] font-bold px-2.5 py-1 rounded-[8px] ${upcomingHearing.hearingTime ? 'bg-[#E9F3ED] text-[#15594B]' : 'bg-[#FFF1DA] text-[#895613]'}`}>
+                        {upcomingHearing.hearingTime ? renderArabicTimeLabel(upcomingHearing.timeLabel) : 'بدون ساعة'}
+                      </span>
+                      <span className="text-[0.9rem] font-semibold text-[#162E2A]">
+                        {formatCairoDateArabic(upcomingHearing.hearingDate)}
+                      </span>
+                      <span className="text-xs px-2 py-0.5 rounded-[7px] bg-[#EFF2EF] text-[#586E68]">
+                        {PROCEEDING_INSTANCE_LABELS[upcomingHearing.instance]}
+                      </span>
+                    </div>
+                    <div className="text-[0.9rem] text-[#586E68]">
+                      <strong className="text-[#162E2A]">{upcomingHearing.courtName}</strong>
+                      {upcomingHearing.circuit ? ` • ${upcomingHearing.circuit}` : ''} —{' '}
+                      <bdi dir="ltr" className="font-mono">{upcomingHearing.proceedingLabel}</bdi>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <Link
+                        href={`/hearings/${upcomingHearing.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}`)}`}
+                        className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-sm font-bold diwan-pressable"
+                      >
+                        <IconGavel className="w-4 h-4" />
+                        <span>تسجيل النتيجة</span>
+                      </Link>
+                      <button
+                        type="button"
+                        onClick={() => switchMatterTab('hearings')}
+                        className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-[10px] border border-[#D7E0D9] bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-sm font-semibold diwan-pressable"
+                      >
+                        <span>تفاصيل الجلسات</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Latest Linked Documents */}
+              <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-3">
+                <div className="min-h-[54px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+                  <h2 className="text-[1.08rem] font-bold text-[#162E2A] flex items-center gap-2">
+                    <IconDocument className="w-[18px] h-[18px] text-[#15594B]" />
+                    <span>آخر المستندات</span>
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => switchMatterTab('authorizations')}
+                    className="inline-flex items-center gap-1 text-[0.86rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
+                  >
+                    <span>كل المستندات والتوكيلات</span>
+                    <IconChevronLeft className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {!canReadDocuments ? (
+                  <p className="py-5 text-sm text-[#586E68]">ليس لديك صلاحية استعراض المستندات.</p>
+                ) : documentsError ? (
+                  <p className="py-5 text-sm text-[#A83828]">{documentsError}</p>
+                ) : latestDocs.length === 0 ? (
+                  <p className="py-5 text-sm text-[#586E68]">لا توجد مستندات مرتبطة بهذا الملف بعد.</p>
+                ) : (
+                  <div className="divide-y divide-[#E8EDE8]">
+                    {latestDocs.map((doc) => (
+                      <Link
+                        key={doc.id}
+                        href={`/documents/${doc.id}`}
+                        className="flex items-center justify-between gap-3 py-3 hover:bg-[#F5F9F6] -mx-2 px-2 rounded-[8px]"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[0.92rem] font-semibold text-[#162E2A] truncate">{doc.title}</div>
+                          <div className="text-[0.8rem] text-[#586E68]">{doc.scanStatusLabel}</div>
+                        </div>
+                        <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
+                      </Link>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+
+            <div className="space-y-[18px] min-w-0">
+              {/* Legal Deadlines Summary */}
+              <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-3">
+                <div className="min-h-[54px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+                  <h2 className="text-[1.08rem] font-bold text-[#162E2A] flex items-center gap-2">
+                    <IconDeadline className="w-[18px] h-[18px] text-[#895613]" />
+                    <span>المواعيد القانونية</span>
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => switchMatterTab('tasksDeadlines')}
+                    className="text-[0.84rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
+                  >
+                    + إضافة
+                  </button>
+                </div>
+
+                {deadlinesError ? (
+                  <p className="py-5 text-sm text-[#A83828]">{deadlinesError}</p>
+                ) : openDeadlines.length === 0 ? (
+                  <p className="py-5 text-sm text-[#586E68]">لا توجد مواعيد قانونية مفتوحة حالياً.</p>
+                ) : (
+                  <div className="divide-y divide-[#E8EDE8]">
+                    {openDeadlines.slice(0, 4).map((d) => (
+                      <div key={d.id} className="py-3 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-[0.9rem] font-semibold text-[#162E2A] [overflow-wrap:anywhere]">{d.title}</span>
+                          <span className={`text-[0.76rem] px-2 py-0.5 rounded-[7px] shrink-0 ${d.status === 'DRAFT' ? 'bg-[#FFF1DA] text-[#895613]' : d.isOverdue ? 'bg-[#FCECE8] text-[#A83828]' : 'bg-[#E9F3ED] text-[#15594B]'}`}>
+                            {d.status === 'DRAFT' ? 'مسودة' : d.isOverdue ? 'متأخر' : 'مؤكد'}
+                          </span>
+                        </div>
+                        {d.dueDate && (
+                          <div className="text-[0.8rem] text-[#586E68]">{formatCairoDateArabic(d.dueDate)}</div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+
+              {/* Matter Finance Summary (5 strictly separate buckets) */}
+              {canReadFinance && (
+                <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-3">
+                  <div className="min-h-[54px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+                    <h2 className="text-[1.08rem] font-bold text-[#162E2A] flex items-center gap-2">
+                      <IconWallet className="w-[18px] h-[18px] text-[#15594B]" />
+                      <span>الحساب</span>
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => switchMatterTab('finance')}
+                      className="inline-flex items-center gap-1 text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
+                    >
+                      <span>التفاصيل</span>
+                      <IconChevronLeft className="w-4 h-4" />
+                    </button>
+                  </div>
+                  {financeError ? (
+                    <p className="py-5 text-sm text-[#A83828]">{financeError}</p>
+                  ) : financeLines.length === 0 ? (
+                    <p className="py-5 text-sm text-[#586E68]">لا توجد بيانات مالية مسجّلة لهذا الملف بعد.</p>
+                  ) : (
+                    <div className="divide-y divide-[#E8EDE8]">
+                      {financeLines.map((line) => (
+                        <div key={line.label} className="flex items-center justify-between gap-2 py-2.5 text-[0.89rem]">
+                          <span className="text-[#586E68]">{line.label}</span>
+                          <strong className="font-bold text-[#162E2A] tabular-nums" dir="auto">
+                            {privacyMode ? (
+                              <span data-privacy-masked="true">
+                                <span className="sr-only">المبلغ مخفي</span>
+                                <span aria-hidden="true">{maskMoneyDisplay('')}</span>
+                              </span>
+                            ) : (
+                              line.value
+                            )}
+                          </strong>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              )}
+
+              {/* Activity Snapshot */}
+              <section className="bg-white border border-[#DFE6DF] rounded-[16px] px-5 pt-1.5 pb-3">
+                <div className="min-h-[54px] flex items-center justify-between gap-2 border-b border-[#E9EDE7]">
+                  <h2 className="text-[1.08rem] font-bold text-[#162E2A]">سجل النشاط</h2>
+                  <button
+                    type="button"
+                    onClick={() => switchMatterTab('summary')}
+                    className="inline-flex items-center gap-1 text-[0.85rem] font-semibold text-[#15594B] hover:underline min-h-[44px] min-w-[44px]"
+                  >
+                    <span>الكل</span>
+                    <IconChevronLeft className="w-4 h-4" />
+                  </button>
+                </div>
+                {latestActivity.length === 0 ? (
+                  <p className="py-5 text-sm text-[#586E68]">لا توجد نشاطات حديثة مسجّلة.</p>
+                ) : (
+                  <div className="divide-y divide-[#E8EDE8]">
+                    {latestActivity.map((act) => (
+                      <div key={act.id} className="py-2.5">
+                        <div className="text-[0.88rem] font-medium text-[#162E2A]">{act.label}</div>
+                        <div className="text-[0.78rem] text-[#586E68]">
+                          {act.actorName ? `${act.actorName} • ` : ''}
+                          {formatCairoInstantArabic(act.createdAtIso)}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Tab: Hearings & Decisions */}
+      {activeTab === 'hearings' && (
+        <div
+          id="matter-tabpanel-hearings"
+          role="tabpanel"
+          aria-labelledby="matter-tab-hearings"
+          data-testid="matter-hearings-panel"
+          className="space-y-4 diwan-appear"
+        >
+          <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-5 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-[1.08rem] font-bold text-[#162E2A]">الجلسات والقرارات</h2>
+              <p className="text-[0.84rem] text-[#586E68]">
+                معروضة وفق كل درجة تقاضٍ وقيد قضائي مستقل بدون دمج السجلات.
+              </p>
+            </div>
+            {!isMatterArchived && (
+              <button
+                ref={scheduleHearingTriggerRef}
+                type="button"
+                data-testid="matter-schedule-hearing-button"
+                onClick={openScheduleHearingFlow}
+                className="inline-flex items-center gap-1.5 min-h-[44px] px-4 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold diwan-pressable"
+              >
+                <IconCalendar className="w-4 h-4" />
+                <span>جدولة جلسة</span>
+              </button>
+            )}
+          </div>
+
+          {shortcutAlertMessage && (
+            <div
+              role="alert"
+              data-testid="matter-hearing-shortcut-alert"
+              className="p-4 rounded-[12px] bg-[#FFF1DA] border border-[#EFCE89] text-[#895613] text-sm font-medium flex flex-wrap items-center justify-between gap-2"
+            >
+              <span>{shortcutAlertMessage}</span>
+              <div className="flex flex-wrap items-center gap-2">
+                {activeProceedings.length === 0 && !isMatterArchived && (
+                  <button
+                    type="button"
+                    onClick={() => switchMatterTab('proceedings')}
+                    className="px-3 py-1.5 rounded-[8px] bg-[#15594B] text-white text-xs font-bold min-h-[44px]"
+                  >
+                    عرض القيود القضائية
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShortcutAlertMessage(null)}
+                  className="px-3 py-1.5 rounded-[8px] bg-white border border-[#EFCE89] text-[#895613] text-xs font-bold min-h-[44px]"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+          )}
+
+          {extrasError ? (
+            <div role="alert" className="p-4 rounded-[12px] bg-[#FCECE8] text-[#A83828] text-sm font-medium">
+              {extrasError}
+            </div>
+          ) : !initialExtras || initialExtras.hearings.length === 0 ? (
+            <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-8 text-center text-sm text-[#586E68]">
+              لا توجد جلسات مسجّلة لهذا الملف حتى الآن.
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {initialExtras.hearings.map((h) => (
+                <article
+                  key={h.id}
+                  data-testid={`matter-hearing-card-${h.id}`}
+                  className="bg-white border border-[#DFE6DF] rounded-[16px] p-4 sm:p-5 space-y-2.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className={`text-xs font-bold px-2.5 py-1 rounded-[8px] ${h.hearingTime ? 'bg-[#E9F3ED] text-[#15594B]' : 'bg-[#FFF1DA] text-[#895613]'}`}>
+                        {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : 'بدون ساعة'}
+                      </span>
+                      <span className="text-sm font-bold text-[#162E2A]">
+                        {formatCairoDateArabic(h.hearingDate)}
+                      </span>
+                      <span className={`text-xs font-semibold px-2 py-0.5 rounded-[7px] ${HEARING_STATUS_CLASSES[h.status]}`}>
+                        {HEARING_STATUS_LABELS[h.status]}
+                      </span>
+                      <span className="text-xs px-2 py-0.5 rounded-[7px] bg-[#EFF2EF] text-[#586E68]">
+                        {PROCEEDING_INSTANCE_LABELS[h.instance]}
+                      </span>
+                    </div>
+                    <bdi dir="ltr" className="text-xs font-mono font-semibold text-[#15594B]">
+                      {h.proceedingLabel}
+                    </bdi>
+                  </div>
+
+                  <div className="text-[0.88rem] text-[#586E68]">
+                    {h.courtName}{h.circuit ? ` • ${h.circuit}` : ''}
+                    {h.purpose ? ` • المطلوب: ${h.purpose}` : ''}
+                  </div>
+
+                  {h.latestResultSummary && (
+                    <div className="text-[0.88rem] bg-[#F5F6F2] border border-[#DFE6DF] rounded-[10px] px-3 py-2 text-[#162E2A]">
+                      <strong className="text-[#586E68]">القرار:</strong> {h.latestResultSummary}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Link
+                      href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}?tab=hearings`)}`}
+                      className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] bg-[#E9F3ED] hover:bg-[#D5EBDF] text-[#145C4A] text-xs font-bold diwan-pressable"
+                    >
+                      <IconGavel className="w-3.5 h-3.5" />
+                      <span>تسجيل / تحديث النتيجة</span>
+                    </Link>
+                    <Link
+                      href={`/matters/${matter.id}/proceedings/${h.proceedingId}/hearings/${h.id}`}
+                      className="inline-flex items-center gap-1.5 min-h-[44px] min-w-[44px] px-3 rounded-[9px] border border-[#DFE6DF] bg-white hover:bg-[#F5F9F6] text-[#162E2A] text-xs font-semibold diwan-pressable"
+                    >
+                      <IconFolder className="w-3.5 h-3.5 text-[#15594B]" />
+                      <span>تفاصيل الجلسة</span>
+                    </Link>
+                  </div>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Tab 1: Parties Section */}
       {activeTab === 'parties' && (
         <div id="matter-tabpanel-parties" role="tabpanel" aria-labelledby="matter-tab-parties" className="space-y-6">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-[#172A35]">
+            <h2 className="text-base font-bold text-[#182E2A]">
               أطراف الملف (الموكلون والخصوم)
             </h2>
             {!isMatterArchived && canWriteClientData && (
@@ -2225,7 +3115,7 @@ export function MatterDetailClient({
                 data-testid="open-add-party-modal"
                 onClick={handleOpenPartyModal}
                 disabled={isAssocSubmitting || !!pendingAssocOp}
-                className={`px-3.5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] min-h-[44px] flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] min-h-[44px] flex items-center gap-1.5 transition-colors ${
                   isAssocSubmitting || !!pendingAssocOp ? 'opacity-50 cursor-not-allowed' : ''
                 }`}
               >
@@ -2239,16 +3129,16 @@ export function MatterDetailClient({
           {showAddPartyModal && (
             <div
               data-testid="add-party-panel"
-              className="bg-white rounded-[6px] border-2 border-[#14566B] p-5 shadow-md space-y-4"
+              className="bg-white rounded-[9px] border-2 border-[#15594B] p-5 shadow-md space-y-4"
             >
-              <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <h3 className="text-sm font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+                <h3 className="text-sm font-bold text-[#182E2A]">
                   ربط طرف من دليل الأطراف بهذا الملف
                 </h3>
                 <button
                   type="button"
                   onClick={closePartyModal}
-                  className="text-xs text-[#4D606A] hover:text-[#172A35] px-2 py-1 min-h-[44px] flex items-center"
+                  className="text-xs text-[#586B65] hover:text-[#182E2A] px-2 py-1 min-h-[44px] flex items-center"
                 >
                   <span aria-hidden="true">✕</span> إغلاق
                 </button>
@@ -2258,7 +3148,7 @@ export function MatterDetailClient({
                 <div
                   role="alert"
                   data-testid="party-action-error"
-                  className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs flex items-center justify-between"
+                  className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-xs flex items-center justify-between"
                 >
                   <span>{partyActionError}</span>
                   <button
@@ -2275,7 +3165,7 @@ export function MatterDetailClient({
               <form onSubmit={handleLinkParty} noValidate className="space-y-4 text-xs">
                 {/* Search / Select Party */}
                 <div className="space-y-1">
-                  <label htmlFor="link-party-search-input" className="block font-bold text-[#172A35]">
+                  <label htmlFor="link-party-search-input" className="block font-bold text-[#182E2A]">
                     اختر الطرف من دليل الأطراف <span className="text-red-600">*</span>
                   </label>
                   <input
@@ -2286,21 +3176,21 @@ export function MatterDetailClient({
                     onChange={(e) => handleSearchParties(e.target.value)}
                     placeholder="اكتب اسم الطرف للبحث..."
                     data-testid="party-search-input"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:bg-[#F4F6F7] disabled:opacity-70"
+                    className="w-full px-3 py-2 text-sm border border-[#E1E5DF] rounded-[9px] min-h-[44px] disabled:bg-[#F7F8F5] disabled:opacity-70"
                   />
 
                   {isSearchingParty && (
-                    <p className="text-xs text-[#4D606A] italic pt-1">جارٍ البحث في دليل الأطراف...</p>
+                    <p className="text-xs text-[#586B65] italic pt-1">جارٍ البحث في دليل الأطراف...</p>
                   )}
                   {partySearchError && (
                     <p className="text-xs text-red-600 font-medium pt-1">{partySearchError}</p>
                   )}
                   {!isSearchingParty && !partySearchError && partySearchQuery.trim() && searchedParties.length === 0 && !selectedPartyId && (
-                    <p className="text-xs text-[#4D606A] italic pt-1">لم يتم العثور على أطراف مطابقة.</p>
+                    <p className="text-xs text-[#586B65] italic pt-1">لم يتم العثور على أطراف مطابقة.</p>
                   )}
 
                   {searchedParties.length > 0 && (
-                    <div className="max-h-36 overflow-y-auto border border-[#D5DFE3] rounded-[6px] divide-y divide-[#E8EEF1] mt-1 bg-white">
+                    <div className="max-h-36 overflow-y-auto border border-[#E1E5DF] rounded-[9px] divide-y divide-[#E8F2ED] mt-1 bg-white">
                       {searchedParties.map((p) => (
                         <button
                           key={p.id}
@@ -2314,8 +3204,8 @@ export function MatterDetailClient({
                             setPartySearchQuery(p.name);
                             setSearchedParties([]);
                           }}
-                          className={`w-full text-right p-2 hover:bg-[#F4F6F7] text-xs font-medium min-h-[44px] ${
-                            selectedPartyId === p.id ? 'bg-[#E8EEF1] font-bold text-[#14566B]' : ''
+                          className={`w-full text-right p-2 hover:bg-[#F7F8F5] text-xs font-medium min-h-[44px] ${
+                            selectedPartyId === p.id ? 'bg-[#E8F2ED] font-bold text-[#15594B]' : ''
                           }`}
                         >
                           {p.name}
@@ -2328,7 +3218,7 @@ export function MatterDetailClient({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   {/* Role */}
                   <div className="space-y-1">
-                    <label htmlFor="link-party-role-select" className="block font-bold text-[#172A35]">
+                    <label htmlFor="link-party-role-select" className="block font-bold text-[#182E2A]">
                       صفة الطرف في هذا الملف <span className="text-red-600">*</span>
                     </label>
                     <select
@@ -2343,7 +3233,7 @@ export function MatterDetailClient({
                         }
                       }}
                       data-testid="party-role-select"
-                      className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:bg-[#F4F6F7] disabled:opacity-70"
+                      className="w-full px-3 py-2 text-sm border border-[#E1E5DF] rounded-[9px] min-h-[44px] disabled:bg-[#F7F8F5] disabled:opacity-70"
                     >
                       <option value="CLIENT">{MATTER_PARTY_ROLE_LABELS.CLIENT}</option>
                       <option value="OPPONENT">{MATTER_PARTY_ROLE_LABELS.OPPONENT}</option>
@@ -2361,9 +3251,9 @@ export function MatterDetailClient({
                           disabled={isSubmittingParty || Boolean(pendingAssocOp)}
                           onChange={(e) => setIsPrimaryContact(e.target.checked)}
                           data-testid="primary-contact-checkbox"
-                          className="w-4 h-4 text-[#14566B] rounded border-[#D5DFE3] disabled:opacity-50"
+                          className="w-4 h-4 text-[#15594B] rounded border-[#E1E5DF] disabled:opacity-50"
                         />
-                        <span className="font-bold text-[#172A35]">
+                        <span className="font-bold text-[#182E2A]">
                           تعيين كجهة اتصال أساسية لهذا الملف <span aria-hidden="true">⭐</span>
                         </span>
                       </label>
@@ -2373,7 +3263,7 @@ export function MatterDetailClient({
 
                 {/* Notes */}
                 <div className="space-y-1">
-                  <label htmlFor="link-party-notes-input" className="block font-bold text-[#172A35]">
+                  <label htmlFor="link-party-notes-input" className="block font-bold text-[#182E2A]">
                     ملاحظات الطرف بالملف (اختياري)
                   </label>
                   <input
@@ -2383,7 +3273,7 @@ export function MatterDetailClient({
                     disabled={isSubmittingParty || Boolean(pendingAssocOp)}
                     onChange={(e) => setPartyNotes(e.target.value)}
                     placeholder="مثال: يتابع الملف بالنيابة عن باقي الورثة"
-                    className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:bg-[#F4F6F7] disabled:opacity-70"
+                    className="w-full px-3 py-2 text-sm border border-[#E1E5DF] rounded-[9px] min-h-[44px] disabled:bg-[#F7F8F5] disabled:opacity-70"
                   />
                 </div>
 
@@ -2391,7 +3281,7 @@ export function MatterDetailClient({
                   <button
                     type="button"
                     onClick={closePartyModal}
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px]"
+                    className="px-4 py-2 bg-[#F7F8F5] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px]"
                   >
                     إلغاء
                   </button>
@@ -2399,7 +3289,7 @@ export function MatterDetailClient({
                     type="submit"
                     disabled={isSubmittingParty || !selectedPartyId}
                     data-testid="submit-link-party"
-                    className="px-5 py-2 bg-[#14566B] text-white font-bold rounded-[6px] disabled:opacity-50 min-h-[44px]"
+                    className="px-5 py-2 bg-[#15594B] text-white font-bold rounded-[9px] disabled:opacity-50 min-h-[44px]"
                   >
                     {isSubmittingParty ? 'جارٍ الربط...' : 'ربط الطرف'}
                   </button>
@@ -2410,7 +3300,7 @@ export function MatterDetailClient({
 
           {/* Clients Section */}
           <div className="space-y-3">
-            <h3 className="text-sm font-bold text-emerald-900 bg-emerald-50/70 p-2.5 rounded-[6px] border border-emerald-200 flex items-center justify-between">
+            <h3 className="text-sm font-bold text-emerald-900 bg-emerald-50/70 p-2.5 rounded-[9px] border border-emerald-200 flex items-center justify-between">
               <span>الموكلون وأصحاب الشأن ({clients.length})</span>
               <span className="text-[11px] text-emerald-700 font-normal">
                 {matter.status === 'ACTIVE' ? 'الملف نشط ويتطلب موكلاً واحداً على الأقل دائماً' : MATTER_STATUS_LABELS[matter.status]}
@@ -2418,7 +3308,7 @@ export function MatterDetailClient({
             </h3>
 
             {clients.length === 0 ? (
-              <p className="text-xs text-[#4D606A] italic p-4 bg-white rounded border border-[#D5DFE3]">
+              <p className="text-xs text-[#586B65] italic p-4 bg-white rounded border border-[#E1E5DF]">
                 لا يوجد موكلون مرتبطون بهذا الملف. (مسموح به كمسودة فقط).
               </p>
             ) : (
@@ -2427,13 +3317,13 @@ export function MatterDetailClient({
                   <div
                     key={c.id}
                     data-testid={`client-card-${c.id}`}
-                    className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-2 relative"
+                    className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-2 relative"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
                         <Link
                           href={`/parties/${c.partyId}`}
-                          className="font-bold text-sm text-[#14566B] hover:underline"
+                          className="font-bold text-sm text-[#15594B] hover:underline"
                         >
                           {c.partyName}
                         </Link>
@@ -2457,7 +3347,7 @@ export function MatterDetailClient({
                             disabled={isAssocSubmitting || !!pendingAssocOp}
                             title={c.isPrimaryContact ? `إلغاء تعيين ${c.partyName} كجهة اتصال أساسية` : `تعيين ${c.partyName} كجهة اتصال أساسية`}
                             aria-label={c.isPrimaryContact ? `إلغاء تعيين ${c.partyName} كجهة اتصال أساسية` : `تعيين ${c.partyName} كجهة اتصال أساسية`}
-                            className={`text-xs text-[#4D606A] hover:text-amber-700 p-1 rounded min-h-[44px] min-w-[44px] inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] ${
+                            className={`text-xs text-[#586B65] hover:text-amber-700 p-1 rounded min-h-[44px] min-w-[44px] inline-flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] ${
                               isAssocSubmitting || !!pendingAssocOp ? 'opacity-50 cursor-not-allowed' : ''
                             }`}
                           >
@@ -2481,7 +3371,7 @@ export function MatterDetailClient({
                     </div>
 
                     {c.notes && (
-                      <p className="text-xs text-[#4D606A] leading-relaxed pt-1 border-t border-[#E8EEF1]">
+                      <p className="text-xs text-[#586B65] leading-relaxed pt-1 border-t border-[#E8F2ED]">
                         {c.notes}
                       </p>
                     )}
@@ -2493,12 +3383,12 @@ export function MatterDetailClient({
 
           {/* Opponents Section */}
           <div className="space-y-3 pt-2">
-            <h3 className="text-sm font-bold text-rose-900 bg-rose-50/70 p-2.5 rounded-[6px] border border-rose-200">
+            <h3 className="text-sm font-bold text-rose-900 bg-rose-50/70 p-2.5 rounded-[9px] border border-rose-200">
               الخصوم في النزاع ({opponents.length})
             </h3>
 
             {opponents.length === 0 ? (
-              <p className="text-xs text-[#4D606A] italic p-4 bg-white rounded border border-[#D5DFE3]">
+              <p className="text-xs text-[#586B65] italic p-4 bg-white rounded border border-[#E1E5DF]">
                 لم يتم تسجيل خصوم في هذا الملف حتى الآن.
               </p>
             ) : (
@@ -2507,12 +3397,12 @@ export function MatterDetailClient({
                   <div
                     key={op.id}
                     data-testid={`opponent-card-${op.id}`}
-                    className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-2"
+                    className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-2"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <Link
                         href={`/parties/${op.partyId}`}
-                        className="font-bold text-sm text-[#172A35] hover:text-[#14566B] hover:underline"
+                        className="font-bold text-sm text-[#182E2A] hover:text-[#15594B] hover:underline"
                       >
                         {op.partyName}
                       </Link>
@@ -2533,7 +3423,7 @@ export function MatterDetailClient({
                       )}
                     </div>
                     {op.notes && (
-                      <p className="text-xs text-[#4D606A] leading-relaxed pt-1 border-t border-[#E8EEF1]">
+                      <p className="text-xs text-[#586B65] leading-relaxed pt-1 border-t border-[#E8F2ED]">
                         {op.notes}
                       </p>
                     )}
@@ -2546,19 +3436,19 @@ export function MatterDetailClient({
           {/* Other Parties */}
           {otherParties.length > 0 && (
             <div className="space-y-3 pt-2">
-              <h3 className="text-sm font-bold text-slate-800 bg-slate-50 p-2.5 rounded-[6px] border border-slate-200">
+              <h3 className="text-sm font-bold text-slate-800 bg-slate-50 p-2.5 rounded-[9px] border border-slate-200">
                 أطراف أخرى ({otherParties.length})
               </h3>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {otherParties.map((oth) => (
                   <div
                     key={oth.id}
-                    className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-1"
+                    className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-1"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <Link
                         href={`/parties/${oth.partyId}`}
-                        className="font-bold text-sm text-[#172A35] hover:text-[#14566B] hover:underline"
+                        className="font-bold text-sm text-[#182E2A] hover:text-[#15594B] hover:underline"
                       >
                         {oth.partyName}
                       </Link>
@@ -2578,7 +3468,7 @@ export function MatterDetailClient({
                       )}
                     </div>
                     {oth.notes && (
-                      <p className="text-xs text-[#4D606A] [overflow-wrap:anywhere]">{oth.notes}</p>
+                      <p className="text-xs text-[#586B65] [overflow-wrap:anywhere]">{oth.notes}</p>
                     )}
                   </div>
                 ))}
@@ -2592,14 +3482,14 @@ export function MatterDetailClient({
       {activeTab === 'proceedings' && (
         <div id="matter-tabpanel-proceedings" role="tabpanel" aria-labelledby="matter-tab-proceedings" className="space-y-6">
           <div className="flex items-center justify-between">
-            <h2 className="text-base font-bold text-[#172A35]">
+            <h2 className="text-base font-bold text-[#182E2A]">
               القيود والدعاوى القضائية المسجلة
             </h2>
             {!isMatterArchived && canWriteClientData && (
               <Link
                 href={`/matters/${matter.id}/proceedings/new`}
                 data-testid="add-proceeding-tab-button"
-                className="px-3.5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] min-h-[44px] flex items-center gap-1.5 transition-colors"
+                className="px-3.5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] min-h-[44px] flex items-center gap-1.5 transition-colors"
               >
                 <span>+ تسجيل قيد قضائي جديد</span>
               </Link>
@@ -2609,17 +3499,17 @@ export function MatterDetailClient({
           {proceedings.length === 0 ? (
             <div
               data-testid="empty-proceedings-container"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] p-8 text-center space-y-3 shadow-xs"
+              className="bg-white rounded-[9px] border border-[#E1E5DF] p-8 text-center space-y-3 shadow-xs"
             >
-              <h3 className="text-base font-bold text-[#172A35]">لا توجد قيود قضائية مسجلة</h3>
-              <p className="text-xs text-[#4D606A] max-w-md mx-auto leading-relaxed">
+              <h3 className="text-base font-bold text-[#182E2A]">لا توجد قيود قضائية مسجلة</h3>
+              <p className="text-xs text-[#586B65] max-w-md mx-auto leading-relaxed">
                 لم يتم قيد أي دعوى أو استئناف في المحاكم لهذا الملف حتى الآن. يمكنك تسجيل أول قيد قضائي بالمحكمة لتنظيم الجلسات.
               </p>
               {!isMatterArchived && canWriteClientData && (
                 <div className="pt-2">
                   <Link
                     href={`/matters/${matter.id}/proceedings/new`}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#14566B] text-white text-xs font-bold rounded-[6px] min-h-[44px]"
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#15594B] text-white text-xs font-bold rounded-[9px] min-h-[44px]"
                   >
                     <span>تسجيل أول قيد قضائي</span>
                   </Link>
@@ -2636,15 +3526,15 @@ export function MatterDetailClient({
                   <div
                     key={proc.id}
                     data-testid={`proceeding-card-${proc.id}`}
-                    className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 shadow-xs space-y-4 hover:border-[#14566B]/50 transition-colors"
+                    className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 shadow-xs space-y-4 hover:border-[#15594B]/50 transition-colors"
                   >
-                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
+                    <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 pb-3 border-b border-[#E8F2ED]">
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-bold text-base text-[#172A35]">
+                          <span className="font-bold text-base text-[#182E2A]">
                             {proc.courtName}
                           </span>
-                          <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E8EEF1] text-[#14566B]">
+                          <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E8F2ED] text-[#15594B]">
                             {PROCEEDING_INSTANCE_LABELS[proc.instance]}
                           </span>
                           {isProcArchived ? (
@@ -2669,11 +3559,11 @@ export function MatterDetailClient({
                         </div>
 
                         {/* Docket identification */}
-                        <div className="text-xs text-[#4D606A] flex flex-wrap items-center gap-2 pt-1">
+                        <div className="text-xs text-[#586B65] flex flex-wrap items-center gap-2 pt-1">
                           {proc.numberText && proc.yearLabel ? (
                             <div className="flex items-center gap-1">
-                              <span className="font-semibold text-[#172A35]">رقم الدعوى:</span>
-                              <span className="font-mono text-sm font-bold text-[#14566B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200 inline-flex items-center gap-1">
+                              <span className="font-semibold text-[#182E2A]">رقم الدعوى:</span>
+                              <span className="font-mono text-sm font-bold text-[#15594B] bg-slate-50 px-2 py-0.5 rounded border border-slate-200 inline-flex items-center gap-1">
                                 <bdi dir="ltr">{proc.numberText}</bdi> لسنة <bdi dir="ltr">{proc.yearLabel}</bdi>
                               </span>
                               {proc.registerType && <span>({proc.registerType})</span>}
@@ -2696,7 +3586,7 @@ export function MatterDetailClient({
                         <Link
                           href={`/matters/${matter.id}/proceedings/${proc.id}`}
                           data-testid={`view-proceeding-${proc.id}`}
-                          className="px-3 py-1.5 bg-white hover:bg-[#F4F6F7] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#14566B]/30 transition-colors min-h-[44px] flex items-center"
+                          className="px-3 py-1.5 bg-white hover:bg-[#F7F8F5] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#15594B]/30 transition-colors min-h-[44px] flex items-center"
                         >
                           عرض تفاصيل القيد
                         </Link>
@@ -2704,7 +3594,7 @@ export function MatterDetailClient({
                           <Link
                             href={`/matters/${matter.id}/proceedings/${proc.id}/edit`}
                             data-testid={`edit-proceeding-${proc.id}`}
-                            className="px-3 py-1.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#14566B] text-xs font-bold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] flex items-center"
+                            className="px-3 py-1.5 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#15594B] text-xs font-bold rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px] flex items-center"
                           >
                             تعديل القيد
                           </Link>
@@ -2724,7 +3614,7 @@ export function MatterDetailClient({
                               onClick={() => {
                                 openProceedingLifecycleModal(proc, 'archive');
                               }}
-                              className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium rounded-[6px] border border-amber-300 transition-colors min-h-[44px] flex items-center disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-medium rounded-[9px] border border-amber-300 transition-colors min-h-[44px] flex items-center disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               أرشفة القيد
                             </button>
@@ -2742,7 +3632,7 @@ export function MatterDetailClient({
                               onClick={() => {
                                 openProceedingLifecycleModal(proc, 'reopen');
                               }}
-                              className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-medium rounded-[6px] border border-emerald-300 transition-colors min-h-[44px] flex items-center disabled:opacity-40 disabled:cursor-not-allowed"
+                              className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-xs font-medium rounded-[9px] border border-emerald-300 transition-colors min-h-[44px] flex items-center disabled:opacity-40 disabled:cursor-not-allowed"
                             >
                               إعادة فتح القيد
                             </button>
@@ -2755,7 +3645,7 @@ export function MatterDetailClient({
                     {proc.parentProceedingSummary && (
                       <div
                         data-testid="parent-proceeding-link"
-                        className="p-2.5 bg-blue-50/60 border border-blue-200 rounded-[6px] text-xs text-blue-900 flex items-center gap-2"
+                        className="p-2.5 bg-blue-50/60 border border-blue-200 rounded-[9px] text-xs text-blue-900 flex items-center gap-2"
                       >
                         <span className="font-semibold">مرتبط بالدعوى السابقة:</span>
                         <span>{proc.parentProceedingSummary}</span>
@@ -2764,7 +3654,7 @@ export function MatterDetailClient({
 
                     {/* Parties Legal Capacities in this proceeding */}
                     <div className="space-y-2 pt-1">
-                      <span className="text-xs font-bold text-[#4D606A] block">
+                      <span className="text-xs font-bold text-[#586B65] block">
                         الصفات القانونية لأطراف النزاع في هذا القيد:
                       </span>
                       {proc.parties && proc.parties.length > 0 ? (
@@ -2773,17 +3663,17 @@ export function MatterDetailClient({
                             <span
                               key={pp.id}
                               data-testid={`proceeding-party-capacity-${pp.id}`}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#F4F6F7] text-xs border border-[#D5DFE3]"
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#F7F8F5] text-xs border border-[#E1E5DF]"
                             >
-                              <span className="font-bold text-[#172A35]">{pp.partyName}:</span>
-                              <span className="font-semibold text-[#14566B]">
+                              <span className="font-bold text-[#182E2A]">{pp.partyName}:</span>
+                              <span className="font-semibold text-[#15594B]">
                                 {pp.capacityText || (pp.legalCapacity ? PROCEEDING_LEGAL_CAPACITY_LABELS[pp.legalCapacity] : '')}
                               </span>
                             </span>
                           ))}
                         </div>
                       ) : (
-                        <p className="text-xs text-[#4D606A] italic">
+                        <p className="text-xs text-[#586B65] italic">
                           لم يتم تحديد صفات قانونية مخصصة لهذا القيد بعد (يمكن إضافتها عند تعديل القيد).
                         </p>
                       )}
@@ -2801,10 +3691,10 @@ export function MatterDetailClient({
         <div id="matter-tabpanel-authorizations" role="tabpanel" aria-labelledby="matter-tab-authorizations" className="space-y-6">
           <div className="flex items-center justify-between">
             <div className="space-y-0.5">
-              <h2 className="text-base font-bold text-[#172A35]">
+              <h2 className="text-base font-bold text-[#182E2A]">
                 سندات الوكالة والتوكيلات المرتبطة بالملف
               </h2>
-              <p className="text-xs text-[#4D606A]">
+              <p className="text-xs text-[#586B65]">
                 يجب أن يكون صاحب التوكيل موكلاً حالياً في هذا الملف لإثبات الصفة القانونية للتقاضي.
               </p>
             </div>
@@ -2815,7 +3705,7 @@ export function MatterDetailClient({
                 data-testid="open-add-poa-modal"
                 onClick={handleOpenPoaModal}
                 disabled={isAssocSubmitting || !!pendingAssocOp}
-                className={`px-3.5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] min-h-[44px] flex items-center gap-1.5 transition-colors ${
+                className={`px-3.5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] min-h-[44px] flex items-center gap-1.5 transition-colors ${
                   isAssocSubmitting || !!pendingAssocOp ? 'opacity-50 cursor-not-allowed' : ''
                 }`}
               >
@@ -2829,16 +3719,16 @@ export function MatterDetailClient({
           {showAddPoaModal && (
             <div
               data-testid="add-poa-panel"
-              className="bg-white rounded-[6px] border-2 border-[#14566B] p-5 shadow-md space-y-4"
+              className="bg-white rounded-[9px] border-2 border-[#15594B] p-5 shadow-md space-y-4"
             >
-              <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-                <h3 className="text-sm font-bold text-[#172A35]">
+              <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+                <h3 className="text-sm font-bold text-[#182E2A]">
                   ربط سند وكالة من توكيلات الموكلين المسجلين
                 </h3>
                 <button
                   type="button"
                   onClick={closePoaModal}
-                  className="text-xs text-[#4D606A] hover:text-[#172A35] px-2 py-1 min-h-[44px] flex items-center"
+                  className="text-xs text-[#586B65] hover:text-[#182E2A] px-2 py-1 min-h-[44px] flex items-center"
                 >
                   <span aria-hidden="true">✕</span> إغلاق
                 </button>
@@ -2856,7 +3746,7 @@ export function MatterDetailClient({
 
               <form onSubmit={handleLinkPoa} noValidate className="space-y-4 text-xs">
                 {isLoadingPoas ? (
-                  <p className="text-[#4D606A]">جارٍ تحميل التوكيلات المتاحة للموكلين...</p>
+                  <p className="text-[#586B65]">جارٍ تحميل التوكيلات المتاحة للموكلين...</p>
                 ) : availablePoas.length === 0 ? (
                   poaActionError ? (
                     <div
@@ -2870,7 +3760,7 @@ export function MatterDetailClient({
                         type="button"
                         onClick={handleOpenPoaModal}
                         data-testid="retry-load-poas"
-                        className="px-3 py-1.5 bg-white border border-red-300 text-red-900 font-semibold rounded-[6px] min-h-[44px]"
+                        className="px-3 py-1.5 bg-white border border-red-300 text-red-900 font-semibold rounded-[9px] min-h-[44px]"
                       >
                         إعادة محاولة تحميل التوكيلات
                       </button>
@@ -2885,7 +3775,7 @@ export function MatterDetailClient({
                   )
                 ) : (
                   <div className="space-y-1">
-                    <label htmlFor="poa-select-input" className="block font-bold text-[#172A35]">
+                    <label htmlFor="poa-select-input" className="block font-bold text-[#182E2A]">
                       اختر التوكيل <span className="text-red-600">*</span>
                     </label>
                     <select
@@ -2894,7 +3784,7 @@ export function MatterDetailClient({
                       disabled={isSubmittingPoa || Boolean(pendingAssocOp)}
                       onChange={(e) => setSelectedPoaId(e.target.value)}
                       data-testid="poa-select"
-                      className="w-full px-3 py-2 text-sm border border-[#D5DFE3] rounded-[6px] min-h-[44px] disabled:bg-[#F4F6F7] disabled:opacity-70"
+                      className="w-full px-3 py-2 text-sm border border-[#E1E5DF] rounded-[9px] min-h-[44px] disabled:bg-[#F7F8F5] disabled:opacity-70"
                     >
                       <option value="">— اختر التوكيل —</option>
                       {availablePoas.map((poa) => (
@@ -2910,7 +3800,7 @@ export function MatterDetailClient({
                   <button
                     type="button"
                     onClick={closePoaModal}
-                    className="px-4 py-2 bg-[#F4F6F7] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px]"
+                    className="px-4 py-2 bg-[#F7F8F5] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px]"
                   >
                     إلغاء
                   </button>
@@ -2918,7 +3808,7 @@ export function MatterDetailClient({
                     type="submit"
                     disabled={isSubmittingPoa || !selectedPoaId}
                     data-testid="submit-link-poa"
-                    className="px-5 py-2 bg-[#14566B] text-white font-bold rounded-[6px] disabled:opacity-50 min-h-[44px]"
+                    className="px-5 py-2 bg-[#15594B] text-white font-bold rounded-[9px] disabled:opacity-50 min-h-[44px]"
                   >
                     {isSubmittingPoa ? 'جارٍ الربط...' : 'ربط التوكيل'}
                   </button>
@@ -2930,10 +3820,10 @@ export function MatterDetailClient({
           {authorizations.length === 0 ? (
             <div
               data-testid="empty-authorizations-container"
-              className="bg-white rounded-[6px] border border-[#D5DFE3] p-8 text-center space-y-3 shadow-xs"
+              className="bg-white rounded-[9px] border border-[#E1E5DF] p-8 text-center space-y-3 shadow-xs"
             >
-              <h3 className="text-base font-bold text-[#172A35]">لا توجد توكيلات مرتبطة بهذا الملف</h3>
-              <p className="text-xs text-[#4D606A] max-w-md mx-auto leading-relaxed">
+              <h3 className="text-base font-bold text-[#182E2A]">لا توجد توكيلات مرتبطة بهذا الملف</h3>
+              <p className="text-xs text-[#586B65] max-w-md mx-auto leading-relaxed">
                 لم يتم إسناد أي توكيل رسمي لهذا الملف بعد. يمكنك ربط توكيل موثق صادر من أحد الموكلين بالملف.
               </p>
             </div>
@@ -2943,16 +3833,16 @@ export function MatterDetailClient({
                 <div
                   key={auth.id}
                   data-testid={`authorization-card-${auth.id}`}
-                  className="bg-white rounded-[6px] border border-[#D5DFE3] p-4 shadow-xs space-y-3"
+                  className="bg-white rounded-[9px] border border-[#E1E5DF] p-4 shadow-xs space-y-3"
                 >
                   <div className="flex items-start justify-between gap-2">
                     <div className="space-y-1">
-                      <span className="font-bold text-sm text-[#172A35] block">
+                      <span className="font-bold text-sm text-[#182E2A] block">
                         الموكل: {auth.partyName}
                       </span>
-                      <div className="flex items-center gap-1 text-xs text-[#4D606A]">
+                      <div className="flex items-center gap-1 text-xs text-[#586B65]">
                         <span>رقم التوكيل:</span>
-                        <span className="font-mono font-bold text-[#14566B]">
+                        <span className="font-mono font-bold text-[#15594B]">
                           <bdi dir="ltr">{auth.poaNumberText}</bdi> لسنة <bdi dir="ltr">{auth.poaYearLabel}</bdi>
                         </span>
                       </div>
@@ -2975,8 +3865,8 @@ export function MatterDetailClient({
                     )}
                   </div>
 
-                  <div className="pt-2 border-t border-[#E8EEF1] flex items-center justify-between text-xs">
-                    <span className="text-[#4D606A]">مكتب التوثيق: {auth.notarizationOffice}</span>
+                  <div className="pt-2 border-t border-[#E8F2ED] flex items-center justify-between text-xs">
+                    <span className="text-[#586B65]">مكتب التوثيق: {auth.notarizationOffice}</span>
                     <span
                       data-testid="poa-review-badge"
                       className={`px-2 py-0.5 rounded text-[11px] font-bold border ${
@@ -2990,6 +3880,47 @@ export function MatterDetailClient({
               ))}
             </div>
           )}
+
+          {/* Linked Documents Section inside Documents & Authorizations tab */}
+          <div className="pt-6 border-t border-[#DFE6DF] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-[#162E2A]">المستندات المرتبطة بالملف</h3>
+              {canReadDocuments && !isMatterArchived && (
+                <Link
+                  href={`/documents?upload=1&matterId=${encodeURIComponent(matter.id)}`}
+                  className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 rounded-[10px] bg-[#15594B] hover:bg-[#0D473B] text-white text-xs font-bold diwan-pressable"
+                >
+                  <IconDocument className="w-4 h-4" />
+                  <span>رفع مستند للملف</span>
+                </Link>
+              )}
+            </div>
+            {!canReadDocuments ? (
+              <p className="text-sm text-[#586E68]">ليس لديك صلاحية استعراض مستندات الملف.</p>
+            ) : documentsError ? (
+              <p role="alert" className="text-sm text-[#A83828]">{documentsError}</p>
+            ) : !initialDocuments || initialDocuments.length === 0 ? (
+              <div className="bg-white border border-[#DFE6DF] rounded-[16px] p-6 text-center text-sm text-[#586E68]">
+                لا توجد مستندات مرتبطة بهذا الملف حتى الآن.
+              </div>
+            ) : (
+              <div className="bg-white border border-[#DFE6DF] rounded-[16px] divide-y divide-[#E8EDE8]">
+                {initialDocuments.map((doc) => (
+                  <Link
+                    key={doc.id}
+                    href={`/documents/${doc.id}`}
+                    className="flex items-center justify-between gap-3 px-4 py-3.5 hover:bg-[#F5F9F6] transition-colors"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-sm font-semibold text-[#162E2A] truncate">{doc.title}</div>
+                      <div className="text-xs text-[#586E68]">{doc.scanStatusLabel}</div>
+                    </div>
+                    <IconChevronLeft className="w-4 h-4 text-[#586E68] shrink-0" />
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -3046,14 +3977,14 @@ export function MatterDetailClient({
           {financeError ? (
             <div
               role="alert"
-              className="p-4 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-semibold flex flex-wrap items-center justify-between gap-3"
+              className="p-4 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-sm font-semibold flex flex-wrap items-center justify-between gap-3"
             >
               <span>{financeError}</span>
               <button
                 type="button"
                 data-testid="retry-finance-summary-button"
                 onClick={() => router.refresh()}
-                className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 إعادة المحاولة
               </button>
@@ -3072,39 +4003,66 @@ export function MatterDetailClient({
         </div>
       )}
 
-      {/* Tab 5: Summary & Notes */}
+      {/* Tab 5: Activity Log + Summary & Notes */}
       {activeTab === 'summary' && (
-        <div id="matter-tabpanel-summary" aria-labelledby="matter-tab-summary" className="bg-white rounded-[6px] border border-[#D5DFE3] p-6 space-y-6 shadow-xs" role="tabpanel">
+        <div id="matter-tabpanel-summary" aria-labelledby="matter-tab-summary" className="space-y-5 diwan-appear" role="tabpanel">
+          <div className="bg-white rounded-[16px] border border-[#DFE6DF] p-5 space-y-3">
+            <h2 className="text-[1.08rem] font-bold text-[#162E2A] pb-2 border-b border-[#E9EDE7]">
+              سجل النشاط على الملف
+            </h2>
+            {extrasError ? (
+              <p role="alert" className="text-sm text-[#A83828]">{extrasError}</p>
+            ) : !initialExtras || initialExtras.activity.length === 0 ? (
+              <p className="text-sm text-[#586E68]">لا توجد نشاطات مسجّلة على هذا الملف بعد.</p>
+            ) : (
+              <div className="divide-y divide-[#E8EDE8]">
+                {initialExtras.activity.map((act) => (
+                  <div key={act.id} className="flex items-start gap-2.5 py-3">
+                    <span className="w-2 h-2 rounded-full bg-[#3EA585] shrink-0 mt-2" aria-hidden="true" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[0.92rem] font-medium text-[#162E2A]">{act.label}</div>
+                      <div className="text-[0.8rem] text-[#586E68]">
+                        {act.actorName ? `${act.actorName} • ` : ''}
+                        {formatCairoInstantArabic(act.createdAtIso)}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white rounded-[16px] border border-[#DFE6DF] p-6 space-y-6">
           <div>
-            <h2 className="text-sm font-bold text-[#172A35] mb-2 pb-1 border-b border-[#E8EEF1]">
+            <h2 className="text-sm font-bold text-[#182E2A] mb-2 pb-1 border-b border-[#E8F2ED]">
               ملخص وقائع وموضوع الملف
             </h2>
             {matter.summary ? (
-              <p className="text-xs text-[#172A35] whitespace-pre-wrap leading-relaxed">
+              <p className="text-xs text-[#182E2A] whitespace-pre-wrap leading-relaxed">
                 {matter.summary}
               </p>
             ) : (
-              <p className="text-xs text-[#4D606A] italic">لا يوجد ملخص مسجل لهذا الملف.</p>
+              <p className="text-xs text-[#586B65] italic">لا يوجد ملخص مسجل لهذا الملف.</p>
             )}
           </div>
 
           <div>
-            <h2 className="text-sm font-bold text-[#172A35] mb-2 pb-1 border-b border-[#E8EEF1]">
+            <h2 className="text-sm font-bold text-[#182E2A] mb-2 pb-1 border-b border-[#E8F2ED]">
               ملاحظات وتوجيهات داخلية للمكتب
             </h2>
             {matter.notes ? (
-              <p className="text-xs text-[#172A35] whitespace-pre-wrap leading-relaxed bg-[#F9FBFC] p-3 rounded border border-[#E8EEF1]">
+              <p className="text-xs text-[#182E2A] whitespace-pre-wrap leading-relaxed bg-[#F9FBFC] p-3 rounded border border-[#E8F2ED]">
                 {matter.notes}
               </p>
             ) : (
-              <p className="text-xs text-[#4D606A] italic">لا توجد ملاحظات داخلية مدونة.</p>
+              <p className="text-xs text-[#586B65] italic">لا توجد ملاحظات داخلية مدونة.</p>
             )}
             {Boolean(matter.noteRevisions?.length) && (
               <details className="mt-3 text-xs">
                 <summary className="cursor-pointer font-semibold">سجل تعديل الملاحظات</summary>
                 <ol className="mt-2 space-y-2">
                   {matter.noteRevisions?.map((revision) => (
-                    <li key={revision.version} className="rounded border border-[#E8EEF1] p-2">
+                    <li key={revision.version} className="rounded border border-[#E8F2ED] p-2">
                       <time dateTime={revision.createdAt}>{formatCairoDateOnly(revision.createdAt)}</time>
                       <p className="whitespace-pre-wrap">{revision.notes ?? 'تم حذف الملاحظة.'}</p>
                     </li>
@@ -3112,6 +4070,7 @@ export function MatterDetailClient({
                 </ol>
               </details>
             )}
+          </div>
           </div>
         </div>
       )}
@@ -3126,10 +4085,10 @@ export function MatterDetailClient({
           dataTestId="archive-matter-modal"
           ariaLabelledBy="archive-matter-title"
           initialFocusRef={archiveMatterReasonInputRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md p-6 shadow-xl space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] max-w-md p-6 shadow-xl space-y-4 text-right"
         >
-            <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-              <AccessibleDialogTitle id="archive-matter-title" className="text-base font-bold text-[#172A35]">
+            <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+              <AccessibleDialogTitle id="archive-matter-title" className="text-base font-bold text-[#182E2A]">
                 أرشفة ملف القضية
               </AccessibleDialogTitle>
               <button
@@ -3137,18 +4096,18 @@ export function MatterDetailClient({
                 data-testid="cancel-archive-matter-button"
                 disabled={isLifecycleSubmitting}
                 onClick={closeArchiveMatterModal}
-                className="text-xs text-[#4D606A] hover:text-[#172A35] px-2 py-1 min-h-[44px] flex items-center rounded disabled:opacity-50 disabled:cursor-not-allowed"
+                className="text-xs text-[#586B65] hover:text-[#182E2A] px-2 py-1 min-h-[44px] flex items-center rounded disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span aria-hidden="true">✕</span> إغلاق
               </button>
             </div>
 
-            <AccessibleDialogDescription className="text-xs text-[#4D606A] leading-relaxed">
+            <AccessibleDialogDescription className="text-xs text-[#586B65] leading-relaxed">
               عند أرشفة الملف، سيتحول إلى وضع القراءة فقط ولن تتمكن من تعديل بياناته أو إضافة قيود جديدة أو ربط أطراف إلا بعد إلغاء الأرشفة. لا يمكن الأرشفة مع وجود جلسات مجدولة أو مواعيد قانونية مؤكدة مفتوحة.
             </AccessibleDialogDescription>
 
             {lifecycleError && (
-              <div id="archive-matter-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
+              <div id="archive-matter-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-xs">
                 {lifecycleError}
               </div>
             )}
@@ -3156,7 +4115,7 @@ export function MatterDetailClient({
             {!isLifecycleSubmitting && pendingLifecycleOp?.kind === 'archiveMatter' && (
               <div
                 data-testid="frozen-reason-notice"
-                className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 font-medium"
+                className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 font-medium"
               >
                 <span>العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
                 <div className="flex flex-wrap items-center gap-2">
@@ -3165,7 +4124,7 @@ export function MatterDetailClient({
                       href="/login"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] inline-flex items-center"
+                      className="px-3 py-1.5 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] inline-flex items-center"
                     >
                       فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                     </NextLink>
@@ -3198,7 +4157,7 @@ export function MatterDetailClient({
 
             <form onSubmit={handleArchiveMatter} noValidate className="space-y-4">
               <div className="space-y-1">
-                <label htmlFor="archive-matter-reason" className="block text-xs font-bold text-[#172A35]">
+                <label htmlFor="archive-matter-reason" className="block text-xs font-bold text-[#182E2A]">
                   سبب الأرشفة (مطلوب — 3 أحرف على الأقل) <span className="text-red-600">*</span>
                 </label>
                 <textarea
@@ -3218,8 +4177,8 @@ export function MatterDetailClient({
                   disabled={isLifecycleSubmitting}
                   aria-invalid={Boolean(lifecycleError)}
                   aria-describedby={lifecycleError ? 'archive-matter-error' : undefined}
-                  className={`w-full p-2 text-xs border rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60 ${
-                    !isLifecycleSubmitting && pendingLifecycleOp?.kind === 'archiveMatter' ? 'bg-[#F4F6F7] text-[#4D606A] border-amber-300 cursor-not-allowed' : 'border-[#D5DFE3]'
+                  className={`w-full p-2 text-xs border rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60 ${
+                    !isLifecycleSubmitting && pendingLifecycleOp?.kind === 'archiveMatter' ? 'bg-[#F7F8F5] text-[#586B65] border-amber-300 cursor-not-allowed' : 'border-[#E1E5DF]'
                   }`}
                 />
               </div>
@@ -3229,7 +4188,7 @@ export function MatterDetailClient({
                   type="button"
                   disabled={isLifecycleSubmitting}
                   onClick={closeArchiveMatterModal}
-                  className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-xs font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-xs font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   إلغاء
                 </button>
@@ -3237,7 +4196,7 @@ export function MatterDetailClient({
                   type="submit"
                   disabled={isLifecycleSubmitting || (pendingLifecycleOp?.kind === 'archiveMatter' ? false : matterLifecycleReason.trim().length < 3)}
                   data-testid="confirm-archive-matter-button"
-                  className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold rounded-[6px] disabled:opacity-50 min-h-[44px]"
+                  className="px-4 py-2 bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold rounded-[9px] disabled:opacity-50 min-h-[44px]"
                 >
                   {isLifecycleSubmitting
                     ? 'جارٍ الأرشفة...'
@@ -3260,10 +4219,10 @@ export function MatterDetailClient({
           dataTestId="reopen-matter-modal"
           ariaLabelledBy="reopen-matter-title"
           initialFocusRef={reopenMatterReasonInputRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md p-6 shadow-xl space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] max-w-md p-6 shadow-xl space-y-4 text-right"
         >
-            <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-              <AccessibleDialogTitle id="reopen-matter-title" className="text-base font-bold text-[#172A35]">
+            <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+              <AccessibleDialogTitle id="reopen-matter-title" className="text-base font-bold text-[#182E2A]">
                 إعادة فتح ملف القضية
               </AccessibleDialogTitle>
               <button
@@ -3271,18 +4230,18 @@ export function MatterDetailClient({
                 data-testid="cancel-reopen-matter-button"
                 disabled={isLifecycleSubmitting}
                 onClick={closeReopenMatterModal}
-                className="text-xs text-[#4D606A] hover:text-[#172A35] px-2 py-1 min-h-[44px] flex items-center rounded disabled:opacity-50 disabled:cursor-not-allowed"
+                className="text-xs text-[#586B65] hover:text-[#182E2A] px-2 py-1 min-h-[44px] flex items-center rounded disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span aria-hidden="true">✕</span> إغلاق
               </button>
             </div>
 
-            <AccessibleDialogDescription className="text-xs text-[#4D606A] leading-relaxed">
+            <AccessibleDialogDescription className="text-xs text-[#586B65] leading-relaxed">
               بعد إلغاء الأرشفة، يعود الملف إلى الحالة النشطة إذا كان مرتبطًا بموكل، وإلا يعود إلى حالة مسودة. يمكنك بعدها استئناف التعديل.
             </AccessibleDialogDescription>
 
             {lifecycleError && (
-              <div id="reopen-matter-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
+              <div id="reopen-matter-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-xs">
                 {lifecycleError}
               </div>
             )}
@@ -3290,7 +4249,7 @@ export function MatterDetailClient({
             {!isLifecycleSubmitting && pendingLifecycleOp?.kind === 'reopenMatter' && (
               <div
                 data-testid="frozen-reason-notice"
-                className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-sky-50 border border-sky-300 rounded-[6px] text-xs text-sky-900 font-medium"
+                className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-sky-50 border border-sky-300 rounded-[9px] text-xs text-sky-900 font-medium"
               >
                 <span>العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
                 <div className="flex flex-wrap items-center gap-2">
@@ -3299,7 +4258,7 @@ export function MatterDetailClient({
                       href="/login"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] inline-flex items-center"
+                      className="px-3 py-1.5 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] inline-flex items-center"
                     >
                       فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                     </NextLink>
@@ -3309,7 +4268,7 @@ export function MatterDetailClient({
                     data-testid="retry-reopen-matter-button"
                     disabled={isLifecycleSubmitting}
                     onClick={() => executeReopenMatter(pendingLifecycleOp)}
-                    className="px-3 py-1.5 bg-[#14566B] hover:bg-[#0F4354] text-white font-bold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
+                    className="px-3 py-1.5 bg-[#15594B] hover:bg-[#0E4338] text-white font-bold rounded min-h-[44px] disabled:opacity-50 whitespace-nowrap"
                   >
                     {isLifecycleSubmitting ? 'جارٍ إعادة المحاولة...' : 'إعادة المحاولة'}
                   </button>
@@ -3332,7 +4291,7 @@ export function MatterDetailClient({
 
             <form onSubmit={handleReopenMatter} noValidate className="space-y-4">
               <div className="space-y-1">
-                <label htmlFor="reopen-matter-reason" className="block text-xs font-bold text-[#172A35]">
+                <label htmlFor="reopen-matter-reason" className="block text-xs font-bold text-[#182E2A]">
                   سبب إعادة الفتح (مطلوب — 3 أحرف على الأقل) <span className="text-red-600">*</span>
                 </label>
                 <textarea
@@ -3352,8 +4311,8 @@ export function MatterDetailClient({
                   disabled={isLifecycleSubmitting}
                   aria-invalid={Boolean(lifecycleError)}
                   aria-describedby={lifecycleError ? 'reopen-matter-error' : undefined}
-                  className={`w-full p-2 text-xs border rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60 ${
-                    !isLifecycleSubmitting && pendingLifecycleOp?.kind === 'reopenMatter' ? 'bg-[#F4F6F7] text-[#4D606A] border-sky-300 cursor-not-allowed' : 'border-[#D5DFE3]'
+                  className={`w-full p-2 text-xs border rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60 ${
+                    !isLifecycleSubmitting && pendingLifecycleOp?.kind === 'reopenMatter' ? 'bg-[#F7F8F5] text-[#586B65] border-sky-300 cursor-not-allowed' : 'border-[#E1E5DF]'
                   }`}
                 />
               </div>
@@ -3363,7 +4322,7 @@ export function MatterDetailClient({
                   type="button"
                   disabled={isLifecycleSubmitting}
                   onClick={closeReopenMatterModal}
-                  className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-xs font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-xs font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   إلغاء
                 </button>
@@ -3371,7 +4330,7 @@ export function MatterDetailClient({
                   type="submit"
                   disabled={isLifecycleSubmitting || (pendingLifecycleOp?.kind === 'reopenMatter' ? false : matterLifecycleReason.trim().length < 3)}
                   data-testid="confirm-reopen-matter-button"
-                  className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-xs font-bold rounded-[6px] disabled:opacity-50 min-h-[44px]"
+                  className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-xs font-bold rounded-[9px] disabled:opacity-50 min-h-[44px]"
                 >
                   {isLifecycleSubmitting
                     ? 'جارٍ إعادة الفتح...'
@@ -3397,10 +4356,10 @@ export function MatterDetailClient({
           dataTestId="proceeding-lifecycle-modal"
           ariaLabelledBy="proceeding-lifecycle-title"
           initialFocusRef={procLifecycleReasonInputRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md p-6 shadow-xl space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] max-w-md p-6 shadow-xl space-y-4 text-right"
         >
-            <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-              <AccessibleDialogTitle id="proceeding-lifecycle-title" className="text-base font-bold text-[#172A35]">
+            <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+              <AccessibleDialogTitle id="proceeding-lifecycle-title" className="text-base font-bold text-[#182E2A]">
                 {proceedingLifecycleAction === 'archive' ? 'أرشفة القيد القضائي' : 'إعادة فتح القيد القضائي'}
               </AccessibleDialogTitle>
               <button
@@ -3408,20 +4367,20 @@ export function MatterDetailClient({
                 data-testid="close-proceeding-lifecycle-modal-button"
                 disabled={isProceedingLifecycleSubmitting}
                 onClick={closeProceedingLifecycleModal}
-                className="text-xs text-[#4D606A] hover:text-[#172A35] px-2 py-1 min-h-[44px] flex items-center rounded disabled:opacity-50 disabled:cursor-not-allowed"
+                className="text-xs text-[#586B65] hover:text-[#182E2A] px-2 py-1 min-h-[44px] flex items-center rounded disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <span aria-hidden="true">✕</span> إغلاق
               </button>
             </div>
 
-            <AccessibleDialogDescription className="text-xs text-[#4D606A] leading-relaxed">
+            <AccessibleDialogDescription className="text-xs text-[#586B65] leading-relaxed">
               {proceedingLifecycleAction === 'archive'
                 ? `هل ترغب في أرشفة القيد القضائي (${selectedProceedingForLifecycle.courtName})؟ سيتحول إلى قراءة فقط.`
                 : `إلغاء أرشفة القيد القضائي (${selectedProceedingForLifecycle.courtName}) يبقي حالته «${PROCEEDING_STATUS_LABELS[selectedProceedingForLifecycle.status]}» ويتيح التعديل وفق هذه الحالة.`}
             </AccessibleDialogDescription>
 
             {proceedingLifecycleError && (
-              <div id="proceeding-lifecycle-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-xs">
+              <div id="proceeding-lifecycle-error" role="alert" className="p-3 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-xs">
                 {proceedingLifecycleError}
               </div>
             )}
@@ -3432,7 +4391,7 @@ export function MatterDetailClient({
               pendingLifecycleOp.proceedingId === selectedProceedingForLifecycle.id && (
                 <div
                   data-testid="frozen-reason-notice"
-                  className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 font-medium"
+                  className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 font-medium"
                 >
                   <span>العملية مجمّدة بنفس مفتاح الطلب والسبب الأصلي لضمان عدم التكرار. لا يمكن تعديل السبب أثناء إعادة المحاولة.</span>
                   <div className="flex flex-wrap items-center gap-2">
@@ -3441,7 +4400,7 @@ export function MatterDetailClient({
                         href="/login"
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] min-h-[44px] inline-flex items-center"
+                        className="px-3 py-1.5 bg-[#15594B] text-white font-semibold rounded-[9px] min-h-[44px] inline-flex items-center"
                       >
                         فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
                       </NextLink>
@@ -3485,7 +4444,7 @@ export function MatterDetailClient({
               className="space-y-4"
             >
               <div className="space-y-1">
-                <label htmlFor="proceeding-lifecycle-reason" className="block text-xs font-bold text-[#172A35]">
+                <label htmlFor="proceeding-lifecycle-reason" className="block text-xs font-bold text-[#182E2A]">
                   السبب (مطلوب — 3 أحرف على الأقل) <span className="text-red-600">*</span>
                 </label>
                 <textarea
@@ -3522,13 +4481,13 @@ export function MatterDetailClient({
                   disabled={isProceedingLifecycleSubmitting}
                   aria-invalid={Boolean(proceedingLifecycleError)}
                   aria-describedby={proceedingLifecycleError ? 'proceeding-lifecycle-error' : undefined}
-                  className={`w-full p-2 text-xs border rounded-[6px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60 ${
+                  className={`w-full p-2 text-xs border rounded-[9px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60 ${
                     !isProceedingLifecycleSubmitting &&
                     pendingLifecycleOp &&
                     (pendingLifecycleOp.kind === 'archiveProceeding' || pendingLifecycleOp.kind === 'reopenProceeding') &&
                     pendingLifecycleOp.proceedingId === selectedProceedingForLifecycle.id
-                      ? 'bg-[#F4F6F7] text-[#4D606A] border-amber-300 cursor-not-allowed'
-                      : 'border-[#D5DFE3]'
+                      ? 'bg-[#F7F8F5] text-[#586B65] border-amber-300 cursor-not-allowed'
+                      : 'border-[#E1E5DF]'
                   }`}
                 />
               </div>
@@ -3539,7 +4498,7 @@ export function MatterDetailClient({
                   data-testid="cancel-proceeding-lifecycle-button"
                   disabled={isProceedingLifecycleSubmitting}
                   onClick={closeProceedingLifecycleModal}
-                  className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-xs font-semibold rounded-[6px] border border-[#D5DFE3] min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-xs font-semibold rounded-[9px] border border-[#E1E5DF] min-h-[44px] disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   إلغاء
                 </button>
@@ -3554,10 +4513,10 @@ export function MatterDetailClient({
                       : proceedingLifecycleReason.trim().length < 3)
                   }
                   data-testid="confirm-proceeding-lifecycle-button"
-                  className={`px-4 py-2 text-white text-xs font-bold rounded-[6px] disabled:opacity-50 min-h-[44px] ${
+                  className={`px-4 py-2 text-white text-xs font-bold rounded-[9px] disabled:opacity-50 min-h-[44px] ${
                     proceedingLifecycleAction === 'archive'
                       ? 'bg-amber-700 hover:bg-amber-800'
-                      : 'bg-[#14566B] hover:bg-[#0F4354]'
+                      : 'bg-[#15594B] hover:bg-[#0E4338]'
                   }`}
                 >
                   {isProceedingLifecycleSubmitting
@@ -3574,6 +4533,124 @@ export function MatterDetailClient({
             </form>
         </AccessibleDialog>
       )}
+
+      <Suspense fallback={null}>
+        <MatterSearchParamSync onParamsChange={handleMatterSearchParams} />
+      </Suspense>
+
+      {scheduleProceedingId && (() => {
+        const chosenProc = activeProceedings.find((p) => p.id === scheduleProceedingId);
+        if (!chosenProc) return null;
+        return (
+          <ScheduleHearingModal
+            actorId={ownerId}
+            isOpen={Boolean(scheduleProceedingId)}
+            onClose={() => setScheduleProceedingId(null)}
+            proceedingId={chosenProc.id}
+            matterId={matter.id}
+            defaultCourtName={chosenProc.courtName}
+            defaultCircuit={chosenProc.circuit}
+            onSuccess={() => {
+              showToast('تمت جدولة الجلسة بنجاح');
+              router.refresh();
+            }}
+          />
+        );
+      })()}
+
+      <AccessibleDialog
+        isOpen={showProceedingPicker}
+        onClose={() => setShowProceedingPicker(false)}
+        ariaLabelledBy="matter-proceeding-picker-title"
+        returnFocusRef={scheduleHearingTriggerRef}
+        contentClassName="bg-white rounded-[12px] border border-[#DFE6DF] shadow-xl max-w-md p-5 space-y-4 text-right"
+      >
+        <div className="space-y-1 border-b border-[#E8EDE8] pb-3">
+          <AccessibleDialogTitle id="matter-proceeding-picker-title" className="text-base font-bold text-[#162E2A]">
+            اختر القيد القضائي لجدولة الجلسة
+          </AccessibleDialogTitle>
+          <AccessibleDialogDescription className="text-xs text-[#586E68]">
+            يحتوي هذا الملف على أكثر من قيد قضائي نشط. اختر القيد المقصود قبل جدولة الجلسة.
+          </AccessibleDialogDescription>
+        </div>
+        <div className="space-y-2">
+          {activeProceedings.map((proc) => (
+            <button
+              key={proc.id}
+              type="button"
+              data-testid={`pick-proceeding-${proc.id}`}
+              onClick={() => {
+                setShowProceedingPicker(false);
+                setScheduleProceedingId(proc.id);
+              }}
+              className="w-full text-right p-3 rounded-[10px] border border-[#DFE6DF] hover:bg-[#E9F3ED] hover:border-[#15594B] transition-colors min-h-[44px] space-y-0.5"
+            >
+              <div className="text-sm font-bold text-[#162E2A]">
+                {proc.courtName} {proc.circuit ? `• ${proc.circuit}` : ''}
+              </div>
+              <div className="text-xs text-[#586E68]">
+                رقم القيد:{' '}
+                <bdi dir="ltr" className="font-mono">
+                  {proc.numberText || '—'}/{proc.yearLabel || '—'}
+                </bdi>
+              </div>
+            </button>
+          ))}
+        </div>
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setShowProceedingPicker(false)}
+            className="px-4 py-2 rounded-[9px] border border-[#DFE6DF] text-xs font-semibold text-[#586E68] min-h-[44px]"
+          >
+            إلغاء
+          </button>
+        </div>
+      </AccessibleDialog>
+
+      <AccessibleDialog
+        isOpen={showResultHearingPicker}
+        onClose={() => setShowResultHearingPicker(false)}
+        ariaLabelledBy="matter-result-hearing-picker-title"
+        returnFocusRef={scheduleHearingTriggerRef}
+        contentClassName="bg-white rounded-[12px] border border-[#DFE6DF] shadow-xl max-w-md p-5 space-y-4 text-right"
+      >
+        <div className="space-y-1 border-b border-[#E8EDE8] pb-3">
+          <AccessibleDialogTitle id="matter-result-hearing-picker-title" className="text-base font-bold text-[#162E2A]">
+            اختر الجلسة لتسجيل نتيجتها
+          </AccessibleDialogTitle>
+          <AccessibleDialogDescription className="text-xs text-[#586E68]">
+            توجد أكثر من جلسة مجدولة في هذا الملف. اختر الجلسة المقصودة لتسجيل النتيجة.
+          </AccessibleDialogDescription>
+        </div>
+        <div className="space-y-2">
+          {scheduledHearings.map((h) => (
+            <Link
+              key={h.id}
+              href={`/hearings/${h.id}/result?returnTo=${encodeURIComponent(`/matters/${matter.id}?tab=hearings`)}`}
+              data-testid={`pick-result-hearing-${h.id}`}
+              onClick={() => setShowResultHearingPicker(false)}
+              className="block w-full text-right p-3 rounded-[10px] border border-[#DFE6DF] hover:bg-[#E9F3ED] hover:border-[#15594B] transition-colors min-h-[44px] space-y-0.5"
+            >
+              <div className="text-sm font-bold text-[#162E2A]">
+                {formatCairoDateArabic(h.hearingDate)} — {h.hearingTime ? renderArabicTimeLabel(h.timeLabel) : 'بدون ساعة'}
+              </div>
+              <div className="text-xs text-[#586E68]">
+                {h.courtName} • {h.proceedingLabel}
+              </div>
+            </Link>
+          ))}
+        </div>
+        <div className="flex justify-end">
+          <button
+            type="button"
+            onClick={() => setShowResultHearingPicker(false)}
+            className="px-4 py-2 rounded-[9px] border border-[#DFE6DF] text-xs font-semibold text-[#586E68] min-h-[44px]"
+          >
+            إلغاء
+          </button>
+        </div>
+      </AccessibleDialog>
 
       <ConfirmModal
         isOpen={Boolean(confirmUnlinkTarget)}

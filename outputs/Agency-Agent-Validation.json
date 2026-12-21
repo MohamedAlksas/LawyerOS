@@ -114,7 +114,7 @@
         "agency-application-security-engineer",
         "agency-test-automation-engineer"
       ],
-      "focus": "Private upload/finalization/scanning and authorized preview; inspect fail-closed validation and real negative cases.",
+      "focus": "Private upload/finalization and authorized preview; inspect fail-closed content validation and real negative cases. Owner-approved ADR 0003 defers malware scanning initially.",
       "result": "PASS"
     },
     {
@@ -144,7 +144,7 @@
         "agency-database-optimizer",
         "agency-test-automation-engineer"
       ],
-      "focus": "Separate reimbursable expenses, office costs and advances with locked balance checks and independent expected outcomes.",
+      "focus": "Separate reimbursable matter expenses and client advances with locked balance checks and independent expected outcomes; office operating expenses are excluded by owner-approved ADR 0004.",
       "result": "PASS"
     },
     {

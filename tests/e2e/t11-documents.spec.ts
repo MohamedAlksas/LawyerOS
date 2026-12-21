@@ -887,11 +887,19 @@ test.describe('T11 E2E: Private Document Upload, ADR 0003 Status & Authorized Pr
 
       await signInWithTotp(page, owner);
 
-      // Verify dashboard quick link to /documents
+      // Navigate to /documents via the shell navigation (sidebar on desktop, drawer on tablet/mobile)
       await page.goto('/');
       await expectShellReady(page);
-      await expect(page.getByTestId('dashboard-documents-link')).toBeVisible();
-      await page.getByTestId('dashboard-documents-link').click();
+      if (width >= 1031) {
+        const docsLink = page.getByTestId('desktop-sidebar').getByTestId('nav-link-documents');
+        await expect(docsLink).toBeVisible();
+        await docsLink.click();
+      } else {
+        await page.getByTestId('drawer-toggle-button').click();
+        const drawer = page.getByTestId('tablet-drawer');
+        await expect(drawer).toBeVisible();
+        await drawer.getByTestId('nav-link-documents').click();
+      }
       await expect(page).toHaveURL(/\/documents$/);
 
       // Verify navigation visibility on desktop sidebar / tablet drawer

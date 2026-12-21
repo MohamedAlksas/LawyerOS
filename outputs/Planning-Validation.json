@@ -6,13 +6,28 @@
     "taskCards":  23,
     "projectSkills":  7,
     "nativeAgentDefinitions":  14,
-    "bundledAgencyProfiles":  26,
-    "agencyProfiles":  1,
+    "bundledAgencyProfiles":  155,
+    "agencyProfiles":  [
+                           1,
+                           1,
+                           1,
+                           1,
+                           1,
+                           1,
+                           1,
+                           1,
+                           1,
+                           1,
+                           1,
+                           1,
+                           1,
+                           1
+                       ],
     "localLinksChecked":  290,
     "brokenLinks":  0,
     "codeFences":  "Balanced",
     "encoding":  "UTF-8 checked",
-    "zipEntries":  228,
+    "zipEntries":  361,
     "zipSourceHashes":  "All match",
     "outputs":  [
                     {
@@ -29,7 +44,7 @@
                     },
                     {
                         "Name":  "Agency-Agent-Validation.json",
-                        "Length":  8951
+                        "Length":  9076
                     },
                     {
                         "Name":  "Agency-Profile-Recovery.json",
@@ -49,11 +64,11 @@
                     },
                     {
                         "Name":  "LawOffice-OS-Master-Plan.md",
-                        "Length":  625349
+                        "Length":  633201
                     },
                     {
                         "Name":  "LawOffice-OS-Planning-Kit.zip",
-                        "Length":  1073758
+                        "Length":  2062746
                     },
                     {
                         "Name":  "LawOffice-OS-Start-Here.md",

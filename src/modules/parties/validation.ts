@@ -369,10 +369,15 @@ export const savePowerOfAttorneySchema = z
     ? data
     : { ...data, humanReviewStatus: 'UNREVIEWED' as const });
 
+export const partyRoleFilterSchema = z.enum(['CLIENT', 'OPPONENT'], {
+  message: 'صفة الطرف غير صالحة (يجب أن تكون موكلاً أو خصماً).',
+});
+
 export const searchPartiesSchema = z
   .object({
     query: z.string().max(200, 'نص البحث لا يمكن أن يتجاوز 200 حرف.').optional(),
     kind: partyKindSchema.optional(),
+    role: partyRoleFilterSchema.optional(),
     includeArchived: z.boolean().optional(),
     page: z.preprocess(
       (val) =>

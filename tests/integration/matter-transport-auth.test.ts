@@ -427,6 +427,7 @@ describe('T06-13: Real Server Action HTTP Transport Authorization & Wire Verific
       'reopenProceedingAction',
       'unifiedSearchAction',
       'searchMatterClientsAction',
+      'getPinnedMattersAction',
     ];
     const optionalBundlerExports = [
       'getMatterAction', 'searchProceedingsAction', 'listReferenceItemsAction',
@@ -988,6 +989,10 @@ describe('T06-13: Real Server Action HTTP Transport Authorization & Wire Verific
           query: 'موكل تجريبي',
           limit: 10,
         }],
+      },
+      {
+        name: 'getPinnedMattersAction',
+        args: [[existingMatterId]],
       },
     ];
 

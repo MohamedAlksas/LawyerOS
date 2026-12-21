@@ -157,15 +157,15 @@ export function ScheduleHearingModal({
       allowBackdropDismiss={false}
       ariaLabelledBy="schedule-hearing-modal-title"
       initialFocusRef={firstInputRef}
-      contentClassName="bg-white rounded-[8px] border border-[#D5DFE3] shadow-lg max-w-lg p-6 space-y-5 text-right"
+      contentClassName="bg-white rounded-[8px] border border-[#E1E5DF] shadow-lg max-w-lg p-6 space-y-5 text-right"
     >
       {/* Header */}
-      <div className="flex items-center justify-between pb-3 border-b border-[#E8EEF1]">
+      <div className="flex items-center justify-between pb-3 border-b border-[#E8F2ED]">
         <div className="space-y-0.5">
-          <AccessibleDialogTitle id="schedule-hearing-modal-title" className="text-base sm:text-lg font-bold text-[#172A35]">
+          <AccessibleDialogTitle id="schedule-hearing-modal-title" className="text-base sm:text-lg font-bold text-[#182E2A]">
             إضافة وتحديد موعد جلسة جديدة
           </AccessibleDialogTitle>
-          <AccessibleDialogDescription className="text-xs text-[#4D606A]">
+          <AccessibleDialogDescription className="text-xs text-[#586B65]">
             تحديد موعد جلسة مرافعة أو إدارية في هذا القيد القضائي
           </AccessibleDialogDescription>
         </div>
@@ -174,7 +174,7 @@ export function ScheduleHearingModal({
             onClick={onClose}
             disabled={isSubmitting}
             aria-label="إغلاق النافذة"
-            className="p-1.5 text-[#4D606A] hover:text-[#172A35] hover:bg-gray-100 rounded-[6px] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+            className="p-1.5 text-[#586B65] hover:text-[#182E2A] hover:bg-gray-100 rounded-[9px] transition-colors min-h-[44px] min-w-[44px] flex items-center justify-center focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
           >
             <span aria-hidden="true">✕</span>
           </button>
@@ -184,7 +184,7 @@ export function ScheduleHearingModal({
           <div
             role="alert"
             data-testid="hearing-modal-session-recovery-alert"
-            className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 space-y-2"
+            className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 space-y-2"
           >
             <p className="font-bold">انتهت صلاحية الجلسة أو يلزم استكمال التحقق</p>
             <p>أُبقيت بيانات الجلسة ومفتاح الطلب مجمّدة لمنع التكرار. سجّل الدخول ثم أعد المحاولة.</p>
@@ -193,7 +193,7 @@ export function ScheduleHearingModal({
                 href="/login"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="inline-flex items-center px-3 py-1.5 bg-[#14566B] text-white font-semibold rounded-[6px] hover:bg-[#114252] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="inline-flex items-center px-3 py-1.5 bg-[#15594B] text-white font-semibold rounded-[9px] hover:bg-[#114252] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
               </a>
@@ -202,7 +202,7 @@ export function ScheduleHearingModal({
                 onClick={handleStartNewRequest}
                 disabled={isSubmitting}
                 data-testid="schedule-hearing-start-new-button"
-                className="px-3 py-1.5 bg-white border border-[#D5DFE3] text-[#172A35] font-semibold rounded-[6px] hover:bg-[#F4F6F7] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-3 py-1.5 bg-white border border-[#E1E5DF] text-[#182E2A] font-semibold rounded-[9px] hover:bg-[#F7F8F5] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 بدء طلب جديد
               </button>
@@ -215,7 +215,7 @@ export function ScheduleHearingModal({
           <div
             role="alert"
             data-testid="schedule-hearing-retry-banner"
-            className="p-3 bg-amber-50 border border-amber-300 rounded-[6px] text-xs text-amber-900 space-y-2"
+            className="p-3 bg-amber-50 border border-amber-300 rounded-[9px] text-xs text-amber-900 space-y-2"
           >
             <div className="flex items-center gap-1.5 font-bold">
               <span>تعذر تأكيد حفظ الجلسة على الخادم</span>
@@ -229,7 +229,7 @@ export function ScheduleHearingModal({
                 onClick={handleStartNewRequest}
                 disabled={isSubmitting}
                 data-testid="schedule-hearing-start-new-button"
-                className="px-3 py-1.5 bg-white border border-[#D5DFE3] text-[#172A35] font-semibold rounded-[6px] hover:bg-[#F4F6F7] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                className="px-3 py-1.5 bg-white border border-[#E1E5DF] text-[#182E2A] font-semibold rounded-[9px] hover:bg-[#F7F8F5] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
               >
                 بدء طلب جديد
               </button>
@@ -242,7 +242,7 @@ export function ScheduleHearingModal({
           <div
             role="alert"
             data-testid="schedule-hearing-error-banner"
-            className="p-3 bg-red-50 border border-red-300 rounded-[6px] text-xs text-red-900"
+            className="p-3 bg-red-50 border border-red-300 rounded-[9px] text-xs text-red-900"
           >
             {error}
           </div>
@@ -252,8 +252,8 @@ export function ScheduleHearingModal({
         <form ref={formRef} onSubmit={handleSubmit} noValidate className="space-y-4 text-xs">
           {/* Proceeding details (read-only reference) */}
           {(defaultCourtName || defaultCircuit) && (
-            <div className="p-2.5 bg-[#F4F6F7] rounded-[6px] border border-[#D5DFE3] text-[#4D606A] space-y-0.5">
-              <span className="font-semibold text-[#172A35]">المحكمة المحددة للقيد: </span>
+            <div className="p-2.5 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF] text-[#586B65] space-y-0.5">
+              <span className="font-semibold text-[#182E2A]">المحكمة المحددة للقيد: </span>
               <span>{defaultCourtName || '—'}</span>
               {defaultCircuit && <span> • دائرة {defaultCircuit}</span>}
             </div>
@@ -261,7 +261,7 @@ export function ScheduleHearingModal({
 
           {/* Hearing Date */}
           <div className="space-y-1">
-            <label htmlFor="schedule-hearing-date" className="block font-bold text-[#172A35]">
+            <label htmlFor="schedule-hearing-date" className="block font-bold text-[#182E2A]">
               تاريخ الجلسة <span className="text-red-600">*</span>
             </label>
             <input
@@ -277,8 +277,8 @@ export function ScheduleHearingModal({
               aria-invalid={Boolean(fieldErrors.hearingDate)}
               aria-describedby={fieldErrors.hearingDate ? 'schedule-hearing-date-error' : undefined}
               data-testid="schedule-hearing-date-input"
-              className={`w-full p-2.5 bg-white border rounded-[6px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px] ${
-                fieldErrors.hearingDate ? 'border-red-500' : 'border-[#D5DFE3]'
+              className={`w-full p-2.5 bg-white border rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px] ${
+                fieldErrors.hearingDate ? 'border-red-500' : 'border-[#E1E5DF]'
               }`}
             />
             {fieldErrors.hearingDate && (
@@ -289,18 +289,18 @@ export function ScheduleHearingModal({
           </div>
 
           {/* Hearing Time (Optional with explicit Unknown Time toggle) */}
-          <div className="space-y-2 p-3 bg-slate-50 border border-slate-200 rounded-[6px]">
+          <div className="space-y-2 p-3 bg-slate-50 border border-slate-200 rounded-[9px]">
             <div className="flex items-center justify-between">
               {hasSpecificTime ? (
-                <label htmlFor="schedule-hearing-time" className="font-bold text-[#172A35]">
+                <label htmlFor="schedule-hearing-time" className="font-bold text-[#182E2A]">
                   وقت الجلسة (اختياري)
                 </label>
               ) : (
-                <span className="font-bold text-[#172A35]">
+                <span className="font-bold text-[#182E2A]">
                   وقت الجلسة (اختياري)
                 </span>
               )}
-              <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs text-[#14566B] font-semibold min-h-[44px]">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs text-[#15594B] font-semibold min-h-[44px]">
                 <input
                   type="checkbox"
                   checked={hasSpecificTime}
@@ -310,7 +310,7 @@ export function ScheduleHearingModal({
                   }}
                   disabled={isSubmitting || isFrozenRetry}
                   data-testid="schedule-hearing-time-toggle"
-                  className="rounded text-[#14566B] focus:ring-[#14566B]"
+                  className="rounded text-[#15594B] focus:ring-[#15594B]"
                 />
                 <span>تحديد ساعة معينة</span>
               </label>
@@ -329,7 +329,7 @@ export function ScheduleHearingModal({
                   aria-invalid={Boolean(fieldErrors.hearingTime)}
                   aria-describedby={fieldErrors.hearingTime ? 'schedule-hearing-time-error' : undefined}
                   data-testid="schedule-hearing-time-input"
-                  className="w-full p-2 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                  className="w-full p-2 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                 />
                 {fieldErrors.hearingTime && (
                   <p id="schedule-hearing-time-error" role="alert" className="text-red-600 text-[11px] font-semibold">
@@ -338,7 +338,7 @@ export function ScheduleHearingModal({
                 )}
               </div>
             ) : (
-              <div className="text-xs text-[#4D606A] italic flex items-center gap-1 pt-1" data-testid="schedule-hearing-unknown-time-indicator">
+              <div className="text-xs text-[#586B65] italic flex items-center gap-1 pt-1" data-testid="schedule-hearing-unknown-time-indicator">
                 <span>الساعة غير محددة (سيتم عرضها &laquo;الساعة غير محددة&raquo; دون افتراض وقت عشوائي)</span>
               </div>
             )}
@@ -347,7 +347,7 @@ export function ScheduleHearingModal({
           {/* Location / Court Hall & Roll Number */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label htmlFor="schedule-hearing-room" className="block font-semibold text-[#172A35]">
+              <label htmlFor="schedule-hearing-room" className="block font-semibold text-[#182E2A]">
                 القاعة / الدور (اختياري)
               </label>
               <input
@@ -359,12 +359,12 @@ export function ScheduleHearingModal({
                 onChange={(e) => setLocationRoom(e.target.value)}
                 disabled={isSubmitting || isFrozenRetry}
                 data-testid="schedule-hearing-room-input"
-                className="w-full p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
             </div>
 
             <div className="space-y-1">
-              <label htmlFor="schedule-hearing-roll" className="block font-semibold text-[#172A35]">
+              <label htmlFor="schedule-hearing-roll" className="block font-semibold text-[#182E2A]">
                 رقم الرول (اختياري)
               </label>
               <input
@@ -376,14 +376,14 @@ export function ScheduleHearingModal({
                 onChange={(e) => setRollNumber(e.target.value)}
                 disabled={isSubmitting || isFrozenRetry}
                 data-testid="schedule-hearing-roll-input"
-                className="w-full p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
             </div>
           </div>
 
           {/* Purpose / Required Work */}
           <div className="space-y-1">
-            <label htmlFor="schedule-hearing-purpose" className="block font-semibold text-[#172A35]">
+            <label htmlFor="schedule-hearing-purpose" className="block font-semibold text-[#182E2A]">
               الغرض من الجلسة أو المطلوب تجهيزه (اختياري)
             </label>
             <input
@@ -395,18 +395,18 @@ export function ScheduleHearingModal({
               onChange={(e) => setPurpose(e.target.value)}
               disabled={isSubmitting || isFrozenRetry}
               data-testid="schedule-hearing-purpose-input"
-              className="w-full p-2.5 bg-white border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+              className="w-full p-2.5 bg-white border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
             />
           </div>
 
           {/* Action Buttons */}
-          <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-[#E8EEF1]">
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-4 border-t border-[#E8F2ED]">
             <button
               type="button"
               onClick={onClose}
               disabled={isSubmitting}
               data-testid="schedule-hearing-cancel-button"
-              className="px-4 py-2 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] font-semibold rounded-[6px] border border-[#D5DFE3] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+              className="px-4 py-2 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] font-semibold rounded-[9px] border border-[#E1E5DF] transition-colors min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
             >
               إلغاء
             </button>
@@ -414,7 +414,7 @@ export function ScheduleHearingModal({
               type="submit"
               disabled={isSubmitting}
               data-testid="schedule-hearing-submit-button"
-              className="px-5 py-2 bg-[#14566B] hover:bg-[#0F4354] disabled:bg-gray-400 text-white font-bold rounded-[6px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-1"
+              className="px-5 py-2 bg-[#15594B] hover:bg-[#0E4338] disabled:bg-gray-400 text-white font-bold rounded-[9px] transition-colors shadow-xs min-h-[44px] flex items-center gap-2 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-1"
             >
               {isSubmitting ? (
                 <>

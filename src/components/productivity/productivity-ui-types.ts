@@ -17,7 +17,7 @@ export const TASK_PRIORITY_LABELS: Record<TaskPriority, string> = {
 export const TASK_PRIORITY_CLASSES: Record<TaskPriority, string> = {
   LOW: 'bg-slate-100 text-slate-800 border-slate-300',
   NORMAL: 'bg-sky-50 text-sky-900 border-sky-200',
-  HIGH: 'bg-amber-50 text-[#7A4A00] border-amber-300',
+  HIGH: 'bg-amber-50 text-[#805C24] border-amber-300',
   URGENT: 'bg-red-50 text-[#A4262C] border-red-300',
 };
 
@@ -29,9 +29,9 @@ export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
 };
 
 export const TASK_STATUS_CLASSES: Record<TaskStatus, string> = {
-  OPEN: 'bg-sky-50 text-[#14566B] border-sky-200',
-  IN_PROGRESS: 'bg-amber-50 text-[#7A4A00] border-amber-300',
-  DONE: 'bg-emerald-50 text-[#176449] border-emerald-200',
+  OPEN: 'bg-sky-50 text-[#15594B] border-sky-200',
+  IN_PROGRESS: 'bg-amber-50 text-[#805C24] border-amber-300',
+  DONE: 'bg-emerald-50 text-[#206452] border-emerald-200',
   CANCELLED: 'bg-stone-100 text-stone-700 border-stone-300',
 };
 
@@ -43,9 +43,9 @@ export const DEADLINE_STATUS_LABELS: Record<DeadlineStatus, string> = {
 };
 
 export const DEADLINE_STATUS_CLASSES: Record<DeadlineStatus, string> = {
-  DRAFT: 'bg-amber-50 text-[#7A4A00] border-amber-300',
-  CONFIRMED: 'bg-sky-50 text-[#14566B] border-sky-300',
-  COMPLETED: 'bg-emerald-50 text-[#176449] border-emerald-300',
+  DRAFT: 'bg-amber-50 text-[#805C24] border-amber-300',
+  CONFIRMED: 'bg-sky-50 text-[#15594B] border-sky-300',
+  COMPLETED: 'bg-emerald-50 text-[#206452] border-emerald-300',
   CANCELLED: 'bg-stone-100 text-stone-700 border-stone-300',
 };
 

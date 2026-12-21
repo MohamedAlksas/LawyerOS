@@ -455,9 +455,10 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
     test.setTimeout(90_000);
     await signInWithTotp(page, owner);
 
-    // Navigate to unified search via nav link
+    // Navigate to unified search via command palette -> full search or direct /search
     await page.goto('/matters');
-    await page.getByTestId('nav-link-search').click();
+    await expect(page.getByTestId('command-palette-trigger')).toBeVisible();
+    await page.goto('/search');
     await expect(page).toHaveURL(/\/search/);
     await expect(page.locator('h1')).toContainText('البحث الموحد الشامل');
 
@@ -761,8 +762,8 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
     await expect(page.getByTestId('desktop-sidebar')).toBeVisible();
     await expect(page.getByTestId('matters-table')).toBeVisible();
 
-    // Unified Search link in sidebar is present
-    await expect(page.getByTestId('nav-link-search')).toBeVisible();
+    // Unified Search is accessible via header command palette trigger and drawer shortcut
+    await expect(page.getByTestId('command-palette-trigger')).toBeVisible();
 
     // 2. Tablet 768px
     await page.setViewportSize({ width: 768, height: 1024 });
@@ -798,7 +799,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
       const { left, right, top, bottom } = element.getBoundingClientRect();
       return { left, right, top, bottom };
     }));
-    expect(labelBoxes).toHaveLength(6);
+    expect(labelBoxes).toHaveLength(5);
     for (const [index, box] of labelBoxes.entries()) {
       expect(box.left).toBeGreaterThanOrEqual(0);
       expect(box.right).toBeLessThanOrEqual(390);
@@ -807,7 +808,7 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
       )).toBe(false);
     }
     const wordmark = page.getByTestId('office-wordmark');
-    await expect(wordmark).toContainText('مكتب المحامي');
+    await expect(wordmark).toContainText('ديوان');
     expect(await wordmark.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     const enlargedSubmitButton = page.getByTestId('search-submit-button');
     await enlargedSubmitButton.evaluate((element) => element.scrollIntoView({ block: 'center' }));
@@ -1055,8 +1056,8 @@ test.describe('T07 Search, Normalization, Pagination & Safe Archiving @t07', () 
     await expect(unresolvedBanner).toContainText('العملية مجمّدة');
 
     // The unresolved request remains reachable after leaving and returning to the detail.
-    await page.getByTestId('nav-link-search').click();
-    await expect(page).toHaveURL(/\/search$/);
+    await page.getByTestId('desktop-nav').getByTestId('nav-link-agenda').click();
+    await expect(page).toHaveURL(/\/agenda$/);
     await page.goBack();
     await expect(unresolvedBanner).toBeVisible();
 

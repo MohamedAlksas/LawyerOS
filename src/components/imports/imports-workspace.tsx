@@ -51,7 +51,7 @@ function rowStatusBadge(row: ImportRowDTO): {
     case 'SKIPPED':
       return {
         label: row.outcomeCode === 'ALREADY_LINKED_IDENTICAL' ? 'مرتبط مسبقاً (متخطى)' : 'متخطى',
-        className: 'bg-[#E9F2F5] text-[#14566B] border-[#C5DCE3]',
+        className: 'bg-[#E8F2ED] text-[#15594B] border-[#C5DCE3]',
         icon: 'clock',
       };
     case 'INVALID':
@@ -66,7 +66,7 @@ function rowStatusBadge(row: ImportRowDTO): {
     default:
       return {
         label: 'جاهز للاعتماد',
-        className: 'bg-[#FFF8E1] text-[#8A5A00] border-[#F2D58A]',
+        className: 'bg-[#FBF3DF] text-[#8A5A00] border-[#F2D58A]',
         icon: 'clock',
       };
   }
@@ -351,10 +351,10 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
 
   return (
     <div dir="rtl" lang="ar-EG" className="max-w-6xl mx-auto space-y-6 pb-12">
-      <header className="bg-white border border-[#D5DFE3] rounded-[8px] p-5 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+      <header className="bg-white border border-[#E1E5DF] rounded-[8px] p-5 flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <div>
-          <h1 className="text-xl font-bold text-[#172A35]">استيراد البيانات والترحيل الورقي المحدود (V1)</h1>
-          <p className="text-sm text-[#4D606A] mt-1">
+          <h1 className="text-xl font-bold text-[#182E2A]">استيراد البيانات والترحيل الورقي المحدود (V1)</h1>
+          <p className="text-sm text-[#586B65] mt-1">
             معاينة وتدقيق ملفات CSV الفردية قبل الاعتماد الفعلي، مع حماية ضد التكرار وحفظ الحالات الناقصة كمسودات.
           </p>
         </div>
@@ -363,7 +363,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
             href="/api/imports/template"
             download="lawoffice-import-v1-template.csv"
             data-testid="download-template-link"
-            className="inline-flex items-center gap-2 px-3 py-2 min-h-[44px] rounded-[6px] border border-[#14566B] text-[#14566B] hover:bg-[#E9F2F5] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
+            className="inline-flex items-center gap-2 px-3 py-2 min-h-[44px] rounded-[9px] border border-[#15594B] text-[#15594B] hover:bg-[#E8F2ED] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-1"
           >
             <IconDownload className="w-4 h-4 shrink-0" />
             <span>تحميل القالب الفارغ</span>
@@ -372,7 +372,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
             href="/api/imports/template?sample=1"
             download="lawoffice-import-v1-sample.csv"
             data-testid="download-sample-link"
-            className="inline-flex items-center gap-2 px-3 py-2 min-h-[44px] rounded-[6px] bg-[#14566B] text-white hover:bg-[#0F4354] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
+            className="inline-flex items-center gap-2 px-3 py-2 min-h-[44px] rounded-[9px] bg-[#15594B] text-white hover:bg-[#0E4338] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-1"
           >
             <IconDownload className="w-4 h-4 shrink-0" />
             <span>تحميل مثال تجريبي</span>
@@ -385,7 +385,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
           ref={errorAlertRef}
           role="alert"
           data-testid="import-error-alert"
-          className="bg-[#FDECEA] border border-[#F5C2C7] text-[#A4262C] rounded-[6px] p-4 flex items-start gap-2.5"
+          className="bg-[#FDECEA] border border-[#F5C2C7] text-[#A4262C] rounded-[9px] p-4 flex items-start gap-2.5"
         >
           <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
           <div className="space-y-1 text-sm">
@@ -399,7 +399,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
         <div
           role="status"
           data-testid="import-partial-alert"
-          className="bg-[#FEF7E0] border border-[#F6D365] text-[#8A5A00] rounded-[6px] p-4 flex items-start gap-2.5 text-sm font-medium"
+          className="bg-[#FEF7E0] border border-[#F6D365] text-[#8A5A00] rounded-[9px] p-4 flex items-start gap-2.5 text-sm font-medium"
         >
           <IconWarning className="w-5 h-5 shrink-0 mt-0.5" />
           <span>{warningMsg}</span>
@@ -410,7 +410,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
         <div
           role="status"
           data-testid="import-success-alert"
-          className="bg-[#E6F4EA] border border-[#B7DFBF] text-[#137333] rounded-[6px] p-4 flex items-start gap-2.5 text-sm font-medium"
+          className="bg-[#E6F4EA] border border-[#B7DFBF] text-[#137333] rounded-[9px] p-4 flex items-start gap-2.5 text-sm font-medium"
         >
           <IconCheck className="w-5 h-5 shrink-0 mt-0.5" />
           <span>{successMsg}</span>
@@ -419,12 +419,12 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
 
       <section
         aria-labelledby="template-limits-heading"
-        className="bg-white border border-[#D5DFE3] rounded-[8px] p-5 space-y-3"
+        className="bg-white border border-[#E1E5DF] rounded-[8px] p-5 space-y-3"
       >
-        <h2 id="template-limits-heading" className="text-base font-bold text-[#172A35]">
+        <h2 id="template-limits-heading" className="text-base font-bold text-[#182E2A]">
           حدود قالب V1 المحدود (<bdi dir="ltr">{templateSpec.templateType}</bdi>)
         </h2>
-        <ul className="list-disc ps-5 space-y-1 text-sm text-[#4D606A]">
+        <ul className="list-disc ps-5 space-y-1 text-sm text-[#586B65]">
           {templateSpec.limitsAr.map((limit, idx) => (
             <li key={idx}>{limit}</li>
           ))}
@@ -433,16 +433,16 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
 
       <section
         aria-labelledby="upload-preview-heading"
-        className="bg-white border border-[#D5DFE3] rounded-[8px] p-5 space-y-4"
+        className="bg-white border border-[#E1E5DF] rounded-[8px] p-5 space-y-4"
       >
-        <h2 id="upload-preview-heading" className="text-base font-bold text-[#172A35]">
+        <h2 id="upload-preview-heading" className="text-base font-bold text-[#182E2A]">
           1. رفع ملف CSV للمعاينة الخاصة
         </h2>
 
         <form onSubmit={handlePreviewSubmit} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
-              <label htmlFor="import-source-namespace" className="block text-sm font-medium text-[#172A35] mb-1">
+              <label htmlFor="import-source-namespace" className="block text-sm font-medium text-[#182E2A] mb-1">
                 نطاق المصدر الثابت (<bdi dir="ltr">sourceNamespace</bdi>)
               </label>
               <input
@@ -454,12 +454,12 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                 value={sourceNamespace}
                 onChange={(e) => setSourceNamespace(e.target.value)}
                 placeholder="pilot-office-v1"
-                className="w-full min-h-[44px] px-3 py-2 border border-[#B8C7CE] rounded-[6px] text-sm text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="w-full min-h-[44px] px-3 py-2 border border-[#B8C7CE] rounded-[9px] text-sm text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
               />
             </div>
 
             <div>
-              <label htmlFor="import-file-input" className="block text-sm font-medium text-[#172A35] mb-1">
+              <label htmlFor="import-file-input" className="block text-sm font-medium text-[#182E2A] mb-1">
                 ملف CSV (UTF-8 بحد أقصى 2 ميجابايت / 500 صف)
               </label>
               <input
@@ -468,7 +468,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                 type="file"
                 accept=".csv,text/csv"
                 onChange={(e) => setSelectedFile(e.target.files?.[0] ?? null)}
-                className="w-full min-h-[44px] px-3 py-2 border border-[#B8C7CE] rounded-[6px] text-sm text-[#172A35] bg-[#F8FAFB] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                className="w-full min-h-[44px] px-3 py-2 border border-[#B8C7CE] rounded-[9px] text-sm text-[#182E2A] bg-[#F7F8F5] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
               />
             </div>
           </div>
@@ -478,18 +478,18 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
               type="button"
               aria-expanded={showMapping}
               onClick={() => setShowMapping((v) => !v)}
-              className="text-sm font-medium text-[#14566B] hover:underline min-h-[44px] px-2 focus:outline-none focus:ring-2 focus:ring-[#14566B] rounded-[4px]"
+              className="text-sm font-medium text-[#15594B] hover:underline min-h-[44px] px-2 focus:outline-none focus:ring-2 focus:ring-[#15594B] rounded-[9px]"
             >
               {showMapping ? 'إخفاء تعيين الأعمدة الاختياري' : 'تخصيص تعيين الأعمدة (اختياري)'}
             </button>
 
             {showMapping && (
-              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-4 bg-[#F8FAFB] border border-[#D5DFE3] rounded-[6px]">
+              <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 p-4 bg-[#F7F8F5] border border-[#E1E5DF] rounded-[9px]">
                 {templateSpec.columns.map((col) => (
                   <div key={col.key}>
                     <label
                       htmlFor={`map-${col.key}`}
-                      className="block text-xs font-medium text-[#4D606A] mb-1"
+                      className="block text-xs font-medium text-[#586B65] mb-1"
                     >
                       {col.labelAr} (<bdi dir="ltr">{col.key}</bdi>)
                     </label>
@@ -501,7 +501,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                         setColumnMapping((prev) => ({ ...prev, [col.key]: e.target.value }))
                       }
                       placeholder={col.key}
-                      className="w-full min-h-[44px] px-2.5 py-1.5 border border-[#B8C7CE] rounded-[4px] text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                      className="w-full min-h-[44px] px-2.5 py-1.5 border border-[#B8C7CE] rounded-[9px] text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                     />
                   </div>
                 ))}
@@ -514,7 +514,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
               type="submit"
               data-testid="import-preview-submit"
               disabled={isPreviewing}
-              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-[6px] bg-[#14566B] text-white hover:bg-[#0F4354] disabled:opacity-60 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-1"
+              className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-[9px] bg-[#15594B] text-white hover:bg-[#0E4338] disabled:opacity-60 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-1"
             >
               <IconUpload className="w-4 h-4 shrink-0" />
               <span>{isPreviewing ? 'جاري التحقق والمعاينة...' : 'معاينة الدفعة دون حفظ فعلي'}</span>
@@ -527,14 +527,14 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
         <section
           data-testid="import-batch-detail"
           aria-labelledby="batch-detail-heading"
-          className="bg-white border border-[#D5DFE3] rounded-[8px] p-5 space-y-5"
+          className="bg-white border border-[#E1E5DF] rounded-[8px] p-5 space-y-5"
         >
           <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between border-b border-[#E5ECEF] pb-4">
             <div>
-              <h2 id="batch-detail-heading" className="text-base font-bold text-[#172A35]">
+              <h2 id="batch-detail-heading" className="text-base font-bold text-[#182E2A]">
                 2. مراجعة الدفعة: <bdi dir="ltr">{activeBatch.originalFilename}</bdi>
               </h2>
-              <p className="text-xs text-[#4D606A] mt-1">
+              <p className="text-xs text-[#586B65] mt-1">
                 النطاق: <bdi dir="ltr">{activeBatch.sourceNamespace}</bdi> | الحالة:{' '}
                 <strong data-testid="import-batch-status">
                   {activeBatch.rolledBackAt
@@ -548,7 +548,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
               onClick={() => void loadBatchDetail(activeBatch.id)}
               disabled={isLoadingBatch}
               data-testid="import-refresh-batch"
-              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[44px] rounded-[6px] border border-[#B8C7CE] text-[#172A35] hover:bg-[#F4F6F7] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+              className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[44px] rounded-[9px] border border-[#B8C7CE] text-[#182E2A] hover:bg-[#F7F8F5] text-sm font-medium focus:outline-none focus:ring-2 focus:ring-[#15594B]"
             >
               <IconRefresh className="w-4 h-4 shrink-0" />
               <span>تحديث الحالة الفعلية</span>
@@ -559,7 +559,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
             <div
               role="status"
               data-testid="import-partially-committed-banner"
-              className="p-3 bg-[#FFF8E1] border border-[#F2D58A] text-[#8A5A00] rounded-[6px] text-sm space-y-1"
+              className="p-3 bg-[#FBF3DF] border border-[#F2D58A] text-[#8A5A00] rounded-[9px] text-sm space-y-1"
             >
               <p className="font-bold">
                 الدفعة معتمدة جزئياً: تم حفظ {activeBatch.committedRows} صفوف معتمدة وتخطي {activeBatch.skippedRows} صفوف، ولا يزال هناك {activeBatch.rows.filter((r) => r.status === 'PENDING').length} صف/صفوف قيد الانتظار.
@@ -578,35 +578,35 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
           )}
 
           <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 text-center">
-            <div className="p-3 bg-[#F8FAFB] rounded-[6px] border border-[#E5ECEF]">
-              <div className="text-xs text-[#4D606A]">الإجمالي</div>
-              <div className="text-lg font-bold text-[#172A35]">{activeBatch.totalRows}</div>
+            <div className="p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E5ECEF]">
+              <div className="text-xs text-[#586B65]">الإجمالي</div>
+              <div className="text-lg font-bold text-[#182E2A]">{activeBatch.totalRows}</div>
             </div>
-            <div className="p-3 bg-[#FFF8E1] rounded-[6px] border border-[#F2D58A]">
+            <div className="p-3 bg-[#FBF3DF] rounded-[9px] border border-[#F2D58A]">
               <div className="text-xs text-[#8A5A00]">صالحة</div>
               <div className="text-lg font-bold text-[#8A5A00]">{activeBatch.validRows}</div>
             </div>
-            <div className="p-3 bg-[#FDECEA] rounded-[6px] border border-[#F5C2C7]">
+            <div className="p-3 bg-[#FDECEA] rounded-[9px] border border-[#F5C2C7]">
               <div className="text-xs text-[#A4262C]">غير صالحة</div>
               <div className="text-lg font-bold text-[#A4262C]">{activeBatch.invalidRows}</div>
             </div>
-            <div className="p-3 bg-[#FDECEA] rounded-[6px] border border-[#F5C2C7]">
+            <div className="p-3 bg-[#FDECEA] rounded-[9px] border border-[#F5C2C7]">
               <div className="text-xs text-[#A4262C]">مكررة</div>
               <div className="text-lg font-bold text-[#A4262C]">{activeBatch.duplicateRows}</div>
             </div>
-            <div className="p-3 bg-[#E6F4EA] rounded-[6px] border border-[#B7DFBF]">
+            <div className="p-3 bg-[#E6F4EA] rounded-[9px] border border-[#B7DFBF]">
               <div className="text-xs text-[#137333]">معتمدة</div>
               <div className="text-lg font-bold text-[#137333]" data-testid="import-committed-count">
                 {activeBatch.committedRows}
               </div>
             </div>
-            <div className="p-3 bg-[#E9F2F5] rounded-[6px] border border-[#C5DCE3]">
-              <div className="text-xs text-[#14566B]">متخطاة</div>
-              <div className="text-lg font-bold text-[#14566B]">{activeBatch.skippedRows}</div>
+            <div className="p-3 bg-[#E8F2ED] rounded-[9px] border border-[#C5DCE3]">
+              <div className="text-xs text-[#15594B]">متخطاة</div>
+              <div className="text-lg font-bold text-[#15594B]">{activeBatch.skippedRows}</div>
             </div>
-            <div className="p-3 bg-[#F8FAFB] rounded-[6px] border border-[#D5DFE3]">
-              <div className="text-xs text-[#4D606A]">مسودات</div>
-              <div className="text-lg font-bold text-[#172A35]">{activeBatch.draftRecordRows}</div>
+            <div className="p-3 bg-[#F7F8F5] rounded-[9px] border border-[#E1E5DF]">
+              <div className="text-xs text-[#586B65]">مسودات</div>
+              <div className="text-lg font-bold text-[#182E2A]">{activeBatch.draftRecordRows}</div>
             </div>
           </div>
 
@@ -621,18 +621,18 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                 <article
                   key={row.id}
                   data-testid={`import-row-${row.rowNumber}`}
-                  className="border border-[#D5DFE3] rounded-[6px] p-4 space-y-2.5 bg-[#FCFEFF]"
+                  className="border border-[#E1E5DF] rounded-[9px] p-4 space-y-2.5 bg-[#FCFEFF]"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-xs font-bold px-2 py-1 rounded bg-[#E9F2F5] text-[#14566B]">
+                      <span className="text-xs font-bold px-2 py-1 rounded bg-[#E8F2ED] text-[#15594B]">
                         صف #{row.rowNumber}
                       </span>
-                      <span className="text-xs font-mono text-[#4D606A]">
+                      <span className="text-xs font-mono text-[#586B65]">
                         <bdi dir="ltr">{row.sourceRowId}</bdi>
                       </span>
-                      <span className="text-sm font-bold text-[#172A35]">{title}</span>
-                      {client && <span className="text-xs text-[#4D606A]">— الموكل: {client}</span>}
+                      <span className="text-sm font-bold text-[#182E2A]">{title}</span>
+                      {client && <span className="text-xs text-[#586B65]">— الموكل: {client}</span>}
                     </div>
 
                     <span
@@ -647,17 +647,17 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
 
                   <div className="flex flex-wrap gap-2 text-xs">
                     {row.willCreateDraftMatter && (
-                      <span className="px-2 py-0.5 rounded bg-[#FFF8E1] text-[#8A5A00] border border-[#F2D58A]">
+                      <span className="px-2 py-0.5 rounded bg-[#FBF3DF] text-[#8A5A00] border border-[#F2D58A]">
                         موكل غير محدد — مسودة
                       </span>
                     )}
                     {row.willCreateDraftProceeding && (
-                      <span className="px-2 py-0.5 rounded bg-[#FFF8E1] text-[#8A5A00] border border-[#F2D58A]">
+                      <span className="px-2 py-0.5 rounded bg-[#FBF3DF] text-[#8A5A00] border border-[#F2D58A]">
                         الرقم غير مستكمل
                       </span>
                     )}
                     {(row.willCreateDraftMatter || row.willCreateDraftProceeding) && (
-                      <span className="px-2 py-0.5 rounded bg-[#F4F6F7] text-[#4D606A] border border-[#D5DFE3]">
+                      <span className="px-2 py-0.5 rounded bg-[#F7F8F5] text-[#586B65] border border-[#E1E5DF]">
                         البيانات لسه محتاجة مراجعة
                       </span>
                     )}
@@ -672,7 +672,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                   </div>
 
                   {row.transformations && row.transformations.length > 0 && (
-                    <div className="text-xs text-[#4D606A] bg-[#F4F6F7] p-2 rounded">
+                    <div className="text-xs text-[#586B65] bg-[#F7F8F5] p-2 rounded">
                       <span className="font-bold">تحويلات مطبقة: </span>
                       {row.transformations.map((t, i) => (
                         <span key={i} className="inline-flex items-center gap-1 me-3 whitespace-nowrap">
@@ -705,7 +705,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                   )}
 
                   {row.warnings.length > 0 && (
-                    <ul className="space-y-1 text-xs text-[#8A5A00] bg-[#FFF8E1] p-2 rounded border border-[#F2D58A]">
+                    <ul className="space-y-1 text-xs text-[#8A5A00] bg-[#FBF3DF] p-2 rounded border border-[#F2D58A]">
                       {row.warnings.map((w, idx) => (
                         <li key={idx}>{w.message}</li>
                       ))}
@@ -717,7 +717,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                       row.warnings.some((w) => w.code === 'SAME_BATCH_SHARED_CLIENT_INFO')) && (
                       <div
                         data-testid={`similar-party-box-${row.rowNumber}`}
-                        className="p-3 bg-[#FFF8E1] border border-[#F2D58A] rounded space-y-2 text-xs"
+                        className="p-3 bg-[#FBF3DF] border border-[#F2D58A] rounded space-y-2 text-xs"
                       >
                         <p className="font-bold text-[#8A5A00]">
                           {row.warnings.some((w) => w.code === 'SAME_BATCH_SHARED_CLIENT_INFO') &&
@@ -725,7 +725,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                             ? 'تطابق اسم أو هاتف الموكل مع صف آخر في نفس الدفعة — يلزم اختيار الإجراء يدوياً:'
                             : 'تم العثور على أطراف مشابهة — يرجى اختيار الإجراء يدوياً:'}
                         </p>
-                        <p className="text-[#7A4A00] leading-relaxed">
+                        <p className="text-[#805C24] leading-relaxed">
                           لا يقوم LawOffice OS بدمج أو تخمين هوية الموكل من تكرار الاسم أو رقم الهاتف؛ يجب تحديد «إنشاء طرف جديد» أو «ربط بطرف قائم» صراحةً قبل الاعتماد.
                         </p>
                         <div className="flex flex-col gap-2">
@@ -786,7 +786,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
           {hasPendingRows && !isBatchExpiredOrRolledBack && (
             <div className="border-t border-[#E5ECEF] pt-4 space-y-4">
               <fieldset className="space-y-2">
-                <legend className="text-sm font-bold text-[#172A35] mb-1">
+                <legend className="text-sm font-bold text-[#182E2A] mb-1">
                   3. اختيار سياسة الاعتماد الصريحة
                 </legend>
                 <label className="flex items-center gap-2 min-h-[44px] text-sm cursor-pointer">
@@ -823,7 +823,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                   data-testid="import-commit-submit"
                   disabled={isCommitting}
                   onClick={() => void executeCommit(commitIdempotencyKey)}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-[6px] bg-[#137333] text-white hover:bg-[#0E5927] disabled:opacity-60 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#137333] focus:ring-offset-1"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-[9px] bg-[#137333] text-white hover:bg-[#0E5927] disabled:opacity-60 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#137333] focus:ring-offset-1"
                 >
                   <IconCheck className="w-4 h-4 shrink-0" />
                   <span>{isCommitting ? 'جاري الاعتماد...' : 'اعتماد وتنفيذ الدفعة'}</span>
@@ -835,7 +835,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                     data-testid="import-retry-commit"
                     disabled={isCommitting}
                     onClick={() => void executeCommit(commitIdempotencyKey)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-[6px] border border-[#14566B] text-[#14566B] hover:bg-[#E9F2F5] text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] rounded-[9px] border border-[#15594B] text-[#15594B] hover:bg-[#E8F2ED] text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   >
                     <IconRefresh className="w-4 h-4 shrink-0" />
                     <span>إعادة المحاولة بنفس مفتاح عدم التكرار</span>
@@ -850,8 +850,8 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
               data-testid="import-rollback-section"
               className="border-t border-[#E5ECEF] pt-4 space-y-3"
             >
-              <h3 className="text-sm font-bold text-[#172A35]">حدود التراجع عن الدفعة</h3>
-              <p className="text-sm text-[#4D606A]">{activeBatch.rollbackInspection.summaryMessage}</p>
+              <h3 className="text-sm font-bold text-[#182E2A]">حدود التراجع عن الدفعة</h3>
+              <p className="text-sm text-[#586B65]">{activeBatch.rollbackInspection.summaryMessage}</p>
               {!activeBatch.rollbackInspection.canRollback &&
                 activeBatch.rollbackInspection.blockers.length > 0 && (
                   <ul className="space-y-1 text-xs text-[#A4262C] bg-[#FDECEA] p-3 rounded border border-[#F5C2C7]">
@@ -879,13 +879,13 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                     onChange={(e) => setRollbackReason(e.target.value)}
                     placeholder="سبب التراجع أو إلغاء المسودة..."
                     data-testid="import-rollback-reason"
-                    className="flex-1 min-h-[44px] px-3 py-2 border border-[#B8C7CE] rounded-[6px] text-sm focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="flex-1 min-h-[44px] px-3 py-2 border border-[#B8C7CE] rounded-[9px] text-sm focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   />
                   <button
                     type="submit"
                     disabled={isRollingBack}
                     data-testid="import-rollback-submit"
-                    className="px-4 py-2.5 min-h-[44px] rounded-[6px] bg-[#A4262C] text-white hover:bg-[#821C21] disabled:opacity-60 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
+                    className="px-4 py-2.5 min-h-[44px] rounded-[9px] bg-[#A4262C] text-white hover:bg-[#821C21] disabled:opacity-60 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#A4262C]"
                   >
                     {isRollingBack ? 'جاري التراجع...' : 'تراجع آمن عن الدفعة'}
                   </button>
@@ -898,13 +898,13 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
 
       <section
         aria-labelledby="recent-batches-heading"
-        className="bg-white border border-[#D5DFE3] rounded-[8px] p-5 space-y-3"
+        className="bg-white border border-[#E1E5DF] rounded-[8px] p-5 space-y-3"
       >
-        <h2 id="recent-batches-heading" className="text-base font-bold text-[#172A35]">
+        <h2 id="recent-batches-heading" className="text-base font-bold text-[#182E2A]">
           دفعات الاستيراد السابقة
         </h2>
         {batches.length === 0 ? (
-          <p className="text-sm text-[#4D606A]">لا توجد دفعات استيراد مسجلة حتى الآن.</p>
+          <p className="text-sm text-[#586B65]">لا توجد دفعات استيراد مسجلة حتى الآن.</p>
         ) : (
           <div data-testid="import-batches-list" className="divide-y divide-[#E5ECEF]">
             {batches.map((b) => (
@@ -913,13 +913,13 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                 className="py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
               >
                 <div className="space-y-0.5">
-                  <div className="text-sm font-bold text-[#172A35]">
+                  <div className="text-sm font-bold text-[#182E2A]">
                     <bdi dir="ltr">{b.originalFilename}</bdi> —{' '}
-                    <span className="text-xs font-normal text-[#4D606A]">
+                    <span className="text-xs font-normal text-[#586B65]">
                       (<bdi dir="ltr">{b.sourceNamespace}</bdi>)
                     </span>
                   </div>
-                  <div className="text-xs text-[#4D606A]">
+                  <div className="text-xs text-[#586B65]">
                     {b.rolledBackAt ? `تم التراجع عنها (${batchStatusLabel(b.status)})` : batchStatusLabel(b.status)} | الإجمالي: {b.totalRows} | معتمدة: {b.committedRows} | أخطاء:{' '}
                     {b.invalidRows}
                   </div>
@@ -927,7 +927,7 @@ export function ImportsWorkspace({ initialBatches, templateSpec }: ImportsWorksp
                 <button
                   type="button"
                   onClick={() => void loadBatchDetail(b.id)}
-                  className="px-3 py-2 min-h-[44px] rounded-[6px] border border-[#14566B] text-[#14566B] hover:bg-[#E9F2F5] text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="px-3 py-2 min-h-[44px] rounded-[9px] border border-[#15594B] text-[#15594B] hover:bg-[#E8F2ED] text-xs font-bold focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 >
                   عرض التفاصيل
                 </button>

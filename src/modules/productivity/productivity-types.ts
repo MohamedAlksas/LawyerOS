@@ -151,9 +151,28 @@ export interface AgendaDTO {
   truncated?: boolean;
 }
 
+export type TodayOperatingAlertKind =
+  | 'PAST_HEARINGS_UNRECORDED'
+  | 'DRAFT_DEADLINES'
+  | 'OVERDUE_DEADLINES'
+  | 'OVERDUE_TASKS'
+  | 'CONFLICT'
+  | 'FAILED_REMINDERS'
+  | 'UNREAD_REMINDERS';
+
+export interface TodayOperatingAlertItemDTO {
+  key: string;
+  kind: TodayOperatingAlertKind;
+  message: string;
+  count: number;
+  href?: string;
+  severity: 'warning' | 'danger' | 'info';
+}
+
 export interface TodayOverviewDTO {
   cairoToday: string;
   cairoTodayFormatted: string;
+  generatedAtIso?: string;
   agenda: AgendaDTO;
   operatingAlerts: {
     draftDeadlinesCount: number;
@@ -164,6 +183,7 @@ export interface TodayOverviewDTO {
     failedRemindersCount: number;
     workerStatus: WorkerHealthState;
     notes: string[];
+    alertItems?: TodayOperatingAlertItemDTO[];
     workerStatusNote: string;
   };
   weeklySummary: {
@@ -173,6 +193,76 @@ export interface TodayOverviewDTO {
     confirmedDeadlinesCount: number;
     tasksCount: number;
   };
+}
+
+export interface HomeTaskItemDTO {
+  id: string;
+  title: string;
+  status: TaskStatus;
+  dueDate: string | null;
+  dueTime: string | null;
+  timeLabel: string;
+  matterId: string | null;
+  matterTitle: string | null;
+  matterFileCode: string | null;
+  priority: TaskPriority;
+  version: number;
+}
+
+export interface HomePrintTasksPageDTO {
+  cairoDate: string;
+  items: HomeTaskItemDTO[];
+  total: number;
+  completedCount: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+  hasMore: boolean;
+  datasetFingerprint: string;
+}
+
+export interface HomeActiveMatterDTO {
+  id: string;
+  fileCode: string;
+  title: string;
+  kind: string;
+  status: string;
+  primaryClientName: string | null;
+  paperLocationName: string | null;
+  updatedAtIso: string;
+}
+
+export interface HomeFinanceSummaryDTO {
+  currency: 'EGP';
+  feesChargedPiastres: string;
+  feesCollectedPiastres: string;
+  feesDuePiastres: string;
+  expensesDuePiastres: string;
+  advanceAvailablePiastres: string;
+}
+
+export interface HomeActivityItemDTO {
+  id: string;
+  action: string;
+  label: string;
+  entityType: string;
+  entityId: string;
+  matterId: string | null;
+  matterTitle: string | null;
+  createdAtIso: string;
+  cairoDate: string;
+}
+
+export interface HomeOverviewDTO extends TodayOverviewDTO {
+  todayTasks: HomeTaskItemDTO[];
+  todayTasksTotal: number;
+  todayTasksCompleted: number;
+  tomorrowDate: string;
+  tomorrowHearings: AgendaHearingItemDTO[];
+  recentActiveMatters: HomeActiveMatterDTO[];
+  financeSummary: HomeFinanceSummaryDTO | null;
+  financeUnavailable: boolean;
+  recentActivity: HomeActivityItemDTO[];
 }
 
 export interface CreateTaskInput {

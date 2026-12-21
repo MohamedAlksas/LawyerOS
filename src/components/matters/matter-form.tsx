@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useState, useEffect, useId, useRef } from 'react';
 import { useIsomorphicLayoutEffect } from '@/lib/use-isomorphic-layout-effect';
@@ -408,7 +408,7 @@ export function MatterForm({
         <div
           role="alert"
           data-testid="lookup-read-error-banner"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-950 space-y-2 text-xs"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-950 space-y-2 text-xs"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>تعذر تحميل بعض البيانات المرجعية بالكامل</span>
@@ -419,7 +419,7 @@ export function MatterForm({
           <button
             type="button"
             onClick={() => router.refresh()}
-            className="inline-flex items-center justify-center px-3 py-1.5 bg-[#14566B] text-white rounded font-semibold text-xs min-h-[44px]"
+            className="inline-flex items-center justify-center px-3 py-1.5 bg-[#15594B] text-white rounded font-semibold text-xs min-h-[44px]"
           >
             إعادة تحميل الصفحة
           </button>
@@ -427,24 +427,24 @@ export function MatterForm({
       )}
 
       {/* Header */}
-      <div className="pb-4 border-b border-[#D5DFE3] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+      <div className="pb-4 border-b border-[#E1E5DF] flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <nav aria-label="مسار التنقل" className="text-xs text-[#4D606A] mb-1">
-            <Link href="/matters" className="hover:text-[#14566B] hover:underline">
+          <nav aria-label="مسار التنقل" className="text-xs text-[#586B65] mb-1">
+            <Link href="/matters" className="hover:text-[#15594B] hover:underline">
               ملفات القضايا
             </Link>
             <span aria-hidden="true" className="mx-1.5">/</span>
             <span>{isEdit ? 'تعديل الملف' : 'فتح ملف جديد'}</span>
           </nav>
-          <h1 className="text-2xl font-bold text-[#172A35] [overflow-wrap:anywhere]">
+          <h1 className="text-2xl font-bold text-[#182E2A] [overflow-wrap:anywhere]">
             {isEdit ? `تعديل الملف: ${initialMatter?.title}` : 'فتح ملف قضية جديد'}
           </h1>
         </div>
 
         {isEdit && initialMatter && (
           <div className="flex items-center gap-2">
-            <span className="text-xs text-[#4D606A]">كود الملف:</span>
-            <bdi dir="ltr" className="font-mono text-sm font-bold bg-slate-100 text-[#14566B] px-2.5 py-1 rounded border border-slate-300">
+            <span className="text-xs text-[#586B65]">كود الملف:</span>
+            <bdi dir="ltr" className="font-mono text-sm font-bold bg-slate-100 text-[#15594B] px-2.5 py-1 rounded border border-slate-300">
               {initialMatter.fileCode}
             </bdi>
           </div>
@@ -456,7 +456,7 @@ export function MatterForm({
         <div
           role="alert"
           data-testid="concurrency-conflict-alert"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-900 space-y-3"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-3"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>تعارض في التعديل المتزامن (تحديث أحدث متوفر)</span>
@@ -474,7 +474,7 @@ export function MatterForm({
                 setIsDirty(false);
                 router.refresh();
               }}
-              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px]"
+              className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] min-h-[44px]"
             >
               تحديث الصفحة وتحميل أحدث البيانات
             </button>
@@ -487,7 +487,7 @@ export function MatterForm({
         <div
           role="alert"
           data-testid="session-expired-recovery-alert"
-          className="p-4 bg-amber-50 border border-amber-300 rounded-[6px] text-amber-900 space-y-3"
+          className="p-4 bg-amber-50 border border-amber-300 rounded-[9px] text-amber-900 space-y-3"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>انتهت صلاحية الجلسة أو تم إلغاؤها أثناء تحرير النموذج</span>
@@ -501,7 +501,7 @@ export function MatterForm({
               target="_blank"
               rel="noopener noreferrer"
               data-testid="session-recovery-login-link"
-              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
+              className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] hover:bg-[#114252] transition-colors inline-flex items-center min-h-[44px]"
             >
               فتح شاشة تسجيل الدخول في نافذة جديدة <span aria-hidden="true">↖</span>
             </a>
@@ -511,7 +511,7 @@ export function MatterForm({
               disabled={isSaving}
               aria-busy={isSaving}
               data-testid="session-recovery-retry-button"
-              className="px-3 py-1.5 border border-[#14566B] text-[#14566B] bg-white text-xs font-semibold rounded-[6px] hover:bg-[#F4F6F7] transition-colors min-h-[44px] disabled:opacity-50"
+              className="px-3 py-1.5 border border-[#15594B] text-[#15594B] bg-white text-xs font-semibold rounded-[9px] hover:bg-[#F7F8F5] transition-colors min-h-[44px] disabled:opacity-50"
             >
               {isSaving ? 'جارٍ إعادة المحاولة...' : 'إعادة محاولة الحفظ'}
             </button>
@@ -524,7 +524,7 @@ export function MatterForm({
         <div
           role="alert"
           data-testid="operation-pending-banner"
-          className="p-4 bg-sky-50 border border-sky-300 rounded-[6px] text-sky-950 space-y-3"
+          className="p-4 bg-sky-50 border border-sky-300 rounded-[9px] text-sky-950 space-y-3"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>العملية الأصلية معلّقة بانتظار نتيجة مؤكدة</span>
@@ -540,7 +540,7 @@ export function MatterForm({
               disabled={isSaving}
               aria-busy={isSaving}
               data-testid="operation-retry-button"
-              className="px-3 py-1.5 bg-[#14566B] text-white text-xs font-semibold rounded-[6px] min-h-[44px] disabled:opacity-50"
+              className="px-3 py-1.5 bg-[#15594B] text-white text-xs font-semibold rounded-[9px] min-h-[44px] disabled:opacity-50"
             >
               {isSaving ? 'جارٍ إعادة المحاولة...' : 'إعادة محاولة العملية الأصلية'}
             </button>
@@ -549,7 +549,7 @@ export function MatterForm({
                 type="button"
                 onClick={handleStartNewEdit}
                 data-testid="operation-start-new-button"
-                className="px-3 py-1.5 bg-white border border-[#14566B] text-[#14566B] text-xs font-semibold rounded-[6px] min-h-[44px]"
+                className="px-3 py-1.5 bg-white border border-[#15594B] text-[#15594B] text-xs font-semibold rounded-[9px] min-h-[44px]"
               >
                 بدء تعديل جديد (يتخلى عن العملية المعلّقة)
               </button>
@@ -563,7 +563,7 @@ export function MatterForm({
         <div
           role="alert"
           data-testid="form-error-banner"
-          className="p-4 bg-red-50 border border-red-200 rounded-[6px] text-[#A4262C] space-y-1"
+          className="p-4 bg-red-50 border border-red-200 rounded-[9px] text-[#A4262C] space-y-1"
         >
           <div className="flex items-center gap-2 font-bold text-sm">
             <span>تعذر إتمام العملية</span>
@@ -581,14 +581,14 @@ export function MatterForm({
       >
         <fieldset disabled={operationPending || isSaving} className="space-y-6 border-0 p-0 m-0 min-w-0">
         {/* Section 1: Basic Information */}
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 shadow-xs space-y-4">
-          <h2 className="text-base font-bold text-[#172A35] pb-2 border-b border-[#E8EEF1]">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 sm:p-6 shadow-xs space-y-4">
+          <h2 className="text-base font-bold text-[#182E2A] pb-2 border-b border-[#E8F2ED]">
             البيانات الأساسية للملف
           </h2>
 
           {/* Title */}
           <div className="space-y-1">
-            <label htmlFor={`${formId}-title`} className="block text-xs font-bold text-[#172A35]">
+            <label htmlFor={`${formId}-title`} className="block text-xs font-bold text-[#182E2A]">
               عنوان الملف أو موضوعه <span className="text-red-600">*</span>
             </label>
             <input
@@ -602,7 +602,7 @@ export function MatterForm({
               data-testid="matter-title-input"
               aria-invalid={Boolean(fieldErrors.title)}
               aria-describedby={fieldErrors.title ? `${formId}-title-error` : undefined}
-              className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+              className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
             />
             {fieldErrors.title && (
               <p id={`${formId}-title-error`} className="text-xs text-red-600 font-medium">
@@ -614,7 +614,7 @@ export function MatterForm({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Kind */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-kind`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-kind`} className="block text-xs font-bold text-[#182E2A]">
                 طبيعة العمل القانوني <span className="text-red-600">*</span>
               </label>
               <select
@@ -622,7 +622,7 @@ export function MatterForm({
                 value={kind}
                 onChange={(e) => setKind(e.target.value as MatterKind)}
                 data-testid="matter-kind-select"
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 {(['LITIGATION', 'CONSULTATION', 'CONTRACT', 'OTHER'] as MatterKind[]).map((k) => (
                   <option key={k} value={k}>
@@ -634,7 +634,7 @@ export function MatterForm({
 
             {/* Practice Area */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-practiceArea`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-practiceArea`} className="block text-xs font-bold text-[#182E2A]">
                 دائرة التخصص القانوني (اختياري)
               </label>
               <select
@@ -642,7 +642,7 @@ export function MatterForm({
                 value={practiceAreaId}
                 onChange={(e) => setPracticeAreaId(e.target.value)}
                 data-testid="matter-practice-area-select"
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               >
                 <option value="">— غير محدد —</option>
                 {practiceAreas.map((pa) => {
@@ -667,7 +667,7 @@ export function MatterForm({
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {/* Opening Date */}
             <div className="space-y-1">
-              <label htmlFor={`${formId}-openingDate`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-openingDate`} className="block text-xs font-bold text-[#182E2A]">
                 تاريخ فتح الملف بالمكتب
               </label>
               <input
@@ -679,7 +679,7 @@ export function MatterForm({
                 data-testid="matter-opening-date-input"
                 aria-invalid={Boolean(fieldErrors.openingDate)}
                 aria-describedby={fieldErrors.openingDate ? `${formId}-openingDate-error` : undefined}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
               {fieldErrors.openingDate && <p id={`${formId}-openingDate-error`} className="text-xs text-red-700">{fieldErrors.openingDate}</p>}
             </div>
@@ -687,7 +687,7 @@ export function MatterForm({
             {/* Status (Edit mode only - C14: excludes ARCHIVED in T06) */}
             {isEdit && (
               <div className="space-y-1">
-                <label htmlFor={`${formId}-status`} className="block text-xs font-bold text-[#172A35]">
+                <label htmlFor={`${formId}-status`} className="block text-xs font-bold text-[#182E2A]">
                   حالة الملف <span className="text-red-600">*</span>
                 </label>
                 <select
@@ -707,7 +707,7 @@ export function MatterForm({
                     }
                   }}
                   data-testid="matter-status-select"
-                  className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                 >
                   <option value="ACTIVE">{MATTER_STATUS_LABELS.ACTIVE}</option>
                   <option value="DRAFT">{MATTER_STATUS_LABELS.DRAFT}</option>
@@ -721,7 +721,7 @@ export function MatterForm({
           {/* Closing Date if Closed */}
           {isEdit && status === 'CLOSED' && (
             <div className="space-y-1 pt-2">
-              <label htmlFor={`${formId}-closingDate`} className="block text-xs font-bold text-[#172A35]">
+              <label htmlFor={`${formId}-closingDate`} className="block text-xs font-bold text-[#182E2A]">
                 تاريخ إغلاق الملف
               </label>
               <input
@@ -733,7 +733,7 @@ export function MatterForm({
                 data-testid="matter-closing-date-input"
                 aria-invalid={Boolean(fieldErrors.closingDate)}
                 aria-describedby={fieldErrors.closingDate ? `${formId}-closingDate-error` : undefined}
-                className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
               />
               {fieldErrors.closingDate && <p id={`${formId}-closingDate-error`} className="text-xs text-red-700">{fieldErrors.closingDate}</p>}
             </div>
@@ -742,24 +742,24 @@ export function MatterForm({
 
         {/* Section 2: Initial Client Selection (Create Mode only - C17 Normalized Bounded Search) */}
         {!isEdit && (
-          <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 shadow-xs space-y-4">
-            <div className="flex items-center justify-between pb-2 border-b border-[#E8EEF1]">
-              <h2 className="text-base font-bold text-[#172A35]">
+          <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-[#E8F2ED]">
+              <h2 className="text-base font-bold text-[#182E2A]">
                 الموكل الأساسي (اختياري عند الفتح)
               </h2>
-              <span className="text-xs text-[#4D606A]">
+              <span className="text-xs text-[#586B65]">
                 {selectedClientId ? 'سيتم فتح الملف كملف نشط' : 'سيتم فتح الملف كمسودة'}
               </span>
             </div>
 
-            <p className="text-xs text-[#4D606A] leading-relaxed">
+            <p className="text-xs text-[#586B65] leading-relaxed">
               يمكنك فتح الملف الآن كمسودة بدون موكل، ولكن لتنشيط الملف وبدء ربط التوكيلات والقيود القضائية يجب ربط موكل واحد على الأقل.
             </p>
 
             {selectedClient ? (
               <div
                 data-testid="selected-client-card"
-                className="flex items-center justify-between p-3 bg-emerald-50 border border-emerald-200 rounded-[6px]"
+                className="flex items-center justify-between p-3 bg-emerald-50 border border-emerald-200 rounded-[9px]"
               >
                 <div className="flex items-center gap-2">
                   <div>
@@ -796,28 +796,28 @@ export function MatterForm({
                   placeholder="ابحث عن موكل بالاسم (يدعم التوحيد اللغوي للألف والهمزة)..."
                   aria-label="البحث عن موكل في دليل الأطراف"
                   data-testid="client-search-input"
-                  className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+                  className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
                 />
 
                 {isSearchingClient ? (
-                  <p className="text-xs text-[#4D606A] italic">جارٍ البحث في دليل الأطراف...</p>
+                  <p className="text-xs text-[#586B65] italic">جارٍ البحث في دليل الأطراف...</p>
                 ) : clientSearchError ? (
                   <p className="text-xs text-red-600 font-medium">{clientSearchError}</p>
                 ) : partiesList.length === 0 ? (
-                  <p className="text-xs text-[#4D606A] italic">
+                  <p className="text-xs text-[#586B65] italic">
                     لم يتم العثور على أطراف مطابقة للبحث. يمكنك حفظ الملف كمسودة أو{' '}
                     <NextLink
                       href="/parties/new"
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-[#14566B] underline font-bold inline-flex items-center min-h-[44px]"
+                      className="text-[#15594B] underline font-bold inline-flex items-center min-h-[44px]"
                     >
                       إضافة طرف جديد في نافذة جديدة ↗
                     </NextLink>
                     {' '}ثم العودة لهذه الصفحة لاختياره (تبقى المسودة الحالية في الذاكرة).
                   </p>
                 ) : (
-                  <div className="max-h-48 overflow-y-auto divide-y divide-[#E8EEF1] border border-[#D5DFE3] rounded-[6px]">
+                  <div className="max-h-48 overflow-y-auto divide-y divide-[#E8F2ED] border border-[#E1E5DF] rounded-[9px]">
                     {partiesList.map((p) => (
                       <button
                         key={p.id}
@@ -830,22 +830,22 @@ export function MatterForm({
                           setSelectedClientObj(p);
                           setIsDirty(true);
                         }}
-                        className="w-full text-right p-2.5 text-xs hover:bg-[#F4F6F7] flex items-center justify-between transition-colors min-h-[44px]"
+                        className="w-full text-right p-2.5 text-xs hover:bg-[#F7F8F5] flex items-center justify-between transition-colors min-h-[44px]"
                       >
-                        <span className="font-bold text-[#172A35]">{p.name}</span>
+                        <span className="font-bold text-[#182E2A]">{p.name}</span>
                         {p.primaryPhone ? (
-                          <bdi dir="ltr" className="font-mono text-[#4D606A]">
+                          <bdi dir="ltr" className="font-mono text-[#586B65]">
                             {p.primaryPhone}
                           </bdi>
                         ) : (
-                          <span className="text-[#4D606A]">بدون هاتف</span>
+                          <span className="text-[#586B65]">بدون هاتف</span>
                         )}
                       </button>
                     ))}
                   </div>
                 )}
                 {clientSearchQuery.trim() && clientSearchTotalCount > 0 && (
-                  <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-[#4D606A]">
+                  <div className="flex items-center justify-between gap-2 pt-1 text-[11px] text-[#586B65]">
                     <span data-testid="client-search-count">
                       عرض {partiesList.length} من {clientSearchTotalCount} — صفحة {clientSearchPage} من{' '}
                       {clientSearchTotalPages}
@@ -855,7 +855,7 @@ export function MatterForm({
                         type="button"
                         disabled={clientSearchPage <= 1 || isSearchingClient}
                         onClick={() => runClientSearch(clientSearchQuery, clientSearchPage - 1)}
-                        className="px-3 py-1 rounded border border-[#D5DFE3] bg-white disabled:opacity-40 min-h-[44px]"
+                        className="px-3 py-1 rounded border border-[#E1E5DF] bg-white disabled:opacity-40 min-h-[44px]"
                       >
                         السابق
                       </button>
@@ -863,7 +863,7 @@ export function MatterForm({
                         type="button"
                         disabled={clientSearchPage >= clientSearchTotalPages || isSearchingClient}
                         onClick={() => runClientSearch(clientSearchQuery, clientSearchPage + 1)}
-                        className="px-3 py-1 rounded border border-[#D5DFE3] bg-white disabled:opacity-40 min-h-[44px]"
+                        className="px-3 py-1 rounded border border-[#E1E5DF] bg-white disabled:opacity-40 min-h-[44px]"
                       >
                         التالي
                       </button>
@@ -876,14 +876,14 @@ export function MatterForm({
         )}
 
         {/* Section 3: Paper Location & Summary */}
-        <div className="bg-white rounded-[6px] border border-[#D5DFE3] p-5 sm:p-6 shadow-xs space-y-4">
-          <h2 className="text-base font-bold text-[#172A35] pb-2 border-b border-[#E8EEF1]">
+        <div className="bg-white rounded-[9px] border border-[#E1E5DF] p-5 sm:p-6 shadow-xs space-y-4">
+          <h2 className="text-base font-bold text-[#182E2A] pb-2 border-b border-[#E8F2ED]">
             مكان الحفظ الورقي وملاحظات الملف
           </h2>
 
           {/* Paper Location */}
           <div className="space-y-1">
-            <label htmlFor={`${formId}-paperLocation`} className="block text-xs font-bold text-[#172A35]">
+            <label htmlFor={`${formId}-paperLocation`} className="block text-xs font-bold text-[#182E2A]">
               مكان الحفظ الورقي بالمكتب (اختياري)
             </label>
             <select
@@ -891,7 +891,7 @@ export function MatterForm({
               value={paperLocationId}
               onChange={(e) => setPaperLocationId(e.target.value)}
               data-testid="matter-paper-location-select"
-              className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] focus:outline-none focus:ring-2 focus:ring-[#14566B] min-h-[44px]"
+              className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] focus:outline-none focus:ring-2 focus:ring-[#15594B] min-h-[44px]"
             >
               <option value="">— غير محدد —</option>
               {storageLocations.map((loc) => {
@@ -919,7 +919,7 @@ export function MatterForm({
 
           {/* Summary */}
           <div className="space-y-1">
-            <label htmlFor={`${formId}-summary`} className="block text-xs font-bold text-[#172A35]">
+            <label htmlFor={`${formId}-summary`} className="block text-xs font-bold text-[#182E2A]">
               ملخص وقائع وموضوع الملف (اختياري)
             </label>
             <textarea
@@ -930,13 +930,13 @@ export function MatterForm({
               onChange={(e) => setSummary(e.target.value)}
               placeholder="اكتب نبذة مختصرة عن موضوع النزاع أو الاستشارة القانونية..."
               data-testid="matter-summary-textarea"
-              className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] leading-relaxed"
+              className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] leading-relaxed"
             />
           </div>
 
           {/* Notes */}
           <div className="space-y-1">
-            <label htmlFor={`${formId}-notes`} className="block text-xs font-bold text-[#172A35]">
+            <label htmlFor={`${formId}-notes`} className="block text-xs font-bold text-[#182E2A]">
               ملاحظات وتوجيهات داخلية (اختياري)
             </label>
             <textarea
@@ -947,7 +947,7 @@ export function MatterForm({
               onChange={(e) => setNotes(e.target.value)}
               placeholder="ملاحظات خاصة بمكتب المحاماة..."
               data-testid="matter-notes-textarea"
-              className="w-full px-3 py-2 text-sm bg-white border border-[#D5DFE3] rounded-[6px] text-[#172A35] placeholder-[#4D606A] focus:outline-none focus:ring-2 focus:ring-[#14566B] leading-relaxed"
+              className="w-full px-3 py-2 text-sm bg-white border border-[#E1E5DF] rounded-[9px] text-[#182E2A] placeholder-[#586B65] focus:outline-none focus:ring-2 focus:ring-[#15594B] leading-relaxed"
             />
           </div>
         </div>
@@ -965,7 +965,7 @@ export function MatterForm({
               draft.clear();
               setIsDirty(false);
             }}
-            className="w-full sm:w-auto px-5 py-2.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] text-[#172A35] text-sm font-semibold rounded-[6px] border border-[#D5DFE3] text-center min-h-[44px] flex items-center justify-center transition-colors"
+            className="w-full sm:w-auto px-5 py-2.5 bg-[#F7F8F5] hover:bg-[#E8F2ED] text-[#182E2A] text-sm font-semibold rounded-[9px] border border-[#E1E5DF] text-center min-h-[44px] flex items-center justify-center transition-colors"
           >
             إلغاء والعودة
           </Link>
@@ -974,7 +974,7 @@ export function MatterForm({
             type="submit"
             disabled={isSaving || operationPending}
             data-testid="matter-submit-button"
-            className="w-full sm:w-auto px-8 py-2.5 bg-[#14566B] hover:bg-[#0F4354] disabled:opacity-50 text-white text-sm font-bold rounded-[6px] shadow-xs min-h-[44px] flex items-center justify-center gap-2 transition-colors focus:outline-none focus:ring-2 focus:ring-[#14566B] focus:ring-offset-2"
+            className="w-full sm:w-auto px-8 py-2.5 bg-[#15594B] hover:bg-[#0E4338] disabled:opacity-50 text-white text-sm font-bold rounded-[9px] shadow-xs min-h-[44px] flex items-center justify-center gap-2 transition-colors focus:outline-none focus:ring-2 focus:ring-[#15594B] focus:ring-offset-2"
           >
             {isSaving ? (
               <span>جارٍ الحفظ...</span>

@@ -531,7 +531,11 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
     await expectShellReady(page);
 
     await page.goto(`/matters/${fixture.matterId}`);
-    await page.getByTestId('tab-finance').click();
+    if ((page.viewportSize()?.width ?? 1440) < 740) {
+      await page.getByTestId('matter-tab-select').selectOption('finance');
+    } else {
+      await page.getByTestId('tab-finance').click();
+    }
     await expect(page.getByTestId('finance-workspace')).toBeVisible();
 
     await expectNoPageOverflow(page);
@@ -842,5 +846,36 @@ test.describe('T13 E2E: Fee Agreements, Balanced Collections, Receipts & Arabic 
         page.evaluate(() => Boolean((window as unknown as { __recheckFired?: boolean }).__recheckFired))
       )
       .toBe(true);
+  });
+
+  test('D2-R1-R02: Expense preview effects masks monetary amounts when privacy mode is enabled @t13 @finance', async ({
+    page,
+  }) => {
+    const fixture = await seedOwnerAndMatter(randomUUID().slice(0, 6));
+    await signInWithTotp(page, fixture.owner);
+    await expectShellReady(page);
+    await page.goto('/finance');
+
+    const matterFilter = page.getByTestId('finance-matter-filter');
+    const filterResp = page.waitForResponse(
+      (res) =>
+        res.url().includes(`/api/finance?matterId=${fixture.matterId}`) &&
+        res.request().method() === 'GET' &&
+        res.status() === 200,
+    );
+    await matterFilter.selectOption(fixture.matterId);
+    await filterResp;
+
+    const privacyBtn = page.getByTestId('privacy-toggle-button');
+    await privacyBtn.click();
+    await expect(privacyBtn).toHaveAttribute('aria-pressed', 'true');
+
+    await page.getByTestId('toggle-record-expense-button').click();
+    await page.getByTestId('exp-amount-input').fill('875');
+
+    const preview = page.getByTestId('exp-preview-effects');
+    await expect(preview).toBeVisible();
+    await expect(preview).not.toContainText('875');
+    await expect(preview).toContainText('••••');
   });
 });

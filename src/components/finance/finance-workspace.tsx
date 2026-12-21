@@ -23,7 +23,9 @@ import {
   formatCairoInstantArabic,
   getCairoTodayDateString,
 } from '@/lib/cairo-date';
-import { formatEgpPiastres, parseEgpToPiastres } from '@/lib/egp-money';
+import { parseEgpToPiastres } from '@/lib/egp-money';
+import { EgpAmount } from './finance-ui-helpers';
+import { useDiwanPreferences } from '@/components/diwan-preferences';
 import {
   isAuthErrorResponse,
   isUncertainMutationOutcome,
@@ -109,14 +111,6 @@ function formatPiastresToInputEgp(piastresStr: string): string {
   const frac = abs % 100n;
   const sign = neg ? '-' : '';
   return frac === 0n ? `${sign}${whole.toString()}` : `${sign}${whole.toString()}.${frac.toString().padStart(2, '0')}`;
-}
-
-function EgpAmount({ piastres }: { piastres: bigint | string }) {
-  return (
-    <span className="whitespace-nowrap">
-      <bdi dir="ltr">{formatEgpPiastres(piastres, { includeCurrency: false })}</bdi> <span>ج.م.</span>
-    </span>
-  );
 }
 
 type FinancePromptModalState =
@@ -1566,13 +1560,23 @@ export function FinanceWorkspace({
     void refreshOverview(selectedMatterId, null, 1, null, '', false);
   };
 
+  const { privacyMode } = useDiwanPreferences();
   return (
     <div className="space-y-6" data-testid="finance-workspace">
+      {privacyMode && (
+        <div
+          role="status"
+          data-testid="finance-privacy-warning"
+          className="rounded-[12px] border border-[#EFCE89] bg-[#FFF1DA]/70 px-4 py-2.5 text-sm font-medium text-[#895613] print:hidden"
+        >
+          وضع إخفاء المبالغ مفعّل بصرياً على الشاشة فقط. عند طباعة أو تصدير كشف حساب، ستظهر الأرقام الفعلية المصرح لك بها.
+        </div>
+      )}
       {/* Scope Filter Bar */}
       {!lockedMatterId && (
-        <div className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
+        <div className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 flex flex-wrap items-center justify-between gap-3 print:hidden">
           <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full flex-1">
-            <label htmlFor="finance-matter-filter" className="text-sm font-bold text-[#172A35]">
+            <label htmlFor="finance-matter-filter" className="text-sm font-bold text-[#182E2A]">
               تصفية حسب ملف القضية:
             </label>
             <select
@@ -1602,7 +1606,7 @@ export function FinanceWorkspace({
                 }
                 applyMatterFilterChange(e.target.value);
               }}
-              className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+              className="w-full sm:w-auto max-w-full min-w-0 px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
             >
               <option value="">كل الملفات (تشمل مديونيات المؤرشفة)</option>
               {matterOptions.map((m) => (
@@ -1615,7 +1619,7 @@ export function FinanceWorkspace({
             {scopedPartyId && (
               <div
                 data-testid="finance-party-scope-banner"
-                className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-[6px] bg-[#E9F2F5] border border-[#14566B]/30 text-xs sm:text-sm text-[#172A35]"
+                className="flex flex-wrap items-center gap-2 px-3 py-1.5 rounded-[9px] bg-[#E8F2ED] border border-[#15594B]/30 text-xs sm:text-sm text-[#182E2A]"
               >
                 <span>
                   نطاق الطرف:{' '}
@@ -1651,7 +1655,7 @@ export function FinanceWorkspace({
                     }
                     applyClearPartyScope();
                   }}
-                  className="px-2.5 py-1 min-h-[44px] rounded-[6px] bg-white border border-[#14566B]/30 text-[#14566B] font-semibold hover:bg-[#F2F7F9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                  className="px-2.5 py-1 min-h-[44px] rounded-[9px] bg-white border border-[#15594B]/30 text-[#15594B] font-semibold hover:bg-[#F2F7F9] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                 >
                   عرض كل القضايا
                 </button>
@@ -1663,7 +1667,7 @@ export function FinanceWorkspace({
             onClick={() => void refreshOverview(selectedMatterId)}
             disabled={isLoadingOverview}
             aria-busy={isLoadingOverview}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-semibold text-[#14566B] bg-[#F4F6F7] hover:bg-[#E8EEF1] border border-[#D5DFE3] rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-semibold text-[#15594B] bg-[#F7F8F5] hover:bg-[#E8F2ED] border border-[#E1E5DF] rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
           >
             <IconRefresh className="w-4 h-4" />
             <span>{isLoadingOverview ? 'جارٍ التحديث...' : 'تحديث الحسابات'}</span>
@@ -1678,7 +1682,7 @@ export function FinanceWorkspace({
           tabIndex={-1}
           role="alert"
           data-testid="finance-error-banner"
-          className="p-3.5 bg-red-50 border border-red-200 text-[#A4262C] rounded-[6px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+          className="p-3.5 bg-red-50 border border-red-200 text-[#A4262C] rounded-[9px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
         >
           <span>{actionError}</span>
           <div className="flex flex-wrap items-center gap-2">
@@ -1687,7 +1691,7 @@ export function FinanceWorkspace({
                 href="/login"
                 target="_blank"
                 rel="noopener noreferrer"
-                className="px-3 py-2 bg-[#14566B] text-white rounded-[6px] min-h-[44px] inline-flex items-center text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                className="px-3 py-2 bg-[#15594B] text-white rounded-[9px] min-h-[44px] inline-flex items-center text-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 تسجيل الدخول في نافذة جديدة
               </NextLink>
@@ -1703,7 +1707,7 @@ export function FinanceWorkspace({
                     lastFocusRef.current = e.currentTarget;
                     void submitPaymentRequest(frozenPaymentPayload);
                   }}
-                  className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                  className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                 >
                   إعادة المحاولة بنفس الطلب (دون تكرار)
                 </button>
@@ -1715,7 +1719,7 @@ export function FinanceWorkspace({
                     promptReturnFocusRef.current = e.currentTarget;
                     setPromptModal({ kind: 'confirmCancelFrozenPayment' });
                   }}
-                  className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                  className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                 >
                   إلغاء وتعديل الدفعة
                 </button>
@@ -1729,7 +1733,7 @@ export function FinanceWorkspace({
         <div
           role="status"
           data-testid="finance-success-banner"
-          className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[6px] text-sm font-semibold flex items-center gap-2 print:hidden"
+          className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-[9px] text-sm font-semibold flex items-center gap-2 print:hidden"
         >
           <IconCheck className="w-4 h-4 shrink-0 text-emerald-700" />
           <span>{actionNotice}</span>
@@ -1740,7 +1744,7 @@ export function FinanceWorkspace({
         <div
           role="status"
           data-testid="frozen-payment-fallback-banner"
-          className="p-3.5 bg-amber-50 border border-amber-200 text-[#7A4A00] rounded-[6px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden"
+          className="p-3.5 bg-amber-50 border border-amber-200 text-[#805C24] rounded-[9px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden"
         >
           <span>
             الحقول مقفلة مؤقتاً لحماية طلب الدفعة المعلق من التكرار. يمكنك إعادة المحاولة أو إلغاء وتعديل الدفعة.
@@ -1755,7 +1759,7 @@ export function FinanceWorkspace({
                 lastFocusRef.current = e.currentTarget;
                 void submitPaymentRequest(frozenPaymentPayload);
               }}
-              className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+              className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
             >
               إعادة المحاولة بنفس الطلب (دون تكرار)
             </button>
@@ -1767,7 +1771,7 @@ export function FinanceWorkspace({
                 promptReturnFocusRef.current = e.currentTarget;
                 setPromptModal({ kind: 'confirmCancelFrozenPayment' });
               }}
-              className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+              className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
             >
               إلغاء وتعديل الدفعة
             </button>
@@ -1779,7 +1783,7 @@ export function FinanceWorkspace({
         <div
           role="status"
           data-testid="frozen-draft-fallback-banner"
-          className="p-3.5 bg-amber-50 border border-amber-200 text-[#7A4A00] rounded-[6px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden"
+          className="p-3.5 bg-amber-50 border border-amber-200 text-[#805C24] rounded-[9px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden"
         >
           <span>
             الحقول مقفلة مؤقتاً لحماية طلب المسودة المعلق من التكرار. يمكنك إعادة المحاولة بنفس الطلب أو بدء طلب جديد.
@@ -1791,7 +1795,7 @@ export function FinanceWorkspace({
               disabled={isSavingDraft}
               aria-busy={isSavingDraft}
               onClick={() => void submitDraftRequest(frozenDraftPayload)}
-              className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+              className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
             >
               إعادة المحاولة بنفس الطلب (دون تكرار)
             </button>
@@ -1804,7 +1808,7 @@ export function FinanceWorkspace({
                 setDraftIdempotencyKey(createClientIdempotencyKey());
                 setActionError(null);
               }}
-              className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+              className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
             >
               بدء طلب جديد
             </button>
@@ -1816,39 +1820,39 @@ export function FinanceWorkspace({
       <section aria-label="ملخص الأرصدة المالية" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
         <div
           data-testid="finance-card-fees"
-          className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
+          className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 shadow-xs space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
-            <SectionHeading className="text-base font-bold text-[#14566B] flex items-center gap-1.5">
+            <SectionHeading className="text-base font-bold text-[#15594B] flex items-center gap-1.5">
               <IconWallet className="w-4 h-4" />
               <span>الأتعاب</span>
             </SectionHeading>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E8F2ED] text-[#15594B]">
               مفعّل
             </span>
           </div>
           <dl className="space-y-1.5 text-sm pt-1">
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">المتفق عليه المعتمد:</dt>
-              <dd className="font-bold text-[#172A35]" data-testid="fees-charged-value">
+              <dt className="text-[#586B65]">المتفق عليه المعتمد:</dt>
+              <dd className="font-bold text-[#182E2A]" data-testid="fees-charged-value">
                 <EgpAmount piastres={activeTotals.feesChargedPiastres} />
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">المحصل نقداً:</dt>
+              <dt className="text-[#586B65]">المحصل نقداً:</dt>
               <dd className="font-bold text-emerald-800" data-testid="fees-collected-value">
                 <EgpAmount piastres={activeTotals.feesCashCollectedPiastres} />
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">المسوّى من الدفعة المقدمة:</dt>
-              <dd className="font-semibold text-[#172A35]" data-testid="fees-from-advance-value">
+              <dt className="text-[#586B65]">المسوّى من الدفعة المقدمة:</dt>
+              <dd className="font-semibold text-[#182E2A]" data-testid="fees-from-advance-value">
                 <EgpAmount piastres={activeTotals.feesSettledFromAdvancePiastres} />
               </dd>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8EEF1]">
-              <dt className="font-bold text-[#172A35]">باقي الأتعاب المستحق:</dt>
-              <dd className="text-base font-bold text-[#14566B]" data-testid="fees-due-value">
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8F2ED]">
+              <dt className="font-bold text-[#182E2A]">باقي الأتعاب المستحق:</dt>
+              <dd className="text-base font-bold text-[#15594B]" data-testid="fees-due-value">
                 <EgpAmount piastres={activeTotals.feesDuePiastres} />
               </dd>
             </div>
@@ -1857,38 +1861,38 @@ export function FinanceWorkspace({
 
         <div
           data-testid="finance-card-expenses"
-          className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
+          className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 shadow-xs space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
-            <SectionHeading className="text-base font-bold text-[#14566B]">
+            <SectionHeading className="text-base font-bold text-[#15594B]">
               مصاريف القضايا
             </SectionHeading>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E8F2ED] text-[#15594B]">
               مفعّل
             </span>
           </div>
           <dl className="space-y-1.5 text-sm pt-1">
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">مصاريف بتمويل المحامي:</dt>
-              <dd className="font-bold text-[#172A35]">
+              <dt className="text-[#586B65]">مصاريف بتمويل المحامي:</dt>
+              <dd className="font-bold text-[#182E2A]">
                 <EgpAmount piastres={activeTotals.expensesIncurredLawyerPiastres} />
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">المسترد من الموكل:</dt>
+              <dt className="text-[#586B65]">المسترد من الموكل:</dt>
               <dd className="font-bold text-emerald-800">
                 <EgpAmount piastres={activeTotals.expensesReimbursedPiastres} />
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">مصروف من العهدة:</dt>
-              <dd className="font-semibold text-[#172A35]">
+              <dt className="text-[#586B65]">مصروف من العهدة:</dt>
+              <dd className="font-semibold text-[#182E2A]">
                 <EgpAmount piastres={activeTotals.expensesSpentFromAdvancePiastres} />
               </dd>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8EEF1]">
-              <dt className="font-bold text-[#172A35]">باقي المصاريف المستحقة:</dt>
-              <dd className="text-base font-bold text-[#14566B]" data-testid="expenses-due-value">
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8F2ED]">
+              <dt className="font-bold text-[#182E2A]">باقي المصاريف المستحقة:</dt>
+              <dd className="text-base font-bold text-[#15594B]" data-testid="expenses-due-value">
                 <EgpAmount piastres={activeTotals.expensesDuePiastres} />
               </dd>
             </div>
@@ -1897,38 +1901,38 @@ export function FinanceWorkspace({
 
         <div
           data-testid="finance-card-advances"
-          className="bg-white border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
+          className="bg-white border border-[#E1E5DF] rounded-[9px] p-4 shadow-xs space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
-            <SectionHeading className="text-base font-bold text-[#14566B]">
+            <SectionHeading className="text-base font-bold text-[#15594B]">
               أموال الموكل (العُهد)
             </SectionHeading>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E8F2ED] text-[#15594B]">
               مفعّل
             </span>
           </div>
           <dl className="space-y-1.5 text-sm pt-1">
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">العُهد المستلمة:</dt>
-              <dd className="font-bold text-[#172A35]">
+              <dt className="text-[#586B65]">العُهد المستلمة:</dt>
+              <dd className="font-bold text-[#182E2A]">
                 <EgpAmount piastres={activeTotals.advancesReceivedPiastres} />
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">المنصرف على القضية:</dt>
-              <dd className="font-semibold text-[#172A35]">
+              <dt className="text-[#586B65]">المنصرف على القضية:</dt>
+              <dd className="font-semibold text-[#182E2A]">
                 <EgpAmount piastres={activeTotals.advancesSpentPiastres} />
               </dd>
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere]">
-              <dt className="text-[#4D606A]">المحول صراحةً للأتعاب:</dt>
-              <dd className="font-semibold text-[#172A35]">
+              <dt className="text-[#586B65]">المحول صراحةً للأتعاب:</dt>
+              <dd className="font-semibold text-[#182E2A]">
                 <EgpAmount piastres={activeTotals.advancesTransferredToFeesPiastres} />
               </dd>
             </div>
-            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8EEF1]">
-              <dt className="font-bold text-[#172A35]">الرصيد المتاح بالعُهدة:</dt>
-              <dd className="text-base font-bold text-[#14566B]" data-testid="advances-available-value">
+            <div className="flex flex-wrap items-center justify-between gap-2 [overflow-wrap:anywhere] pt-1.5 border-t border-[#E8F2ED]">
+              <dt className="font-bold text-[#182E2A]">الرصيد المتاح بالعُهدة:</dt>
+              <dd className="text-base font-bold text-[#15594B]" data-testid="advances-available-value">
                 <EgpAmount piastres={activeTotals.advanceAvailablePiastres} />
               </dd>
             </div>
@@ -1937,33 +1941,33 @@ export function FinanceWorkspace({
 
         <div
           data-testid="finance-card-cash"
-          className="bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] p-4 shadow-xs space-y-2"
+          className="bg-[#F9FBFC] border border-[#E1E5DF] rounded-[9px] p-4 shadow-xs space-y-2"
         >
           <div className="flex items-center justify-between gap-2">
-            <SectionHeading className="text-base font-bold text-[#172A35]">
+            <SectionHeading className="text-base font-bold text-[#182E2A]">
               حركة الصندوق المسجلة
             </SectionHeading>
-            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B]">
+            <span className="text-xs font-semibold px-2 py-0.5 rounded bg-[#E8F2ED] text-[#15594B]">
               مفعّل
             </span>
           </div>
-          <p className="text-lg font-bold text-[#172A35] pt-1" data-testid="cash-net-value">
+          <p className="text-lg font-bold text-[#182E2A] pt-1" data-testid="cash-net-value">
             <EgpAmount piastres={activeTotals.recordedCashNetPiastres} />
           </p>
-          <p className="text-xs text-[#4D606A] leading-relaxed">
+          <p className="text-xs text-[#586B65] leading-relaxed">
             صافي الحركات النقدية المسجلة بالنظام فقط (تحصيل أتعاب + استرداد مصاريف + دفعات مقدمة مستلمة − مصاريف منصرفة − ردود نقدية فعلية). مصاريف تشغيل المكتب والأرصدة الافتتاحية والتسويات غير النقدية مستبعدة.
           </p>
         </div>
       </section>
 
       {/* 2. Fee Agreements Section */}
-      <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
+      <section className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 shadow-xs space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8F2ED]">
           <div>
-            <SectionHeading className="text-base font-bold text-[#172A35]">
+            <SectionHeading className="text-base font-bold text-[#182E2A]">
               اتفاقات الأتعاب والأقساط المعتمدة
             </SectionHeading>
-            <p className="text-sm text-[#4D606A]">
+            <p className="text-sm text-[#586B65]">
               حفظ الاتفاق كمسودة لا ينشئ مديونية؛ اعتماد الاتفاق يرحّل استحقاقات متوازنة على حساب الموكل.
             </p>
           </div>
@@ -1995,7 +1999,7 @@ export function FinanceWorkspace({
                   setShowDraftForm(true);
                 }
               }}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
             >
               <IconPlus className="w-4 h-4" />
               <span>{showDraftForm ? 'إخفاء نموذج الاتفاق' : 'اتفاق أتعاب جديد (مسودة)'}</span>
@@ -2008,9 +2012,9 @@ export function FinanceWorkspace({
             noValidate
             onSubmit={handleSaveDraft}
             data-testid="draft-agreement-form"
-            className="p-4 bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] space-y-4 print:hidden"
+            className="p-4 bg-[#F9FBFC] border border-[#E1E5DF] rounded-[9px] space-y-4 print:hidden"
           >
-            <SubHeading className="text-sm font-bold text-[#14566B]">
+            <SubHeading className="text-sm font-bold text-[#15594B]">
               {editingAgreementId !== null ? 'تعديل مسودة اتفاق الأتعاب' : 'إضافة مسودة اتفاق أتعاب جديدة'}
             </SubHeading>
 
@@ -2018,7 +2022,7 @@ export function FinanceWorkspace({
               <div
                 role="status"
                 data-testid="frozen-draft-banner"
-                className="p-3 bg-amber-50 border border-amber-200 text-[#7A4A00] rounded-[6px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2"
+                className="p-3 bg-amber-50 border border-amber-200 text-[#805C24] rounded-[9px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2"
               >
                 <span>
                   الحقول مقفلة مؤقتاً لحماية طلب المسودة المعلق من التكرار. يمكنك إعادة المحاولة بنفس الطلب أو بدء طلب جديد.
@@ -2030,7 +2034,7 @@ export function FinanceWorkspace({
                     disabled={isSavingDraft}
                     aria-busy={isSavingDraft}
                     onClick={() => void submitDraftRequest(frozenDraftPayload)}
-                    className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                    className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                   >
                     إعادة المحاولة بنفس الطلب (دون تكرار)
                   </button>
@@ -2043,7 +2047,7 @@ export function FinanceWorkspace({
                       setDraftIdempotencyKey(createClientIdempotencyKey());
                       setActionError(null);
                     }}
-                    className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                    className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                   >
                     بدء طلب جديد
                   </button>
@@ -2055,7 +2059,7 @@ export function FinanceWorkspace({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {!lockedMatterId && (
                 <div className="space-y-1">
-                  <label htmlFor="draft-matter-select" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="draft-matter-select" className="block text-sm font-bold text-[#182E2A]">
                     ملف القضية
                   </label>
                   <select
@@ -2073,7 +2077,7 @@ export function FinanceWorkspace({
                       setDraftClientId(m?.clients[0]?.clientMatterPartyId || '');
                       setDraftClientTouched(false);
                     }}
-                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white disabled:bg-[#F4F6F7] disabled:text-[#4D606A] disabled:cursor-not-allowed text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                    className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white disabled:bg-[#F7F8F5] disabled:text-[#586B65] disabled:cursor-not-allowed text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                   >
                     <option value="">-- اختر ملف القضية --</option>
                     {matterOptions.map((m) => (
@@ -2091,7 +2095,7 @@ export function FinanceWorkspace({
               )}
 
               <div className="space-y-1">
-                <label htmlFor="draft-client-select" className="block text-sm font-bold text-[#172A35]">
+                <label htmlFor="draft-client-select" className="block text-sm font-bold text-[#182E2A]">
                   الموكل المسؤول عن السداد
                 </label>
                 <select
@@ -2105,7 +2109,7 @@ export function FinanceWorkspace({
                     setDraftClientId(e.target.value);
                     setDraftClientTouched(true);
                   }}
-                  className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 >
                   <option value="">-- اختر الموكل --</option>
                   {draftMatterClients.map((cl) => (
@@ -2124,7 +2128,7 @@ export function FinanceWorkspace({
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1 sm:col-span-1">
-                <label htmlFor="draft-description-input" className="block text-sm font-bold text-[#172A35]">
+                <label htmlFor="draft-description-input" className="block text-sm font-bold text-[#182E2A]">
                   بيان / وصف الأتعاب
                 </label>
                 <input
@@ -2139,7 +2143,7 @@ export function FinanceWorkspace({
                   }
                   onChange={(e) => setDraftDescription(e.target.value)}
                   placeholder="مثال: أتعاب الدعوى الابتدائية والاستئناف"
-                  className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 />
                 {fieldErrors['draft-description-input'] && (
                   <p id="draft-description-input-error" className="text-xs text-[#A4262C]">
@@ -2149,7 +2153,7 @@ export function FinanceWorkspace({
               </div>
 
               <div className="space-y-1">
-                <label htmlFor="draft-total-egp-input" className="block text-sm font-bold text-[#172A35]">
+                <label htmlFor="draft-total-egp-input" className="block text-sm font-bold text-[#182E2A]">
                   إجمالي الأتعاب المتفق عليها (ج.م.)
                 </label>
                 <input
@@ -2166,7 +2170,7 @@ export function FinanceWorkspace({
                   }
                   onChange={(e) => setDraftTotalEgp(e.target.value)}
                   placeholder="15000"
-                  className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 />
                 {fieldErrors['draft-total-egp-input'] && (
                   <p id="draft-total-egp-input-error" className="text-xs text-[#A4262C]">
@@ -2176,7 +2180,7 @@ export function FinanceWorkspace({
               </div>
 
               <div className="space-y-1">
-                <label htmlFor="draft-date-input" className="block text-sm font-bold text-[#172A35]">
+                <label htmlFor="draft-date-input" className="block text-sm font-bold text-[#182E2A]">
                   تاريخ الاتفاق
                 </label>
                 <input
@@ -2189,7 +2193,7 @@ export function FinanceWorkspace({
                   aria-invalid={Boolean(fieldErrors['draft-date-input'])}
                   aria-describedby={fieldErrors['draft-date-input'] ? 'draft-date-input-error' : undefined}
                   onChange={(e) => setDraftDate(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 />
                 {fieldErrors['draft-date-input'] && (
                   <p id="draft-date-input-error" className="text-xs text-[#A4262C]">
@@ -2201,7 +2205,7 @@ export function FinanceWorkspace({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1">
-                <label htmlFor="draft-method-select" className="block text-sm font-bold text-[#172A35]">
+                <label htmlFor="draft-method-select" className="block text-sm font-bold text-[#182E2A]">
                   طريقة احتساب الأتعاب
                 </label>
                 <select
@@ -2210,7 +2214,7 @@ export function FinanceWorkspace({
                   aria-invalid={Boolean(fieldErrors['draft-method-select'])}
                   aria-describedby={fieldErrors['draft-method-select'] ? 'draft-method-select-error' : undefined}
                   onChange={(e) => setDraftMethod(e.target.value as FeeChargingMethod)}
-                  className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 >
                   {(Object.keys(CHARGING_METHOD_LABELS) as FeeChargingMethod[]).map((m) => (
                     <option key={m} value={m}>
@@ -2225,7 +2229,7 @@ export function FinanceWorkspace({
                 )}
               </div>
               <div className="space-y-1">
-                <label htmlFor="draft-notes-input" className="block text-sm font-bold text-[#172A35]">
+                <label htmlFor="draft-notes-input" className="block text-sm font-bold text-[#182E2A]">
                   ملاحظات (اختياري)
                 </label>
                 <input
@@ -2235,7 +2239,7 @@ export function FinanceWorkspace({
                   aria-invalid={Boolean(fieldErrors['draft-notes-input'])}
                   aria-describedby={fieldErrors['draft-notes-input'] ? 'draft-notes-input-error' : undefined}
                   onChange={(e) => setDraftNotes(e.target.value)}
-                  className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm text-[#172A35] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm text-[#182E2A] min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 />
                 {fieldErrors['draft-notes-input'] && (
                   <p id="draft-notes-input-error" className="text-xs text-[#A4262C]">
@@ -2252,7 +2256,7 @@ export function FinanceWorkspace({
                   data-testid="cancel-edit-draft-button"
                   disabled={isSavingDraft}
                   onClick={resetDraftFormState}
-                  className="px-4 py-2 bg-white hover:bg-[#F4F6F7] border border-[#D5DFE3] text-[#172A35] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                  className="px-4 py-2 bg-white hover:bg-[#F7F8F5] border border-[#E1E5DF] text-[#182E2A] text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                 >
                   إلغاء التعديل
                 </button>
@@ -2262,7 +2266,7 @@ export function FinanceWorkspace({
                 data-testid="save-draft-agreement-button"
                 disabled={isSavingDraft}
                 aria-busy={isSavingDraft}
-                className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 {isSavingDraft
                   ? 'جارٍ الحفظ...'
@@ -2285,7 +2289,7 @@ export function FinanceWorkspace({
             <div
               role="status"
               data-testid="frozen-approve-fallback-banner"
-              className="p-3 bg-amber-50 border border-amber-200 text-[#7A4A00] rounded-[6px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden"
+              className="p-3 bg-amber-50 border border-amber-200 text-[#805C24] rounded-[9px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2 print:hidden"
             >
               <span>
                 يوجد طلب اعتماد اتفاق أتعاب مجمّد لحمايته من التكرار. يمكنك إعادة المحاولة بنفس الطلب أو بدء طلب جديد.
@@ -2297,7 +2301,7 @@ export function FinanceWorkspace({
                   disabled={isApproving}
                   aria-busy={isApproving}
                   onClick={() => void submitApproveRequest(frozenApprovePayload)}
-                  className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                  className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                 >
                   إعادة المحاولة بنفس الطلب (دون تكرار)
                 </button>
@@ -2310,7 +2314,7 @@ export function FinanceWorkspace({
                     setApproveIdempotencyKey(createClientIdempotencyKey());
                     setActionError(null);
                   }}
-                  className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                  className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                 >
                   بدء طلب جديد
                 </button>
@@ -2319,7 +2323,7 @@ export function FinanceWorkspace({
           )}
 
         {agreements.length === 0 ? (
-          <p className="text-sm text-[#4D606A] py-2" data-testid="finance-agreements-empty">
+          <p className="text-sm text-[#586B65] py-2" data-testid="finance-agreements-empty">
             لا توجد اتفاقات أتعاب مسجلة ضمن النطاق الحالي بعد.
           </p>
         ) : (
@@ -2328,12 +2332,12 @@ export function FinanceWorkspace({
               <div
                 key={ag.id}
                 data-testid={`fee-agreement-card-${ag.id}`}
-                className="p-4 rounded-[6px] border border-[#D5DFE3] bg-[#F9FBFC] space-y-3"
+                className="p-4 rounded-[9px] border border-[#E1E5DF] bg-[#F9FBFC] space-y-3"
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-base text-[#172A35] [overflow-wrap:anywhere]">
+                      <span className="font-bold text-base text-[#182E2A] [overflow-wrap:anywhere]">
                         {ag.description}
                       </span>
                       <span
@@ -2342,8 +2346,8 @@ export function FinanceWorkspace({
                           ag.status === 'APPROVED'
                             ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                             : ag.status === 'DRAFT'
-                            ? 'bg-amber-50 text-[#7A4A00] border-amber-200'
-                            : 'bg-slate-100 text-[#4D606A] border-slate-300'
+                            ? 'bg-amber-50 text-[#805C24] border-amber-200'
+                            : 'bg-slate-100 text-[#586B65] border-slate-300'
                         }`}
                       >
                         {AGREEMENT_STATUS_LABELS[ag.status]}
@@ -2357,7 +2361,7 @@ export function FinanceWorkspace({
                         </span>
                       )}
                     </div>
-                    <p className="text-sm text-[#4D606A] [overflow-wrap:anywhere]">
+                    <p className="text-sm text-[#586B65] [overflow-wrap:anywhere]">
                       <span>الملف: <bdi dir="ltr">{ag.matterFileCode}</bdi></span>
                       <span aria-hidden="true"> • </span>
                       <span>الموكل: {ag.clientName}</span>
@@ -2367,14 +2371,14 @@ export function FinanceWorkspace({
                       <span>{CHARGING_METHOD_LABELS[ag.chargingMethod]}</span>
                     </p>
                     {ag.notes && (
-                      <p className="text-sm text-[#4D606A] [overflow-wrap:anywhere]">
+                      <p className="text-sm text-[#586B65] [overflow-wrap:anywhere]">
                         ملاحظات: {ag.notes}
                       </p>
                     )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-base font-bold text-[#14566B]">
+                    <span className="text-base font-bold text-[#15594B]">
                       <EgpAmount piastres={ag.totalAmountPiastres} />
                     </span>
                     {ag.status === 'DRAFT' && canWriteFinance && !effectiveReadOnly && !ag.matterArchived && (
@@ -2389,7 +2393,7 @@ export function FinanceWorkspace({
                             Boolean(frozenApprovePayload)
                           }
                           onClick={() => openEditDraftForm(ag)}
-                          className="px-3 py-2 bg-white hover:bg-[#E9F2F5] border border-[#14566B]/40 text-[#14566B] text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                          className="px-3 py-2 bg-white hover:bg-[#E8F2ED] border border-[#15594B]/40 text-[#15594B] text-sm font-bold rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                         >
                           تعديل المسودة
                         </button>
@@ -2408,7 +2412,7 @@ export function FinanceWorkspace({
                               ? setApprovingAgreementId(null)
                               : openApprovePanel(ag)
                           }
-                          className="px-3 py-2 bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                          className="px-3 py-2 bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-bold rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                         >
                           {approvingAgreementId === ag.id ? 'إلغاء الاعتماد' : 'اعتماد وترحيل'}
                         </button>
@@ -2426,13 +2430,13 @@ export function FinanceWorkspace({
                 {approvingAgreementId === ag.id && canWriteFinance && !effectiveReadOnly && (
                   <div
                     data-testid={`approve-agreement-panel-${ag.id}`}
-                    className="p-3.5 bg-white border border-[#14566B]/30 rounded-[6px] space-y-3 print:hidden"
+                    className="p-3.5 bg-white border border-[#15594B]/30 rounded-[9px] space-y-3 print:hidden"
                   >
                     {frozenApprovePayload && frozenApprovePayload.feeAgreementId === ag.id && (
                       <div
                         role="status"
                         data-testid="frozen-approve-banner"
-                        className="p-3 bg-amber-50 border border-amber-200 text-[#7A4A00] rounded-[6px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2"
+                        className="p-3 bg-amber-50 border border-amber-200 text-[#805C24] rounded-[9px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2"
                       >
                         <span>
                           الحقول مقفلة مؤقتاً لحماية طلب الاعتماد المعلق من التكرار. يمكنك إعادة المحاولة بنفس الطلب أو بدء طلب جديد.
@@ -2444,7 +2448,7 @@ export function FinanceWorkspace({
                             disabled={isApproving}
                             aria-busy={isApproving}
                             onClick={() => void submitApproveRequest(frozenApprovePayload)}
-                            className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                            className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                           >
                             إعادة المحاولة بنفس الطلب (دون تكرار)
                           </button>
@@ -2457,7 +2461,7 @@ export function FinanceWorkspace({
                               setApproveIdempotencyKey(createClientIdempotencyKey());
                               setActionError(null);
                             }}
-                            className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                            className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                           >
                             بدء طلب جديد
                           </button>
@@ -2467,7 +2471,7 @@ export function FinanceWorkspace({
 
                     <fieldset disabled={isApproving || Boolean(frozenApprovePayload)} className="space-y-3 min-w-0">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <SubHeading className="text-sm font-bold text-[#14566B]">
+                      <SubHeading className="text-sm font-bold text-[#15594B]">
                         تحديد استحقاقات / أقساط الاتفاق قبل الاعتماد النهائي
                       </SubHeading>
                       {ag.chargingMethod !== 'FIXED' && (
@@ -2485,7 +2489,7 @@ export function FinanceWorkspace({
                               },
                             ])
                           }
-                          className="px-3 py-1.5 bg-[#F4F6F7] hover:bg-[#E8EEF1] border border-[#D5DFE3] text-[#172A35] text-sm font-semibold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                          className="px-3 py-1.5 bg-[#F7F8F5] hover:bg-[#E8F2ED] border border-[#E1E5DF] text-[#182E2A] text-sm font-semibold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                         >
                           <span aria-hidden="true">+</span> إضافة قسط
                         </button>
@@ -2496,7 +2500,7 @@ export function FinanceWorkspace({
                       {approveInstallments.map((row, idx) => (
                         <div key={row.key} className="grid grid-cols-1 md:grid-cols-12 gap-2 items-end">
                           <div className="md:col-span-5 space-y-1">
-                            <label htmlFor={`inst-desc-${row.key}`} className="block text-sm font-semibold text-[#172A35]">
+                            <label htmlFor={`inst-desc-${row.key}`} className="block text-sm font-semibold text-[#182E2A]">
                               وصف البند <bdi dir="ltr">#{idx + 1}</bdi>
                             </label>
                             <input
@@ -2513,7 +2517,7 @@ export function FinanceWorkspace({
                                   prev.map((r) => (r.key === row.key ? { ...r, description: e.target.value } : r))
                                 )
                               }
-                              className="w-full px-2.5 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                              className="w-full px-2.5 py-2 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                             />
                             {fieldErrors[`inst-desc-${row.key}`] && (
                               <p id={`inst-desc-${row.key}-error`} className="text-xs text-[#A4262C]">
@@ -2522,7 +2526,7 @@ export function FinanceWorkspace({
                             )}
                           </div>
                           <div className="md:col-span-3 space-y-1">
-                            <label htmlFor={`inst-amt-${row.key}`} className="block text-sm font-semibold text-[#172A35]">
+                            <label htmlFor={`inst-amt-${row.key}`} className="block text-sm font-semibold text-[#182E2A]">
                               المبلغ (ج.م.)
                             </label>
                             <input
@@ -2541,7 +2545,7 @@ export function FinanceWorkspace({
                                   prev.map((r) => (r.key === row.key ? { ...r, amountEgp: e.target.value } : r))
                                 )
                               }
-                              className="w-full px-2.5 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                              className="w-full px-2.5 py-2 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                             />
                             {fieldErrors[`inst-amt-${row.key}`] && (
                               <p id={`inst-amt-${row.key}-error`} className="text-xs text-[#A4262C]">
@@ -2550,7 +2554,7 @@ export function FinanceWorkspace({
                             )}
                           </div>
                           <div className="md:col-span-3 space-y-1">
-                            <label htmlFor={`inst-due-${row.key}`} className="block text-sm font-semibold text-[#172A35]">
+                            <label htmlFor={`inst-due-${row.key}`} className="block text-sm font-semibold text-[#182E2A]">
                               تاريخ الاستحقاق
                             </label>
                             <input
@@ -2567,7 +2571,7 @@ export function FinanceWorkspace({
                                   prev.map((r) => (r.key === row.key ? { ...r, dueDate: e.target.value } : r))
                                 )
                               }
-                              className="w-full px-2.5 py-2 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                              className="w-full px-2.5 py-2 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                             />
                             {fieldErrors[`inst-due-${row.key}`] && (
                               <p id={`inst-due-${row.key}-error`} className="text-xs text-[#A4262C]">
@@ -2583,7 +2587,7 @@ export function FinanceWorkspace({
                                 onClick={() =>
                                   setApproveInstallments((prev) => prev.filter((r) => r.key !== row.key))
                                 }
-                                className="px-2.5 py-2 text-sm text-[#A4262C] border border-red-200 rounded-[6px] min-h-[44px] min-w-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                                className="px-2.5 py-2 text-sm text-[#A4262C] border border-red-200 rounded-[9px] min-h-[44px] min-w-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                               >
                                 حذف
                               </button>
@@ -2595,11 +2599,11 @@ export function FinanceWorkspace({
 
                     <div
                       aria-live="polite"
-                      className={`p-2.5 rounded-[6px] border text-sm font-semibold ${
+                      className={`p-2.5 rounded-[9px] border text-sm font-semibold ${
                         !approveInstallmentsLive.hasInvalid &&
                         approveInstallmentsLive.sum === BigInt(ag.totalAmountPiastres)
-                          ? 'bg-emerald-50 border-emerald-200 text-[#176449]'
-                          : 'bg-amber-50 border-amber-200 text-[#7A4A00]'
+                          ? 'bg-emerald-50 border-emerald-200 text-[#206452]'
+                          : 'bg-amber-50 border-amber-200 text-[#805C24]'
                       }`}
                     >
                       مجموع الأقساط المدخل: <EgpAmount piastres={approveInstallmentsLive.sum} /> — المطلوب:{' '}
@@ -2607,9 +2611,9 @@ export function FinanceWorkspace({
                       {approveInstallmentsLive.hasInvalid && ' (أكمل مبالغ الأقساط بقيم موجبة صالحة)'}
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E8EEF1]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E8F2ED]">
                       <div className="flex flex-wrap items-center gap-2 text-sm">
-                        <label htmlFor="approve-tx-date" className="font-semibold text-[#172A35]">
+                        <label htmlFor="approve-tx-date" className="font-semibold text-[#182E2A]">
                           تاريخ القيد:
                         </label>
                         <input
@@ -2620,7 +2624,7 @@ export function FinanceWorkspace({
                           aria-invalid={Boolean(fieldErrors['approve-tx-date'])}
                           aria-describedby={fieldErrors['approve-tx-date'] ? 'approve-tx-date-error' : undefined}
                           onChange={(e) => setApproveDate(e.target.value)}
-                          className="px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                          className="px-2.5 py-1.5 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                         />
                         {fieldErrors['approve-tx-date'] && (
                           <p id="approve-tx-date-error" className="text-xs text-[#A4262C]">
@@ -2634,7 +2638,7 @@ export function FinanceWorkspace({
                         disabled={isApproving}
                         aria-busy={isApproving}
                         onClick={() => void handleApproveAgreement(ag)}
-                        className="px-4 py-2 bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                        className="px-4 py-2 bg-emerald-800 hover:bg-emerald-900 text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                       >
                         {isApproving ? 'جارٍ الاعتماد...' : 'تأكيد الاعتماد وترحيل الاستحقاق'}
                       </button>
@@ -2648,22 +2652,22 @@ export function FinanceWorkspace({
                     {ag.charges.map((ch) => (
                       <div
                         key={ch.id}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white rounded border border-[#E8EEF1] text-sm"
+                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-white rounded border border-[#E8F2ED] text-sm"
                       >
                         <div className="min-w-0">
-                          <span className="font-semibold text-[#172A35]">
+                          <span className="font-semibold text-[#182E2A]">
                             قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
                           </span>
                           {ch.dueDate && (
-                            <span className="text-[#4D606A] ms-2">
+                            <span className="text-[#586B65] ms-2">
                               (استحقاق: {formatCairoDateArabic(ch.dueDate)})
                             </span>
                           )}
                         </div>
-                        <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+                        <div className="flex flex-wrap items-center gap-3 text-[#586B65]">
                           <span>الأصل: <EgpAmount piastres={ch.amountPiastres} /></span>
                           <span>المسوّى (تحصيل/تخفيض): <EgpAmount piastres={ch.allocatedPiastres} /></span>
-                          <span className="font-bold text-[#14566B]">
+                          <span className="font-bold text-[#15594B]">
                             المتبقي: <EgpAmount piastres={ch.remainingPiastres} />
                           </span>
                         </div>
@@ -2676,8 +2680,8 @@ export function FinanceWorkspace({
           </div>
         )}
         {!summary && overview.totalAgreements > overview.limit && (
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8EEF1] text-sm">
-            <span className="text-[#4D606A]">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-[#E8F2ED] text-sm">
+            <span className="text-[#586B65]">
               صفحة <bdi dir="ltr">{overview.page}</bdi> من{' '}
               <bdi dir="ltr">{Math.max(1, Math.ceil(overview.totalAgreements / overview.limit))}</bdi> (
               <bdi dir="ltr">{overview.totalAgreements}</bdi> اتفاق)
@@ -2687,7 +2691,7 @@ export function FinanceWorkspace({
                 type="button"
                 disabled={overview.page <= 1 || isLoadingOverview}
                 onClick={() => void refreshOverview(selectedMatterId, loadedStatement?.scope.clientMatterPartyId ?? null, overview.page - 1)}
-                className="px-3 py-1.5 border border-[#D5DFE3] rounded-[6px] text-[#172A35] hover:bg-[#F4F6F7] disabled:opacity-50 min-h-[44px]"
+                className="px-3 py-1.5 border border-[#E1E5DF] rounded-[9px] text-[#182E2A] hover:bg-[#F7F8F5] disabled:opacity-50 min-h-[44px]"
               >
                 السابق
               </button>
@@ -2695,7 +2699,7 @@ export function FinanceWorkspace({
                 type="button"
                 disabled={overview.page >= Math.ceil(overview.totalAgreements / overview.limit) || isLoadingOverview}
                 onClick={() => void refreshOverview(selectedMatterId, loadedStatement?.scope.clientMatterPartyId ?? null, overview.page + 1)}
-                className="px-3 py-1.5 border border-[#D5DFE3] rounded-[6px] text-[#172A35] hover:bg-[#F4F6F7] disabled:opacity-50 min-h-[44px]"
+                className="px-3 py-1.5 border border-[#E1E5DF] rounded-[9px] text-[#182E2A] hover:bg-[#F7F8F5] disabled:opacity-50 min-h-[44px]"
               >
                 التالي
               </button>
@@ -2706,18 +2710,18 @@ export function FinanceWorkspace({
 
       {/* 3. Collect Fee Payment Form */}
       {canWriteFinance && !effectiveReadOnly && (
-        <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-4 print:hidden">
-          <div className="pb-2 border-b border-[#E8EEF1]">
-            <SectionHeading className="text-base font-bold text-[#172A35]">
+        <section className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 shadow-xs space-y-4 print:hidden">
+          <div className="pb-2 border-b border-[#E8F2ED]">
+            <SectionHeading className="text-base font-bold text-[#182E2A]">
               تسجيل دفعة أتعاب وإصدار إيصال تحصيل
             </SectionHeading>
-            <p className="text-sm text-[#4D606A]">
+            <p className="text-sm text-[#586B65]">
               تُخصص كل دفعة صراحةً لبنود الأتعاب المستحقة للموكل دون تجاوز المديونية.
             </p>
           </div>
 
           {!hasAnyOpenFeeTarget ? (
-            <p className="text-sm text-[#4D606A]">
+            <p className="text-sm text-[#586B65]">
               لا توجد بنود أتعاب مستحقة مفتوحة للتحصيل حالياً. اعتمد اتفاق أتعاب أولاً.
             </p>
           ) : (
@@ -2726,7 +2730,7 @@ export function FinanceWorkspace({
                 <div
                   role="status"
                   data-testid="frozen-payment-banner"
-                  className="p-3 bg-amber-50 border border-amber-200 text-[#7A4A00] rounded-[6px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2"
+                  className="p-3 bg-amber-50 border border-amber-200 text-[#805C24] rounded-[9px] text-sm font-semibold flex flex-wrap items-center justify-between gap-2"
                 >
                   <span>
                     الحقول مقفلة مؤقتاً لحماية الطلب المعلق من التكرار. يمكنك إعادة المحاولة أو بدء طلب جديد.
@@ -2741,7 +2745,7 @@ export function FinanceWorkspace({
                         lastFocusRef.current = e.currentTarget;
                         void submitPaymentRequest(frozenPaymentPayload);
                       }}
-                      className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                      className="px-3 py-2 bg-amber-700 hover:bg-amber-800 text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                     >
                       إعادة المحاولة بنفس الطلب
                     </button>
@@ -2753,7 +2757,7 @@ export function FinanceWorkspace({
                         promptReturnFocusRef.current = e.currentTarget;
                         setPromptModal({ kind: 'confirmCancelFrozenPayment' });
                       }}
-                      className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                      className="px-3 py-2 bg-white hover:bg-red-100 border border-red-300 text-[#A4262C] text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                     >
                       بدء طلب جديد
                     </button>
@@ -2764,7 +2768,7 @@ export function FinanceWorkspace({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {!lockedMatterId && (
                   <div className="space-y-1">
-                    <label htmlFor="pay-matter-select" className="block text-sm font-bold text-[#172A35]">
+                    <label htmlFor="pay-matter-select" className="block text-sm font-bold text-[#182E2A]">
                       الملف
                     </label>
                     <select
@@ -2782,7 +2786,7 @@ export function FinanceWorkspace({
                         setPayClientTouched(false);
                         setChargeAllocations({});
                       }}
-                      className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                      className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
                     >
                       <option value="">-- اختر الملف --</option>
                       {(selectedMatterId
@@ -2803,7 +2807,7 @@ export function FinanceWorkspace({
                 )}
 
                 <div className="space-y-1">
-                  <label htmlFor="pay-client-select" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="pay-client-select" className="block text-sm font-bold text-[#182E2A]">
                     الموكل المدين
                   </label>
                   <select
@@ -2819,7 +2823,7 @@ export function FinanceWorkspace({
                       setPayClientTouched(true);
                       setChargeAllocations({});
                     }}
-                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                    className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
                   >
                     <option value="">-- اختر الموكل --</option>
                     {payMatterClients.map((cl) => (
@@ -2836,7 +2840,7 @@ export function FinanceWorkspace({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="pay-amount-egp-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="pay-amount-egp-input" className="block text-sm font-bold text-[#182E2A]">
                     المبلغ المحصل (ج.م.)
                   </label>
                   <input
@@ -2856,7 +2860,7 @@ export function FinanceWorkspace({
                       setPayAmountEgp(e.target.value);
                     }}
                     placeholder="5000"
-                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                    className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
                   />
                   {fieldErrors['pay-amount-egp-input'] && (
                     <p id="pay-amount-egp-input-error" className="text-xs text-[#A4262C]">
@@ -2868,7 +2872,7 @@ export function FinanceWorkspace({
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
                 <div className="space-y-1">
-                  <label htmlFor="pay-method-select" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="pay-method-select" className="block text-sm font-bold text-[#182E2A]">
                     طريقة السداد
                   </label>
                   <select
@@ -2881,7 +2885,7 @@ export function FinanceWorkspace({
                     onChange={(e) => {
                       setPayMethod(e.target.value as PaymentMethod);
                     }}
-                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                    className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
                   >
                     {(Object.keys(PAYMENT_METHOD_LABELS) as PaymentMethod[]).map((m) => (
                       <option key={m} value={m}>
@@ -2897,7 +2901,7 @@ export function FinanceWorkspace({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="pay-date-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="pay-date-input" className="block text-sm font-bold text-[#182E2A]">
                     تاريخ التحصيل
                   </label>
                   <input
@@ -2913,7 +2917,7 @@ export function FinanceWorkspace({
                     onChange={(e) => {
                       setPayDate(e.target.value);
                     }}
-                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                    className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
                   />
                   {fieldErrors['pay-date-input'] && (
                     <p id="pay-date-input-error" className="text-xs text-[#A4262C]">
@@ -2923,7 +2927,7 @@ export function FinanceWorkspace({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="pay-reference-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="pay-reference-input" className="block text-sm font-bold text-[#182E2A]">
                     مرجع التحويل / الشيك (اختياري)
                   </label>
                   <input
@@ -2938,7 +2942,7 @@ export function FinanceWorkspace({
                     onChange={(e) => {
                       setPayReference(e.target.value);
                     }}
-                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                    className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
                   />
                   {fieldErrors['pay-reference-input'] && (
                     <p id="pay-reference-input-error" className="text-xs text-[#A4262C]">
@@ -2948,7 +2952,7 @@ export function FinanceWorkspace({
                 </div>
 
                 <div className="space-y-1">
-                  <label htmlFor="pay-description-input" className="block text-sm font-bold text-[#172A35]">
+                  <label htmlFor="pay-description-input" className="block text-sm font-bold text-[#182E2A]">
                     وصف الدفعة (اختياري)
                   </label>
                   <input
@@ -2965,7 +2969,7 @@ export function FinanceWorkspace({
                       setPayDescription(e.target.value);
                     }}
                     placeholder="تحصيل دفعة أتعاب محاماة"
-                    className="w-full px-3 py-2 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                    className="w-full px-3 py-2 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
                   />
                   {fieldErrors['pay-description-input'] && (
                     <p id="pay-description-input-error" className="text-xs text-[#A4262C]">
@@ -2976,13 +2980,13 @@ export function FinanceWorkspace({
               </div>
 
               {/* Explicit Per-Charge Allocation Table */}
-              <div className="space-y-2 p-3 bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px]">
-                <span className="block text-sm font-bold text-[#172A35]">
+              <div className="space-y-2 p-3 bg-[#F9FBFC] border border-[#E1E5DF] rounded-[9px]">
+                <span className="block text-sm font-bold text-[#182E2A]">
                   توزيع الدفعة على بنود الأتعاب المستحقة (إجمالي المفتوح للموكل:{' '}
                   <EgpAmount piastres={totalEligibleDue} />):
                 </span>
                 {payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 0 ? (
-                  <p className="text-sm text-[#4D606A] py-1" data-testid="pay-eligible-charges-empty">
+                  <p className="text-sm text-[#586B65] py-1" data-testid="pay-eligible-charges-empty">
                     لا توجد بنود أتعاب مستحقة مفتوحة للملف والموكل المحددين.
                   </p>
                 ) : (
@@ -2990,13 +2994,13 @@ export function FinanceWorkspace({
                     {payEligibleCharges.map((ch, idx) => (
                       <div
                         key={ch.id}
-                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-sm"
+                        className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8F2ED] text-sm"
                       >
                         <div className="min-w-0 max-w-full">
-                          <span className="font-semibold text-[#172A35] block [overflow-wrap:anywhere]">
+                          <span className="font-semibold text-[#182E2A] block [overflow-wrap:anywhere]">
                             قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
                           </span>
-                          <span className="text-[#4D606A]">
+                          <span className="text-[#586B65]">
                             المتبقي: <EgpAmount piastres={ch.remainingPiastres} />
                             {ch.dueDate && (
                               <>
@@ -3031,7 +3035,7 @@ export function FinanceWorkspace({
                               setChargeAllocations((prev) => ({ ...prev, [ch.id]: val }));
                             }}
                             placeholder="0"
-                            className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                            className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
                           />
                           {fieldErrors[`alloc-${ch.id}`] && (
                             <p id={`alloc-${ch.id}-error`} className="text-xs text-[#A4262C]">
@@ -3046,13 +3050,13 @@ export function FinanceWorkspace({
                       return (
                         <div
                           key={ol.lineId}
-                          className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-sm"
+                          className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8F2ED] text-sm"
                         >
                           <div className="min-w-0 max-w-full">
-                            <span className="font-semibold text-[#172A35] block [overflow-wrap:anywhere]">
+                            <span className="font-semibold text-[#182E2A] block [overflow-wrap:anywhere]">
                               رصيد افتتاحي: {ol.description}
                             </span>
-                            <span className="text-[#4D606A]">
+                            <span className="text-[#586B65]">
                               المتبقي: <EgpAmount piastres={ol.remainingPiastres} />
                             </span>
                           </div>
@@ -3083,7 +3087,7 @@ export function FinanceWorkspace({
                                 setChargeAllocations((prev) => ({ ...prev, [allocKey]: val }));
                               }}
                               placeholder="0"
-                              className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B] disabled:opacity-60"
+                              className="w-full sm:w-36 max-w-full min-w-0 px-2.5 py-1.5 border border-[#E1E5DF] rounded-[9px] text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B] disabled:opacity-60"
                             />
                             {fieldErrors[`alloc-${allocKey}`] && (
                               <p id={`alloc-${allocKey}-error`} className="text-xs text-[#A4262C]">
@@ -3109,10 +3113,10 @@ export function FinanceWorkspace({
                   aria-live="polite"
                   aria-label="معاينة الأثر المالي قبل الحفظ"
                   data-testid="finance-presave-preview"
-                  className="p-3.5 bg-teal-50 border border-[#14566B]/30 rounded-[6px] text-sm font-bold text-[#14566B]"
+                  className="p-3.5 bg-teal-50 border border-[#15594B]/30 rounded-[9px] text-sm font-bold text-[#15594B]"
                 >
                   {payEligibleCharges.length === 0 && payEligibleOpeningFeeLines.length === 0 ? (
-                    <span className="text-[#7A4A00]">
+                    <span className="text-[#805C24]">
                       تنبيه: لا توجد بنود أتعاب مفتوحة للتوزيع للملف والموكل المحددين.
                     </span>
                   ) : invalidAllocationChargeIds.length > 0 ? (
@@ -3130,12 +3134,12 @@ export function FinanceWorkspace({
                         <EgpAmount piastres={totalEligibleDue} />) ولن يتم ترحيله كدفعة مقدمة تلقائياً.
                       </span>
                     ) : resolvedAllocations.length > 0 && effectiveAllocTotal !== parsedPaymentAmount ? (
-                      <span className="text-[#7A4A00]">
+                      <span className="text-[#805C24]">
                         تنبيه: مجموع التوزيع على البنود (<EgpAmount piastres={effectiveAllocTotal} />) لا يطابق
                         مبلغ الدفعة (<EgpAmount piastres={parsedPaymentAmount} />).
                       </span>
                     ) : resolvedAllocations.length === 0 ? (
-                      <span className="text-[#7A4A00]">
+                      <span className="text-[#805C24]">
                         يرجى تحديد توزيع المبلغ على بنود الأتعاب المستحقة أعلاه.
                       </span>
                     ) : (
@@ -3145,7 +3149,7 @@ export function FinanceWorkspace({
                       </span>
                     )
                   ) : (
-                    <span className="text-[#7A4A00]">
+                    <span className="text-[#805C24]">
                       أدخل مبلغ التحصيل الإجمالي ليتم مطابقته مع توزيعات البنود.
                     </span>
                   )}
@@ -3159,7 +3163,7 @@ export function FinanceWorkspace({
                   data-testid="submit-payment-button"
                   disabled={isPostingPayment || Boolean(frozenPaymentPayload)}
                   aria-busy={isPostingPayment}
-                  className="px-5 py-2.5 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                  className="px-5 py-2.5 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] disabled:opacity-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                 >
                   {isPostingPayment ? 'جارٍ الترحيل...' : 'حفظ وتسجيل الدفعة وإصدار الإيصال'}
                 </button>
@@ -3261,15 +3265,15 @@ export function FinanceWorkspace({
       )}
 
       {/* 4. Single-Client & Consolidated Statement View */}
-      <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8EEF1]">
-          <SectionHeading className="text-base font-bold text-[#172A35]">
+      <section className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 shadow-xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E8F2ED]">
+          <SectionHeading className="text-base font-bold text-[#182E2A]">
             كشف حساب الموكل
           </SectionHeading>
           <div className="flex flex-wrap items-center gap-3 min-w-0 max-w-full print:hidden">
             {summary && summary.clients.length > 0 && (
               <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
-                <label htmlFor="statement-client-select" className="text-sm font-semibold text-[#4D606A]">
+                <label htmlFor="statement-client-select" className="text-sm font-semibold text-[#586B65]">
                   اختر الموكل:
                 </label>
                 <select
@@ -3277,7 +3281,7 @@ export function FinanceWorkspace({
                   data-testid="statement-client-select"
                   value={statementClientKey}
                   onChange={(e) => void handleLoadClientStatement(e.target.value)}
-                  className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 >
                   <option value="">-- عرض كشف موكل محدد --</option>
                   {summary.clients.map((cl) => (
@@ -3290,7 +3294,7 @@ export function FinanceWorkspace({
             )}
             {!lockedMatterId && (overview.selectableParties?.length ?? 0) > 0 && (
               <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
-                <label htmlFor="statement-party-select" className="text-sm font-semibold text-[#4D606A]">
+                <label htmlFor="statement-party-select" className="text-sm font-semibold text-[#586B65]">
                   كشف موكل موحد:
                 </label>
                 <select
@@ -3298,7 +3302,7 @@ export function FinanceWorkspace({
                   data-testid="statement-party-select"
                   value={activePartyId}
                   onChange={(e) => void handleLoadPartyStatement(e.target.value)}
-                  className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#D5DFE3] rounded-[6px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#14566B]"
+                  className="w-full sm:w-auto max-w-full min-w-0 px-2.5 py-1.5 border border-[#E1E5DF] rounded-[9px] bg-white text-base sm:text-sm min-h-[44px] focus:outline-none focus:ring-2 focus:ring-[#15594B]"
                 >
                   <option value="">-- كشف موحد عبر الملفات --</option>
                   {(overview.selectableParties ?? []).map((p) => (
@@ -3321,7 +3325,7 @@ export function FinanceWorkspace({
         </div>
 
         {isLoadingStatement && (
-          <p role="status" className="text-sm text-[#4D606A]">
+          <p role="status" className="text-sm text-[#586B65]">
             جارٍ تحميل كشف حساب الموكل...
           </p>
         )}
@@ -3329,9 +3333,9 @@ export function FinanceWorkspace({
         {loadedStatement ? (
           <div
             data-testid="client-statement-summary"
-            className="p-4 bg-[#F9FBFC] border border-[#D5DFE3] rounded-[6px] space-y-3 text-sm"
+            className="p-4 bg-[#F9FBFC] border border-[#E1E5DF] rounded-[9px] space-y-3 text-sm"
           >
-            <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-[#172A35]">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-bold text-[#182E2A]">
               <div className="flex flex-wrap items-center gap-2">
                 <span>الموكل: {loadedStatement.scope.partyName || '—'}</span>
                 <span className={loadedStatement.reconciled ? 'text-emerald-800' : 'text-[#A4262C]'}>
@@ -3349,7 +3353,7 @@ export function FinanceWorkspace({
                   setStatementClientKey('');
                   setActivePartyId('');
                 }}
-                className="px-3 py-1.5 bg-white hover:bg-[#E8EEF1] border border-[#D5DFE3] text-[#14566B] text-sm font-semibold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                className="px-3 py-1.5 bg-white hover:bg-[#E8F2ED] border border-[#E1E5DF] text-[#15594B] text-sm font-semibold rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
               >
                 العودة لملخص الموكلين
               </button>
@@ -3361,7 +3365,7 @@ export function FinanceWorkspace({
               <div>
                 التحصيل النقدي للأتعاب: <strong><EgpAmount piastres={loadedStatement.feesCashCollectedPiastres} /></strong>
                 {BigInt(loadedStatement.feesSettledFromAdvancePiastres || '0') > 0n && (
-                  <span className="block text-xs text-[#4D606A]">
+                  <span className="block text-xs text-[#586B65]">
                     محوّل من الدفعة المقدمة: <EgpAmount piastres={loadedStatement.feesSettledFromAdvancePiastres} />
                   </span>
                 )}
@@ -3377,31 +3381,31 @@ export function FinanceWorkspace({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2 border-t border-[#E8EEF1] text-xs text-[#4D606A]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 pt-2 border-t border-[#E8F2ED] text-xs text-[#586B65]">
               <div>
-                أتعاب افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingFeesPiastres} /></strong>
+                أتعاب افتتاحية: <strong className="text-[#182E2A]"><EgpAmount piastres={loadedStatement.openingFeesPiastres} /></strong>
               </div>
               <div>
-                مصاريف افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingExpensesPiastres} /></strong>
+                مصاريف افتتاحية: <strong className="text-[#182E2A]"><EgpAmount piastres={loadedStatement.openingExpensesPiastres} /></strong>
               </div>
               <div>
-                دفعات مقدمة افتتاحية: <strong className="text-[#172A35]"><EgpAmount piastres={loadedStatement.openingAdvancesPiastres} /></strong>
+                دفعات مقدمة افتتاحية: <strong className="text-[#182E2A]"><EgpAmount piastres={loadedStatement.openingAdvancesPiastres} /></strong>
               </div>
               <div>
                 إجمالي المبالغ المستردة فعلياً:{' '}
-                <strong className="text-[#172A35]">
+                <strong className="text-[#182E2A]">
                   <EgpAmount piastres={loadedStatement.refundsTotalPiastres} />
                 </strong>
               </div>
               <div>
                 إجمالي تخفيضات الأتعاب غير النقدية:{' '}
-                <strong className="text-[#172A35]">
+                <strong className="text-[#182E2A]">
                   <EgpAmount piastres={loadedStatement.feeReductionsPiastres} />
                 </strong>
               </div>
               <div>
                 صافي النقدية المسجلة للموكل:{' '}
-                <strong className="text-[#172A35]">
+                <strong className="text-[#182E2A]">
                   <EgpAmount piastres={loadedStatement.recordedCashNetPiastres} />
                 </strong>
               </div>
@@ -3412,7 +3416,7 @@ export function FinanceWorkspace({
               BigInt(loadedStatement.archivedAdvanceAvailablePiastres || '0') > 0n) && (
               <div
                 data-testid="statement-archived-debt-notice"
-                className="p-2.5 rounded-[6px] bg-amber-50 border border-amber-200 text-xs text-[#7A4A00] font-semibold space-y-1"
+                className="p-2.5 rounded-[9px] bg-amber-50 border border-amber-200 text-xs text-[#805C24] font-semibold space-y-1"
               >
                 <p>تنبيه: توجد أرصدة على ملفات مؤرشفة وتظل ظاهرة في كشف الحساب حتى تسويتها:</p>
                 <div className="flex flex-wrap gap-3">
@@ -3436,30 +3440,30 @@ export function FinanceWorkspace({
             )}
 
             {loadedStatement.matters.length > 0 && (
-              <div className="space-y-1.5 pt-2 border-t border-[#E8EEF1]" data-testid="statement-matters-breakdown">
-                <SubHeading className="text-sm font-bold text-[#172A35]">توزيع كشف الحساب حسب الملفات</SubHeading>
+              <div className="space-y-1.5 pt-2 border-t border-[#E8F2ED]" data-testid="statement-matters-breakdown">
+                <SubHeading className="text-sm font-bold text-[#182E2A]">توزيع كشف الحساب حسب الملفات</SubHeading>
                 {loadedStatement.matters.map((m) => (
                   <div
                     key={m.matterId}
-                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-xs sm:text-sm"
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8F2ED] text-xs sm:text-sm"
                   >
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[#172A35]">
+                      <span className="font-semibold text-[#182E2A]">
                         <bdi dir="ltr">{m.matterFileCode}</bdi> — {m.matterTitle}
                       </span>
                       {m.matterArchived && (
                         <span
                           data-testid={`statement-matter-archived-${m.matterId}`}
-                          className="px-2 py-0.5 rounded bg-amber-100 text-[#7A4A00] text-xs font-bold"
+                          className="px-2 py-0.5 rounded bg-amber-100 text-[#805C24] text-xs font-bold"
                         >
                           ملف مؤرشف
                         </span>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
-                      <span>باقي الأتعاب: <strong className="text-[#172A35]"><EgpAmount piastres={m.feesDuePiastres} /></strong></span>
-                      <span>باقي المصاريف: <strong className="text-[#172A35]"><EgpAmount piastres={m.expensesDuePiastres} /></strong></span>
-                      <span>المقدم المتاح: <strong className="text-[#172A35]"><EgpAmount piastres={m.advanceAvailablePiastres} /></strong></span>
+                    <div className="flex flex-wrap items-center gap-3 text-[#586B65]">
+                      <span>باقي الأتعاب: <strong className="text-[#182E2A]"><EgpAmount piastres={m.feesDuePiastres} /></strong></span>
+                      <span>باقي المصاريف: <strong className="text-[#182E2A]"><EgpAmount piastres={m.expensesDuePiastres} /></strong></span>
+                      <span>المقدم المتاح: <strong className="text-[#182E2A]"><EgpAmount piastres={m.advanceAvailablePiastres} /></strong></span>
                     </div>
                   </div>
                 ))}
@@ -3467,15 +3471,15 @@ export function FinanceWorkspace({
             )}
 
             {loadedStatement.charges.length > 0 && (
-              <div className="space-y-1.5 pt-2 border-t border-[#E8EEF1]">
-                <SubHeading className="text-sm font-bold text-[#172A35]">بنود الأتعاب المستحقة</SubHeading>
+              <div className="space-y-1.5 pt-2 border-t border-[#E8F2ED]">
+                <SubHeading className="text-sm font-bold text-[#182E2A]">بنود الأتعاب المستحقة</SubHeading>
                 {loadedStatement.charges.map((ch) => (
                   <div
                     key={ch.id}
-                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1]"
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8F2ED]"
                   >
                     <div className="min-w-0 flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[#172A35]">
+                      <span className="font-semibold text-[#182E2A]">
                         قسط <bdi dir="ltr">#{ch.installmentNumber}</bdi>: {ch.description}
                       </span>
                       {ch.isReversed && (
@@ -3489,21 +3493,21 @@ export function FinanceWorkspace({
                             (m) => m.matterId === ch.matterId
                           )?.matterFileCode;
                           return fc ? (
-                            <bdi dir="ltr" className="ms-2 text-xs font-mono text-[#4D606A]">
+                            <bdi dir="ltr" className="ms-2 text-xs font-mono text-[#586B65]">
                               {fc}
                             </bdi>
                           ) : null;
                         })()}
                       {ch.dueDate && (
-                        <span className="text-[#4D606A] ms-2">
+                        <span className="text-[#586B65] ms-2">
                           (استحقاق: {formatCairoDateArabic(ch.dueDate)})
                         </span>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+                    <div className="flex flex-wrap items-center gap-3 text-[#586B65]">
                       <span>الأصل: <EgpAmount piastres={ch.amountPiastres} /></span>
                       <span>المسوّى (تحصيل/تخفيض): <EgpAmount piastres={ch.allocatedPiastres} /></span>
-                      <span className="font-bold text-[#14566B]">
+                      <span className="font-bold text-[#15594B]">
                         المتبقي: <EgpAmount piastres={ch.remainingPiastres} />
                       </span>
                     </div>
@@ -3513,20 +3517,20 @@ export function FinanceWorkspace({
             )}
 
             {loadedStatement.expenses.length > 0 && (
-              <div className="space-y-1.5 pt-2 border-t border-[#E8EEF1]">
-                <SubHeading className="text-sm font-bold text-[#172A35]">مصاريف القضية المرتبطة</SubHeading>
+              <div className="space-y-1.5 pt-2 border-t border-[#E8F2ED]">
+                <SubHeading className="text-sm font-bold text-[#182E2A]">مصاريف القضية المرتبطة</SubHeading>
                 {loadedStatement.expenses.map((exp) => (
                   <div
                     key={exp.id}
-                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1]"
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8F2ED]"
                   >
                     <div className="min-w-0 flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-[#172A35]">{exp.description}</span>
-                      <span className="text-[#4D606A]">
+                      <span className="font-semibold text-[#182E2A]">{exp.description}</span>
+                      <span className="text-[#586B65]">
                         ({exp.funding === 'LAWYER' ? 'تمويل المحامي' : 'من العُهدة'})
                       </span>
                       {(loadedStatement.matters.length > 1 || !loadedStatement.scope.matterId) && (
-                        <bdi dir="ltr" className="text-xs font-mono text-[#4D606A]">
+                        <bdi dir="ltr" className="text-xs font-mono text-[#586B65]">
                           {exp.matterFileCode}
                         </bdi>
                       )}
@@ -3536,10 +3540,10 @@ export function FinanceWorkspace({
                         </span>
                       )}
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+                    <div className="flex flex-wrap items-center gap-3 text-[#586B65]">
                       <span>المبلغ: <EgpAmount piastres={exp.amountPiastres} /></span>
                       {exp.funding === 'LAWYER' && (
-                        <span className="font-bold text-[#14566B]">
+                        <span className="font-bold text-[#15594B]">
                           المتبقي: <EgpAmount piastres={exp.remainingPiastres} />
                         </span>
                       )}
@@ -3550,26 +3554,26 @@ export function FinanceWorkspace({
             )}
 
             {loadedStatement.transactions.length > 0 && (
-              <div className="space-y-1.5 pt-2 border-t border-[#E8EEF1]">
-                <SubHeading className="text-sm font-bold text-[#172A35]">حركات وقيود الموكل</SubHeading>
+              <div className="space-y-1.5 pt-2 border-t border-[#E8F2ED]">
+                <SubHeading className="text-sm font-bold text-[#182E2A]">حركات وقيود الموكل</SubHeading>
                 {loadedStatement.transactions.map((tx) => (
                   <div
                     key={tx.id}
-                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1]"
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8F2ED]"
                   >
                     <div className="space-y-0.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-[#172A35]">
+                        <span className="font-semibold text-[#182E2A]">
                           {TRANSACTION_KIND_LABELS[tx.kind] || tx.kind}
                         </span>
                         {(loadedStatement.matters.length > 1 || !loadedStatement.scope.matterId) &&
                           tx.matterFileCode && (
-                            <bdi dir="ltr" className="text-xs font-mono text-[#4D606A]">
+                            <bdi dir="ltr" className="text-xs font-mono text-[#586B65]">
                               {tx.matterFileCode}
                             </bdi>
                           )}
                         {tx.receiptNumber && (
-                          <bdi dir="ltr" className="font-mono text-xs text-[#14566B] bg-[#E9F2F5] px-2 py-0.5 rounded font-bold">
+                          <bdi dir="ltr" className="font-mono text-xs text-[#15594B] bg-[#E8F2ED] px-2 py-0.5 rounded font-bold">
                             {tx.receiptNumber}
                           </bdi>
                         )}
@@ -3579,7 +3583,7 @@ export function FinanceWorkspace({
                           </span>
                         )}
                         {tx.kind === 'REVERSAL' && tx.reversalOfId && (
-                          <span className="px-2 py-0.5 rounded bg-slate-200 text-[#172A35] text-xs font-bold">
+                          <span className="px-2 py-0.5 rounded bg-slate-200 text-[#182E2A] text-xs font-bold">
                             قيد عكس دفتري
                           </span>
                         )}
@@ -3596,7 +3600,7 @@ export function FinanceWorkspace({
                           </span>
                         )}
                       </div>
-                      <p className="text-[#4D606A] [overflow-wrap:anywhere]">
+                      <p className="text-[#586B65] [overflow-wrap:anywhere]">
                         <span>{tx.description}</span>
                         <span aria-hidden="true"> • </span>
                         <span>التاريخ: {formatCairoDateArabic(tx.transactionDate)}</span>
@@ -3645,7 +3649,7 @@ export function FinanceWorkspace({
                         )}
                       </p>
                     </div>
-                    <strong className="text-[#14566B]">
+                    <strong className="text-[#15594B]">
                       <EgpAmount piastres={tx.scopedAmountPiastres ?? tx.totalAmountPiastres} />
                     </strong>
                   </div>
@@ -3656,20 +3660,20 @@ export function FinanceWorkspace({
             {loadedStatement.openingReceivableLines.length > 0 && (
               <div
                 data-testid="statement-opening-lines"
-                className="space-y-1.5 pt-2 border-t border-[#E8EEF1]"
+                className="space-y-1.5 pt-2 border-t border-[#E8F2ED]"
               >
-                <SubHeading className="text-sm font-bold text-[#172A35]">الأرصدة الافتتاحية المرحلة</SubHeading>
+                <SubHeading className="text-sm font-bold text-[#182E2A]">الأرصدة الافتتاحية المرحلة</SubHeading>
                 {loadedStatement.openingReceivableLines.map((ol) => (
                   <div
                     key={ol.lineId}
-                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8EEF1] text-xs"
+                    className="flex flex-wrap items-center justify-between gap-2 p-2.5 bg-white rounded border border-[#E8F2ED] text-xs"
                   >
                     <div className="min-w-0">
-                      <span className="font-semibold text-[#172A35]">
+                      <span className="font-semibold text-[#182E2A]">
                         {ol.accountType === 'FEE_RECEIVABLE' ? 'أتعاب افتتاحية' : 'مصروف افتتاحي'} —{' '}
                         {ol.description}
                       </span>
-                      <span className="text-[#4D606A] ms-2">
+                      <span className="text-[#586B65] ms-2">
                         (<bdi dir="ltr">{ol.matterFileCode}</bdi>
                         {ol.sourceReference ? (
                           <>
@@ -3680,9 +3684,9 @@ export function FinanceWorkspace({
                         )
                       </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+                    <div className="flex flex-wrap items-center gap-3 text-[#586B65]">
                       <span>الأصلي: <EgpAmount piastres={ol.amountPiastres} /></span>
-                      <span className="font-bold text-[#14566B]">
+                      <span className="font-bold text-[#15594B]">
                         المتبقي: <EgpAmount piastres={ol.remainingPiastres} />
                       </span>
                     </div>
@@ -3697,20 +3701,20 @@ export function FinanceWorkspace({
               <div
                 key={cl.clientMatterPartyId}
                 data-testid={`client-balance-row-${cl.clientMatterPartyId}`}
-                className="flex flex-wrap items-center justify-between gap-2 p-3 bg-[#F9FBFC] rounded border border-[#E8EEF1] text-sm"
+                className="flex flex-wrap items-center justify-between gap-2 p-3 bg-[#F9FBFC] rounded border border-[#E8F2ED] text-sm"
               >
-                <span className="font-bold text-[#172A35]">{cl.partyName}</span>
-                <div className="flex flex-wrap items-center gap-3 text-[#4D606A]">
+                <span className="font-bold text-[#182E2A]">{cl.partyName}</span>
+                <div className="flex flex-wrap items-center gap-3 text-[#586B65]">
                   <span>المعتمد: <EgpAmount piastres={cl.feesChargedPiastres} /></span>
                   <span>المحصل: <EgpAmount piastres={cl.feesCollectedPiastres} /></span>
-                  <span className="font-bold text-[#14566B]">
+                  <span className="font-bold text-[#15594B]">
                     المتبقي: <EgpAmount piastres={cl.feesDuePiastres} />
                   </span>
                   <button
                     type="button"
                     aria-label={`عرض الكشف المفصل للموكل ${cl.partyName}`}
                     onClick={() => void handleLoadClientStatement(cl.clientMatterPartyId)}
-                    className="px-2.5 py-1 text-[#14566B] border border-[#14566B]/30 rounded-[6px] font-semibold min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                    className="px-2.5 py-1 text-[#15594B] border border-[#15594B]/30 rounded-[9px] font-semibold min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                   >
                     عرض الكشف المفصل
                   </button>
@@ -3719,39 +3723,39 @@ export function FinanceWorkspace({
             ))}
           </div>
         ) : (
-          <p className="text-sm text-[#4D606A]">
+          <p className="text-sm text-[#586B65]">
             اختر ملف قضية أعلاه أو اختر موكلاً من القائمة لعرض أرصدة وكشوف الموكلين المشتقة من القيود المرحلة.
           </p>
         )}
       </section>
 
       {/* 5. Posted Immutable Ledger History */}
-      <section className="bg-white border border-[#D5DFE3] rounded-[6px] p-5 shadow-xs space-y-3">
-        <SectionHeading className="text-base font-bold text-[#172A35] pb-2 border-b border-[#E8EEF1]">
+      <section className="bg-white border border-[#E1E5DF] rounded-[9px] p-5 shadow-xs space-y-3">
+        <SectionHeading className="text-base font-bold text-[#182E2A] pb-2 border-b border-[#E8F2ED]">
           سجل القيود والعمليات المرحلة (غير قابل للتعديل)
         </SectionHeading>
 
         {transactions.length === 0 ? (
-          <p className="text-sm text-[#4D606A]">لا توجد قيود مالية مرحلة بعد.</p>
+          <p className="text-sm text-[#586B65]">لا توجد قيود مالية مرحلة بعد.</p>
         ) : (
           <div className="space-y-2.5">
             {transactions.map((tx) => (
               <div
                 key={tx.id}
                 data-testid={`posted-tx-row-${tx.id}`}
-                className="p-3.5 rounded-[6px] border border-[#D5DFE3] bg-[#F9FBFC] space-y-2 text-sm"
+                className="p-3.5 rounded-[9px] border border-[#E1E5DF] bg-[#F9FBFC] space-y-2 text-sm"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="space-y-0.5 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-[#172A35]">
+                      <span className="font-bold text-[#182E2A]">
                         {TRANSACTION_KIND_LABELS[tx.kind] || tx.kind}
                       </span>
-                      <span className="px-2 py-0.5 rounded bg-slate-200 text-[#172A35] text-xs font-semibold">
+                      <span className="px-2 py-0.5 rounded bg-slate-200 text-[#182E2A] text-xs font-semibold">
                         مرحّل ومغلق
                       </span>
                       {tx.receiptNumber && (
-                        <bdi dir="ltr" className="font-mono text-xs text-[#14566B] bg-[#E9F2F5] px-2 py-0.5 rounded font-bold">
+                        <bdi dir="ltr" className="font-mono text-xs text-[#15594B] bg-[#E8F2ED] px-2 py-0.5 rounded font-bold">
                           {tx.receiptNumber}
                         </bdi>
                       )}
@@ -3766,7 +3770,7 @@ export function FinanceWorkspace({
                       {tx.kind === 'REVERSAL' && tx.reversalOfId && (
                         <span
                           data-testid={`tx-is-reversal-badge-${tx.id}`}
-                          className="px-2 py-0.5 rounded bg-[#E9F2F5] text-[#14566B] text-xs font-bold"
+                          className="px-2 py-0.5 rounded bg-[#E8F2ED] text-[#15594B] text-xs font-bold"
                         >
                           عكس تسجيل خاطئ
                         </span>
@@ -3790,7 +3794,7 @@ export function FinanceWorkspace({
                         </span>
                       )}
                     </div>
-                    <p className="text-[#4D606A] [overflow-wrap:anywhere]">
+                    <p className="text-[#586B65] [overflow-wrap:anywhere]">
                       <span>{tx.description}</span>
                       {tx.matterFileCode && (
                         <>
@@ -3854,11 +3858,11 @@ export function FinanceWorkspace({
 
                   <div className="flex flex-wrap items-center gap-2">
                     <div className="text-end">
-                      <span className="text-base font-bold text-[#14566B] block">
+                      <span className="text-base font-bold text-[#15594B] block">
                         <EgpAmount piastres={tx.scopedAmountPiastres ?? tx.totalAmountPiastres} />
                       </span>
                       {tx.scopedAmountPiastres && tx.scopedAmountPiastres !== tx.totalAmountPiastres && (
-                        <span className="text-[11px] text-[#4D606A] block">
+                        <span className="text-[11px] text-[#586B65] block">
                           من إجمالي إيصال <EgpAmount piastres={tx.totalAmountPiastres} />
                         </span>
                       )}
@@ -3868,9 +3872,9 @@ export function FinanceWorkspace({
                         <a
                           href={`/reports?reportType=ADMINISTRATIVE_RECEIPT&receiptId=${encodeURIComponent(tx.receiptId)}`}
                           data-testid={`export-receipt-pdf-link-${tx.receiptId}`}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-[#F4F6F7] border border-[#D5DFE3] text-[#172A35] text-sm font-semibold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B]"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-[#F7F8F5] border border-[#E1E5DF] text-[#182E2A] text-sm font-semibold rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B]"
                         >
-                          <IconPrint className="w-4 h-4 text-[#14566B]" />
+                          <IconPrint className="w-4 h-4 text-[#15594B]" />
                           <span>PDF</span>
                         </a>
                         <button
@@ -3880,7 +3884,7 @@ export function FinanceWorkspace({
                           aria-busy={isLoadingReceipt}
                           aria-label={`إعادة طباعة الإيصال رقم ${tx.receiptNumber ?? tx.receiptId}`}
                           onClick={(e) => void handleOpenReceipt(tx.receiptId!, e.currentTarget)}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-[#E9F2F5] border border-[#14566B]/40 text-[#14566B] text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2 disabled:opacity-50"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-[#E8F2ED] border border-[#15594B]/40 text-[#15594B] text-sm font-bold rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2 disabled:opacity-50"
                         >
                           <IconPrint className="w-4 h-4" />
                           <span>إعادة طباعة الإيصال</span>
@@ -3908,7 +3912,7 @@ export function FinanceWorkspace({
                             refundTriggerRef.current = e.currentTarget;
                             setRefundingTransaction(tx);
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-sky-50 border border-sky-700/50 text-sky-900 text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-sky-50 border border-sky-700/50 text-sky-900 text-sm font-bold rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                         >
                           <span>رد مبلغ فعلي</span>
                         </button>
@@ -3927,7 +3931,7 @@ export function FinanceWorkspace({
                             reversalTriggerRef.current = e.currentTarget;
                             setReversingTransaction(tx);
                           }}
-                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-amber-50 border border-amber-600/50 text-amber-900 text-sm font-bold rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                          className="inline-flex items-center gap-1.5 px-3 py-2 bg-white hover:bg-amber-50 border border-amber-600/50 text-amber-900 text-sm font-bold rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                         >
                           <span>عكس تسجيل خاطئ</span>
                         </button>
@@ -3950,11 +3954,11 @@ export function FinanceWorkspace({
           ariaLabelledBy="finance-receipt-dialog-title"
           initialFocusRef={closeReceiptBtnRef}
           returnFocusRef={lastFocusRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-lg p-6 shadow-xl space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] max-w-lg p-6 shadow-xl space-y-4 text-right"
         >
-          <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8EEF1]">
+          <div className="flex items-start justify-between gap-3 pb-3 border-b border-[#E8F2ED]">
             <div className="space-y-0.5 min-w-0">
-              <AccessibleDialogTitle id="finance-receipt-dialog-title" className="text-base font-bold text-[#172A35]">
+              <AccessibleDialogTitle id="finance-receipt-dialog-title" className="text-base font-bold text-[#182E2A]">
                 {activeReceipt.headerSnapshot.officeName}
               </AccessibleDialogTitle>
               <AccessibleDialogDescription className="sr-only">
@@ -3963,7 +3967,7 @@ export function FinanceWorkspace({
                   {(activeReceipt.headerSnapshot.lawyerName ||
                     activeReceipt.headerSnapshot.phone ||
                     activeReceipt.headerSnapshot.address) && (
-                    <p className="text-sm text-[#4D606A] [overflow-wrap:anywhere]">
+                    <p className="text-sm text-[#586B65] [overflow-wrap:anywhere]">
                       {activeReceipt.headerSnapshot.lawyerName && (
                         <span>{activeReceipt.headerSnapshot.lawyerName}</span>
                       )}
@@ -3983,7 +3987,7 @@ export function FinanceWorkspace({
                       )}
                     </p>
                   )}
-                  <p className="text-sm text-[#4D606A]">
+                  <p className="text-sm text-[#586B65]">
                     {activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
                       ? 'إيصال سداد مصاريف مستردة رقم:'
                       : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
@@ -3991,7 +3995,7 @@ export function FinanceWorkspace({
                         : activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT'
                           ? 'إيصال تحصيل مختلط رقم:'
                           : 'إيصال تحصيل أتعاب رقم:'}{' '}
-                    <bdi dir="ltr" data-testid="receipt-number" className="font-mono font-bold text-[#14566B]">
+                    <bdi dir="ltr" data-testid="receipt-number" className="font-mono font-bold text-[#15594B]">
                       {activeReceipt.receiptNumber}
                     </bdi>
                   </p>
@@ -4003,7 +4007,7 @@ export function FinanceWorkspace({
                   onClick={() => {
                     setActiveReceipt(null);
                   }}
-                  className="px-3 py-2 text-sm text-[#4D606A] hover:text-[#172A35] border border-[#D5DFE3] rounded-[6px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                  className="px-3 py-2 text-sm text-[#586B65] hover:text-[#182E2A] border border-[#E1E5DF] rounded-[9px] min-h-[44px] print:hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                 >
                   <span aria-hidden="true">✕</span> إغلاق
                 </button>
@@ -4012,7 +4016,7 @@ export function FinanceWorkspace({
               {activeReceipt.isReversed && (
                 <div
                   data-testid="receipt-reversed-notice"
-                  className="p-2.5 rounded-[6px] bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-1"
+                  className="p-2.5 rounded-[9px] bg-amber-50 border border-amber-200 text-amber-950 text-xs space-y-1"
                 >
                   <p className="font-bold">تنبيه: تم عكس القيد المرتبط بهذا الإيصال دفترياً</p>
                   <p>
@@ -4026,7 +4030,7 @@ export function FinanceWorkspace({
               {activeReceipt.refundCount > 0 && (
                 <div
                   data-testid="receipt-refunds-notice"
-                  className="p-2.5 rounded-[6px] bg-sky-50 border border-sky-200 text-sky-950 text-xs space-y-1"
+                  className="p-2.5 rounded-[9px] bg-sky-50 border border-sky-200 text-sky-950 text-xs space-y-1"
                 >
                   <p className="font-bold">
                     مبالغ مستردة فعلياً مرتبطة بهذا الإيصال (إجمالي المسترد:{' '}
@@ -4050,61 +4054,61 @@ export function FinanceWorkspace({
                 {activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT' &&
                 activeReceipt.headerSnapshot.isMultiScope ? (
                   <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                    <dt className="text-[#4D606A]">نطاق الإيصال:</dt>
-                    <dd className="font-bold text-[#172A35]">
+                    <dt className="text-[#586B65]">نطاق الإيصال:</dt>
+                    <dd className="font-bold text-[#182E2A]">
                       توزيع مجمع متعدد الملفات / الموكلين (التفصيل أدناه)
                     </dd>
                   </div>
                 ) : (
                   <>
                     <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                      <dt className="text-[#4D606A]">ملف القضية:</dt>
-                      <dd className="font-bold text-[#172A35]">
+                      <dt className="text-[#586B65]">ملف القضية:</dt>
+                      <dd className="font-bold text-[#182E2A]">
                         <bdi dir="ltr">{activeReceipt.headerSnapshot.matterFileCode}</bdi> —{' '}
                         {activeReceipt.headerSnapshot.matterTitle}
                       </dd>
                     </div>
                     <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                      <dt className="text-[#4D606A]">الموكل المسؤول:</dt>
-                      <dd className="font-semibold text-[#172A35]">{activeReceipt.headerSnapshot.clientName}</dd>
+                      <dt className="text-[#586B65]">الموكل المسؤول:</dt>
+                      <dd className="font-semibold text-[#182E2A]">{activeReceipt.headerSnapshot.clientName}</dd>
                     </div>
                   </>
                 )}
                 <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                  <dt className="text-[#4D606A]">الدافع الفعلي:</dt>
-                  <dd className="font-semibold text-[#172A35]">{activeReceipt.payerName}</dd>
+                  <dt className="text-[#586B65]">الدافع الفعلي:</dt>
+                  <dd className="font-semibold text-[#182E2A]">{activeReceipt.payerName}</dd>
                 </div>
                 <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                  <dt className="text-[#4D606A]">طريقة السداد وتاريخ العملية:</dt>
-                  <dd className="font-semibold text-[#172A35]">
+                  <dt className="text-[#586B65]">طريقة السداد وتاريخ العملية:</dt>
+                  <dd className="font-semibold text-[#182E2A]">
                     {PAYMENT_METHOD_LABELS[activeReceipt.paymentMethod]} —{' '}
                     {formatCairoDateArabic(activeReceipt.headerSnapshot.transactionDate)}
                   </dd>
                 </div>
                 {activeReceipt.headerSnapshot.reference && (
                   <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                    <dt className="text-[#4D606A]">مرجع التحويل / الشيك:</dt>
-                    <dd className="font-semibold text-[#172A35]">
+                    <dt className="text-[#586B65]">مرجع التحويل / الشيك:</dt>
+                    <dd className="font-semibold text-[#182E2A]">
                       <bdi dir="ltr">{activeReceipt.headerSnapshot.reference}</bdi>
                     </dd>
                   </div>
                 )}
                 <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                  <dt className="text-[#4D606A]">وقت الإصدار (القاهرة):</dt>
-                  <dd className="font-semibold text-[#172A35]">
+                  <dt className="text-[#586B65]">وقت الإصدار (القاهرة):</dt>
+                  <dd className="font-semibold text-[#182E2A]">
                     {formatCairoInstantArabic(activeReceipt.issuedAt)}
                   </dd>
                 </div>
                 {activeReceipt.headerSnapshot.description && (
                   <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                    <dt className="text-[#4D606A]">البيان:</dt>
-                    <dd className="font-semibold text-[#172A35]">
+                    <dt className="text-[#586B65]">البيان:</dt>
+                    <dd className="font-semibold text-[#182E2A]">
                       {activeReceipt.headerSnapshot.description}
                     </dd>
                   </div>
                 )}
-                <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere] pt-2 border-t border-[#E8EEF1]">
-                  <dt className="font-bold text-[#172A35]">المبلغ المحصل:</dt>
+                <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere] pt-2 border-t border-[#E8F2ED]">
+                  <dt className="font-bold text-[#182E2A]">المبلغ المحصل:</dt>
                   <dd className="text-base font-bold text-emerald-800" data-testid="receipt-amount">
                     <EgpAmount piastres={activeReceipt.amountPiastres} />
                   </dd>
@@ -4112,7 +4116,7 @@ export function FinanceWorkspace({
                 {activeReceipt.headerSnapshot.kind === 'MIXED_RECEIPT' ? (
                   <>
                     {activeReceipt.headerSnapshot.isMultiScope && (
-                      <div className="flex flex-wrap justify-between gap-2 text-xs text-[#4D606A]">
+                      <div className="flex flex-wrap justify-between gap-2 text-xs text-[#586B65]">
                         <dt>نطاق الأرصدة بعد العملية:</dt>
                         <dd>
                           أول موكل/ملف في التوزيع المجمع ({activeReceipt.headerSnapshot.clientName})
@@ -4120,23 +4124,23 @@ export function FinanceWorkspace({
                       </div>
                     )}
                     <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                      <dt className="font-bold text-[#172A35]">باقي الأتعاب بعد العملية:</dt>
-                      <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
+                      <dt className="font-bold text-[#182E2A]">باقي الأتعاب بعد العملية:</dt>
+                      <dd className="font-bold text-[#15594B]" data-testid="receipt-remaining-after">
                         <EgpAmount piastres={activeReceipt.headerSnapshot.feesRemainingAfterPiastres} />
                       </dd>
                     </div>
                     {activeReceipt.headerSnapshot.expensesRemainingAfterPiastres !== undefined && (
                       <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                        <dt className="font-bold text-[#172A35]">باقي المصاريف المستردة بعد العملية:</dt>
-                        <dd className="font-bold text-[#14566B]">
+                        <dt className="font-bold text-[#182E2A]">باقي المصاريف المستردة بعد العملية:</dt>
+                        <dd className="font-bold text-[#15594B]">
                           <EgpAmount piastres={activeReceipt.headerSnapshot.expensesRemainingAfterPiastres} />
                         </dd>
                       </div>
                     )}
                     {activeReceipt.headerSnapshot.advanceAvailableAfterPiastres !== undefined && (
                       <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                        <dt className="font-bold text-[#172A35]">رصيد الدفعة المقدمة بعد العملية:</dt>
-                        <dd className="font-bold text-[#14566B]">
+                        <dt className="font-bold text-[#182E2A]">رصيد الدفعة المقدمة بعد العملية:</dt>
+                        <dd className="font-bold text-[#15594B]">
                           <EgpAmount piastres={activeReceipt.headerSnapshot.advanceAvailableAfterPiastres} />
                         </dd>
                       </div>
@@ -4144,14 +4148,14 @@ export function FinanceWorkspace({
                   </>
                 ) : (
                   <div className="flex flex-wrap justify-between gap-2 [overflow-wrap:anywhere]">
-                    <dt className="font-bold text-[#172A35]">
+                    <dt className="font-bold text-[#182E2A]">
                       {activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
                         ? 'باقي المصاريف المستردة بعد العملية:'
                         : activeReceipt.headerSnapshot.kind === 'ADVANCE_RECEIPT'
                           ? 'رصيد الدفعة المقدمة بعد العملية:'
                           : 'باقي الأتعاب بعد العملية:'}
                     </dt>
-                    <dd className="font-bold text-[#14566B]" data-testid="receipt-remaining-after">
+                    <dd className="font-bold text-[#15594B]" data-testid="receipt-remaining-after">
                       <EgpAmount
                         piastres={
                           activeReceipt.headerSnapshot.kind === 'EXPENSE_REIMBURSEMENT'
@@ -4170,22 +4174,22 @@ export function FinanceWorkspace({
                 activeReceipt.headerSnapshot.distributions.length > 0 && (
                   <div
                     data-testid="receipt-distributions-list"
-                    className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1.5"
+                    className="p-2.5 bg-[#F9FBFC] border border-[#E8F2ED] rounded text-sm space-y-1.5"
                   >
-                    <span className="font-bold text-[#172A35] block">تفصيل التوزيع المجمع على الموكلين والملفات:</span>
+                    <span className="font-bold text-[#182E2A] block">تفصيل التوزيع المجمع على الموكلين والملفات:</span>
                     {activeReceipt.headerSnapshot.distributions.map((dist, idx) => (
                       <div
                         key={`${dist.matterId}-${dist.clientMatterPartyId}-${dist.targetKind}-${idx}`}
-                        className="flex flex-wrap justify-between gap-2 text-[#4D606A] border-b border-[#E8EEF1] last:border-b-0 pb-1 last:pb-0"
+                        className="flex flex-wrap justify-between gap-2 text-[#586B65] border-b border-[#E8F2ED] last:border-b-0 pb-1 last:pb-0"
                       >
                         <div className="min-w-0">
-                          <span className="font-semibold text-[#172A35]">{dist.clientName}</span>
+                          <span className="font-semibold text-[#182E2A]">{dist.clientName}</span>
                           <span className="mx-1">—</span>
                           <span>
                             <bdi dir="ltr">{dist.matterFileCode}</bdi> ({dist.targetDescription})
                           </span>
                         </div>
-                        <strong className="text-[#172A35]">
+                        <strong className="text-[#182E2A]">
                           <EgpAmount piastres={dist.amountPiastres} />
                         </strong>
                       </div>
@@ -4194,10 +4198,10 @@ export function FinanceWorkspace({
                 )}
 
               {activeReceipt.headerSnapshot.allocations.length > 0 && (
-                <div className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1">
-                  <span className="font-bold text-[#172A35] block">تفصيل التوزيع:</span>
+                <div className="p-2.5 bg-[#F9FBFC] border border-[#E8F2ED] rounded text-sm space-y-1">
+                  <span className="font-bold text-[#182E2A] block">تفصيل التوزيع:</span>
                   {activeReceipt.headerSnapshot.allocations.map((al) => (
-                    <div key={al.feeChargeId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
+                    <div key={al.feeChargeId} className="flex flex-wrap justify-between gap-2 text-[#586B65]">
                       <span>
                         {al.installmentNumber === 0 ? (
                           <>رصيد افتتاحي: {al.description}</>
@@ -4205,7 +4209,7 @@ export function FinanceWorkspace({
                           <>قسط <bdi dir="ltr">#{al.installmentNumber}</bdi>: {al.description}</>
                         )}
                       </span>
-                      <strong className="text-[#172A35]">
+                      <strong className="text-[#182E2A]">
                         <EgpAmount piastres={al.amountPiastres} />
                       </strong>
                     </div>
@@ -4215,12 +4219,12 @@ export function FinanceWorkspace({
 
               {activeReceipt.headerSnapshot.expenseAllocations &&
                 activeReceipt.headerSnapshot.expenseAllocations.length > 0 && (
-                  <div className="p-2.5 bg-[#F9FBFC] border border-[#E8EEF1] rounded text-sm space-y-1">
-                    <span className="font-bold text-[#172A35] block">تفصيل سداد المصاريف:</span>
+                  <div className="p-2.5 bg-[#F9FBFC] border border-[#E8F2ED] rounded text-sm space-y-1">
+                    <span className="font-bold text-[#182E2A] block">تفصيل سداد المصاريف:</span>
                     {activeReceipt.headerSnapshot.expenseAllocations.map((al) => (
-                      <div key={al.expenseId} className="flex flex-wrap justify-between gap-2 text-[#4D606A]">
+                      <div key={al.expenseId} className="flex flex-wrap justify-between gap-2 text-[#586B65]">
                         <span>{al.description}</span>
-                        <strong className="text-[#172A35]">
+                        <strong className="text-[#182E2A]">
                           <EgpAmount piastres={al.amountPiastres} />
                         </strong>
                       </div>
@@ -4230,7 +4234,7 @@ export function FinanceWorkspace({
 
               <div
                 data-testid="receipt-administrative-notice"
-                className="p-2.5 bg-amber-50 border border-amber-200 text-[#7A4A00] rounded text-sm font-semibold flex items-center gap-2"
+                className="p-2.5 bg-amber-50 border border-amber-200 text-[#805C24] rounded text-sm font-semibold flex items-center gap-2"
               >
                 <IconWarning className="w-4 h-4 shrink-0" />
                 <span>{activeReceipt.administrativeNotice || ADMINISTRATIVE_NOTICE}</span>
@@ -4241,7 +4245,7 @@ export function FinanceWorkspace({
                   type="button"
                   data-testid="print-receipt-button"
                   onClick={() => window.print()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                 >
                   <IconDocument className="w-4 h-4" />
                   <span>طباعة الإيصال</span>
@@ -4260,9 +4264,9 @@ export function FinanceWorkspace({
           ariaDescribedBy="finance-prompt-dialog-desc"
           initialFocusRef={promptDismissBtnRef}
           returnFocusRef={promptReturnFocusRef}
-          contentClassName="bg-white rounded-[6px] border border-[#D5DFE3] max-w-md p-5 shadow-xl space-y-4 text-right"
+          contentClassName="bg-white rounded-[9px] border border-[#E1E5DF] max-w-md p-5 shadow-xl space-y-4 text-right"
         >
-          <AccessibleDialogTitle id="finance-prompt-dialog-title" className="text-base font-bold text-[#172A35]">
+          <AccessibleDialogTitle id="finance-prompt-dialog-title" className="text-base font-bold text-[#182E2A]">
             {promptModal.kind === 'pendingOpAlert'
               ? 'عملية معلقة قيد الانتظار'
               : promptModal.kind === 'confirmMatterChange'
@@ -4271,7 +4275,7 @@ export function FinanceWorkspace({
               ? 'تجاهل التعديلات وإلغاء نطاق الموكل'
               : 'إلغاء إعادة المحاولة وتعديل الدفعة'}
           </AccessibleDialogTitle>
-          <AccessibleDialogDescription id="finance-prompt-dialog-desc" className="text-sm text-[#4D606A] leading-relaxed">
+          <AccessibleDialogDescription id="finance-prompt-dialog-desc" className="text-sm text-[#586B65] leading-relaxed">
             {promptModal.kind === 'pendingOpAlert'
               ? 'توجد عملية معلقة لم تتأكد نتيجتها بعد. يرجى إعادة المحاولة أو بدء طلب جديد أولاً.'
               : promptModal.kind === 'confirmMatterChange'
@@ -4280,14 +4284,14 @@ export function FinanceWorkspace({
               ? 'توجد تعديلات أو مسودات غير محفوظة. هل تريد إزالة نطاق الموكل وعرض كل القضايا مع تجاهل التعديلات الحالية؟'
               : 'قد تكون الدفعة السابقة قيد المعالجة أو نُفذت على الخادم. هل تريد فعلاً إلغاء إعادة المحاولة وتعديل البيانات بمفتاح طلب جديد؟'}
           </AccessibleDialogDescription>
-              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8EEF1]">
+              <div className="flex flex-wrap justify-end gap-2 pt-2 border-t border-[#E8F2ED]">
                 {promptModal.kind === 'pendingOpAlert' ? (
                   <button
                     ref={promptDismissBtnRef}
                     type="button"
                     data-testid="finance-prompt-dismiss-button"
                     onClick={() => setPromptModal(null)}
-                    className="px-4 py-2 bg-[#14566B] hover:bg-[#0F4354] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                    className="px-4 py-2 bg-[#15594B] hover:bg-[#0E4338] text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                   >
                     حسناً
                   </button>
@@ -4298,7 +4302,7 @@ export function FinanceWorkspace({
                       type="button"
                       data-testid="finance-prompt-cancel-button"
                       onClick={() => setPromptModal(null)}
-                      className="px-4 py-2 bg-white hover:bg-[#F4F6F7] border border-[#D5DFE3] text-[#172A35] text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                      className="px-4 py-2 bg-white hover:bg-[#F7F8F5] border border-[#E1E5DF] text-[#182E2A] text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                     >
                       {promptModal.kind === 'confirmMatterChange'
                         ? 'البقاء في الملف الحالي'
@@ -4323,7 +4327,7 @@ export function FinanceWorkspace({
                           setSessionExpired(false);
                         }
                       }}
-                      className="px-4 py-2 bg-[#A4262C] hover:bg-[#8A1F24] text-white text-sm font-bold rounded-[6px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#14566B] focus-visible:ring-offset-2"
+                      className="px-4 py-2 bg-[#A4262C] hover:bg-[#8A1F24] text-white text-sm font-bold rounded-[9px] min-h-[44px] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#15594B] focus-visible:ring-offset-2"
                     >
                       {promptModal.kind === 'confirmMatterChange'
                         ? 'متابعة وتجاهل التعديلات'
