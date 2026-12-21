@@ -1,165 +1,147 @@
 # LawOffice OS — T19 Submission & Evidence Report
 
-- **Task ID:** `T19` (`docs/tasks/T19.md`)
-- **Base commit (`origin/main`):** `fd2e78a9804d5b23424ad2e575bb1066e4128864` (T18 PR #37 `dbee51859d0bc317cd879c5ab82dde551975f0bb` and Diwan UI PR #38 `fd2e78a9804d5b23424ad2e575bb1066e4128864` merged into `main`)
+- **Task ID:** `T19` (`docs/tasks/T19.md`) — Correction Round v1 (`F01`–`F08`)
+- **Base commit (`origin/main`):** `fd2e78a9804d5b23424ad2e575bb1066e4128864` (T18 PR #37 and Diwan UI PR #38 merged into `main`)
 - **Branch / Upstream:** `feature/t19-backup-restore` / `origin/feature/t19-backup-restore`
-- **Draft PR:** _Opened immediately after committing this report; PR URL recorded in the final handoff._
-- **Committed Code / Test / Ops Checkpoints:**
-  - `1b482fb1ad8923b66de1e431d478f7ac43d8c461` — Initial T19 implementation (40 files, `+6742/-7`): additive Prisma migration `20261221000000_t19_backup_runs_and_gate`, backup write gate & `RESTORE_MODE` enforcement across domain/worker/export/import services, key escrow, clean restore, retention, S14 Arabic RTL backup/restore status cards, runbooks, unit/integration/E2E tests.
-  - `7fae735f6e7b65e840e8c80a11d2f935ae7b45e8` — Round 1 reconciliation fixes (12 files, `+443/-147`): Compose merge/secret/network fixes, argv secret rejection & env-inherited `docker run` secrets, manifest `dump.file` containment, realpath overlap check, Linux `--user uid:gid` & container hardening, parent-dir `fsync`, byte-for-byte drill marker invariance, runbook §5 post-pin clarification, scrypt KDF bounds, `FAILED` verification record on post-restore failure, `<bdi dir="ltr">RESTORE_MODE</bdi>`, and 5 closed coverage gaps (`APPROVED` by both support reviewers in Round 2).
-  - `48e0dbcdaef20d08ab300b37c1c184d607dc2d6a` — Checkpoint 3 unit regression fixes (7 files, `+29/-8`): deferred `assertWritesAllowed(prisma)` in `src/modules/finance/finance-service.ts` to run immediately after `const prisma = getDb(options)` (after pure synchronous auth/schema/kind checks, before any DB read/write), and added `systemMaintenanceGate: { findUnique: ... => null }` to 6 pre-existing mock-Prisma unit test files (`backup-gate.ts` untouched & fail-closed). Full unit suite `46/46` files / `669/669` tests green (`APPROVED` by Test Automation in Round 3).
+- **Draft PR:** `https://github.com/MohamedAlksas/LawyerOS/pull/39` (`OPEN`, `isDraft: true` — kept open and draft; no merge, no auto-merge, no deploy)
+- **Round 0 Reviewed HEAD:** `6724e3fe730852aec895152dab741aa5e21963a4`
+- **Last Tested Implementation SHA:** `3bb22313393e135baf73a6e23fdca71f8a90e264` _(the report-only commit immediately following this SHA records this report; final pushed SHA and live GitHub Actions rollup are reported in the PR/final handoff.)_
 
-## Changed Files (46 files vs `fd2e78a9804d5b23424ad2e575bb1066e4128864`, `+7059/-7`, excluding this report)
+> **Correction Notice (Round 0 → Round 1):** Round 0 (`6724e3fe`) prematurely marked several acceptance rows `PASS` before resolving real consistency, restore-verification, retention-scoping, liveness-reconciliation, and S14 reporting defects (`F01`–`F08`), and inaccurately listed `backup_file_pin` as a new T19 table (`backup_file_pin` predated T19). Round 0 evidence is preserved below as historical record; the current Round 1 matrix reflects the verified implementation at `3bb22313393e135baf73a6e23fdca71f8a90e264`.
 
-- **Database & Migration:**
-  - `prisma/schema.prisma`
-  - `prisma/migrations/20261221000000_t19_backup_runs_and_gate/migration.sql` (`SHA-256: c1b3db12df37f26635162cf5fcba8bb19039402c59481132f0365bcbd0bd132b`, `git blob: dbc0a6e810c0950f140514ee1db0c7683d1c38ec`)
-- **Operations & Domain Modules:**
-  - `src/modules/operations/backup-gate.ts`
-  - `src/modules/operations/backup-service.ts`
-  - `src/modules/operations/restore-control-service.ts`
-  - `src/modules/operations/ops-health.ts` (`/api/health/ready` closed schema and `backupMarkerSchema` preserved untouched for T18/Cloudflare Worker compatibility)
-  - `src/modules/operations/index.ts`
-  - `src/modules/operations/export-service.ts`, `src/modules/operations/export-http.ts`
-  - `src/modules/operations/import-service.ts`, `src/modules/operations/import-http.ts`
-  - `src/modules/documents/document-service.ts`, `src/modules/documents/document-http.ts`
-  - `src/modules/finance/finance-service.ts`, `src/modules/finance/finance-http.ts`
-  - `src/modules/matters/matter-service.ts`
-  - `src/modules/parties/service.ts`
-  - `src/modules/productivity/productivity-service.ts`
-  - `src/modules/scheduling/deadline-service.ts`, `src/modules/scheduling/deadline-http.ts`
-  - `src/modules/scheduling/hearing-service.ts`
-  - `src/worker/index.ts`, `src/worker/reminder-worker.ts`
-- **UI (Arabic RTL S14):**
-  - `src/components/settings/operations-status-client.tsx` (Diwan 2.0 RTL backup & restore drill cards, maintenance banner, `<bdi dir="ltr">RESTORE_MODE</bdi>`, `break-all min-w-0` error codes, preserved T18 `data-testid`s)
-- **Ops, Compose, Scripts & Runbooks:**
-  - `ops/docker-compose.backup.yml`
-  - `ops/scripts/backup-lib.mjs`
-  - `ops/scripts/run-backup.mjs`
-  - `ops/scripts/reconcile-backups.mjs`
-  - `ops/scripts/key-escrow.mjs`
-  - `ops/scripts/run-restore.mjs`
-  - `ops/scripts/run-retention.mjs`
-  - `ops/scripts/drill-t19-backup-restore.mjs`
-  - `ops/scripts/release-baseline.mjs` (added `REVIEWED_FORWARD_SAFE_MIGRATIONS` & `verifyAdditiveForwardSafeSql`; `REVIEWED_BASELINE_PINS['t18-r1-6aa090e']` and default `verifyMigrationCompatibility` preserved untouched)
-  - `ops/scripts/verify-t18-compose.mjs` (passes `allowedForwardSafeMigrations`)
-  - `ops/runbooks/backup-and-recovery.md`
-  - `ops/runbooks/operations-upgrade-rollback.md` (§6 cross-reference only; tagged marker examples preserved untouched)
-  - `package.json` (`ops:backup`, `ops:backup:reconcile`, `ops:key-escrow`, `ops:restore`, `ops:backup:retention`, `ops:drill:t19`)
-- **Tests:**
-  - `tests/unit/t19-backup-restore.test.ts` (8 tests)
-  - `tests/integration/t19-backup-restore.test.ts` (6 suites)
-  - `tests/e2e/t18-operations-s14.spec.ts` (extended with `T19 S14 @responsive @a11y`, discovered automatically by `playwright.t18.config.ts`)
-  - `tests/unit/document-validation.test.ts`, `tests/unit/matters-parties-fixes.test.ts`, `tests/unit/premerge-findings.test.ts`, `tests/unit/scheduling-prod-fixes.test.ts`, `tests/unit/t16-export-bugfixes.test.ts`, `tests/unit/t17-import-service-fixes.test.ts` (mock Prisma `systemMaintenanceGate` stubs only)
+## Checkpoints (Round 1 on `feature/t19-backup-restore`)
+
+- `a340463d8c1729aef727884e0bba55c0aa11d6e4` — Checkpoint 1 (DB Reliability): 52nd additive migration `20261221010000_t19_restore_drill_evidence`, strict v1 manifest/digest/extra-file checks (`F01`), atomic inherited `SNAPSHOTTING` + gate reconciliation (`F02`), advisory locks `919001`/`919002`, `pg_export_snapshot()`, async non-blocking tools & heartbeat lease renewal (`F03`), exact ms-delta `computeRecoveryTimings` (`F04`), split Stage 1/2 restore (`F06`), `updated_at` + session advisory lock reconciliation (`F07`).
+- `2e60e199ab83c3b5bc93c6f36dc7396ff0fcca0a` — Checkpoint 1b (DB Reliability): `gateReleasing` heartbeat race guard, strict non-`Z` ISO calendar rollover check, fail-closed `buildAndVerifyManifest`, Stage 1 `script_duration_seconds` `COALESCE`, `assertBundleRootEntries`, Docker `--name` + `docker rm -f` cleanup, async restic init, heartbeat reconnect, `'escrow-passphrase'` argv guard, child env allowlist, tightened `hasMajorVersion16` regex, `backup-service.ts` parity.
+- `36d0b3c56b677b141da5a8c4cbc9c673cba34075` — Checkpoint 1c (DB Reliability): retry/abort on `!heartbeatClient` disconnect in `run-backup.mjs`.
+- `3b03d026121d75ead01f7e8fb755f10f20914e45` — Checkpoint 1d (DB Reliability): return persisted Stage 1 `script_duration_seconds` from `certifyRestoredEnvironment`.
+- `abdf683d1363386cd504eb58b8c59b5c40d2d312` — Checkpoint 2 (Backend): transactional write-gate admission (`assertWritesAllowedInTx`, shared lock `919001,1`), `finalizeUpload` `_beforeClaimValidating` hook, worker claim fencing (`F03`), authorized `POST /api/operations/restore-drills` dual-auth reporting API with strict Zod schema, idempotency, conflict/stale ordering, and `ops-health.ts` canonical `event_timestamp` ordering (`F08`).
+- `9f63f28da6e43e4df40664c222352634506bfb47` — Checkpoint 2b (Backend): `scriptDurationSeconds` upper-bound parity, `displacedLatest` terminal-status filter, `verifiedAt >= recoveryCompletedAt`, `runExportWorkerTick` gate check before advisory lock, `releaseBackupWriteGate` `requireUnexpired` null check.
+- `6e7d244a1471dcfbe807f668638a2876edcd22eb` — Checkpoint 3 (Identity): `ops/scripts/verify-restored-app.mjs` — isolated Next.js server with allowlisted OS env & PID-tree cleanup, genuine 2-page PDF builder, TOTP login, old-session `401`, `restoreMode: true`, historical v1 SHA-256, `/api/finance/statement` exact `bigint` piastres, `/api/agenda` hearing date, recovery-code login + reuse rejection (`F06`).
+- `49e0a2382664ae002407d9bfabf67b17d613a0f2` — Checkpoint 5 (Frontend): S14 Arabic RTL `operations-status-client.tsx` separate integrity vs RPO/RTO target attainment, missed-target alert, separate `scriptDurationSeconds`, 6-check verification grid, `break-all min-w-0` + `<bdi dir="ltr">` error code, zero restore buttons (`F04`, `F08`).
+- `7c71b5142d622ce7ff277efd21c8f9aa8103552d` — Checkpoint 4 (DevOps): `resolveBackupSetIdentity`, stable `--host` + `--tag backup-set:<id>` + `--group-by host`, unclassified/unrelated snapshot preservation, `RETENTION_SAFETY_VIOLATION` guard (`F05`), full executable `drill-t19-backup-restore.mjs` with opt-in `--report-url` delivery on pass & fail (`F06`, `F08`), Compose overlay parity, updated `ops/runbooks/backup-and-recovery.md`.
+- `5a2d59bf267bcecfe21dd8955e9acafdba9a815c` — Checkpoint 6 (Test Automation): permanent F01–F08 unit, integration, and real-`POST` S14 E2E regression tests.
+- `4d5fb6f0a1cbb48e479d8d654dc8be97fa15ba20` — Checkpoint 4b (DevOps): seed backing `fee_agreement`, `fee_charge`, and `expense` rows in `drill-t19-backup-restore.mjs` to satisfy `getClientStatement` reconciliation invariant.
+- `f8a8d723d018dd4f895951f42c8552258f7557bb` — Checkpoint 6b (Test Automation): matching backing finance rows, strict F04 `REVERSED_RECOVERY_TIMESTAMP` assertion, F05 same-host unrelated/unclassified snapshots & accurate comment, unused import cleanup, 4 unit test mock `systemMaintenanceGate` stubs.
+- `1bd0708b7cf408938c64cd1f22ff3edf9a1233e2` — Checkpoint 2c (Backend): switch `pg_advisory_xact_lock_shared` and `pg_advisory_xact_lock` in `backup-gate.ts` from `$queryRaw` to `$executeRaw` (real Prisma 7 `void`-deserialization bug caught on PG 16.8).
+- `b1dae95527a4591089a91e9000eb6f0addc5d77a` — Checkpoint 6c (Test Automation): move `process.env.RESTORE_MODE = 'true'` inside `try/finally` across 5 integration tests; use `restic 0.17.3` UTC `--time` format (`YYYY-MM-DD HH:MM:SS`) with stderr diagnostics.
+- `f81a52421f5ac12afadd468ca7a85d53156d6003` — Checkpoint 6d (Test Automation): backdate `updated_at` in `T19-TC-02` + `finally` cleanup, valid past `incidentAt`/`hostReadyAt` in `T19-TC-03`, `backupRun.upsert` in `F02`, exact 12-month window (`2026-01`–`2026-12`) in `F05`.
+- `2c566a0080d33054e46063ba756c272165242423` — Checkpoint 6e (Test Automation): add `$executeRaw` mock stubs to 3 unit tests matching Checkpoint 2c `backup-gate.ts` guard.
+- `fcccdf0b918003cf39b04f9efe357dd7be685966` — Checkpoint 3b (Identity): exclude `< 1024` and WHATWG/Next.js reserved ports (e.g. `5061`) in `getFreeLoopbackPort()`.
+- `a17487ac2b158cce90a0a0ad3548c472712c0461` — Checkpoint 4c (DevOps): parse JSON forget-group line when `restic forget --prune --json` appends extra prune output; fail closed with `RESTIC_FORGET_PARSE_ERROR`.
+- `3bb22313393e135baf73a6e23fdca71f8a90e264` — Checkpoint 6f (Test Automation): set `RESTORE_MODE = 'true'` before `mismatch`/`multi` in `F02` and match `documentHttpErrorResponse` `{ success: false, code: 'BACKUP_MAINTENANCE_ACTIVE' }` in `F03`.
+
+## Historical Round 0 Checkpoints (`6724e3fe`)
+
+- `1b482fb1ad8923b66de1e431d478f7ac43d8c461` — Initial T19 implementation (40 files, `+6742/-7`, additive 51st migration `20261221000000_t19_backup_runs_and_gate`).
+- `7fae735f6e7b65e840e8c80a11d2f935ae7b45e8` — Round 0 reconciliation fixes (Compose hardening, argv secret rejection, path containment, drill marker invariance).
+- `48e0dbcdaef20d08ab300b37c1c184d607dc2d6a` — Round 0 finance gate deferral and 6 unit mock stubs.
+
+## F01–F08 Resolution Matrix
+
+| Finding | Severity | Before / Root Cause | Fix & Files | Checkpoints | Regression Test(s) | Observed Result | Reviewers | Remaining Limits |
+|---|---|---|---|---|---|---|---|---|
+| `F01` | P1 | Manifest missed dump/table/file/extra-file/readback digest checks; null DB `sizeBytes`/`sha256` fallback; extra bundle-root files accepted. | Strict v1 manifest schema, bidirectional DB↔manifest↔disk verification, `assertBundleRootEntries`, fail-closed null check, readback digest check (`backup-lib.mjs`, `run-backup.mjs`, `run-restore.mjs`). | `a340463d`, `2e60e199` | `T19-TC-05 / F01` (integration, 3x consecutive) | Omitted/extra/corrupt manifest or file, extra bundle-root file, traversal `dump.file`, missing key, sentinel DB all rejected; empty doc set passes. | DevOps, Test Automation, DB Reliability | Production-volume archive restore timing `NOT RUN`. |
+| `F02` | P1 | Restore did not atomically reconcile inherited active `SNAPSHOTTING` run + write gate; ambiguous ownership could proceed or clear unrelated historical pins. | Atomic inherited `SNAPSHOTTING` + matching gate reconciliation in restore tx; fail closed with `AMBIGUOUS_INHERITED_BACKUP_OWNERSHIP`; preserve historical runs/pins (`run-restore.mjs`, `backup-service.ts`). | `a340463d`, `2e60e199`, `f81a5242`, `3bb22313` | `F02` (integration, 3x consecutive) | Unexpired & expired inherited gates reconciled cleanly, historical pin preserved, mismatched gate token & extra active run fail closed, follow-up backup succeeds. | DevOps, Test Automation, DB Reliability | None on local PG 16.8. |
+| `F03` | P1 | Non-transactional write-gate checks, no shared advisory lock or `pg_export_snapshot()` isolation, blocking sync tools, no lease heartbeat/TTL abort, Prisma 7 `$queryRaw` `void` deserialization failure. | Advisory locks `919001`/`919002`, `$executeRaw` for void-returning lock functions, `assertWritesAllowedInTx`, `_beforeClaimValidating` hook in `finalizeUpload`, `pg_export_snapshot()` + `pg_dump --snapshot`, async tools, heartbeat lease renewal & `gateReleasing` guard, `export-service.ts` lock order (`backup-gate.ts`, `run-backup.mjs`, `backup-lib.mjs`, domain/worker services). | `a340463d`, `2e60e199`, `36d0b3c5`, `abdf683d`, `9f63f28d`, `1bd0708b`, `2c566a00`, `3bb22313` | `T19-TC-01` & `F03` (integration, 3x consecutive), full unit suite (`673/673`) | 2 real concurrent subprocesses enforce single active run; `gateTtlMs` expiry aborts; `finalizeUpload`, HTTP 503 (`BACKUP_MAINTENANCE_ACTIVE`), and worker claims fenced. | DB Reliability, Backend, DevOps, Test Automation | Live production load contention `NOT RUN`. |
+| `F04` | P2 | RTO did not measure from delayed `hostReadyAt`, conflated script runtime with RTO, lacked `rtoTargetMet=false` marking, and S14 hid missed target vs integrity status. | `computeRecoveryTimings` exact ms deltas from `hostReadyAt`, separate persisted `scriptDurationSeconds`, `VERIFIED` with `rto_target_met=false` when `>4h`, S14 separate badges & missed-target alert (`backup-lib.mjs`, `run-restore.mjs`, `restore-control-service.ts`, `operations-status-client.tsx`). | `a340463d`, `3b03d026`, `9f63f28d`, `49e0a238`, `f8a8d723` | `F04` (integration, 3x consecutive), `T19 S14` E2E | Delayed `hostReadyAt` (10m) and `>4h` (`rto_target_met=false`) verified; strict `REVERSED_RECOVERY_TIMESTAMP` rejection; Stage 1 `scriptDurationSeconds` preserved. | Backend, Test Automation, DB Reliability | Real-world host provisioning latency `NOT RUN`. |
+| `F05` | P1 | Retention did not scope cleanly by stable `backup-set:*` tag + `--host` + `--group-by host`, risked touching unrelated/unclassified snapshots, and `parseForgetOutput` broke on extra prune lines. | `resolveBackupSetIdentity`, stable `--host` + `--tag backup-set:<id>` + `--group-by host`, unclassified/unrelated snapshot preservation, `RETENTION_SAFETY_VIOLATION` guard, `parseForgetOutput` JSON-array line extraction (`backup-lib.mjs`, `run-backup.mjs`, `run-retention.mjs`, `ops/docker-compose.backup.yml`). | `7c71b514`, `f8a8d723`, `f81a5242`, `a17487ac` | `F05` (integration, 3x consecutive) | Scoped prune across `>14` daily / `>8` weekly / `>12` monthly buckets preserves cross-host AND same-host unrelated & unclassified snapshots (`4` preserved), dual-key real backup restorable after prune, `restic check --read-data` passes. | DB Reliability, Test Automation, DevOps | Live R2 bucket retention `NOT RUN`. |
+| `F06` | P1 | Single-stage restore claimed `VERIFIED` without booting an isolated `RESTORE_MODE` Next.js app, verifying HTTP MFA login, recovery-code reuse rejection, multipage PDF, or reconciled finance statement. | Split Stage 1 (`STARTED`) / Stage 2 (`VERIFIED` requiring structured proof) + `ops/scripts/verify-restored-app.mjs` (allowlisted OS env, reserved-port exclusion, PID-tree cleanup, genuine 2-page PDF, TOTP, old cookie `401`, recovery-code reuse rejection, reconciled statement, hearing date) + full `drill-t19-backup-restore.mjs`. | `a340463d`, `6e7d244a`, `7c71b514`, `4d5fb6f0`, `fcccdf0b` | `T19-TC-03 / TC-04 / F06` (integration, 3x consecutive) & `ops:drill:t19` | Stage 1→isolated restored app→real `RESTORE_MODE` worker ticks→HTTP verification→Stage 2 `VERIFIED`; negative auth/key/proof checks rejected. | Backend, DB Reliability, Test Automation | Local same-host synthetic drill only. |
+| `F07` | P2 | Reconciliation relied only on `started_at` without liveness lock or `updated_at`, risking killing live slow runs or stale owners overwriting `RECONCILED` state/marker. | `updated_at <= cutoff` + `pg_try_advisory_xact_lock(919002, hashtext(backup_id))`, `owner_token` rotation on reconcile, `skippedLiveBackupIds`, stale-owner fencing (`backup-service.ts`, `run-backup.mjs`, `reconcile-backups.mjs`). | `a340463d`, `2e60e199` | `T19-TC-02` & `F07` (integration, 3x consecutive) | Live aged slow runs skipped during upload & verify; interrupted run reconciled idempotently; stale owner blocked from overwriting `RECONCILED` or marker; clean retry succeeds. | DevOps, Test Automation, DB Reliability | None on local PG 16.8. |
+| `F08` | P2 | Monthly drill wrote only into a disposable DB it destroyed; S14 browser test seeded Prisma directly instead of using an authorized reporting endpoint. | `POST /api/operations/restore-drills` (dual auth: constant-time Bearer token or `MANAGE_OPERATIONS` session + Origin check, strict `.strict()` Zod schema, idempotent `200`/`201`/`409`, canonical `event_timestamp` ordering in `ops-health.ts`, opt-in `--report-url` delivery on pass & fail, S14 RTL rendering with zero restore buttons). | `abdf683d`, `9f63f28d`, `7c71b514`, `49e0a238`, `5a2d59bf` | `F08` (integration, 3x consecutive) & `T19 S14` E2E (`1440`/`768`/`390`) | Pass & fail reports survive restored DB teardown; auth/replay/conflict/stale ordering enforced; backup marker untouched; long error wraps cleanly (`break-all min-w-0`); zero PII/restore buttons. | DB Reliability, Backend, Test Automation | Live remote monitoring host & deployed alerting channel `NOT RUN`. |
 
 ## Protected Paths Preserved Untouched
 
 - `ops/release-baselines/` (unchanged)
 - `ops/docker-compose.prod.yml` (unchanged)
-- `.github/workflows/ci.yml` (unchanged; all 14 CI jobs + `validate-planning` = 15 required checks)
-- `prisma/migrations/20261111000000_*` through `20261211000000_*` (all 50 prior migrations unchanged)
-- Owner-installed agent assets (`.agents/`, `.codex/`, `.opencode/`) preserved intact
+- `.github/workflows/ci.yml` (unchanged)
+- `prisma/migrations/20261111000000_*` through `20261221000000_t19_backup_runs_and_gate` (all 51 prior migrations unchanged)
+- Owner-installed assets (`.agents/`, `.codex/`, `.opencode/`) and review aids (`work/t19-review-6724/`) preserved untouched
 
 ## Skills Loaded
 
 - `.agents/skills/lawoffice-delivery/SKILL.md` — Execution workflow, checkpointing, evidence hygiene, and submission protocol.
-- `.agents/skills/lawoffice-security-operations/SKILL.md` — Consistent backup/restore boundary, secret handling (`*_FILE`/env inheritance), key escrow, `RESTORE_MODE` isolation, and honest `NOT RUN` external boundaries.
-- `.agents/skills/lawoffice-testing/SKILL.md` — Meaningful unit, real PostgreSQL 16.8 integration, Playwright Arabic RTL S14 E2E, and release-transition verification.
+- `.agents/skills/lawoffice-security-operations/SKILL.md` — Consistent backup/restore boundary, secret hygiene, key escrow, `RESTORE_MODE` isolation, and honest `NOT RUN` external boundaries.
+- `.agents/skills/lawoffice-testing/SKILL.md` — Meaningful unit, real PostgreSQL 16.8 integration (3x consecutive `--retry=0`), Playwright Arabic RTL S14 E2E, and release-transition verification.
+- `.agents/skills/lawoffice-finance/SKILL.md` — `bigint` EGP piastres, double-entry posting, and `getClientStatement` backing-row reconciliation invariants.
+- `.agents/skills/lawoffice-arabic-ui/SKILL.md` — Arabic RTL S14 cards, bidi `<bdi dir="ltr">`, responsive `390`/`768`/`1440` layouts, and keyboard/zoom checks.
 
-## Slice Routing Note
+## Agency Agent Evidence (Round 1 — 6 Distinct Canonical Native Children)
 
-Per `docs/AGENCY_AGENT_ROUTING.json` and `docs/AGENCY_AGENTS.md`, T19 retained its default routing with zero silent substitutions:
-- **Lead:** `agency-database-reliability-engineer` (migration, write gate, backup/restore/retention scripts, key escrow, lost-host drill, runbooks, S14 backup/restore wiring, reconciliation fixes).
-- **Support (DevOps):** `agency-devops-automator` (independent read-only review of Compose overlay, Docker hardening, secret handling, path containment, durability, runbook §5, protected paths).
-- **Support (Test Automation):** `agency-test-automation-engineer` (independent read-only review of Linux/CI Docker bind-mount safety, PG 16 version dispatch, `T19-TC-01`..`T19-TC-07` coverage, assertion strength, RTL bidi rendering, Checkpoint 3 sanity check).
+All 6 profiles were invoked as distinct canonical native children via `.agents/agents/` with verified `PREFLIGHT_OK` and zero SHA-256 drift against `docs/AGENCY_AGENT_ROUTING.json`:
 
-## Agency Agent Evidence
+| Role | Profile Name | Native Conversation ID | Definition Path | Loaded Profile Path & SHA-256 | Owned Scope / Inspected SHAs | Findings & Actions | Verdict |
+|---|---|---|---|---|---|---|---|
+| DB Reliability Lead | `agency-database-reliability-engineer` | `b6734c84-067a-409b-a97a-239d49ce5e12` | `.agents/agents/agency-database-reliability-engineer.md` | `.agents/skills/engineering-database-reliability-engineer/SKILL.md` (`c17d3c559d25049697f19a76852661d531430a900208b4a5aefcdd2d9944547e`) | Owned migration 52, `prisma/schema.prisma`, `backup-lib`, `run-backup`, `run-restore`, `reconcile-backups`, `backup-service`. Authored `a340463d`, `2e60e199`, `36d0b3c5`, `3b03d026`. Reviewed `abdf683d`, `6e7d244a`, `7c71b514`, `5a2d59bf` (flagged F04 P2 → fixed in `f8a8d723`), `4d5fb6f0`, `f8a8d723`, `1bd0708b`, `b1dae955`, `f81a5242`, `fcccdf0b`, `a17487ac`, `3bb22313`. | Delivered F01/F02/F03/F04/F06/F07 DB & script core; all later reviews `APPROVED`. | `APPROVED` |
+| Backend | `agency-backend-architect` | `40bea41b-b306-4590-be61-459bae54a1b2` | `.agents/agents/agency-backend-architect.md` | `.agents/skills/engineering-backend-architect/SKILL.md` (`05a2fd1cbc4e1c05147b3574fe4cad69a08e851a72d43a4591427df6bd061aaf`) | Owned `backup-gate.ts`, `restore-control-service.ts`, `ops-health.ts`, `export-service.ts`, `import-service.ts`, `src/app/api/operations/restore-drills/route.ts`, `src/lib/env.ts`, domain mutation & worker services. Authored `abdf683d`, `9f63f28d`, `1bd0708b`. Reviewed `6e7d244a`, `49e0a238`, `2c566a00`. | Delivered transactional write-gate fencing, `$executeRaw` Prisma 7 advisory lock fix, and F08 reporting API; all reviews `APPROVED`. | `APPROVED` |
+| DevOps | `agency-devops-automator` | `8c59af6d-7227-4c61-b7ca-ec16261654c0` | `.agents/agents/agency-devops-automator.md` | `.agents/skills/engineering-devops-automator/SKILL.md` (`90538c1e472410eeb408b3ab99accfa3aa6ff723f4af2cb2bcb0bb59f98e209e`) | Owned `run-retention.mjs`, `drill-t19-backup-restore.mjs`, `ops/docker-compose.backup.yml`, `ops/runbooks/backup-and-recovery.md` (and retention helpers). Authored `7c71b514`, `4d5fb6f0`, `a17487ac`. Reviewed `a340463d`, `2e60e199`, `36d0b3c5`, `5a2d59bf` (flagged F05 fidelity → fixed in `f8a8d723`), `f8a8d723`. | Delivered F05 scoped retention, prune-line parser, full F06/F08 drill, backing finance drill rows, runbook; all reviews `APPROVED`. | `APPROVED` |
+| Identity | `agency-identity-access-engineer` | `0afa31e8-7077-4ef9-afae-82f4487690f7` | `.agents/agents/agency-identity-access-engineer.md` | `.agents/skills/engineering-identity-access-engineer/SKILL.md` (`34163d05151805a8f320bf89c4a25ce2743cb96090592ea0d6d34da6533ef618`) | Owned `ops/scripts/verify-restored-app.mjs`. Authored `6e7d244a`, `fcccdf0b`. | Delivered isolated restored-app HTTP/MFA/PDF/statement verifier and reserved-port exclusion. | `DELIVERED` |
+| Frontend | `agency-frontend-developer` | `93c1aedc-722e-4620-b24a-0848ef8c0d43` | `.agents/agents/agency-frontend-developer.md` | `.agents/skills/engineering-frontend-developer/SKILL.md` (`69d473c132831e0861bbf3cc50bb933c1dc231d74872b08731c3b453d79925f0`) | Owned `src/components/settings/operations-status-client.tsx`. Authored `49e0a238`. | Delivered distinct RPO/RTO attainment, missed-target alert, `scriptDurationSeconds`, 6 verification checks, wrapped error code, zero restore buttons. | `DELIVERED` |
+| Test Automation | `agency-test-automation-engineer` | `9e6eb999-02bb-4ad2-8a5b-8304ad597f61` | `.agents/agents/agency-test-automation-engineer.md` | `.agents/skills/testing-test-automation-engineer/SKILL.md` (`af5a9b7ef8ecedf45988ae39ee169050b036037466a4d7fc4bf476fad847cab4`) | Owned `tests/unit/t19-backup-restore.test.ts`, `tests/integration/t19-backup-restore.test.ts`, `tests/e2e/t18-operations-s14.spec.ts`, and 4 unit mock updates. Authored `5a2d59bf`, `f8a8d723`, `b1dae955`, `f81a5242`, `2c566a00`, `3bb22313`. Reviewed `2e60e199`, `9f63f28d`, `7c71b514`, `49e0a238`. | Delivered permanent F01–F08 regressions & real-`POST` S14 E2E; all Checkpoint reviews `APPROVED`. | `APPROVED` |
 
-All 3 agents were invoked as distinct canonical native children via `.agents/agents/` with verified `PREFLIGHT_OK` and zero profile hash drift against `docs/AGENCY_AGENT_ROUTING.json`:
-
-| Role | Profile Name | Native Conversation ID | Definition Path | Loaded Profile Path & SHA-256 | Inspected Checkpoint SHAs | Key Findings & Actions | Reconciliation | Verdict |
-|---|---|---|---|---|---|---|---|---|
-| Lead | `agency-database-reliability-engineer` | `979ed60c-a4e8-4bf4-b4ad-9b04c9b28f90` | `.agents/agents/agency-database-reliability-engineer.md` | `.agents/skills/engineering-database-reliability-engineer/SKILL.md` (`c17d3c559d25049697f19a76852661d531430a900208b4a5aefcdd2d9944547e`) | `fd2e78a9`, `1b482fb1`, `7fae735f`, `48e0dbcd` | Implemented T19 (`1b482fb1`), reconciled all Round 1 DevOps + Test Automation findings (`7fae735f`), and applied Checkpoint 3 finance gate deferral + 6 unit mock stubs (`48e0dbcd`). Ran drill, 3x consecutive integration passes, E2E, full unit suite (`669/669`), typecheck, lint, build. | Complete; zero deferred P1/P2 findings. | `DELIVERED` |
-| Support (DevOps) | `agency-devops-automator` | `51358ce3-3005-43ae-aac0-4e3ad0b334df` | `.agents/agents/agency-devops-automator.md` | `.agents/skills/engineering-devops-automator/SKILL.md` (`90538c1e472410eeb408b3ab99accfa3aa6ff723f4af2cb2bcb0bb59f98e209e`) | `1b482fb1`, `7fae735f` | **Round 1 (`CHANGES_REQUIRED`):** P1 Compose merge/network/secret/libpq fixes; P1 CLI argv secret rejection & env-inherited `docker run`; P2 `manifest.dump.file` containment & upfront dispatch; P2 realpath overlap check; P2 parent-dir `fsync`, UID-0 `chown`, container hardening, drill marker invariance, runbook §5 post-pin semantics; P3 invalid table name fail-closed, `FAILED` restore record, scrypt KDF bounds. **Round 2:** Re-verified all 6 findings `FIXED`, protected paths unchanged, `docker compose ... config --quiet` exit `0`, `t19` unit `8/8`. | 2 minor non-blocking P3 notes retained (`hasMajorVersion16` regex tighten, optional `escrow-passphrase` argv blocklist). | `APPROVED` |
-| Support (Test Automation) | `agency-test-automation-engineer` | `8c1ce854-b6da-4726-8308-cb530437b627` | `.agents/agents/agency-test-automation-engineer.md` | `.agents/skills/testing-test-automation-engineer/SKILL.md` (`af5a9b7ef8ecedf45988ae39ee169050b036037466a4d7fc4bf476fad847cab4`) | `1b482fb1`, `7fae735f`, `48e0dbcd` | **Round 1 (`CHANGES_REQUIRED`):** P1 Linux/CI root-owned bind-mount files (`--user uid:gid`, `--tmpfs /tmp`, `HOME=/tmp`, `RESTIC_CACHE_DIR=/tmp/restic-cache`, `hostArgs`); P2 PG 16 version check; P2 5 coverage gaps (`TC-02` `FAILED`+active pins, `TC-03` `RESTORE_MODE_ACTIVE` backup guard, `TC-04` exact synthetic IDs + `credentialVersion=2` + escrowed Better Auth TOTP/recovery decrypt, `TC-05` traversal `dump.file`, `TC-07` active-pin cleanup protection); P3 `<bdi dir="ltr">RESTORE_MODE</bdi>`. **Round 2:** All findings/gaps `FIXED`, zero weakened/skipped/flaky assertions. **Round 3:** Sanity-checked `48e0dbcd` (`13` finance write paths still gated before DB work; 6 unit test mock additions preserve all assertions). | 3 minor non-blocking P3 notes retained (host-restic fallback path in test, `hasMajorVersion16` regex, unpinned-vs-pinned orphan sharpness in `TC-07`). | `APPROVED` |
-
-## Acceptance & Test Case Matrix
+## Acceptance & Test Case Matrix (`3bb22313393e135baf73a6e23fdca71f8a90e264`)
 
 | Case | Verification | Result |
 |---|---|---|
-| `T19-TC-01` | Integration `t19-backup-restore.test.ts` — 2 real concurrent subprocesses enforce single active `backup_run` (`backup_run_single_active_idx`), write gate blocks writes with HTTP 503 mapping, fenced release, verified `restic` snapshot + `pg_dump` + manifest + atomic marker. | `PASS` |
-| `T19-TC-02` | Integration `t19-backup-restore.test.ts` — drain timeout, failed copy preserving prior healthy marker, `FAILED` run status with active pins retained until `reconcile-backups.mjs`, abandoned run reconciliation. | `PASS` |
-| `T19-TC-03` | Integration `t19-backup-restore.test.ts` — clean restore in `RESTORE_MODE=true`, `runCoordinatedBackup` rejects `RESTORE_MODE_ACTIVE`, worker/jobs blocked, reconciliation required before exit. | `PASS` |
-| `T19-TC-04` | Integration `t19-backup-restore.test.ts` + drill — exact synthetic `party_identity` decryption across dual keys (`k-v1`, `k-v2`) with zero secret logging, `credentialVersion === 2`, revoked old sessions (`0` active), escrowed `BETTER_AUTH_SECRET` + real `symmetricDecrypt` / `createOTP().verify()` TOTP + recovery codes against restored DB. | `PASS` (Note: live HTTP login against a booted `RESTORE_MODE` Next.js server recorded below as scope limit.) |
-| `T19-TC-05` | Unit + Integration `t19-backup-restore.test.ts` — rejects missing file, 1-byte flipped corrupt file, tampered dump, traversal `manifest.dump.file` (`../escape.dump`), missing `keyId`, invalid KDF params, invalid manifest table name, and populated sentinel target DB before mutating DB/storage. | `PASS` |
-| `T19-TC-06` | `ops/scripts/drill-t19-backup-restore.mjs` (`npm run ops:drill:t19`) — timed local same-host lost-host recovery drill with byte-for-byte marker invariance (`backupMarkerUnchangedAfterRestore: true`). | `PASS` (local synthetic drill; see metrics & external `NOT RUN` limits below.) |
-| `T19-TC-07` | Integration `t19-backup-restore.test.ts` — active `backup_file_pin` rows protect `ver1Id` / `ver2Id` from `reconcileAndCleanupDocumentStorage` at `+30d` / `gracePeriodMs: 0`, real `restic` retention policy execution, and Cloudflare Worker Cron watchdog alert contract (4 transitions + recovery). | `PASS` |
-| `AC-17` | Integration + E2E `tests/e2e/t18-operations-s14.spec.ts` (`T19 S14 @responsive @a11y`, `11/11` passed) — row counts, `bigint` EGP piastres, Cairo calendar dates, S14 Arabic RTL backup/restore drill cards, `1440x900`, `768x1024`, `390x844` screenshots (`test-results/t19/evidence/s14-t19-{desktop-1440-1440,tablet-768-768,mobile-390-390}.png`), 64-char error code wrap, `<bdi dir="ltr">RESTORE_MODE</bdi>`. | `PASS` |
+| `T19-TC-01` | Integration `t19-backup-restore.test.ts` (3x consecutive `--retry=0`) — 2 real concurrent subprocesses enforce single active `backup_run`, write gate blocks writes with HTTP 503, fenced release, verified `restic` snapshot + `pg_dump --snapshot` + strict v1 manifest + atomic marker. | `PASS` (3/3 runs) |
+| `T19-TC-02` | Integration `t19-backup-restore.test.ts` (3x consecutive `--retry=0`) — drain timeout, failed copy preserving prior healthy marker, `FAILED` run with active pins retained until reconciliation, abandoned run reconciliation (`updated_at` + advisory lock). | `PASS` (3/3 runs) |
+| `T19-TC-03` | Integration `t19-backup-restore.test.ts` (3x consecutive `--retry=0`) — split-stage clean restore in `RESTORE_MODE=true`, `runCoordinatedBackup` & `runRetentionPolicy` reject `RESTORE_MODE_ACTIVE`, worker/cleanup ticks blocked, inherited `SNAPSHOTTING` + gate reconciled (`F02`). | `PASS` (3/3 runs) |
+| `T19-TC-04` | Integration `t19-backup-restore.test.ts` (3x consecutive `--retry=0`) + `ops:drill:t19` — real isolated Next.js HTTP verification in `RESTORE_MODE=true`: old cookie `401`, TOTP login, recovery-code login + reuse reject, dual-key `party_identity` (`k-v1`, `k-v2`), `credentialVersion === 2`, revoked sessions (`0` active), genuine 2-page PDF + historical v1 SHA-256, reconciled `/api/finance/statement` `bigint` piastres, `/api/agenda` hearing date. | `PASS` (3/3 runs + drill) |
+| `T19-TC-05` | Unit (`12/12`) + Integration `t19-backup-restore.test.ts` (3x consecutive `--retry=0`) — rejects omitted/extra/corrupt manifest or file, extra bundle-root file, traversal `dump.file`, missing `keyId`, invalid KDF params, invalid manifest table name, sentinel DB; supports empty doc set. | `PASS` (3/3 runs) |
+| `T19-TC-06` | `npm run ops:drill:t19` — timed local same-host lost-host recovery drill with Stage 1→app→worker→HTTP→Stage 2 `VERIFIED` and byte-for-byte marker invariance (`backupMarkerUnchangedAfterRestore: true`). | `PASS` (local synthetic drill; see external `NOT RUN` limits) |
+| `T19-TC-07` | Integration `t19-backup-restore.test.ts` (3x consecutive `--retry=0`) — active `backup_file_pin` protects versions from cleanup, backup-set scoped `restic` retention (`>14` daily, `>8` weekly, `>12` monthly) preserves cross-host + same-host unrelated & unclassified snapshots (`F05`), dual-key restore after prune, Cloudflare Worker Cron watchdog alert contract. | `PASS` (3/3 runs) |
+| `AC-17` | Integration (`F08`) + E2E `playwright.t18.config.ts` (`11/11`, `--workers=1 --retries=0`) — real `POST /api/operations/restore-drills` → `GET /api/operations/status` → S14 Arabic RTL UI at `1440x900`, `768x1024`, `390x844` (fresh pass & failed screenshots in `test-results/t19/evidence/s14-t19-{,failed-}{desktop-1440-1440,tablet-768-768,mobile-390-390}.png`), distinct RPO/RTO attainment, `scriptDurationSeconds`, 6-check grid, long error wrap, stale non-displacement, reduced motion, keyboard/zoom, zero PII/restore buttons. | `PASS` |
 
-## Red-Before-Green Evidence
+## Latest Verified Lost-Host Recovery Drill Metrics (`ops:drill:t19` at `3bb22313`)
 
-1. Initial drill run failed on `NOT NULL` `updatedAt` / `updated_at` in raw SQL inserts (`party`, `hearing`, `job_run`) → fixed with explicit `NOW()` timestamps.
-2. Initial integration ledger fixture tripped PostgreSQL double-entry trigger guards (`POSTED` before balanced lines, `DRAFT` with `postedById`, `CASH_CLEARING` dimension mismatch, missing `APPLY` `money_allocation`) → aligned fixture to real double-entry posting sequence.
-3. E2E 65-char `errorCode` was rejected as `MARKER_INVALID` (caught real schema `{1,64}` boundary) → adjusted fixture to 64-char code + `break-all min-w-0` wrapping.
-4. Round 1 independent DevOps & Test Automation reviews caught Compose merge/secret/network defects, argv secret leakage, uncontained `manifest.dump.file`, Linux root-owned Docker bind mounts, PG major-version dispatch gap, and 5 test coverage gaps → all fixed in `7fae735f` and re-verified `APPROVED` in Round 2.
-5. Full local `npm test` on `7fae735f` caught 16 failures across 7 pre-existing unit test files (`systemMaintenanceGate` missing in 6 mock-Prisma unit tests; `assertWritesAllowed` running ahead of pure synchronous input validation in `finance-service.ts`) → fixed minimally in `48e0dbcd`, bringing all `46/46` files / `669/669` tests green.
-
-## Latest Reconciled Lost-Host Recovery Drill Metrics (`ops:drill:t19`)
-
-- **Drill Mode:** `LOCAL_SAME_HOST_DISPOSABLE_CONTAINERS` (pinned `postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c` and `restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a`)
-- **Backup ID:** `bkp-20261221T185346Z-1fa4e6a8`
-- **Restic Snapshot ID:** `57d0723f1032181b7c54b96edfc4983e4be0ee56bb17b920603d7923774c8178`
-- **Dump:** `400,543` bytes (`SHA-256: c106d74377e1e26049f835891265abc5a15fbde0dd38ce34e31a79a7d9a17f0d`)
-- **Manifest:** `SHA-256: 2f74bd33458f15bc4c449db071746f5ac7ed2c3e493d343283f0d4a7f4d47e86`
-- **Pinned Files:** `2` files, `6,226` bytes (`verifiedFileCount: 2`, `verifiedBytes: "6226"`)
-- **Marker Invariance:** `backupMarkerUnchangedAfterRestore: true` (`SHA-256: 5431a4486528074e2fd54c33def09f6f47048c90ec02fe36cf2edf63065c92e5`)
-- **Timestamps (UTC):** `snapshotConsistentAt: 2026-12-21T18:53:46.175Z`, `postSnapshotWriteAt: 2026-12-21T18:53:57.624Z`, `incidentAt: 2026-12-21T18:53:57.644Z`, `hostReadyAt: 2026-12-21T18:53:59.544Z`, `restoreStartedAt: 2026-12-21T18:53:59.545Z`, `recoveryCompletedAt: 2026-12-21T18:54:04.053Z`
-- **Measured Downtime (write gate):** `1,790 ms`
-- **RPO:** `11 s` (target: `86,400 s` / 24h — **met on synthetic local dataset**)
-- **RTO:** `5 s` (target: `14,400 s` / 4h — **met on synthetic local dataset**)
-- **Total Drill Elapsed:** `32,214 ms`
-- **Post-Snapshot Write:** `firstMissingPostSnapshotEntityId: 891f5b8d-078e-4b9c-8730-f64aa44f7d21` (`firstMissingConfirmedAbsent: true`)
-- **Security & State Checks:** `identitiesVerifiedCount: 2` (`k-v1`, `k-v2`), `revokedSessionsCount: 1`, `jobsPendingForReview: 1`, `restoreModeEnforced: true`
+- **Drill ID:** `drill-20261221T221150Z-ab661d` (`LOCAL_SAME_HOST_DISPOSABLE_CONTAINERS`)
+- **Backup ID / Backup Set / Host:** `bkp-20261221T221209Z-6dccc267` / `drill:local:t19` / `lawoffice-drill-local`
+- **Restic Snapshot ID:** `0e8a92e53ff5d02efe5361a33d6559b26b0244d81952851755cb017211f23745`
+- **Local Data Size:** `pg_dump` `406,676` bytes (`SHA-256: 6e54ccc42bc19feec0b1f1aadab2ee3f670c03b61dd54906b7562f200e3e16c1`), `2` document versions / `2` pinned files totaling `2,998` bytes (`verifiedFileCount: 2`, `verifiedBytes: "2998"`), `schemaMigrationCount: 52` (`20261221010000_t19_restore_drill_evidence`)
+- **Manifest SHA-256:** `962b818c695f9b975b6158913d30814d0135eb01df2ca4a85412c47901861ea6`
+- **Marker Invariance:** `backupMarkerUnchangedAfterRestore: true` (`SHA-256: 6a4204211f883ba1c4586085f083c4b6587e742a94e0284b3367077b489bd9c4`)
+- **Timestamps (UTC):** `snapshotConsistentAt: 2026-12-21T22:12:09.230Z`, `postSnapshotWriteAt: 2026-12-21T22:12:23.827Z`, `incidentAt: 2026-12-21T22:12:23.864Z`, `hostReadyAt: 2026-12-21T22:12:27.176Z`, `restoreStartedAt: 2026-12-21T22:12:27.181Z`, `recoveryCompletedAt: 2026-12-21T22:13:16.971Z`
+- **Measured Write Pause (downtime):** `3,038 ms`
+- **RPO / RTO / Script Duration:** `rpoGapSeconds: 15` (target `86,400 s` — met), `rtoDurationSeconds: 50` (target `14,400 s` — met), `scriptDurationSeconds: 9` (Stage 1 persisted), `totalDrillElapsedMs: 86,089 ms`
+- **Post-Snapshot Absence:** `firstMissingPostSnapshotEntityId: c50b7f9c-f715-41c2-be4a-12c7f94695f7` (`firstMissingConfirmedAbsent: true`)
+- **Verified Outcomes:** `identitiesVerifiedCount: 2` (`k-v1`, `k-v2`), `revokedSessionsCount: 1`, `jobsPendingForReview: 1`, `remindersPendingForReview: 1`, `reconciledInheritedBackupId: bkp-20261221T221209Z-6dccc267`, `reconciledInheritedGate: true`, `restoreModeEnforced: true`, `appLoginVerified: true`, `recoveryCodeVerified: true`, `oldSessionRejectedVerified: true`, `pdfAndFinanceVerified: true`, `jobsBlockedVerified: true`
 
 > **Important:** Same-host disposable containers and a minimal synthetic dataset do NOT validate 3-2-1 offsite durability, production archive-volume RPO/RTO, or authorize production/real-client-data use.
 
-## Migration & Forward-Safe Rollback Notes
+## Migration Inventory Delta (`50 → 52` migrations)
 
-- **51st Migration:** `prisma/migrations/20261221000000_t19_backup_runs_and_gate/migration.sql` (`SHA-256: c1b3db12df37f26635162cf5fcba8bb19039402c59481132f0365bcbd0bd132b`, `git blob: dbc0a6e810c0950f140514ee1db0c7683d1c38ec`).
-- **Additive Only:** Adds `backup_run`, `backup_file_pin`, `system_maintenance_gate`, and `restore_verification_record` tables plus partial unique index `backup_run_single_active_idx`. Does not alter or drop any T18 tables/columns/constraints.
-- **T18 Baseline Compatibility:** Pinned explicitly in `REVIEWED_FORWARD_SAFE_MIGRATIONS` in `ops/scripts/release-baseline.mjs` with `verifyAdditiveForwardSafeSql`; `REVIEWED_BASELINE_PINS['t18-r1-6aa090e']` and default `verifyMigrationCompatibility` remain unchanged.
-- **Post-Pin Failure Semantics:** Documented in `ops/runbooks/backup-and-recovery.md` §5 — failures after pin acquisition intentionally keep `backup_file_pin.released_at IS NULL` until `reconcile-backups.mjs` runs.
+- **51st Migration (Round 0, unchanged):** `prisma/migrations/20261221000000_t19_backup_runs_and_gate/migration.sql` (`SHA-256: c1b3db12df37f26635162cf5fcba8bb19039402c59481132f0365bcbd0bd132b`, `git blob: dbc0a6e810c0950f140514ee1db0c7683d1c38ec`). Adds `backup_run`, `system_maintenance_gate`, and `restore_verification_record` plus `backup_run_single_active_idx`. **Note:** `backup_file_pin` predated T19.
+- **52nd Migration (Round 1, new additive):** `prisma/migrations/20261221010000_t19_restore_drill_evidence/migration.sql` (`SHA-256: 11c383a1426127a3a653b5dcd984131a7beefa3db4d11aae481745268b95735c`, `git blob: 22a02ec3bde4d2d11ad2c3412ac2e904836151ca`). Adds `restore_drill_evidence` table + 2 indexes only (no alters/drops).
+- **T18 Baseline Compatibility:** Both migrations pinned explicitly in `REVIEWED_FORWARD_SAFE_MIGRATIONS` in `ops/scripts/release-baseline.mjs` with `verifyAdditiveForwardSafeSql`; `ops/release-baselines/` and default `verifyMigrationCompatibility` remain untouched.
 
-## Commands Executed & Observed Exit Statuses
+## Commands Executed & Observed Exit Statuses (`3bb22313393e135baf73a6e23fdca71f8a90e264`)
 
-| Command | Scope / Checkpoint | Result | Exit |
-|---|---|---|---|
-| `git diff --check` / `git diff --cached --check` | `1b482fb1`, `7fae735f`, `48e0dbcd` | Clean | `0` |
-| `scripts/Validate-AntigravityKit.ps1` | `7fae735f` | `PASS` (`23` task cards, `7` skills, `0` issues; restored formatting rewrite on `outputs/Prompt-Skill-Validation.json`) | `0` |
-| `docker compose -f ops/docker-compose.prod.yml -f ops/docker-compose.backup.yml --profile backup --profile backup-prune config --quiet` | `7fae735f` | Valid merged config | `0` |
-| `npm run ops:drill:t19` | Reconciled tree (`7fae735f`) | `ok: true`, `backupId: bkp-20261221T185346Z-1fa4e6a8`, `32,214 ms` | `0` |
-| `npx vitest run tests/integration/t19-backup-restore.test.ts -- --retry=0` (3x consecutive) | Reconciled tree (`7fae735f`) | Pass 1 `6/6` (36.28s), Pass 2 `6/6` (33.43s), Pass 3 `6/6` (34.21s) | `0` |
-| `node node_modules/@playwright/test/cli.js test --config=playwright.t18.config.ts --workers=1 --retries=0 --reporter=list` | Reconciled tree (`7fae735f`) | `11/11` passed; 3 fresh screenshots saved | `0` |
-| `vitest run` (7 affected integration suites: `t19-backup-restore`, `auth-integration`, `t10-reminders-worker`, `t11-documents`, `t12-document-versions`, `t18-operations`, `worker-process`) | `7fae735f` (disposable PG 16.8, 51 migrations) | `7/7` files, `113/113` tests passed (first attempt failed due to `DATABASE_URL === TEST_DATABASE_URL` isolation guard; re-run with distinct DB names passed) | `0` |
-| `npm test` (full unit suite) | `48e0dbcd` | `46/46` files, `669/669` tests passed (`132.92s`) | `0` |
-| `npm run typecheck` | `48e0dbcd` | Clean | `0` |
-| `npm run lint` | `48e0dbcd` | `0` errors, `4` pre-existing warnings, `0` T19 warnings | `0` |
-| `npm run build` | `48e0dbcd` | Production build succeeded (`18s`) | `0` |
-| `vitest run tests/integration/t13-finance-ledger.test.ts tests/integration/t19-backup-restore.test.ts` | `48e0dbcd` (disposable PG 16.8) | `2/2` files, `18/18` tests passed (`51.01s`) | `0` |
-| `npm run ops:verify:t18 -- --platform=linux/amd64` | `48e0dbcd` (local Windows host) | Built Release A (`rel-a-6aa090e`) & Release B (`rel-b-48e0dbc`), passed R02, R10, all 51 Prisma migrations, R01, and Release B `app`/`worker`/`cloudflared` startup; stopped at R08 `provision-owner.cjs` due to missing Windows `python3` (`exit 9009` Microsoft Store stub for `pty`), auto-cleaned isolated Compose stack. Full script runs natively on Ubuntu CI (`linux/amd64` & `linux/arm64`). | `1` (host `python3` PTY stub) |
+| Command | Result | Exit |
+|---|---|---|
+| `npm run build` (at `b1dae955`, before test-only/script-only commits `f81a5242`–`3bb22313`) | Production build succeeded (incl. `/api/operations/restore-drills`) | `0` |
+| `node node_modules/vitest/vitest.mjs run tests/integration/t19-backup-restore.test.ts --retry=0` (3x consecutive) | Run 1 `12/12` (`315.94s`), Run 2 `12/12` (`331.17s`), Run 3 `12/12` (`330.63s`) — `0` retries | `0` |
+| `npm run ops:drill:t19` | `ok: true`, `drill-20261221T221150Z-ab661d`, `86,089 ms` | `0` |
+| `npm test` (full unit suite) | `46/46` files, `673/673` tests passed (`173.51s`) | `0` |
+| `npm run test:e2e:t18 -- --workers=1 --retries=0` | `11/11` passed (`1.3m`); 6 fresh pass/fail screenshots at `1440`/`768`/`390` | `0` |
+| `npm run test:integration -- --exclude=tests/integration/t19-backup-restore.test.ts` | `48/49` files, `490/491` tests passed (`1359.05s`); `startup-process.test.ts` hit 1 timeout under heavy sequential Windows load | `1` |
+| `node node_modules/vitest/vitest.mjs run tests/integration/startup-process.test.ts --retry=0` (standalone) | `3/3` passed (`4.98s`) | `0` |
+| `npm run lint` | `0` errors, `4` pre-existing warnings, `0` T19 warnings | `0` |
+| `npm run typecheck` | Clean | `0` |
+| `git diff --check` | Clean | `0` |
+| `docker compose -f ops/docker-compose.prod.yml -f ops/docker-compose.backup.yml --profile backup --profile backup-prune config --quiet` (with temp env file & image vars) | Valid merged config | `0` |
+| `scripts/Validate-AntigravityKit.ps1` | `PASS` (`23` cards, `7` skills, `0` issues; formatting rewrite reverted) | `0` |
 
 ## External Checks & Scope Limits (`NOT RUN`)
 
-The following checks are **explicitly `NOT RUN`** and remain prerequisites before claiming 3-2-1 backup durability, production readiness, or authorizing real client data:
+1. **Live Cloudflare R2 offsite backup & readback (`NOT RUN`)** — Requires provisioned private R2 bucket, scoped credentials, and offsite readback drill.
+2. **Physically disconnected rotating USB drive rotation (`NOT RUN`)** — Requires dedicated encrypted offline USB media and physical rotation drill.
+3. **Live deployed Cloudflare Worker Cron watchdog alert delivery (`NOT RUN`)** — Requires deployed Worker + KV + Access service token + alerting channel (local contract test verified 4 transitions + recovery only).
+4. **Production archive-volume RPO/RTO measurement (`NOT RUN`)** — Local drill measured minimal synthetic data (`406,676` B dump, `2,998` B files).
+5. **Local `npm run test:e2e` (all 18 Playwright configs) (`NOT RUN` locally)** — Executed across all 8 Ubuntu CI shards on PR #39 (`test:e2e:t18` ran locally `11/11` passed).
+6. **Local `scripts/Validate-AgencyAgentRouting.ps1 -VerifyInstalled` (`NOT RUN` locally)** — Requires `pwsh` (PowerShell 7+, absent locally); verified on Ubuntu CI `validate-planning`.
+7. **Local `ops:verify:t18` (`linux/amd64` & `linux/arm64`) (`NOT RUN` locally in Round 1)** — Local Windows lacks usable `python3` PTY; verified on Ubuntu CI `Release Verify (linux/amd64)` & `Release Verify (linux/arm64)`.
 
-1. **Live Cloudflare R2 offsite backup & readback (`NOT RUN`)** — Prerequisite: provisioned private R2 bucket, scoped R2 access keys, `restic` password file, and offsite readback drill against the real bucket.
-2. **Physically disconnected rotating USB drive rotation (`NOT RUN`)** — Prerequisite: dedicated encrypted offline USB drives and an office physical rotation/check-readback drill.
-3. **Live deployed Cloudflare Worker Cron watchdog alert delivery (`NOT RUN`)** — Prerequisite: deployed Cloudflare Worker + KV namespace + Access service token + alerting channel (SMTP/webhook) and an observed real-alert/recovery cycle (local contract test verified 4 transitions + recovery only).
-4. **Local `scripts/Validate-AgencyAgentRouting.ps1 -VerifyInstalled` (`NOT RUN` locally)** — Requires PowerShell 7.0 (`pwsh` is not installed on the local Windows host); validated on Ubuntu CI via `validate-planning`.
-5. **Local Windows `ops:verify:t18` R08–rollback phase (`PARTIAL` locally)** — Built both `linux/amd64` images, deployed all 51 migrations, passed R02/R10/R01 and Release B `app`/`worker` startup; stopped at R08 because Windows lacks a real `python3` binary for the `pty` wrapper (`exit 9009`). Verified in full on Ubuntu CI for both `linux/amd64` and `linux/arm64`.
-6. **`T19-TC-04` live HTTP login against a booted `RESTORE_MODE` Next.js server (`NOT RUN`)** — Tests decrypt escrowed `BETTER_AUTH_SECRET`, execute real `symmetricDecrypt` + `createOTP().verify()` TOTP + recovery codes against the restored DB, and assert `credentialVersion === 2` and `session.count() === 0`; booting a full Next.js HTTP server pointed at the restored DB for an interactive login round-trip is deferred as a documented scope limit.
-7. **Production-volume RPO/RTO measurement (`NOT RUN`)** — Local drill measured `11 s` RPO / `5 s` RTO on a minimal synthetic dataset (`2` files, `6,226` bytes); re-measure at realistic office archive volume before production cutover.
+## Temporary Resource Cleanup
 
-## Submission Status
-
-Committed submission report and proceeding to push `feature/t19-backup-restore`, open ONE draft PR against `main`, and independently verify all 15 GitHub Actions checks on the final pushed PR head. **Do not merge or start T20.**
+- Removed ONLY task-owned disposable PostgreSQL container `lawoffice-t19-verify-pg` (`docker rm -f`).
+- Verified `lawoffice-codex-t03-r14` (`Up`), `lawoffice-postgres-test`, and all pre-existing containers remain untouched.
