@@ -218,6 +218,7 @@ export interface HomePrintTasksPageDTO {
   limit: number;
   totalPages: number;
   hasMore: boolean;
+  datasetFingerprint: string;
 }
 
 export interface HomeActiveMatterDTO {

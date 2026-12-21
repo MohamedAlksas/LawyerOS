@@ -40,6 +40,7 @@ import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } fro
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { sanitizeContextualReturnTo } from '@/lib/sanitize-return-to';
+import { parseReturnMatterTarget, useQuickAddContext } from '@/components/quick-add-context';
 import {
   AccessibleDialog,
   AccessibleDialogDescription,
@@ -223,6 +224,7 @@ export function DeadlinesView({
   const router = useRouter();
   const pathname = usePathname();
   const canLeavePage = useCanLeavePage();
+  const { setPendingReturnFocus } = useQuickAddContext();
   const newDeadlineButtonRef = useRef<HTMLButtonElement>(null);
   const scopePath = lockedMatterId ? `/matters/${lockedMatterId}` : '/deadlines';
 
@@ -261,6 +263,16 @@ export function DeadlinesView({
   const [counts, setCounts] = useState<DeadlineTabCountsDTO>(
     () => initialDeadlinesMeta?.counts ?? computeFallbackDeadlineCounts(initialDeadlines)
   );
+  const prevInitialDeadlinesRef = useRef(initialDeadlines);
+  useEffect(() => {
+    if (initialDeadlines !== prevInitialDeadlinesRef.current) {
+      prevInitialDeadlinesRef.current = initialDeadlines;
+      setDeadlines(initialDeadlines);
+      setTotal(initialDeadlinesMeta?.total ?? initialDeadlines.length);
+      setTotalPages(initialDeadlinesMeta?.totalPages ?? 1);
+      setCounts(initialDeadlinesMeta?.counts ?? computeFallbackDeadlineCounts(initialDeadlines));
+    }
+  }, [initialDeadlines, initialDeadlinesMeta]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -774,7 +786,17 @@ export function DeadlinesView({
       setDraftFormError(null);
       setDraftConflictError(null);
       setDraftFieldErrors({});
-      router.replace(safeCreateReturnHref);
+      const target = parseReturnMatterTarget(safeCreateReturnHref);
+      if (target) {
+        setPendingReturnFocus({
+          matterId: target.matterId,
+          tab: target.tab,
+          outcome: 'cancelled',
+          entityKind: 'deadline',
+          timestampMs: Date.now(),
+        });
+      }
+      router.replace(safeCreateReturnHref, { scroll: false });
       return;
     }
     if (editingDeadline || staleConflictReason) {
@@ -813,6 +835,7 @@ export function DeadlinesView({
     isDraftModalDirty,
     canLeavePage,
     router,
+    setPendingReturnFocus,
     staleConflictReason,
     preservedLocalDraft,
     editableCreateDraft,
@@ -1823,8 +1846,20 @@ export function DeadlinesView({
         setCreateReturnTo(undefined);
         setRequestedMatterId(undefined);
         setMatterDraftConflictId(null);
+        const target = parseReturnMatterTarget(safeCreateReturnHref);
+        if (target) {
+          setPendingReturnFocus({
+            matterId: target.matterId,
+            tab: target.tab,
+            outcome: 'saved',
+            entityKind: 'deadline',
+            createdId: res.data.id,
+            createdTitle: res.data.title,
+            timestampMs: Date.now(),
+          });
+        }
         onDataChanged?.();
-        router.replace(safeCreateReturnHref);
+        router.replace(safeCreateReturnHref, { scroll: false });
         return;
       }
       setStatusNotice(
@@ -2488,7 +2523,9 @@ export function DeadlinesView({
     <article
       key={d.id}
       data-testid={`deadline-card-${d.id}`}
-      className={`bg-white rounded-[9px] border p-4 sm:p-5 shadow-xs space-y-3 ${
+      tabIndex={-1}
+      aria-label={`موعد قانوني: ${d.title}`}
+      className={`bg-white rounded-[9px] border p-4 sm:p-5 shadow-xs space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2 focus:ring-2 focus:ring-[#B67A21] focus:ring-offset-2 ${
         d.isOverdue
           ? 'border-[#A4262C]/60'
           : d.status === 'DRAFT'

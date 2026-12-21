@@ -3908,7 +3908,7 @@ test('D2-R2-R06a: Direct browser print invalidates stale snapshots across comple
   }
 });
 
-test('D2-R2-R01a: Month view preserves selected day through Court mode, hearing result cancel, save, Back/Forward, and reload @once', async ({
+test('D2-R2-R01a: Month view preserves selected day through Court mode, hearing result cancel, save, Escape, and reload @once', async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -4203,6 +4203,973 @@ test('D2-R2-R03a: Contextual task and deadline creation restores originating mat
     expect(savedGeneral?.matterId).toBeNull();
     if (savedGeneral) {
       await prisma.task.delete({ where: { id: savedGeneral.id } });
+    }
+
+    await page.goto('/deadlines?create=1');
+    await expectShellReady(page);
+    await page.getByRole('button', { name: 'إلغاء' }).click();
+    await expect(page).toHaveURL(/\/deadlines$/);
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+test('D2-R3-R06b: Multi-page 105-task print rejects equal-count swap and title-edit races without printing and succeeds on retry @once', async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(180_000);
+  const runId = `d2r3-r06b-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+  const prisma = getPrismaClient();
+
+  interface PrintDomSnapshot {
+    ready: string | null;
+    headerText: string;
+    items: Array<{ text: string; isDone: boolean; isOpen: boolean }>;
+  }
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const todayDate = new Date(`${cairoToday}T00:00:00.000Z`);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `R06B-${runId.toUpperCase()}`,
+        title: `قضية طباعة متعددة الصفحات ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    // HOME_TODAY_TASKS_ORDER_BY: dueTime asc, createdAt desc, id asc.
+    // All dueTime=null; strictly staggered createdAt so D2R3R06-001..100 are page 1 and 101..105 are page 2.
+    const totalTasks = 105;
+    const baseMs = Date.now() - 10_000;
+    const allMarkers = Array.from({ length: totalTasks }, (_, i) => `D2R3R06-${String(i + 1).padStart(3, '0')}`);
+
+    await prisma.task.createMany({
+      data: allMarkers.map((marker, idx) => ({
+        matterId: matter.id,
+        title: `${marker} — مهمة يومية متعددة الصفحات ${runId}`,
+        dueDate: todayDate,
+        dueTime: null,
+        priority: 'NORMAL' as const,
+        status: idx === totalTasks - 1 ? ('DONE' as const) : ('OPEN' as const),
+        completedAt: idx === totalTasks - 1 ? new Date() : null,
+        completedById: idx === totalTasks - 1 ? seed.owner.id : null,
+        createdAt: new Date(baseMs - idx * 1000),
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      })),
+    });
+
+    const task001 = await prisma.task.findFirstOrThrow({
+      where: { matterId: matter.id, title: { startsWith: 'D2R3R06-001 ' } },
+      select: { id: true, title: true },
+    });
+    const task002 = await prisma.task.findFirstOrThrow({
+      where: { matterId: matter.id, title: { startsWith: 'D2R3R06-002 ' } },
+      select: { id: true, title: true },
+    });
+    const task105 = await prisma.task.findFirstOrThrow({
+      where: { matterId: matter.id, title: { startsWith: 'D2R3R06-105 ' } },
+      select: { id: true, title: true },
+    });
+
+    await page.addInitScript(() => {
+      const w = window as unknown as {
+        __printSnapshots?: Array<{
+          ready: string | null;
+          headerText: string;
+          items: Array<{ text: string; isDone: boolean; isOpen: boolean }>;
+        }>;
+      };
+      w.__printSnapshots = [];
+      window.print = () => {
+        const root = document.getElementById('printDay');
+        const items = root
+          ? Array.from(root.querySelectorAll('ul > li')).map((li) => {
+              const text = (li.textContent ?? '').trim();
+              return {
+                text,
+                isDone: text.includes('منجزة'),
+                isOpen: text.includes('مفتوحة'),
+              };
+            })
+          : [];
+        w.__printSnapshots!.push({
+          ready: root?.getAttribute('data-print-ready') ?? null,
+          headerText: (root?.firstElementChild?.textContent ?? '').replace(/\s+/g, ' ').trim(),
+          items,
+        });
+      };
+    });
+
+    const getPrintSnapshots = () =>
+      page.evaluate(
+        () =>
+          ((window as unknown as { __printSnapshots?: PrintDomSnapshot[] }).__printSnapshots ?? []),
+      );
+
+    const printRequestUrls: string[] = [];
+    page.on('request', (req) => {
+      if (req.method() === 'GET' && req.url().includes('/api/home/print-tasks')) {
+        printRequestUrls.push(req.url());
+      }
+    });
+
+    const captureNormalizedPdf = async (fileName: string) => {
+      await page.emulateMedia({ media: 'print' });
+      try {
+        const bytes = await page.pdf({ path: testInfo.outputPath(fileName), format: 'A4', printBackground: true });
+        return normalizePdfText(extractPdfText(bytes));
+      } finally {
+        await page.emulateMedia({ media: 'screen' });
+      }
+    };
+
+    const waitTwoFrames = () =>
+      page.evaluate(
+        () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+      );
+
+    const assertAllMarkersOnce = (text: string, markers: string[]) => {
+      for (const marker of markers) {
+        const occurrences = text.split(marker).length - 1;
+        expect(occurrences, `Expected marker ${marker} exactly once`).toBe(1);
+      }
+    };
+
+    const refreshHome = async () => {
+      const resPromise = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/home') &&
+          !res.url().includes('print-tasks') &&
+          res.request().method() === 'GET' &&
+          res.status() === 200,
+      );
+      await page.getByTestId('home-refresh-button').click();
+      await resPromise;
+    };
+
+    const printDay = page.locator('#printDay');
+    const printError = page.getByTestId('home-print-error');
+    const retryPrintButton = printError.getByRole('button', { name: /إعادة المحاولة/ });
+    const progress = page.getByTestId('home-tasks-panel').getByRole('progressbar');
+
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/');
+    await expectShellReady(page);
+    await expect(progress).toHaveAttribute('aria-valuemax', '105');
+    await expect(progress).toHaveAttribute('aria-valuenow', '1');
+    await expect(page.locator('[data-testid^="home-task-row-"]')).toHaveCount(50);
+
+    // 1. Control print: 2 real GET requests (page=1&limit=100, page=2&limit=100), 105 items, sole DONE=D2R3R06-105
+    await page.getByTestId('home-print-day-button').click();
+    await expect.poll(async () => (await getPrintSnapshots()).length).toBe(1);
+    expect(printRequestUrls.some((u) => u.includes('page=1') && u.includes('limit=100'))).toBe(true);
+    expect(printRequestUrls.some((u) => u.includes('page=2') && u.includes('limit=100'))).toBe(true);
+    await expect(page.locator('[data-testid^="home-task-row-"]')).toHaveCount(50);
+
+    const snapsAfterControl = await getPrintSnapshots();
+    const controlSnap = snapsAfterControl[0];
+    expect(controlSnap.ready).toBe('complete');
+    expect(controlSnap.headerText).toContain('1 / 105');
+    expect(controlSnap.items).toHaveLength(105);
+    expect(controlSnap.items.filter((i) => i.isDone)).toHaveLength(1);
+    expect(controlSnap.items.filter((i) => i.isOpen)).toHaveLength(104);
+    const controlJoined = controlSnap.items.map((i) => i.text).join('\n');
+    assertAllMarkersOnce(controlJoined, allMarkers);
+    expect(controlSnap.items.find((i) => i.text.includes('D2R3R06-105'))?.isDone).toBe(true);
+    expect(controlSnap.items.find((i) => i.text.includes('D2R3R06-001'))?.isOpen).toBe(true);
+
+    const controlPdf = await captureNormalizedPdf('r06b-control-105.pdf');
+    expect(controlPdf).toContain('1 / 105');
+    assertAllMarkersOnce(controlPdf, allMarkers);
+
+    // 2. Race 1: Equal-count status swap (page-1 open -> DONE, page-2 DONE -> OPEN) while page=2 is held
+    let page1Finished = false;
+    let resolvePage2Held!: () => void;
+    let page2Held = new Promise<void>((resolve) => {
+      resolvePage2Held = resolve;
+    });
+    let releasePage2!: () => void;
+    let page2Gate = new Promise<void>((resolve) => {
+      releasePage2 = resolve;
+    });
+    let holdNextPage2 = true;
+
+    const onPrintResponse = (res: { url: () => string; request: () => { method: () => string }; status: () => number }) => {
+      if (
+        res.request().method() === 'GET' &&
+        res.url().includes('/api/home/print-tasks') &&
+        res.url().includes('page=1') &&
+        res.status() === 200
+      ) {
+        page1Finished = true;
+      }
+    };
+    page.on('response', onPrintResponse);
+
+    await page.route('**/api/home/print-tasks**', async (route) => {
+      const url = route.request().url();
+      if (holdNextPage2 && url.includes('page=2')) {
+        holdNextPage2 = false;
+        resolvePage2Held();
+        await page2Gate;
+      }
+      await route.continue().catch(() => undefined);
+    });
+
+    try {
+      const page2ResPromise = page.waitForResponse(
+        (res) => res.url().includes('/api/home/print-tasks') && res.url().includes('page=2'),
+      );
+      await page.getByTestId('home-print-day-button').click();
+      await page2Held;
+      expect(page1Finished).toBe(true);
+
+      await prisma.$transaction([
+        prisma.task.update({
+          where: { id: task001.id },
+          data: {
+            status: 'DONE',
+            completedAt: new Date(),
+            completedById: seed.owner.id,
+            version: { increment: 1 },
+          },
+        }),
+        prisma.task.update({
+          where: { id: task105.id },
+          data: {
+            status: 'OPEN',
+            completedAt: null,
+            completedById: null,
+            version: { increment: 1 },
+          },
+        }),
+      ]);
+
+      releasePage2();
+      await page2ResPromise;
+      await waitTwoFrames();
+
+      await expect(printError).toBeVisible();
+      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
+      expect((await getPrintSnapshots()).length).toBe(1);
+
+      // Retry after Race 1: succeeds once with D2R3R06-001 DONE and D2R3R06-105 OPEN
+      await retryPrintButton.click();
+      await expect.poll(async () => (await getPrintSnapshots()).length).toBe(2);
+
+      const retrySnap = (await getPrintSnapshots())[1];
+      expect(retrySnap.ready).toBe('complete');
+      expect(retrySnap.headerText).toContain('1 / 105');
+      expect(retrySnap.items).toHaveLength(105);
+      expect(retrySnap.items.filter((i) => i.isDone)).toHaveLength(1);
+      expect(retrySnap.items.filter((i) => i.isOpen)).toHaveLength(104);
+      assertAllMarkersOnce(retrySnap.items.map((i) => i.text).join('\n'), allMarkers);
+      expect(retrySnap.items.find((i) => i.text.includes('D2R3R06-001'))?.isDone).toBe(true);
+      expect(retrySnap.items.find((i) => i.text.includes('D2R3R06-105'))?.isOpen).toBe(true);
+
+      const retryPdf = await captureNormalizedPdf('r06b-retry-105.pdf');
+      expect(retryPdf).toContain('1 / 105');
+      assertAllMarkersOnce(retryPdf, allMarkers);
+
+      // 3. Race 2: Equal-count title edit on page-1 task while page=2 is held
+      page2Held = new Promise<void>((resolve) => {
+        resolvePage2Held = resolve;
+      });
+      page2Gate = new Promise<void>((resolve) => {
+        releasePage2 = resolve;
+      });
+      holdNextPage2 = true;
+      page1Finished = false;
+
+      const race2Page2Res = page.waitForResponse(
+        (res) => res.url().includes('/api/home/print-tasks') && res.url().includes('page=2'),
+      );
+      await page.getByTestId('home-print-day-button').click();
+      await page2Held;
+      expect(page1Finished).toBe(true);
+
+      await prisma.task.update({
+        where: { id: task002.id },
+        data: {
+          title: `D2R3R06-002-EDITED — مهمة محدثة ${runId}`,
+          version: { increment: 1 },
+        },
+      });
+
+      releasePage2();
+      await race2Page2Res;
+      await waitTwoFrames();
+
+      await expect(printError).toBeVisible();
+      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
+      expect((await getPrintSnapshots()).length).toBe(2);
+
+      await retryPrintButton.click();
+      await expect.poll(async () => (await getPrintSnapshots()).length).toBe(3);
+
+      const race2Snap = (await getPrintSnapshots())[2];
+      expect(race2Snap.ready).toBe('complete');
+      const race2Joined = race2Snap.items.map((i) => i.text).join('\n');
+      expect(race2Joined).toContain('D2R3R06-002-EDITED');
+      expect(race2Joined).not.toMatch(/D2R3R06-002(?!-EDITED)/);
+    } finally {
+      page.off('response', onPrintResponse);
+      releasePage2();
+      await page.unroute('**/api/home/print-tasks**').catch(() => undefined);
+    }
+
+    // 4. Edge case (a): Network failure on page=2 (abort, no synthetic fulfillment) -> error, no print, retry succeeds
+    let abortOnce = true;
+    await page.route('**/api/home/print-tasks**', async (route) => {
+      if (abortOnce && route.request().url().includes('page=2')) {
+        abortOnce = false;
+        await route.abort('failed');
+        return;
+      }
+      await route.continue().catch(() => undefined);
+    });
+    try {
+      await page.getByTestId('home-print-day-button').click();
+      await expect(printError).toBeVisible();
+      expect((await getPrintSnapshots()).length).toBe(3);
+      await page.unroute('**/api/home/print-tasks**');
+      await retryPrintButton.click();
+      await expect.poll(async () => (await getPrintSnapshots()).length).toBe(4);
+    } finally {
+      await page.unroute('**/api/home/print-tasks**').catch(() => undefined);
+    }
+
+    // 5. Edge case (b): Hold page=2 while adding task 106 and refreshing Home -> stale callback must NOT print
+    let resolveStaleHeld!: () => void;
+    const staleHeld = new Promise<void>((resolve) => {
+      resolveStaleHeld = resolve;
+    });
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStale = resolve;
+    });
+    let holdStalePage2 = true;
+    await page.route('**/api/home/print-tasks**', async (route) => {
+      if (holdStalePage2 && route.request().url().includes('page=2')) {
+        holdStalePage2 = false;
+        resolveStaleHeld();
+        await staleGate;
+      }
+      await route.continue().catch(() => undefined);
+    });
+    try {
+      await page.getByTestId('home-print-day-button').click();
+      await staleHeld;
+
+      await prisma.task.create({
+        data: {
+          matterId: matter.id,
+          title: `D2R3R06-106 — مهمة مضافة أثناء الطباعة ${runId}`,
+          dueDate: todayDate,
+          dueTime: null,
+          priority: 'NORMAL',
+          status: 'OPEN',
+          createdAt: new Date(baseMs - 105_000),
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        },
+      });
+      await refreshHome();
+      await expect(progress).toHaveAttribute('aria-valuemax', '106');
+
+      releaseStale();
+      await waitTwoFrames();
+
+      expect((await getPrintSnapshots()).length).toBe(4);
+      await expect(printDay).toHaveAttribute('data-print-ready', 'incomplete');
+      await page.emulateMedia({ media: 'print' });
+      try {
+        const warn = page.getByTestId('home-print-incomplete-warning');
+        await expect(warn).toBeVisible();
+        await expect(warn).toContainText('50');
+        await expect(warn).toContainText('106');
+      } finally {
+        await page.emulateMedia({ media: 'screen' });
+      }
+    } finally {
+      releaseStale();
+      await page.unroute('**/api/home/print-tasks**').catch(() => undefined);
+    }
+
+    // 6. Edge case (c): Reduced-motion print succeeds cleanly with all 106 tasks
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    try {
+      await page.getByTestId('home-print-day-button').click();
+      await expect.poll(async () => (await getPrintSnapshots()).length).toBe(5);
+      const reducedSnap = (await getPrintSnapshots())[4];
+      expect(reducedSnap.ready).toBe('complete');
+      expect(reducedSnap.headerText).toContain('1 / 106');
+      expect(reducedSnap.items).toHaveLength(106);
+      expect(reducedSnap.items.some((i) => i.text.includes('D2R3R06-106'))).toBe(true);
+    } finally {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+    }
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+test('D2-R3-R01b: Nested Court mode history restores Court view, filters, selected day, scroll, and focus on real Back and Forward @mobile', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const runId = `d2r3-r01b-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const ym = cairoToday.slice(0, 7);
+    const dayNum = Number(cairoToday.slice(8, 10));
+    const anchorDate = dayNum === 1 ? `${ym}-02` : `${ym}-01`;
+    const selectedDay = dayNum === 17 ? `${ym}-16` : `${ym}-17`;
+
+    const court1 = await prisma.court.create({
+      data: { name: `محكمة أولى تاريخ ${runId}`, createdById: seed.owner.id, updatedById: seed.owner.id },
+    });
+    const court2 = await prisma.court.create({
+      data: { name: `محكمة ثانية تاريخ ${runId}`, createdById: seed.owner.id, updatedById: seed.owner.id },
+    });
+    seed.courtIds.push(court1.id, court2.id);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `R01B-${runId.toUpperCase()}`,
+        title: `قضية تنقل وضع المحكمة ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    const proc1 = await prisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: court1.id,
+        instance: 'FIRST_INSTANCE',
+        numberText: `181-${runId}`,
+        yearLabel: '2026',
+        registerType: 'مدني كلي',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const hearing = await prisma.hearing.create({
+      data: {
+        proceedingId: proc1.id,
+        hearingDate: new Date(`${cairoToday}T00:00:00.000Z`),
+        hearingTime: '10:30',
+        status: 'SCHEDULED',
+        purpose: `مرافعة متداخلة ${runId}`,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const openTask = await prisma.task.create({
+      data: {
+        matterId: matter.id,
+        proceedingId: proc1.id,
+        title: `مهمة مفتوحة لليوم المحدد ${runId}`,
+        dueDate: new Date(`${selectedDay}T00:00:00.000Z`),
+        priority: 'NORMAL',
+        status: 'OPEN',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const doneTask = await prisma.task.create({
+      data: {
+        matterId: matter.id,
+        proceedingId: proc1.id,
+        title: `مهمة منجزة لليوم المحدد ${runId}`,
+        dueDate: new Date(`${selectedDay}T00:00:00.000Z`),
+        priority: 'NORMAL',
+        status: 'DONE',
+        completedAt: new Date(),
+        completedById: seed.owner.id,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const assertNoNestedReturnTo = (urlStr: string) => {
+      const rt = new URL(urlStr).searchParams.get('returnTo') ?? '';
+      expect(rt, `returnTo must not nest another returnTo: ${urlStr}`).not.toContain('returnTo=');
+    };
+
+    const assertFocusInContainer = async (containerSelector: string) => {
+      const state = await page.evaluate((sel) => {
+        const active = document.activeElement;
+        const container = document.querySelector(sel);
+        return {
+          tag: active?.tagName ?? 'NONE',
+          inside: Boolean(active && container && container.contains(active)),
+        };
+      }, containerSelector);
+      expect(state.tag, 'Focus must not fall back to BODY').not.toBe('BODY');
+      expect(state.inside, `Focus should be inside ${containerSelector}`).toBe(true);
+    };
+
+    await signInWithTotp(page, seed.owner);
+
+    // Cycle 1: Select day -> scroll -> Court mode -> /result -> real Back/Forward/Back -> reload -> Exit
+    await page.goto(`/agenda?view=month&anchorDate=${anchorDate}`);
+    await expectShellReady(page);
+
+    const dayCell = page.getByTestId(`agenda-month-day-${selectedDay}`);
+    const panel = page.getByTestId('agenda-selected-day-panel');
+    await expect(dayCell).toBeVisible();
+    await dayCell.click();
+    await expect(dayCell).toHaveAttribute('aria-pressed', 'true');
+    await expect(panel.getByTestId(`agenda-item-task-${openTask.id}`)).toBeVisible();
+
+    const savedScrollY = await page.evaluate(() => {
+      const btn = document.querySelector<HTMLElement>('[data-testid="agenda-court-mode-button"]');
+      const header = document.querySelector<HTMLElement>('[data-testid="app-header"]');
+      const headerBottom = header ? header.getBoundingClientRect().height : 0;
+      const btnDocTop = btn ? btn.getBoundingClientRect().top + window.scrollY : 0;
+      const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+      const maxClickableScroll = btn ? Math.max(0, btnDocTop - headerBottom - 16) : maxScroll;
+      const target = Math.floor(Math.min(260, maxScroll, maxClickableScroll));
+      window.scrollTo({ top: target, behavior: 'instant' as ScrollBehavior });
+      (window as unknown as { __r01bClickScrollY?: number }).__r01bClickScrollY = undefined;
+      btn?.addEventListener(
+        'click',
+        () => {
+          (window as unknown as { __r01bClickScrollY?: number }).__r01bClickScrollY = window.scrollY;
+        },
+        { capture: true, once: true },
+      );
+      return window.scrollY;
+    });
+    expect(savedScrollY).toBeGreaterThan(0);
+
+    await page.getByTestId('agenda-court-mode-button').click();
+    const clickScrollY = await page.evaluate(
+      () => (window as unknown as { __r01bClickScrollY?: number }).__r01bClickScrollY ?? -1,
+    );
+    expect(clickScrollY).toBe(savedScrollY);
+    const courtView = page.getByTestId('court-mode-view');
+    const courtCard = courtView.getByTestId(`court-hearing-card-${hearing.id}`);
+    await expect(courtView).toBeVisible();
+    await expect(courtCard).toBeVisible();
+    assertNoNestedReturnTo(page.url());
+
+    await courtCard.locator('a[href*="/result"]').click();
+    await expect(page).toHaveURL(new RegExp(`/hearings/${hearing.id}/result`));
+    await expect(page.getByTestId('hearing-result-cancel-link')).toBeVisible();
+
+    // Real Back (assert BEFORE any reload)
+    await page.goBack();
+    await expect(page).toHaveURL(/court=1/);
+    const backUrl = new URL(page.url());
+    expect(backUrl.searchParams.get('court')).toBe('1');
+    expect(backUrl.searchParams.get('returnTo') ?? '').toContain(`selectedDate=${selectedDay}`);
+    expect(backUrl.searchParams.get('anchorDate')).toBe(cairoToday);
+    assertNoNestedReturnTo(page.url());
+    await expect(courtView).toBeVisible();
+    await expect(courtCard).toBeVisible();
+    await expect(page.getByTestId(`agenda-month-day-${selectedDay}`)).toBeHidden();
+    await assertFocusInContainer('[data-testid="court-mode-view"]');
+
+    // Real Forward -> back to /result
+    await page.goForward();
+    await expect(page).toHaveURL(new RegExp(`/hearings/${hearing.id}/result`));
+    await expect(page.getByTestId('hearing-result-cancel-link')).toBeVisible();
+
+    // Real Back again -> Court mode visible BEFORE reload
+    await page.goBack();
+    await expect(courtView).toBeVisible();
+    await expect(courtCard).toBeVisible();
+
+    // Exit Court mode (no reload) -> original month URL, selected day, in-memory scroll, and useful focus restored
+    await page.getByTestId('court-mode-exit-button').click();
+    await expect(courtView).toBeHidden();
+    const exitUrl = new URL(page.url());
+    expect(exitUrl.searchParams.get('anchorDate')).toBe(anchorDate);
+    expect(exitUrl.searchParams.get('selectedDate')).toBe(selectedDay);
+    await expect(page.getByTestId(`agenda-month-day-${selectedDay}`)).toHaveAttribute('aria-pressed', 'true');
+    await expect(panel.getByTestId(`agenda-item-task-${openTask.id}`)).toBeVisible();
+    await expect
+      .poll(() => page.evaluate((expected) => Math.abs(window.scrollY - expected), savedScrollY))
+      .toBeLessThanOrEqual(80);
+    const exitActiveTag = await page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
+    expect(exitActiveTag, 'Focus after exiting Court mode must not fall back to BODY').not.toBe('BODY');
+
+    // Separate reload control: re-enter Court mode -> /result -> Back -> reload -> Court mode survives -> exit keeps selectedDay
+    await page.getByTestId('agenda-court-mode-button').click();
+    await expect(courtView).toBeVisible();
+    await courtCard.locator('a[href*="/result"]').click();
+    await expect(page).toHaveURL(new RegExp(`/hearings/${hearing.id}/result`));
+    await page.goBack();
+    await expect(courtView).toBeVisible();
+    await page.reload();
+    await expectShellReady(page);
+    await expect(courtView).toBeVisible();
+    await expect(courtCard).toBeVisible();
+    assertNoNestedReturnTo(page.url());
+    await page.getByTestId('court-mode-exit-button').click();
+    await expect(courtView).toBeHidden();
+    await expect(page.getByTestId(`agenda-month-day-${selectedDay}`)).toHaveAttribute('aria-pressed', 'true');
+
+    // Cycle 2: Month with types=TASK, includeCompleted=true, courtId=court1 -> Court mode -> /result -> Back/Forward/Back -> Escape
+    await page.goto(
+      `/agenda?view=month&anchorDate=${anchorDate}&types=TASK&includeCompleted=true&courtId=${court1.id}`,
+    );
+    await expectShellReady(page);
+    await page.getByTestId(`agenda-month-day-${selectedDay}`).click();
+    await expect(page.getByTestId(`agenda-month-day-${selectedDay}`)).toHaveAttribute('aria-pressed', 'true');
+    await expect(panel.getByTestId(`agenda-item-task-${doneTask.id}`)).toBeVisible();
+
+    await page.getByTestId('agenda-court-mode-button').click();
+    await expect(courtView).toBeVisible();
+    await expect(courtCard).toBeVisible(); // Eligible hearing still shown despite types=TASK
+
+    await courtCard.locator('a[href*="/result"]').click();
+    await expect(page).toHaveURL(new RegExp(`/hearings/${hearing.id}/result`));
+    await page.goBack();
+    await expect(courtView).toBeVisible();
+    await expect(courtCard).toBeVisible();
+    await page.goForward();
+    await expect(page).toHaveURL(new RegExp(`/hearings/${hearing.id}/result`));
+    await page.goBack();
+    await expect(courtView).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(courtView).toBeHidden();
+    await expect(page.getByTestId(`agenda-month-day-${selectedDay}`)).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByTestId('agenda-filter-type')).toHaveValue('TASK');
+    await expect(page.getByRole('checkbox', { name: 'إظهار العناصر المنتهية' })).toBeChecked();
+    await expect(page.getByTestId('agenda-filter-court')).toHaveValue(court1.id);
+    const escActiveTag = await page.evaluate(() => document.activeElement?.tagName ?? 'NONE');
+    expect(escActiveTag, 'Focus after Escape from Court mode must not fall back to BODY').not.toBe('BODY');
+
+    // Fallback checks
+    await page.goto('/agenda?court=1&anchorDate=invalid-date');
+    await expectShellReady(page);
+    await expect(courtView).toBeVisible();
+
+    await page.goto('/agenda?court=1');
+    await expectShellReady(page);
+    await expect(courtView).toBeVisible();
+    await page.getByTestId('court-mode-exit-button').click();
+    await expect(courtView).toBeHidden();
+    await expect(page.getByTestId('agenda-view')).toBeVisible();
+  } finally {
+    await cleanupSeed(seed);
+  }
+});
+
+test('D2-R3-R03b: Contextual task and deadline return restores visible unobstructed focus and keyboard order on mobile, tablet, and desktop @once', async ({
+  page,
+}) => {
+  test.setTimeout(150_000);
+  const runId = `d2r3-r03b-${randomUUID().slice(0, 6)}`;
+  const seed = await createSeedOwner(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    const cairoToday = getCairoTodayDateString();
+    const court = await prisma.court.create({
+      data: { name: `محكمة التركيز السياقي ${runId}`, createdById: seed.owner.id, updatedById: seed.owner.id },
+    });
+    seed.courtIds.push(court.id);
+
+    const party = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `موكل التركيز السياقي ${runId}`,
+        nameNormalized: `موكل التركيز السياقي ${runId}`,
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+        version: 1,
+      },
+    });
+    seed.partyIds.push(party.id);
+
+    const matter = await prisma.matter.create({
+      data: {
+        fileCode: `R03B-${runId.toUpperCase()}`,
+        title: `قضية التركيز السياقي ${runId}`,
+        kind: 'LITIGATION',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+        parties: {
+          create: {
+            partyId: party.id,
+            role: 'CLIENT',
+            isPrimaryContact: true,
+            createdById: seed.owner.id,
+            updatedById: seed.owner.id,
+          },
+        },
+      },
+    });
+    seed.matterIds.push(matter.id);
+
+    await prisma.proceeding.create({
+      data: {
+        matterId: matter.id,
+        courtId: court.id,
+        instance: 'FIRST_INSTANCE',
+        numberText: `303-${runId}`,
+        yearLabel: '2026',
+        registerType: 'مدني كلي',
+        status: 'ACTIVE',
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      },
+    });
+
+    const assertFocusedAndUnobstructed = async (locator: ReturnType<typeof page.locator>) => {
+      await expect(locator).toBeFocused();
+      const metrics = await page.evaluate(() => {
+        const active = document.activeElement as HTMLElement | null;
+        if (!active || active.tagName === 'BODY') {
+          return { ok: false, reason: 'activeElement is BODY or null' };
+        }
+        const rect = active.getBoundingClientRect();
+        const vh = window.innerHeight;
+        let headerBottom = 0;
+        const header = document.querySelector<HTMLElement>('[data-testid="app-header"]');
+        if (header) {
+          let node: HTMLElement | null = header;
+          let isStickyOrFixed = false;
+          while (node) {
+            const pos = window.getComputedStyle(node).position;
+            if (pos === 'fixed' || pos === 'sticky') {
+              isStickyOrFixed = true;
+              break;
+            }
+            node = node.parentElement;
+          }
+          if (isStickyOrFixed) {
+            const hr = header.getBoundingClientRect();
+            if (hr.bottom > 0 && hr.top < vh) headerBottom = Math.max(0, hr.bottom);
+          }
+        }
+        let bottomNavTop = vh;
+        const bottomNav = document.querySelector<HTMLElement>('[data-testid="mobile-bottom-nav"]');
+        if (bottomNav) {
+          const style = window.getComputedStyle(bottomNav);
+          const nr = bottomNav.getBoundingClientRect();
+          if (
+            style.display !== 'none' &&
+            style.visibility !== 'hidden' &&
+            nr.height > 0 &&
+            (style.position === 'fixed' || style.position === 'sticky')
+          ) {
+            bottomNavTop = Math.min(vh, nr.top);
+          }
+        }
+        return {
+          ok: true,
+          tag: active.tagName,
+          top: rect.top,
+          bottom: rect.bottom,
+          height: rect.height,
+          vh,
+          headerBottom,
+          bottomNavTop,
+        };
+      });
+      expect(metrics.ok, metrics.reason).toBe(true);
+      expect(metrics.height!).toBeGreaterThan(0);
+      expect(metrics.top!).toBeGreaterThanOrEqual(Math.max(0, metrics.headerBottom! - 1));
+      expect(metrics.bottom!).toBeLessThanOrEqual(Math.min(metrics.vh!, metrics.bottomNavTop! + 1));
+    };
+
+    const assertTabMovesIntoOrAfter = async (containerLocator: ReturnType<typeof page.locator>) => {
+      const containerId = await containerLocator.getAttribute('data-testid');
+      await page.keyboard.press('Tab');
+      const tabResult = await page.evaluate((tid) => {
+        const active = document.activeElement as HTMLElement | null;
+        const container = tid ? document.querySelector(`[data-testid="${tid}"]`) : null;
+        const inside = Boolean(active && container && container.contains(active));
+        const follows = Boolean(
+          active && container && (container.compareDocumentPosition(active) & Node.DOCUMENT_POSITION_FOLLOWING),
+        );
+        return {
+          tag: active?.tagName ?? 'NONE',
+          insideOrFollows: inside || follows,
+        };
+      }, containerId);
+      expect(tabResult.tag).not.toBe('BODY');
+      expect(tabResult.insideOrFollows).toBe(true);
+    };
+
+    await signInWithTotp(page, seed.owner);
+
+    // 1. Mobile 390x844 — Task save from tasksDeadlines tab
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`/matters/${matter.id}`);
+    await expectShellReady(page);
+    await page.getByTestId('matter-tab-select').selectOption('tasksDeadlines');
+    await expect(page.getByTestId('matter-tasks-deadlines-panel')).toBeVisible();
+
+    await page.getByTestId('mobile-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?.*matterId=${matter.id}`));
+
+    const mobileTaskTitle = `مهمة جوال بتركيز سياقي ${runId}`;
+    await page.getByTestId('task-title-input').fill(mobileTaskTitle);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}\\?tab=tasksDeadlines`));
+    const createdTask = await prisma.task.findFirstOrThrow({
+      where: { matterId: matter.id, title: mobileTaskTitle },
+      select: { id: true },
+    });
+    expect(await prisma.task.count({ where: { matterId: matter.id, title: mobileTaskTitle } })).toBe(1);
+
+    const taskCard = page.getByTestId(`task-card-${createdTask.id}`);
+    await expect(taskCard).toBeVisible();
+    await assertFocusedAndUnobstructed(taskCard);
+    await assertTabMovesIntoOrAfter(taskCard);
+
+    await page.goBack();
+    await expect(page).not.toHaveURL(/\/tasks\?.*create=1/);
+
+    // 2. Mobile 390x844 — Deadline DRAFT save from tasksDeadlines tab
+    await page.goto(`/matters/${matter.id}?tab=tasksDeadlines`);
+    await expectShellReady(page);
+    await expect(page.getByTestId('matter-tasks-deadlines-panel')).toBeVisible();
+
+    await page.getByTestId('mobile-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'موعد قانوني جديد' }).click();
+    await expect(page).toHaveURL(new RegExp(`/deadlines\\?.*matterId=${matter.id}`));
+
+    const mobileDraftTitle = `موعد جوال بتركيز سياقي ${runId}`;
+    await page.getByTestId('deadline-title-input').fill(mobileDraftTitle);
+    await page.getByTestId('deadline-date-input').fill(cairoToday);
+    await page.getByTestId('deadline-source-input').fill('قرار محكمة تجريبي');
+    await page.getByTestId('save-deadline-draft-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}\\?tab=tasksDeadlines`));
+
+    const createdDeadline = await prisma.deadline.findFirstOrThrow({
+      where: { matterId: matter.id, title: mobileDraftTitle, status: 'DRAFT' },
+      select: { id: true },
+    });
+    const deadlineCard = page.getByTestId(`deadline-card-${createdDeadline.id}`);
+    await expect(deadlineCard).toBeVisible();
+    await assertFocusedAndUnobstructed(deadlineCard);
+    await assertTabMovesIntoOrAfter(deadlineCard);
+
+    // 3. Mobile 390x844 — Clean cancel & validation retry & dirty cancel
+    await page.getByTestId('mobile-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?.*matterId=${matter.id}`));
+    const taskCountBeforeCancels = await prisma.task.count({ where: { matterId: matter.id } });
+    await page.getByRole('button', { name: 'إلغاء' }).click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}\\?tab=tasksDeadlines`));
+    await assertFocusedAndUnobstructed(page.getByTestId('matter-tab-select'));
+    expect(await prisma.task.count({ where: { matterId: matter.id } })).toBe(taskCountBeforeCancels);
+
+    await page.getByTestId('mobile-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await expect(page.getByTestId('task-title-input')).toBeVisible();
+    await page.getByTestId('task-submit-button').click();
+    await expect(page.locator('#task-title-error')).toBeVisible();
+    await expect(page).toHaveURL(/\/tasks\?/);
+
+    const discardedTitle = `مسودة جوال ملغاة ${runId}`;
+    await page.getByTestId('task-title-input').fill(discardedTitle);
+    const dismissDlg = page.waitForEvent('dialog').then(async (d) => {
+      await d.dismiss();
+    });
+    await page.getByRole('button', { name: 'إلغاء' }).click();
+    await dismissDlg;
+    await expect(page.getByTestId('task-title-input')).toHaveValue(discardedTitle);
+
+    const acceptDlg = page.waitForEvent('dialog').then(async (d) => {
+      await d.accept();
+    });
+    await page.getByRole('button', { name: 'إلغاء' }).click();
+    await acceptDlg;
+    await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}\\?tab=tasksDeadlines`));
+    await assertFocusedAndUnobstructed(page.getByTestId('matter-tab-select'));
+    expect(await prisma.task.count({ where: { matterId: matter.id } })).toBe(taskCountBeforeCancels);
+
+    // 4. Tablet 768x1024 — Non-default parties tab preserved
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await page.goto(`/matters/${matter.id}`);
+    await expectShellReady(page);
+    await page.getByTestId('tab-parties').click();
+    await expect(page.locator('#matter-tabpanel-parties')).toBeVisible();
+
+    await page.getByTestId('mobile-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?.*matterId=${matter.id}`));
+
+    const tabletTaskTitle = `مهمة لوحي تبويب الأطراف ${runId}`;
+    await page.getByTestId('task-title-input').fill(tabletTaskTitle);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}\\?tab=parties`));
+    await expect(page.locator('#matter-tabpanel-parties')).toBeVisible();
+    const tabletConfirm = page.getByTestId('matter-contextual-return-status');
+    await assertFocusedAndUnobstructed(tabletConfirm);
+    await assertTabMovesIntoOrAfter(tabletConfirm);
+
+    // 5. Desktop 1440x900 — overview tab preserved + reduced-motion clean cancel
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(`/matters/${matter.id}`);
+    await expectShellReady(page);
+    await expect(page.getByTestId('matter-overview-panel')).toBeVisible();
+
+    await page.getByTestId('header-quick-add-button').click();
+    await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+    await expect(page).toHaveURL(new RegExp(`/tasks\\?.*matterId=${matter.id}`));
+
+    const desktopTaskTitle = `مهمة مكتب نظرة عامة ${runId}`;
+    await page.getByTestId('task-title-input').fill(desktopTaskTitle);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}$`));
+    await expect(page.getByTestId('matter-overview-panel')).toBeVisible();
+    await assertFocusedAndUnobstructed(page.getByTestId('matter-contextual-return-status'));
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    try {
+      await page.getByTestId('header-quick-add-button').click();
+      await page.getByTestId('quick-add-sheet').getByRole('link', { name: 'مهمة' }).click();
+      await expect(page).toHaveURL(new RegExp(`/tasks\\?.*matterId=${matter.id}`));
+      await page.getByRole('button', { name: 'إلغاء' }).click();
+      await expect(page).toHaveURL(new RegExp(`/matters/${matter.id}$`));
+      await assertFocusedAndUnobstructed(page.getByTestId('tab-overview'));
+    } finally {
+      await page.emulateMedia({ reducedMotion: 'no-preference' });
+    }
+
+    // 6. Standalone controls
+    await page.goto('/tasks?create=1');
+    await expectShellReady(page);
+    const standaloneTaskTitle = `مهمة مستقلة تركيز ${runId}`;
+    await page.getByTestId('task-title-input').fill(standaloneTaskTitle);
+    await page.getByTestId('task-submit-button').click();
+    await expect(page).toHaveURL(/\/tasks$/);
+    const standalone = await prisma.task.findFirst({ where: { title: standaloneTaskTitle, createdById: seed.owner.id } });
+    expect(standalone?.matterId).toBeNull();
+    if (standalone) {
+      await prisma.task.delete({ where: { id: standalone.id } });
     }
 
     await page.goto('/deadlines?create=1');

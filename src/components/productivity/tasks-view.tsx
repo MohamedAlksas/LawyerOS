@@ -27,6 +27,7 @@ import { GuardedLink as Link, useCanLeavePage, useFormDraft, useLeaveGuard } fro
 import { LoadingIndicator, ErrorContainer, EmptyStateContainer } from '@/components/presentation-state';
 import { generateClientRequestId, isAuthFailureResponse, isAuthRecoveryCode } from '@/components/matters/matter-ui-types';
 import { sanitizeContextualReturnTo } from '@/lib/sanitize-return-to';
+import { parseReturnMatterTarget, useQuickAddContext } from '@/components/quick-add-context';
 import {
   AccessibleDialog,
   AccessibleDialogDescription,
@@ -126,6 +127,7 @@ export function TasksView({
   const router = useRouter();
   const pathname = usePathname();
   const canLeavePage = useCanLeavePage();
+  const { setPendingReturnFocus } = useQuickAddContext();
   const scopePath = lockedMatterId ? `/matters/${lockedMatterId}` : '/tasks';
   const createDraft = useFormDraft<CreateTaskInput>(`${actorId}:create-task:${lockedMatterId ?? 'all'}`, scopePath);
 
@@ -143,6 +145,16 @@ export function TasksView({
   const [counts, setCounts] = useState<TaskTabCountsDTO>(
     () => initialTasksMeta?.counts ?? computeFallbackTaskCounts(initialTasks)
   );
+  const prevInitialTasksRef = useRef(initialTasks);
+  useEffect(() => {
+    if (initialTasks !== prevInitialTasksRef.current) {
+      prevInitialTasksRef.current = initialTasks;
+      setTasks(initialTasks);
+      setTotal(initialTasksMeta?.total ?? initialTasks.length);
+      setTotalPages(initialTasksMeta?.totalPages ?? 1);
+      setCounts(initialTasksMeta?.counts ?? computeFallbackTaskCounts(initialTasks));
+    }
+  }, [initialTasks, initialTasksMeta]);
   const [isLoading, setIsLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(initialError ?? null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -345,7 +357,17 @@ export function TasksView({
       setCreateSessionExpired(false);
       setCreateError(null);
       setFieldErrors({});
-      router.replace(safeCreateReturnHref);
+      const target = parseReturnMatterTarget(safeCreateReturnHref);
+      if (target) {
+        setPendingReturnFocus({
+          matterId: target.matterId,
+          tab: target.tab,
+          outcome: 'cancelled',
+          entityKind: 'task',
+          timestampMs: Date.now(),
+        });
+      }
+      router.replace(safeCreateReturnHref, { scroll: false });
       return;
     }
     setIsCreateOpen(false);
@@ -851,8 +873,20 @@ export function TasksView({
         setRequestedMatterId(undefined);
         setMatterDraftConflictId(null);
         setDismissedUnavailableMatterBlock(false);
+        const target = parseReturnMatterTarget(safeCreateReturnHref);
+        if (target) {
+          setPendingReturnFocus({
+            matterId: target.matterId,
+            tab: target.tab,
+            outcome: 'saved',
+            entityKind: 'task',
+            createdId: res.data.id,
+            createdTitle: res.data.title,
+            timestampMs: Date.now(),
+          });
+        }
         onDataChanged?.();
-        router.replace(safeCreateReturnHref);
+        router.replace(safeCreateReturnHref, { scroll: false });
         return;
       }
       clearCreateQueryParam();
@@ -1327,7 +1361,9 @@ export function TasksView({
               <article
                 key={task.id}
                 data-testid={`task-card-${task.id}`}
-                className={`bg-white rounded-[9px] border p-4 sm:p-5 shadow-xs space-y-3 ${
+                tabIndex={-1}
+                aria-label={`مهمة: ${task.title}`}
+                className={`bg-white rounded-[9px] border p-4 sm:p-5 shadow-xs space-y-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2 focus:ring-2 focus:ring-[#B67A21] focus:ring-offset-2 ${
                   task.isOverdue
                     ? 'border-[#A4262C]/50'
                     : isOpenTask

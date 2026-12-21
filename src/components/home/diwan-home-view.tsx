@@ -16,6 +16,7 @@ import type {
 import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-date';
 import { formatEgpPiastres } from '@/lib/egp-money';
 import { LocalizedApiError, toLocalizedErrorMessage } from '@/lib/localized-error';
+import { validateAssembledPrintSnapshot } from '@/lib/home-print-consistency';
 import { resolvePinnedMattersInBatches } from '@/lib/pinned-matters-batch';
 import { CourtElevationArt } from '@/components/diwan-artwork';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
@@ -193,9 +194,11 @@ export function DiwanHomeView({
 
   // R07: Resolved pinned matters outside recent top-12 slice (actor-scoped in memory only)
   const [resolvedPinnedMap, setResolvedPinnedMap] = useState<Map<string, MatterListItemDTO>>(() => new Map());
+  const [settledPinnedIdsState, setSettledPinnedIdsState] = useState<Set<string>>(() => new Set());
   const [pinnedLoadStatus, setPinnedLoadStatus] = useState<'idle' | 'loading' | 'error'>('idle');
   const [pinnedLoadError, setPinnedLoadError] = useState<string | null>(null);
   const [pinnedRetryNonce, setPinnedRetryNonce] = useState(0);
+  const [pinnedRefreshNonce, setPinnedRefreshNonce] = useState(0);
   const pinnedSeqRef = useRef(0);
   const settledPinnedIdsRef = useRef<Set<string>>(new Set());
   const pinnedAuthBlockedRef = useRef(false);
@@ -278,6 +281,12 @@ export function DiwanHomeView({
       });
       setLiveNowMs(nextNow);
       setOverview(body.data);
+      if (!opts?.silent || Boolean(opts?.rolloverForDate)) {
+        pinnedSeqRef.current += 1;
+        settledPinnedIdsRef.current.clear();
+        setSettledPinnedIdsState((prev) => (prev.size === 0 ? prev : new Set()));
+        setPinnedRefreshNonce((n) => n + 1);
+      }
       bumpOverviewRevision();
       invalidatePrintSnapshot();
       setHealthError(false);
@@ -349,6 +358,7 @@ export function DiwanHomeView({
       pinnedSeqRef.current += 1;
       pinnedAuthBlockedRef.current = false;
       settledPinnedIdsRef.current.clear();
+      setSettledPinnedIdsState((prev) => (prev.size === 0 ? prev : new Set()));
       setResolvedPinnedMap((prev) => (prev.size === 0 ? prev : new Map()));
       setPinnedLoadError(null);
       setPinnedLoadStatus('idle');
@@ -360,20 +370,21 @@ export function DiwanHomeView({
 
   // R07: Resolve all pinned matters not present in the top-12 recent slice in bounded batches of 50
   useEffect(() => {
+    let removedSettled = false;
     for (const id of Array.from(settledPinnedIdsRef.current)) {
       if (!pinnedMatterIds.has(id)) {
         settledPinnedIdsRef.current.delete(id);
+        removedSettled = true;
       }
     }
-    const knownIds = new Set<string>();
+    const knownFreshIds = new Set<string>();
     if (overview) {
-      for (const m of overview.recentActiveMatters) knownIds.add(m.id);
+      for (const m of overview.recentActiveMatters) knownFreshIds.add(m.id);
     }
-    for (const r of recentMatters) knownIds.add(r.id);
     const missingIds =
       overview && !pinnedAuthBlockedRef.current
         ? Array.from(pinnedMatterIds).filter(
-            (id) => !knownIds.has(id) && !settledPinnedIdsRef.current.has(id)
+            (id) => !knownFreshIds.has(id) && !settledPinnedIdsRef.current.has(id)
           )
         : [];
 
@@ -382,6 +393,23 @@ export function DiwanHomeView({
     void (async () => {
       await Promise.resolve();
       if (!active || seq !== pinnedSeqRef.current) return;
+      if (removedSettled) {
+        setSettledPinnedIdsState((prev) => {
+          let changed = false;
+          for (const id of prev) {
+            if (!pinnedMatterIds.has(id)) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) return prev;
+          const next = new Set<string>();
+          for (const id of prev) {
+            if (pinnedMatterIds.has(id)) next.add(id);
+          }
+          return next;
+        });
+      }
       setResolvedPinnedMap((prev) => {
         let changed = false;
         for (const id of prev.keys()) {
@@ -416,6 +444,7 @@ export function DiwanHomeView({
         if (result.status === 'auth_error') {
           pinnedAuthBlockedRef.current = true;
           settledPinnedIdsRef.current.clear();
+          setSettledPinnedIdsState((prev) => (prev.size === 0 ? prev : new Set()));
           setResolvedPinnedMap((prev) => (prev.size === 0 ? prev : new Map()));
           setPinnedLoadStatus('idle');
           setPinnedLoadError(null);
@@ -432,18 +461,53 @@ export function DiwanHomeView({
         for (const id of missingIds) {
           settledPinnedIdsRef.current.add(id);
         }
-        setResolvedPinnedMap((prev) => {
+        setSettledPinnedIdsState((prev) => {
           let changed = false;
-          for (const item of result.items) {
-            if (!pinnedMatterIds.has(item.id)) continue;
-            const existing = prev.get(item.id);
-            if (!existing || existing.title !== item.title || existing.status !== item.status || existing.fileCode !== item.fileCode) {
+          for (const id of missingIds) {
+            if (!prev.has(id)) {
               changed = true;
               break;
             }
           }
           if (!changed) return prev;
+          const next = new Set(prev);
+          for (const id of missingIds) {
+            next.add(id);
+          }
+          return next;
+        });
+        const returnedIds = new Set(result.items.map((item) => item.id));
+        setResolvedPinnedMap((prev) => {
+          let changed = false;
+          for (const id of missingIds) {
+            if (!returnedIds.has(id) && prev.has(id)) {
+              changed = true;
+              break;
+            }
+          }
+          if (!changed) {
+            for (const item of result.items) {
+              if (!pinnedMatterIds.has(item.id)) continue;
+              const existing = prev.get(item.id);
+              if (
+                !existing ||
+                existing.title !== item.title ||
+                existing.fileCode !== item.fileCode ||
+                existing.primaryClientName !== item.primaryClientName ||
+                existing.status !== item.status ||
+                existing.kind !== item.kind ||
+                existing.archivedAt !== item.archivedAt
+              ) {
+                changed = true;
+                break;
+              }
+            }
+          }
+          if (!changed) return prev;
           const next = new Map(prev);
+          for (const id of missingIds) {
+            if (!returnedIds.has(id)) next.delete(id);
+          }
           for (const item of result.items) {
             if (pinnedMatterIds.has(item.id)) next.set(item.id, item);
           }
@@ -461,7 +525,7 @@ export function DiwanHomeView({
       active = false;
       pinnedSeqRef.current += 1;
     };
-  }, [overview, pinnedMatterIds, recentMatters, pinnedRetryNonce]);
+  }, [overview, pinnedMatterIds, pinnedRetryNonce, pinnedRefreshNonce]);
 
   // R06: Fetch ALL pages of today's tasks before triggering window.print()
   const handlePrintDay = useCallback(async () => {
@@ -516,13 +580,15 @@ export function DiwanHomeView({
     });
 
     try {
-      const assembled = new Map<string, HomeTaskItemDTO>();
+      const pages: HomePrintTasksPageDTO[] = [];
+      const seenIds = new Set<string>();
       let page = 1;
       let expectedTotal = overview.todayTasksTotal;
       let expectedCompleted: number | null = null;
-      let totalPages = 1;
+      let expectedTotalPages = 1;
+      let expectedFingerprint: string | null = null;
 
-      while (page <= totalPages && page <= 100) {
+      while (page <= expectedTotalPages && page <= 100) {
         const res = await fetch(
           `/api/home/print-tasks?date=${encodeURIComponent(targetDate)}&page=${page}&limit=100`,
           { cache: 'no-store', signal: controller.signal }
@@ -550,26 +616,38 @@ export function DiwanHomeView({
         if (pageData.cairoDate !== targetDate) {
           throw new LocalizedApiError('تغيّر تاريخ يوم العمل أثناء تجهيز الطباعة. حدّث الصفحة ثم أعد المحاولة.');
         }
+        const pageFingerprint =
+          typeof pageData.datasetFingerprint === 'string' ? pageData.datasetFingerprint.trim() : '';
+        if (!pageFingerprint) {
+          throw new LocalizedApiError('تغيّرت قائمة مهام اليوم أثناء تجهيز الطباعة. يرجى إعادة المحاولة لتحميل النسخة المحدّثة المتسقة.');
+        }
         if (page === 1) {
           expectedTotal = pageData.total;
           expectedCompleted = pageData.completedCount;
-          totalPages = pageData.totalPages;
+          expectedTotalPages = pageData.totalPages;
+          expectedFingerprint = pageFingerprint;
         } else if (
           pageData.total !== expectedTotal ||
-          pageData.completedCount !== expectedCompleted
+          pageData.completedCount !== expectedCompleted ||
+          pageData.totalPages !== expectedTotalPages ||
+          pageFingerprint !== expectedFingerprint
         ) {
-          throw new LocalizedApiError('تغيّرت قائمة مهام اليوم أثناء التحميل. يرجى إعادة المحاولة.');
+          throw new LocalizedApiError('تغيّرت قائمة مهام اليوم أثناء تجهيز الطباعة. يرجى إعادة المحاولة لتحميل النسخة المحدّثة المتسقة.');
         }
         for (const item of pageData.items) {
-          assembled.set(item.id, item);
+          if (seenIds.has(item.id)) {
+            throw new LocalizedApiError('تغيّرت قائمة مهام اليوم أثناء تجهيز الطباعة. يرجى إعادة المحاولة لتحميل النسخة المحدّثة المتسقة.');
+          }
+          seenIds.add(item.id);
         }
+        pages.push(pageData);
         if (!pageData.hasMore) break;
         page += 1;
       }
 
-      const items = Array.from(assembled.values());
-      if (items.length !== expectedTotal || expectedCompleted === null) {
-        throw new LocalizedApiError('لم تكتمل قائمة مهام اليوم المطلوبة للطباعة. أعد المحاولة.');
+      const validation = validateAssembledPrintSnapshot({ targetDate, pages });
+      if (!validation.ok) {
+        throw new LocalizedApiError(validation.message);
       }
 
       if (
@@ -584,9 +662,9 @@ export function DiwanHomeView({
         status: 'complete',
         cairoDate: targetDate,
         snapshotRevision: targetRevision,
-        items,
-        total: expectedTotal,
-        completedCount: expectedCompleted,
+        items: validation.items,
+        total: validation.total,
+        completedCount: validation.completedCount,
         error: null,
       });
       triggerPrintAfterPaint(seq, controller, targetRevision);
@@ -605,7 +683,10 @@ export function DiwanHomeView({
         items: [],
         total: overview.todayTasksTotal,
         completedCount: overview.todayTasksCompleted,
-        error: toLocalizedErrorMessage(err, 'تعذر تجهيز النسخة الكاملة لطباعة اليوم. يرجى إعادة المحاولة.'),
+        error: toLocalizedErrorMessage(
+          err,
+          'تغيّرت قائمة مهام اليوم أثناء تجهيز الطباعة. يرجى إعادة المحاولة لتحميل النسخة المحدّثة المتسقة.'
+        ),
       });
     }
   }, [overview]);
@@ -695,17 +776,6 @@ export function DiwanHomeView({
         kindLabel: matterKindLabel(m.kind),
       });
     }
-    for (const r of recentMatters) {
-      if (!byId.has(r.id)) {
-        byId.set(r.id, {
-          id: r.id,
-          title: r.title,
-          fileCode: r.fileCode,
-          clientName: r.clientName || 'غير محدد',
-          kindLabel: 'ملف قضية',
-        });
-      }
-    }
     for (const [id, m] of resolvedPinnedMap.entries()) {
       if (!byId.has(id)) {
         byId.set(id, {
@@ -717,10 +787,21 @@ export function DiwanHomeView({
         });
       }
     }
+    for (const r of recentMatters) {
+      if (!byId.has(r.id) && !settledPinnedIdsState.has(r.id)) {
+        byId.set(r.id, {
+          id: r.id,
+          title: r.title,
+          fileCode: r.fileCode,
+          clientName: r.clientName || 'غير محدد',
+          kindLabel: 'ملف قضية',
+        });
+      }
+    }
     return Array.from(pinnedMatterIds)
       .map((id) => byId.get(id))
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
-  }, [overview, pinnedMatterIds, recentMatters, resolvedPinnedMap]);
+  }, [overview, pinnedMatterIds, recentMatters, resolvedPinnedMap, settledPinnedIdsState]);
 
   const displayRecentMatters = useMemo(() => {
     if (!overview) return [];
@@ -905,6 +986,7 @@ export function DiwanHomeView({
           <span>{printTasksState.error}</span>
           <button
             type="button"
+            data-testid="home-print-retry-button"
             onClick={() => void handlePrintDay()}
             className="min-h-[44px] px-3 rounded-[8px] bg-[#A83828] text-white text-xs font-bold shrink-0"
           >

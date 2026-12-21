@@ -1,4 +1,5 @@
-import type { Prisma, TaskStatus } from '@prisma/client';
+import { createHash } from 'node:crypto';
+import { Prisma, type TaskStatus } from '@prisma/client';
 import { getPrismaClient } from '@/lib/auth';
 import {
   addCairoDays,
@@ -227,6 +228,7 @@ export function sanitizeRecentAuditRows(
 const HOME_TODAY_TASKS_LIMIT = 50;
 const HOME_PRINT_TASKS_DEFAULT_LIMIT = 100;
 const HOME_PRINT_TASKS_MAX_LIMIT = 100;
+const HOME_PRINT_MAX_SNAPSHOT_ROWS = 10_000;
 const HOME_RECENT_MATTERS_LIMIT = 12;
 const HOME_RECENT_ACTIVITY_LIMIT = 10;
 
@@ -336,31 +338,76 @@ export async function listHomePrintTasksPage(
 
   const cairoTodayUtc = parseCalendarDateToUtcDate(cairoDate)!;
   const where = buildTodayTaskVisibilityWhere(cairoTodayUtc);
-  const completedWhere = buildTodayTaskVisibilityWhere(cairoTodayUtc, ['DONE']);
 
-  const [rows, total, completedCount] = await Promise.all([
-    prisma.task.findMany({
-      where,
-      select: HOME_TASK_ITEM_SELECT,
-      orderBy: HOME_TODAY_TASKS_ORDER_BY,
-      skip: (page - 1) * limit,
-      take: limit,
-    }),
-    prisma.task.count({ where }),
-    prisma.task.count({ where: completedWhere }),
-  ]);
+  const snapshot = await prisma.$transaction(
+    async (tx) => {
+      const total = await tx.task.count({ where });
+      if (total > HOME_PRINT_MAX_SNAPSHOT_ROWS) {
+        throw new ProductivityValidationError(
+          `تجاوز عدد مهام اليوم الحد الأقصى لقطة الطباعة (${HOME_PRINT_MAX_SNAPSHOT_ROWS} مهمة). يرجى تصفية المهام قبل الطباعة.`,
+          { limit: 'تجاوز الحد الأقصى لعدد مهام لقطة الطباعة.' }
+        );
+      }
 
-  const totalPages = Math.max(1, Math.ceil(total / limit));
+      const allRows = await tx.task.findMany({
+        where,
+        select: HOME_TASK_ITEM_SELECT,
+        orderBy: HOME_TODAY_TASKS_ORDER_BY,
+        take: HOME_PRINT_MAX_SNAPSHOT_ROWS,
+      });
+
+      if (allRows.length !== total) {
+        throw new ProductivityValidationError(
+          'تعذّر التحقق من تناسق لقطة مهام اليوم أثناء تجهيز الطباعة. يرجى إعادة المحاولة.'
+        );
+      }
+
+      const completedCount = allRows.reduce(
+        (acc, row) => acc + (row.status === 'DONE' ? 1 : 0),
+        0
+      );
+
+      const hasher = createHash('sha256');
+      const header = JSON.stringify([cairoDate, allRows.length, completedCount]);
+      hasher.update(`${header.length}:${header}`);
+      for (let idx = 0; idx < allRows.length; idx += 1) {
+        const row = allRows[idx]!;
+        const tuple = JSON.stringify([
+          idx,
+          row.id,
+          row.version,
+          row.status,
+          row.title,
+          formatUtcDateToIsoDate(row.dueDate),
+          row.dueTime ?? '',
+          row.priority,
+          row.matterId ?? '',
+          row.matter?.title ?? '',
+          row.matter?.fileCode ?? '',
+        ]);
+        hasher.update(`${tuple.length}:${tuple}`);
+      }
+      const datasetFingerprint = hasher.digest('hex');
+
+      return { allRows, total, completedCount, datasetFingerprint };
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }
+  );
+
+  const totalPages = Math.max(1, Math.ceil(snapshot.total / limit));
+  const start = (page - 1) * limit;
+  const items = snapshot.allRows.slice(start, start + limit).map(mapHomeTaskItem);
 
   return {
     cairoDate,
-    items: rows.map(mapHomeTaskItem),
-    total,
-    completedCount,
+    items,
+    total: snapshot.total,
+    completedCount: snapshot.completedCount,
     page,
     limit,
     totalPages,
     hasMore: page < totalPages,
+    datasetFingerprint: snapshot.datasetFingerprint,
   };
 }
 
@@ -391,25 +438,29 @@ export async function getHomeOverview(
 
   const [
     tomorrowAgenda,
-    todayTasksRaw,
-    todayTasksTotal,
-    todayTasksCompleted,
+    todayTasksSnapshot,
     recentActiveMattersRaw,
     recentAuditRows,
   ] = await Promise.all([
     listAgenda(actor, { view: 'day', anchorDate: tomorrowDate, types: ['HEARING'] }, { now }),
-    prisma.task.findMany({
-      where: todayTasksWhere,
-      select: HOME_TASK_ITEM_SELECT,
-      orderBy: HOME_TODAY_TASKS_ORDER_BY,
-      take: HOME_TODAY_TASKS_LIMIT,
-    }),
-    prisma.task.count({
-      where: todayTasksWhere,
-    }),
-    prisma.task.count({
-      where: todayTasksCompletedWhere,
-    }),
+    prisma.$transaction(
+      async (tx) => {
+        const raw = await tx.task.findMany({
+          where: todayTasksWhere,
+          select: HOME_TASK_ITEM_SELECT,
+          orderBy: HOME_TODAY_TASKS_ORDER_BY,
+          take: HOME_TODAY_TASKS_LIMIT,
+        });
+        const total = await tx.task.count({
+          where: todayTasksWhere,
+        });
+        const completed = await tx.task.count({
+          where: todayTasksCompletedWhere,
+        });
+        return { raw, total, completed };
+      },
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead }
+    ),
     prisma.matter.findMany({
       where: {
         status: 'ACTIVE',
@@ -573,6 +624,12 @@ export async function getHomeOverview(
       documentMap.set(d.id, { matterId: d.matterId, matterTitle: d.matter.title });
     }
   }
+
+  const {
+    raw: todayTasksRaw,
+    total: todayTasksTotal,
+    completed: todayTasksCompleted,
+  } = todayTasksSnapshot;
 
   const todayTasks: HomeTaskItemDTO[] = todayTasksRaw.map(mapHomeTaskItem);
 

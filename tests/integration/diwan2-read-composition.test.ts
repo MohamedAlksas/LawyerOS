@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import crypto from 'node:crypto';
 import { getPrismaClient } from '@/lib/auth';
 import { addCairoDays, getCairoTodayDateString, parseCalendarDateToUtcDate } from '@/lib/cairo-date';
+import { validateAssembledPrintSnapshot } from '@/lib/home-print-consistency';
 import { resolvePinnedMattersInBatches } from '@/lib/pinned-matters-batch';
 import { AuthorizationError } from '@/modules/identity/types';
 import {
@@ -438,6 +439,7 @@ describeDb('Diwan 2.0 read composition integration tests (real PostgreSQL)', () 
       limit: 100,
       totalPages: 1,
       hasMore: false,
+      datasetFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
     });
 
     // Validation and authorization checks
@@ -1168,5 +1170,344 @@ describeDb('Diwan 2.0 read composition integration tests (real PostgreSQL)', () 
     if (denied.status === 'auth_error') {
       expect(denied.code).toBe('FORBIDDEN');
     }
+  });
+
+  it('D2-R3-R06b: enforces snapshot consistency fingerprint across 105 tasks and detects equal-count mutations', async () => {
+    const r06bDate = '2026-12-27';
+    const r06bNow = new Date('2026-12-27T10:00:00.000Z');
+    const r06bDateUtc = parseCalendarDateToUtcDate(r06bDate)!;
+    const baseTimeMs = new Date('2026-12-21T08:00:00.000Z').getTime();
+
+    // Seed 105 authorized tasks due on r06bDate; orderBy is dueTime ASC, createdAt DESC, id ASC.
+    // All tasks have null dueTime, so higher createdAt appears first. Place the sole DONE task at index 102 (page 2).
+    const ids: string[] = [];
+    const taskRows = Array.from({ length: 105 }, (_, i) => {
+      const id = crypto.randomUUID();
+      ids.push(id);
+      const isDone = i === 102;
+      return {
+        id,
+        title: `مهمة بصمة ${String(i + 1).padStart(3, '0')} ${ts}`,
+        matterId,
+        dueDate: r06bDateUtc,
+        dueTime: null,
+        priority: 'NORMAL' as const,
+        status: isDone ? ('DONE' as const) : ('OPEN' as const),
+        completedAt: isDone ? r06bNow : null,
+        completedById: isDone ? owner.id : null,
+        version: 1,
+        createdById: owner.id,
+        updatedById: owner.id,
+        createdAt: new Date(baseTimeMs + (105 - i) * 1000),
+      };
+    });
+    await prisma.task.createMany({ data: taskRows });
+    createdStandaloneTaskIds.push(...ids);
+
+    // 1. Initial 2-page snapshot (100 + 5)
+    const p1 = await listHomePrintTasksPage(owner, { date: r06bDate, page: 1, limit: 100 });
+    const p2 = await listHomePrintTasksPage(owner, { date: r06bDate, page: 2, limit: 100 });
+
+    expect(p1.items).toHaveLength(100);
+    expect(p2.items).toHaveLength(5);
+    expect(p1.total).toBe(105);
+    expect(p2.total).toBe(105);
+    expect(p1.completedCount).toBe(1);
+    expect(p2.completedCount).toBe(1);
+    expect(p1.totalPages).toBe(2);
+    expect(p2.totalPages).toBe(2);
+    expect(p1.hasMore).toBe(true);
+    expect(p2.hasMore).toBe(false);
+    expect(p1.datasetFingerprint).toMatch(/^[a-f0-9]{64}$/);
+    expect(p1.datasetFingerprint).toBe(p2.datasetFingerprint);
+
+    const p1Ids = new Set(p1.items.map((t) => t.id));
+    const p2Ids = new Set(p2.items.map((t) => t.id));
+    expect(p1Ids.size).toBe(100);
+    expect(p2Ids.size).toBe(5);
+    for (const id of p2Ids) {
+      expect(p1Ids.has(id)).toBe(false);
+    }
+    expect(p1.items.filter((t) => t.status === 'DONE')).toHaveLength(0);
+    expect(p2.items.filter((t) => t.status === 'DONE')).toHaveLength(1);
+
+    const assembledInitial = validateAssembledPrintSnapshot({
+      targetDate: r06bDate,
+      pages: [p1, p2],
+    });
+    expect(assembledInitial.ok).toBe(true);
+
+    const initialFingerprint = p1.datasetFingerprint;
+    const page1OpenTask = p1.items[0]!;
+    const page2DoneTask = p2.items.find((t) => t.status === 'DONE')!;
+
+    // 2. Equal-count swap in $transaction (mark page-1 open task DONE + reopen page-2 DONE task)
+    await prisma.$transaction([
+      prisma.task.update({
+        where: { id: page1OpenTask.id },
+        data: {
+          status: 'DONE',
+          completedAt: r06bNow,
+          completedById: owner.id,
+          version: { increment: 1 },
+        },
+      }),
+      prisma.task.update({
+        where: { id: page2DoneTask.id },
+        data: {
+          status: 'OPEN',
+          completedAt: null,
+          completedById: null,
+          version: { increment: 1 },
+        },
+      }),
+    ]);
+
+    const afterSwapP1 = await listHomePrintTasksPage(owner, { date: r06bDate, page: 1, limit: 100 });
+    const afterSwapP2 = await listHomePrintTasksPage(owner, { date: r06bDate, page: 2, limit: 100 });
+    expect(afterSwapP1.total).toBe(105);
+    expect(afterSwapP1.completedCount).toBe(1);
+    expect(afterSwapP1.datasetFingerprint).toBe(afterSwapP2.datasetFingerprint);
+    expect(afterSwapP1.datasetFingerprint).not.toBe(initialFingerprint);
+
+    // Mixing stale page 1 with post-swap page 2 must be rejected
+    const mixedSwap = validateAssembledPrintSnapshot({
+      targetDate: r06bDate,
+      pages: [p1, afterSwapP2],
+    });
+    expect(mixedSwap.ok).toBe(false);
+    if (!mixedSwap.ok) {
+      expect(mixedSwap.reason).toBe('metadata_mismatch');
+    }
+
+    const afterSwapFingerprint = afterSwapP1.datasetFingerprint;
+
+    // 3. Equal-count title edit on page-1 task
+    const titleEditTask = afterSwapP1.items[1]!;
+    await prisma.task.update({
+      where: { id: titleEditTask.id },
+      data: {
+        title: `${titleEditTask.title} - معدّلة`,
+        version: { increment: 1 },
+      },
+    });
+
+    const afterTitleEditP1 = await listHomePrintTasksPage(owner, {
+      date: r06bDate,
+      page: 1,
+      limit: 100,
+    });
+    expect(afterTitleEditP1.total).toBe(105);
+    expect(afterTitleEditP1.completedCount).toBe(1);
+    expect(afterTitleEditP1.datasetFingerprint).not.toBe(afterSwapFingerprint);
+    const afterTitleEditFingerprint = afterTitleEditP1.datasetFingerprint;
+
+    // 4. Equal-count row replacement (delete 1 open task + create 1 open task)
+    const deletedTaskId = afterTitleEditP1.items[2]!.id;
+    const replacementTaskId = crypto.randomUUID();
+    createdStandaloneTaskIds.push(replacementTaskId);
+
+    await prisma.$transaction([
+      prisma.task.delete({ where: { id: deletedTaskId } }),
+      prisma.task.create({
+        data: {
+          id: replacementTaskId,
+          title: `مهمة بديلة متساوية العدد ${ts}`,
+          matterId,
+          dueDate: r06bDateUtc,
+          dueTime: null,
+          priority: 'NORMAL',
+          status: 'OPEN',
+          version: 1,
+          createdById: owner.id,
+          updatedById: owner.id,
+          createdAt: new Date(baseTimeMs + 200_000),
+        },
+      }),
+    ]);
+
+    const afterReplaceP1 = await listHomePrintTasksPage(owner, {
+      date: r06bDate,
+      page: 1,
+      limit: 100,
+    });
+    expect(afterReplaceP1.total).toBe(105);
+    expect(afterReplaceP1.completedCount).toBe(1);
+    expect(afterReplaceP1.datasetFingerprint).not.toBe(afterTitleEditFingerprint);
+
+    // 5. MAINTAINER is denied
+    await expect(listHomePrintTasksPage(maintainer, { date: r06bDate })).rejects.toBeInstanceOf(
+      AuthorizationError
+    );
+  });
+
+  it('D2-R3-R07b: refreshes renamed/updated pinned matters outside recency, keeps archived, omits deleted, caps at 50, and denies MAINTAINER', async () => {
+    const token = `R07B3-${String(ts).slice(-6)}`;
+    const clientOld = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `موكل قديم ${token}`,
+        nameNormalized: `موكل قديم ${token}`,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    const clientNew = await prisma.party.create({
+      data: {
+        kind: 'PERSON',
+        name: `موكل محدث ${token}`,
+        nameNormalized: `موكل محدث ${token}`,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+    createdPartyIds.push(clientOld.id, clientNew.id);
+
+    const targetMatterId = crypto.randomUUID();
+    const archivedMatterId = crypto.randomUUID();
+    const deletedMatterId = crypto.randomUUID();
+    const baseMs = new Date('2026-04-01T00:00:00.000Z').getTime();
+
+    await prisma.matter.createMany({
+      data: [
+        {
+          id: targetMatterId,
+          fileCode: `OLD-${token}`,
+          title: `عنوان قديم ${token}`,
+          titleNormalized: `عنوان قديم ${token}`,
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          version: 1,
+          createdById: owner.id,
+          updatedById: owner.id,
+          createdAt: new Date(baseMs),
+          updatedAt: new Date(baseMs),
+        },
+        {
+          id: archivedMatterId,
+          fileCode: `ARCH-${token}`,
+          title: `ملف مؤرشف مثبت ${token}`,
+          titleNormalized: `ملف مؤرشف مثبت ${token}`,
+          kind: 'LITIGATION',
+          status: 'ARCHIVED',
+          archivedAt: new Date(baseMs + 5_000),
+          version: 1,
+          createdById: owner.id,
+          updatedById: owner.id,
+          createdAt: new Date(baseMs + 1_000),
+          updatedAt: new Date(baseMs + 5_000),
+        },
+        {
+          id: deletedMatterId,
+          fileCode: `DEL-${token}`,
+          title: `ملف محذوف ${token}`,
+          titleNormalized: `ملف محذوف ${token}`,
+          kind: 'LITIGATION',
+          status: 'ACTIVE',
+          version: 1,
+          createdById: owner.id,
+          updatedById: owner.id,
+          createdAt: new Date(baseMs + 2_000),
+          updatedAt: new Date(baseMs + 2_000),
+        },
+      ],
+    });
+    createdMatterIds.push(targetMatterId, archivedMatterId);
+
+    const oldLink = await prisma.matterParty.create({
+      data: {
+        matterId: targetMatterId,
+        partyId: clientOld.id,
+        role: 'CLIENT',
+        isPrimaryContact: true,
+        createdById: owner.id,
+        updatedById: owner.id,
+      },
+    });
+
+    // Rename targetMatter and replace its primary client BEFORE pushing it out of recentActiveMatters
+    await prisma.$transaction([
+      prisma.matter.update({
+        where: { id: targetMatterId },
+        data: {
+          title: `عنوان محدّث ${token}`,
+          titleNormalized: `عنوان محدث ${token}`,
+          fileCode: `NEW-${token}`,
+          version: { increment: 1 },
+          updatedAt: new Date(baseMs + 10_000),
+        },
+      }),
+      prisma.matterParty.update({
+        where: { id: oldLink.id },
+        data: { isPrimaryContact: false },
+      }),
+      prisma.matterParty.create({
+        data: {
+          matterId: targetMatterId,
+          partyId: clientNew.id,
+          role: 'CLIENT',
+          isPrimaryContact: true,
+          createdById: owner.id,
+          updatedById: owner.id,
+        },
+      }),
+    ]);
+
+    // Delete the deletedMatterId row cleanly
+    await prisma.matter.delete({ where: { id: deletedMatterId } });
+
+    // Add +15 newer active matters so targetMatter is outside recentActiveMatters (limit 12)
+    const newerBaseMs = new Date('2026-12-28T12:00:00.000Z').getTime();
+    const newerIds: string[] = [];
+    const newerRows = Array.from({ length: 15 }, (_, i) => {
+      const id = crypto.randomUUID();
+      newerIds.push(id);
+      return {
+        id,
+        fileCode: `NEWER-${token}-${String(i + 1).padStart(2, '0')}`,
+        title: `ملف حديث دفع ${i + 1} ${token}`,
+        titleNormalized: `ملف حديث دفع ${i + 1} ${token}`,
+        kind: 'LITIGATION' as const,
+        status: 'ACTIVE' as const,
+        version: 1,
+        createdById: owner.id,
+        updatedById: owner.id,
+        createdAt: new Date(newerBaseMs + i * 60_000),
+        updatedAt: new Date(newerBaseMs + i * 60_000),
+      };
+    });
+    await prisma.matter.createMany({ data: newerRows });
+    createdMatterIds.push(...newerIds);
+
+    // Ensure Prisma @updatedAt didn't bump targetMatter past the 15 newer active matters
+    await prisma.$executeRaw`UPDATE "matter" SET "updatedAt" = ${new Date(baseMs + 10_000)} WHERE id = ${targetMatterId}`;
+
+    const home = await getHomeOverview(owner, { now: fixedNow });
+    expect(home.recentActiveMatters.some((m) => m.id === targetMatterId)).toBe(false);
+
+    const resolved = await listMattersByIds(owner, [
+      targetMatterId,
+      archivedMatterId,
+      deletedMatterId,
+    ]);
+    expect(resolved.map((m) => m.id)).toEqual([targetMatterId, archivedMatterId]);
+    expect(resolved[0]?.title).toBe(`عنوان محدّث ${token}`);
+    expect(resolved[0]?.fileCode).toBe(`NEW-${token}`);
+    expect(resolved[0]?.primaryClientName).toBe(`موكل محدث ${token}`);
+    expect(resolved[1]?.status).toBe('ARCHIVED');
+    expect(resolved[1]?.archivedAt).toBeTruthy();
+
+    // Preserves <=50 cap
+    const capCheck = await listMattersByIds(owner, [
+      ...Array.from({ length: 50 }, (_, i) => (i < newerIds.length ? newerIds[i]! : crypto.randomUUID())),
+      targetMatterId,
+    ]);
+    expect(capCheck.length).toBeLessThanOrEqual(50);
+    expect(capCheck.some((m) => m.id === targetMatterId)).toBe(false);
+
+    // Denies MAINTAINER
+    await expect(listMattersByIds(maintainer, [targetMatterId])).rejects.toBeInstanceOf(
+      AuthorizationError
+    );
   });
 });

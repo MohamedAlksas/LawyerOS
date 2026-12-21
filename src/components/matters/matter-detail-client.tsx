@@ -5,7 +5,12 @@ import { formatEgpPiastres } from '@/lib/egp-money';
 import { formatCairoDateArabic, formatCairoInstantArabic } from '@/lib/cairo-date';
 import { useDiwanPreferences } from '@/components/diwan-preferences';
 import { useSlidingIndicator } from '@/components/diwan-motion';
-import { useRegisterQuickAddMatter } from '@/components/quick-add-context';
+import { useAppShellViewLocked } from '@/components/app-shell';
+import {
+  type ContextualReturnFocusIntent,
+  useQuickAddContext,
+  useRegisterQuickAddMatter,
+} from '@/components/quick-add-context';
 import {
   IconBack,
   IconBox,
@@ -176,6 +181,8 @@ export function MatterDetailClient({
 }: MatterDetailClientProps) {
   const router = useRouter();
   const canLeavePage = useCanLeavePage();
+  const viewLocked = useAppShellViewLocked();
+  const { consumePendingReturnFocus } = useQuickAddContext();
   const { privacyMode, maskMoneyDisplay, pinnedMatterIds, togglePinMatter, recordRecentMatter, showToast } =
     useDiwanPreferences();
   const [matter, setMatter] = useState<MatterDTO>(initialMatter);
@@ -273,6 +280,16 @@ export function MatterDetailClient({
     };
   }, [initialFinanceSummary, matter.id, matter.fileCode, matter.title, matter.status]);
   const tabRefs = useRef<Partial<Record<MatterDetailTabId, HTMLButtonElement | null>>>({});
+  const mobileTabSelectRef = useRef<HTMLSelectElement | null>(null);
+  const [contextualReturnNotice, setContextualReturnNotice] = useState<{
+    message: string;
+    entityKind: 'task' | 'deadline';
+    createdId?: string;
+  } | null>(null);
+  const contextualReturnNoticeRef = useRef<HTMLDivElement | null>(null);
+  const activeReturnFocusRef = useRef<ContextualReturnFocusIntent | null>(null);
+  const returnFocusUserInteractedRef = useRef(false);
+  const returnFocusNoticeQueuedRef = useRef(false);
 
   // Party Linking Modal / Form State (C11 guarded async lifecycle)
   const [showAddPartyModal, setShowAddPartyModal] = useState(false);
@@ -624,6 +641,182 @@ export function MatterDetailClient({
     },
     [activeTab, canReadFinance, matter.id, openRecordResultFlow, openScheduleHearingFlow, router]
   );
+
+  // R03b: Restore focus & unobstructed scroll after returning from contextual task/deadline create/cancel
+  useEffect(() => {
+    if (viewLocked || typeof window === 'undefined') return;
+
+    if (!activeReturnFocusRef.current) {
+      const consumed = consumePendingReturnFocus(matter.id);
+      if (consumed) {
+        activeReturnFocusRef.current = consumed;
+        returnFocusUserInteractedRef.current = false;
+        returnFocusNoticeQueuedRef.current = false;
+      }
+    }
+
+    const intent = activeReturnFocusRef.current;
+    if (!intent) return;
+
+    const currentUrlTab = new URLSearchParams(window.location.search).get('tab');
+    const expectedTab = resolveInitialMatterTab(
+      currentUrlTab ?? intent.tab,
+      canReadFinance
+    );
+    if (currentUrlTab && activeTab !== expectedTab) {
+      return;
+    }
+
+    let cancelled = false;
+    let raf1 = 0;
+    let raf2 = 0;
+    let chosenTarget: HTMLElement | null = null;
+
+    const abortForUserInteraction = () => {
+      returnFocusUserInteractedRef.current = true;
+      activeReturnFocusRef.current = null;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+    };
+
+    const onPointerDown = () => abortForUserInteraction();
+    const onKeyDown = () => abortForUserInteraction();
+    const onFocusIn = (e: FocusEvent) => {
+      const t = e.target;
+      if (t instanceof HTMLElement && t !== document.body && t !== chosenTarget) {
+        abortForUserInteraction();
+      }
+    };
+
+    const focusAndScrollUnobstructed = (target: HTMLElement) => {
+      target.focus({ preventScroll: true });
+      let topSafe = 12;
+      const headerEl = document.querySelector<HTMLElement>('[data-testid="app-header"]');
+      if (headerEl) {
+        const headerPos = getComputedStyle(headerEl).position;
+        const parentEl = headerEl.parentElement;
+        const parentPos = parentEl ? getComputedStyle(parentEl).position : '';
+        const stickyWrapper =
+          headerPos === 'sticky' || headerPos === 'fixed'
+            ? headerEl
+            : parentEl && (parentPos === 'sticky' || parentPos === 'fixed')
+              ? parentEl
+              : null;
+        if (stickyWrapper) {
+          const headerRect = stickyWrapper.getBoundingClientRect();
+          if (headerRect.bottom > 0) {
+            topSafe = Math.max(topSafe, headerRect.bottom + 12);
+          }
+        }
+      }
+      let bottomSafe = window.innerHeight - 12;
+      const bottomNav = document.querySelector<HTMLElement>('[data-testid="mobile-bottom-nav"]');
+      if (bottomNav) {
+        const navStyle = getComputedStyle(bottomNav);
+        const navPos = navStyle.position;
+        if (
+          navStyle.display !== 'none' &&
+          navStyle.visibility !== 'hidden' &&
+          (navPos === 'fixed' || navPos === 'sticky')
+        ) {
+          const navRect = bottomNav.getBoundingClientRect();
+          if (navRect.height > 0 && navRect.top > 0 && navRect.top < window.innerHeight) {
+            bottomSafe = Math.min(bottomSafe, navRect.top - 12);
+          }
+        }
+      }
+      const rect = target.getBoundingClientRect();
+      let deltaY = 0;
+      if (rect.top < topSafe) {
+        deltaY = rect.top - topSafe;
+      } else if (rect.bottom > bottomSafe) {
+        deltaY = Math.min(rect.bottom - bottomSafe, rect.top - topSafe);
+      }
+      if (Math.abs(deltaY) > 1) {
+        window.scrollBy({ top: deltaY, behavior: 'auto' });
+      }
+    };
+
+    const scheduleFocus = (target: HTMLElement) => {
+      chosenTarget = target;
+      window.addEventListener('pointerdown', onPointerDown, true);
+      window.addEventListener('keydown', onKeyDown, true);
+      window.addEventListener('focusin', onFocusIn, true);
+      raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          if (cancelled || returnFocusUserInteractedRef.current) return;
+          activeReturnFocusRef.current = null;
+          window.removeEventListener('pointerdown', onPointerDown, true);
+          window.removeEventListener('keydown', onKeyDown, true);
+          window.removeEventListener('focusin', onFocusIn, true);
+          focusAndScrollUnobstructed(target);
+        });
+      });
+    };
+
+    if (intent.outcome === 'saved') {
+      if (intent.createdId && activeTab === 'tasksDeadlines') {
+        const cardTestId = `${intent.entityKind === 'task' ? 'task-card' : 'deadline-card'}-${intent.createdId}`;
+        const cardEl = Array.from(document.querySelectorAll<HTMLElement>('[data-testid]')).find(
+          (el) => el.getAttribute('data-testid') === cardTestId && el.offsetParent !== null
+        );
+        if (cardEl) {
+          scheduleFocus(cardEl);
+          return () => {
+            cancelled = true;
+            window.cancelAnimationFrame(raf1);
+            window.cancelAnimationFrame(raf2);
+            window.removeEventListener('pointerdown', onPointerDown, true);
+            window.removeEventListener('keydown', onKeyDown, true);
+            window.removeEventListener('focusin', onFocusIn, true);
+          };
+        }
+      }
+
+      if (contextualReturnNotice && contextualReturnNoticeRef.current) {
+        scheduleFocus(contextualReturnNoticeRef.current);
+      } else if (!returnFocusNoticeQueuedRef.current) {
+        returnFocusNoticeQueuedRef.current = true;
+        setContextualReturnNotice({
+          entityKind: intent.entityKind,
+          createdId: intent.createdId,
+          message:
+            intent.entityKind === 'task'
+              ? 'تم حفظ المهمة الجديدة وربطها بهذا الملف.'
+              : 'تم حفظ مسودة الموعد القانوني وربطها بهذا الملف (تحتاج مراجعة واعتماداً).',
+        });
+      }
+    } else {
+      const mobileSelect = mobileTabSelectRef.current;
+      const target =
+        mobileSelect && mobileSelect.offsetParent !== null
+          ? mobileSelect
+          : (tabRefs.current[activeTab] ?? null);
+      if (target) {
+        scheduleFocus(target);
+      } else {
+        activeReturnFocusRef.current = null;
+      }
+    }
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(raf1);
+      window.cancelAnimationFrame(raf2);
+      window.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('focusin', onFocusIn, true);
+    };
+  }, [
+    viewLocked,
+    activeTab,
+    matter.id,
+    canReadFinance,
+    contextualReturnNotice,
+    consumePendingReturnFocus,
+    initialTasks,
+    initialDeadlines,
+  ]);
 
   const clients = parties.filter((p) => p.role === 'CLIENT');
   const opponents = parties.filter((p) => p.role === 'OPPONENT');
@@ -2356,6 +2549,7 @@ export function MatterDetailClient({
           <label className="flex items-center gap-2.5 text-[0.9rem] font-semibold text-[#162E2A]">
             <span className="shrink-0">أقسام الملف</span>
             <select
+              ref={mobileTabSelectRef}
               aria-label="أقسام ملف القضية"
               data-testid="matter-tab-select"
               value={activeTab}
@@ -2443,6 +2637,26 @@ export function MatterDetailClient({
           </div>
         </div>
       </div>
+
+      {contextualReturnNotice && (
+        <div
+          ref={contextualReturnNoticeRef}
+          role="status"
+          data-testid="matter-contextual-return-status"
+          tabIndex={-1}
+          className="rounded-[12px] border border-[#15594B]/30 bg-[#EDF5F1] text-[#145C4A] px-4 py-2.5 text-sm font-semibold flex items-center justify-between gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#B67A21] focus-visible:ring-offset-2 focus:ring-2 focus:ring-[#B67A21] focus:ring-offset-2"
+        >
+          <span>{contextualReturnNotice.message}</span>
+          <button
+            type="button"
+            onClick={() => setContextualReturnNotice(null)}
+            aria-label="إغلاق الإشعار"
+            className="min-h-[44px] min-w-[44px] px-3 rounded-[8px] hover:bg-[#D5EBDF] text-xs font-bold shrink-0"
+          >
+            إغلاق
+          </button>
+        </div>
+      )}
 
       {/* Tab 0: Overview (Diwan 2.0 Default 2-column Layout) */}
       {activeTab === 'overview' && (() => {

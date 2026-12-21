@@ -826,3 +826,462 @@ test('D2-R2-R07a: 51 pinned matters paginate completely ([20, 20, 11]), handle b
     await cleanupFilterSeed(seed);
   }
 });
+
+test('D2-R3-R07b: Home refresh revalidates older pinned matter metadata outside the recent 12-row slice and guards races and failures', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const runId = `d2r3-r07b-${randomUUID().slice(0, 6)}`;
+  const { seed, matter: seedMatter1, otherMatter: seedMatter2 } = await seedLongFilterData(runId);
+  const prisma = getPrismaClient();
+
+  try {
+    // seedLongFilterData creates 2 active matters; add 49 more => 51 active matters (20 + 20 + 11)
+    // Set both createdAt and updatedAt deterministically so ordering is identical on /matters and Home.
+    const extraCount = 49;
+    const baseTime = Date.now() - 60_000;
+    await prisma.$transaction([
+      prisma.matter.update({
+        where: { id: seedMatter1.id },
+        data: { createdAt: new Date(baseTime + 20_000), updatedAt: new Date(baseTime + 20_000) },
+      }),
+      prisma.matter.update({
+        where: { id: seedMatter2.id },
+        data: { createdAt: new Date(baseTime + 10_000), updatedAt: new Date(baseTime + 10_000) },
+      }),
+    ]);
+    await prisma.matter.createMany({
+      data: Array.from({ length: extraCount }, (_, idx) => {
+        const i = idx + 1;
+        const ts = new Date(baseTime - i * 1000);
+        return {
+          fileCode: `R07B-${runId}-${String(i).padStart(2, '0')}`,
+          title: `ملف مثبت قديم ${String(i).padStart(2, '0')} ${runId}`,
+          kind: 'LITIGATION' as const,
+          status: 'ACTIVE' as const,
+          createdAt: ts,
+          updatedAt: ts,
+          createdById: seed.owner.id,
+          updatedById: seed.owner.id,
+        };
+      }),
+    });
+    const createdExtras = await prisma.matter.findMany({
+      where: { fileCode: { startsWith: `R07B-${runId}-` } },
+      select: { id: true, title: true },
+    });
+    seed.matterIds.push(...createdExtras.map((m) => m.id));
+
+    const waitForMattersPost = async (action: () => Promise<void>) => {
+      const responsePromise = page.waitForResponse(
+        (res) =>
+          res.request().method() === 'POST' &&
+          new URL(res.url()).pathname === '/matters' &&
+          res.status() === 200,
+      );
+      await action();
+      await responsePromise;
+    };
+
+    await signInWithTotp(page, seed.owner);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/matters');
+    await expectShellReady(page);
+
+    // Pin all 51 matters across 3 pages WITHOUT opening any matter details
+    const pinnedIds: string[] = [];
+    for (let pageIdx = 0; pageIdx < 3; pageIdx += 1) {
+      const visiblePinButtons = page.locator('table tbody button[data-testid^="matter-pin-"]');
+      await expect(visiblePinButtons.first()).toBeVisible();
+      const btnCount = await visiblePinButtons.count();
+      const targetOnPage = Math.min(btnCount, 51 - pinnedIds.length);
+      for (let i = 0; i < targetOnPage; i += 1) {
+        const btn = visiblePinButtons.nth(i);
+        const testId = await btn.getAttribute('data-testid');
+        const id = testId!.replace('matter-pin-', '');
+        await btn.click();
+        await expect(btn).toHaveAttribute('aria-pressed', 'true');
+        pinnedIds.push(id);
+      }
+      if (pinnedIds.length < 51) {
+        await waitForMattersPost(() => page.getByTestId('next-page-button').click());
+      }
+    }
+    expect(pinnedIds).toHaveLength(51);
+    expect(new Set(pinnedIds).size).toBe(51);
+
+    const targetId = pinnedIds[50];
+    const archiveTargetId = pinnedIds[49];
+    const deleteTargetId = pinnedIds[48];
+    const targetInitial = await prisma.matter.findUniqueOrThrow({
+      where: { id: targetId },
+      select: { title: true, fileCode: true },
+    });
+
+    // Track POST / Server Action bodies to verify bounded batches (<= 50 IDs, no 1-per-row loop)
+    const homeActionBatches: Array<{ idCount: number; postData: string }> = [];
+    page.on('request', (req) => {
+      if (
+        req.method() === 'POST' &&
+        new URL(req.url()).pathname === '/' &&
+        Boolean(req.headers()['next-action'])
+      ) {
+        const postData = req.postData() ?? '';
+        const idCount = pinnedIds.filter((id) => postData.includes(id)).length;
+        if (idCount > 0) {
+          homeActionBatches.push({ idCount, postData });
+        }
+      }
+    });
+
+    // Navigate to Home via SPA <Link> and open Pinned tab
+    await page.getByTestId('desktop-nav').getByTestId('nav-link-home').click();
+    await expect(page).toHaveURL(/\/$/);
+    const homePinnedTab = page.getByTestId('home-matters-tab-pinned');
+    await homePinnedTab.click();
+    await expect(homePinnedTab).toContainText('(51)');
+    const pinnedRows = page.locator('[data-testid^="home-pinned-matter-"]');
+    await expect(pinnedRows).toHaveCount(51);
+
+    const getRenderedPinnedOrder = () =>
+      pinnedRows.evaluateAll((els) =>
+        els.map((el) => (el.getAttribute('data-testid') ?? '').replace('home-pinned-matter-', '')),
+      );
+    const initialOrder = await getRenderedPinnedOrder();
+    expect(initialOrder).toHaveLength(51);
+    await expect(page.getByTestId(`home-pinned-matter-${targetId}`)).toContainText(targetInitial.title);
+
+    // Every initial batch POST carries <= 50 pinned IDs, and targetId MUST have been fetched in initial batch
+    for (const batch of homeActionBatches) {
+      expect(batch.idCount).toBeLessThanOrEqual(50);
+    }
+    expect(
+      homeActionBatches.some((batch) => batch.postData.includes(targetId)),
+      `Expected oldest pinned matter ${targetId} to be fetched in initial Home pinned batch (outside top-12 recent)`,
+    ).toBe(true);
+
+    // Update targetId metadata AND insert 15 newer active matters so targetId is strictly outside top-12 recent
+    const correctedTitle = `CORRECTED-51-${runId}`;
+    await prisma.matter.update({
+      where: { id: targetId },
+      data: {
+        title: correctedTitle,
+        updatedAt: new Date(baseTime - 90_000),
+      },
+    });
+    const newerTime = Date.now() + 60_000;
+    await prisma.matter.createMany({
+      data: Array.from({ length: 15 }, (_, idx) => ({
+        fileCode: `R07B-NEW-${runId}-${String(idx + 1).padStart(2, '0')}`,
+        title: `ملف أحدث ${String(idx + 1).padStart(2, '0')} ${runId}`,
+        kind: 'LITIGATION' as const,
+        status: 'ACTIVE' as const,
+        updatedAt: new Date(newerTime + idx * 1000),
+        createdById: seed.owner.id,
+        updatedById: seed.owner.id,
+      })),
+    });
+    const newerCreated = await prisma.matter.findMany({
+      where: { fileCode: { startsWith: `R07B-NEW-${runId}-` } },
+      select: { id: true },
+    });
+    seed.matterIds.push(...newerCreated.map((m) => m.id));
+
+    const batchCountBeforeRefresh = homeActionBatches.length;
+    let lastRecentIds: string[] = [];
+    const onHomeResponse = async (res: { url: () => string; request: () => { method: () => string }; status: () => number; json: () => Promise<unknown> }) => {
+      if (
+        res.request().method() === 'GET' &&
+        res.url().includes('/api/home') &&
+        !res.url().includes('print-tasks') &&
+        res.status() === 200
+      ) {
+        const body = (await res.json().catch(() => null)) as {
+          success?: boolean;
+          data?: { recentActiveMatters?: Array<{ id: string }> };
+        } | null;
+        if (body?.success && Array.isArray(body.data?.recentActiveMatters)) {
+          lastRecentIds = body.data.recentActiveMatters.map((m) => m.id);
+        }
+      }
+    };
+    page.on('response', onHomeResponse);
+
+    const refreshHome = async () => {
+      const resPromise = page.waitForResponse(
+        (res) =>
+          res.url().includes('/api/home') &&
+          !res.url().includes('print-tasks') &&
+          res.request().method() === 'GET' &&
+          res.status() === 200,
+      );
+      await page.getByTestId('home-refresh-button').click();
+      await resPromise;
+    };
+
+    try {
+      await refreshHome();
+      await expect.poll(() => lastRecentIds.length).toBe(12);
+      expect(lastRecentIds).not.toContain(targetId);
+
+      // Revalidation must show corrected title without reload, route change, or unpin/re-pin
+      const targetRow = page.getByTestId(`home-pinned-matter-${targetId}`);
+      await expect(targetRow).toContainText(correctedTitle);
+      await expect(targetRow).not.toContainText(targetInitial.title);
+      await expect(pinnedRows).toHaveCount(51);
+      expect(await getRenderedPinnedOrder()).toEqual(initialOrder);
+      const dbReadback = await prisma.matter.findUniqueOrThrow({ where: { id: targetId }, select: { title: true } });
+      expect(dbReadback.title).toBe(correctedTitle);
+
+      const refreshBatches = homeActionBatches.slice(batchCountBeforeRefresh);
+      expect(refreshBatches.length).toBeGreaterThan(0);
+      expect(refreshBatches.length).toBeLessThan(10); // No 1-request-per-row loop
+      for (const batch of refreshBatches) {
+        expect(batch.idCount).toBeLessThanOrEqual(50);
+      }
+    } finally {
+      page.off('response', onHomeResponse);
+    }
+
+    const waitTwoFrames = () =>
+      page.evaluate(
+        () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))),
+      );
+
+    const waitBounded = async (promise: Promise<void>, label: string, timeoutMs = 15_000) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([
+          promise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`Timed out after ${timeoutMs}ms waiting for ${label}`)), timeoutMs);
+          }),
+        ]);
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    };
+
+    // Delayed-response race 1: Fetch REAL stale batch (STALE-51) from server, hold forwarding while Refresh B
+    // runs /api/home (invalidating Refresh A via pinnedSeqRef), then forward the real STALE-51 response.
+    // Proves STALE-51 is never rendered (even transiently) and Refresh B settles on FRESH-51.
+    const staleTitle = `STALE-51-${runId}`;
+    const freshTitle = `FRESH-51-${runId}`;
+    await prisma.matter.update({ where: { id: targetId }, data: { title: staleTitle } });
+
+    let capturedStaleBody = '';
+    let resolveStaleCaptured!: () => void;
+    const staleCaptured = new Promise<void>((resolve) => {
+      resolveStaleCaptured = resolve;
+    });
+    let releaseStale!: () => void;
+    const staleGate = new Promise<void>((resolve) => {
+      releaseStale = resolve;
+    });
+    let heldStaleOnce = false;
+    await page.route('**/', async (route) => {
+      const req = route.request();
+      const postData = req.postData() ?? '';
+      if (
+        !heldStaleOnce &&
+        req.method() === 'POST' &&
+        new URL(req.url()).pathname === '/' &&
+        Boolean(req.headers()['next-action']) &&
+        postData.includes(targetId)
+      ) {
+        heldStaleOnce = true;
+        const realStaleRes = await route.fetch();
+        capturedStaleBody = await realStaleRes.text();
+        resolveStaleCaptured();
+        await staleGate;
+        await route.fulfill({ response: realStaleRes }).catch(() => undefined);
+        return;
+      }
+      await route.continue().catch(() => undefined);
+    });
+    try {
+      await refreshHome();
+      await waitBounded(staleCaptured, 'captured real STALE-51 pinned batch response');
+      expect(capturedStaleBody).toContain(staleTitle);
+
+      await prisma.matter.update({ where: { id: targetId }, data: { title: freshTitle } });
+      await page.evaluate((tid) => {
+        const w = window as unknown as { __r07bObservedTexts?: string[]; __r07bObserver?: MutationObserver };
+        const el = document.querySelector(`[data-testid="home-pinned-matter-${tid}"]`);
+        w.__r07bObservedTexts = el ? [el.textContent ?? ''] : [];
+        w.__r07bObserver?.disconnect();
+        const obs = new MutationObserver(() => {
+          const cur = document.querySelector(`[data-testid="home-pinned-matter-${tid}"]`);
+          if (cur) w.__r07bObservedTexts!.push(cur.textContent ?? '');
+        });
+        obs.observe(document.getElementById('home-matters-tabpanel') ?? document.body, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+        w.__r07bObserver = obs;
+      }, targetId);
+
+      // Refresh B finishes /api/home (incrementing pinnedRefreshNonce & cancelling Refresh A's sequence)
+      // before the held real STALE-51 response is forwarded.
+      await refreshHome();
+      releaseStale();
+
+      const targetRow = page.getByTestId(`home-pinned-matter-${targetId}`);
+      await expect(targetRow).toContainText(freshTitle);
+      await waitTwoFrames();
+
+      const observedTexts = await page.evaluate(() => {
+        const w = window as unknown as { __r07bObservedTexts?: string[]; __r07bObserver?: MutationObserver };
+        w.__r07bObserver?.disconnect();
+        return w.__r07bObservedTexts ?? [];
+      });
+      expect(observedTexts.length).toBeGreaterThan(0);
+      expect(observedTexts.every((t) => !t.includes(staleTitle))).toBe(true);
+      await expect(targetRow).toContainText(freshTitle);
+      await expect(targetRow).not.toContainText(staleTitle);
+    } finally {
+      releaseStale();
+      await page.unroute('**/').catch(() => undefined);
+    }
+
+    // Failed batch + retry -> home-pinned-error visible, retry recovers all 51 with FRESH-51
+    let failOnce = true;
+    await page.route('**/', async (route) => {
+      const req = route.request();
+      const postData = req.postData() ?? '';
+      if (
+        failOnce &&
+        req.method() === 'POST' &&
+        new URL(req.url()).pathname === '/' &&
+        Boolean(req.headers()['next-action']) &&
+        postData.includes(targetId)
+      ) {
+        failOnce = false;
+        await route.abort('failed');
+        return;
+      }
+      await route.continue().catch(() => undefined);
+    });
+    try {
+      await refreshHome();
+      const errorBox = page.getByTestId('home-pinned-error');
+      await expect(errorBox).toBeVisible();
+      await page.unroute('**/');
+      await page.getByTestId('home-pinned-retry-button').click();
+      await expect(errorBox).toBeHidden();
+      await expect(pinnedRows).toHaveCount(51);
+      await expect(page.getByTestId(`home-pinned-matter-${targetId}`)).toContainText(freshTitle);
+    } finally {
+      await page.unroute('**/').catch(() => undefined);
+    }
+
+    // Delayed-response race 2: Capture REAL refresh batch containing targetId, unpin targetId while held,
+    // then forward real response -> targetId must NEVER reappear (even transiently) and count stays 50.
+    let capturedUnpinBody = '';
+    let resolveUnpinRaceCaptured!: () => void;
+    const unpinRaceCaptured = new Promise<void>((resolve) => {
+      resolveUnpinRaceCaptured = resolve;
+    });
+    let releaseUnpinRace!: () => void;
+    const unpinRaceGate = new Promise<void>((resolve) => {
+      releaseUnpinRace = resolve;
+    });
+    let heldUnpinOnce = false;
+    await page.route('**/', async (route) => {
+      const req = route.request();
+      const postData = req.postData() ?? '';
+      if (
+        !heldUnpinOnce &&
+        req.method() === 'POST' &&
+        new URL(req.url()).pathname === '/' &&
+        Boolean(req.headers()['next-action']) &&
+        postData.includes(targetId)
+      ) {
+        heldUnpinOnce = true;
+        const realRes = await route.fetch();
+        capturedUnpinBody = await realRes.text();
+        resolveUnpinRaceCaptured();
+        await unpinRaceGate;
+        await route.fulfill({ response: realRes }).catch(() => undefined);
+        return;
+      }
+      await route.continue().catch(() => undefined);
+    });
+    try {
+      await refreshHome();
+      await waitBounded(unpinRaceCaptured, 'captured real unpin-race pinned batch response');
+      expect(capturedUnpinBody).toContain(targetId);
+
+      await page.getByTestId(`home-pinned-matter-${targetId}`).getByRole('button').click();
+      await expect(homePinnedTab).toContainText('(50)');
+      await expect(page.getByTestId(`home-pinned-matter-${targetId}`)).toHaveCount(0);
+
+      await page.evaluate((tid) => {
+        const w = window as unknown as { __r07bReappeared?: boolean; __r07bReappearObs?: MutationObserver };
+        w.__r07bReappeared = Boolean(document.querySelector(`[data-testid="home-pinned-matter-${tid}"]`));
+        w.__r07bReappearObs?.disconnect();
+        const obs = new MutationObserver(() => {
+          if (document.querySelector(`[data-testid="home-pinned-matter-${tid}"]`)) {
+            w.__r07bReappeared = true;
+          }
+        });
+        obs.observe(document.getElementById('home-matters-tabpanel') ?? document.body, {
+          childList: true,
+          subtree: true,
+        });
+        w.__r07bReappearObs = obs;
+      }, targetId);
+
+      releaseUnpinRace();
+      await waitTwoFrames();
+
+      const reappeared = await page.evaluate(() => {
+        const w = window as unknown as { __r07bReappeared?: boolean; __r07bReappearObs?: MutationObserver };
+        w.__r07bReappearObs?.disconnect();
+        return Boolean(w.__r07bReappeared);
+      });
+      expect(reappeared).toBe(false);
+      await expect(homePinnedTab).toContainText('(50)');
+      await expect(pinnedRows).toHaveCount(50);
+      await expect(page.getByTestId(`home-pinned-matter-${targetId}`)).toHaveCount(0);
+    } finally {
+      releaseUnpinRace();
+      await page.unroute('**/').catch(() => undefined);
+    }
+
+    // Archive vs deletion policy: archived remains visible; deleted row is removed cleanly
+    await prisma.matter.update({
+      where: { id: archiveTargetId },
+      data: { status: 'ARCHIVED', archivedAt: new Date() },
+    });
+    await refreshHome();
+    await expect(page.getByTestId(`home-pinned-matter-${archiveTargetId}`)).toBeVisible();
+    await expect(pinnedRows).toHaveCount(50);
+
+    await cleanupMatterFixtures(prisma, [deleteTargetId]);
+    seed.matterIds = seed.matterIds.filter((id) => id !== deleteTargetId);
+    await refreshHome();
+    await expect(page.getByTestId(`home-pinned-matter-${deleteTargetId}`)).toHaveCount(0);
+    await expect(pinnedRows).toHaveCount(49);
+
+    // Session-end clearing & zero storage leaks
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('lawoffice:session-ended'));
+    });
+    await expect(pinnedRows).toHaveCount(0);
+
+    const leaked = await page.evaluate((ids) => {
+      const dump = (store: Storage) =>
+        Object.keys(store)
+          .map((k) => `${k}=${store.getItem(k) ?? ''}`)
+          .join('\n');
+      const localDump = dump(window.localStorage);
+      const sessionDump = dump(window.sessionStorage);
+      return ids.some((id) => localDump.includes(id) || sessionDump.includes(id));
+    }, pinnedIds);
+    expect(leaked).toBe(false);
+  } finally {
+    await cleanupFilterSeed(seed);
+  }
+});

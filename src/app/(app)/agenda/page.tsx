@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { Suspense } from 'react';
 import { requireActor } from '@/modules/identity/require-actor';
 import { redirectOnAuthError } from '@/modules/identity/auth-redirect';
 import { AuthenticationError, AuthorizationError } from '@/modules/identity/types';
@@ -100,21 +100,23 @@ export default async function AgendaPage({ searchParams }: AgendaPageProps) {
   }
 
   return (
-    <AgendaView
-      key={`${actor.sessionId}:${initialCourtMode ? '1' : '0'}:${view}:${anchorDate}:${selectedDate ?? ''}:${courtId ?? ''}:${itemType ?? ''}:${includeCompleted ? '1' : '0'}:${initialCourtReturnTo ?? ''}`}
-      initialAgenda={initialAgenda}
-      initialError={initialError}
-      initialGeneratedAtIso={new Date().toISOString()}
-      initialFilters={{
-        view,
-        anchorDate,
-        selectedDate,
-        courtId,
-        itemType,
-        includeCompleted,
-      }}
-      initialCourtMode={initialCourtMode}
-      initialCourtReturnTo={initialCourtReturnTo}
-    />
+    <Suspense fallback={<div className="p-6 text-sm text-[#586E68]">جارٍ تحميل الأجندة...</div>}>
+      <AgendaView
+        key={`${actor.sessionId}:${initialCourtMode ? '1' : '0'}:${view}:${anchorDate}:${selectedDate ?? ''}:${courtId ?? ''}:${itemType ?? ''}:${includeCompleted ? '1' : '0'}:${initialCourtReturnTo ?? ''}`}
+        initialAgenda={initialAgenda}
+        initialError={initialError}
+        initialGeneratedAtIso={new Date().toISOString()}
+        initialFilters={{
+          view,
+          anchorDate,
+          selectedDate,
+          courtId,
+          itemType,
+          includeCompleted,
+        }}
+        initialCourtMode={initialCourtMode}
+        initialCourtReturnTo={initialCourtReturnTo}
+      />
+    </Suspense>
   );
 }
