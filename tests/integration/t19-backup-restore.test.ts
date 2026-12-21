@@ -2054,6 +2054,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       // 3. Ambiguous ownership (mismatched gate token AND extra active run) -> fails closed
       const mismatch = await buildInheritedBundle('mismatch', { expired: false, mismatchGateToken: true });
       const tgt3Url = await createEmptySiblingDb(baseTestDbUrl, restoreBundle(f02Dir, 'tgt_mis'));
+      process.env.RESTORE_MODE = 'true';
       await expect(
         runCleanRestore({
           targetDbUrl: tgt3Url,
@@ -2066,6 +2067,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
       const multi = await buildInheritedBundle('multi', { expired: false, extraActiveRun: true });
       const tgt4Url = await createEmptySiblingDb(baseTestDbUrl, restoreBundle(f02Dir, 'tgt_mul'));
+      process.env.RESTORE_MODE = 'true';
       await expect(
         runCleanRestore({
           targetDbUrl: tgt4Url,
@@ -2274,8 +2276,9 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         }),
       });
       expect(httpRes.status).toBe(503);
-      const httpJson = (await httpRes.json()) as { error?: { code?: string } };
-      expect(httpJson.error?.code).toBe('BACKUP_MAINTENANCE_ACTIVE');
+      const httpJson = (await httpRes.json()) as { success?: boolean; code?: string };
+      expect(httpJson.success).toBe(false);
+      expect(httpJson.code).toBe('BACKUP_MAINTENANCE_ACTIVE');
     } finally {
       await gatedApp.stop().catch(() => {});
       await releaseBackupWriteGate({ prisma: srcPrisma, ownerBackupId: gateBackupId, ownerToken: gateTok });
