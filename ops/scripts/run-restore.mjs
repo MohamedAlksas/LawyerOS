@@ -8,19 +8,24 @@ import pg from 'pg';
 import {
   assertNoSecretCliFlags,
   assertSafeRestoreDestination,
+  computeRecoveryTimings,
   parseCliFlags,
   readSecretEnvOrFile,
+  REQUIRED_MANIFEST_TABLES,
   resolveContainedFile,
   runPgTool,
   runRestic,
   sanitizeErrorCode,
   sha256File,
   validateManifestObject,
+  validateRegularFileNoSymlink,
   verifyManifestFilesOnDisk,
 } from './backup-lib.mjs';
 import { decryptKeyEscrowBundle, readEscrowBundleFile } from './key-escrow.mjs';
 
 const { Client } = pg;
+const ACTIVE_BACKUP_STATUSES = ['RUNNING', 'DRAINING', 'SNAPSHOTTING', 'PINNED', 'UPLOADING', 'VERIFYING'];
+const NON_NEGATIVE_INT_STRING_RE = /^(?:0|[1-9][0-9]*)$/;
 
 function isRestoreModeEnv() {
   const raw = process.env.RESTORE_MODE;
@@ -76,6 +81,86 @@ function deriveErrorCode(err) {
   return 'RESTORE_FAILED';
 }
 
+function isNonNegativePiastres(value) {
+  if (typeof value === 'bigint') return value >= 0n;
+  if (typeof value === 'number') return Number.isInteger(value) && value >= 0;
+  if (typeof value === 'string') return NON_NEGATIVE_INT_STRING_RE.test(value);
+  return false;
+}
+
+function validateObservedVerificationProof(observed, expectedIdentityCount, expectedKeyIds) {
+  if (!observed || typeof observed !== 'object' || Array.isArray(observed)) {
+    throw new Error('CERTIFICATION_PROOF_MISSING: observedVerification proof object is required');
+  }
+  if (observed.preBackupSessionRejected?.status !== 401) {
+    throw new Error('CERTIFICATION_SESSION_REVOCATION_UNVERIFIED: preBackupSessionRejected.status must be 401');
+  }
+  if (
+    observed.ownerTotpLogin?.ok !== true ||
+    observed.ownerTotpLogin?.protectedStatus !== 200 ||
+    observed.ownerTotpLogin?.restoreModeObserved !== true
+  ) {
+    throw new Error('CERTIFICATION_LOGIN_UNVERIFIED: ownerTotpLogin proof incomplete');
+  }
+  if (
+    observed.recoveryCodeLogin?.ok !== true ||
+    ![400, 401].includes(observed.recoveryCodeLogin?.reuseRejectedStatus)
+  ) {
+    throw new Error('CERTIFICATION_RECOVERY_CODE_UNVERIFIED: recoveryCodeLogin proof incomplete');
+  }
+  const verifiedIdCount = Number(observed.identitiesVerified?.count);
+  if (!Number.isInteger(verifiedIdCount) || verifiedIdCount < expectedIdentityCount) {
+    throw new Error(
+      `CERTIFICATION_IDENTITY_UNVERIFIED: expected at least ${expectedIdentityCount} verified identities, got ${observed.identitiesVerified?.count}`
+    );
+  }
+  const verifiedKeys = Array.isArray(observed.identitiesVerified?.keyIdsVerified)
+    ? new Set(observed.identitiesVerified.keyIdsVerified)
+    : new Set();
+  for (const keyId of expectedKeyIds) {
+    if (!verifiedKeys.has(keyId)) {
+      throw new Error(`CERTIFICATION_IDENTITY_KEY_UNVERIFIED: keyId "${keyId}" not verified in observed proof`);
+    }
+  }
+  const expectedDate = observed.hearingDateVerified?.expectedDate;
+  const observedDate = observed.hearingDateVerified?.observedDate;
+  if (typeof expectedDate !== 'string' || !expectedDate.trim() || observedDate !== expectedDate) {
+    throw new Error('CERTIFICATION_HEARING_DATE_UNVERIFIED: hearingDateVerified mismatch');
+  }
+  if (
+    !Number.isInteger(observed.multipagePdfVerified?.pageCount) ||
+    observed.multipagePdfVerified.pageCount < 2 ||
+    observed.multipagePdfVerified?.sha256Matched !== true ||
+    observed.multipagePdfVerified?.historicalVersionVerified !== true
+  ) {
+    throw new Error('CERTIFICATION_PDF_UNVERIFIED: multipagePdfVerified proof incomplete');
+  }
+  const fin = observed.financeStatementVerified;
+  if (
+    !fin ||
+    fin.matched !== true ||
+    !isNonNegativePiastres(fin.feesTotalPiastres) ||
+    !isNonNegativePiastres(fin.feesPaidPiastres) ||
+    !isNonNegativePiastres(fin.feesDuePiastres) ||
+    !isNonNegativePiastres(fin.expensesDuePiastres) ||
+    !isNonNegativePiastres(fin.advanceAvailablePiastres)
+  ) {
+    throw new Error('CERTIFICATION_FINANCE_UNVERIFIED: financeStatementVerified proof incomplete');
+  }
+  const wb = observed.workerBlockedVerified;
+  if (
+    !wb ||
+    wb.reminderClaimed !== 0 ||
+    wb.reminderDelivered !== 0 ||
+    wb.exportClaimed !== 0 ||
+    wb.cleanupDeleted !== 0 ||
+    wb.backupBlockedRestoreMode !== true ||
+    wb.retentionBlockedRestoreMode !== true
+  ) {
+    throw new Error('CERTIFICATION_WORKER_BLOCK_UNVERIFIED: workerBlockedVerified proof incomplete');
+  }
+}
+
 export async function runCleanRestore(opts) {
   if (!isRestoreModeEnv()) {
     throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be explicitly set before running restore');
@@ -94,11 +179,20 @@ export async function runCleanRestore(opts) {
     allowDbNames: opts.allowDbNames ?? [],
   });
 
-  if (fs.existsSync(targetReadyRoot) && fs.readdirSync(targetReadyRoot).length > 0) {
+  const targetReadyRootExisted = fs.existsSync(targetReadyRoot);
+  if (targetReadyRootExisted && fs.readdirSync(targetReadyRoot).length > 0) {
     throw new Error(`UNSAFE_RESTORE_DESTINATION: target storage directory is not empty (${targetReadyRoot})`);
   }
 
   const restoreStartedAt = new Date();
+  // Validate caller-supplied incidentAt/hostReadyAt early so invalid/reversed timestamps fail fast
+  const preTimings = computeRecoveryTimings({
+    incidentAt: opts.incidentAt,
+    hostReadyAt: opts.hostReadyAt,
+    restoreStartedAt,
+    requireMeasuredTimings: false,
+  });
+
   const drillId =
     opts.drillId ??
     `drill-${restoreStartedAt.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-${crypto.randomBytes(3).toString('hex')}`;
@@ -121,6 +215,11 @@ export async function runCleanRestore(opts) {
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-restore-${drillId}-`));
   let bundleDir = null;
   let manifest = null;
+  let dbRestored = false;
+  let copiedIntoTarget = false;
+  let createdTargetRootDir = false;
+  const createdTargetFiles = [];
+  const createdTargetDirs = [];
 
   try {
     // 1. Obtain bundle either from restic snapshot or explicit local bundleDir (for negative tampering tests)
@@ -167,20 +266,27 @@ export async function runCleanRestore(opts) {
     }
 
     // 2. Validate manifest, dump checksum, EVERY file on disk, and key escrow BEFORE touching target DB/storage
-    manifest = JSON.parse(fs.readFileSync(path.join(bundleDir, 'manifest.json'), 'utf8'));
+    const manifestPath = validateRegularFileNoSymlink(bundleDir, 'manifest.json');
+    manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     validateManifestObject(manifest);
 
-    const dumpRelFile = manifest.dump?.file ?? 'db.dump';
-    const dumpPath = resolveContainedFile(bundleDir, dumpRelFile, 'manifest.dump.file');
-    if (!fs.existsSync(dumpPath)) {
-      throw new Error('MISSING_DB_DUMP: db.dump not found in backup bundle');
-    }
-    const dumpStat = fs.statSync(dumpPath);
-    if (manifest.dump?.sizeBytes && dumpStat.size !== manifest.dump.sizeBytes) {
+    // Re-validate timings against manifest.snapshotConsistentAt before restoring anything
+    const validatedTimings = computeRecoveryTimings({
+      snapshotConsistentAt: manifest.snapshotConsistentAt,
+      incidentAt: preTimings.incidentAtDate,
+      hostReadyAt: preTimings.hostReadyAtDate,
+      restoreStartedAt,
+      requireMeasuredTimings: false,
+    });
+
+    const dumpRelFile = manifest.dump.file;
+    const dumpPath = validateRegularFileNoSymlink(bundleDir, dumpRelFile);
+    const dumpStat = fs.lstatSync(dumpPath);
+    if (dumpStat.size !== manifest.dump.sizeBytes) {
       throw new Error(`DUMP_SIZE_MISMATCH: expected ${manifest.dump.sizeBytes}, got ${dumpStat.size}`);
     }
     const actualDumpSha = sha256File(dumpPath);
-    if (manifest.dump?.sha256 && actualDumpSha !== manifest.dump.sha256) {
+    if (actualDumpSha !== manifest.dump.sha256) {
       throw new Error(`DUMP_CHECKSUM_MISMATCH: expected ${manifest.dump.sha256}, got ${actualDumpSha}`);
     }
 
@@ -194,7 +300,7 @@ export async function runCleanRestore(opts) {
     const escrowPayload = decryptKeyEscrowBundle({
       bundle: escrowBundle,
       passphrase: opts.escrowPassphrase,
-      requiredKeyIds: manifest.requiredKeyIds ?? [],
+      requiredKeyIds: manifest.requiredKeyIds,
     });
 
     // 3. Restore PostgreSQL dump to clean destination DB
@@ -208,19 +314,40 @@ export async function runCleanRestore(opts) {
     if (restoreDbRes.status !== 0) {
       throw new Error(`PG_RESTORE_FAILED: ${restoreDbRes.stderr || restoreDbRes.stdout}`);
     }
+    dbRestored = true;
 
-    // 4. Copy verified immutable files into clean target storage root
-    fs.mkdirSync(targetReadyRoot, { recursive: true });
-    for (const file of manifest.files) {
-      const srcFile = resolveContainedFile(filesDir, file.objectKey, 'sourceFile');
-      const dstFile = resolveContainedFile(targetReadyRoot, file.objectKey, 'targetFile');
-      fs.mkdirSync(path.dirname(dstFile), { recursive: true });
-      fs.copyFileSync(srcFile, dstFile);
+    // 4. Copy verified immutable files into clean target storage root (tracking created paths for safe rollback)
+    if (!fs.existsSync(targetReadyRoot)) {
+      fs.mkdirSync(targetReadyRoot, { recursive: true });
+      createdTargetRootDir = true;
     }
-    // Re-verify copied files at destination
+    copiedIntoTarget = true;
+    const ensureDirTracked = (dirPath) => {
+      const missing = [];
+      let cur = path.resolve(dirPath);
+      const rootResolved = path.resolve(targetReadyRoot);
+      while (!fs.existsSync(cur) && cur !== rootResolved) {
+        missing.unshift(cur);
+        const parent = path.dirname(cur);
+        if (parent === cur) break;
+        cur = parent;
+      }
+      for (const m of missing) {
+        fs.mkdirSync(m);
+        createdTargetDirs.push(m);
+      }
+    };
+    for (const file of manifest.files) {
+      const srcFile = validateRegularFileNoSymlink(filesDir, file.objectKey);
+      const dstFile = resolveContainedFile(targetReadyRoot, file.objectKey, 'targetFile');
+      ensureDirTracked(path.dirname(dstFile));
+      fs.copyFileSync(srcFile, dstFile);
+      createdTargetFiles.push(dstFile);
+    }
+    // Re-verify copied files at destination (missing AND extra files)
     verifyManifestFilesOnDisk(manifest, targetReadyRoot);
 
-    // 5. Post-restore integrity checks, identity decryption across ALL keyIds, and session revocation
+    // 5. Post-restore integrity checks BEFORE reconciliation or certification
     const client = new Client({ connectionString: targetDbUrl });
     await client.connect();
     let identitiesVerifiedCount = 0;
@@ -228,23 +355,123 @@ export async function runCleanRestore(opts) {
     let verifiedCounts = {};
     let jobsPendingCount = 0;
     let remindersPendingCount = 0;
+    let reconciledInheritedBackupId = null;
+    let reconciledInheritedGate = false;
     try {
-      // Check table counts match manifest (fail closed on invalid table names)
-      if (manifest.tableCounts && typeof manifest.tableCounts === 'object') {
-        for (const [tbl, expected] of Object.entries(manifest.tableCounts)) {
-          if (!/^[a-z0-9_]+$/.test(tbl)) {
-            throw new Error(`INVALID_MANIFEST_TABLE_NAME: "${tbl}"`);
-          }
-          const cntRes = await client.query(`SELECT COUNT(*)::bigint AS cnt FROM "${tbl}"`);
-          const actual = Number(cntRes.rows[0]?.cnt ?? 0);
-          verifiedCounts[tbl] = actual;
-          if (actual !== Number(expected)) {
-            throw new Error(`TABLE_COUNT_MISMATCH: table "${tbl}" expected ${expected}, got ${actual}`);
-          }
+      // 5a. Verify restored schema migration count and latest migration name match manifest
+      const migRes = await client.query(
+        `SELECT "migration_name" FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL ORDER BY "migration_name" ASC`
+      );
+      const appliedMigrationNames = migRes.rows.map((r) => r.migration_name);
+      const actualLatestMig = appliedMigrationNames.length > 0
+        ? appliedMigrationNames[appliedMigrationNames.length - 1]
+        : null;
+      if (
+        appliedMigrationNames.length !== manifest.schemaMigrationCount ||
+        actualLatestMig !== manifest.latestMigrationName
+      ) {
+        throw new Error(
+          `RESTORE_MIGRATION_MISMATCH: expected count=${manifest.schemaMigrationCount} latest=${manifest.latestMigrationName}, got count=${appliedMigrationNames.length} latest=${actualLatestMig}`
+        );
+      }
+
+      // 5b. Check ALL required tables AND every tableCounts entry match manifest
+      const checkedTables = new Set();
+      for (const [tbl, expected] of Object.entries(manifest.tableCounts)) {
+        if (!/^[a-z0-9_]+$/.test(tbl)) {
+          throw new Error(`INVALID_MANIFEST_TABLE_NAME: "${tbl}"`);
+        }
+        const cntRes = await client.query(`SELECT COUNT(*)::bigint AS cnt FROM "${tbl}"`);
+        const actual = Number(cntRes.rows[0]?.cnt ?? 0);
+        verifiedCounts[tbl] = actual;
+        checkedTables.add(tbl);
+        if (actual !== Number(expected)) {
+          throw new Error(`TABLE_COUNT_MISMATCH: table "${tbl}" expected ${expected}, got ${actual}`);
+        }
+      }
+      for (const reqTbl of REQUIRED_MANIFEST_TABLES) {
+        if (!checkedTables.has(reqTbl)) {
+          throw new Error(`TABLE_COUNT_MISMATCH: required table "${reqTbl}" was not verified`);
         }
       }
 
-      // Decrypt every PartyIdentity row in restored DB (never silently accept ciphertext or missing keys)
+      // 5c. Bidirectional reconciliation of READY/current document_version rows <-> manifest.files <-> disk
+      const dbVersionsRes = await client.query(
+        `SELECT dv."id" AS "documentVersionId",
+                dv."document_id" AS "documentId",
+                dv."version_number" AS "versionNumber",
+                dv."object_key" AS "objectKey",
+                dv."size_bytes" AS "sizeBytes",
+                dv."sha256" AS "sha256",
+                dv."upload_status"::text AS "uploadStatus",
+                (d."current_version_id" IS NOT NULL) AS "isCurrentVersion"
+         FROM "document_version" dv
+         LEFT JOIN "document" d ON d."current_version_id" = dv."id"
+         WHERE dv."upload_status" = 'READY' OR d."current_version_id" IS NOT NULL`
+      );
+      const dbVersionMap = new Map();
+      for (const row of dbVersionsRes.rows) {
+        dbVersionMap.set(row.documentVersionId, {
+          documentVersionId: row.documentVersionId,
+          documentId: row.documentId,
+          versionNumber: Number(row.versionNumber),
+          objectKey: row.objectKey,
+          sizeBytes: Number(row.sizeBytes),
+          sha256: row.sha256,
+          uploadStatus: row.uploadStatus,
+          isCurrentVersion: Boolean(row.isCurrentVersion),
+        });
+      }
+
+      const currentRefsRes = await client.query(
+        `SELECT "id", "current_version_id" FROM "document" WHERE "current_version_id" IS NOT NULL`
+      );
+      for (const ref of currentRefsRes.rows) {
+        if (!dbVersionMap.has(ref.current_version_id)) {
+          throw new Error(
+            `RESTORE_BROKEN_CURRENT_VERSION: document "${ref.id}" points to missing or unverified version "${ref.current_version_id}"`
+          );
+        }
+      }
+
+      if (dbVersionMap.size !== manifest.files.length) {
+        throw new Error(
+          `RESTORE_MANIFEST_DB_MISMATCH: DB has ${dbVersionMap.size} READY/current versions, manifest has ${manifest.files.length}`
+        );
+      }
+      const manifestVersionIds = new Set();
+      for (const mf of manifest.files) {
+        manifestVersionIds.add(mf.documentVersionId);
+        const dbRow = dbVersionMap.get(mf.documentVersionId);
+        if (!dbRow) {
+          throw new Error(
+            `RESTORE_MANIFEST_DB_MISMATCH: manifest version "${mf.documentVersionId}" missing from restored DB`
+          );
+        }
+        if (
+          dbRow.documentId !== mf.documentId ||
+          dbRow.versionNumber !== mf.versionNumber ||
+          dbRow.objectKey !== mf.objectKey ||
+          dbRow.sizeBytes !== mf.sizeBytes ||
+          dbRow.sha256 !== mf.sha256 ||
+          dbRow.isCurrentVersion !== mf.isCurrentVersion ||
+          dbRow.uploadStatus !== mf.uploadStatus
+        ) {
+          throw new Error(
+            `RESTORE_MANIFEST_DB_MISMATCH: metadata mismatch for version "${mf.documentVersionId}"`
+          );
+        }
+      }
+      for (const dbVerId of dbVersionMap.keys()) {
+        if (!manifestVersionIds.has(dbVerId)) {
+          throw new Error(
+            `RESTORE_MANIFEST_DB_MISMATCH: restored DB version "${dbVerId}" missing from manifest`
+          );
+        }
+      }
+
+      // 5d. Verify every party_identity.keyId is listed in manifest.requiredKeyIds and decrypts cleanly
+      const requiredKeyIdSet = new Set(manifest.requiredKeyIds);
       const idsRes = await client.query(
         `SELECT "id", "partyId" AS "party_id", "identificationType"::text AS "identification_type",
                 "ciphertext", "iv", "authTag" AS "auth_tag", "keyId" AS "key_id", "encryptionVersion" AS "encryption_version"
@@ -252,12 +479,100 @@ export async function runCleanRestore(opts) {
       );
       const verifiedKeyIds = new Set();
       for (const row of idsRes.rows) {
+        if (!requiredKeyIdSet.has(row.key_id)) {
+          throw new Error(
+            `RESTORE_MISSING_REQUIRED_KEY_ID: party_identity keyId "${row.key_id}" missing from manifest.requiredKeyIds`
+          );
+        }
         decryptPartyIdentityRow(row, escrowPayload.partyIdentityKeys ?? {});
         verifiedKeyIds.add(row.key_id);
         identitiesVerifiedCount += 1;
       }
 
-      // Verify queued/overdue jobs remain intact for review (never auto-executed)
+      // 5e. F02: Atomically reconcile inherited snapshot run & gate (fail closed on ambiguity)
+      await client.query('BEGIN');
+      try {
+        const activeRunsRes = await client.query(
+          `SELECT "id", "backup_id", "owner_token", "status"::text AS "status"
+           FROM "backup_run"
+           WHERE "status"::text = ANY($1::text[])
+           FOR UPDATE`,
+          [ACTIVE_BACKUP_STATUSES]
+        );
+        const gateRes = await client.query(
+          `SELECT "id", "active", "owner_backup_id", "owner_token"
+           FROM "system_maintenance_gate"
+           WHERE "id" = 'backup-write-gate'
+           FOR UPDATE`
+        );
+        const activeRuns = activeRunsRes.rows;
+        const gate = gateRes.rows[0] ?? null;
+
+        if (activeRuns.length > 1) {
+          throw new Error(
+            `AMBIGUOUS_INHERITED_BACKUP_OWNERSHIP: found ${activeRuns.length} active backup runs in restored DB`
+          );
+        }
+        const inheritedRun = activeRuns[0] ?? null;
+        if (
+          inheritedRun &&
+          (inheritedRun.backup_id !== manifest.backupId || inheritedRun.status !== 'SNAPSHOTTING')
+        ) {
+          throw new Error(
+            `AMBIGUOUS_INHERITED_BACKUP_OWNERSHIP: unexpected active backup run "${inheritedRun.backup_id}" status="${inheritedRun.status}"`
+          );
+        }
+        if (
+          gate?.active === true &&
+          (!inheritedRun ||
+            gate.owner_backup_id !== manifest.backupId ||
+            gate.owner_token !== inheritedRun.owner_token)
+        ) {
+          throw new Error(
+            'AMBIGUOUS_INHERITED_BACKUP_OWNERSHIP: active maintenance gate does not match inherited snapshot backup run'
+          );
+        }
+
+        if (gate?.active === true && inheritedRun) {
+          await client.query(
+            `UPDATE "system_maintenance_gate"
+             SET "active" = false, "reason_code" = NULL, "owner_backup_id" = NULL,
+                 "owner_token" = NULL, "locked_at" = NULL, "expires_at" = NULL, "updated_at" = CURRENT_TIMESTAMP
+             WHERE "id" = 'backup-write-gate'
+               AND "owner_backup_id" = $1
+               AND "owner_token" = $2`,
+            [manifest.backupId, inheritedRun.owner_token]
+          );
+          reconciledInheritedGate = true;
+        }
+        if (inheritedRun) {
+          const updRun = await client.query(
+            `UPDATE "backup_run"
+             SET "status" = 'RECONCILED',
+                 "reconciled_at" = CURRENT_TIMESTAMP,
+                 "completed_at" = COALESCE("completed_at", CURRENT_TIMESTAMP),
+                 "write_gate_closed_at" = COALESCE("write_gate_closed_at", CURRENT_TIMESTAMP),
+                 "reconciliation_note" = 'RECONCILED_INHERITED_SNAPSHOT_RUN_ON_RESTORE',
+                 "error_code" = NULL,
+                 "updated_at" = CURRENT_TIMESTAMP
+             WHERE "id" = $1
+               AND "backup_id" = $2
+               AND "owner_token" = $3
+               AND "status" = 'SNAPSHOTTING'`,
+            [inheritedRun.id, manifest.backupId, inheritedRun.owner_token]
+          );
+          if (updRun.rowCount !== 1) {
+            throw new Error('AMBIGUOUS_INHERITED_BACKUP_OWNERSHIP: inherited snapshot run state changed during restore');
+          }
+          reconciledInheritedBackupId = inheritedRun.backup_id;
+        }
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+
+      // 5f. Verify queued/overdue jobs remain intact for review (never auto-executed)
       const jobCountRes = await client.query(
         `SELECT COUNT(*)::bigint AS cnt FROM "job_run" WHERE "status" IN ('PENDING', 'RUNNING')`
       );
@@ -267,74 +582,85 @@ export async function runCleanRestore(opts) {
       );
       remindersPendingCount = Number(remCountRes.rows[0]?.cnt ?? 0);
 
-      // Revoke ALL pre-restore sessions and bump credentialVersion
+      // 5g. Revoke ALL pre-restore sessions and bump credentialVersion
       const delSess = await client.query(`DELETE FROM "session"`);
       revokedSessionsCount = delSess.rowCount ?? 0;
       await client.query(`DELETE FROM "verification"`);
       await client.query(`UPDATE "user" SET "credentialVersion" = "credentialVersion" + 1`);
 
-      const recoveryCompletedAt = new Date();
-      const snapshotConsistentAt = manifest.snapshotConsistentAt
-        ? new Date(manifest.snapshotConsistentAt)
-        : null;
-      const incidentAt = opts.incidentAt ? new Date(opts.incidentAt) : recoveryCompletedAt;
-      const hostReadyAt = opts.hostReadyAt ? new Date(opts.hostReadyAt) : restoreStartedAt;
-      const rpoGapSeconds =
-        snapshotConsistentAt && !Number.isNaN(snapshotConsistentAt.getTime())
-          ? Math.max(0, Math.round((incidentAt.getTime() - snapshotConsistentAt.getTime()) / 1000))
-          : null;
-      const rtoDurationSeconds = Math.max(
-        0,
-        Math.round((recoveryCompletedAt.getTime() - restoreStartedAt.getTime()) / 1000)
+      // 6. Stage 1 record ONLY: status remains 'STARTED' until certifyRestoredEnvironment verifies observed runtime proof!
+      const stage1CompletedAt = new Date();
+      const scriptDurationSeconds = Math.ceil(
+        Math.max(0, stage1CompletedAt.getTime() - restoreStartedAt.getTime()) / 1000
       );
 
-      // Record RestoreVerificationRecord (NEVER modifies backup-status.json!)
-      await client.query(
-        `INSERT INTO "restore_verification_record" (
-           "id", "drill_id", "backup_id", "restic_snapshot_id", "status",
-           "verified_at", "snapshot_consistent_at", "incident_at", "host_ready_at",
-           "restore_started_at", "recovery_completed_at", "rpo_gap_seconds", "rto_duration_seconds",
-           "manifest_file_count", "verified_file_count", "identities_verified_count",
-           "old_sessions_revoked", "jobs_blocked_verified", "error_code", "created_at"
-         ) VALUES (
-           $1, $2, $3, $4, 'VERIFIED'::"RestoreDrillStatus",
-           $5, $6, $7, $8,
-           $9, $5, $10, $11,
-           $12, $13, $14,
-           true, true, NULL, $5
-         )`,
-        [
-          crypto.randomUUID(),
-          drillId,
-          manifest.backupId,
-          opts.snapshotId ?? null,
-          recoveryCompletedAt,
-          snapshotConsistentAt,
-          incidentAt,
-          hostReadyAt,
-          restoreStartedAt,
-          rpoGapSeconds,
-          rtoDurationSeconds,
-          manifest.files.length,
-          fileVerification.verifiedCount,
-          identitiesVerifiedCount,
-        ]
-      );
+      await client.query('BEGIN');
+      try {
+        await client.query(
+          `INSERT INTO "restore_verification_record" (
+             "id", "drill_id", "backup_id", "restic_snapshot_id", "status",
+             "verified_at", "snapshot_consistent_at", "incident_at", "host_ready_at",
+             "restore_started_at", "recovery_completed_at", "rpo_gap_seconds", "rto_duration_seconds",
+             "manifest_file_count", "verified_file_count", "identities_verified_count",
+             "old_sessions_revoked", "jobs_blocked_verified", "error_code", "created_at"
+           ) VALUES (
+             $1, $2, $3, $4, 'STARTED'::"RestoreDrillStatus",
+             NULL, $5, $6, $7,
+             $8, NULL, NULL, NULL,
+             $9, $10, $11,
+             false, false, NULL, $12
+           )`,
+          [
+            crypto.randomUUID(),
+            drillId,
+            manifest.backupId,
+            opts.snapshotId ?? null,
+            validatedTimings.snapshotConsistentAtDate,
+            validatedTimings.incidentAtDate,
+            validatedTimings.hostReadyAtDate,
+            restoreStartedAt,
+            manifest.files.length,
+            fileVerification.verifiedCount,
+            identitiesVerifiedCount,
+            stage1CompletedAt,
+          ]
+        );
+        await client.query(
+          `INSERT INTO "restore_drill_evidence" (
+             "id", "drill_id", "script_duration_seconds",
+             "rpo_target_met", "rto_target_met",
+             "app_login_verified", "recovery_code_verified",
+             "old_session_rejected_verified", "pdf_and_finance_verified",
+             "event_timestamp", "created_at", "updated_at"
+           ) VALUES (
+             $1, $2, $3,
+             NULL, NULL,
+             false, false,
+             false, false,
+             $4, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+           )`,
+          [crypto.randomUUID(), drillId, scriptDurationSeconds, restoreStartedAt]
+        );
+        await client.query('COMMIT');
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
 
       return {
         ok: true,
+        status: 'STARTED',
         drillId,
         backupId: manifest.backupId,
         resticSnapshotId: opts.snapshotId ?? null,
-        snapshotConsistentAt: snapshotConsistentAt ? snapshotConsistentAt.toISOString() : null,
-        incidentAt: incidentAt.toISOString(),
-        hostReadyAt: hostReadyAt.toISOString(),
+        snapshotConsistentAt: validatedTimings.snapshotConsistentAt,
+        incidentAt: validatedTimings.incidentAt,
+        hostReadyAt: validatedTimings.hostReadyAt,
         restoreStartedAt: restoreStartedAt.toISOString(),
-        recoveryCompletedAt: recoveryCompletedAt.toISOString(),
-        rpoGapSeconds,
-        rtoDurationSeconds,
-        rpoTargetSeconds: 24 * 3600,
-        rtoTargetSeconds: 4 * 3600,
+        stage1CompletedAt: stage1CompletedAt.toISOString(),
+        scriptDurationSeconds,
+        rpoTargetSeconds: validatedTimings.rpoTargetSeconds,
+        rtoTargetSeconds: validatedTimings.rtoTargetSeconds,
         verifiedCounts,
         manifestFileCount: manifest.files.length,
         verifiedFileCount: fileVerification.verifiedCount,
@@ -344,6 +670,8 @@ export async function runCleanRestore(opts) {
         revokedSessionsCount,
         jobsPendingForReview: jobsPendingCount,
         remindersPendingForReview: remindersPendingCount,
+        reconciledInheritedBackupId,
+        reconciledInheritedGate,
         restoreModeEnforced: true,
       };
     } finally {
@@ -351,12 +679,32 @@ export async function runCleanRestore(opts) {
     }
   } catch (err) {
     const errorCode = sanitizeErrorCode(deriveErrorCode(err));
-    // Never accept partial restored target files on failure
-    if (fs.existsSync(targetReadyRoot)) {
-      fs.rmSync(targetReadyRoot, { recursive: true, force: true });
+    // Remove ONLY files/dirs created by THIS restore invocation (never delete pre-existing dirs!)
+    if (copiedIntoTarget) {
+      for (const f of createdTargetFiles.reverse()) {
+        try {
+          if (fs.existsSync(f)) fs.unlinkSync(f);
+        } catch {
+          // best effort
+        }
+      }
+      for (const d of createdTargetDirs.reverse()) {
+        try {
+          if (fs.existsSync(d) && fs.readdirSync(d).length === 0) fs.rmdirSync(d);
+        } catch {
+          // best effort
+        }
+      }
+      if (createdTargetRootDir && fs.existsSync(targetReadyRoot)) {
+        try {
+          if (fs.readdirSync(targetReadyRoot).length === 0) fs.rmdirSync(targetReadyRoot);
+        } catch {
+          // best effort
+        }
+      }
     }
-    // Best-effort record of failed post-restore verification if destination DB already has schema
-    if (manifest?.backupId) {
+    // Record FAILED with redacted errorCode only when restored DB schema already exists
+    if (dbRestored && manifest?.backupId) {
       const failClient = new Client({ connectionString: targetDbUrl });
       try {
         await failClient.connect();
@@ -379,6 +727,179 @@ export async function runCleanRestore(opts) {
     throw Object.assign(err instanceof Error ? err : new Error(String(err)), { errorCode });
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
+  }
+}
+
+export async function certifyRestoredEnvironment({
+  targetDbUrl,
+  drillId,
+  observedVerification,
+  snapshotConsistentAt,
+  incidentAt,
+  hostReadyAt,
+  restoreStartedAt,
+  recoveryCompletedAt,
+}) {
+  if (!isRestoreModeEnv()) {
+    throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be enabled during restore certification');
+  }
+  if (!drillId || typeof drillId !== 'string' || !drillId.trim()) {
+    throw new Error('INVALID_DRILL_ID: drillId is required');
+  }
+
+  const client = new Client({ connectionString: targetDbUrl });
+  await client.connect();
+  let row = null;
+  try {
+    const recRes = await client.query(
+      `SELECT "id", "drill_id", "backup_id", "restic_snapshot_id", "status"::text AS "status",
+              "snapshot_consistent_at", "incident_at", "host_ready_at", "restore_started_at"
+       FROM "restore_verification_record"
+       WHERE "drill_id" = $1`,
+      [drillId]
+    );
+    if (recRes.rowCount !== 1) {
+      throw new Error(`RESTORE_DRILL_NOT_FOUND: no restore_verification_record for drillId "${drillId}"`);
+    }
+    row = recRes.rows[0];
+    if (row.status !== 'STARTED') {
+      throw new Error(`RESTORE_DRILL_INVALID_STATE: expected STARTED, got ${row.status}`);
+    }
+
+    const idsRes = await client.query(
+      `SELECT COUNT(*)::bigint AS cnt FROM "party_identity"`
+    );
+    const expectedIdentityCount = Number(idsRes.rows[0]?.cnt ?? 0);
+    const keyIdsRes = await client.query(
+      `SELECT DISTINCT "keyId" AS "key_id" FROM "party_identity" ORDER BY "keyId" ASC`
+    );
+    const expectedKeyIds = keyIdsRes.rows.map((r) => r.key_id).filter(Boolean);
+
+    validateObservedVerificationProof(observedVerification, expectedIdentityCount, expectedKeyIds);
+
+    const timings = computeRecoveryTimings({
+      snapshotConsistentAt: snapshotConsistentAt ?? row.snapshot_consistent_at,
+      incidentAt: incidentAt ?? row.incident_at,
+      hostReadyAt: hostReadyAt ?? row.host_ready_at,
+      restoreStartedAt: restoreStartedAt ?? row.restore_started_at,
+      recoveryCompletedAt: recoveryCompletedAt ?? new Date(),
+      requireMeasuredTimings: true,
+    });
+
+    await client.query('BEGIN');
+    try {
+      const updRes = await client.query(
+        `UPDATE "restore_verification_record"
+         SET "status" = 'VERIFIED'::"RestoreDrillStatus",
+             "verified_at" = $2,
+             "snapshot_consistent_at" = $3,
+             "incident_at" = $4,
+             "host_ready_at" = $5,
+             "restore_started_at" = $6,
+             "recovery_completed_at" = $2,
+             "rpo_gap_seconds" = $7,
+             "rto_duration_seconds" = $8,
+             "old_sessions_revoked" = true,
+             "jobs_blocked_verified" = true,
+             "error_code" = NULL
+         WHERE "drill_id" = $1 AND "status" = 'STARTED'::"RestoreDrillStatus"
+         RETURNING "id"`,
+        [
+          drillId,
+          timings.recoveryCompletedAtDate,
+          timings.snapshotConsistentAtDate,
+          timings.incidentAtDate,
+          timings.hostReadyAtDate,
+          timings.restoreStartedAtDate,
+          timings.rpoGapSeconds,
+          timings.rtoDurationSeconds,
+        ]
+      );
+      if (updRes.rowCount !== 1) {
+        throw new Error('RESTORE_DRILL_INVALID_STATE: drill record changed during certification');
+      }
+
+      await client.query(
+        `INSERT INTO "restore_drill_evidence" (
+           "id", "drill_id", "script_duration_seconds",
+           "rpo_target_met", "rto_target_met",
+           "app_login_verified", "recovery_code_verified",
+           "old_session_rejected_verified", "pdf_and_finance_verified",
+           "event_timestamp", "created_at", "updated_at"
+         ) VALUES (
+           $1, $2, $3,
+           $4, $5,
+           true, true,
+           true, true,
+           $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+         )
+         ON CONFLICT ("drill_id") DO UPDATE SET
+           "script_duration_seconds" = EXCLUDED."script_duration_seconds",
+           "rpo_target_met" = EXCLUDED."rpo_target_met",
+           "rto_target_met" = EXCLUDED."rto_target_met",
+           "app_login_verified" = true,
+           "recovery_code_verified" = true,
+           "old_session_rejected_verified" = true,
+           "pdf_and_finance_verified" = true,
+           "event_timestamp" = EXCLUDED."event_timestamp",
+           "updated_at" = CURRENT_TIMESTAMP`,
+        [
+          crypto.randomUUID(),
+          drillId,
+          timings.scriptDurationSeconds,
+          timings.rpoTargetMet,
+          timings.rtoTargetMet,
+          timings.recoveryCompletedAtDate,
+        ]
+      );
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    }
+
+    return {
+      ok: true,
+      status: 'VERIFIED',
+      drillId,
+      backupId: row.backup_id,
+      resticSnapshotId: row.restic_snapshot_id,
+      snapshotConsistentAt: timings.snapshotConsistentAt,
+      incidentAt: timings.incidentAt,
+      hostReadyAt: timings.hostReadyAt,
+      restoreStartedAt: timings.restoreStartedAt,
+      recoveryCompletedAt: timings.recoveryCompletedAt,
+      rpoGapMs: timings.rpoGapMs,
+      rpoGapSeconds: timings.rpoGapSeconds,
+      rpoTargetSeconds: timings.rpoTargetSeconds,
+      rpoTargetMet: timings.rpoTargetMet,
+      rtoDurationMs: timings.rtoDurationMs,
+      rtoDurationSeconds: timings.rtoDurationSeconds,
+      rtoTargetSeconds: timings.rtoTargetSeconds,
+      rtoTargetMet: timings.rtoTargetMet,
+      scriptDurationMs: timings.scriptDurationMs,
+      scriptDurationSeconds: timings.scriptDurationSeconds,
+      appLoginVerified: true,
+      recoveryCodeVerified: true,
+      oldSessionRejectedVerified: true,
+      pdfAndFinanceVerified: true,
+      jobsBlockedVerified: true,
+    };
+  } catch (err) {
+    const errorCode = sanitizeErrorCode(deriveErrorCode(err));
+    if (row && row.status === 'STARTED') {
+      await client
+        .query(
+          `UPDATE "restore_verification_record"
+           SET "status" = 'FAILED'::"RestoreDrillStatus", "error_code" = $2
+           WHERE "drill_id" = $1 AND "status" = 'STARTED'::"RestoreDrillStatus"`,
+          [drillId, errorCode]
+        )
+        .catch(() => {});
+    }
+    throw Object.assign(err instanceof Error ? err : new Error(String(err)), { errorCode });
+  } finally {
+    await client.end().catch(() => {});
   }
 }
 

@@ -28,6 +28,7 @@ export const ACTIVE_BACKUP_RUN_STATUSES: BackupRunStatus[] = [
   'VERIFYING',
 ];
 
+const BACKUP_RUN_LOCK_NS = 919002;
 const BACKUP_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const ERROR_CODE_RE = /^[A-Z0-9_.-]{1,64}$/;
 const MAX_MARKER_BYTES = 16_384;
@@ -186,6 +187,7 @@ export async function transitionBackupRunStatus(params: {
     where: {
       backupId: params.backupId,
       ownerToken: params.ownerToken,
+      status: { in: ACTIVE_BACKUP_RUN_STATUSES },
     },
     data: {
       status: params.status,
@@ -290,7 +292,11 @@ export async function pinManifestVersionsForBackup(params: {
 }) {
   const db = params.prisma ?? getPrismaClient();
   const owned = await db.backupRun.findFirst({
-    where: { backupId: params.backupId, ownerToken: params.ownerToken },
+    where: {
+      backupId: params.backupId,
+      ownerToken: params.ownerToken,
+      status: { in: ACTIVE_BACKUP_RUN_STATUSES },
+    },
     select: { id: true },
   });
   if (!owned) {
@@ -310,7 +316,11 @@ export async function releaseOwnedBackupPins(params: {
 }) {
   const db = params.prisma ?? getPrismaClient();
   const owned = await db.backupRun.findFirst({
-    where: { backupId: params.backupId, ownerToken: params.ownerToken },
+    where: {
+      backupId: params.backupId,
+      ownerToken: params.ownerToken,
+      status: { in: ACTIVE_BACKUP_RUN_STATUSES },
+    },
     select: { id: true },
   });
   if (!owned) {
@@ -322,7 +332,11 @@ export async function releaseOwnedBackupPins(params: {
     { prismaOverride: db, now }
   );
   await db.backupRun.updateMany({
-    where: { backupId: params.backupId, ownerToken: params.ownerToken },
+    where: {
+      backupId: params.backupId,
+      ownerToken: params.ownerToken,
+      status: { in: ACTIVE_BACKUP_RUN_STATUSES },
+    },
     data: { pinsReleasedAt: now },
   });
   return res;
@@ -343,46 +357,86 @@ export async function reconcileAbandonedBackups(params?: {
   const staleRuns = await db.backupRun.findMany({
     where: {
       status: { in: ACTIVE_BACKUP_RUN_STATUSES },
-      startedAt: { lte: cutoff },
+      updatedAt: { lte: cutoff },
     },
     select: {
       id: true,
-      backupId: true,
-      ownerToken: true,
     },
   });
 
   const reconciledBackupIds: string[] = [];
+  const skippedLiveBackupIds: string[] = [];
   let releasedGatesCount = 0;
   let releasedPinsCount = 0;
 
-  for (const run of staleRuns) {
-    const gateRes = await releaseBackupWriteGate({
-      prisma: db,
-      ownerBackupId: run.backupId,
-      ownerToken: run.ownerToken,
-      now,
-    });
-    if (gateRes.released) releasedGatesCount += 1;
+  for (const candidate of staleRuns) {
+    const outcome = await db.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<
+        Array<{ id: string; backup_id: string; owner_token: string }>
+      >`
+        SELECT "id", "backup_id", "owner_token"
+        FROM "backup_run"
+        WHERE "id" = ${candidate.id}
+          AND "status"::text = ANY(${ACTIVE_BACKUP_RUN_STATUSES}::text[])
+          AND "updated_at" <= ${cutoff}
+        FOR UPDATE SKIP LOCKED
+      `;
+      if (locked.length !== 1) {
+        return { action: 'none' as const };
+      }
+      const run = locked[0];
+      const lockCheck = await tx.$queryRaw<Array<{ acquired: boolean }>>`
+        SELECT pg_try_advisory_xact_lock(${BACKUP_RUN_LOCK_NS}, hashtext(${run.backup_id})) AS acquired
+      `;
+      if (lockCheck[0]?.acquired !== true) {
+        return { action: 'skipped_live' as const, backupId: run.backup_id };
+      }
 
-    const pinRes = await db.backupFilePin.updateMany({
-      where: { backupId: run.backupId, releasedAt: null },
-      data: { releasedAt: now },
-    });
-    releasedPinsCount += pinRes.count;
+      const fencedToken = `reconciled:${crypto.randomBytes(12).toString('hex')}`;
+      const gateRes = await releaseBackupWriteGate({
+        prisma: tx as unknown as PrismaClient,
+        ownerBackupId: run.backup_id,
+        ownerToken: run.owner_token,
+        now,
+      });
 
-    await db.backupRun.updateMany({
-      where: { id: run.id, status: { in: ACTIVE_BACKUP_RUN_STATUSES } },
-      data: {
-        status: 'RECONCILED',
-        reconciledAt: now,
-        reconciliationNote: note,
-        pinsReleasedAt: now,
-        errorCode: 'RUN_ABANDONED_RECONCILED',
-        completedAt: now,
-      },
+      const pinRes = await tx.backupFilePin.updateMany({
+        where: { backupId: run.backup_id, releasedAt: null },
+        data: { releasedAt: now },
+      });
+
+      await tx.backupRun.updateMany({
+        where: {
+          id: run.id,
+          ownerToken: run.owner_token,
+          status: { in: ACTIVE_BACKUP_RUN_STATUSES },
+        },
+        data: {
+          status: 'RECONCILED',
+          ownerToken: fencedToken,
+          reconciledAt: now,
+          reconciliationNote: note,
+          pinsReleasedAt: now,
+          errorCode: 'RUN_ABANDONED_RECONCILED',
+          completedAt: now,
+        },
+      });
+
+      return {
+        action: 'reconciled' as const,
+        backupId: run.backup_id,
+        gateReleased: gateRes.released,
+        pinsReleased: pinRes.count,
+      };
     });
-    reconciledBackupIds.push(run.backupId);
+
+    if (outcome.action === 'skipped_live') {
+      skippedLiveBackupIds.push(outcome.backupId);
+    } else if (outcome.action === 'reconciled') {
+      if (outcome.gateReleased) releasedGatesCount += 1;
+      releasedPinsCount += outcome.pinsReleased;
+      reconciledBackupIds.push(outcome.backupId);
+    }
   }
 
   const expiredGate = await db.systemMaintenanceGate.findUnique({
@@ -439,6 +493,7 @@ export async function reconcileAbandonedBackups(params?: {
   return {
     reconciledAtUtc: now.toISOString(),
     reconciledBackupIds,
+    skippedLiveBackupIds,
     releasedGatesCount,
     releasedPinsCount,
   };

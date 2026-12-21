@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 
 export const PINNED_POSTGRES_IMAGE =
   'public.ecr.aws/docker/library/postgres:16.8-alpine@sha256:3b057e1c2c6dfee60a30950096f3fab33be141dbb0fdd7af3d477083de94166c';
@@ -14,6 +14,32 @@ export const R2_OVERAGE_USD_PER_GB_MONTH = 0.015;
 export const MAX_MARKER_BYTES = 16_384;
 export const BACKUP_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export const ERROR_CODE_RE = /^[A-Z0-9_.-]{1,64}$/;
+export const HEX_64_RE = /^[0-9a-f]{64}$/;
+export const BACKUP_GATE_LOCK_NS = 919001;
+export const BACKUP_GATE_LOCK_KEY = 1;
+export const BACKUP_RUN_LOCK_NS = 919002;
+export const RPO_TARGET_MS = 24 * 3600 * 1000;
+export const RTO_TARGET_MS = 4 * 3600 * 1000;
+const MAX_TOOL_BUFFER_BYTES = 50 * 1024 * 1024;
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:?\d{2})$/;
+
+export const REQUIRED_MANIFEST_TABLES = Object.freeze([
+  'party',
+  'party_identity',
+  'matter',
+  'proceeding',
+  'hearing',
+  'deadline',
+  'task',
+  'document',
+  'document_version',
+  'money_transaction',
+  'money_line',
+  'money_allocation',
+  'job_run',
+  'reminder_delivery',
+  'backup_file_pin',
+]);
 
 export const FORBIDDEN_RESTORE_DB_NAMES = new Set([
   'postgres',
@@ -42,6 +68,156 @@ export function sha256File(filePath) {
     fs.closeSync(fd);
   }
   return hash.digest('hex');
+}
+
+export function sha256FileAsync(filePath, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason instanceof Error ? signal.reason : new Error('OPERATION_ABORTED: checksum aborted'));
+      return;
+    }
+    const hash = crypto.createHash('sha256');
+    const stream = fs.createReadStream(filePath, { highWaterMark: 64 * 1024 });
+    let settled = false;
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      stream.destroy();
+      cleanup();
+      reject(signal.reason instanceof Error ? signal.reason : new Error('OPERATION_ABORTED: checksum aborted'));
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    });
+    stream.on('end', () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(hash.digest('hex'));
+    });
+  });
+}
+
+export function parseStrictIsoTimestamp(raw, label = 'timestamp') {
+  if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) {
+      throw new Error(`INVALID_RECOVERY_TIMESTAMP: ${label} is an invalid Date`);
+    }
+    return new Date(raw.getTime());
+  }
+  if (typeof raw !== 'string' || !raw.trim()) {
+    throw new Error(`INVALID_RECOVERY_TIMESTAMP: ${label} must be a non-empty ISO-8601 timestamp string`);
+  }
+  const trimmed = raw.trim();
+  const match = ISO_TIMESTAMP_RE.exec(trimmed);
+  if (!match) {
+    throw new Error(`INVALID_RECOVERY_TIMESTAMP: ${label} is not a valid ISO-8601 timestamp with timezone`);
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const tz = match[7];
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) {
+    throw new Error(`INVALID_RECOVERY_TIMESTAMP: ${label} has out-of-range calendar components`);
+  }
+  const ms = Date.parse(trimmed);
+  if (Number.isNaN(ms)) {
+    throw new Error(`INVALID_RECOVERY_TIMESTAMP: ${label} failed to parse`);
+  }
+  const parsed = new Date(ms);
+  if (tz === 'Z') {
+    if (
+      parsed.getUTCFullYear() !== year ||
+      parsed.getUTCMonth() !== month - 1 ||
+      parsed.getUTCDate() !== day
+    ) {
+      throw new Error(`INVALID_RECOVERY_TIMESTAMP: ${label} is not a valid calendar date`);
+    }
+  }
+  return parsed;
+}
+
+export function computeRecoveryTimings({
+  snapshotConsistentAt,
+  incidentAt,
+  hostReadyAt,
+  restoreStartedAt,
+  recoveryCompletedAt,
+  requireMeasuredTimings = false,
+} = {}) {
+  const parseOpt = (val, label) => {
+    if (val === undefined || val === null || val === '') {
+      if (requireMeasuredTimings) {
+        throw new Error(`MISSING_RECOVERY_TIMESTAMP: ${label} is required`);
+      }
+      return null;
+    }
+    return parseStrictIsoTimestamp(val, label);
+  };
+
+  const snapshot = parseOpt(snapshotConsistentAt, 'snapshotConsistentAt');
+  const incident = parseOpt(incidentAt, 'incidentAt');
+  const hostReady = parseOpt(hostReadyAt, 'hostReadyAt');
+  const restoreStart = parseOpt(restoreStartedAt, 'restoreStartedAt');
+  const recoveryDone = parseOpt(recoveryCompletedAt, 'recoveryCompletedAt');
+
+  if (incident && snapshot && incident.getTime() < snapshot.getTime()) {
+    throw new Error('REVERSED_RECOVERY_TIMESTAMP: incidentAt precedes snapshotConsistentAt');
+  }
+  if (restoreStart && hostReady && restoreStart.getTime() < hostReady.getTime()) {
+    throw new Error('REVERSED_RECOVERY_TIMESTAMP: restoreStartedAt precedes hostReadyAt');
+  }
+  if (recoveryDone && restoreStart && recoveryDone.getTime() < restoreStart.getTime()) {
+    throw new Error('REVERSED_RECOVERY_TIMESTAMP: recoveryCompletedAt precedes restoreStartedAt');
+  }
+  if (recoveryDone && incident && recoveryDone.getTime() < incident.getTime()) {
+    throw new Error('REVERSED_RECOVERY_TIMESTAMP: recoveryCompletedAt precedes incidentAt');
+  }
+
+  const rpoGapMs = incident && snapshot ? incident.getTime() - snapshot.getTime() : null;
+  const rpoGapSeconds = rpoGapMs !== null ? Math.ceil(rpoGapMs / 1000) : null;
+  const rpoTargetMet = rpoGapMs !== null ? rpoGapMs <= RPO_TARGET_MS : null;
+
+  const rtoDurationMs = recoveryDone && hostReady ? recoveryDone.getTime() - hostReady.getTime() : null;
+  const rtoDurationSeconds = rtoDurationMs !== null ? Math.ceil(rtoDurationMs / 1000) : null;
+  const rtoTargetMet = rtoDurationMs !== null ? rtoDurationMs <= RTO_TARGET_MS : null;
+
+  const scriptDurationMs = recoveryDone && restoreStart ? recoveryDone.getTime() - restoreStart.getTime() : null;
+  const scriptDurationSeconds = scriptDurationMs !== null ? Math.ceil(scriptDurationMs / 1000) : null;
+
+  return {
+    snapshotConsistentAt: snapshot ? snapshot.toISOString() : null,
+    incidentAt: incident ? incident.toISOString() : null,
+    hostReadyAt: hostReady ? hostReady.toISOString() : null,
+    restoreStartedAt: restoreStart ? restoreStart.toISOString() : null,
+    recoveryCompletedAt: recoveryDone ? recoveryDone.toISOString() : null,
+    snapshotConsistentAtDate: snapshot,
+    incidentAtDate: incident,
+    hostReadyAtDate: hostReady,
+    restoreStartedAtDate: restoreStart,
+    recoveryCompletedAtDate: recoveryDone,
+    rpoGapMs,
+    rpoGapSeconds,
+    rpoTargetSeconds: Math.floor(RPO_TARGET_MS / 1000),
+    rpoTargetMet,
+    rtoDurationMs,
+    rtoDurationSeconds,
+    rtoTargetSeconds: Math.floor(RTO_TARGET_MS / 1000),
+    rtoTargetMet,
+    scriptDurationMs,
+    scriptDurationSeconds,
+  };
 }
 
 export function parsePostgresUrl(urlStr) {
@@ -220,15 +396,29 @@ export function buildAndVerifyManifest({ backupId, dbEntries, storageReadyRoot, 
 }
 
 export function validateManifestObject(manifest) {
-  if (!manifest || typeof manifest !== 'object' || manifest.schemaVersion !== 1) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest) || manifest.schemaVersion !== 1) {
     throw new Error('INVALID_MANIFEST: schemaVersion must be 1');
   }
   sanitizeBackupId(manifest.backupId);
+
+  if (!manifest.dump || typeof manifest.dump !== 'object' || Array.isArray(manifest.dump)) {
+    throw new Error('INVALID_MANIFEST: dump metadata object is required');
+  }
+  validateObjectKey(manifest.dump.file);
+  if (!Number.isInteger(manifest.dump.sizeBytes) || manifest.dump.sizeBytes <= 0) {
+    throw new Error('INVALID_MANIFEST: dump.sizeBytes must be a positive integer');
+  }
+  if (typeof manifest.dump.sha256 !== 'string' || !HEX_64_RE.test(manifest.dump.sha256)) {
+    throw new Error('INVALID_MANIFEST: dump.sha256 must be a 64-char lowercase hex string');
+  }
+
   if (!Array.isArray(manifest.files)) {
     throw new Error('INVALID_MANIFEST: files must be an array');
   }
   const seenVersionIds = new Set();
   const seenKeys = new Set();
+  const seenDocVersions = new Set();
+  let sumBytes = 0n;
   for (const file of manifest.files) {
     if (!file || typeof file.documentVersionId !== 'string' || !file.documentVersionId.trim()) {
       throw new Error('INVALID_MANIFEST: file.documentVersionId required');
@@ -237,37 +427,101 @@ export function validateManifestObject(manifest) {
       throw new Error(`DUPLICATE_MANIFEST_VERSION: ${file.documentVersionId}`);
     }
     seenVersionIds.add(file.documentVersionId);
+
     const key = validateObjectKey(file.objectKey);
     if (seenKeys.has(key)) {
       throw new Error(`DUPLICATE_MANIFEST_OBJECT_KEY: ${key}`);
     }
     seenKeys.add(key);
+
+    if (typeof file.documentId !== 'string' || !file.documentId.trim()) {
+      throw new Error(`INVALID_MANIFEST: file.documentId required for ${key}`);
+    }
+    if (!Number.isInteger(file.versionNumber) || file.versionNumber <= 0) {
+      throw new Error(`INVALID_MANIFEST: file.versionNumber must be a positive integer for ${key}`);
+    }
+    const docVerKey = `${file.documentId}\0${file.versionNumber}`;
+    if (seenDocVersions.has(docVerKey)) {
+      throw new Error(`DUPLICATE_MANIFEST_DOCUMENT_VERSION_NUMBER: ${file.documentId}@${file.versionNumber}`);
+    }
+    seenDocVersions.add(docVerKey);
+
     if (!Number.isInteger(file.sizeBytes) || file.sizeBytes < 0) {
       throw new Error(`INVALID_MANIFEST_FILE_SIZE: ${key}`);
     }
-    if (typeof file.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(file.sha256)) {
+    if (typeof file.sha256 !== 'string' || !HEX_64_RE.test(file.sha256)) {
       throw new Error(`INVALID_MANIFEST_SHA256: ${key}`);
     }
+    if (typeof file.isCurrentVersion !== 'boolean') {
+      throw new Error(`INVALID_MANIFEST: file.isCurrentVersion must be boolean for ${key}`);
+    }
+    if (typeof file.uploadStatus !== 'string' || !file.uploadStatus.trim()) {
+      throw new Error(`INVALID_MANIFEST: file.uploadStatus required for ${key}`);
+    }
+    sumBytes += BigInt(file.sizeBytes);
   }
+
   if (!Array.isArray(manifest.requiredKeyIds)) {
     throw new Error('INVALID_MANIFEST: requiredKeyIds must be an array');
   }
-  if (manifest.dump !== undefined && manifest.dump !== null) {
-    if (typeof manifest.dump !== 'object' || Array.isArray(manifest.dump)) {
-      throw new Error('INVALID_MANIFEST: dump must be an object');
+  const seenKeyIds = new Set();
+  for (const keyId of manifest.requiredKeyIds) {
+    if (typeof keyId !== 'string' || !keyId.trim()) {
+      throw new Error('INVALID_MANIFEST: requiredKeyIds entries must be non-empty strings');
     }
-    if (manifest.dump.file !== undefined) {
-      validateObjectKey(manifest.dump.file);
+    if (seenKeyIds.has(keyId)) {
+      throw new Error(`DUPLICATE_MANIFEST_REQUIRED_KEY_ID: ${keyId}`);
     }
+    seenKeyIds.add(keyId);
+  }
+
+  parseStrictIsoTimestamp(manifest.generatedAtUtc, 'generatedAtUtc');
+  parseStrictIsoTimestamp(manifest.snapshotConsistentAt, 'snapshotConsistentAt');
+
+  if (!Number.isInteger(manifest.schemaMigrationCount) || manifest.schemaMigrationCount <= 0) {
+    throw new Error('INVALID_MANIFEST: schemaMigrationCount must be a positive integer');
+  }
+  if (typeof manifest.latestMigrationName !== 'string' || !manifest.latestMigrationName.trim()) {
+    throw new Error('INVALID_MANIFEST: latestMigrationName must be a non-empty string');
+  }
+
+  if (!manifest.tableCounts || typeof manifest.tableCounts !== 'object' || Array.isArray(manifest.tableCounts)) {
+    throw new Error('INVALID_MANIFEST: tableCounts object is required');
+  }
+  for (const tbl of REQUIRED_MANIFEST_TABLES) {
+    if (!Object.hasOwn(manifest.tableCounts, tbl)) {
+      throw new Error(`INVALID_MANIFEST: tableCounts missing required table "${tbl}"`);
+    }
+    const cnt = manifest.tableCounts[tbl];
+    if (!Number.isInteger(cnt) || cnt < 0) {
+      throw new Error(`INVALID_MANIFEST: tableCounts.${tbl} must be a non-negative integer`);
+    }
+  }
+
+  if (manifest.documentVersionCount !== manifest.files.length) {
+    throw new Error(
+      `INVALID_MANIFEST: documentVersionCount (${manifest.documentVersionCount}) !== files.length (${manifest.files.length})`
+    );
+  }
+  if (typeof manifest.totalBytes !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(manifest.totalBytes)) {
+    throw new Error('INVALID_MANIFEST: totalBytes must be a canonical non-negative integer string');
+  }
+  if (manifest.totalBytes !== sumBytes.toString()) {
+    throw new Error(
+      `INVALID_MANIFEST: totalBytes (${manifest.totalBytes}) !== sum of file sizes (${sumBytes.toString()})`
+    );
   }
   return true;
 }
 
 export function verifyManifestFilesOnDisk(manifest, readyRoot) {
   validateManifestObject(manifest);
+  const resolvedRoot = path.resolve(readyRoot);
+  const expectedKeys = new Set();
   let verifiedBytes = 0n;
   for (const file of manifest.files) {
-    const fullPath = validateRegularFileNoSymlink(readyRoot, file.objectKey);
+    expectedKeys.add(file.objectKey);
+    const fullPath = validateRegularFileNoSymlink(resolvedRoot, file.objectKey);
     const stat = fs.lstatSync(fullPath);
     if (stat.size !== file.sizeBytes) {
       throw new Error(
@@ -282,6 +536,32 @@ export function verifyManifestFilesOnDisk(manifest, readyRoot) {
     }
     verifiedBytes += BigInt(stat.size);
   }
+
+  if (fs.existsSync(resolvedRoot)) {
+    const rootStat = fs.lstatSync(resolvedRoot);
+    if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+      throw new Error(`INVALID_FILE_TYPE: readyRoot must be a regular directory`);
+    }
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        const relPosix = path.relative(resolvedRoot, full).split(path.sep).join('/');
+        const stat = fs.lstatSync(full);
+        if (stat.isSymbolicLink()) {
+          throw new Error(`SYMLINK_REJECTED: ${relPosix}`);
+        }
+        if (stat.isDirectory()) {
+          walk(full);
+        } else if (!stat.isFile()) {
+          throw new Error(`INVALID_FILE_TYPE: non-regular file rejected (${relPosix})`);
+        } else if (!expectedKeys.has(relPosix)) {
+          throw new Error(`EXTRA_UNLISTED_FILE: unexpected file on disk not in manifest (${relPosix})`);
+        }
+      }
+    };
+    walk(resolvedRoot);
+  }
+
   return {
     verifiedCount: manifest.files.length,
     verifiedBytes: verifiedBytes.toString(),
@@ -508,7 +788,115 @@ function dockerBindMount(hostPath, containerPath, mode = 'rw') {
   return `${resolved}:${containerPath}:${mode}`;
 }
 
-export function runPgTool({ tool, dbUrl, args = [], hostArgs, mounts = [], inputBuffer, envExtra = {}, timeoutMs = 120_000 }) {
+function spawnAsyncBuffered(command, cmdArgs, { env, inputBuffer, timeoutMs, signal }) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve({
+        status: null,
+        signal: 'ABORTED',
+        stdout: '',
+        stderr: signal.reason instanceof Error ? signal.reason.message : 'OPERATION_ABORTED',
+        error: signal.reason instanceof Error ? signal.reason : new Error('OPERATION_ABORTED'),
+      });
+      return;
+    }
+
+    const child = spawn(command, cmdArgs, {
+      env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+
+    const stdoutChunks = [];
+    const stderrChunks = [];
+    let stdoutLen = 0;
+    let stderrLen = 0;
+    let killedReason = null;
+    let forceKillTimer = null;
+    let settled = false;
+
+    const killChild = (reason) => {
+      if (killedReason) return;
+      killedReason = reason;
+      try {
+        child.kill('SIGTERM');
+      } catch {
+        // ignore
+      }
+      forceKillTimer = setTimeout(() => {
+        try {
+          child.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      }, 2_000);
+      if (typeof forceKillTimer.unref === 'function') forceKillTimer.unref();
+    };
+
+    const timer = timeoutMs > 0
+      ? setTimeout(() => killChild(`TIMEOUT: exceeded ${timeoutMs}ms`), timeoutMs)
+      : null;
+    if (timer && typeof timer.unref === 'function') timer.unref();
+
+    const onAbort = () => {
+      killChild(signal?.reason instanceof Error ? signal.reason.message : 'OPERATION_ABORTED');
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (forceKillTimer) clearTimeout(forceKillTimer);
+      if (signal) signal.removeEventListener('abort', onAbort);
+      resolve(result);
+    };
+
+    child.stdout.on('data', (chunk) => {
+      stdoutLen += chunk.length;
+      if (stdoutLen > MAX_TOOL_BUFFER_BYTES) {
+        killChild('MAX_BUFFER_EXCEEDED: stdout exceeded 50MB');
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderrLen += chunk.length;
+      if (stderrLen > MAX_TOOL_BUFFER_BYTES) {
+        killChild('MAX_BUFFER_EXCEEDED: stderr exceeded 50MB');
+        return;
+      }
+      stderrChunks.push(chunk);
+    });
+    child.on('error', (err) => {
+      finish({
+        status: null,
+        signal: null,
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: `${Buffer.concat(stderrChunks).toString('utf8')}${err.message}`,
+        error: err,
+      });
+    });
+    child.on('close', (code, exitSignal) => {
+      const stderr = Buffer.concat(stderrChunks).toString('utf8');
+      finish({
+        status: killedReason ? null : code,
+        signal: exitSignal ?? (killedReason ? 'ABORTED' : null),
+        stdout: Buffer.concat(stdoutChunks).toString('utf8'),
+        stderr: killedReason ? `${stderr}\n${killedReason}`.trim() : stderr,
+        error: killedReason ? new Error(killedReason) : undefined,
+      });
+    });
+
+    if (inputBuffer !== undefined) {
+      child.stdin.end(inputBuffer);
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
+function buildPgToolInvocation({ tool, dbUrl, args = [], hostArgs, mounts = [], envExtra = {} }) {
   if (!['pg_dump', 'pg_restore', 'psql'].includes(tool)) {
     throw new Error(`UNSUPPORTED_PG_TOOL: ${tool}`);
   }
@@ -522,20 +910,11 @@ export function runPgTool({ tool, dbUrl, args = [], hostArgs, mounts = [], input
 
   if (useHost) {
     const selectedArgs = hostArgs ?? args;
-    const fullArgs = [
-      '-h', parsed.host,
-      '-p', parsed.port,
-      '-U', parsed.user,
-      '-d', parsed.database,
-      ...selectedArgs,
-    ];
-    return spawnSync(tool, fullArgs, {
+    return {
+      command: tool,
+      cmdArgs: ['-h', parsed.host, '-p', parsed.port, '-U', parsed.user, '-d', parsed.database, ...selectedArgs],
       env: childEnv,
-      input: inputBuffer,
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      maxBuffer: 50 * 1024 * 1024,
-    });
+    };
   }
 
   const dockerArgs = ['run', '--rm', '-i', ...linuxDockerSecurityArgs()];
@@ -555,17 +934,27 @@ export function runPgTool({ tool, dbUrl, args = [], hostArgs, mounts = [], input
     '-d', parsed.database,
     ...args
   );
+  return { command: 'docker', cmdArgs: dockerArgs, env: childEnv };
+}
 
-  return spawnSync('docker', dockerArgs, {
-    env: childEnv,
+export function runPgTool({ tool, dbUrl, args = [], hostArgs, mounts = [], inputBuffer, envExtra = {}, timeoutMs = 120_000 }) {
+  const { command, cmdArgs, env } = buildPgToolInvocation({ tool, dbUrl, args, hostArgs, mounts, envExtra });
+  return spawnSync(command, cmdArgs, {
+    env,
     input: inputBuffer,
     encoding: 'utf8',
     timeout: timeoutMs,
-    maxBuffer: 50 * 1024 * 1024,
+    maxBuffer: MAX_TOOL_BUFFER_BYTES,
+    windowsHide: true,
   });
 }
 
-export function runRestic({ repo, password, args = [], hostArgs, mounts = [], envExtra = {}, timeoutMs = 300_000 }) {
+export async function runPgToolAsync({ tool, dbUrl, args = [], hostArgs, mounts = [], inputBuffer, envExtra = {}, timeoutMs = 120_000, signal }) {
+  const { command, cmdArgs, env } = buildPgToolInvocation({ tool, dbUrl, args, hostArgs, mounts, envExtra });
+  return spawnAsyncBuffered(command, cmdArgs, { env, inputBuffer, timeoutMs, signal });
+}
+
+function buildResticInvocation({ repo, password, args = [], hostArgs, mounts = [], envExtra = {} }) {
   if (!repo || typeof repo !== 'string') {
     throw new Error('MISSING_RESTIC_REPOSITORY');
   }
@@ -573,7 +962,6 @@ export function runRestic({ repo, password, args = [], hostArgs, mounts = [], en
     throw new Error('MISSING_RESTIC_PASSWORD');
   }
   const useHost = hasHostRestic();
-
   const isLocalRepo = !/^(s3|r2|b2|sftp|rest|azure|gs|swift):/i.test(repo);
   const childEnv = {
     ...process.env,
@@ -583,12 +971,7 @@ export function runRestic({ repo, password, args = [], hostArgs, mounts = [], en
   };
 
   if (useHost) {
-    return spawnSync('restic', hostArgs ?? args, {
-      env: childEnv,
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      maxBuffer: 50 * 1024 * 1024,
-    });
+    return { command: 'restic', cmdArgs: hostArgs ?? args, env: childEnv };
   }
 
   const dockerArgs = [
@@ -616,13 +999,23 @@ export function runRestic({ repo, password, args = [], hostArgs, mounts = [], en
     dockerArgs.push('-v', dockerBindMount(m.hostPath, m.containerPath, m.mode ?? 'rw'));
   }
   dockerArgs.push(PINNED_RESTIC_IMAGE, ...args);
+  return { command: 'docker', cmdArgs: dockerArgs, env: childEnv };
+}
 
-  return spawnSync('docker', dockerArgs, {
-    env: childEnv,
+export function runRestic({ repo, password, args = [], hostArgs, mounts = [], envExtra = {}, timeoutMs = 300_000 }) {
+  const { command, cmdArgs, env } = buildResticInvocation({ repo, password, args, hostArgs, mounts, envExtra });
+  return spawnSync(command, cmdArgs, {
+    env,
     encoding: 'utf8',
     timeout: timeoutMs,
-    maxBuffer: 50 * 1024 * 1024,
+    maxBuffer: MAX_TOOL_BUFFER_BYTES,
+    windowsHide: true,
   });
+}
+
+export async function runResticAsync({ repo, password, args = [], hostArgs, mounts = [], envExtra = {}, timeoutMs = 300_000, signal }) {
+  const { command, cmdArgs, env } = buildResticInvocation({ repo, password, args, hostArgs, mounts, envExtra });
+  return spawnAsyncBuffered(command, cmdArgs, { env, timeoutMs, signal });
 }
 
 export function assertNoSecretCliFlags(flags, forbiddenFlags = []) {

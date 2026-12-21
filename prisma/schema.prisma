@@ -1762,3 +1762,24 @@ model RestoreVerificationRecord {
   @@index([backupId])
   @@map("restore_verification_record")
 }
+
+model RestoreDrillEvidence {
+  id                         String    @id @default(uuid()) @map("id")
+  drillId                    String    @unique @map("drill_id")
+  scriptDurationSeconds      Int?      @map("script_duration_seconds")
+  rpoTargetMet               Boolean?  @map("rpo_target_met")
+  rtoTargetMet               Boolean?  @map("rto_target_met")
+  appLoginVerified           Boolean   @default(false) @map("app_login_verified")
+  recoveryCodeVerified       Boolean   @default(false) @map("recovery_code_verified")
+  oldSessionRejectedVerified Boolean   @default(false) @map("old_session_rejected_verified")
+  pdfAndFinanceVerified      Boolean   @default(false) @map("pdf_and_finance_verified")
+  sourceEnvironment          String?   @map("source_environment")
+  reportedAt                 DateTime? @db.Timestamptz(3) @map("reported_at")
+  reportedByActorId          String?   @map("reported_by_actor_id")
+  eventTimestamp             DateTime  @db.Timestamptz(3) @map("event_timestamp")
+  createdAt                  DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt                  DateTime  @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  @@index([eventTimestamp(sort: Desc)])
+  @@map("restore_drill_evidence")
+}
