@@ -6,12 +6,13 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import {
+  assertBundleRootEntries,
   assertNoSecretCliFlags,
   BACKUP_GATE_LOCK_KEY,
   BACKUP_GATE_LOCK_NS,
   BACKUP_RUN_LOCK_NS,
   buildAndVerifyManifest,
-  ensureLocalResticRepoInitialized,
+  ensureLocalResticRepoInitializedAsync,
   parseCliFlags,
   readSecretEnvOrFile,
   REQUIRED_MANIFEST_TABLES,
@@ -222,6 +223,7 @@ export async function runCoordinatedBackup(opts) {
   let runCreated = false;
   let gateAcquired = false;
   let gateRenewalEnabled = false;
+  let gateReleasing = false;
   let gateClosed = false;
   let pinsAcquired = false;
   let succeeded = false;
@@ -229,6 +231,8 @@ export async function runCoordinatedBackup(opts) {
   let heartbeatStopped = false;
   let heartbeatTimer = null;
   let inFlightHeartbeat = null;
+  let consecutiveHeartbeatErrors = 0;
+  const MAX_CONSECUTIVE_HEARTBEAT_ERRORS = 3;
   const tmpStageRoot = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-bkp-${backupId}-`));
   const tmpVerifyRoot = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-bkp-vrf-${backupId}-`));
 
@@ -242,7 +246,7 @@ export async function runCoordinatedBackup(opts) {
   const runHeartbeatTick = async () => {
     if (heartbeatStopped || ownershipLostError || !heartbeatClient) return;
     try {
-      if (gateRenewalEnabled && canRenewGate) {
+      if (!gateClosed && gateRenewalEnabled && !gateReleasing && canRenewGate) {
         const renewRes = await heartbeatClient.query(
           `UPDATE "system_maintenance_gate"
            SET "expires_at" = CURRENT_TIMESTAMP + ($3::double precision * interval '1 millisecond'),
@@ -255,6 +259,7 @@ export async function runCoordinatedBackup(opts) {
            RETURNING "id"`,
           [backupId, ownerToken, gateTtlMs]
         );
+        if (gateClosed || !gateRenewalEnabled || gateReleasing) return;
         if (renewRes.rowCount !== 1) {
           triggerOwnershipLoss(
             new Error('BACKUP_GATE_OWNERSHIP_LOST: maintenance write gate expired or ownership changed during renewal')
@@ -276,10 +281,36 @@ export async function runCoordinatedBackup(opts) {
           triggerOwnershipLoss(
             new Error('BACKUP_OWNERSHIP_LOST: backup run is no longer owned or active during heartbeat')
           );
+          return;
         }
       }
+      consecutiveHeartbeatErrors = 0;
     } catch {
-      // Transient heartbeat errors are tolerated until the next tick or hard ownership check
+      consecutiveHeartbeatErrors += 1;
+      if (consecutiveHeartbeatErrors >= MAX_CONSECUTIVE_HEARTBEAT_ERRORS) {
+        triggerOwnershipLoss(
+          new Error(
+            `BACKUP_HEARTBEAT_FAILED: heartbeat lost connectivity to PostgreSQL after ${consecutiveHeartbeatErrors} consecutive failures`
+          )
+        );
+        return;
+      }
+      if (!heartbeatStopped) {
+        const oldClient = heartbeatClient;
+        heartbeatClient = null;
+        await oldClient?.end().catch(() => {});
+        try {
+          const replacement = new Client({ connectionString: databaseUrl });
+          await replacement.connect();
+          if (heartbeatStopped) {
+            await replacement.end().catch(() => {});
+          } else {
+            heartbeatClient = replacement;
+          }
+        } catch {
+          // Next tick will increment failure count again and trigger loss at threshold
+        }
+      }
     }
   };
 
@@ -507,6 +538,11 @@ export async function runCoordinatedBackup(opts) {
 
     // 6 & 7. Atomically verify live unexpired gate, pin ALL required versions, transition -> PINNED, and release gate
     let releaseClosedAt;
+    gateReleasing = true;
+    if (inFlightHeartbeat) {
+      await inFlightHeartbeat.catch(() => {});
+    }
+    checkOwned();
     await client.query('BEGIN');
     try {
       const gateLockRes = await client.query(
@@ -603,6 +639,7 @@ export async function runCoordinatedBackup(opts) {
       await client.query('COMMIT');
     } catch (err) {
       await client.query('ROLLBACK').catch(() => {});
+      if (!gateClosed) gateReleasing = false;
       throw err;
     }
 
@@ -641,7 +678,13 @@ export async function runCoordinatedBackup(opts) {
     checkOwned();
 
     // 9. Client-side encrypt & upload bundle with restic
-    ensureLocalResticRepoInitialized({ repo: resticRepo, password: resticPassword, envExtra: opts.resticEnv });
+    await ensureLocalResticRepoInitializedAsync({
+      repo: resticRepo,
+      password: resticPassword,
+      envExtra: opts.resticEnv,
+      signal: abortController.signal,
+    });
+    checkOwned();
     const bkpRes = await runResticAsync({
       repo: resticRepo,
       password: resticPassword,
@@ -757,6 +800,7 @@ export async function runCoordinatedBackup(opts) {
     }
     const readbackManifest = JSON.parse(fs.readFileSync(readbackManifestPath, 'utf8'));
     validateManifestObject(readbackManifest);
+    assertBundleRootEntries(restoredBundleDir, readbackManifest.dump.file);
 
     const readbackDumpPath = validateRegularFileNoSymlink(restoredBundleDir, 'db.dump');
     const readbackDumpStat = fs.lstatSync(readbackDumpPath);

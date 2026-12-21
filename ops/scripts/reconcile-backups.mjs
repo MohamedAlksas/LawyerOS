@@ -153,14 +153,26 @@ export async function reconcileBackupRuns({
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const flags = parseCliFlags(process.argv.slice(2));
   assertNoSecretCliFlags(flags, ['database-url']);
-  reconcileBackupRuns({
-    databaseUrl: readSecretEnvOrFile('DATABASE_URL', 'DATABASE_URL_FILE'),
-    staleAfterMs: flags['stale-after-ms'] ? Number(flags['stale-after-ms']) : 15 * 60_000,
-    note: flags.note ? String(flags.note) : 'RECONCILED_BY_OPERATOR',
-  })
-    .then((res) => process.stdout.write(JSON.stringify(res, null, 2) + '\n'))
-    .catch((err) => {
-      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+  let staleAfterMs = 15 * 60_000;
+  if (flags['stale-after-ms'] !== undefined) {
+    const raw = String(flags['stale-after-ms']).trim();
+    if (!/^(?:0|[1-9][0-9]*)$/.test(raw)) {
+      process.stderr.write(`INVALID_STALE_AFTER_MS: "${raw}" must be a non-negative integer\n`);
       process.exitCode = 1;
-    });
+    } else {
+      staleAfterMs = Number(raw);
+    }
+  }
+  if (!process.exitCode) {
+    reconcileBackupRuns({
+      databaseUrl: readSecretEnvOrFile('DATABASE_URL', 'DATABASE_URL_FILE'),
+      staleAfterMs,
+      note: flags.note ? String(flags.note) : 'RECONCILED_BY_OPERATOR',
+    })
+      .then((res) => process.stdout.write(JSON.stringify(res, null, 2) + '\n'))
+      .catch((err) => {
+        process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+        process.exitCode = 1;
+      });
+  }
 }

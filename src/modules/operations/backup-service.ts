@@ -372,9 +372,16 @@ export async function reconcileAbandonedBackups(params?: {
   for (const candidate of staleRuns) {
     const outcome = await db.$transaction(async (tx) => {
       const locked = await tx.$queryRaw<
-        Array<{ id: string; backup_id: string; owner_token: string }>
+        Array<{
+          id: string;
+          backup_id: string;
+          owner_token: string;
+          pins_released_at: Date | null;
+          error_code: string | null;
+          completed_at: Date | null;
+        }>
       >`
-        SELECT "id", "backup_id", "owner_token"
+        SELECT "id", "backup_id", "owner_token", "pins_released_at", "error_code", "completed_at"
         FROM "backup_run"
         WHERE "id" = ${candidate.id}
           AND "status"::text = ANY(${ACTIVE_BACKUP_RUN_STATUSES}::text[])
@@ -386,7 +393,7 @@ export async function reconcileAbandonedBackups(params?: {
       }
       const run = locked[0];
       const lockCheck = await tx.$queryRaw<Array<{ acquired: boolean }>>`
-        SELECT pg_try_advisory_xact_lock(${BACKUP_RUN_LOCK_NS}, hashtext(${run.backup_id})) AS acquired
+        SELECT pg_try_advisory_xact_lock(${BACKUP_RUN_LOCK_NS}::int, hashtext(${run.backup_id})) AS acquired
       `;
       if (lockCheck[0]?.acquired !== true) {
         return { action: 'skipped_live' as const, backupId: run.backup_id };
@@ -416,9 +423,9 @@ export async function reconcileAbandonedBackups(params?: {
           ownerToken: fencedToken,
           reconciledAt: now,
           reconciliationNote: note,
-          pinsReleasedAt: now,
-          errorCode: 'RUN_ABANDONED_RECONCILED',
-          completedAt: now,
+          pinsReleasedAt: run.pins_released_at ?? now,
+          errorCode: run.error_code ?? 'RUN_ABANDONED_RECONCILED',
+          completedAt: run.completed_at ?? now,
         },
       });
 
@@ -459,13 +466,20 @@ export async function reconcileAbandonedBackups(params?: {
       : null;
     if (!ownerActive) {
       const updated = await db.$queryRaw<Array<{ id: string }>>`
-        UPDATE "system_maintenance_gate"
+        UPDATE "system_maintenance_gate" g
         SET "active" = false, "reason_code" = NULL, "owner_backup_id" = NULL,
             "owner_token" = NULL, "locked_at" = NULL, "expires_at" = NULL, "updated_at" = ${now}
-        WHERE "id" = ${BACKUP_WRITE_GATE_ID}
-          AND "active" = true
-          AND "expires_at" <= ${now}
-        RETURNING "id"
+        WHERE g."id" = ${BACKUP_WRITE_GATE_ID}
+          AND g."active" = true
+          AND g."expires_at" <= ${now}
+          AND g."owner_backup_id" IS NOT DISTINCT FROM ${expiredGate.ownerBackupId}
+          AND g."owner_token" IS NOT DISTINCT FROM ${expiredGate.ownerToken}
+          AND NOT EXISTS (
+            SELECT 1 FROM "backup_run" r
+            WHERE r."backup_id" = g."owner_backup_id"
+              AND r."status"::text = ANY(${ACTIVE_BACKUP_RUN_STATUSES}::text[])
+          )
+        RETURNING g."id"
       `;
       if (updated.length === 1) releasedGatesCount += 1;
     }

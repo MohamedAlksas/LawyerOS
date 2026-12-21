@@ -21,7 +21,51 @@ export const BACKUP_RUN_LOCK_NS = 919002;
 export const RPO_TARGET_MS = 24 * 3600 * 1000;
 export const RTO_TARGET_MS = 4 * 3600 * 1000;
 const MAX_TOOL_BUFFER_BYTES = 50 * 1024 * 1024;
-const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|[+-]\d{2}:?\d{2})$/;
+const ISO_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(Z|([+-])(\d{2}):?(\d{2}))$/;
+
+const ALLOWED_CHILD_ENV_EXACT = new Set([
+  'PATH',
+  'Path',
+  'PATHEXT',
+  'SYSTEMROOT',
+  'SystemRoot',
+  'WINDIR',
+  'COMSPEC',
+  'USERPROFILE',
+  'HOME',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'PROGRAMDATA',
+  'PROGRAMFILES',
+  'PROGRAMFILES(X86)',
+  'TEMP',
+  'TMP',
+  'TMPDIR',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TZ',
+  'RESTIC_CACHE_DIR',
+  'XDG_CACHE_HOME',
+]);
+const ALLOWED_CHILD_ENV_PREFIXES = ['DOCKER_', 'AWS_', 'PGSSL', 'PGCONNECT_TIMEOUT'];
+
+function buildAllowlistedChildEnv(envExtra = {}) {
+  const env = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v === undefined) continue;
+    if (
+      ALLOWED_CHILD_ENV_EXACT.has(k) ||
+      ALLOWED_CHILD_ENV_PREFIXES.some((prefix) => k.startsWith(prefix))
+    ) {
+      env[k] = v;
+    }
+  }
+  for (const [k, v] of Object.entries(envExtra)) {
+    if (v !== undefined) env[k] = v;
+  }
+  return env;
+}
 
 export const REQUIRED_MANIFEST_TABLES = Object.freeze([
   'party',
@@ -135,17 +179,28 @@ export function parseStrictIsoTimestamp(raw, label = 'timestamp') {
   if (Number.isNaN(ms)) {
     throw new Error(`INVALID_RECOVERY_TIMESTAMP: ${label} failed to parse`);
   }
-  const parsed = new Date(ms);
-  if (tz === 'Z') {
-    if (
-      parsed.getUTCFullYear() !== year ||
-      parsed.getUTCMonth() !== month - 1 ||
-      parsed.getUTCDate() !== day
-    ) {
-      throw new Error(`INVALID_RECOVERY_TIMESTAMP: ${label} is not a valid calendar date`);
+  let offsetMs = 0;
+  if (tz !== 'Z') {
+    const sign = match[8] === '-' ? -1 : 1;
+    const offH = Number(match[9]);
+    const offM = Number(match[10]);
+    if (offH > 23 || offM > 59) {
+      throw new Error(`INVALID_RECOVERY_TIMESTAMP: ${label} has invalid timezone offset`);
     }
+    offsetMs = sign * (offH * 60 + offM) * 60_000;
   }
-  return parsed;
+  const localView = new Date(ms + offsetMs);
+  if (
+    localView.getUTCFullYear() !== year ||
+    localView.getUTCMonth() !== month - 1 ||
+    localView.getUTCDate() !== day ||
+    localView.getUTCHours() !== hour ||
+    localView.getUTCMinutes() !== minute ||
+    localView.getUTCSeconds() !== second
+  ) {
+    throw new Error(`INVALID_RECOVERY_TIMESTAMP: ${label} is not a valid calendar date`);
+  }
+  return new Date(ms);
 }
 
 export function computeRecoveryTimings({
@@ -346,15 +401,21 @@ export function buildAndVerifyManifest({ backupId, dbEntries, storageReadyRoot, 
     }
     seenObjectKeys.add(key);
 
+    if (!Number.isInteger(entry.sizeBytes) || entry.sizeBytes < 0) {
+      throw new Error(`INVALID_MANIFEST_ENTRY: sizeBytes must be a non-negative integer for ${key}`);
+    }
+    if (typeof entry.sha256 !== 'string' || !HEX_64_RE.test(entry.sha256)) {
+      throw new Error(`INVALID_MANIFEST_ENTRY: sha256 must be a 64-char lowercase hex string for ${key}`);
+    }
     const fullPath = validateRegularFileNoSymlink(storageReadyRoot, key);
     const stat = fs.lstatSync(fullPath);
-    if (Number.isInteger(entry.sizeBytes) && stat.size !== entry.sizeBytes) {
+    if (stat.size !== entry.sizeBytes) {
       throw new Error(
         `FILE_SIZE_MISMATCH: ${key} db=${entry.sizeBytes} disk=${stat.size}`
       );
     }
     const actualSha256 = sha256File(fullPath);
-    if (typeof entry.sha256 === 'string' && entry.sha256.trim() && entry.sha256 !== actualSha256) {
+    if (entry.sha256 !== actualSha256) {
       throw new Error(
         `FILE_CHECKSUM_MISMATCH: ${key} db=${entry.sha256} disk=${actualSha256}`
       );
@@ -512,6 +573,32 @@ export function validateManifestObject(manifest) {
     );
   }
   return true;
+}
+
+export function assertBundleRootEntries(bundleDir, dumpFile) {
+  const resolvedBundle = path.resolve(bundleDir);
+  const rootStat = fs.lstatSync(resolvedBundle);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new Error('INVALID_FILE_TYPE: bundleDir must be a regular directory');
+  }
+  const dumpTopSegment = validateObjectKey(dumpFile).split('/')[0];
+  const allowed = new Set(['manifest.json', dumpTopSegment, 'files']);
+  for (const entry of fs.readdirSync(resolvedBundle, { withFileTypes: true })) {
+    const full = path.join(resolvedBundle, entry.name);
+    const stat = fs.lstatSync(full);
+    if (stat.isSymbolicLink()) {
+      throw new Error(`SYMLINK_REJECTED: bundle root entry (${entry.name})`);
+    }
+    if (!allowed.has(entry.name)) {
+      throw new Error(`EXTRA_UNLISTED_FILE: unexpected bundle root entry (${entry.name})`);
+    }
+    if (entry.name === 'manifest.json' && !stat.isFile()) {
+      throw new Error('INVALID_FILE_TYPE: manifest.json must be a regular file');
+    }
+    if (entry.name === 'files' && !stat.isDirectory()) {
+      throw new Error('INVALID_FILE_TYPE: files must be a regular directory');
+    }
+  }
 }
 
 export function verifyManifestFilesOnDisk(manifest, readyRoot) {
@@ -726,7 +813,12 @@ export function estimateR2StorageProjection({
 }
 
 function commandVersionOutput(bin) {
-  const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 5_000 });
+  const res = spawnSync(bin, ['--version'], {
+    encoding: 'utf8',
+    timeout: 5_000,
+    windowsHide: true,
+    env: buildAllowlistedChildEnv(),
+  });
   if (res.status !== 0) return null;
   return `${res.stdout || ''}\n${res.stderr || ''}`.trim();
 }
@@ -734,7 +826,7 @@ function commandVersionOutput(bin) {
 function hasMajorVersion16(bin) {
   const out = commandVersionOutput(bin);
   if (!out) return false;
-  return /\b16(?:\.\d+)?\b/.test(out);
+  return /\(PostgreSQL\)\s+16(?:\.\d+)?\b/.test(out);
 }
 
 let cachedHasHostPg = null;
@@ -788,7 +880,7 @@ function dockerBindMount(hostPath, containerPath, mode = 'rw') {
   return `${resolved}:${containerPath}:${mode}`;
 }
 
-function spawnAsyncBuffered(command, cmdArgs, { env, inputBuffer, timeoutMs, signal }) {
+function spawnAsyncBuffered(command, cmdArgs, { env, inputBuffer, timeoutMs, signal, containerName = null }) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve({
@@ -813,11 +905,28 @@ function spawnAsyncBuffered(command, cmdArgs, { env, inputBuffer, timeoutMs, sig
     let stderrLen = 0;
     let killedReason = null;
     let forceKillTimer = null;
+    let containerRemoved = false;
     let settled = false;
+
+    const removeDockerContainer = () => {
+      if (!containerName || containerRemoved) return;
+      containerRemoved = true;
+      try {
+        spawnSync('docker', ['rm', '-f', containerName], {
+          env,
+          windowsHide: true,
+          timeout: 10_000,
+          stdio: 'ignore',
+        });
+      } catch {
+        // best effort
+      }
+    };
 
     const killChild = (reason) => {
       if (killedReason) return;
       killedReason = reason;
+      removeDockerContainer();
       try {
         child.kill('SIGTERM');
       } catch {
@@ -878,6 +987,7 @@ function spawnAsyncBuffered(command, cmdArgs, { env, inputBuffer, timeoutMs, sig
       });
     });
     child.on('close', (code, exitSignal) => {
+      if (killedReason) removeDockerContainer();
       const stderr = Buffer.concat(stderrChunks).toString('utf8');
       finish({
         status: killedReason ? null : code,
@@ -902,11 +1012,10 @@ function buildPgToolInvocation({ tool, dbUrl, args = [], hostArgs, mounts = [], 
   }
   const useHost = hasHostPg16();
   const parsed = parsePostgresUrl(dbUrl);
-  const childEnv = {
-    ...process.env,
+  const childEnv = buildAllowlistedChildEnv({
     ...envExtra,
     PGPASSWORD: parsed.password,
-  };
+  });
 
   if (useHost) {
     const selectedArgs = hostArgs ?? args;
@@ -914,10 +1023,12 @@ function buildPgToolInvocation({ tool, dbUrl, args = [], hostArgs, mounts = [], 
       command: tool,
       cmdArgs: ['-h', parsed.host, '-p', parsed.port, '-U', parsed.user, '-d', parsed.database, ...selectedArgs],
       env: childEnv,
+      containerName: null,
     };
   }
 
-  const dockerArgs = ['run', '--rm', '-i', ...linuxDockerSecurityArgs()];
+  const containerName = `lawoffice-${tool}-${crypto.randomBytes(6).toString('hex')}`;
+  const dockerArgs = ['run', '--rm', '--name', containerName, '-i', ...linuxDockerSecurityArgs()];
   if (process.platform === 'linux') {
     dockerArgs.push('--network=host');
   }
@@ -934,7 +1045,7 @@ function buildPgToolInvocation({ tool, dbUrl, args = [], hostArgs, mounts = [], 
     '-d', parsed.database,
     ...args
   );
-  return { command: 'docker', cmdArgs: dockerArgs, env: childEnv };
+  return { command: 'docker', cmdArgs: dockerArgs, env: childEnv, containerName };
 }
 
 export function runPgTool({ tool, dbUrl, args = [], hostArgs, mounts = [], inputBuffer, envExtra = {}, timeoutMs = 120_000 }) {
@@ -950,8 +1061,8 @@ export function runPgTool({ tool, dbUrl, args = [], hostArgs, mounts = [], input
 }
 
 export async function runPgToolAsync({ tool, dbUrl, args = [], hostArgs, mounts = [], inputBuffer, envExtra = {}, timeoutMs = 120_000, signal }) {
-  const { command, cmdArgs, env } = buildPgToolInvocation({ tool, dbUrl, args, hostArgs, mounts, envExtra });
-  return spawnAsyncBuffered(command, cmdArgs, { env, inputBuffer, timeoutMs, signal });
+  const { command, cmdArgs, env, containerName } = buildPgToolInvocation({ tool, dbUrl, args, hostArgs, mounts, envExtra });
+  return spawnAsyncBuffered(command, cmdArgs, { env, inputBuffer, timeoutMs, signal, containerName });
 }
 
 function buildResticInvocation({ repo, password, args = [], hostArgs, mounts = [], envExtra = {} }) {
@@ -963,19 +1074,20 @@ function buildResticInvocation({ repo, password, args = [], hostArgs, mounts = [
   }
   const useHost = hasHostRestic();
   const isLocalRepo = !/^(s3|r2|b2|sftp|rest|azure|gs|swift):/i.test(repo);
-  const childEnv = {
-    ...process.env,
+  const childEnv = buildAllowlistedChildEnv({
     ...envExtra,
     RESTIC_PASSWORD: password,
     RESTIC_REPOSITORY: isLocalRepo ? path.resolve(repo) : repo,
-  };
+  });
 
   if (useHost) {
-    return { command: 'restic', cmdArgs: hostArgs ?? args, env: childEnv };
+    return { command: 'restic', cmdArgs: hostArgs ?? args, env: childEnv, containerName: null };
   }
 
+  const containerName = `lawoffice-restic-${crypto.randomBytes(6).toString('hex')}`;
   const dockerArgs = [
     'run', '--rm',
+    '--name', containerName,
     ...linuxDockerSecurityArgs(),
     '-e', 'RESTIC_CACHE_DIR=/tmp/restic-cache',
     '-e', 'RESTIC_PASSWORD',
@@ -999,7 +1111,7 @@ function buildResticInvocation({ repo, password, args = [], hostArgs, mounts = [
     dockerArgs.push('-v', dockerBindMount(m.hostPath, m.containerPath, m.mode ?? 'rw'));
   }
   dockerArgs.push(PINNED_RESTIC_IMAGE, ...args);
-  return { command: 'docker', cmdArgs: dockerArgs, env: childEnv };
+  return { command: 'docker', cmdArgs: dockerArgs, env: childEnv, containerName };
 }
 
 export function runRestic({ repo, password, args = [], hostArgs, mounts = [], envExtra = {}, timeoutMs = 300_000 }) {
@@ -1014,8 +1126,8 @@ export function runRestic({ repo, password, args = [], hostArgs, mounts = [], en
 }
 
 export async function runResticAsync({ repo, password, args = [], hostArgs, mounts = [], envExtra = {}, timeoutMs = 300_000, signal }) {
-  const { command, cmdArgs, env } = buildResticInvocation({ repo, password, args, hostArgs, mounts, envExtra });
-  return spawnAsyncBuffered(command, cmdArgs, { env, timeoutMs, signal });
+  const { command, cmdArgs, env, containerName } = buildResticInvocation({ repo, password, args, hostArgs, mounts, envExtra });
+  return spawnAsyncBuffered(command, cmdArgs, { env, timeoutMs, signal, containerName });
 }
 
 export function assertNoSecretCliFlags(flags, forbiddenFlags = []) {
@@ -1086,6 +1198,25 @@ export function ensureLocalResticRepoInitialized({ repo, password, envExtra = {}
     return { initialized: false, alreadyExists: true };
   }
   const init = runRestic({ repo, password, args: ['init'], envExtra });
+  if (init.status !== 0) {
+    throw new Error(`RESTIC_INIT_FAILED: ${init.stderr || init.stdout}`);
+  }
+  return { initialized: true, alreadyExists: false };
+}
+
+export async function ensureLocalResticRepoInitializedAsync({ repo, password, envExtra = {}, signal }) {
+  const isLocalRepo = !/^(s3|r2|b2|sftp|rest|azure|gs|swift):/i.test(repo);
+  if (isLocalRepo) {
+    fs.mkdirSync(path.resolve(repo), { recursive: true });
+    if (fs.existsSync(path.join(path.resolve(repo), 'config'))) {
+      return { initialized: false, alreadyExists: true };
+    }
+  }
+  const check = await runResticAsync({ repo, password, args: ['snapshots', '--json'], envExtra, signal });
+  if (check.status === 0) {
+    return { initialized: false, alreadyExists: true };
+  }
+  const init = await runResticAsync({ repo, password, args: ['init'], envExtra, signal });
   if (init.status !== 0) {
     throw new Error(`RESTIC_INIT_FAILED: ${init.stderr || init.stdout}`);
   }

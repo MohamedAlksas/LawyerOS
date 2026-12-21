@@ -6,6 +6,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import {
+  assertBundleRootEntries,
   assertNoSecretCliFlags,
   assertSafeRestoreDestination,
   computeRecoveryTimings,
@@ -108,8 +109,8 @@ function validateObservedVerificationProof(observed, expectedIdentityCount, expe
   ) {
     throw new Error('CERTIFICATION_RECOVERY_CODE_UNVERIFIED: recoveryCodeLogin proof incomplete');
   }
-  const verifiedIdCount = Number(observed.identitiesVerified?.count);
-  if (!Number.isInteger(verifiedIdCount) || verifiedIdCount < expectedIdentityCount) {
+  const verifiedIdCount = observed.identitiesVerified?.count;
+  if (typeof verifiedIdCount !== 'number' || !Number.isInteger(verifiedIdCount) || verifiedIdCount < expectedIdentityCount) {
     throw new Error(
       `CERTIFICATION_IDENTITY_UNVERIFIED: expected at least ${expectedIdentityCount} verified identities, got ${observed.identitiesVerified?.count}`
     );
@@ -269,6 +270,7 @@ export async function runCleanRestore(opts) {
     const manifestPath = validateRegularFileNoSymlink(bundleDir, 'manifest.json');
     manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
     validateManifestObject(manifest);
+    assertBundleRootEntries(bundleDir, manifest.dump.file);
 
     // Re-validate timings against manifest.snapshotConsistentAt before restoring anything
     const validatedTimings = computeRecoveryTimings({
@@ -341,8 +343,8 @@ export async function runCleanRestore(opts) {
       const srcFile = validateRegularFileNoSymlink(filesDir, file.objectKey);
       const dstFile = resolveContainedFile(targetReadyRoot, file.objectKey, 'targetFile');
       ensureDirTracked(path.dirname(dstFile));
-      fs.copyFileSync(srcFile, dstFile);
       createdTargetFiles.push(dstFile);
+      fs.copyFileSync(srcFile, dstFile);
     }
     // Re-verify copied files at destination (missing AND extra files)
     verifyManifestFilesOnDisk(manifest, targetReadyRoot);
@@ -546,9 +548,11 @@ export async function runCleanRestore(opts) {
           reconciledInheritedGate = true;
         }
         if (inheritedRun) {
+          const fencedToken = `reconciled:${crypto.randomBytes(12).toString('hex')}`;
           const updRun = await client.query(
             `UPDATE "backup_run"
              SET "status" = 'RECONCILED',
+                 "owner_token" = $4,
                  "reconciled_at" = CURRENT_TIMESTAMP,
                  "completed_at" = COALESCE("completed_at", CURRENT_TIMESTAMP),
                  "write_gate_closed_at" = COALESCE("write_gate_closed_at", CURRENT_TIMESTAMP),
@@ -559,7 +563,7 @@ export async function runCleanRestore(opts) {
                AND "backup_id" = $2
                AND "owner_token" = $3
                AND "status" = 'SNAPSHOTTING'`,
-            [inheritedRun.id, manifest.backupId, inheritedRun.owner_token]
+            [inheritedRun.id, manifest.backupId, inheritedRun.owner_token, fencedToken]
           );
           if (updRun.rowCount !== 1) {
             throw new Error('AMBIGUOUS_INHERITED_BACKUP_OWNERSHIP: inherited snapshot run state changed during restore');
@@ -834,7 +838,7 @@ export async function certifyRestoredEnvironment({
            $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
          )
          ON CONFLICT ("drill_id") DO UPDATE SET
-           "script_duration_seconds" = EXCLUDED."script_duration_seconds",
+           "script_duration_seconds" = COALESCE("restore_drill_evidence"."script_duration_seconds", EXCLUDED."script_duration_seconds"),
            "rpo_target_met" = EXCLUDED."rpo_target_met",
            "rto_target_met" = EXCLUDED."rto_target_met",
            "app_login_verified" = true,
@@ -905,7 +909,7 @@ export async function certifyRestoredEnvironment({
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const flags = parseCliFlags(process.argv.slice(2));
-  assertNoSecretCliFlags(flags, ['target-database-url', 'source-database-url', 'restic-password']);
+  assertNoSecretCliFlags(flags, ['target-database-url', 'source-database-url', 'restic-password', 'escrow-passphrase']);
   runCleanRestore({
     targetDbUrl: readSecretEnvOrFile('RESTORE_DATABASE_URL', 'RESTORE_DATABASE_URL_FILE'),
     sourceDbUrl: readSecretEnvOrFile('SOURCE_DATABASE_URL', 'SOURCE_DATABASE_URL_FILE'),
