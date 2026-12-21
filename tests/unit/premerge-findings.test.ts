@@ -218,6 +218,7 @@ describe('Pre-merge unit tests (P1-02, P1-03, P2-01, P2-03, P2-04)', () => {
         rows: createdRows,
       };
       const txMock = {
+        systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
         importBatch: {
           create: vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
             Object.assign(storedBatch, data);

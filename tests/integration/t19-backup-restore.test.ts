@@ -7,8 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { PrismaClient } from '@prisma/client';
 import { Pool, Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { hashPassword, symmetricDecrypt, symmetricEncrypt } from 'better-auth/crypto';
-import { createOTP } from '@better-auth/utils/otp';
+import { hashPassword, symmetricEncrypt } from 'better-auth/crypto';
 import { base32 } from '@better-auth/utils/base32';
 import { createPrismaPgAdapter } from '@/lib/prisma-pg-adapter';
 import { encryptPartyIdentity, decryptPartyIdentity } from '@/lib/crypto/party-identity';
@@ -544,6 +543,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const txAdvId = crypto.randomUUID();
     const feeDebitLineId = crypto.randomUUID();
     const payCreditLineId = crypto.randomUUID();
+    const expDebitLineId = crypto.randomUUID();
+    const feeAgreementId = crypto.randomUUID();
     await srcPrisma.$transaction(async (tx) => {
       await tx.moneyTransaction.createMany({
         data: [
@@ -600,7 +601,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           { id: crypto.randomUUID(), transactionId: txFeeId, accountId: feeBasisAccId, side: 'CREDIT', amountPiastres: 1_500_000n, matterId, clientMatterPartyId: mpId },
           { id: crypto.randomUUID(), transactionId: txPayId, accountId: cashAccId, side: 'DEBIT', amountPiastres: 500_000n },
           { id: payCreditLineId, transactionId: txPayId, accountId: feeRecAccId, side: 'CREDIT', amountPiastres: 500_000n, matterId, clientMatterPartyId: mpId },
-          { id: crypto.randomUUID(), transactionId: txExpId, accountId: expRecAccId, side: 'DEBIT', amountPiastres: 120_000n, matterId, clientMatterPartyId: mpId },
+          { id: expDebitLineId, transactionId: txExpId, accountId: expRecAccId, side: 'DEBIT', amountPiastres: 120_000n, matterId, clientMatterPartyId: mpId },
           { id: crypto.randomUUID(), transactionId: txExpId, accountId: cashAccId, side: 'CREDIT', amountPiastres: 120_000n },
           { id: crypto.randomUUID(), transactionId: txAdvId, accountId: cashAccId, side: 'DEBIT', amountPiastres: 200_000n },
           { id: crypto.randomUUID(), transactionId: txAdvId, accountId: advAccId, side: 'CREDIT', amountPiastres: 200_000n, matterId, clientMatterPartyId: mpId },
@@ -617,6 +618,56 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           receivableLineId: feeDebitLineId,
           amountPiastres: 500_000n,
           action: 'APPLY',
+          createdById: ownerId,
+        },
+      });
+      await tx.feeAgreement.create({
+        data: {
+          id: feeAgreementId,
+          matterId,
+          clientMatterPartyId: mpId,
+          description: 'اتفاق أتعاب محاماة T19',
+          chargingMethod: 'FIXED',
+          status: 'APPROVED',
+          totalAmountPiastres: 1_500_000n,
+          currency: 'EGP',
+          agreementDate: new Date('2026-10-01T00:00:00.000Z'),
+          approvedAt: new Date('2026-10-01T12:00:00.000Z'),
+          approvedById: ownerId,
+          approvedTransactionId: txFeeId,
+          createdById: ownerId,
+          updatedById: ownerId,
+        },
+      });
+      await tx.feeCharge.create({
+        data: {
+          id: crypto.randomUUID(),
+          feeAgreementId,
+          matterId,
+          clientMatterPartyId: mpId,
+          installmentNumber: 1,
+          description: 'قسط أتعاب T19',
+          amountPiastres: 1_500_000n,
+          currency: 'EGP',
+          receivableLineId: feeDebitLineId,
+          createdById: ownerId,
+        },
+      });
+      await tx.expense.create({
+        data: {
+          id: crypto.randomUUID(),
+          expenseGroupId: crypto.randomUUID(),
+          matterId,
+          clientMatterPartyId: mpId,
+          description: 'رسوم قضائية مستردة T19',
+          category: 'COURT_FEES',
+          expenseDate: new Date('2026-10-03T00:00:00.000Z'),
+          amountPiastres: 120_000n,
+          currency: 'EGP',
+          funding: 'LAWYER',
+          reimbursable: true,
+          transactionId: txExpId,
+          ledgerLineId: expDebitLineId,
           createdById: ownerId,
         },
       });
@@ -2315,7 +2366,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       const ev2 = await f04Prisma.restoreDrillEvidence.findUnique({ where: { drillId: drill2 } });
       expect(ev2?.rtoTargetMet).toBe(false);
 
-      // 3. Reversed timestamps rejected
+      // 3. Reversed timestamps rejected (hostReadyAt in the future precedes restoreStartedAt=now)
       await expect(
         runCleanRestore({
           targetDbUrl: f04DbUrl,
@@ -2323,11 +2374,11 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           bundleDir: path.join(workRoot, 'nonexistent'),
           escrowBundlePath: escrowPath,
           escrowPassphrase,
-          incidentAt: '2026-12-21T12:00:00.000Z',
-          hostReadyAt: '2026-12-21T13:00:00.000Z',
+          incidentAt: new Date(Date.now() - 10_000).toISOString(),
+          hostReadyAt: new Date(Date.now() + 3_600_000).toISOString(),
           allowExistingEmptyTables: true,
         })
-      ).rejects.toThrow(/REVERSED_RECOVERY_TIMESTAMP|UNSAFE_RESTORE_DESTINATION/);
+      ).rejects.toThrow(/REVERSED_RECOVERY_TIMESTAMP/);
     } finally {
       await f04Prisma.$disconnect().catch(() => {});
       if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
@@ -2439,7 +2490,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         oldestRetainedSnapId = id;
       }
     }
-    // Replace the oldest-retained snapshot entry with a real backup bundle encrypted with k-oldest
+    // Add a real coordinated backup encrypted with historical key k-oldest at current wall-clock time
+    // (restic cannot backdate runCoordinatedBackup timestamps; this verifies a real dual-key backup survives pruning alongside dated buckets).
     const realOldBkp = await runCoordinatedBackup({
       databaseUrl: oldSrcUrl,
       storageRoot: oldSrcStorage,
@@ -2456,11 +2508,18 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     expect(realSnapMeta).toBeTruthy();
     scopedSnaps.push({ id: realSnapMeta!.id, time: realSnapMeta!.time });
 
-    // Add unrelated backup-set snapshot and legacy unclassified snapshot (no backup-set:* tag)
+    // Add both cross-host AND same-host unrelated backup-set snapshots + legacy unclassified snapshots (no backup-set:* tag)
+    // to prove retention scopes by backup-set:* tag even when hostname matches targetIdentity.backupHostId.
     const unrelatedSnapId = createSnap(f05Data, '2024-01-01T12:00:00.000Z', 'other-host', [
       'backup-set:other-office:prod:primary',
     ]);
+    const sameHostUnrelatedSnapId = createSnap(f05Data, '2024-02-01T12:00:00.000Z', targetIdentity.backupHostId, [
+      'backup-set:other-office:prod:primary',
+    ]);
     const legacySnapId = createSnap(f05Data, '2023-06-01T12:00:00.000Z', 'legacy-host', [
+      'legacy-manual-tag',
+    ]);
+    const sameHostLegacySnapId = createSnap(f05Data, '2023-07-01T12:00:00.000Z', targetIdentity.backupHostId, [
       'legacy-manual-tag',
     ]);
 
@@ -2479,8 +2538,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     });
     expect(dry.plannedKeepIds).toEqual(expected.keepIds);
     expect(dry.plannedRemoveIds).toEqual(expected.removeIds);
-    expect(dry.unrelatedSnapshotIds).toEqual([unrelatedSnapId]);
-    expect(dry.unclassifiedSnapshotIds).toEqual([legacySnapId]);
+    expect(dry.unrelatedSnapshotIds).toEqual([sameHostUnrelatedSnapId, unrelatedSnapId].sort());
+    expect(dry.unclassifiedSnapshotIds).toEqual([legacySnapId, sameHostLegacySnapId].sort());
 
     const live = runRetentionPolicy({
       resticRepo: f05Repo,
@@ -2493,7 +2552,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     expect(live.checkAfterPruneOk).toBe(true);
     expect(live.removedSnapshotIds).toEqual(expected.removeIds);
     expect(live.preservedSnapshotIds).toEqual(expected.keepIds);
-    expect(live.otherSnapshotsPreservedCount).toBe(2);
+    expect(live.otherSnapshotsPreservedCount).toBe(4);
 
     // Restore real backup encrypted with k-oldest after prune
     const oldEscrowPath = path.join(f05Dir, 'old-escrow.enc.json');

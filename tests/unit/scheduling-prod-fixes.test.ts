@@ -643,6 +643,7 @@ describe('scheduling-prod bug fixes', () => {
     });
 
     const tx = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       deadline: {
         findUniqueOrThrow: vi.fn().mockResolvedValue(mutatedRow),
       },
@@ -680,6 +681,7 @@ describe('scheduling-prod bug fixes', () => {
       resultPayload: { id: 'res-1', revision: 2 },
     });
     const tx = {
+      systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
       hearingResult: {
         findUniqueOrThrow: vi.fn().mockResolvedValue({
           id: 'res-1',

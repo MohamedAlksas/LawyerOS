@@ -168,6 +168,7 @@ describe('T17 import-service fixes (#7, #8, #9, #10, #11, #32, #33, #37, #66)', 
       },
       $transaction: vi.fn().mockImplementation(async (cb: (tx: unknown) => Promise<unknown>) => {
         const tx = {
+          systemMaintenanceGate: { findUnique: vi.fn().mockResolvedValue(null) },
           importBatch: {
             create: vi.fn().mockImplementation(async ({ data }: { data: Record<string, unknown> }) => {
               storedBatch.id = data.id as string;
