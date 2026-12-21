@@ -16,17 +16,23 @@ services:
     cap_drop:
       - ALL
     networks:
-      - internal_db
+      - lawoffice_internal
     environment:
       PGHOST: postgres
       PGPORT: "5432"
-      PGDATABASE: ${POSTGRES_DB:-lawoffice}
-      PGUSER: ${BACKUP_DB_USER:-lawoffice_migrator}
-      PGPASSWORD_FILE: /run/secrets/db_migrator_password
+      PGDATABASE: ${POSTGRES_DB:-lawoffice_prod}
+      PGUSER: ${BACKUP_DB_USER:-lawoffice_owner}
+      TZ: UTC
     volumes:
       - ${BACKUP_STAGE_DIR:-./backup-stage}:/stage
     secrets:
-      - db_migrator_password
+      - postgres_password
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        PGPASSWORD="$$(cat /run/secrets/postgres_password)"
+        export PGPASSWORD
+        exec pg_dump -Fc --no-owner --no-privileges -f /stage/db.dump
 
   restic-backup:
     image: docker.io/restic/restic:0.17.3@sha256:8f5a62b422a2cb1277ea0dd6e826fe1acf649e5b9f02d60e5268d5fd1976255a
@@ -39,7 +45,11 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    networks:
+      - lawoffice_egress
     environment:
+      HOME: /tmp
+      RESTIC_CACHE_DIR: /tmp/restic-cache
       RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
       RESTIC_PASSWORD_FILE: /run/secrets/restic_password
       AWS_ACCESS_KEY_ID: ${R2_WRITE_ACCESS_KEY_ID:-}
@@ -63,7 +73,11 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    networks:
+      - lawoffice_egress
     environment:
+      HOME: /tmp
+      RESTIC_CACHE_DIR: /tmp/restic-cache
       RESTIC_REPOSITORY: ${RESTIC_REPOSITORY:-}
       RESTIC_PASSWORD_FILE: /run/secrets/restic_password
       AWS_ACCESS_KEY_ID: ${R2_READ_ACCESS_KEY_ID:-}
@@ -84,7 +98,11 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    networks:
+      - lawoffice_egress
     environment:
+      HOME: /tmp
+      RESTIC_CACHE_DIR: /tmp/restic-cache
       RESTIC_REPOSITORY: ${RESTIC_PRUNE_REPOSITORY:-${RESTIC_REPOSITORY:-}}
       RESTIC_PASSWORD_FILE: /run/secrets/restic_password
       AWS_ACCESS_KEY_ID: ${R2_PRUNE_ACCESS_KEY_ID:-}
@@ -96,4 +114,4 @@ services:
 
 secrets:
   restic_password:
-    file: ${RESTIC_PASSWORD_HOST_FILE:-./secrets/restic_password}
+    file: ${LAWOFFICE_SECRETS_DIR:-/etc/lawoffice/secrets}/restic_password.txt

@@ -252,6 +252,14 @@ export function validateManifestObject(manifest) {
   if (!Array.isArray(manifest.requiredKeyIds)) {
     throw new Error('INVALID_MANIFEST: requiredKeyIds must be an array');
   }
+  if (manifest.dump !== undefined && manifest.dump !== null) {
+    if (typeof manifest.dump !== 'object' || Array.isArray(manifest.dump)) {
+      throw new Error('INVALID_MANIFEST: dump must be an object');
+    }
+    if (manifest.dump.file !== undefined) {
+      validateObjectKey(manifest.dump.file);
+    }
+  }
   return true;
 }
 
@@ -338,14 +346,44 @@ export function writeBackupStatusMarkerAtomic({
   }
   fs.chmodSync(tmpPath, 0o644);
   if (process.platform === 'linux' && typeof process.getuid === 'function' && process.getuid() === 0) {
-    try {
-      fs.chownSync(tmpPath, 10001, 10001);
-    } catch {
-      // non-fatal if uid unavailable
-    }
+    fs.chownSync(tmpPath, 10001, 10001);
   }
   fs.renameSync(tmpPath, resolved);
+  if (process.platform !== 'win32') {
+    let dirFd;
+    try {
+      dirFd = fs.openSync(dir, 'r');
+      fs.fsyncSync(dirFd);
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? err.code : '';
+      if (code !== 'EINVAL' && code !== 'EBADF') {
+        throw err;
+      }
+    } finally {
+      if (dirFd !== undefined) fs.closeSync(dirFd);
+    }
+  }
   return payload;
+}
+
+function resolveRealpathOrAncestor(targetPath) {
+  let cursor = path.resolve(targetPath);
+  const missingTail = [];
+  while (!fs.existsSync(cursor)) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    missingTail.unshift(path.basename(cursor));
+    cursor = parent;
+  }
+  let realBase = cursor;
+  try {
+    if (fs.existsSync(cursor)) {
+      realBase = fs.realpathSync(cursor);
+    }
+  } catch {
+    realBase = path.resolve(cursor);
+  }
+  return path.join(realBase, ...missingTail);
 }
 
 export function assertSafeRestoreDestination({
@@ -364,8 +402,8 @@ export function assertSafeRestoreDestination({
     throw new Error(`UNSAFE_RESTORE_DESTINATION: refusing protected database "${target.database}"`);
   }
   if (sourceStorageRoot && targetStorageRoot) {
-    const src = path.resolve(sourceStorageRoot);
-    const dst = path.resolve(targetStorageRoot);
+    const src = resolveRealpathOrAncestor(sourceStorageRoot);
+    const dst = resolveRealpathOrAncestor(targetStorageRoot);
     const srcNorm = process.platform === 'win32' ? src.toLowerCase() : src;
     const dstNorm = process.platform === 'win32' ? dst.toLowerCase() : dst;
     if (
@@ -407,13 +445,55 @@ export function estimateR2StorageProjection({
   };
 }
 
-function commandExists(bin) {
+function commandVersionOutput(bin) {
   const res = spawnSync(bin, ['--version'], { encoding: 'utf8', timeout: 5_000 });
-  return res.status === 0;
+  if (res.status !== 0) return null;
+  return `${res.stdout || ''}\n${res.stderr || ''}`.trim();
+}
+
+function hasMajorVersion16(bin) {
+  const out = commandVersionOutput(bin);
+  if (!out) return false;
+  return /\b16(?:\.\d+)?\b/.test(out);
 }
 
 let cachedHasHostPg = null;
 let cachedHasHostRestic = null;
+
+export function hasHostPg16() {
+  if (cachedHasHostPg === null) {
+    cachedHasHostPg =
+      hasMajorVersion16('pg_dump') &&
+      hasMajorVersion16('pg_restore') &&
+      hasMajorVersion16('psql');
+  }
+  return cachedHasHostPg;
+}
+
+export function hasHostRestic() {
+  if (cachedHasHostRestic === null) {
+    cachedHasHostRestic = commandVersionOutput('restic') !== null;
+  }
+  return cachedHasHostRestic;
+}
+
+function linuxDockerSecurityArgs() {
+  const args = [
+    '--read-only',
+    '--tmpfs', '/tmp',
+    '--cap-drop=ALL',
+    '--security-opt=no-new-privileges:true',
+    '-e', 'HOME=/tmp',
+  ];
+  if (
+    process.platform === 'linux' &&
+    typeof process.getuid === 'function' &&
+    typeof process.getgid === 'function'
+  ) {
+    args.push('--user', `${process.getuid()}:${process.getgid()}`);
+  }
+  return args;
+}
 
 function dockerHostAddress(host) {
   if (process.platform === 'linux') return host;
@@ -428,13 +508,11 @@ function dockerBindMount(hostPath, containerPath, mode = 'rw') {
   return `${resolved}:${containerPath}:${mode}`;
 }
 
-export function runPgTool({ tool, dbUrl, args = [], mounts = [], inputBuffer, envExtra = {}, timeoutMs = 120_000 }) {
+export function runPgTool({ tool, dbUrl, args = [], hostArgs, mounts = [], inputBuffer, envExtra = {}, timeoutMs = 120_000 }) {
   if (!['pg_dump', 'pg_restore', 'psql'].includes(tool)) {
     throw new Error(`UNSUPPORTED_PG_TOOL: ${tool}`);
   }
-  if (cachedHasHostPg === null) {
-    cachedHasHostPg = commandExists('pg_dump') && commandExists('pg_restore') && commandExists('psql');
-  }
+  const useHost = hasHostPg16();
   const parsed = parsePostgresUrl(dbUrl);
   const childEnv = {
     ...process.env,
@@ -442,25 +520,25 @@ export function runPgTool({ tool, dbUrl, args = [], mounts = [], inputBuffer, en
     PGPASSWORD: parsed.password,
   };
 
-  if (cachedHasHostPg) {
+  if (useHost) {
+    const selectedArgs = hostArgs ?? args;
     const fullArgs = [
       '-h', parsed.host,
       '-p', parsed.port,
       '-U', parsed.user,
       '-d', parsed.database,
-      ...args,
+      ...selectedArgs,
     ];
-    const res = spawnSync(tool, fullArgs, {
+    return spawnSync(tool, fullArgs, {
       env: childEnv,
       input: inputBuffer,
       encoding: 'utf8',
       timeout: timeoutMs,
       maxBuffer: 50 * 1024 * 1024,
     });
-    return res;
   }
 
-  const dockerArgs = ['run', '--rm', '-i'];
+  const dockerArgs = ['run', '--rm', '-i', ...linuxDockerSecurityArgs()];
   if (process.platform === 'linux') {
     dockerArgs.push('--network=host');
   }
@@ -487,16 +565,14 @@ export function runPgTool({ tool, dbUrl, args = [], mounts = [], inputBuffer, en
   });
 }
 
-export function runRestic({ repo, password, args = [], mounts = [], envExtra = {}, timeoutMs = 300_000 }) {
+export function runRestic({ repo, password, args = [], hostArgs, mounts = [], envExtra = {}, timeoutMs = 300_000 }) {
   if (!repo || typeof repo !== 'string') {
     throw new Error('MISSING_RESTIC_REPOSITORY');
   }
   if (!password || typeof password !== 'string') {
     throw new Error('MISSING_RESTIC_PASSWORD');
   }
-  if (cachedHasHostRestic === null) {
-    cachedHasHostRestic = commandExists('restic');
-  }
+  const useHost = hasHostRestic();
 
   const isLocalRepo = !/^(s3|r2|b2|sftp|rest|azure|gs|swift):/i.test(repo);
   const childEnv = {
@@ -506,8 +582,8 @@ export function runRestic({ repo, password, args = [], mounts = [], envExtra = {
     RESTIC_REPOSITORY: isLocalRepo ? path.resolve(repo) : repo,
   };
 
-  if (cachedHasHostRestic) {
-    return spawnSync('restic', args, {
+  if (useHost) {
+    return spawnSync('restic', hostArgs ?? args, {
       env: childEnv,
       encoding: 'utf8',
       timeout: timeoutMs,
@@ -515,7 +591,13 @@ export function runRestic({ repo, password, args = [], mounts = [], envExtra = {
     });
   }
 
-  const dockerArgs = ['run', '--rm', '-e', 'RESTIC_PASSWORD', '-e', 'RESTIC_REPOSITORY'];
+  const dockerArgs = [
+    'run', '--rm',
+    ...linuxDockerSecurityArgs(),
+    '-e', 'RESTIC_CACHE_DIR=/tmp/restic-cache',
+    '-e', 'RESTIC_PASSWORD',
+    '-e', 'RESTIC_REPOSITORY',
+  ];
   if (process.platform === 'linux') {
     dockerArgs.push('--network=host');
   }
@@ -541,6 +623,31 @@ export function runRestic({ repo, password, args = [], mounts = [], envExtra = {
     timeout: timeoutMs,
     maxBuffer: 50 * 1024 * 1024,
   });
+}
+
+export function assertNoSecretCliFlags(flags, forbiddenFlags = []) {
+  for (const name of forbiddenFlags) {
+    if (Object.hasOwn(flags, name)) {
+      throw new Error(
+        `FORBIDDEN_SECRET_CLI_FLAG: --${name} is forbidden on argv; pass secrets via environment variables or *_FILE secret paths`
+      );
+    }
+  }
+}
+
+export function readSecretEnvOrFile(envName, fileEnvName) {
+  const direct = process.env[envName];
+  if (direct && direct.trim()) return direct.trim();
+  const filePath = fileEnvName ? process.env[fileEnvName] : undefined;
+  if (filePath && filePath.trim()) {
+    const resolved = path.resolve(filePath.trim());
+    const stat = fs.lstatSync(resolved);
+    if (stat.isSymbolicLink() || !stat.isFile()) {
+      throw new Error(`INVALID_SECRET_FILE: ${fileEnvName} must reference a regular file`);
+    }
+    return fs.readFileSync(resolved, 'utf8').trim();
+  }
+  return undefined;
 }
 
 export function copyDirectoryRegularFiles(srcRoot, dstRoot) {

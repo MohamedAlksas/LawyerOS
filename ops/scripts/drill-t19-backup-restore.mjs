@@ -9,7 +9,6 @@ import pg from 'pg';
 import {
   PINNED_POSTGRES_IMAGE,
   sha256Buffer,
-  writeBackupStatusMarkerAtomic,
 } from './backup-lib.mjs';
 import { encryptKeyEscrowBundle, writeEscrowBundleFile } from './key-escrow.mjs';
 import { runCoordinatedBackup } from './run-backup.mjs';
@@ -29,8 +28,13 @@ function getFreePort() {
   });
 }
 
-function runDocker(args) {
-  const res = spawnSync('docker', args, { encoding: 'utf8', timeout: 120_000, maxBuffer: 20 * 1024 * 1024 });
+function runDocker(args, envExtra = {}) {
+  const res = spawnSync('docker', args, {
+    env: { ...process.env, ...envExtra },
+    encoding: 'utf8',
+    timeout: 120_000,
+    maxBuffer: 20 * 1024 * 1024,
+  });
   if (res.status !== 0) {
     throw new Error(`docker ${args.join(' ')} failed (${res.status}): ${res.stderr || res.stdout}`);
   }
@@ -118,15 +122,18 @@ async function runDrill() {
     const srcDbUrl = `postgresql://drill_src:${srcPass}@127.0.0.1:${srcPort}/lawoffice_drill_src`;
     const dstDbUrl = `postgresql://drill_dst:${dstPass}@127.0.0.1:${dstPort}/lawoffice_drill_dst`;
 
-    // Start disposable source PG
-    runDocker([
-      'run', '-d', '--name', srcContainer,
-      '-e', `POSTGRES_USER=drill_src`,
-      '-e', `POSTGRES_PASSWORD=${srcPass}`,
-      '-e', `POSTGRES_DB=lawoffice_drill_src`,
-      '-p', `127.0.0.1:${srcPort}:5432`,
-      PINNED_POSTGRES_IMAGE,
-    ]);
+    // Start disposable source PG (password passed strictly via inherited env, never argv)
+    runDocker(
+      [
+        'run', '-d', '--name', srcContainer,
+        '-e', 'POSTGRES_USER=drill_src',
+        '-e', 'POSTGRES_PASSWORD',
+        '-e', 'POSTGRES_DB=lawoffice_drill_src',
+        '-p', `127.0.0.1:${srcPort}:5432`,
+        PINNED_POSTGRES_IMAGE,
+      ],
+      { POSTGRES_PASSWORD: srcPass }
+    );
     srcStarted = true;
     await waitForPg(srcDbUrl);
     applyAllMigrations(srcDbUrl);
@@ -249,6 +256,10 @@ async function runDrill() {
       verifyReadData: true,
     });
 
+    // Snapshot exact backup-status.json bytes immediately after backup
+    const markerBytesAfterBackup = fs.readFileSync(markerPath);
+    const markerShaAfterBackup = sha256Buffer(markerBytesAfterBackup);
+
     // Write a post-snapshot record (first missing record after simulated lost-host incident)
     const postWriteAt = new Date();
     const postClient = new Client({ connectionString: srcDbUrl });
@@ -265,15 +276,18 @@ async function runDrill() {
 
     const incidentAt = new Date();
 
-    // Provision clean isolated destination host/DB
-    runDocker([
-      'run', '-d', '--name', dstContainer,
-      '-e', `POSTGRES_USER=drill_dst`,
-      '-e', `POSTGRES_PASSWORD=${dstPass}`,
-      '-e', `POSTGRES_DB=lawoffice_drill_dst`,
-      '-p', `127.0.0.1:${dstPort}:5432`,
-      PINNED_POSTGRES_IMAGE,
-    ]);
+    // Provision clean isolated destination host/DB (password passed strictly via inherited env, never argv)
+    runDocker(
+      [
+        'run', '-d', '--name', dstContainer,
+        '-e', 'POSTGRES_USER=drill_dst',
+        '-e', 'POSTGRES_PASSWORD',
+        '-e', 'POSTGRES_DB=lawoffice_drill_dst',
+        '-p', `127.0.0.1:${dstPort}:5432`,
+        PINNED_POSTGRES_IMAGE,
+      ],
+      { POSTGRES_PASSWORD: dstPass }
+    );
     dstStarted = true;
     await waitForPg(dstDbUrl);
     const hostReadyAt = new Date();
@@ -305,20 +319,18 @@ async function runDrill() {
       await verifyClient.end();
     }
 
-    // Confirm marker was written strictly by backup (not modified by restore)
-    const markerContent = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
-    writeBackupStatusMarkerAtomic({
-      markerPath,
-      lastAttemptStatus: markerContent.lastAttemptStatus,
-      lastAttemptAt: markerContent.lastAttemptAt,
-      lastHealthyBackupAt: markerContent.lastHealthyBackupAt,
-      backupId: markerContent.backupId,
-      repository: markerContent.repository,
-    });
+    // Assert backup-status.json remained byte-for-byte identical after restore (never mutated by restore!)
+    const markerBytesAfterRestore = fs.readFileSync(markerPath);
+    const markerShaAfterRestore = sha256Buffer(markerBytesAfterRestore);
+    if (markerShaAfterRestore !== markerShaAfterBackup || !markerBytesAfterRestore.equals(markerBytesAfterBackup)) {
+      throw new Error('RESTORE_MUTATED_BACKUP_MARKER: backup-status.json changed during restore');
+    }
 
     const report = {
       ok: true,
       drillMode: 'LOCAL_SAME_HOST_DISPOSABLE_CONTAINERS',
+      backupMarkerUnchangedAfterRestore: true,
+      backupMarkerSha256: markerShaAfterBackup,
       hardware: {
         platform: process.platform,
         arch: process.arch,

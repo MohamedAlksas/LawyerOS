@@ -10,17 +10,38 @@ const ESCROW_SCHEMA_VERSION = 1;
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
+const MAX_SCRYPT_N = 1 << 20;
+const MAX_SCRYPT_R = 32;
+const MAX_SCRYPT_P = 8;
 const KEY_BYTES = 32;
+
+function isPowerOfTwo(n) {
+  return Number.isInteger(n) && n >= 1024 && (n & (n - 1)) === 0;
+}
 
 function deriveKey(passphrase, salt, params = { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P }) {
   if (typeof passphrase !== 'string' || passphrase.length < 12) {
     throw new Error('INVALID_ESCROW_PASSPHRASE: passphrase must be at least 12 characters');
   }
+  const { N, r, p } = params;
+  if (!isPowerOfTwo(N) || N > MAX_SCRYPT_N) {
+    throw new Error('INVALID_ESCROW_KDF: scrypt N must be a power of 2 between 1024 and 1048576');
+  }
+  if (!Number.isInteger(r) || r < 1 || r > MAX_SCRYPT_R) {
+    throw new Error('INVALID_ESCROW_KDF: scrypt r must be an integer between 1 and 32');
+  }
+  if (!Number.isInteger(p) || p < 1 || p > MAX_SCRYPT_P) {
+    throw new Error('INVALID_ESCROW_KDF: scrypt p must be an integer between 1 and 8');
+  }
+  const maxmem = Math.max(64 * 1024 * 1024, 128 * N * r * 2);
+  if (maxmem > 256 * 1024 * 1024) {
+    throw new Error('INVALID_ESCROW_KDF: scrypt memory cost exceeds safety ceiling');
+  }
   return crypto.scryptSync(passphrase, salt, KEY_BYTES, {
-    N: params.N,
-    r: params.r,
-    p: params.p,
-    maxmem: 64 * 1024 * 1024,
+    N,
+    r,
+    p,
+    maxmem,
   });
 }
 

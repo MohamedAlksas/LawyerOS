@@ -873,7 +873,7 @@ export function OperationsStatusClient({
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#586B65]">
                 <span>إلغاء الجلسات القديمة: {lastRestoreDrill.oldSessionsRevoked ? 'تم' : 'لم يُتحقق'}</span>
-                <span>منع المهام في RESTORE_MODE: {lastRestoreDrill.jobsBlockedVerified ? 'تم' : 'لم يُتحقق'}</span>
+                <span>منع المهام في <bdi dir="ltr">RESTORE_MODE</bdi>: {lastRestoreDrill.jobsBlockedVerified ? 'تم' : 'لم يُتحقق'}</span>
               </div>
               {lastRestoreDrill.errorCode && (
                 <div className="text-xs text-[#A4262C]">

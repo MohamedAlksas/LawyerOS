@@ -6,9 +6,12 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import {
+  assertNoSecretCliFlags,
   buildAndVerifyManifest,
   ensureLocalResticRepoInitialized,
   parseCliFlags,
+  readSecretEnvOrFile,
+  resolveContainedFile,
   runPgTool,
   runRestic,
   sanitizeBackupId,
@@ -229,26 +232,19 @@ export async function runCoordinatedBackup(opts) {
       throw new Error('FAULT_INJECTED_AFTER_GATE: simulated failure while write gate held');
     }
 
-    // 4. pg_dump custom format
+    // 4. pg_dump custom format (clean upfront host-vs-Docker args dispatch)
+    const hostDumpPath = path.join(dumpDir, 'db.dump');
     const dumpRes = runPgTool({
       tool: 'pg_dump',
       dbUrl: databaseUrl,
       args: ['-Fc', '--no-owner', '--no-privileges', '-f', '/stage/db.dump'],
+      hostArgs: ['-Fc', '--no-owner', '--no-privileges', '-f', hostDumpPath],
       mounts: [{ hostPath: dumpDir, containerPath: '/stage', mode: 'rw' }],
     });
     if (dumpRes.status !== 0) {
-      // Fallback when host pg_dump runs directly (no /stage mount)
-      const hostDumpPath = path.join(dumpDir, 'db.dump');
-      const retryHost = runPgTool({
-        tool: 'pg_dump',
-        dbUrl: databaseUrl,
-        args: ['-Fc', '--no-owner', '--no-privileges', '-f', hostDumpPath],
-      });
-      if (retryHost.status !== 0) {
-        throw new Error(`PG_DUMP_FAILED: ${retryHost.stderr || dumpRes.stderr || 'pg_dump exited non-zero'}`);
-      }
+      throw new Error(`PG_DUMP_FAILED: ${dumpRes.stderr || dumpRes.stdout || 'pg_dump exited non-zero'}`);
     }
-    const dumpPath = path.join(dumpDir, 'db.dump');
+    const dumpPath = hostDumpPath;
     const dumpStat = fs.statSync(dumpPath);
     if (dumpStat.size <= 0) {
       throw new Error('PG_DUMP_EMPTY: db.dump is empty');
@@ -381,7 +377,7 @@ export async function runCoordinatedBackup(opts) {
     // 8. Stage immutable files by manifest (no quarantine/tmp/unreferenced files)
     for (const file of manifest.files) {
       const srcPath = validateRegularFileNoSymlink(readyRoot, file.objectKey);
-      const dstPath = path.join(filesStageDir, file.objectKey);
+      const dstPath = resolveContainedFile(filesStageDir, file.objectKey, 'stageFile');
       fs.mkdirSync(path.dirname(dstPath), { recursive: true });
       fs.copyFileSync(srcPath, dstPath);
     }
@@ -404,25 +400,16 @@ export async function runCoordinatedBackup(opts) {
         '--tag', `target:${repoMarkerLabel}`,
         '/backup-bundle',
       ],
+      hostArgs: [
+        'backup',
+        '--json',
+        '--tag', `backup-id:${backupId}`,
+        '--tag', `target:${repoMarkerLabel}`,
+        dumpDir,
+      ],
     });
     if (bkpRes.status !== 0) {
-      // Fallback for host restic (using actual path instead of /backup-bundle)
-      const retryRestic = runRestic({
-        repo: resticRepo,
-        password: resticPassword,
-        envExtra: opts.resticEnv,
-        args: [
-          'backup',
-          '--json',
-          '--tag', `backup-id:${backupId}`,
-          '--tag', `target:${repoMarkerLabel}`,
-          dumpDir,
-        ],
-      });
-      if (retryRestic.status !== 0) {
-        throw new Error(`RESTIC_BACKUP_FAILED: ${retryRestic.stderr || bkpRes.stderr || 'restic backup failed'}`);
-      }
-      Object.assign(bkpRes, retryRestic);
+      throw new Error(`RESTIC_BACKUP_FAILED: ${bkpRes.stderr || bkpRes.stdout || 'restic backup failed'}`);
     }
 
     let snapshotId = null;
@@ -468,17 +455,10 @@ export async function runCoordinatedBackup(opts) {
       envExtra: opts.resticEnv,
       mounts: [{ hostPath: tmpVerifyRoot, containerPath: '/verify', mode: 'rw' }],
       args: ['restore', snapshotId, '--target', '/verify'],
+      hostArgs: ['restore', snapshotId, '--target', tmpVerifyRoot],
     });
     if (restoreVerifyRes.status !== 0) {
-      const retryVerifyRestore = runRestic({
-        repo: resticRepo,
-        password: resticPassword,
-        envExtra: opts.resticEnv,
-        args: ['restore', snapshotId, '--target', tmpVerifyRoot],
-      });
-      if (retryVerifyRestore.status !== 0) {
-        throw new Error(`RESTIC_VERIFY_RESTORE_FAILED: ${retryVerifyRestore.stderr || restoreVerifyRes.stderr}`);
-      }
+      throw new Error(`RESTIC_VERIFY_RESTORE_FAILED: ${restoreVerifyRes.stderr || restoreVerifyRes.stdout}`);
     }
 
     const restoredBundleDir = fs.existsSync(path.join(tmpVerifyRoot, 'backup-bundle', 'manifest.json'))
@@ -598,11 +578,12 @@ export async function runCoordinatedBackup(opts) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const flags = parseCliFlags(process.argv.slice(2));
+  assertNoSecretCliFlags(flags, ['database-url', 'restic-password']);
   runCoordinatedBackup({
-    databaseUrl: flags['database-url'] ?? process.env.DATABASE_URL,
+    databaseUrl: readSecretEnvOrFile('DATABASE_URL', 'DATABASE_URL_FILE'),
     storageRoot: flags['storage-root'] ?? process.env.DOCUMENTS_STORAGE_ROOT,
     resticRepo: flags['restic-repo'] ?? process.env.RESTIC_REPOSITORY,
-    resticPassword: flags['restic-password'] ?? process.env.RESTIC_PASSWORD,
+    resticPassword: readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
     markerPath: flags['marker-path'] ?? process.env.BACKUP_STATUS_MARKER_PATH,
     repositoryTarget: flags.target ?? process.env.BACKUP_REPOSITORY_TARGET ?? 'LOCAL',
     drainTimeoutMs: flags['drain-timeout-ms'] ? Number(flags['drain-timeout-ms']) : undefined,

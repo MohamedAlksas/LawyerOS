@@ -7,7 +7,9 @@ import { spawn, spawnSync } from 'node:child_process';
 import { PrismaClient } from '@prisma/client';
 import { Pool, Client } from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { hashPassword } from 'better-auth/crypto';
+import { hashPassword, symmetricDecrypt, symmetricEncrypt } from 'better-auth/crypto';
+import { createOTP } from '@better-auth/utils/otp';
+import { base32 } from '@better-auth/utils/base32';
 import { createPrismaPgAdapter } from '@/lib/prisma-pg-adapter';
 import { encryptPartyIdentity, decryptPartyIdentity } from '@/lib/crypto/party-identity';
 import {
@@ -156,6 +158,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
   let ownerId: string;
   let ownerEmail: string;
+  let ownerTotpSecret: string;
+  let ownerBackupCodes: string[];
   let party1Id: string;
   let party2Id: string;
   let matterId: string;
@@ -226,6 +230,16 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     overdueDeliveryId = crypto.randomUUID();
 
     const hashed = await hashPassword(`T19Owner!${suffix}`);
+    ownerTotpSecret = base32.encode(crypto.randomBytes(20)).replace(/=+$/, '');
+    ownerBackupCodes = [`t19rc0-${suffix.slice(-5)}`, `t19rc1-${suffix.slice(-5)}`];
+    const encTotpSecret = await symmetricEncrypt({
+      key: betterAuthSecret,
+      data: 'base32:' + ownerTotpSecret,
+    });
+    const encBackupCodes = await symmetricEncrypt({
+      key: betterAuthSecret,
+      data: JSON.stringify(ownerBackupCodes),
+    });
     await srcPrisma.user.create({
       data: {
         id: ownerId,
@@ -244,6 +258,15 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         providerId: 'credential',
         accountId: ownerId,
         password: hashed,
+      },
+    });
+    await srcPrisma.twoFactor.create({
+      data: {
+        id: crypto.randomUUID(),
+        userId: ownerId,
+        secret: encTotpSecret,
+        backupCodes: encBackupCodes,
+        verified: true,
       },
     });
     await srcPrisma.session.create({
@@ -706,8 +729,10 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       await blocker.end().catch(() => {});
     }
 
+    const failBackupId = `bkp-fail-copy-${Date.now()}`;
     await expect(
       runCoordinatedBackup({
+        backupId: failBackupId,
         databaseUrl: srcDbUrl,
         storageRoot: srcStorageRoot,
         resticRepo,
@@ -719,6 +744,13 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     ).rejects.toThrow(/FAULT_INJECTED_DURING_COPY/);
 
     expect((await getBackupWriteGateStatus({ prisma: srcPrisma })).active).toBe(false);
+    const failedRunRow = await srcPrisma.backupRun.findUnique({ where: { backupId: failBackupId } });
+    expect(failedRunRow?.status).toBe('FAILED');
+    // Post-pin failure intentionally retains active pins until reconciliation confirms cleanup
+    const retainedPinsBeforeReconcile = await srcPrisma.backupFilePin.count({
+      where: { backupId: failBackupId, releasedAt: null },
+    });
+    expect(retainedPinsBeforeReconcile).toBe(2);
     const failedMarker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
     expect(failedMarker.lastAttemptStatus).toBe('FAILED');
     expect(failedMarker.lastHealthyBackupAt).toBe(priorHealthyAt);
@@ -789,6 +821,17 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         escrowPassphrase,
       });
 
+      // Backups are strictly blocked while RESTORE_MODE=true
+      await expect(
+        runCoordinatedBackup({
+          databaseUrl: restoreDbUrl,
+          storageRoot: dstStorageRoot,
+          resticRepo,
+          resticPassword,
+          repositoryTarget: 'LOCAL',
+        })
+      ).rejects.toThrow(/RESTORE_MODE_ACTIVE/);
+
       expect(res.ok).toBe(true);
       expect(res.manifestFileCount).toBe(2);
       expect(res.verifiedFileCount).toBe(2);
@@ -817,6 +860,10 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
       const identities = await restorePrisma.partyIdentity.findMany();
       expect(identities.length).toBe(2);
+      const expectedPlaintextByKey: Record<string, string> = {
+        [oldKeyId]: '28801010101010',
+        [curKeyId]: '29505050505050',
+      };
       for (const row of identities) {
         const plain = decryptPartyIdentity({
           ciphertext: row.ciphertext,
@@ -828,10 +875,24 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           encryptionVersion: row.encryptionVersion,
           overrideKeys: { [oldKeyId]: oldKeyHex, [curKeyId]: curKeyHex },
         });
-        expect(plain.length).toBe(14);
+        expect(plain).toBe(expectedPlaintextByKey[row.keyId]);
       }
 
+      // Verify pre-restore sessions revoked AND credentialVersion incremented
       expect(await restorePrisma.session.count()).toBe(0);
+      const restoredOwner = await restorePrisma.user.findUnique({ where: { id: ownerId } });
+      expect(restoredOwner?.credentialVersion).toBe(2);
+
+      // Verify Better Auth TOTP secret & single-use recovery codes decrypt cleanly with escrowed betterAuthSecret
+      const restoredTwoFactor = await restorePrisma.twoFactor.findFirst({ where: { userId: ownerId } });
+      expect(restoredTwoFactor).toBeTruthy();
+      const decSecret = await symmetricDecrypt({ key: betterAuthSecret, data: restoredTwoFactor!.secret });
+      expect(decSecret).toBe('base32:' + ownerTotpSecret);
+      const otpCode = await createOTP(ownerTotpSecret).totp();
+      expect(await createOTP(ownerTotpSecret).verify(otpCode)).toBe(true);
+      const decCodesJson = await symmetricDecrypt({ key: betterAuthSecret, data: restoredTwoFactor!.backupCodes });
+      const decCodes = JSON.parse(decCodesJson) as string[];
+      expect(decCodes).toEqual(ownerBackupCodes);
 
       const localStorage = createLocalDocumentStorage(dstStorageRoot);
       const remTick = await runReminderWorkerTick({ prismaClient: restorePrisma, workerId: 't19-rst' });
@@ -910,14 +971,18 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         password: resticPassword,
         mounts: [{ hostPath: bundleSrc, containerPath: '/out', mode: 'rw' }],
         args: ['restore', verifiedBackupResult.resticSnapshotId, '--target', '/out'],
+        hostArgs: ['restore', verifiedBackupResult.resticSnapshotId, '--target', bundleSrc],
       });
       expect(rstRes.status).toBe(0);
       const origBundle = path.join(bundleSrc, 'backup-bundle');
-      expect(fs.existsSync(path.join(origBundle, 'manifest.json'))).toBe(true);
+      const resolvedBundle = fs.existsSync(path.join(origBundle, 'manifest.json'))
+        ? origBundle
+        : bundleSrc;
+      expect(fs.existsSync(path.join(resolvedBundle, 'manifest.json'))).toBe(true);
 
       const copyBundle = (name: string) => {
         const dest = path.join(tamBase, name);
-        fs.cpSync(origBundle, dest, { recursive: true });
+        fs.cpSync(resolvedBundle, dest, { recursive: true });
         return dest;
       };
 
@@ -988,18 +1053,34 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         runCleanRestore({
           targetDbUrl: unusedDbUrl,
           targetStorageRoot: path.join(tamBase, 'dst-nokey'),
-          bundleDir: origBundle,
+          bundleDir: resolvedBundle,
           escrowBundlePath: incompleteEscrow,
           escrowPassphrase,
           allowExistingEmptyTables: true,
         })
       ).rejects.toThrow(/ESCROW_MISSING_REQUIRED_KEY_IDS/);
 
+      // (e) Tampered manifest.json (invalid JSON / traversal dump.file)
+      const badManifestDir = copyBundle('bad-manifest');
+      const manifestObj = JSON.parse(fs.readFileSync(path.join(badManifestDir, 'manifest.json'), 'utf8'));
+      manifestObj.dump.file = '../escape.dump';
+      fs.writeFileSync(path.join(badManifestDir, 'manifest.json'), JSON.stringify(manifestObj), 'utf8');
+      await expect(
+        runCleanRestore({
+          targetDbUrl: unusedDbUrl,
+          targetStorageRoot: path.join(tamBase, 'dst-badmanifest'),
+          bundleDir: badManifestDir,
+          escrowBundlePath: escrowPath,
+          escrowPassphrase,
+          allowExistingEmptyTables: true,
+        })
+      ).rejects.toThrow(/traversal/i);
+
       await expect(
         runCleanRestore({
           targetDbUrl: unusedDbUrl,
           targetStorageRoot: path.join(tamBase, 'dst-sentinel'),
-          bundleDir: origBundle,
+          bundleDir: resolvedBundle,
           escrowBundlePath: escrowPath,
           escrowPassphrase,
         })
@@ -1016,7 +1097,30 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     }
   }, 180_000);
 
-  it('T19-TC-07: runs real restic retention policy & verifies Cloudflare Worker Cron watchdog alert contract', async () => {
+  it('T19-TC-07: protects pinned versions from cleanup, runs real restic retention policy & verifies Cloudflare Worker Cron watchdog alert contract', async () => {
+    // Prove pinned old & current DocumentVersion files survive cleanup reconciliation
+    const pinBackupId = `bkp-pin-guard-${Date.now()}`;
+    await srcPrisma.backupFilePin.createMany({
+      data: [
+        { backupId: pinBackupId, documentVersionId: ver1Id, pinnedAt: new Date() },
+        { backupId: pinBackupId, documentVersionId: ver2Id, pinnedAt: new Date() },
+      ],
+    });
+    const srcStorage = createLocalDocumentStorage(srcStorageRoot);
+    const reconcileRes = await reconcileAndCleanupDocumentStorage(srcStorage, {
+      prismaOverride: srcPrisma,
+      now: new Date(Date.now() + 30 * 24 * 3600_000),
+      gracePeriodMs: 0,
+    });
+    expect(reconcileRes.deletedKeys).not.toContain(ver1Key);
+    expect(reconcileRes.deletedKeys).not.toContain(ver2Key);
+    expect(fs.existsSync(path.join(srcReadyRoot, ver1Key))).toBe(true);
+    expect(fs.existsSync(path.join(srcReadyRoot, ver2Key))).toBe(true);
+    await srcPrisma.backupFilePin.updateMany({
+      where: { backupId: pinBackupId },
+      data: { releasedAt: new Date() },
+    });
+
     const retention = runRetentionPolicy({
       resticRepo,
       resticPassword,

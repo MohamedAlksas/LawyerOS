@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 import {
+  assertNoSecretCliFlags,
   estimateR2StorageProjection,
   parseCliFlags,
+  readSecretEnvOrFile,
   runRestic,
 } from './backup-lib.mjs';
 
@@ -83,10 +85,13 @@ export function runRetentionPolicy({
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const flags = parseCliFlags(process.argv.slice(2));
+  assertNoSecretCliFlags(flags, ['restic-password']);
   try {
     const res = runRetentionPolicy({
       resticRepo: flags['restic-repo'] ?? process.env.RESTIC_PRUNE_REPOSITORY ?? process.env.RESTIC_REPOSITORY,
-      resticPassword: flags['restic-password'] ?? process.env.RESTIC_PRUNE_PASSWORD ?? process.env.RESTIC_PASSWORD,
+      resticPassword:
+        readSecretEnvOrFile('RESTIC_PRUNE_PASSWORD', 'RESTIC_PRUNE_PASSWORD_FILE') ??
+        readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
       keepDaily: flags['keep-daily'] ? Number(flags['keep-daily']) : 14,
       keepWeekly: flags['keep-weekly'] ? Number(flags['keep-weekly']) : 8,
       keepMonthly: flags['keep-monthly'] ? Number(flags['keep-monthly']) : 12,

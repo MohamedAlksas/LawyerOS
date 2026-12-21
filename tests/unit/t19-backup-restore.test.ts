@@ -8,6 +8,7 @@ import {
   readAndEvaluateBackupMarker,
 } from '@/modules/operations/ops-health';
 import {
+  assertNoSecretCliFlags as assertNoSecretCliFlagsRaw,
   assertSafeRestoreDestination as assertSafeRestoreDestinationRaw,
   buildAndVerifyManifest as buildAndVerifyManifestRaw,
   estimateR2StorageProjection,
@@ -32,6 +33,7 @@ import {
   verifyMigrationCompatibility as verifyMigrationCompatibilityRaw,
 } from '../../ops/scripts/release-baseline.mjs';
 
+const assertNoSecretCliFlags = assertNoSecretCliFlagsRaw as unknown as (flags: Record<string, unknown>, forbidden: string[]) => void;
 const buildAndVerifyManifest = buildAndVerifyManifestRaw as unknown as (opts: Record<string, unknown>) => {
   documentVersionCount: number;
   totalBytes: string;
@@ -430,6 +432,17 @@ describe('T19 unit: Encrypted key escrow bundle', () => {
         requiredKeyIds: ['k-old', 'k-missing-key'],
       })
     ).toThrow(/ESCROW_MISSING_REQUIRED_KEY_IDS/);
+
+    // Extreme scrypt KDF params fail closed before invoking crypto.scryptSync
+    expect(() =>
+      decryptKeyEscrowBundle({
+        bundle: {
+          ...(loaded as Record<string, unknown>),
+          kdf: { ...((loaded as { kdf: Record<string, unknown> }).kdf), N: 1 << 22 },
+        },
+        passphrase,
+      })
+    ).toThrow(/INVALID_ESCROW_KDF/);
   });
 });
 
@@ -465,6 +478,25 @@ describe('T19 unit: Restore destination isolation, R2 estimator & forward-safe m
         sourceStorageRoot: base,
       })
     ).toThrow(/overlaps/);
+
+    // manifest.dump.file traversal rejected
+    expect(() =>
+      validateManifestObject({
+        schemaVersion: 1,
+        backupId: 'bkp-dump-trav',
+        requiredKeyIds: [],
+        dump: { file: '../escape.dump', sizeBytes: 10, sha256: 'a'.repeat(64) },
+        files: [],
+      })
+    ).toThrow(/traversal/i);
+
+    // Forbidden secret CLI flags fail closed
+    expect(() => assertNoSecretCliFlags({ 'restic-password': 'abc' }, ['restic-password'])).toThrow(
+      /FORBIDDEN_SECRET_CLI_FLAG/
+    );
+    expect(() => assertNoSecretCliFlags({ 'database-url': 'postgres://x' }, ['database-url'])).toThrow(
+      /FORBIDDEN_SECRET_CLI_FLAG/
+    );
   });
 
   it('estimates R2 10 GB free-tier threshold accurately', () => {

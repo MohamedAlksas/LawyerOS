@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
-import { parseCliFlags } from './backup-lib.mjs';
+import { assertNoSecretCliFlags, parseCliFlags, readSecretEnvOrFile } from './backup-lib.mjs';
 
 const { Client } = pg;
 const ACTIVE_STATUSES = ['RUNNING', 'DRAINING', 'SNAPSHOTTING', 'PINNED', 'UPLOADING', 'VERIFYING'];
@@ -104,8 +104,9 @@ export async function reconcileBackupRuns({ databaseUrl, staleAfterMs = 15 * 60_
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const flags = parseCliFlags(process.argv.slice(2));
+  assertNoSecretCliFlags(flags, ['database-url']);
   reconcileBackupRuns({
-    databaseUrl: flags['database-url'] ?? process.env.DATABASE_URL,
+    databaseUrl: readSecretEnvOrFile('DATABASE_URL', 'DATABASE_URL_FILE'),
     staleAfterMs: flags['stale-after-ms'] ? Number(flags['stale-after-ms']) : 15 * 60_000,
     note: flags.note ? String(flags.note) : 'RECONCILED_BY_OPERATOR',
   })

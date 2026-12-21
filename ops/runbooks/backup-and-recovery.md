@@ -53,7 +53,7 @@ The escrow bundle (`ops/scripts/key-escrow.mjs`, `AES-256-GCM` + `scrypt`) store
 7. Stage verified manifest files (excluding `quarantine/`, `tmp/`, and unreferenced files), run `restic backup`, verify via `restic check --read-data` + clean readback SHA-256 of dump, manifest, and every file.
 8. Only after full verification: mark `backup_run` `SUCCEEDED`, release `backup_file_pin` rows, and atomically publish `backup-status.json` (`schemaVersion: 1`, `<= 16 KiB`).
 
-On **any** failure: `lastHealthyBackupAt` is **never** refreshed; `lastAttemptStatus: "FAILED"` is published with a closed `errorCode`; the run's own write gate is released immediately.
+On **any** failure: `lastHealthyBackupAt` is **never** refreshed; `lastAttemptStatus: "FAILED"` is published with a closed `errorCode`; the run's own write gate is released immediately. If the failure occurs **after** `backup_file_pin` acquisition (for example, during staging copy, `restic backup`, or readback verification), the run intentionally leaves `backup_file_pin.released_at IS NULL` so referenced immutable files stay protected from cleanup until `reconcile-backups.mjs` confirms safe cleanup and releases orphaned pins.
 
 ## 6. Verification & Drill Cadence
 
@@ -65,7 +65,7 @@ On **any** failure: `lastHealthyBackupAt` is **never** refreshed; `lastAttemptSt
 ## 7. Interrupted-Run Reconciliation & Safe Retry
 
 If a backup crashes mid-run leaving an active row, expired gate, or orphaned pins:
-1. Run `npm run ops:backup:reconcile` (`ops/scripts/reconcile-backups.mjs --database-url ...`).
+1. Run `npm run ops:backup:reconcile` (with `DATABASE_URL` or `DATABASE_URL_FILE` set in env — never pass database URLs or passwords on CLI argv).
 2. Confirm `system_maintenance_gate.active = false` and orphaned pins released.
 3. Inspect the redacted `error_code` on `backup_run` and S14 status.
 4. Retry cleanly with `npm run ops:backup`. Never manually edit `backup-status.json` to fake `SUCCESS`.
@@ -75,7 +75,7 @@ If a backup crashes mid-run leaving an active row, expired gate, or orphaned pin
 1. Provision a **clean, empty** host/database and **empty** private storage root (never overwrite an active DB).
 2. Set `RESTORE_MODE=true` (blocks outbound dispatch, jobs, cleanup, and backup scheduling).
 3. Verify escrow bundle independently (`npm run ops:key-escrow -- verify --bundle <path>`).
-4. Run `npm run ops:restore` with `--target-database-url`, `--target-storage-root`, `--restic-repo`, `--snapshot-id`, and `--escrow-bundle`.
+4. Run `npm run ops:restore` with `RESTORE_DATABASE_URL` / `RESTORE_DATABASE_URL_FILE`, `RESTIC_PASSWORD` / `RESTIC_PASSWORD_FILE`, and `KEY_ESCROW_PASSPHRASE` / `KEY_ESCROW_PASSPHRASE_FILE` set via environment or secret files, plus non-secret flags `--target-storage-root`, `--restic-repo`, `--snapshot-id`, and `--escrow-bundle`.
    - Fails closed before modifying destination if manifest, dump checksum, any file byte length/SHA-256, or any required `keyId` is missing/corrupt.
    - Restores dump + immutable files, verifies every table count, verifies actual `AES-256-GCM` decryption of **every** `party_identity` row across all key IDs, revokes all pre-restore sessions (`session` + `verification` deleted, `user.credentialVersion` incremented), and writes `restore_verification_record` (never mutates `backup-status.json`).
 5. Start the matching application release in `RESTORE_MODE=true`. Verify owner fresh login + TOTP/recovery code, old session rejection, hearing dates, financial ledger/statement totals, and sample multipage PDFs.

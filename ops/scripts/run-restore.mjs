@@ -6,8 +6,11 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import {
+  assertNoSecretCliFlags,
   assertSafeRestoreDestination,
   parseCliFlags,
+  readSecretEnvOrFile,
+  resolveContainedFile,
   runPgTool,
   runRestic,
   sanitizeErrorCode,
@@ -133,17 +136,10 @@ export async function runCleanRestore(opts) {
         envExtra: opts.resticEnv,
         mounts: [{ hostPath: stageDir, containerPath: '/restore-stage', mode: 'rw' }],
         args: ['restore', String(opts.snapshotId), '--target', '/restore-stage'],
+        hostArgs: ['restore', String(opts.snapshotId), '--target', stageDir],
       });
       if (restoreRes.status !== 0) {
-        const retry = runRestic({
-          repo: opts.resticRepo,
-          password: opts.resticPassword,
-          envExtra: opts.resticEnv,
-          args: ['restore', String(opts.snapshotId), '--target', stageDir],
-        });
-        if (retry.status !== 0) {
-          throw new Error(`RESTIC_RESTORE_FAILED: ${retry.stderr || restoreRes.stderr}`);
-        }
+        throw new Error(`RESTIC_RESTORE_FAILED: ${restoreRes.stderr || restoreRes.stdout}`);
       }
       const candidateContainer = path.join(stageDir, 'backup-bundle');
       if (fs.existsSync(path.join(candidateContainer, 'manifest.json'))) {
@@ -174,7 +170,8 @@ export async function runCleanRestore(opts) {
     manifest = JSON.parse(fs.readFileSync(path.join(bundleDir, 'manifest.json'), 'utf8'));
     validateManifestObject(manifest);
 
-    const dumpPath = path.join(bundleDir, manifest.dump?.file ?? 'db.dump');
+    const dumpRelFile = manifest.dump?.file ?? 'db.dump';
+    const dumpPath = resolveContainedFile(bundleDir, dumpRelFile, 'manifest.dump.file');
     if (!fs.existsSync(dumpPath)) {
       throw new Error('MISSING_DB_DUMP: db.dump not found in backup bundle');
     }
@@ -204,25 +201,19 @@ export async function runCleanRestore(opts) {
     const restoreDbRes = runPgTool({
       tool: 'pg_restore',
       dbUrl: targetDbUrl,
-      args: ['--no-owner', '--no-privileges', '--exit-on-error', '-Fc', '/dump/db.dump'],
+      args: ['--no-owner', '--no-privileges', '--exit-on-error', '-Fc', `/dump/${path.basename(dumpPath)}`],
+      hostArgs: ['--no-owner', '--no-privileges', '--exit-on-error', '-Fc', dumpPath],
       mounts: [{ hostPath: path.dirname(dumpPath), containerPath: '/dump', mode: 'ro' }],
     });
     if (restoreDbRes.status !== 0) {
-      const retryHostRestore = runPgTool({
-        tool: 'pg_restore',
-        dbUrl: targetDbUrl,
-        args: ['--no-owner', '--no-privileges', '--exit-on-error', '-Fc', dumpPath],
-      });
-      if (retryHostRestore.status !== 0) {
-        throw new Error(`PG_RESTORE_FAILED: ${retryHostRestore.stderr || restoreDbRes.stderr}`);
-      }
+      throw new Error(`PG_RESTORE_FAILED: ${restoreDbRes.stderr || restoreDbRes.stdout}`);
     }
 
     // 4. Copy verified immutable files into clean target storage root
     fs.mkdirSync(targetReadyRoot, { recursive: true });
     for (const file of manifest.files) {
-      const srcFile = path.join(filesDir, file.objectKey);
-      const dstFile = path.join(targetReadyRoot, file.objectKey);
+      const srcFile = resolveContainedFile(filesDir, file.objectKey, 'sourceFile');
+      const dstFile = resolveContainedFile(targetReadyRoot, file.objectKey, 'targetFile');
       fs.mkdirSync(path.dirname(dstFile), { recursive: true });
       fs.copyFileSync(srcFile, dstFile);
     }
@@ -238,10 +229,12 @@ export async function runCleanRestore(opts) {
     let jobsPendingCount = 0;
     let remindersPendingCount = 0;
     try {
-      // Check table counts match manifest
+      // Check table counts match manifest (fail closed on invalid table names)
       if (manifest.tableCounts && typeof manifest.tableCounts === 'object') {
         for (const [tbl, expected] of Object.entries(manifest.tableCounts)) {
-          if (!/^[a-z0-9_]+$/.test(tbl)) continue;
+          if (!/^[a-z0-9_]+$/.test(tbl)) {
+            throw new Error(`INVALID_MANIFEST_TABLE_NAME: "${tbl}"`);
+          }
           const cntRes = await client.query(`SELECT COUNT(*)::bigint AS cnt FROM "${tbl}"`);
           const actual = Number(cntRes.rows[0]?.cnt ?? 0);
           verifiedCounts[tbl] = actual;
@@ -362,6 +355,27 @@ export async function runCleanRestore(opts) {
     if (fs.existsSync(targetReadyRoot)) {
       fs.rmSync(targetReadyRoot, { recursive: true, force: true });
     }
+    // Best-effort record of failed post-restore verification if destination DB already has schema
+    if (manifest?.backupId) {
+      const failClient = new Client({ connectionString: targetDbUrl });
+      try {
+        await failClient.connect();
+        await failClient.query(
+          `INSERT INTO "restore_verification_record" (
+             "id", "drill_id", "backup_id", "restic_snapshot_id", "status",
+             "restore_started_at", "error_code", "created_at"
+           ) VALUES ($1, $2, $3, $4, 'FAILED'::"RestoreDrillStatus", $5, $6, CURRENT_TIMESTAMP)
+           ON CONFLICT ("drill_id") DO UPDATE SET
+             "status" = 'FAILED'::"RestoreDrillStatus",
+             "error_code" = EXCLUDED."error_code"`,
+          [crypto.randomUUID(), drillId, manifest.backupId, opts.snapshotId ?? null, restoreStartedAt, errorCode]
+        );
+      } catch {
+        // Ignore when restore failed before schema existed
+      } finally {
+        await failClient.end().catch(() => {});
+      }
+    }
     throw Object.assign(err instanceof Error ? err : new Error(String(err)), { errorCode });
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
@@ -370,17 +384,18 @@ export async function runCleanRestore(opts) {
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   const flags = parseCliFlags(process.argv.slice(2));
+  assertNoSecretCliFlags(flags, ['target-database-url', 'source-database-url', 'restic-password']);
   runCleanRestore({
-    targetDbUrl: flags['target-database-url'] ?? process.env.RESTORE_DATABASE_URL,
-    sourceDbUrl: flags['source-database-url'] ?? process.env.SOURCE_DATABASE_URL,
+    targetDbUrl: readSecretEnvOrFile('RESTORE_DATABASE_URL', 'RESTORE_DATABASE_URL_FILE'),
+    sourceDbUrl: readSecretEnvOrFile('SOURCE_DATABASE_URL', 'SOURCE_DATABASE_URL_FILE'),
     targetStorageRoot: flags['target-storage-root'] ?? process.env.RESTORE_STORAGE_ROOT,
     sourceStorageRoot: flags['source-storage-root'] ?? process.env.SOURCE_STORAGE_ROOT,
     resticRepo: flags['restic-repo'] ?? process.env.RESTIC_REPOSITORY,
-    resticPassword: flags['restic-password'] ?? process.env.RESTIC_PASSWORD,
+    resticPassword: readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
     snapshotId: flags['snapshot-id'] ?? process.env.RESTIC_SNAPSHOT_ID,
     bundleDir: flags['bundle-dir'],
     escrowBundlePath: flags['escrow-bundle'] ?? process.env.KEY_ESCROW_BUNDLE_PATH,
-    escrowPassphrase: process.env.KEY_ESCROW_PASSPHRASE,
+    escrowPassphrase: readSecretEnvOrFile('KEY_ESCROW_PASSPHRASE', 'KEY_ESCROW_PASSPHRASE_FILE'),
     drillId: flags['drill-id'],
     incidentAt: flags['incident-at'],
     hostReadyAt: flags['host-ready-at'],
