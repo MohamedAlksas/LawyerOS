@@ -55,6 +55,8 @@ services:
       AWS_ACCESS_KEY_ID: ${R2_WRITE_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${R2_WRITE_SECRET_ACCESS_KEY:-}
       AWS_DEFAULT_REGION: auto
+      BACKUP_HOST_ID: ${BACKUP_HOST_ID:-lawoffice-default-prod}
+      BACKUP_SET_ID: ${BACKUP_SET_ID:-lawoffice-default:prod:primary}
     volumes:
       - ${BACKUP_STAGE_DIR:-./backup-stage}:/backup-bundle:ro
       - ${DOCUMENTS_STORAGE_DIR:-./storage}:/storage:ro
@@ -108,9 +110,27 @@ services:
       AWS_ACCESS_KEY_ID: ${R2_PRUNE_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${R2_PRUNE_SECRET_ACCESS_KEY:-}
       AWS_DEFAULT_REGION: auto
+      BACKUP_HOST_ID: ${BACKUP_HOST_ID:-lawoffice-default-prod}
+      BACKUP_SET_ID: ${BACKUP_SET_ID:-lawoffice-default:prod:primary}
     secrets:
       - restic_password
-    command: ["forget", "--keep-daily", "14", "--keep-weekly", "8", "--keep-monthly", "12", "--prune"]
+    command:
+      [
+        "forget",
+        "--host",
+        "${BACKUP_HOST_ID:-lawoffice-default-prod}",
+        "--tag",
+        "backup-set:${BACKUP_SET_ID:-lawoffice-default:prod:primary}",
+        "--group-by",
+        "host",
+        "--keep-daily",
+        "14",
+        "--keep-weekly",
+        "8",
+        "--keep-monthly",
+        "12",
+        "--prune",
+      ]
 
 secrets:
   restic_password:

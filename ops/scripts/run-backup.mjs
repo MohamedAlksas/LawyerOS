@@ -16,6 +16,7 @@ import {
   parseCliFlags,
   readSecretEnvOrFile,
   REQUIRED_MANIFEST_TABLES,
+  resolveBackupSetIdentity,
   resolveContainedFile,
   runPgToolAsync,
   runResticAsync,
@@ -197,6 +198,13 @@ export async function runCoordinatedBackup(opts) {
   }
   const gateTtlMs = Math.max(1, rawGateTtlMs);
   const verifyReadData = opts.verifyReadData !== false;
+  const identity = resolveBackupSetIdentity({
+    officeId: opts.officeId,
+    environment: opts.environment,
+    setName: opts.setName,
+    hostId: opts.backupHostId,
+    backupSetId: opts.backupSetId,
+  });
   const backupId = sanitizeBackupId(
     opts.backupId ??
       `bkp-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-${crypto.randomBytes(4).toString('hex')}`
@@ -517,6 +525,8 @@ export async function runCoordinatedBackup(opts) {
       storageReadyRoot: readyRoot,
       requiredKeyIds,
       meta: {
+        backupSetId: identity.backupSetId,
+        backupHostId: identity.hostId,
         snapshotConsistentAt: snapshotConsistentAt.toISOString(),
         appReleaseVersion,
         gitRevision,
@@ -696,6 +706,8 @@ export async function runCoordinatedBackup(opts) {
       args: [
         'backup',
         '--json',
+        '--host', identity.hostId,
+        '--tag', identity.backupSetTag,
         '--tag', `backup-id:${backupId}`,
         '--tag', `target:${repoMarkerLabel}`,
         '/backup-bundle',
@@ -703,6 +715,8 @@ export async function runCoordinatedBackup(opts) {
       hostArgs: [
         'backup',
         '--json',
+        '--host', identity.hostId,
+        '--tag', identity.backupSetTag,
         '--tag', `backup-id:${backupId}`,
         '--tag', `target:${repoMarkerLabel}`,
         dumpDir,
@@ -731,7 +745,12 @@ export async function runCoordinatedBackup(opts) {
         repo: resticRepo,
         password: resticPassword,
         envExtra: opts.resticEnv,
-        args: ['snapshots', '--tag', `backup-id:${backupId}`, '--json'],
+        args: [
+          'snapshots',
+          '--host', identity.hostId,
+          '--tag', `${identity.backupSetTag},backup-id:${backupId}`,
+          '--json',
+        ],
         signal: abortController.signal,
       });
       checkOwned();
@@ -873,6 +892,8 @@ export async function runCoordinatedBackup(opts) {
     return {
       ok: true,
       backupId,
+      backupSetId: identity.backupSetId,
+      backupHostId: identity.hostId,
       resticSnapshotId: snapshotId,
       repositoryTarget,
       snapshotConsistentAt: snapshotConsistentAt.toISOString(),
@@ -967,6 +988,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     repositoryTarget: flags.target ?? process.env.BACKUP_REPOSITORY_TARGET ?? 'LOCAL',
     drainTimeoutMs: flags['drain-timeout-ms'] ? Number(flags['drain-timeout-ms']) : undefined,
     verifyReadData: flags['skip-read-data'] !== true,
+    officeId: flags['office-id'],
+    environment: flags['backup-env'],
+    setName: flags['set-name'],
+    backupHostId: flags['backup-host-id'],
+    backupSetId: flags['backup-set-id'],
   })
     .then((result) => {
       process.stdout.write(JSON.stringify(result, null, 2) + '\n');

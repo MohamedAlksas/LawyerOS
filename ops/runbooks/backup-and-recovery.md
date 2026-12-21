@@ -11,17 +11,31 @@ Three copies across independent providers/media:
 
 **Explicit exclusion:** A second directory on the production disk, a dump without referenced immutable files, or **OCI Object Storage alone** (same Oracle tenancy/account) is **NOT** a compliant offsite backup.
 
-## 2. Retention Policy & R2 10 GB Free-Tier Planning
+## 2. Retention Policy, Backup-Set Identity & R2 10 GB Free-Tier Planning
 
 Initial retention schedule (configurable in `ops/scripts/run-retention.mjs`):
 - **14 daily** snapshots
 - **8 weekly** snapshots
 - **12 monthly** snapshots
 
+### Stable Backup-Set Identity (F05)
+Every backup snapshot is tagged with an explicit, stable host and backup-set identity so retention/pruning can **never** delete unrelated or legacy snapshots sharing a repository:
+- `BACKUP_OFFICE_ID` (default `lawoffice-default`)
+- `BACKUP_ENV` (default `prod`)
+- `BACKUP_SET_NAME` (default `primary`)
+- `BACKUP_SET_ID` (default `${BACKUP_OFFICE_ID}:${BACKUP_ENV}:${BACKUP_SET_NAME}`, e.g. `lawoffice-default:prod:primary`)
+- `BACKUP_HOST_ID` (default `lawoffice-${officeId}-${environment}`; Compose default `lawoffice-default-prod`)
+
+`run-backup.mjs` passes `--host <hostId>` and `--tag backup-set:<backupSetId>` on both native and Docker `restic` invocations and records `backupSetId` and `backupHostId` in `manifest.json`.
+`run-retention.mjs` fails closed if `RESTORE_MODE` is enabled, scopes `restic forget` with `--host <hostId> --tag backup-set:<backupSetId> --group-by host`, and **never** removes:
+- **Unclassified legacy snapshots** (snapshots without any `backup-set:*` tag) — reported in `unclassifiedSnapshotIds` for conservative manual operator review before any deletion decision.
+- **Unrelated backup-set snapshots** (snapshots with a different `backup-set:*` tag or host) — reported in `unrelatedSnapshotIds`.
+
 Restic deduplicates immutable document versions across snapshots. Because Cloudflare R2 includes a **10 GB Standard free tier** (~`$0.015/GB-month` above 10 GB, `$0` egress):
 - Monitor repository size via `run-retention.mjs` output (`r2StorageProjection`).
 - Review archive growth quarterly against actual scanned PDF sizes (illustrative baseline: ~20,000 pages × 0.5 MB ≈ 10 GB before versions/overhead).
 - Do not silently drop historical snapshots or encryption keys needed by retained backups.
+- Live Cloudflare R2 offsite bucket checks, rotating disconnected USB media, and external Cloudflare Worker Cron watchdog alerts remain explicit operator-owned external checks until provisioned (never conflate same-host disposable drills with live 3-2-1 resilience).
 
 ## 3. Separate Token Scoping (Write vs. Prune)
 
@@ -66,21 +80,53 @@ On **any** failure: `lastHealthyBackupAt` is **never** refreshed; `lastAttemptSt
 
 If a backup crashes mid-run leaving an active row, expired gate, or orphaned pins:
 1. Run `npm run ops:backup:reconcile` (with `DATABASE_URL` or `DATABASE_URL_FILE` set in env — never pass database URLs or passwords on CLI argv).
+   - Reconciliation is **liveness-aware (F07):** it filters stale candidates by `updated_at` (kept fresh by the backup heartbeat) and checks a non-blocking PostgreSQL transaction advisory lock matching the backup's session advisory lock (`BACKUP_RUN_LOCK_NS`, `hashtext(backup_id)`). Live slow backups are reported in `skippedLiveBackupIds` and are **never** stripped of their gate or pins.
 2. Confirm `system_maintenance_gate.active = false` and orphaned pins released.
 3. Inspect the redacted `error_code` on `backup_run` and S14 status.
 4. Retry cleanly with `npm run ops:backup`. Never manually edit `backup-status.json` to fake `SUCCESS`.
 
 ## 8. Clean Recovery in `RESTORE_MODE` (`ops/scripts/run-restore.mjs`)
 
-1. Provision a **clean, empty** host/database and **empty** private storage root (never overwrite an active DB).
-2. Set `RESTORE_MODE=true` (blocks outbound dispatch, jobs, cleanup, and backup scheduling).
+Restore verification is strictly split into **two stages (F06)** so script-only restoration can never claim `VERIFIED`:
+
+### Stage 1 — Data, Files, Key Recovery & Atomic Snapshot Reconciliation (`STARTED`)
+1. Provision a **clean, empty** host/database and **empty** private storage root (never overwrite an active DB). Record `hostReadyAt` when the clean replacement host/database becomes ready.
+2. Set `RESTORE_MODE=true` (blocks outbound dispatch, jobs, cleanup, backup scheduling, and retention pruning).
 3. Verify escrow bundle independently (`npm run ops:key-escrow -- verify --bundle <path>`).
-4. Run `npm run ops:restore` with `RESTORE_DATABASE_URL` / `RESTORE_DATABASE_URL_FILE`, `RESTIC_PASSWORD` / `RESTIC_PASSWORD_FILE`, and `KEY_ESCROW_PASSPHRASE` / `KEY_ESCROW_PASSPHRASE_FILE` set via environment or secret files, plus non-secret flags `--target-storage-root`, `--restic-repo`, `--snapshot-id`, and `--escrow-bundle`.
-   - Fails closed before modifying destination if manifest, dump checksum, any file byte length/SHA-256, or any required `keyId` is missing/corrupt.
-   - Restores dump + immutable files, verifies every table count, verifies actual `AES-256-GCM` decryption of **every** `party_identity` row across all key IDs, revokes all pre-restore sessions (`session` + `verification` deleted, `user.credentialVersion` incremented), and writes `restore_verification_record` (never mutates `backup-status.json`).
-5. Start the matching application release in `RESTORE_MODE=true`. Verify owner fresh login + TOTP/recovery code, old session rejection, hearing dates, financial ledger/statement totals, and sample multipage PDFs.
-6. Review queued/overdue jobs via `listRestoreReviewQueue` and explicitly reconcile with `reconcileRestoredJobs` (cancelling stale overdue reminders/exports with audit trail — **never** auto-replaying old notifications).
-7. Lift `RESTORE_MODE` only after owner sign-off and run a fresh coordinated backup.
+4. Run `npm run ops:restore` with `RESTORE_DATABASE_URL` / `RESTORE_DATABASE_URL_FILE`, `RESTIC_PASSWORD` / `RESTIC_PASSWORD_FILE`, and `KEY_ESCROW_PASSPHRASE` / `KEY_ESCROW_PASSPHRASE_FILE` set via environment or secret files, plus non-secret flags `--target-storage-root`, `--restic-repo`, `--snapshot-id`, `--escrow-bundle`, `--incident-at`, and `--host-ready-at`.
+   - Fails closed before modifying destination if manifest, bundle root entries, dump checksum, any file byte length/SHA-256, extra unlisted file, or any required `keyId` is missing/corrupt.
+   - Restores dump + immutable files, verifies migration count/latest migration, every table count, bidirectional DB↔manifest↔disk reconciliation, and actual `AES-256-GCM` decryption of **every** `party_identity` row across all key IDs.
+   - **F02 inherited snapshot reconciliation:** Atomically reconciles only the snapshot's own inherited `SNAPSHOTTING` `backup_run` (matching `manifest.backupId`, fenced with a fresh token) and its matching maintenance write gate; fails closed (`AMBIGUOUS_INHERITED_BACKUP_OWNERSHIP`) on any mismatch or extra active run.
+   - Revokes all pre-restore sessions (`session` + `verification` deleted, `user.credentialVersion` incremented).
+   - Writes `restore_verification_record` with `status = 'STARTED'` and records `scriptDurationSeconds` in `restore_drill_evidence` (**separate** from total `rtoDurationSeconds` measured from `hostReadyAt`, **F04**). Never mutates `backup-status.json`.
+
+### Stage 2 — Observed Application Verification & Certification (`VERIFIED`)
+5. Start the matching application release in `RESTORE_MODE=true`. Verify:
+   - Pre-backup session cookie is rejected (`401`).
+   - Fresh Owner password + TOTP login succeeds (`200`) and observes `restoreMode: true`.
+   - Separate single-use recovery-code login succeeds and reuse is rejected (`400`/`401`).
+   - Restored current **genuine multi-page PDF** + historical version download with matching SHA-256.
+   - `/api/finance/statement` matches exact `bigint` piastre totals (fees, expenses, and separate advance).
+   - `/api/agenda` preserves Cairo date-only hearing dates.
+   - Worker/cleanup ticks (`reminder`, `export`, `upload`, `import`, `document`), backups, and retention are all blocked under `RESTORE_MODE=true`.
+6. Call `certifyRestoredEnvironment` with the observed verification proof and measured `incidentAt`, `hostReadyAt`, `restoreStartedAt`, and `recoveryCompletedAt` timestamps. Only then does the record transition from `STARTED` → `VERIFIED` with exact `rpoGapSeconds`, `rtoDurationSeconds` (from `hostReadyAt`), and preserved Stage 1 `scriptDurationSeconds`.
+7. Review queued/overdue jobs via `listRestoreReviewQueue` and explicitly reconcile with `reconcileRestoredJobs` (cancelling stale overdue reminders/exports with audit trail — **never** auto-replaying old notifications).
+8. Lift `RESTORE_MODE` only after owner sign-off and run a fresh coordinated backup.
+
+### Opt-In Redacted Drill Reporting to S14 (F08)
+By default, `npm run ops:drill:t19` stays fully isolated with no outbound HTTP calls. To report a completed (or failed) redacted drill summary to an authorized S14 endpoint (`POST /api/operations/restore-drills`), pass the token **strictly via env or file** (never CLI argv):
+```bash
+# Linux / POSIX (ensure file mode 0600, >= 32-char random token)
+OPS_DRILL_REPORT_TOKEN_FILE=/etc/lawoffice/secrets/drill_report_token \
+  npm run ops:drill:t19 -- --report-url https://<private-host>
+```
+```powershell
+# PowerShell
+$env:OPS_DRILL_REPORT_TOKEN_FILE = 'C:\path\to\drill_report_token.txt'
+npm run ops:drill:t19 -- --report-url http://127.0.0.1:<port>
+```
+- The endpoint enforces Bearer token auth (constant-time SHA-256 comparison), strict Zod validation (no secrets or client PII), idempotent replay (`200`), and conflict rejection (`409`).
+- Failed drills also report `status: "FAILED"` with a redacted `errorCode`. If reporting is explicitly enabled and delivery fails, the drill command exits non-zero.
 
 ## 9. Rollback & Alert Ownership
 

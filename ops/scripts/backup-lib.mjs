@@ -13,6 +13,9 @@ export const R2_FREE_TIER_BYTES = 10 * 1024 * 1024 * 1024; // 10 GB Standard fre
 export const R2_OVERAGE_USD_PER_GB_MONTH = 0.015;
 export const MAX_MARKER_BYTES = 16_384;
 export const BACKUP_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
+export const BACKUP_SET_COMPONENT_RE = /^[a-z0-9][a-z0-9._-]{0,47}$/i;
+export const BACKUP_SET_ID_RE = /^[a-z0-9][a-z0-9._-]{0,47}:[a-z0-9][a-z0-9._-]{0,47}:[a-z0-9][a-z0-9._-]{0,47}$/i;
+export const BACKUP_HOST_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/i;
 export const ERROR_CODE_RE = /^[A-Z0-9_.-]{1,64}$/;
 export const HEX_64_RE = /^[0-9a-f]{64}$/;
 export const BACKUP_GATE_LOCK_NS = 919001;
@@ -310,6 +313,72 @@ export function sanitizeBackupId(raw) {
   return trimmed;
 }
 
+export function resolveBackupSetIdentity({
+  officeId,
+  environment,
+  setName,
+  hostId,
+  backupSetId,
+} = {}) {
+  const hasExplicitComponents =
+    officeId !== undefined || environment !== undefined || setName !== undefined;
+  const rawExplicitSetId =
+    backupSetId !== undefined
+      ? String(backupSetId).trim()
+      : !hasExplicitComponents && process.env.BACKUP_SET_ID
+        ? String(process.env.BACKUP_SET_ID).trim()
+        : undefined;
+
+  let resolvedOfficeId;
+  let resolvedEnvironment;
+  let resolvedSetName;
+  let resolvedBackupSetId;
+
+  if (rawExplicitSetId !== undefined) {
+    if (!BACKUP_SET_ID_RE.test(rawExplicitSetId)) {
+      throw new Error(`INVALID_BACKUP_SET_ID: "${rawExplicitSetId}"`);
+    }
+    const parts = rawExplicitSetId.split(':');
+    resolvedOfficeId = parts[0];
+    resolvedEnvironment = parts[1];
+    resolvedSetName = parts[2];
+    resolvedBackupSetId = rawExplicitSetId;
+  } else {
+    resolvedOfficeId = String(officeId ?? process.env.BACKUP_OFFICE_ID ?? 'lawoffice-default').trim();
+    resolvedEnvironment = String(environment ?? process.env.BACKUP_ENV ?? 'prod').trim();
+    resolvedSetName = String(setName ?? process.env.BACKUP_SET_NAME ?? 'primary').trim();
+    if (!BACKUP_SET_COMPONENT_RE.test(resolvedOfficeId)) {
+      throw new Error(`INVALID_BACKUP_OFFICE_ID: "${resolvedOfficeId}"`);
+    }
+    if (!BACKUP_SET_COMPONENT_RE.test(resolvedEnvironment)) {
+      throw new Error(`INVALID_BACKUP_ENV: "${resolvedEnvironment}"`);
+    }
+    if (!BACKUP_SET_COMPONENT_RE.test(resolvedSetName)) {
+      throw new Error(`INVALID_BACKUP_SET_NAME: "${resolvedSetName}"`);
+    }
+    resolvedBackupSetId = `${resolvedOfficeId}:${resolvedEnvironment}:${resolvedSetName}`;
+  }
+
+  const rawHostId =
+    hostId !== undefined
+      ? String(hostId).trim()
+      : process.env.BACKUP_HOST_ID
+        ? String(process.env.BACKUP_HOST_ID).trim()
+        : `lawoffice-${resolvedOfficeId}-${resolvedEnvironment}`;
+  if (!BACKUP_HOST_ID_RE.test(rawHostId)) {
+    throw new Error(`INVALID_BACKUP_HOST_ID: "${rawHostId}"`);
+  }
+
+  return {
+    officeId: resolvedOfficeId,
+    environment: resolvedEnvironment,
+    setName: resolvedSetName,
+    hostId: rawHostId,
+    backupSetId: resolvedBackupSetId,
+    backupSetTag: `backup-set:${resolvedBackupSetId}`,
+  };
+}
+
 export function sanitizeErrorCode(raw) {
   const cleaned = String(raw ?? 'BACKUP_FAILED').trim().toUpperCase();
   return ERROR_CODE_RE.test(cleaned) ? cleaned : 'BACKUP_FAILED';
@@ -441,6 +510,8 @@ export function buildAndVerifyManifest({ backupId, dbEntries, storageReadyRoot, 
   return {
     schemaVersion: 1,
     backupId: cleanBackupId,
+    ...(meta.backupSetId ? { backupSetId: meta.backupSetId } : {}),
+    ...(meta.backupHostId ? { backupHostId: meta.backupHostId } : {}),
     generatedAtUtc: new Date().toISOString(),
     snapshotConsistentAt: meta.snapshotConsistentAt ?? new Date().toISOString(),
     appReleaseVersion: meta.appReleaseVersion ?? null,

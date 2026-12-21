@@ -5,17 +5,82 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { hashPassword, symmetricEncrypt } from 'better-auth/crypto';
 import pg from 'pg';
 import {
+  assertNoSecretCliFlags,
+  parseCliFlags,
   PINNED_POSTGRES_IMAGE,
+  readSecretEnvOrFile,
+  sanitizeErrorCode,
   sha256Buffer,
 } from './backup-lib.mjs';
-import { encryptKeyEscrowBundle, writeEscrowBundleFile } from './key-escrow.mjs';
+import {
+  decryptKeyEscrowBundle,
+  encryptKeyEscrowBundle,
+  readEscrowBundleFile,
+  writeEscrowBundleFile,
+} from './key-escrow.mjs';
 import { runCoordinatedBackup } from './run-backup.mjs';
-import { runCleanRestore } from './run-restore.mjs';
+import { certifyRestoredEnvironment, runCleanRestore } from './run-restore.mjs';
+import { runRetentionPolicy } from './run-retention.mjs';
+import {
+  buildGenuineMultipagePdf,
+  obtainSessionCookieViaHttp,
+  startIsolatedAppServer,
+  verifyRestoredAppHttp,
+} from './verify-restored-app.mjs';
 
 const { Client } = pg;
 const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+function base32Encode(buf) {
+  let bits = 0;
+  let value = 0;
+  let out = '';
+  for (const byte of buf) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      out += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    out += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return out;
+}
+
+function buildOsChildEnv(extra = {}) {
+  const allow = [
+    'PATH', 'Path', 'PATHEXT', 'SYSTEMROOT', 'SystemRoot', 'SYSTEMDRIVE', 'SystemDrive',
+    'WINDIR', 'windir', 'COMSPEC', 'ComSpec', 'TEMP', 'TMP', 'TMPDIR',
+    'HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'LANG', 'LC_ALL', 'TZ',
+  ];
+  const env = {};
+  for (const k of allow) {
+    if (process.env[k] !== undefined) env[k] = process.env[k];
+  }
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.startsWith('DOCKER_') && v !== undefined) env[k] = v;
+  }
+  for (const [k, v] of Object.entries(extra)) {
+    if (v !== undefined) env[k] = v;
+  }
+  return env;
+}
+
+function deriveDrillErrorCode(err) {
+  const raw = err instanceof Error ? err.message : String(err);
+  const colon = raw.indexOf(':');
+  if (colon > 0) {
+    const candidate = raw.slice(0, colon).trim().toUpperCase();
+    if (/^[A-Z0-9_.-]{1,64}$/.test(candidate)) return candidate;
+  }
+  return 'DRILL_FAILED';
+}
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -30,10 +95,11 @@ function getFreePort() {
 
 function runDocker(args, envExtra = {}) {
   const res = spawnSync('docker', args, {
-    env: { ...process.env, ...envExtra },
+    env: buildOsChildEnv(envExtra),
     encoding: 'utf8',
     timeout: 120_000,
     maxBuffer: 20 * 1024 * 1024,
+    windowsHide: true,
   });
   if (res.status !== 0) {
     throw new Error(`docker ${args.join(' ')} failed (${res.status}): ${res.stderr || res.stdout}`);
@@ -64,9 +130,10 @@ function applyAllMigrations(dbUrl) {
     [path.join(REPO_ROOT, 'node_modules/prisma/build/index.js'), 'migrate', 'deploy'],
     {
       cwd: REPO_ROOT,
-      env: { ...process.env, DATABASE_URL: dbUrl },
+      env: buildOsChildEnv({ DATABASE_URL: dbUrl }),
       encoding: 'utf8',
       timeout: 120_000,
+      windowsHide: true,
     }
   );
   if (res.status !== 0) {
@@ -89,8 +156,155 @@ function encryptSyntheticIdentity(plaintext, partyId, identificationType, keyHex
   };
 }
 
-async function runDrill() {
+function runWorkerAndCleanupRestoreModeChecks({ dstDbUrl, dstStorageRoot, betterAuthSecret, keyV2, keyV1 }) {
+  const tsxCli = path.join(REPO_ROOT, 'node_modules', 'tsx', 'dist', 'cli.mjs');
+  const script = `
+import { getPrismaClient } from './src/lib/auth';
+import { runReminderWorkerTick } from './src/worker/reminder-worker';
+import { runExportWorkerTick, cleanupExpiredExports } from './src/modules/operations/export-service';
+import { cleanupExpiredImportStaging } from './src/modules/operations/import-service';
+import { cleanupExpiredUploadAttempts, reconcileAndCleanupDocumentStorage } from './src/modules/documents/document-service';
+import { createLocalDocumentStorage } from './src/modules/documents/document-storage';
+
+async function main() {
+  const prisma = getPrismaClient();
+  const storage = createLocalDocumentStorage(process.env.DOCUMENTS_STORAGE_ROOT);
+  try {
+    const reminder = await runReminderWorkerTick({ prismaClient: prisma, restoreMode: true });
+    const exporter = await runExportWorkerTick({ prisma, storageRoot: process.env.DOCUMENTS_STORAGE_ROOT });
+    const exportCleanup = await cleanupExpiredExports({ prisma, storageRoot: process.env.DOCUMENTS_STORAGE_ROOT });
+    const importCleanup = await cleanupExpiredImportStaging({ prismaOverride: prisma });
+    const uploadCleanup = await cleanupExpiredUploadAttempts(storage, { prismaOverride: prisma });
+    const docCleanup = await reconcileAndCleanupDocumentStorage(storage, { prismaOverride: prisma });
+    process.stdout.write(JSON.stringify({
+      reminder,
+      exporter,
+      exportCleanup,
+      importCleanup,
+      uploadCleanup,
+      docCleanup,
+    }));
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+main().catch((err) => {
+  process.stderr.write(String(err instanceof Error ? err.message : err) + '\\n');
+  process.exitCode = 1;
+});
+`;
+  const res = spawnSync(process.execPath, [tsxCli, '-e', script], {
+    cwd: REPO_ROOT,
+    env: buildOsChildEnv({
+      NODE_ENV: 'production',
+      DATABASE_URL: dstDbUrl,
+      DOCUMENTS_STORAGE_ROOT: path.resolve(dstStorageRoot),
+      BETTER_AUTH_URL: 'http://127.0.0.1:3000',
+      BETTER_AUTH_SECRET: betterAuthSecret,
+      PARTY_IDENTITY_KEY_ID: 'k-v2',
+      PARTY_IDENTITY_ENCRYPTION_KEY: keyV2,
+      PARTY_IDENTITY_PREVIOUS_KEYS: JSON.stringify({ 'k-v1': keyV1 }),
+      PARTY_IDEMPOTENCY_SECRET: betterAuthSecret,
+      RESTORE_MODE: 'true',
+      REMINDER_DISPATCH_DISABLED: 'true',
+    }),
+    encoding: 'utf8',
+    timeout: 60_000,
+    maxBuffer: 10 * 1024 * 1024,
+    windowsHide: true,
+  });
+  if (res.status !== 0) {
+    throw new Error(`WORKER_RESTORE_MODE_CHECK_FAILED: ${res.stderr || res.stdout}`);
+  }
+  const lines = String(res.stdout || '').trim().split(/\r?\n/).filter(Boolean);
+  const lastLine = lines[lines.length - 1] ?? '';
+  const observed = JSON.parse(lastLine);
+  if (observed.reminder?.restoreMode !== true || observed.reminder?.claimedCount !== 0 || observed.reminder?.deliveredCount !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: reminder worker did not block dispatch');
+  }
+  if (observed.exporter?.restoreMode !== true || observed.exporter?.claimedCount !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: export worker did not block dispatch');
+  }
+  if (observed.exportCleanup?.restoreMode !== true || observed.exportCleanup?.deletedFilesCount !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: export cleanup did not skip');
+  }
+  if (observed.importCleanup?.restoreMode !== true || observed.importCleanup?.deletedFilesCount !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: import cleanup did not skip');
+  }
+  if (observed.uploadCleanup?.skipped !== true || observed.uploadCleanup?.deletedQuarantineCount !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: upload cleanup did not skip');
+  }
+  if (observed.docCleanup?.skipped !== true || (observed.docCleanup?.deletedKeys?.length ?? 0) !== 0) {
+    throw new Error('WORKER_RESTORE_MODE_NOT_ENFORCED: document storage cleanup did not skip');
+  }
+  return observed;
+}
+
+async function postDrillReport({ reportUrl, reportToken, payload }) {
+  const endpoint = `${reportUrl.replace(/\/+$/, '')}/api/operations/restore-drills`;
+  const res = await fetch(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${reportToken}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  let body = null;
+  try {
+    body = await res.json();
+  } catch {
+    body = null;
+  }
+  if (!res.ok) {
+    const code = body?.error?.code ? ` (${body.error.code})` : '';
+    return {
+      attempted: true,
+      ok: false,
+      status: res.status,
+      idempotentReplay: false,
+      displacedLatest: false,
+      error: `REPORT_DELIVERY_FAILED: HTTP ${res.status}${code}`,
+    };
+  }
+  return {
+    attempted: true,
+    ok: true,
+    status: res.status,
+    idempotentReplay: Boolean(body?.idempotentReplay),
+    displacedLatest: Boolean(body?.displacedLatest),
+  };
+}
+
+function validateReportUrl(raw) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error('INVALID_REPORT_URL: --report-url must be a valid http(s) URL');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('INVALID_REPORT_URL: --report-url must use http:// or https://');
+  }
+  return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+}
+
+async function runDrill(opts = {}) {
+  if (!fs.existsSync(path.join(REPO_ROOT, '.next', 'BUILD_ID'))) {
+    throw new Error('NEXT_BUILD_MISSING: run npm run build before npm run ops:drill:t19');
+  }
+
+  const reportUrl = opts.reportUrl ? validateReportUrl(opts.reportUrl) : null;
+  const reportToken = reportUrl ? opts.reportToken : undefined;
+  if (reportUrl && (!reportToken || reportToken.trim().length < 32)) {
+    throw new Error(
+      'MISSING_REPORT_TOKEN: OPS_DRILL_REPORT_TOKEN or OPS_DRILL_REPORT_TOKEN_FILE (>= 32 chars) is required when --report-url is set'
+    );
+  }
+
   const drillTag = `t19-drill-${process.pid}-${Date.now()}`;
+  const drillId = `drill-${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-${crypto.randomBytes(3).toString('hex')}`;
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-${drillTag}-`));
   const srcContainer = `${drillTag}-src`;
   const dstContainer = `${drillTag}-dst`;
@@ -101,6 +315,13 @@ async function runDrill() {
   const keyV1 = crypto.randomBytes(32).toString('hex');
   const keyV2 = crypto.randomBytes(32).toString('hex');
   const betterAuthSecret = crypto.randomBytes(32).toString('hex');
+  const ownerPassword = `DrillOwner!${crypto.randomBytes(8).toString('hex')}`;
+  const ownerEmail = `owner-drill-${process.pid}@synthetic.local`;
+  const ownerTotpSecret = base32Encode(crypto.randomBytes(20));
+  const ownerBackupCodes = [
+    `drillrc0-${crypto.randomBytes(3).toString('hex')}`,
+    `drillrc1-${crypto.randomBytes(3).toString('hex')}`,
+  ];
 
   const srcStorageRoot = path.join(tmpRoot, 'src-storage');
   const srcReadyRoot = path.join(srcStorageRoot, 'ready');
@@ -112,8 +333,16 @@ async function runDrill() {
   fs.mkdirSync(dstStorageRoot, { recursive: true });
 
   const startedAt = Date.now();
+  const drillStartedIso = new Date(startedAt).toISOString();
   let srcStarted = false;
   let dstStarted = false;
+  let sourceApp = null;
+  let restoredApp = null;
+  let backupResult = null;
+  let restoreResult = null;
+  let certifiedResult = null;
+  let incidentAt = null;
+  let hostReadyAt = null;
   const prevRestoreMode = process.env.RESTORE_MODE;
 
   try {
@@ -138,31 +367,65 @@ async function runDrill() {
     await waitForPg(srcDbUrl);
     applyAllMigrations(srcDbUrl);
 
-    // Seed synthetic data (Owner, session, 2 parties with v1/v2 encrypted identities, matter, hearing, doc v1+v2, ledger, jobs)
+    // Seed synthetic source data
     const srcClient = new Client({ connectionString: srcDbUrl });
     await srcClient.connect();
     const ownerId = crypto.randomUUID();
     const party1Id = crypto.randomUUID();
     const party2Id = crypto.randomUUID();
     const matterId = crypto.randomUUID();
+    const mpId = crypto.randomUUID();
     const courtId = crypto.randomUUID();
     const procId = crypto.randomUUID();
     const hearingId = crypto.randomUUID();
     const docId = crypto.randomUUID();
     const ver1Id = crypto.randomUUID();
     const ver2Id = crypto.randomUUID();
+    const overdueJobId = crypto.randomUUID();
     const postSnapshotPartyId = crypto.randomUUID();
+    const pdfV1Bytes = Buffer.from(`%PDF-1.4\n% synthetic historical v1\n${'A'.repeat(2048)}\n%%EOF\n`, 'utf8');
+    const pdfV2Page1 = 'T19 Drill Page One';
+    const pdfV2Page2 = 'T19 Drill Page Two';
+    const pdfV2Bytes = buildGenuineMultipagePdf({
+      title: 'LawOffice T19 Drill',
+      page1Text: pdfV2Page1,
+      page2Text: pdfV2Page2,
+    });
+    const v1Sha = sha256Buffer(pdfV1Bytes);
+    const v2Sha = sha256Buffer(pdfV2Bytes);
+
     try {
+      const hashedPassword = await hashPassword(ownerPassword);
+      const encTotpSecret = await symmetricEncrypt({
+        key: betterAuthSecret,
+        data: `base32:${ownerTotpSecret}`,
+      });
+      const encBackupCodes = await symmetricEncrypt({
+        key: betterAuthSecret,
+        data: JSON.stringify(ownerBackupCodes),
+      });
+
       await srcClient.query(
         `INSERT INTO "user" ("id", "name", "email", "emailVerified", "role", "twoFactorEnabled", "credentialVersion", "createdAt", "updatedAt")
-         VALUES ($1, 'محامٍ تجريبي', 'owner-drill@synthetic.local', true, 'OWNER', true, 1, NOW(), NOW())`,
-        [ownerId]
+         VALUES ($1, 'محامٍ تجريبي', $2, true, 'OWNER', true, 1, NOW(), NOW())`,
+        [ownerId, ownerEmail]
       );
       await srcClient.query(
-        `INSERT INTO "session" ("id", "expiresAt", "token", "userId", "credentialVersion", "createdAt", "updatedAt")
-         VALUES ($1, NOW() + INTERVAL '12 hours', $2, $3, 1, NOW(), NOW())`,
-        [crypto.randomUUID(), crypto.randomBytes(24).toString('hex'), ownerId]
+        `INSERT INTO "account" ("id", "accountId", "providerId", "userId", "password", "createdAt", "updatedAt")
+         VALUES ($1, $2, 'credential', $2, $3, NOW(), NOW())`,
+        [crypto.randomUUID(), ownerId, hashedPassword]
       );
+      await srcClient.query(
+        `INSERT INTO "twoFactor" ("id", "secret", "backupCodes", "userId", "verified", "failedVerificationCount")
+         VALUES ($1, $2, $3, $4, true, 0)`,
+        [crypto.randomUUID(), encTotpSecret, encBackupCodes, ownerId]
+      );
+      await srcClient.query(
+        `INSERT INTO "office_bootstrap" ("id", "isClosed", "closedAt", "ownerId")
+         VALUES ('singleton', true, NOW(), $1)`,
+        [ownerId]
+      );
+
       await srcClient.query(
         `INSERT INTO "party" ("id", "kind", "name", "nameNormalized", "createdById", "updatedById", "createdAt", "updatedAt")
          VALUES ($1, 'PERSON', 'موكل تجريبي أول', 'موكل تجريبي اول', $3, $3, NOW(), NOW()),
@@ -181,10 +444,16 @@ async function runDrill() {
          VALUES ($1, $2, 'NATIONAL_ID', $3, $4, $5, $6, 1, $7, $8)`,
         [crypto.randomUUID(), party2Id, id2.ciphertext, id2.iv, id2.authTag, id2.keyId, id2.lastFour, ownerId]
       );
+
       await srcClient.query(
         `INSERT INTO "matter" ("id", "fileCode", "title", "kind", "status", "createdById", "updatedById", "createdAt", "updatedAt")
          VALUES ($1, 'DRILL-2026-0001', 'قضية تجربة استعادة', 'LITIGATION', 'ACTIVE', $2, $2, NOW(), NOW())`,
         [matterId, ownerId]
+      );
+      await srcClient.query(
+        `INSERT INTO "matter_party" ("id", "matterId", "partyId", "role", "isPrimaryContact", "billingEnabled", "version", "createdById", "updatedById", "createdAt", "updatedAt")
+         VALUES ($1, $2, $3, 'CLIENT', true, true, 1, $4, $4, NOW(), NOW())`,
+        [mpId, matterId, party1Id, ownerId]
       );
       await srcClient.query(
         `INSERT INTO "court" ("id", "name", "nameNormalized", "createdById", "updatedById", "createdAt", "updatedAt")
@@ -202,14 +471,86 @@ async function runDrill() {
         [hearingId, procId, ownerId]
       );
 
-      // Synthetic multipage-like immutable document versions v1 & v2
-      const v1Bytes = Buffer.from(`%PDF-1.4\n% synthetic multipage v1\n${'A'.repeat(2048)}\n%%EOF\n`, 'utf8');
-      const v2Bytes = Buffer.from(`%PDF-1.4\n% synthetic multipage v2\n${'B'.repeat(4096)}\n%%EOF\n`, 'utf8');
+      // Balanced posted double-entry ledger entries satisfying all PostgreSQL triggers
+      const feeRecAccId = crypto.randomUUID();
+      const feeBasisAccId = crypto.randomUUID();
+      const cashAccId = crypto.randomUUID();
+      const expRecAccId = crypto.randomUUID();
+      const advAccId = crypto.randomUUID();
+      const txFeeId = crypto.randomUUID();
+      const txPayId = crypto.randomUUID();
+      const txExpId = crypto.randomUUID();
+      const txAdvId = crypto.randomUUID();
+      const feeDebitLineId = crypto.randomUUID();
+      const payCreditLineId = crypto.randomUUID();
+
+      await srcClient.query('BEGIN');
+      try {
+        await srcClient.query(
+          `INSERT INTO "money_account" ("id", "type", "matter_id", "client_matter_party_id", "cash_method", "currency", "created_at")
+           VALUES ($1, 'FEE_RECEIVABLE', $6, $7, NULL, 'EGP', NOW()),
+                  ($2, 'FEE_BASIS', $6, $7, NULL, 'EGP', NOW()),
+                  ($3, 'CASH_CLEARING', NULL, NULL, 'CASH', 'EGP', NOW()),
+                  ($4, 'EXPENSE_RECEIVABLE', $6, $7, NULL, 'EGP', NOW()),
+                  ($5, 'CLIENT_ADVANCE', $6, $7, NULL, 'EGP', NOW())`,
+          [feeRecAccId, feeBasisAccId, cashAccId, expRecAccId, advAccId, matterId, mpId]
+        );
+        await srcClient.query(
+          `INSERT INTO "money_transaction" (
+             "id", "kind", "status", "transaction_date", "currency", "total_amount_piastres",
+             "payment_method", "description", "matter_id", "payer_party_id", "created_by_id", "created_at"
+           ) VALUES
+             ($1, 'FEE_CHARGE', 'DRAFT', '2026-10-01', 'EGP', 1500000, NULL, 'أتعاب محاماة متفق عليها', $5, NULL, $7, NOW()),
+             ($2, 'FEE_PAYMENT', 'DRAFT', '2026-10-02', 'EGP', 500000, 'CASH', 'دفعة من الأتعاب', $5, $6, $7, NOW()),
+             ($3, 'REIMBURSABLE_EXPENSE', 'DRAFT', '2026-10-03', 'EGP', 120000, 'CASH', 'رسوم قضائية مستردة', $5, NULL, $7, NOW()),
+             ($4, 'ADVANCE_RECEIPT', 'DRAFT', '2026-10-04', 'EGP', 200000, 'CASH', 'أمانة مصروفات مستقلة', $5, $6, $7, NOW())`,
+          [txFeeId, txPayId, txExpId, txAdvId, matterId, party1Id, ownerId]
+        );
+        await srcClient.query(
+          `INSERT INTO "money_line" (
+             "id", "transaction_id", "account_id", "side", "amount_piastres", "currency", "matter_id", "client_matter_party_id", "created_at"
+           ) VALUES
+             ($1, $3, $7, 'DEBIT', 1500000, 'EGP', $12, $13, NOW()),
+             ($14, $3, $8, 'CREDIT', 1500000, 'EGP', $12, $13, NOW()),
+             ($15, $4, $9, 'DEBIT', 500000, 'EGP', NULL, NULL, NOW()),
+             ($2, $4, $7, 'CREDIT', 500000, 'EGP', $12, $13, NOW()),
+             ($16, $5, $10, 'DEBIT', 120000, 'EGP', $12, $13, NOW()),
+             ($17, $5, $9, 'CREDIT', 120000, 'EGP', NULL, NULL, NOW()),
+             ($18, $6, $9, 'DEBIT', 200000, 'EGP', NULL, NULL, NOW()),
+             ($19, $6, $11, 'CREDIT', 200000, 'EGP', $12, $13, NOW())`,
+          [
+            feeDebitLineId, payCreditLineId,
+            txFeeId, txPayId, txExpId, txAdvId,
+            feeRecAccId, feeBasisAccId, cashAccId, expRecAccId, advAccId,
+            matterId, mpId,
+            crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(),
+            crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(),
+          ]
+        );
+        await srcClient.query(
+          `UPDATE "money_transaction"
+           SET "status" = 'POSTED', "posted_by_id" = $1, "posted_at" = '2026-10-04T12:00:00.000Z'
+           WHERE "id" = ANY($2::text[])`,
+          [ownerId, [txFeeId, txPayId, txExpId, txAdvId]]
+        );
+        await srcClient.query(
+          `INSERT INTO "money_allocation" (
+             "id", "settlement_line_id", "receivable_line_id", "amount_piastres", "currency", "action", "created_by_id", "created_at"
+           ) VALUES ($1, $2, $3, 500000, 'EGP', 'APPLY', $4, NOW())`,
+          [crypto.randomUUID(), payCreditLineId, feeDebitLineId, ownerId]
+        );
+        await srcClient.query('COMMIT');
+      } catch (err) {
+        await srcClient.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+
+      // Genuine 2-page PDF as current v2 + historical v1
       const v1Key = `docs/${docId}/v1.pdf`;
       const v2Key = `docs/${docId}/v2.pdf`;
       fs.mkdirSync(path.dirname(path.join(srcReadyRoot, v1Key)), { recursive: true });
-      fs.writeFileSync(path.join(srcReadyRoot, v1Key), v1Bytes);
-      fs.writeFileSync(path.join(srcReadyRoot, v2Key), v2Bytes);
+      fs.writeFileSync(path.join(srcReadyRoot, v1Key), pdfV1Bytes);
+      fs.writeFileSync(path.join(srcReadyRoot, v2Key), pdfV2Bytes);
 
       await srcClient.query(
         `INSERT INTO "document" ("id", "matter_id", "title", "title_normalized", "document_type", "created_by_id", "updated_by_id")
@@ -217,21 +558,66 @@ async function runDrill() {
         [docId, matterId, ownerId]
       );
       await srcClient.query(
-        `INSERT INTO "document_version" ("id", "document_id", "version_number", "object_key", "original_filename", "detected_mime", "size_bytes", "sha256", "upload_status", "scan_status", "created_by_id")
-         VALUES ($1, $3, 1, $4, 'memo-v1.pdf', 'application/pdf', $5, $6, 'READY', 'NOT_SCANNED_POLICY', $9),
-                ($2, $3, 2, $7, 'memo-v2.pdf', 'application/pdf', $8, $10, 'READY', 'NOT_SCANNED_POLICY', $9)`,
-        [ver1Id, ver2Id, docId, v1Key, v1Bytes.length, sha256Buffer(v1Bytes), v2Key, v2Bytes.length, ownerId, sha256Buffer(v2Bytes)]
+        `INSERT INTO "document_version" ("id", "document_id", "version_number", "object_key", "original_filename", "declared_mime", "detected_mime", "size_bytes", "sha256", "upload_status", "scan_status", "created_by_id")
+         VALUES ($1, $3, 1, $4, 'memo-v1.pdf', 'application/pdf', 'application/pdf', $5, $6, 'READY', 'NOT_SCANNED_POLICY', $9),
+                ($2, $3, 2, $7, 'memo-v2.pdf', 'application/pdf', 'application/pdf', $8, $10, 'READY', 'NOT_SCANNED_POLICY', $9)`,
+        [ver1Id, ver2Id, docId, v1Key, pdfV1Bytes.length, v1Sha, v2Key, pdfV2Bytes.length, ownerId, v2Sha]
       );
       await srcClient.query(`UPDATE "document" SET "current_version_id" = $2 WHERE "id" = $1`, [docId, ver2Id]);
 
+      // Overdue PENDING job_run, PENDING reminder_delivery, QUEUED export_job
       await srcClient.query(
         `INSERT INTO "job_run" ("id", "job_type", "source_type", "source_id", "scheduled_at", "available_at", "status", "deduplication_key", "payload", "created_at", "updated_at")
          VALUES ($1, 'REMINDER_DELIVERY', 'Hearing', $2, NOW() - INTERVAL '1 hour', NOW() - INTERVAL '1 hour', 'PENDING', $3, '{}'::jsonb, NOW(), NOW())`,
-        [crypto.randomUUID(), hearingId, `drill-job-${hearingId}`]
+        [overdueJobId, hearingId, `drill-job-${hearingId}`]
+      );
+      await srcClient.query(
+        `INSERT INTO "reminder_delivery" (
+           "id", "source_type", "source_id", "source_version", "rule_key", "scheduled_at",
+           "channel", "recipient_user_id", "status", "title", "body", "matter_id", "job_run_id", "created_at", "updated_at"
+         ) VALUES (
+           $1, 'Hearing', $2, 1, 'DRILL_OVERDUE', NOW() - INTERVAL '1 hour',
+           'IN_APP', $3, 'PENDING', 'تذكير جلسة تجريبية', 'اختبار منع الإرسال التلقائي', $4, $5, NOW(), NOW()
+         )`,
+        [crypto.randomUUID(), hearingId, ownerId, matterId, overdueJobId]
+      );
+      await srcClient.query(
+        `INSERT INTO "export_job" (
+           "id", "report_type", "format", "status", "requested_by_id", "requested_by_name",
+           "scope", "filter_summary", "created_at", "updated_at"
+         ) VALUES (
+           $1, 'CLIENT_STATEMENT', 'PDF', 'QUEUED', $2, 'محامٍ تجريبي',
+           '{}'::jsonb, 'drill-queued-export', NOW(), NOW()
+         )`,
+        [crypto.randomUUID(), ownerId]
       );
     } finally {
       await srcClient.end();
     }
+
+    // Boot isolated source app briefly to capture a REAL pre-backup signed session cookie
+    sourceApp = await startIsolatedAppServer({
+      databaseUrl: srcDbUrl,
+      storageRoot: srcStorageRoot,
+      betterAuthSecret,
+      partyIdentityKeys: { 'k-v1': keyV1, 'k-v2': keyV2 },
+      currentKeyId: 'k-v2',
+      partyIdempotencySecret: betterAuthSecret,
+      restoreMode: false,
+      opsDir: path.dirname(markerPath),
+    });
+    const preBackupLogin = await obtainSessionCookieViaHttp({
+      baseUrl: sourceApp.baseUrl,
+      email: ownerEmail,
+      password: ownerPassword,
+      totpSecret: ownerTotpSecret,
+    });
+    if (!preBackupLogin.ok || !preBackupLogin.cookieHeader) {
+      throw new Error(`PRE_BACKUP_LOGIN_FAILED: status=${preBackupLogin.status}`);
+    }
+    const preBackupSessionCookie = preBackupLogin.cookieHeader;
+    await sourceApp.stop();
+    sourceApp = null;
 
     // Create separate encrypted key escrow bundle
     const escrowBundle = encryptKeyEscrowBundle({
@@ -246,7 +632,7 @@ async function runDrill() {
 
     // Execute coordinated backup
     delete process.env.RESTORE_MODE;
-    const backupResult = await runCoordinatedBackup({
+    backupResult = await runCoordinatedBackup({
       databaseUrl: srcDbUrl,
       storageRoot: srcStorageRoot,
       resticRepo,
@@ -254,6 +640,10 @@ async function runDrill() {
       markerPath,
       repositoryTarget: 'LOCAL',
       verifyReadData: true,
+      officeId: 'drill',
+      environment: 'local',
+      setName: 't19',
+      backupHostId: 'lawoffice-drill-local',
     });
 
     // Snapshot exact backup-status.json bytes immediately after backup
@@ -274,9 +664,9 @@ async function runDrill() {
       await postClient.end();
     }
 
-    const incidentAt = new Date();
+    incidentAt = new Date();
 
-    // Provision clean isolated destination host/DB (password passed strictly via inherited env, never argv)
+    // Provision clean isolated destination host/DB
     runDocker(
       [
         'run', '-d', '--name', dstContainer,
@@ -290,11 +680,11 @@ async function runDrill() {
     );
     dstStarted = true;
     await waitForPg(dstDbUrl);
-    const hostReadyAt = new Date();
+    hostReadyAt = new Date();
 
-    // Execute clean restore in RESTORE_MODE
+    // Stage 1: Clean restore in RESTORE_MODE (leaves status='STARTED')
     process.env.RESTORE_MODE = 'true';
-    const restoreResult = await runCleanRestore({
+    restoreResult = await runCleanRestore({
       targetDbUrl: dstDbUrl,
       sourceDbUrl: srcDbUrl,
       targetStorageRoot: dstStorageRoot,
@@ -304,30 +694,198 @@ async function runDrill() {
       snapshotId: backupResult.resticSnapshotId,
       escrowBundlePath: escrowPath,
       escrowPassphrase,
+      drillId,
       incidentAt: incidentAt.toISOString(),
       hostReadyAt: hostReadyAt.toISOString(),
     });
+    if (restoreResult.status !== 'STARTED') {
+      throw new Error(`RESTORE_STAGE1_UNEXPECTED_STATUS: expected STARTED, got ${restoreResult.status}`);
+    }
 
-    // Confirm post-snapshot record is absent from restored DB while pre-snapshot data exists
+    // Confirm Stage 1 DB row is STARTED and post-snapshot record is absent
     const verifyClient = new Client({ connectionString: dstDbUrl });
     await verifyClient.connect();
     let postMissingConfirmed = false;
     try {
+      const stage1Row = await verifyClient.query(
+        `SELECT "status"::text AS "status" FROM "restore_verification_record" WHERE "drill_id" = $1`,
+        [drillId]
+      );
+      if (stage1Row.rows[0]?.status !== 'STARTED') {
+        throw new Error(`RESTORE_STAGE1_DB_STATUS_INVALID: got ${stage1Row.rows[0]?.status}`);
+      }
       const postRes = await verifyClient.query(`SELECT 1 FROM "party" WHERE "id" = $1`, [postSnapshotPartyId]);
       postMissingConfirmed = postRes.rowCount === 0;
     } finally {
       await verifyClient.end();
     }
 
-    // Assert backup-status.json remained byte-for-byte identical after restore (never mutated by restore!)
+    // Independently decrypt escrow bundle to boot the restored app
+    const decryptedEscrow = decryptKeyEscrowBundle({
+      bundle: readEscrowBundleFile(escrowPath),
+      passphrase: escrowPassphrase,
+      requiredKeyIds: ['k-v1', 'k-v2'],
+    });
+
+    // Boot isolated restored app in RESTORE_MODE=true
+    restoredApp = await startIsolatedAppServer({
+      databaseUrl: dstDbUrl,
+      storageRoot: dstStorageRoot,
+      betterAuthSecret: decryptedEscrow.betterAuthSecret,
+      partyIdentityKeys: decryptedEscrow.partyIdentityKeys,
+      currentKeyId: 'k-v2',
+      partyIdempotencySecret: decryptedEscrow.partyIdempotencySecret ?? decryptedEscrow.betterAuthSecret,
+      restoreMode: true,
+      opsDir: path.dirname(markerPath),
+    });
+
+    // Verify real RESTORE_MODE blocks workers, cleanups, backups, and retention
+    const workerTicks = runWorkerAndCleanupRestoreModeChecks({
+      dstDbUrl,
+      dstStorageRoot,
+      betterAuthSecret: decryptedEscrow.betterAuthSecret,
+      keyV2: decryptedEscrow.partyIdentityKeys['k-v2'],
+      keyV1: decryptedEscrow.partyIdentityKeys['k-v1'],
+    });
+
+    let backupBlockedRestoreMode = false;
+    try {
+      await runCoordinatedBackup({
+        databaseUrl: dstDbUrl,
+        storageRoot: dstStorageRoot,
+        resticRepo,
+        resticPassword,
+      });
+    } catch (err) {
+      backupBlockedRestoreMode = /RESTORE_MODE_ACTIVE/.test(err instanceof Error ? err.message : String(err));
+    }
+    if (!backupBlockedRestoreMode) {
+      throw new Error('BACKUP_NOT_BLOCKED_IN_RESTORE_MODE');
+    }
+
+    let retentionBlockedRestoreMode = false;
+    try {
+      runRetentionPolicy({
+        resticRepo,
+        resticPassword,
+        dryRun: true,
+      });
+    } catch (err) {
+      retentionBlockedRestoreMode = /RESTORE_MODE_ACTIVE/.test(err instanceof Error ? err.message : String(err));
+    }
+    if (!retentionBlockedRestoreMode) {
+      throw new Error('RETENTION_NOT_BLOCKED_IN_RESTORE_MODE');
+    }
+
+    const workerBlockedVerified = {
+      reminderClaimed: workerTicks.reminder.claimedCount,
+      reminderDelivered: workerTicks.reminder.deliveredCount,
+      exportClaimed: workerTicks.exporter.claimedCount,
+      cleanupDeleted:
+        (workerTicks.exportCleanup.deletedFilesCount ?? 0) +
+        (workerTicks.importCleanup.deletedFilesCount ?? 0) +
+        (workerTicks.uploadCleanup.deletedQuarantineCount ?? 0) +
+        (workerTicks.docCleanup.deletedKeys?.length ?? 0),
+      backupBlockedRestoreMode,
+      retentionBlockedRestoreMode,
+    };
+
+    // Real HTTP verification against restored app (401 old cookie, TOTP login, PDF v1+v2, finance, agenda, recovery code + replay rejection)
+    const observedVerification = await verifyRestoredAppHttp({
+      baseUrl: restoredApp.baseUrl,
+      ownerEmail,
+      ownerPassword,
+      totpSecret: ownerTotpSecret,
+      recoveryCode: ownerBackupCodes[0],
+      preBackupSessionCookie,
+      expectedDocument: {
+        documentId: docId,
+        currentSha256: v2Sha,
+        historicalVersionId: ver1Id,
+        historicalSha256: v1Sha,
+        expectedTextTokens: [pdfV2Page1, pdfV2Page2],
+      },
+      expectedStatement: {
+        matterId,
+        partyId: party1Id,
+        clientMatterPartyId: mpId,
+        feesTotalPiastres: '1500000',
+        feesPaidPiastres: '500000',
+        feesDuePiastres: '1000000',
+        expensesDuePiastres: '120000',
+        advanceAvailablePiastres: '200000',
+      },
+      expectedIdentities: [{ keyId: 'k-v1' }, { keyId: 'k-v2' }],
+      expectedHearing: {
+        hearingId,
+        expectedDate: '2026-10-30',
+      },
+      workerBlockedVerified,
+    });
+
+    await restoredApp.stop();
+    restoredApp = null;
+
+    // Stage 2: Certify restored environment -> status='VERIFIED'
+    const recoveryCompletedAt = new Date();
+    certifiedResult = await certifyRestoredEnvironment({
+      targetDbUrl: dstDbUrl,
+      drillId,
+      observedVerification,
+      snapshotConsistentAt: restoreResult.snapshotConsistentAt,
+      incidentAt: incidentAt.toISOString(),
+      hostReadyAt: hostReadyAt.toISOString(),
+      restoreStartedAt: restoreResult.restoreStartedAt,
+      recoveryCompletedAt: recoveryCompletedAt.toISOString(),
+    });
+    if (certifiedResult.status !== 'VERIFIED') {
+      throw new Error(`RESTORE_STAGE2_UNEXPECTED_STATUS: expected VERIFIED, got ${certifiedResult.status}`);
+    }
+
+    // Assert backup-status.json remained byte-for-byte identical after restore
     const markerBytesAfterRestore = fs.readFileSync(markerPath);
     const markerShaAfterRestore = sha256Buffer(markerBytesAfterRestore);
     if (markerShaAfterRestore !== markerShaAfterBackup || !markerBytesAfterRestore.equals(markerBytesAfterBackup)) {
       throw new Error('RESTORE_MUTATED_BACKUP_MARKER: backup-status.json changed during restore');
     }
 
+    // F08: Opt-in redacted report delivery to S14
+    let reportDelivery = { attempted: false };
+    if (reportUrl) {
+      const reportPayload = {
+        drillId,
+        backupId: backupResult.backupId,
+        resticSnapshotId: backupResult.resticSnapshotId,
+        status: 'VERIFIED',
+        snapshotConsistentAt: certifiedResult.snapshotConsistentAt,
+        incidentAt: certifiedResult.incidentAt,
+        hostReadyAt: certifiedResult.hostReadyAt,
+        restoreStartedAt: certifiedResult.restoreStartedAt,
+        recoveryCompletedAt: certifiedResult.recoveryCompletedAt,
+        verifiedAt: certifiedResult.recoveryCompletedAt,
+        rpoGapSeconds: certifiedResult.rpoGapSeconds,
+        rtoDurationSeconds: certifiedResult.rtoDurationSeconds,
+        scriptDurationSeconds: restoreResult.scriptDurationSeconds,
+        rpoTargetMet: certifiedResult.rpoTargetMet,
+        rtoTargetMet: certifiedResult.rtoTargetMet,
+        manifestFileCount: restoreResult.manifestFileCount,
+        verifiedFileCount: restoreResult.verifiedFileCount,
+        identitiesVerifiedCount: restoreResult.identitiesVerifiedCount,
+        oldSessionsRevoked: true,
+        jobsBlockedVerified: true,
+        appLoginVerified: true,
+        recoveryCodeVerified: true,
+        oldSessionRejectedVerified: true,
+        pdfAndFinanceVerified: true,
+        sourceEnvironment: 'DISPOSABLE_RESTORE_DRILL',
+        errorCode: null,
+      };
+      reportDelivery = await postDrillReport({ reportUrl, reportToken, payload: reportPayload });
+    }
+
     const report = {
-      ok: true,
+      ok: reportDelivery.attempted ? reportDelivery.ok : true,
+      drillId,
       drillMode: 'LOCAL_SAME_HOST_DISPOSABLE_CONTAINERS',
       backupMarkerUnchangedAfterRestore: true,
       backupMarkerSha256: markerShaAfterBackup,
@@ -341,23 +899,26 @@ async function runDrill() {
       firstMissingPostSnapshotEntityId: postSnapshotPartyId,
       firstMissingConfirmedAbsent: postMissingConfirmed,
       timestampsUtc: {
-        snapshotConsistentAt: backupResult.snapshotConsistentAt,
+        snapshotConsistentAt: certifiedResult.snapshotConsistentAt,
         postSnapshotWriteAt: postWriteAt.toISOString(),
-        incidentAt: incidentAt.toISOString(),
-        hostReadyAt: hostReadyAt.toISOString(),
-        restoreStartedAt: restoreResult.restoreStartedAt,
-        recoveryCompletedAt: restoreResult.recoveryCompletedAt,
+        incidentAt: certifiedResult.incidentAt,
+        hostReadyAt: certifiedResult.hostReadyAt,
+        restoreStartedAt: certifiedResult.restoreStartedAt,
+        recoveryCompletedAt: certifiedResult.recoveryCompletedAt,
       },
       measuredDowntimeMs: backupResult.measuredDowntimeMs,
-      rpoGapSeconds: restoreResult.rpoGapSeconds,
-      rpoTargetSeconds: 24 * 3600,
-      rpoTargetMet: restoreResult.rpoGapSeconds <= 24 * 3600,
-      rtoDurationSeconds: restoreResult.rtoDurationSeconds,
-      rtoTargetSeconds: 4 * 3600,
-      rtoTargetMet: restoreResult.rtoDurationSeconds <= 4 * 3600,
+      scriptDurationSeconds: restoreResult.scriptDurationSeconds,
+      rpoGapSeconds: certifiedResult.rpoGapSeconds,
+      rpoTargetSeconds: certifiedResult.rpoTargetSeconds,
+      rpoTargetMet: certifiedResult.rpoTargetMet,
+      rtoDurationSeconds: certifiedResult.rtoDurationSeconds,
+      rtoTargetSeconds: certifiedResult.rtoTargetSeconds,
+      rtoTargetMet: certifiedResult.rtoTargetMet,
       totalDrillElapsedMs: Date.now() - startedAt,
       backup: backupResult,
-      restore: restoreResult,
+      restoreStage1: restoreResult,
+      restoreCertified: certifiedResult,
+      reportDelivery,
       limitations: [
         'Same-host disposable Docker containers used; does not substitute for live Cloudflare R2 offsite bucket, rotating disconnected USB media, or external Cloudflare Worker Cron watchdog.',
         'Synthetic minimal dataset measured; re-measure RPO/RTO at production archive volume before real client cutover.',
@@ -365,16 +926,65 @@ async function runDrill() {
     };
 
     process.stdout.write(JSON.stringify(report, null, 2) + '\n');
+    if (reportDelivery.attempted && !reportDelivery.ok) {
+      throw new Error(reportDelivery.error || 'REPORT_DELIVERY_FAILED');
+    }
+  } catch (err) {
+    const errorCode = sanitizeErrorCode(deriveDrillErrorCode(err));
+    if (reportUrl && reportToken && !certifiedResult) {
+      const failurePayload = {
+        drillId,
+        backupId: backupResult?.backupId ?? 'unavailable',
+        resticSnapshotId: backupResult?.resticSnapshotId ?? null,
+        status: 'FAILED',
+        snapshotConsistentAt: backupResult?.snapshotConsistentAt ?? null,
+        incidentAt: incidentAt ? incidentAt.toISOString() : null,
+        hostReadyAt: hostReadyAt ? hostReadyAt.toISOString() : null,
+        restoreStartedAt: restoreResult?.restoreStartedAt ?? drillStartedIso,
+        recoveryCompletedAt: null,
+        verifiedAt: null,
+        rpoGapSeconds: null,
+        rtoDurationSeconds: null,
+        scriptDurationSeconds: restoreResult?.scriptDurationSeconds ?? null,
+        rpoTargetMet: null,
+        rtoTargetMet: null,
+        manifestFileCount: restoreResult?.manifestFileCount ?? 0,
+        verifiedFileCount: restoreResult?.verifiedFileCount ?? 0,
+        identitiesVerifiedCount: restoreResult?.identitiesVerifiedCount ?? 0,
+        oldSessionsRevoked: Boolean(restoreResult && restoreResult.revokedSessionsCount >= 0),
+        jobsBlockedVerified: false,
+        appLoginVerified: false,
+        recoveryCodeVerified: false,
+        oldSessionRejectedVerified: false,
+        pdfAndFinanceVerified: false,
+        sourceEnvironment: 'DISPOSABLE_RESTORE_DRILL',
+        errorCode,
+      };
+      const failDelivery = await postDrillReport({ reportUrl, reportToken, payload: failurePayload }).catch((postErr) => ({
+        attempted: true,
+        ok: false,
+        error: postErr instanceof Error ? postErr.message : String(postErr),
+      }));
+      process.stderr.write(`DRILL_FAILURE_REPORT_DELIVERY: ${JSON.stringify(failDelivery)}\n`);
+    }
+    throw err;
   } finally {
+    if (sourceApp) await sourceApp.stop().catch(() => {});
+    if (restoredApp) await restoredApp.stop().catch(() => {});
     if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
     else process.env.RESTORE_MODE = prevRestoreMode;
-    if (srcStarted) spawnSync('docker', ['rm', '-f', srcContainer], { stdio: 'ignore' });
-    if (dstStarted) spawnSync('docker', ['rm', '-f', dstContainer], { stdio: 'ignore' });
+    if (srcStarted) spawnSync('docker', ['rm', '-f', srcContainer], { stdio: 'ignore', windowsHide: true });
+    if (dstStarted) spawnSync('docker', ['rm', '-f', dstContainer], { stdio: 'ignore', windowsHide: true });
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 }
 
-runDrill().catch((err) => {
+const flags = parseCliFlags(process.argv.slice(2));
+assertNoSecretCliFlags(flags, ['report-token', 'restic-password', 'database-url', 'escrow-passphrase']);
+runDrill({
+  reportUrl: flags['report-url'] ?? process.env.OPS_DRILL_REPORT_URL,
+  reportToken: readSecretEnvOrFile('OPS_DRILL_REPORT_TOKEN', 'OPS_DRILL_REPORT_TOKEN_FILE'),
+}).catch((err) => {
   process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
   process.exitCode = 1;
 });
