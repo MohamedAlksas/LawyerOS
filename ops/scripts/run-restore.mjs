@@ -293,7 +293,8 @@ function runBoundedDestinationMigration(targetDbUrl, sourceDbUrl) {
     throw new Error(`LEGACY_UPGRADE_FAILED: prisma migrate deploy failed to spawn (${res.error.message})`);
   }
   if (res.status !== 0) {
-    const detail = String(res.stderr || res.stdout || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    const rawDetail = String(res.stderr || res.stdout || '').replace(/\s+/g, ' ').trim();
+    const detail = rawDetail.replace(/(postgres(?:ql)?:\/\/)[^@\s]+@/gi, '$1[REDACTED]@').slice(0, 300);
     throw new Error(`LEGACY_UPGRADE_FAILED: prisma migrate deploy exited ${res.status} (${detail})`);
   }
 }
@@ -1150,26 +1151,27 @@ export async function runCleanRestore(opts) {
   } catch (err) {
     const errorCode = sanitizeErrorCode(deriveErrorCode(err));
     // Remove ONLY files/dirs created by THIS restore invocation (never delete pre-existing dirs!)
+    let fileCleanupFailed = false;
     if (copiedIntoTarget) {
       for (const f of createdTargetFiles.reverse()) {
         try {
           if (fs.existsSync(f)) fs.unlinkSync(f);
         } catch {
-          // best effort
+          fileCleanupFailed = true;
         }
       }
       for (const d of createdTargetDirs.reverse()) {
         try {
           if (fs.existsSync(d) && fs.readdirSync(d).length === 0) fs.rmdirSync(d);
         } catch {
-          // best effort
+          fileCleanupFailed = true;
         }
       }
       if (createdTargetRootDir && fs.existsSync(targetReadyRoot)) {
         try {
           if (fs.readdirSync(targetReadyRoot).length === 0) fs.rmdirSync(targetReadyRoot);
         } catch {
-          // best effort
+          fileCleanupFailed = true;
         }
       }
     }
@@ -1196,7 +1198,7 @@ export async function runCleanRestore(opts) {
     }
     const residualState = {
       dbPopulated: dbRestored,
-      filesCleanedUp: copiedIntoTarget,
+      filesCleanedUp: copiedIntoTarget && !fileCleanupFailed,
       destinationReusableAsEmpty: !dbRestored,
       recoveryAction: dbRestored
         ? 'Provision a new clean empty database and empty storage directory before retrying restore; do not reuse a populated destination.'
@@ -1487,18 +1489,7 @@ export async function certifyRestoredEnvironment({
         )
         .catch(() => {});
     }
-    const residualState = {
-      dbPopulated: dbRestored,
-      filesCleanedUp: copiedIntoTarget,
-      destinationReusableAsEmpty: !dbRestored,
-      recoveryAction: dbRestored
-        ? 'Provision a new clean empty database and empty storage directory before retrying restore; do not reuse a populated destination.'
-        : 'Destination remains clean; fix the reported error and retry restore.',
-    };
-    const baseMessage = err instanceof Error ? err.message : String(err);
-    const enhancedError = new Error(`${baseMessage} | ${residualState.recoveryAction}`);
-    if (err instanceof Error && err.stack) enhancedError.stack = err.stack;
-    throw Object.assign(enhancedError, { errorCode, residualState });
+    throw Object.assign(err instanceof Error ? err : new Error(String(err)), { errorCode });
   } finally {
     await client.end().catch(() => {});
   }
