@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
 import { PrismaClient } from '@prisma/client';
 import { Pool, Client } from 'pg';
@@ -53,6 +54,13 @@ import {
   LEGACY_C6A7495_PINS,
   materializeLegacyC6a7495Producer,
 } from '../helpers/t19-r1-c6a7495-producer';
+import {
+  assertDisposableLocalResticRepo,
+  assertPlannedRemovalsWithinInventory,
+  buildIsolatedResticCliEnv,
+  buildIsolatedTestEnv,
+  verifyComposeResticTargetMount,
+} from '../helpers/t19-test-isolation';
 import { runCoordinatedBackup } from '../../ops/scripts/run-backup.mjs';
 import {
   certifyRestoredEnvironment as certifyRestoredEnvironmentRaw,
@@ -280,9 +288,10 @@ function computeExpectedRetentionSets(
 function runPrismaMigrateDeploy(dbUrl: string) {
   const res = spawnSync(process.execPath, [PRISMA_CLI, 'migrate', 'deploy'], {
     cwd: REPO_ROOT,
-    env: { ...process.env, DATABASE_URL: dbUrl, NODE_ENV: 'test' },
+    env: buildIsolatedTestEnv({ extra: { DATABASE_URL: dbUrl, NODE_ENV: 'test' } }),
     encoding: 'utf8',
     timeout: 120_000,
+    windowsHide: true,
   });
   if (res.status !== 0) {
     throw new Error(`prisma migrate deploy failed (${res.status}):\n${res.stdout}\n${res.stderr}`);
@@ -330,8 +339,9 @@ function spawnBackupSubprocess(envVars: Record<string, string>) {
       [path.resolve(REPO_ROOT, 'ops/scripts/run-backup.mjs')],
       {
         cwd: REPO_ROOT,
-        env: { ...process.env, ...envVars },
+        env: buildIsolatedTestEnv({ extra: envVars }),
         stdio: ['ignore', 'pipe', 'pipe'],
+        windowsHide: true,
       }
     );
     let stdout = '';
@@ -1862,8 +1872,29 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       data: { releasedAt: new Date() },
     });
 
+    const verifiedTc07Repo = assertDisposableLocalResticRepo(resticRepo, workRoot);
+    const tc07BeforeRes = runRestic({ repo: verifiedTc07Repo, password: resticPassword, args: ['snapshots', '--json'] });
+    expect(tc07BeforeRes.status).toBe(0);
+    const tc07BeforeIds = (JSON.parse(tc07BeforeRes.stdout) as Array<{ id: string }>).map((s) => s.id).sort();
+    const tc07Dry = runRetentionPolicy({
+      resticRepo: verifiedTc07Repo,
+      resticPassword,
+      keepDaily: 14,
+      keepWeekly: 8,
+      keepMonthly: 12,
+      dryRun: true,
+      checkReadData: false,
+      currentBytes: ver1Bytes.length + ver2Bytes.length,
+    });
+    assertPlannedRemovalsWithinInventory({
+      beforeIds: tc07BeforeIds,
+      scopedIds: [...tc07Dry.plannedKeepIds, ...tc07Dry.plannedRemoveIds],
+      plannedRemoveIds: tc07Dry.plannedRemoveIds,
+      currentIds: tc07BeforeIds,
+    });
+
     const retention = runRetentionPolicy({
-      resticRepo,
+      resticRepo: verifiedTc07Repo,
       resticPassword,
       keepDaily: 14,
       keepWeekly: 8,
@@ -3056,8 +3087,13 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     expect(expected.removeIds.length).toBeGreaterThanOrEqual(4);
     expect(expected.keepIds).toContain(expectedOldestRetainedId);
 
+    const verifiedF05Repo = assertDisposableLocalResticRepo(f05Repo, workRoot);
+    const f05BeforeRes = runRestic({ repo: verifiedF05Repo, password: resticPassword, args: ['snapshots', '--json'] });
+    expect(f05BeforeRes.status).toBe(0);
+    const f05BeforeIds = (JSON.parse(f05BeforeRes.stdout) as Array<{ id: string }>).map((s) => s.id).sort();
+
     const dry = runRetentionPolicy({
-      resticRepo: f05Repo,
+      resticRepo: verifiedF05Repo,
       resticPassword,
       ...policy,
       dryRun: true,
@@ -3070,8 +3106,19 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     );
     expect(dry.unclassifiedSnapshotIds).toEqual([legacySnapId, sameHostLegacySnapId].sort());
 
+    const f05CurrentRes = runRestic({ repo: verifiedF05Repo, password: resticPassword, args: ['snapshots', '--json'] });
+    expect(f05CurrentRes.status).toBe(0);
+    const f05CurrentIds = (JSON.parse(f05CurrentRes.stdout) as Array<{ id: string }>).map((s) => s.id).sort();
+    assertPlannedRemovalsWithinInventory({
+      beforeIds: f05BeforeIds,
+      scopedIds: scopedSnaps.map((s) => s.id),
+      plannedRemoveIds: dry.plannedRemoveIds,
+      expectedRemoveIds: expected.removeIds,
+      currentIds: f05CurrentIds,
+    });
+
     const live = runRetentionPolicy({
-      resticRepo: f05Repo,
+      resticRepo: verifiedF05Repo,
       resticPassword,
       ...policy,
       dryRun: false,
@@ -4013,33 +4060,33 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       'utf8'
     );
 
+    const verifiedBRepo = assertDisposableLocalResticRepo(bRepo, workRoot);
     const runComposePrune = (extraEnv: Record<string, string | undefined>) => {
-      const envObj: NodeJS.ProcessEnv = {
-        ...process.env,
-        LAWOFFICE_ENV_FILE: path.resolve(REPO_ROOT, 'ops/env/prod.env.example'),
-        LAWOFFICE_SECRETS_DIR: bSecrets,
-        LAWOFFICE_RUNTIME_IMAGE: 'lawoffice-dummy:test',
-        LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
-        APP_IMAGE: 'lawoffice-dummy:test',
-        WORKER_IMAGE: 'lawoffice-dummy:test',
-        CLAMAV_IMAGE: 'clamav/clamav:test',
-        POSTGRES_IMAGE: 'postgres:16.8-alpine',
-        RESTIC_REPOSITORY: '/local-repo',
-        RESTORE_MODE: 'false',
-        RETENTION_DRY_RUN: 'true',
-        KEEP_DAILY: '14',
-        KEEP_WEEKLY: '8',
-        KEEP_MONTHLY: '12',
-        BACKUP_OFFICE_ID: '',
-        BACKUP_ENV: '',
-        BACKUP_SET_NAME: '',
-        BACKUP_SET_ID: '',
-        BACKUP_HOST_ID: '',
-      };
-      for (const [k, v] of Object.entries(extraEnv)) {
-        if (v === undefined) delete envObj[k];
-        else envObj[k] = v;
-      }
+      const envObj = buildIsolatedTestEnv({
+        forCompose: true,
+        extra: {
+          LAWOFFICE_ENV_FILE: path.resolve(REPO_ROOT, 'ops/env/prod.env.example'),
+          LAWOFFICE_SECRETS_DIR: bSecrets,
+          LAWOFFICE_RUNTIME_IMAGE: 'lawoffice-dummy:test',
+          LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
+          APP_IMAGE: 'lawoffice-dummy:test',
+          WORKER_IMAGE: 'lawoffice-dummy:test',
+          CLAMAV_IMAGE: 'clamav/clamav:test',
+          POSTGRES_IMAGE: 'postgres:16.8-alpine',
+          RESTIC_REPOSITORY: '/local-repo',
+          RESTORE_MODE: 'false',
+          RETENTION_DRY_RUN: 'true',
+          KEEP_DAILY: '14',
+          KEEP_WEEKLY: '8',
+          KEEP_MONTHLY: '12',
+          BACKUP_OFFICE_ID: '',
+          BACKUP_ENV: '',
+          BACKUP_SET_NAME: '',
+          BACKUP_SET_ID: '',
+          BACKUP_HOST_ID: '',
+          ...extraEnv,
+        },
+      });
       return spawnSync(
         'docker',
         [
@@ -4061,6 +4108,49 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       );
     };
 
+    const verifyR2BComposeMount = () => {
+      const cfgRes = spawnSync(
+        'docker',
+        [
+          'compose',
+          '-p', composeProject,
+          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+          '-f', overridePath,
+          '--profile', 'backup-prune',
+          'config', '--format', 'json',
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: buildIsolatedTestEnv({
+            forCompose: true,
+            extra: {
+              LAWOFFICE_ENV_FILE: path.resolve(REPO_ROOT, 'ops/env/prod.env.example'),
+              LAWOFFICE_SECRETS_DIR: bSecrets,
+              LAWOFFICE_RUNTIME_IMAGE: 'lawoffice-dummy:test',
+              LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
+              APP_IMAGE: 'lawoffice-dummy:test',
+              WORKER_IMAGE: 'lawoffice-dummy:test',
+              CLAMAV_IMAGE: 'clamav/clamav:test',
+              POSTGRES_IMAGE: 'postgres:16.8-alpine',
+              RESTIC_REPOSITORY: '/local-repo',
+              RESTORE_MODE: 'false',
+            },
+          }),
+          encoding: 'utf8',
+          timeout: 60_000,
+          windowsHide: true,
+        }
+      );
+      expect(cfgRes.status, `compose config failed: ${cfgRes.stderr}`).toBe(0);
+      verifyComposeResticTargetMount({
+        configJson: JSON.parse(cfgRes.stdout) as Record<string, unknown>,
+        serviceName: 'restic-prune',
+        expectedHostRepo: verifiedBRepo,
+        ownedRoot: workRoot,
+      });
+    };
+
     const listIds = () => {
       const r = runRestic({ repo: bRepo, password: resticPassword, args: ['snapshots', '--json'] });
       expect(r.status).toBe(0);
@@ -4068,6 +4158,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     };
 
     try {
+      verifyR2BComposeMount();
       const beforeIds = listIds();
       const restoreTrueEnvFile = path.join(bDir, 'restore-true.env');
       fs.writeFileSync(restoreTrueEnvFile, 'RESTORE_MODE=true\n', 'utf8');
@@ -4148,7 +4239,13 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         }
       }
 
-      // 4. Live scoped prune asserts EXACT FULL 64-char survivor set equality
+      // 4. Live scoped prune asserts EXACT FULL 64-char survivor set equality (verify inventory & scope first)
+      assertPlannedRemovalsWithinInventory({
+        beforeIds,
+        scopedIds: [...defPolicy.plannedKeepIds, ...defPolicy.plannedRemoveIds],
+        plannedRemoveIds: defPolicy.plannedRemoveIds,
+        currentIds: listIds(),
+      });
       const liveCompose = runComposePrune({ RETENTION_DRY_RUN: 'false' });
       expect(liveCompose.status, `live compose prune failed: ${liveCompose.stderr}`).toBe(0);
       const afterIds = listIds();
@@ -4179,17 +4276,19 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         ],
         {
           cwd: REPO_ROOT,
-          env: {
-            ...process.env,
-            LAWOFFICE_ENV_FILE: path.resolve(REPO_ROOT, 'ops/env/prod.env.example'),
-            LAWOFFICE_SECRETS_DIR: bSecrets,
-            LAWOFFICE_RUNTIME_IMAGE: 'lawoffice-dummy:test',
-            LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
-            APP_IMAGE: 'lawoffice-dummy:test',
-            WORKER_IMAGE: 'lawoffice-dummy:test',
-            CLAMAV_IMAGE: 'clamav/clamav:test',
-            POSTGRES_IMAGE: 'postgres:16.8-alpine',
-          },
+          env: buildIsolatedTestEnv({
+            forCompose: true,
+            extra: {
+              LAWOFFICE_ENV_FILE: path.resolve(REPO_ROOT, 'ops/env/prod.env.example'),
+              LAWOFFICE_SECRETS_DIR: bSecrets,
+              LAWOFFICE_RUNTIME_IMAGE: 'lawoffice-dummy:test',
+              LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
+              APP_IMAGE: 'lawoffice-dummy:test',
+              WORKER_IMAGE: 'lawoffice-dummy:test',
+              CLAMAV_IMAGE: 'clamav/clamav:test',
+              POSTGRES_IMAGE: 'postgres:16.8-alpine',
+            },
+          }),
           encoding: 'utf8',
           timeout: 60_000,
           windowsHide: true,
@@ -4595,28 +4694,25 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
     const composeProject = `t19-r301-${process.pid}-${Date.now()}`;
     const baseComposeEnv = (envFile: string, shellRestore: string | undefined, extra: Record<string, string | undefined> = {}) => {
-      const e: NodeJS.ProcessEnv = {
-        ...process.env,
-        LAWOFFICE_ENV_FILE: envFile,
-        LAWOFFICE_SECRETS_DIR: r3Secrets,
-        BACKUP_STAGE_DIR: r3Stage,
-        DOCUMENTS_STORAGE_DIR: r3Storage,
-        LAWOFFICE_RUNTIME_IMAGE: 'lawoffice-dummy:test',
-        LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
-        APP_IMAGE: 'lawoffice-dummy:test',
-        WORKER_IMAGE: 'lawoffice-dummy:test',
-        CLAMAV_IMAGE: 'clamav/clamav:test',
-        POSTGRES_IMAGE: 'postgres:16.8-alpine',
-        RESTIC_REPOSITORY: '/local-repo',
-        RETENTION_DRY_RUN: 'true',
-      };
-      if (shellRestore === undefined) delete e.RESTORE_MODE;
-      else e.RESTORE_MODE = shellRestore;
-      for (const [k, v] of Object.entries(extra)) {
-        if (v === undefined) delete e[k];
-        else e[k] = v;
-      }
-      return e;
+      return buildIsolatedTestEnv({
+        forCompose: true,
+        extra: {
+          LAWOFFICE_ENV_FILE: envFile,
+          LAWOFFICE_SECRETS_DIR: r3Secrets,
+          BACKUP_STAGE_DIR: r3Stage,
+          DOCUMENTS_STORAGE_DIR: r3Storage,
+          LAWOFFICE_RUNTIME_IMAGE: 'lawoffice-dummy:test',
+          LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
+          APP_IMAGE: 'lawoffice-dummy:test',
+          WORKER_IMAGE: 'lawoffice-dummy:test',
+          CLAMAV_IMAGE: 'clamav/clamav:test',
+          POSTGRES_IMAGE: 'postgres:16.8-alpine',
+          RESTIC_REPOSITORY: '/local-repo',
+          RETENTION_DRY_RUN: 'true',
+          ...(shellRestore === undefined ? { RESTORE_MODE: undefined } : { RESTORE_MODE: shellRestore }),
+          ...extra,
+        },
+      });
     };
 
     const matrixResults: Array<{ caseName: string; service: string; exitCode: number | null; code: string }> = [];
@@ -4760,10 +4856,13 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         ['ops/scripts/run-restore.mjs', [], fFalse, undefined, 'RESTORE_MODE_REQUIRED'],
         ['ops/scripts/run-restore.mjs', [], fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
       ] as const) {
-        const childEnv: NodeJS.ProcessEnv = { ...process.env, LAWOFFICE_RESTORE_MODE_FILE: envFile };
-        delete childEnv.RESTORE_MODE;
-        delete childEnv.LAWOFFICE_SHELL_RESTORE_MODE;
-        if (shellVal !== undefined) childEnv.LAWOFFICE_SHELL_RESTORE_MODE = shellVal;
+        const childEnv = buildIsolatedTestEnv({
+          extra: {
+            LAWOFFICE_RESTORE_MODE_FILE: envFile,
+            RESTORE_MODE: undefined,
+            LAWOFFICE_SHELL_RESTORE_MODE: shellVal,
+          },
+        });
         const nr = spawnSync(process.execPath, [path.resolve(REPO_ROOT, scriptRel), ...extraArgs], {
           cwd: REPO_ROOT,
           env: childEnv,
@@ -4802,23 +4901,30 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     }
   }, 240_000);
 
-  it('T19 R3-02: real uninstrumented run-retention.mjs dry-run flags never prune and live scoped prune removes exact planned IDs', async () => {
+  it('T19 R3-02 / R4-02: isolates retention CLI from poisoned parent env, protects decoy repo, blocks foreign IDs, verifies dry-runs & scoped live prune', async () => {
     const r2Dir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t19-r3-02-${process.pid}-${Date.now()}-`));
     createdTempDirs.push(r2Dir);
     const r2Repo = path.join(r2Dir, 'repo');
+    const decoyRepo = path.join(r2Dir, 'decoy-repo');
     const r2Data = path.join(r2Dir, 'data');
+    const decoyPwFile = path.join(r2Dir, 'decoy-pw.txt');
+    const decoyPassword = `decoy-restic-${crypto.randomBytes(8).toString('hex')}`;
     fs.mkdirSync(r2Data, { recursive: true });
     fs.writeFileSync(path.join(r2Data, 'payload.txt'), 'r3-02-retention-synthetic', 'utf8');
+    fs.writeFileSync(decoyPwFile, `${decoyPassword}\n`, 'utf8');
     ensureLocalResticRepoInitialized({ repo: r2Repo, password: resticPassword });
+    ensureLocalResticRepoInitialized({ repo: decoyRepo, password: decoyPassword });
+    const verifiedFixtureRepo = assertDisposableLocalResticRepo(r2Repo, r2Dir);
+    const verifiedDecoyRepo = assertDisposableLocalResticRepo(decoyRepo, r2Dir);
 
     const defHost = 'lawoffice-default-prod';
     const defTag = 'backup-set:lawoffice-default:prod:primary';
-    const createSnap = (timeIso: string, hostname: string, tags: string[]): string => {
+    const createSnapIn = (targetRepo: string, targetPw: string, timeIso: string, hostname: string, tags: string[]): string => {
       const resticTime = timeIso.replace('T', ' ').replace(/\.\d+Z$/, '').replace(/Z$/, '');
       const baseArgs = ['backup', '--host', hostname, '--time', resticTime, ...tags.flatMap((t) => ['--tag', t]), '--json'];
       const r = runRestic({
-        repo: r2Repo,
-        password: resticPassword,
+        repo: targetRepo,
+        password: targetPw,
         mounts: [{ hostPath: r2Data, containerPath: '/src', mode: 'ro' }],
         args: [...baseArgs, '/src'],
         hostArgs: [...baseArgs, r2Data],
@@ -4833,50 +4939,184 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       return summary!.snapshot_id!;
     };
 
-    // 20 daily snapshots in default scope -> default 14d/8w/12m policy plans removals
+    // 20 daily snapshots in fixtureRepo default scope -> default 14d/8w/12m policy plans removals
     const scopedSnaps: ExpectedRetentionInput[] = [];
     for (let d = 0; d < 20; d += 1) {
       const timeIso = new Date(Date.UTC(2026, 11, 20 - d, 12, 0, 0)).toISOString();
-      scopedSnaps.push({ id: createSnap(timeIso, defHost, [defTag]), time: timeIso });
+      scopedSnaps.push({ id: createSnapIn(verifiedFixtureRepo, resticPassword, timeIso, defHost, [defTag]), time: timeIso });
     }
-    const unrelatedId = createSnap('2024-01-05T12:00:00.000Z', 'other-host', ['backup-set:other:prod:primary']);
-    const unclassifiedId = createSnap('2024-01-06T12:00:00.000Z', defHost, ['legacy-manual']);
-    const legacyDoubleId = createSnap('2024-01-07T12:00:00.000Z', 'lawoffice-lawoffice-default-prod', [defTag]);
+    const unrelatedId = createSnapIn(verifiedFixtureRepo, resticPassword, '2024-01-05T12:00:00.000Z', 'other-host', ['backup-set:other:prod:primary']);
+    const unclassifiedId = createSnapIn(verifiedFixtureRepo, resticPassword, '2024-01-06T12:00:00.000Z', defHost, ['legacy-manual']);
+    const legacyDoubleId = createSnapIn(verifiedFixtureRepo, resticPassword, '2024-01-07T12:00:00.000Z', 'lawoffice-lawoffice-default-prod', [defTag]);
 
-    const listAllIds = () => {
-      const r = runRestic({ repo: r2Repo, password: resticPassword, args: ['snapshots', '--json'] });
+    // Decoy repo ALSO has eligible removals (>14 daily in same default scope) to prove isolation protects it!
+    for (let d = 0; d < 18; d += 1) {
+      const timeIso = new Date(Date.UTC(2026, 11, 20 - d, 12, 0, 0)).toISOString();
+      createSnapIn(verifiedDecoyRepo, decoyPassword, timeIso, defHost, [defTag]);
+    }
+
+    const listRepoIds = (targetRepo: string, targetPw: string) => {
+      const r = runRestic({ repo: targetRepo, password: targetPw, args: ['snapshots', '--json'] });
       expect(r.status).toBe(0);
       return (JSON.parse(r.stdout) as Array<{ id: string }>).map((s) => s.id).sort();
     };
+    const listAllIds = () => listRepoIds(verifiedFixtureRepo, resticPassword);
+    const listDecoyIds = () => listRepoIds(verifiedDecoyRepo, decoyPassword);
     const beforeIds = listAllIds();
+    const decoyBeforeIds = listDecoyIds();
+    const expected = computeExpectedRetentionSets(scopedSnaps, { keepDaily: 14, keepWeekly: 8, keepMonthly: 12 });
+    expect(expected.removeIds.length).toBeGreaterThanOrEqual(4);
 
-    const makeCliEnv = (extra: Record<string, string | undefined> = {}) => {
-      const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        RESTIC_REPOSITORY: r2Repo,
-        RESTIC_PASSWORD: resticPassword,
-      };
-      delete env.RESTORE_MODE;
-      delete env.LAWOFFICE_SHELL_RESTORE_MODE;
-      delete env.LAWOFFICE_RESTORE_MODE_FILE;
-      delete env.RETENTION_DRY_RUN;
-      for (const [k, v] of Object.entries(extra)) {
-        if (v === undefined) delete env[k];
-        else env[k] = v;
-      }
-      return env;
+    // Synthetic poisoned parent env attempting to hijack CLI toward decoyRepo
+    const poisonedParentEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      RESTIC_REPOSITORY: verifiedDecoyRepo,
+      RESTIC_PRUNE_REPOSITORY: verifiedDecoyRepo,
+      RESTIC_PASSWORD: decoyPassword,
+      RESTIC_PRUNE_PASSWORD: decoyPassword,
+      RESTIC_PASSWORD_FILE: decoyPwFile,
+      RESTIC_PRUNE_PASSWORD_FILE: decoyPwFile,
+      BACKUP_OFFICE_ID: 'decoy-office',
+      BACKUP_SET_ID: 'decoy:prod:primary',
+      RETENTION_DRY_RUN: 'false',
+      RESTORE_MODE: 'true',
+      LAWOFFICE_SHELL_RESTORE_MODE: 'true',
+      LAWOFFICE_RESTORE_MODE_FILE: path.join(r2Dir, 'nonexistent-poison.env'),
+      AWS_ACCESS_KEY_ID: 'SYNTHETICDECOYKEY',
+      AWS_SECRET_ACCESS_KEY: 'SYNTHETICDECOYSECRET',
+      R2_ENDPOINT: 'https://decoy.invalid.example',
+      DOCKER_CONTEXT: 'nonexistent-remote-context',
+      DOTENV_CONFIG_PATH: path.join(r2Dir, 'nonexistent-dotenv.env'),
     };
 
-    const runCli = (args: string[], extraEnv: Record<string, string | undefined> = {}) =>
-      spawnSync(process.execPath, [path.resolve(REPO_ROOT, 'ops/scripts/run-retention.mjs'), ...args], {
-        cwd: REPO_ROOT,
-        env: makeCliEnv(extraEnv),
-        encoding: 'utf8',
-        timeout: 60_000,
-        windowsHide: true,
-      });
+    const makeCliEnv = (extra: Record<string, string | undefined> = {}) =>
+      buildIsolatedResticCliEnv({
+        baseEnv: poisonedParentEnv,
+        repoPath: verifiedFixtureRepo,
+        ownedRoot: r2Dir,
+        password: resticPassword,
+        extra,
+      }).env;
 
-    // Run real uninstrumented subprocesses for every dry-run syntax + npm script forwarding
+    // 1. Pre-live --import interception check: verify isolated env NEVER routes to decoyRepo or decoy creds
+    const preloadPath = path.join(r2Dir, 'r4-02-intercept.mjs');
+    const interceptLog = path.join(r2Dir, 'r4-02-intercept.json');
+    fs.writeFileSync(
+      preloadPath,
+      [
+        "import childProcess from 'node:child_process';",
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        'const logFile = process.env.T19_INTERCEPT_LOG;',
+        'const expectedRepo = process.env.T19_EXPECTED_REPO;',
+        'const decoyRepo = process.env.T19_DECOY_REPO;',
+        'const decoyPw = process.env.T19_DECOY_PW;',
+        'const normPath = (p) => String(p || "").replace(/\\\\/g, "/").replace(/\\/+$/, "").toLowerCase();',
+        'const extractRepo = (cmd, argv, e) => {',
+        '  if (String(cmd) === "docker") {',
+        '    for (let i = 0; i < argv.length - 1; i += 1) {',
+        '      if (argv[i] === "-v") {',
+        '        const m = /^(.*):\\/repo(?::[a-z,]+)?$/i.exec(argv[i + 1]);',
+        '        if (m) return m[1];',
+        '      }',
+        '    }',
+        '  }',
+        '  return String(e.RESTIC_REPOSITORY || "");',
+        '};',
+        'const records = [];',
+        'childProcess.spawnSync = (cmd, args = [], opts = {}) => {',
+        '  const argv = Array.isArray(args) ? args.map(String) : [];',
+        '  if (String(cmd) === "restic" && argv.length === 1 && (argv[0] === "--version" || argv[0] === "version")) {',
+        '    return { status: 0, stdout: "restic 0.17.3 synthetic", stderr: "", pid: 1, output: [null, "", ""], signal: null };',
+        '  }',
+        '  const e = (opts && opts.env) || {};',
+        '  const repo = extractRepo(cmd, argv, e);',
+        '  const pw = String(e.RESTIC_PASSWORD || "");',
+        '  const rec = {',
+        '    isPrune: argv.includes("--prune"),',
+        '    testRepo: normPath(repo) === normPath(expectedRepo),',
+        '    otherRepo: normPath(repo) === normPath(decoyRepo),',
+        '    otherCredential: Boolean(decoyPw && pw === decoyPw),',
+        '    hasRemoteScheme: /^[a-z][a-z0-9+.-]*:/i.test(repo) && !/^[A-Za-z]:[\\\\/]/.test(repo),',
+        '  };',
+        '  records.push(rec);',
+        '  if (logFile) fs.writeFileSync(logFile, JSON.stringify(records));',
+        '  if (!rec.testRepo || rec.otherRepo || rec.otherCredential || rec.hasRemoteScheme || rec.isPrune) {',
+        '    process.exit(98);',
+        '  }',
+        "  if (argv.includes('snapshots')) return { status: 0, stdout: '[]', stderr: '', pid: 1, output: [null, '[]', ''], signal: null };",
+        "  return { status: 0, stdout: '[]', stderr: '', pid: 1, output: [null, '[]', ''], signal: null };",
+        '};',
+        'syncBuiltinESMExports();',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const interceptRes = spawnSync(
+      process.execPath,
+      [
+        '--import',
+        pathToFileURL(preloadPath).href,
+        path.resolve(REPO_ROOT, 'ops/scripts/run-retention.mjs'),
+        '--dry-run=true',
+        '--restic-repo',
+        verifiedFixtureRepo,
+      ],
+      {
+        cwd: REPO_ROOT,
+        env: makeCliEnv({
+          T19_INTERCEPT_LOG: interceptLog,
+          T19_EXPECTED_REPO: verifiedFixtureRepo,
+          T19_DECOY_REPO: verifiedDecoyRepo,
+          T19_DECOY_PW: decoyPassword,
+        }),
+        encoding: 'utf8',
+        timeout: 30_000,
+        windowsHide: true,
+      }
+    );
+    expect(interceptRes.status, `pre-live interception failed: ${interceptRes.stderr}`).toBe(0);
+    const interceptObs = JSON.parse(fs.readFileSync(interceptLog, 'utf8')) as Array<{
+      isPrune: boolean;
+      testRepo: boolean;
+      otherRepo: boolean;
+      otherCredential: boolean;
+      hasRemoteScheme: boolean;
+    }>;
+    expect(interceptObs.length).toBeGreaterThan(0);
+    expect(
+      interceptObs.every((o) => o.testRepo && !o.otherRepo && !o.otherCredential && !o.hasRemoteScheme && !o.isPrune)
+    ).toBe(true);
+
+    // 2. Negative foreign-ID pre-prune guard test: MUST abort before live prune runs
+    const foreignId = 'f'.repeat(64);
+    let foreignLiveCalls = 0;
+    expect(() => {
+      assertPlannedRemovalsWithinInventory({
+        beforeIds,
+        scopedIds: scopedSnaps.map((s) => s.id),
+        plannedRemoveIds: [foreignId],
+        expectedRemoveIds: expected.removeIds,
+        currentIds: beforeIds,
+      });
+      foreignLiveCalls += 1;
+    }).toThrow(/FOREIGN_SNAPSHOT_ID_IN_PRUNE_PLAN/);
+    expect(foreignLiveCalls).toBe(0);
+
+    const runCli = (args: string[], extraEnv: Record<string, string | undefined> = {}) =>
+      spawnSync(
+        process.execPath,
+        [path.resolve(REPO_ROOT, 'ops/scripts/run-retention.mjs'), '--restic-repo', verifiedFixtureRepo, ...args],
+        {
+          cwd: REPO_ROOT,
+          env: makeCliEnv(extraEnv),
+          encoding: 'utf8',
+          timeout: 60_000,
+          windowsHide: true,
+        }
+      );
+
+    // 3. Real uninstrumented subprocesses for every dry-run syntax + npm script forwarding
     const dryForms: Array<{ label: string; args: string[]; env: Record<string, string> }> = [
       { label: 'bare', args: ['--dry-run'], env: {} },
       { label: 'eq-true', args: ['--dry-run=true'], env: {} },
@@ -4891,36 +5131,54 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       expect(out.dryRun, df.label).toBe(true);
       expect(out.plannedRemoveIds.length, df.label).toBeGreaterThan(0);
       expect(out.removedSnapshotIds, df.label).toEqual([]);
-      expect(listAllIds(), `${df.label} must not delete snapshots`).toEqual(beforeIds);
+      expect(listAllIds(), `${df.label} must not delete fixture snapshots`).toEqual(beforeIds);
+      expect(listDecoyIds(), `${df.label} must never touch decoy repo`).toEqual(decoyBeforeIds);
       if (expectedPlannedRemoveIds.length === 0) expectedPlannedRemoveIds = out.plannedRemoveIds;
       else expect(out.plannedRemoveIds).toEqual(expectedPlannedRemoveIds);
     }
+    expect([...expectedPlannedRemoveIds].sort()).toEqual(expected.removeIds);
 
-    // Real uninstrumented npm forwarding
+    // Real uninstrumented npm forwarding with explicit --restic-repo
     const npmCliJs = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     const npmRes = fs.existsSync(npmCliJs)
-      ? spawnSync(process.execPath, [npmCliJs, 'run', 'ops:backup:retention', '--silent', '--', '--dry-run=true'], {
-          cwd: REPO_ROOT,
-          env: makeCliEnv(),
-          encoding: 'utf8',
-          timeout: 60_000,
-          windowsHide: true,
-        })
-      : spawnSync('npm', ['run', 'ops:backup:retention', '--silent', '--', '--dry-run=true'], {
-          cwd: REPO_ROOT,
-          env: makeCliEnv(),
-          encoding: 'utf8',
-          timeout: 60_000,
-          shell: process.platform === 'win32',
-          windowsHide: true,
-        });
+      ? spawnSync(
+          process.execPath,
+          [npmCliJs, 'run', 'ops:backup:retention', '--silent', '--', '--dry-run=true', '--restic-repo', verifiedFixtureRepo],
+          {
+            cwd: REPO_ROOT,
+            env: makeCliEnv(),
+            encoding: 'utf8',
+            timeout: 60_000,
+            windowsHide: true,
+          }
+        )
+      : spawnSync(
+          'npm',
+          ['run', 'ops:backup:retention', '--silent', '--', '--dry-run=true', '--restic-repo', verifiedFixtureRepo],
+          {
+            cwd: REPO_ROOT,
+            env: makeCliEnv(),
+            encoding: 'utf8',
+            timeout: 60_000,
+            shell: process.platform === 'win32',
+            windowsHide: true,
+          }
+        );
     expect(npmRes.status, `npm forwarding failed: ${npmRes.stderr}`).toBe(0);
     const npmOut = JSON.parse(npmRes.stdout) as { dryRun: boolean; plannedRemoveIds: string[] };
     expect(npmOut.dryRun).toBe(true);
     expect(npmOut.plannedRemoveIds).toEqual(expectedPlannedRemoveIds);
     expect(listAllIds()).toEqual(beforeIds);
+    expect(listDecoyIds()).toEqual(decoyBeforeIds);
 
-    // Separately intentional live prune on THIS disposable test repo
+    // 4. Pre-prune inventory & ID verification BEFORE intentional live prune on THIS disposable fixture ONLY
+    assertPlannedRemovalsWithinInventory({
+      beforeIds,
+      scopedIds: scopedSnaps.map((s) => s.id),
+      plannedRemoveIds: expectedPlannedRemoveIds,
+      expectedRemoveIds: expected.removeIds,
+      currentIds: listAllIds(),
+    });
     const liveRes = runCli(['--dry-run=false']);
     expect(liveRes.status, liveRes.stderr).toBe(0);
     const liveOut = JSON.parse(liveRes.stdout) as {
@@ -4936,6 +5194,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     expect(afterIds).toContain(unrelatedId);
     expect(afterIds).toContain(unclassifiedId);
     expect(afterIds).toContain(legacyDoubleId);
+    // Decoy repo MUST remain 100% untouched
+    expect(listDecoyIds()).toEqual(decoyBeforeIds);
 
     // No-removal follow-up dry-run & live run
     const noOpRes = runCli(['--dry-run=true']);
@@ -4943,10 +5203,35 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const noOpOut = JSON.parse(noOpRes.stdout) as { plannedRemoveIds: string[]; removedSnapshotIds: string[] };
     expect(noOpOut.plannedRemoveIds).toEqual([]);
     expect(noOpOut.removedSnapshotIds).toEqual([]);
+    const noOpLiveRes = runCli(['--dry-run=false']);
+    expect(noOpLiveRes.status, noOpLiveRes.stderr).toBe(0);
+    expect((JSON.parse(noOpLiveRes.stdout) as { removedSnapshotIds: string[] }).removedSnapshotIds).toEqual([]);
+    expect(listAllIds()).toEqual(afterIds);
+    expect(listDecoyIds()).toEqual(decoyBeforeIds);
 
-    const checkRes = runRestic({ repo: r2Repo, password: resticPassword, args: ['check', '--read-data'] });
+    const checkRes = runRestic({ repo: verifiedFixtureRepo, password: resticPassword, args: ['check', '--read-data'] });
     expect(checkRes.status).toBe(0);
 
+    console.info(
+      'R4_02_RETENTION_ISOLATION_PROOF',
+      JSON.stringify({
+        poisonedParentNeutralized: true,
+        preLiveInterceptionCalls: interceptObs.length,
+        testRepoSelected: true,
+        otherRepoSelected: false,
+        otherCredentialSelected: false,
+        foreignIdGuardBlocked: true,
+        decoyBeforeCount: decoyBeforeIds.length,
+        decoyAfterCount: decoyBeforeIds.length,
+        decoyUntouched: true,
+        dryRunFormsVerified: dryForms.length + 1,
+        beforeCount: beforeIds.length,
+        plannedRemoveCount: expectedPlannedRemoveIds.length,
+        actualRemovedCount: liveOut.removedSnapshotIds.length,
+        afterCount: afterIds.length,
+        checkReadDataOk: true,
+      })
+    );
     console.info(
       'R3_02_RETENTION_DRY_RUN_PROOF',
       JSON.stringify({
@@ -5033,7 +5318,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       // Deploy ONLY the 52 historical c6a7495 migrations (never HEAD's 53rd migration!)
       const mig52Res = spawnSync(process.execPath, [PRISMA_CLI, 'migrate', 'deploy'], {
         cwd: legacyProducer.rootDir,
-        env: { ...process.env, DATABASE_URL: src52Url, NODE_ENV: 'test' },
+        env: buildIsolatedTestEnv({ extra: { DATABASE_URL: src52Url, NODE_ENV: 'test' } }),
         encoding: 'utf8',
         timeout: 120_000,
         windowsHide: true,
@@ -5178,18 +5463,18 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       );
 
       // Run authentic unchanged c6a7495 run-backup.mjs coordinator with ALL release env vars stripped
-      const backupEnv: NodeJS.ProcessEnv = {
-        ...process.env,
-        DATABASE_URL: src52Url,
-        DOCUMENTS_STORAGE_ROOT: r3SrcStorage,
-        RESTIC_REPOSITORY: r3Repo,
-        RESTIC_PASSWORD: r3ResticPw,
-        BACKUP_STATUS_MARKER_PATH: r3Marker,
-        BACKUP_REPOSITORY_TARGET: 'LOCAL',
-      };
-      for (const k of ['APP_RELEASE_VERSION', 'GIT_REVISION', 'NEXT_BUILD_ID', 'BUILD_ARTIFACT_SHA256', 'RESTORE_MODE', 'OPS_DRILL_REPORT_URL', 'LAWOFFICE_SHELL_RESTORE_MODE', 'LAWOFFICE_RESTORE_MODE_FILE']) {
-        delete backupEnv[k];
-      }
+      const verifiedR3Repo = assertDisposableLocalResticRepo(r3Repo, r3Dir);
+      const backupEnv = buildIsolatedResticCliEnv({
+        repoPath: verifiedR3Repo,
+        ownedRoot: r3Dir,
+        password: r3ResticPw,
+        extra: {
+          DATABASE_URL: src52Url,
+          DOCUMENTS_STORAGE_ROOT: r3SrcStorage,
+          BACKUP_STATUS_MARKER_PATH: r3Marker,
+          BACKUP_REPOSITORY_TARGET: 'LOCAL',
+        },
+      }).env;
       const bkpRun = spawnSync(process.execPath, [legacyProducer.runBackupPath], {
         cwd: legacyProducer.rootDir,
         env: backupEnv,
@@ -5285,14 +5570,17 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         ],
         {
           cwd: REPO_ROOT,
-          env: {
-            ...process.env,
-            RESTORE_MODE: 'true',
-            RESTORE_DATABASE_URL: dstNoWaiverUrl,
-            SOURCE_DATABASE_URL: src52Url,
-            RESTIC_PASSWORD: r3ResticPw,
-            KEY_ESCROW_PASSPHRASE: r3EscrowPw,
-          },
+          env: buildIsolatedResticCliEnv({
+            repoPath: verifiedR3Repo,
+            ownedRoot: r3Dir,
+            password: r3ResticPw,
+            extra: {
+              RESTORE_MODE: 'true',
+              RESTORE_DATABASE_URL: dstNoWaiverUrl,
+              SOURCE_DATABASE_URL: src52Url,
+              KEY_ESCROW_PASSPHRASE: r3EscrowPw,
+            },
+          }).env,
           encoding: 'utf8',
           timeout: 60_000,
           windowsHide: true,
@@ -5401,14 +5689,17 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         ],
         {
           cwd: REPO_ROOT,
-          env: {
-            ...process.env,
-            RESTORE_MODE: 'true',
-            RESTORE_DATABASE_URL: dstACliUrl,
-            SOURCE_DATABASE_URL: src52Url,
-            RESTIC_PASSWORD: r3ResticPw,
-            KEY_ESCROW_PASSPHRASE: r3EscrowPw,
-          },
+          env: buildIsolatedResticCliEnv({
+            repoPath: verifiedR3Repo,
+            ownedRoot: r3Dir,
+            password: r3ResticPw,
+            extra: {
+              RESTORE_MODE: 'true',
+              RESTORE_DATABASE_URL: dstACliUrl,
+              SOURCE_DATABASE_URL: src52Url,
+              KEY_ESCROW_PASSPHRASE: r3EscrowPw,
+            },
+          }).env,
           encoding: 'utf8',
           timeout: 120_000,
           windowsHide: true,

@@ -49,6 +49,14 @@ import {
   verifyLegacyC6a7495Provenance,
 } from '../helpers/t19-r1-c6a7495-producer';
 import {
+  assertDisposableLocalResticRepo,
+  assertLocalDockerContext,
+  assertPlannedRemovalsWithinInventory,
+  buildIsolatedResticCliEnv,
+  buildIsolatedTestEnv,
+  verifyComposeResticTargetMount,
+} from '../helpers/t19-test-isolation';
+import {
   postDrillReport as postDrillReportRaw,
   validateReportUrl,
 } from '../../ops/scripts/drill-t19-backup-restore.mjs';
@@ -2072,22 +2080,38 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
       allowPrune = false
     ) => {
       if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
-      const childEnv: NodeJS.ProcessEnv = { NODE_ENV: 'test' };
-      for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'PATHEXT', 'ComSpec']) {
-        const val = process.env[key];
-        if (val !== undefined) childEnv[key] = val;
-      }
-      childEnv.RESTIC_REPOSITORY = '/synthetic/disposable-repo';
-      childEnv.RESTIC_PASSWORD = 'synthetic-probe-password-000';
-      childEnv.T19_PROBE_LOG = logPath;
-      childEnv.T19_ALLOW_PRUNE = allowPrune ? '1' : '0';
-      for (const [k, v] of Object.entries(extraEnv)) {
-        if (v === undefined) delete childEnv[k];
-        else childEnv[k] = v;
-      }
+      const fakeRepoDir = path.join(dir, 'synthetic-repo');
+      fs.mkdirSync(fakeRepoDir, { recursive: true });
+      const { env: childEnv, verifiedRepo } = buildIsolatedResticCliEnv({
+        repoPath: fakeRepoDir,
+        ownedRoot: dir,
+        password: 'synthetic-probe-password-000',
+        extra: {
+          T19_PROBE_LOG: logPath,
+          T19_ALLOW_PRUNE: allowPrune ? '1' : '0',
+          ...Object.fromEntries(
+            Object.entries(extraEnv).filter(
+              ([k]) =>
+                k !== 'RESTIC_REPOSITORY' &&
+                k !== 'RESTIC_PRUNE_REPOSITORY' &&
+                k !== 'RESTIC_PASSWORD' &&
+                k !== 'RESTIC_PRUNE_PASSWORD' &&
+                k !== 'RESTIC_PASSWORD_FILE' &&
+                k !== 'RESTIC_PRUNE_PASSWORD_FILE'
+            )
+          ),
+        },
+      });
       const res = spawnSync(
         process.execPath,
-        ['--import', preloadUrl, path.resolve(process.cwd(), 'ops/scripts/run-retention.mjs'), ...cliArgs],
+        [
+          '--import',
+          preloadUrl,
+          path.resolve(process.cwd(), 'ops/scripts/run-retention.mjs'),
+          '--restic-repo',
+          verifiedRepo,
+          ...cliArgs,
+        ],
         { cwd: process.cwd(), env: childEnv, encoding: 'utf8', windowsHide: true, timeout: 30_000 }
       );
       const calls = fs.existsSync(logPath)
@@ -2193,34 +2217,46 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
     // Direct parser sanity
     expect(parseRetentionCliArgs(['--dry-run=true'], { RETENTION_DRY_RUN: 'yes' }).dryRun).toBe(true);
 
-    // Verify `npm run ops:backup:retention -- --dry-run=true` forwards arguments cleanly
+    // Verify `npm run ops:backup:retention -- --dry-run=true --restic-repo <verified>` forwards cleanly with isolated env
     if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
     const npmCliJs = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
     const npmCmd = process.platform === 'win32' && !fs.existsSync(npmCliJs) ? 'npm.cmd' : 'npm';
-    const npmEnv = {
-      ...process.env,
-      NODE_OPTIONS: `--import=${preloadUrl}`,
-      RESTIC_REPOSITORY: '/synthetic/disposable-repo',
-      RESTIC_PASSWORD: 'synthetic-probe-password-000',
-      T19_PROBE_LOG: logPath,
-      T19_ALLOW_PRUNE: '0',
-    };
+    const npmFakeRepo = path.join(dir, 'npm-synthetic-repo');
+    fs.mkdirSync(npmFakeRepo, { recursive: true });
+    const { env: npmEnv, verifiedRepo: npmVerifiedRepo } = buildIsolatedResticCliEnv({
+      repoPath: npmFakeRepo,
+      ownedRoot: dir,
+      password: 'synthetic-probe-password-000',
+      extra: {
+        NODE_OPTIONS: `--import=${preloadUrl}`,
+        T19_PROBE_LOG: logPath,
+        T19_ALLOW_PRUNE: '0',
+      },
+    });
     const npmRes = fs.existsSync(npmCliJs)
-      ? spawnSync(process.execPath, [npmCliJs, 'run', 'ops:backup:retention', '--', '--dry-run=true'], {
-          cwd: process.cwd(),
-          env: npmEnv,
-          encoding: 'utf8',
-          windowsHide: true,
-          timeout: 30_000,
-        })
-      : spawnSync(npmCmd, ['run', 'ops:backup:retention', '--', '--dry-run=true'], {
-          cwd: process.cwd(),
-          env: npmEnv,
-          encoding: 'utf8',
-          windowsHide: true,
-          shell: process.platform === 'win32',
-          timeout: 30_000,
-        });
+      ? spawnSync(
+          process.execPath,
+          [npmCliJs, 'run', 'ops:backup:retention', '--', '--dry-run=true', '--restic-repo', npmVerifiedRepo],
+          {
+            cwd: process.cwd(),
+            env: npmEnv,
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: 30_000,
+          }
+        )
+      : spawnSync(
+          npmCmd,
+          ['run', 'ops:backup:retention', '--', '--dry-run=true', '--restic-repo', npmVerifiedRepo],
+          {
+            cwd: process.cwd(),
+            env: npmEnv,
+            encoding: 'utf8',
+            windowsHide: true,
+            shell: process.platform === 'win32',
+            timeout: 30_000,
+          }
+        );
     expect(npmRes.status, `npm forwarding failed: ${npmRes.error?.message ?? npmRes.stderr}`).toBe(0);
     const npmCalls = JSON.parse(fs.readFileSync(logPath, 'utf8')) as Array<{ args: string[] }>;
     const npmForget = npmCalls.filter((c) => c.args.includes('forget'));
@@ -2288,5 +2324,384 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
     ] as const) {
       expect(() => parseRestoreCliArgs([...argv])).toThrow(re);
     }
+  });
+
+  it('R4-02: isolates disposable restic test envs, rejects unsafe targets/foreign IDs, and preserves production prune precedence', () => {
+    const root = makeTmp('t19-r4-02-unit-');
+    const validRepo = path.join(root, 'fixture-repo');
+    const decoyRepo = path.join(root, 'decoy-repo');
+    fs.mkdirSync(validRepo, { recursive: true });
+    fs.mkdirSync(decoyRepo, { recursive: true });
+    const pwFile = path.join(root, 'fixture-pw.txt');
+    fs.writeFileSync(pwFile, 'synthetic-fixture-pw\n', 'utf8');
+    const decoyPwFile = path.join(root, 'decoy-pw.txt');
+    fs.writeFileSync(decoyPwFile, 'synthetic-decoy-pw\n', 'utf8');
+
+    // 1. assertDisposableLocalResticRepo accepts valid disposable path and rejects remote/outside/non-temp/symlink
+    expect(assertDisposableLocalResticRepo(validRepo, root)).toBe(fs.realpathSync(validRepo));
+    for (const bad of [
+      's3:s3.amazonaws.com/bucket/prefix',
+      'r2:https://acct.r2.cloudflarestorage.com/bucket',
+      'rest:http://127.0.0.1:8000/repo',
+      'sftp:user@host:/srv/repo',
+      'b2:my-bucket:path',
+      '//server/share/repo',
+      '\\\\server\\share\\repo',
+      root,
+      path.join(root, '..', 'escaped-repo'),
+      path.resolve(process.cwd(), 'ops'),
+    ]) {
+      expect(() => assertDisposableLocalResticRepo(bad, root), `should reject ${bad}`).toThrow(
+        /NON_DISPOSABLE_RESTIC_REPO/
+      );
+    }
+    expect(() => assertDisposableLocalResticRepo(path.join(process.cwd(), 'tmp-repo'), process.cwd())).toThrow(
+      /NON_DISPOSABLE_TEST_ROOT/
+    );
+
+    const symlinkPath = path.join(root, 'repo-symlink');
+    try {
+      fs.symlinkSync(decoyRepo, symlinkPath, process.platform === 'win32' ? 'junction' : 'dir');
+      expect(() => assertDisposableLocalResticRepo(symlinkPath, root)).toThrow(/SYMLINK_RESTIC_REPO_FORBIDDEN/);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code !== 'EPERM' && code !== 'EACCES') {
+        throw err;
+      }
+    }
+
+    // 2. assertLocalDockerContext
+    assertLocalDockerContext({});
+    assertLocalDockerContext({ DOCKER_HOST: 'npipe:////./pipe/docker_engine' });
+    assertLocalDockerContext({ DOCKER_HOST: 'unix:///var/run/docker.sock' });
+    assertLocalDockerContext({ DOCKER_HOST: 'tcp://127.0.0.1:2375' });
+    assertLocalDockerContext({ DOCKER_HOST: 'tcp://localhost:2375' });
+    assertLocalDockerContext({ DOCKER_HOST: 'tcp://[::1]:2375' });
+    expect(() => assertLocalDockerContext({ DOCKER_HOST: 'tcp://remote.example:2376' })).toThrow(
+      /NON_LOCAL_DOCKER_HOST/
+    );
+    expect(() => assertLocalDockerContext({ DOCKER_CONTEXT: 'remote-prod' })).toThrow(/FORBIDDEN_DOCKER_ENV/);
+    expect(() => assertLocalDockerContext({ DOCKER_TLS_VERIFY: '1' })).toThrow(/FORBIDDEN_DOCKER_ENV/);
+    expect(() => assertLocalDockerContext({ DOCKER_CERT_PATH: '/tmp/certs' })).toThrow(/FORBIDDEN_DOCKER_ENV/);
+
+    // 3. Poisoned parent env is completely neutralized by buildIsolatedTestEnv & buildIsolatedResticCliEnv
+    const poisonedEnv: Record<string, string | undefined> = {
+      PATH: process.env.PATH,
+      SystemRoot: process.env.SystemRoot,
+      TEMP: process.env.TEMP,
+      TMP: process.env.TMP,
+      HOME: process.env.HOME,
+      USERPROFILE: process.env.USERPROFILE,
+      RESTIC_REPOSITORY: decoyRepo,
+      RESTIC_PRUNE_REPOSITORY: decoyRepo,
+      RESTIC_PASSWORD: 'decoy-direct-password',
+      RESTIC_PRUNE_PASSWORD: 'decoy-prune-password',
+      RESTIC_PASSWORD_FILE: decoyPwFile,
+      RESTIC_PRUNE_PASSWORD_FILE: decoyPwFile,
+      R2_ENDPOINT: 'https://decoy.r2.example',
+      R2_BUCKET: 'decoy-bucket',
+      AWS_ACCESS_KEY_ID: 'DECOYKEY',
+      AWS_SECRET_ACCESS_KEY: 'DECOYSECRET',
+      BACKUP_OFFICE_ID: 'prod-office',
+      BACKUP_SET_ID: 'prod:prod:primary',
+      LAWOFFICE_RESTORE_MODE_FILE: '/tmp/poison.env',
+      LAWOFFICE_SHELL_RESTORE_MODE: 'false',
+      RETENTION_DRY_RUN: 'false',
+      KEEP_DAILY: '1',
+      RESTORE_MODE: 'true',
+      REMINDER_DISPATCH_DISABLED: 'true',
+      DATABASE_URL: 'postgresql://decoy:decoy@127.0.0.1:5432/decoy',
+      TEST_DATABASE_URL: 'postgresql://decoy:decoy@127.0.0.1:5432/decoy',
+      NODE_OPTIONS: '--max-old-space-size=64',
+      COMPOSE_ENV_FILES: '/tmp/poison.env',
+      COMPOSE_PROJECT_NAME: 'poison-proj',
+      DOTENV_CONFIG_PATH: '/tmp/poison.env',
+      DOCKER_CONTEXT: 'remote-prod',
+      DOCKER_TLS_VERIFY: '1',
+      DOCKER_CERT_PATH: '/tmp/certs',
+    };
+
+    const isolatedBase = buildIsolatedTestEnv({ baseEnv: poisonedEnv, forCompose: true });
+    for (const forbidden of [
+      'RESTIC_REPOSITORY',
+      'RESTIC_PRUNE_REPOSITORY',
+      'RESTIC_PASSWORD',
+      'RESTIC_PRUNE_PASSWORD',
+      'RESTIC_PASSWORD_FILE',
+      'RESTIC_PRUNE_PASSWORD_FILE',
+      'R2_ENDPOINT',
+      'R2_BUCKET',
+      'AWS_ACCESS_KEY_ID',
+      'AWS_SECRET_ACCESS_KEY',
+      'BACKUP_OFFICE_ID',
+      'BACKUP_SET_ID',
+      'LAWOFFICE_RESTORE_MODE_FILE',
+      'LAWOFFICE_SHELL_RESTORE_MODE',
+      'RETENTION_DRY_RUN',
+      'KEEP_DAILY',
+      'RESTORE_MODE',
+      'REMINDER_DISPATCH_DISABLED',
+      'DATABASE_URL',
+      'TEST_DATABASE_URL',
+      'NODE_OPTIONS',
+      'COMPOSE_ENV_FILES',
+      'COMPOSE_PROJECT_NAME',
+      'DOTENV_CONFIG_PATH',
+      'DOCKER_CONTEXT',
+      'DOCKER_TLS_VERIFY',
+      'DOCKER_CERT_PATH',
+    ]) {
+      expect(isolatedBase[forbidden], `must strip ${forbidden}`).toBeUndefined();
+    }
+    expect(isolatedBase.COMPOSE_DISABLE_ENV_FILE).toBe('1');
+    expect(isolatedBase.NODE_ENV).toBe('test');
+
+    const { env: pinnedEnv, verifiedRepo } = buildIsolatedResticCliEnv({
+      baseEnv: poisonedEnv,
+      repoPath: validRepo,
+      ownedRoot: root,
+      password: 'fixture-only-password',
+    });
+    expect(pinnedEnv.RESTIC_REPOSITORY).toBe(verifiedRepo);
+    expect(pinnedEnv.RESTIC_PRUNE_REPOSITORY).toBe(verifiedRepo);
+    expect(pinnedEnv.RESTIC_PASSWORD).toBe('fixture-only-password');
+    expect(pinnedEnv.RESTIC_PRUNE_PASSWORD).toBe('fixture-only-password');
+    expect(pinnedEnv.RESTIC_PASSWORD_FILE).toBeUndefined();
+    expect(pinnedEnv.RESTIC_PRUNE_PASSWORD_FILE).toBeUndefined();
+
+    const { env: pinnedFileEnv } = buildIsolatedResticCliEnv({
+      baseEnv: poisonedEnv,
+      repoPath: validRepo,
+      ownedRoot: root,
+      passwordFile: pwFile,
+    });
+    expect(pinnedFileEnv.RESTIC_PASSWORD_FILE).toBe(fs.realpathSync(pwFile));
+    expect(pinnedFileEnv.RESTIC_PRUNE_PASSWORD_FILE).toBe(fs.realpathSync(pwFile));
+    expect(pinnedFileEnv.RESTIC_PASSWORD).toBeUndefined();
+    expect(pinnedFileEnv.RESTIC_PRUNE_PASSWORD).toBeUndefined();
+
+    expect(() =>
+      buildIsolatedResticCliEnv({
+        baseEnv: poisonedEnv,
+        repoPath: validRepo,
+        ownedRoot: root,
+        password: 'fixture-only-password',
+        extra: { RESTIC_PRUNE_REPOSITORY: decoyRepo },
+      })
+    ).toThrow(/RESTIC_PIN_OVERRIDE_FORBIDDEN/);
+
+    // 4. verifyComposeResticTargetMount
+    const okCfg = {
+      services: {
+        'restic-prune': {
+          environment: { RESTIC_REPOSITORY: '/local-repo' },
+          volumes: [{ type: 'bind', source: validRepo, target: '/local-repo' }],
+        },
+      },
+    };
+    expect(
+      verifyComposeResticTargetMount({
+        configJson: okCfg,
+        serviceName: 'restic-prune',
+        expectedHostRepo: validRepo,
+        ownedRoot: root,
+      }).containerPath
+    ).toBe('/local-repo');
+    expect(() =>
+      verifyComposeResticTargetMount({
+        configJson: okCfg,
+        serviceName: 'restic-prune',
+        expectedHostRepo: decoyRepo,
+        ownedRoot: root,
+      })
+    ).toThrow(/COMPOSE_RESTIC_MOUNT_SOURCE_MISMATCH/);
+    expect(() =>
+      verifyComposeResticTargetMount({
+        configJson: {
+          services: {
+            'restic-prune': {
+              environment: { RESTIC_REPOSITORY: '/local-repo', AWS_ACCESS_KEY_ID: 'LEAK' },
+              volumes: [{ type: 'bind', source: validRepo, target: '/local-repo' }],
+            },
+          },
+        },
+        serviceName: 'restic-prune',
+      })
+    ).toThrow(/COMPOSE_UNEXPECTED_CLOUD_CREDENTIAL/);
+
+    // 5. assertPlannedRemovalsWithinInventory blocks foreign IDs BEFORE live prune callback runs
+    const idA = '1'.repeat(64);
+    const idB = '2'.repeat(64);
+    const idUnrel = '3'.repeat(64);
+    const idForeign = 'f'.repeat(64);
+    let livePruneCalls = 0;
+    const runGuarded = (planned: string[], current: string[]) => {
+      assertPlannedRemovalsWithinInventory({
+        beforeIds: [idA, idB, idUnrel],
+        scopedIds: [idA, idB],
+        plannedRemoveIds: planned,
+        expectedRemoveIds: [idA],
+        currentIds: current,
+      });
+      livePruneCalls += 1;
+    };
+    expect(() => runGuarded([idForeign], [idA, idB, idUnrel])).toThrow(/FOREIGN_SNAPSHOT_ID_IN_PRUNE_PLAN/);
+    expect(() => runGuarded([idUnrel], [idA, idB, idUnrel])).toThrow(/FOREIGN_SNAPSHOT_ID_IN_PRUNE_PLAN/);
+    expect(() => runGuarded([idA], [idA, idB])).toThrow(/RESTIC_INVENTORY_CHANGED_BEFORE_PRUNE/);
+    expect(() => runGuarded([idA, idB], [idA, idB, idUnrel])).toThrow(/PRUNE_PLAN_MISMATCH/);
+    expect(livePruneCalls).toBe(0);
+    runGuarded([idA], [idA, idB, idUnrel]);
+    expect(livePruneCalls).toBe(1);
+
+    // 6. Subprocess --import interception proofs:
+    //    (a) isolated child neutralizes poisoned parent env -> sees ONLY fixtureRepo & fixture credential
+    //    (b) direct unisolated CLI STILL preserves production RESTIC_PRUNE_* precedence
+    const preloadPath = path.join(root, 'intercept-target.mjs');
+    const logPath = path.join(root, 'target-observations.json');
+    fs.writeFileSync(
+      preloadPath,
+      [
+        "import childProcess from 'node:child_process';",
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        '',
+        'const logFile = process.env.T19_TARGET_LOG;',
+        'const expectedRepo = process.env.T19_EXPECTED_REPO;',
+        'const otherRepo = process.env.T19_OTHER_REPO;',
+        'const otherSecret = process.env.T19_OTHER_SECRET;',
+        'const normPath = (p) => String(p || "").replace(/\\\\/g, "/").replace(/\\/+$/, "").toLowerCase();',
+        'const extractRepo = (cmd, argv, e) => {',
+        '  if (String(cmd) === "docker") {',
+        '    for (let i = 0; i < argv.length - 1; i += 1) {',
+        '      if (argv[i] === "-v") {',
+        '        const m = /^(.*):\\/repo(?::[a-z,]+)?$/i.exec(argv[i + 1]);',
+        '        if (m) return m[1];',
+        '      }',
+        '    }',
+        '  }',
+        '  return String(e.RESTIC_REPOSITORY || "");',
+        '};',
+        'const obs = [];',
+        'childProcess.spawnSync = (cmd, args = [], opts = {}) => {',
+        '  const argv = Array.isArray(args) ? args.map(String) : [];',
+        "  if (String(cmd) === \"restic\" && argv.length === 1 && (argv[0] === \"--version\" || argv[0] === \"version\")) {",
+        '    return { status: 0, stdout: "restic 0.17.3 synthetic", stderr: "", pid: 1, output: [null, "", ""], signal: null };',
+        '  }',
+        '  const childEnv = (opts && opts.env) || {};',
+        '  const repoVal = extractRepo(cmd, argv, childEnv);',
+        '  const pwVal = String(childEnv.RESTIC_PASSWORD || "");',
+        '  const record = {',
+        '    cmd: String(cmd),',
+        '    isForget: argv.includes("forget"),',
+        '    isPrune: argv.includes("--prune"),',
+        '    testRepo: Boolean(expectedRepo && normPath(repoVal) === normPath(expectedRepo)),',
+        '    otherRepo: Boolean(otherRepo && normPath(repoVal) === normPath(otherRepo)),',
+        '    otherCredential: Boolean(otherSecret && pwVal === otherSecret),',
+        '  };',
+        '  obs.push(record);',
+        '  if (logFile) fs.writeFileSync(logFile, JSON.stringify(obs));',
+        "  if (argv.includes('snapshots')) {",
+        "    return { status: 0, stdout: '[]', stderr: '', pid: 1, output: [null, '[]', ''], signal: null };",
+        '  }',
+        "  return { status: 0, stdout: '[]', stderr: '', pid: 1, output: [null, '[]', ''], signal: null };",
+        '};',
+        'syncBuiltinESMExports();',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    const preloadUrl = pathToFileURL(preloadPath).href;
+    const cliPath = path.resolve(process.cwd(), 'ops/scripts/run-retention.mjs');
+
+    // (a) Isolated test call against poisoned parent env
+    const isolatedRunEnv = buildIsolatedResticCliEnv({
+      baseEnv: poisonedEnv,
+      repoPath: validRepo,
+      ownedRoot: root,
+      password: 'fixture-only-password',
+      extra: {
+        T19_TARGET_LOG: logPath,
+        T19_EXPECTED_REPO: verifiedRepo,
+        T19_OTHER_REPO: decoyRepo,
+        T19_OTHER_SECRET: 'decoy-prune-password',
+      },
+    });
+    const isoRes = spawnSync(
+      process.execPath,
+      ['--import', preloadUrl, cliPath, '--dry-run=true', '--restic-repo', isolatedRunEnv.verifiedRepo],
+      { cwd: process.cwd(), env: isolatedRunEnv.env, encoding: 'utf8', windowsHide: true, timeout: 30_000 }
+    );
+    expect(isoRes.status, isoRes.stderr).toBe(0);
+    const isoObs = JSON.parse(fs.readFileSync(logPath, 'utf8')) as Array<{
+      isForget: boolean;
+      isPrune: boolean;
+      testRepo: boolean;
+      otherRepo: boolean;
+      otherCredential: boolean;
+    }>;
+    expect(isoObs.length).toBeGreaterThan(0);
+    expect(isoObs.every((o) => o.testRepo && !o.otherRepo && !o.otherCredential && !o.isPrune)).toBe(true);
+
+    // (b) Direct unisolated CLI still honors RESTIC_PRUNE_REPOSITORY & RESTIC_PRUNE_PASSWORD precedence
+    if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+    const prodEnv = buildIsolatedTestEnv({
+      extra: {
+        RESTIC_REPOSITORY: validRepo,
+        RESTIC_PASSWORD: 'fixture-only-password',
+        RESTIC_PRUNE_REPOSITORY: decoyRepo,
+        RESTIC_PRUNE_PASSWORD: 'decoy-prune-password',
+        T19_TARGET_LOG: logPath,
+        T19_EXPECTED_REPO: validRepo,
+        T19_OTHER_REPO: decoyRepo,
+        T19_OTHER_SECRET: 'decoy-prune-password',
+      },
+    });
+    const prodRes = spawnSync(process.execPath, ['--import', preloadUrl, cliPath, '--dry-run=true'], {
+      cwd: process.cwd(),
+      env: prodEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    expect(prodRes.status, prodRes.stderr).toBe(0);
+    const prodObs = JSON.parse(fs.readFileSync(logPath, 'utf8')) as Array<{
+      testRepo: boolean;
+      otherRepo: boolean;
+      otherCredential: boolean;
+      isPrune: boolean;
+    }>;
+    expect(prodObs.length).toBeGreaterThan(0);
+    expect(prodObs.every((o) => !o.testRepo && o.otherRepo && o.otherCredential && !o.isPrune)).toBe(true);
+
+    // (c) Direct unisolated CLI also honors RESTIC_PRUNE_PASSWORD_FILE precedence
+    if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+    const prodFileEnv = buildIsolatedTestEnv({
+      extra: {
+        RESTIC_REPOSITORY: validRepo,
+        RESTIC_PASSWORD: 'fixture-only-password',
+        RESTIC_PRUNE_REPOSITORY: decoyRepo,
+        RESTIC_PRUNE_PASSWORD_FILE: decoyPwFile,
+        T19_TARGET_LOG: logPath,
+        T19_EXPECTED_REPO: validRepo,
+        T19_OTHER_REPO: decoyRepo,
+        T19_OTHER_SECRET: 'synthetic-decoy-pw',
+      },
+    });
+    const prodFileRes = spawnSync(process.execPath, ['--import', preloadUrl, cliPath, '--dry-run=true'], {
+      cwd: process.cwd(),
+      env: prodFileEnv,
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 30_000,
+    });
+    expect(prodFileRes.status, prodFileRes.stderr).toBe(0);
+    const prodFileObs = JSON.parse(fs.readFileSync(logPath, 'utf8')) as Array<{
+      testRepo: boolean;
+      otherRepo: boolean;
+      otherCredential: boolean;
+      isPrune: boolean;
+    }>;
+    expect(prodFileObs.length).toBeGreaterThan(0);
+    expect(prodFileObs.every((o) => !o.testRepo && o.otherRepo && o.otherCredential && !o.isPrune)).toBe(true);
   });
 });
