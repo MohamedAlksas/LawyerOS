@@ -1,0 +1,1785 @@
+datasource db {
+  provider = "postgresql"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+enum UserRole {
+  OWNER
+  MAINTAINER
+}
+
+model User {
+  id                String       @id
+  name              String
+  email             String       @unique
+  emailVerified     Boolean      @default(false)
+  image             String?
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  role              UserRole     @default(OWNER)
+  twoFactorEnabled  Boolean?     @default(false)
+  credentialVersion Int          @default(1)
+  sessions          Session[]
+  accounts          Account[]
+  twoFactors        TwoFactor[]
+  exportJobs        ExportJob[]
+  importBatches     ImportBatch[]
+
+  @@map("user")
+}
+
+model Session {
+  id                String   @id
+  expiresAt         DateTime
+  token             String   @unique
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  ipAddress         String?
+  userAgent         String?
+  userId            String
+  credentialVersion Int      @default(1)
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model TwoFactor {
+  id                      String    @id
+  secret                  String
+  backupCodes             String
+  userId                  String
+  user                    User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  verified                Boolean   @default(true)
+  failedVerificationCount Int       @default(0)
+  lockedUntil             DateTime?
+
+  @@index([userId])
+  @@map("twoFactor")
+}
+
+model OfficeBootstrap {
+  id       String   @id @default("singleton")
+  isClosed Boolean  @default(true)
+  closedAt DateTime @default(now())
+  ownerId  String
+
+  @@map("office_bootstrap")
+}
+
+enum PartyKind {
+  PERSON
+  ORGANIZATION
+}
+
+enum IdentificationType {
+  NATIONAL_ID
+  PASSPORT
+  COMMERCIAL_REG
+  TAX_CARD
+  OTHER
+}
+
+enum CommunicationChannel {
+  PHONE
+  IN_PERSON
+  WHATSAPP
+  EMAIL
+  OTHER
+}
+
+enum PoAType {
+  GENERAL
+  SPECIAL
+  LITIGATION
+  COMMERCIAL
+  OTHER
+}
+
+enum PoAReviewStatus {
+  UNREVIEWED
+  VALID
+  EXPIRED
+  REVOKED
+  DEFECTIVE
+}
+
+enum IdempotencyStatus {
+  IN_PROGRESS
+  COMPLETED
+}
+
+model Party {
+  id                      String              @id @default(uuid())
+  kind                    PartyKind
+  name                    String
+  nameNormalized          String
+  primaryPhone            String?
+  primaryPhoneNormalized  String?
+  additionalPhones        String[]            @default([])
+  additionalPhonesNormalized String[]         @default([])
+  email                   String?
+  address                 String?
+  notes                   String?
+  archivedAt              DateTime?           @db.Timestamptz(3)
+  version                 Int                 @default(1)
+  createdAt               DateTime            @default(now()) @db.Timestamptz(3)
+  updatedAt               DateTime            @updatedAt @db.Timestamptz(3)
+  createdById             String
+  updatedById             String
+
+  identities              PartyIdentity[]
+  communicationNotes      CommunicationNote[]
+  powersOfAttorney        PowerOfAttorney[]
+  matterParties           MatterParty[]
+  documents               Document[]
+  payerMoneyTransactions  MoneyTransaction[]  @relation("MoneyTransactionPayer")
+  payeeMoneyTransactions  MoneyTransaction[]  @relation("MoneyTransactionPayee")
+
+  @@index([nameNormalized])
+  @@index([primaryPhoneNormalized])
+  @@index([additionalPhonesNormalized], type: Gin)
+  @@index([archivedAt])
+  @@map("party")
+}
+
+model PartyIdentity {
+  id                 String             @id @default(uuid())
+  partyId            String             @unique
+  identificationType IdentificationType
+  ciphertext         String             // Base64 encoded encrypted payload
+  iv                 String             // Base64 encoded 12-byte initialization vector
+  authTag            String             // Base64 encoded 16-byte authentication tag
+  keyId              String
+  encryptionVersion  Int                @default(1)
+  lastFour           String             // Trailing 4 digits for display masking
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  createdById        String
+
+  party              Party              @relation(fields: [partyId], references: [id], onDelete: Cascade)
+
+  @@map("party_identity")
+}
+
+model CommunicationNote {
+  id                 String               @id @default(uuid())
+  partyId            String
+  matterId           String?              // Optional matter link
+  communicationAt    DateTime             @db.Timestamptz(3) // Absolute instant (timestamptz)
+  channel            CommunicationChannel
+  summary            String
+  followUpRequired   Boolean              @default(false)
+  followUpDate       DateTime?            @db.Date // Date-only representation for follow up
+  createdAt          DateTime             @default(now()) @db.Timestamptz(3)
+  createdById        String
+
+  party              Party                @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  matter             Matter?              @relation(fields: [matterId], references: [id], onDelete: SetNull)
+
+  @@index([partyId, communicationAt])
+  @@index([matterId])
+  @@map("communication_note")
+}
+
+model PowerOfAttorney {
+  id                 String          @id @default(uuid())
+  partyId            String
+  documentId         String?         @map("document_id")
+  poaNumberText      String          // Case/record number preserving leading zeros
+  poaYearLabel       String          // e.g. "2026"
+  notarizationOffice String          // Issuing Real Estate Registration / Notarization office
+  poaType            PoAType
+  issueDate          DateTime?       @db.Date // Date-only stored as calendar day
+  humanReviewStatus  PoAReviewStatus @default(UNREVIEWED)
+  humanReviewedAt    DateTime?       @db.Timestamptz(3)
+  humanReviewedById  String?
+  notes              String?
+  version            Int             @default(1)
+  createdAt          DateTime        @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime        @updatedAt @db.Timestamptz(3)
+  createdById        String
+  updatedById        String
+
+  party              Party           @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  document           Document?       @relation("PoaDocument", fields: [documentId], references: [id], onDelete: SetNull)
+  matterAuthorizations MatterAuthorization[]
+
+  @@index([partyId])
+  @@index([documentId])
+  @@index([poaNumberText, poaYearLabel])
+  @@map("power_of_attorney")
+}
+
+model AuditEvent {
+  id                 String   @id @default(uuid())
+  userId             String
+  action             String   // e.g. "CREATE_PARTY", "UPDATE_PARTY", "REVEAL_IDENTITY"
+  entityType         String   // e.g. "Party", "PartyIdentity"
+  entityId           String
+  changedFields      Json?    // Redacted payload changes (never full identity, never keys)
+  reason             String?
+  requestId          String?
+  createdAt          DateTime @default(now()) @db.Timestamptz(3)
+
+  @@index([entityType, entityId, createdAt])
+  @@index([userId, createdAt])
+  @@map("audit_event")
+}
+
+model IdempotencyRecord {
+  id                 String            @id @default(uuid())
+  actorId            String
+  commandType        String            // e.g. "saveParty", "savePowerOfAttorney"
+  key                String
+  payloadHash        String            // Scoped payload digest with a version prefix when keyed
+  status             IdempotencyStatus @default(IN_PROGRESS)
+  resultType         String?
+  resultId           String?
+  resultPayload      Json?             // Redacted result summary (never raw secrets)
+  createdAt          DateTime          @default(now()) @db.Timestamptz(3)
+  completedAt        DateTime?         @db.Timestamptz(3)
+
+  moneyTransaction   MoneyTransaction?
+  uploadAttempt      UploadAttempt?
+  exportJob          ExportJob?
+  importBatch        ImportBatch?
+
+  @@unique([actorId, commandType, key])
+  @@index([createdAt])
+  @@map("idempotency_record")
+}
+
+enum MatterKind {
+  LITIGATION
+  CONSULTATION
+  CONTRACT
+  OTHER
+}
+
+enum MatterStatus {
+  DRAFT
+  ACTIVE
+  ON_HOLD
+  CLOSED
+  ARCHIVED
+}
+
+enum MatterPartyRole {
+  CLIENT
+  OPPONENT
+  OTHER
+}
+
+enum ProceedingInstance {
+  FIRST_INSTANCE
+  APPEAL
+  CASSATION
+  OTHER
+}
+
+enum ProceedingStatus {
+  DRAFT
+  ACTIVE
+  AWAITING_JUDGMENT
+  DECIDED
+  CLOSED
+}
+
+enum ProceedingLegalCapacity {
+  PLAINTIFF
+  DEFENDANT
+  APPELLANT
+  APPELLEE
+  INTERVENOR
+  OTHER
+}
+
+enum ReferenceItemType {
+  COURT
+  PRACTICE_AREA
+  STORAGE_LOCATION
+}
+
+enum MigrationVerificationStatus {
+  UNREVIEWED
+  VERIFIED
+  DISPUTED
+}
+
+model Matter {
+  id                 String                       @id @default(uuid())
+  fileCode           String                       @unique
+  title              String
+  titleNormalized    String?
+  kind               MatterKind
+  status             MatterStatus                 @default(DRAFT)
+  practiceAreaId     String?
+  openingDate        DateTime?                    @db.Date
+  closingDate        DateTime?                    @db.Date
+  summary            String?
+  notes              String?
+  paperLocationId    String?
+  paperFileCode      String?                      @map("paper_file_code")
+  verificationStatus MigrationVerificationStatus? @map("verification_status")
+  verifiedByName     String?                      @map("verified_by_name")
+  verifiedDate       DateTime?                    @db.Date @map("verified_date")
+  archivedAt         DateTime?                    @db.Timestamptz(3)
+  archiveReason   String?
+  version         Int               @default(1)
+  createdAt       DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime          @updatedAt @db.Timestamptz(3)
+  createdById     String
+  updatedById     String
+
+  practiceArea    PracticeArea?     @relation(fields: [practiceAreaId], references: [id])
+  paperLocation   StorageLocation?  @relation(fields: [paperLocationId], references: [id])
+  parties         MatterParty[]
+  proceedings     Proceeding[]
+  authorizations  MatterAuthorization[]
+  tasks           Task[]
+  deadlines       Deadline[]
+  noteRevisions   MatterNoteRevision[]
+  reminderDeliveries ReminderDelivery[]
+  documents       Document[]
+  communicationNotes CommunicationNote[]
+  moneyAccounts   MoneyAccount[]
+  moneyTransactions MoneyTransaction[]
+  moneyLines      MoneyLine[]
+  feeAgreements   FeeAgreement[]
+  feeCharges      FeeCharge[]
+  expenses        Expense[]
+
+  @@index([status, updatedAt])
+  @@index([archivedAt])
+  @@index([kind])
+  @@index([practiceAreaId])
+  @@index([paperLocationId])
+  @@index([titleNormalized])
+  @@index([verificationStatus])
+  @@map("matter")
+}
+
+model MatterNoteRevision {
+  id          String   @id @default(uuid())
+  matterId    String
+  version     Int
+  notes       String?
+  changedById String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  matter      Matter   @relation(fields: [matterId], references: [id], onDelete: Cascade)
+
+  @@unique([matterId, version])
+  @@map("matter_note_revision")
+}
+
+model MatterParty {
+  id                String            @id @default(uuid())
+  matterId          String
+  partyId           String
+  role              MatterPartyRole
+  isPrimaryContact  Boolean           @default(false)
+  billingEnabled    Boolean           @default(false)
+  notes             String?
+  version           Int               @default(1)
+  createdAt         DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime          @updatedAt @db.Timestamptz(3)
+  createdById       String
+  updatedById       String
+
+  matter            Matter            @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  party             Party             @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  proceedingParties ProceedingParty[]
+  moneyAccounts     MoneyAccount[]
+  moneyLines        MoneyLine[]
+  feeAgreements     FeeAgreement[]
+  feeCharges        FeeCharge[]
+  expenses          Expense[]
+
+  @@unique([matterId, partyId, role])
+  @@index([partyId])
+  @@map("matter_party")
+}
+
+model Proceeding {
+  id                 String             @id @default(uuid())
+  matterId           String
+  courtId            String
+  instance           ProceedingInstance
+  parentProceedingId String?
+  registerType       String?
+  registerTypeNormalized String?
+  circuit            String?
+  circuitNormalized  String?
+  numberText         String?
+  numberNormalized   String?
+  yearLabel          String?
+  yearNormalized     String?
+  filingDate         DateTime?          @db.Date
+  claimAmount        String?
+  status             ProceedingStatus   @default(DRAFT)
+  archivedAt         DateTime?          @db.Timestamptz(3)
+  archiveReason      String?
+  version            Int                @default(1)
+  createdAt          DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime           @updatedAt @db.Timestamptz(3)
+  createdById        String
+  updatedById        String
+
+  matter             Matter             @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  court              Court              @relation(fields: [courtId], references: [id])
+  parentProceeding   Proceeding?        @relation("ProceedingHierarchy", fields: [parentProceedingId], references: [id])
+  childProceedings   Proceeding[]       @relation("ProceedingHierarchy")
+  parties            ProceedingParty[]
+  hearings           Hearing[]
+  tasks              Task[]
+  deadlines          Deadline[]
+  documents          Document[]
+  expenses           Expense[]
+
+  @@index([matterId])
+  @@index([parentProceedingId])
+  @@index([numberText, yearLabel])
+  @@index([numberNormalized, yearNormalized])
+  @@index([courtId, numberNormalized])
+  @@index([circuitNormalized])
+  @@index([registerTypeNormalized])
+  @@index([archivedAt])
+  @@map("proceeding")
+}
+
+model ProceedingParty {
+  id            String                   @id @default(uuid())
+  proceedingId  String
+  matterPartyId String
+  capacityText  String                   @db.VarChar(100)
+  legalCapacity ProceedingLegalCapacity?
+  notes         String?
+  createdAt     DateTime                 @default(now()) @db.Timestamptz(3)
+  createdById   String
+
+  proceeding    Proceeding               @relation(fields: [proceedingId], references: [id], onDelete: Cascade)
+  matterParty   MatterParty              @relation(fields: [matterPartyId], references: [id], onDelete: Cascade)
+
+  @@unique([proceedingId, matterPartyId])
+  @@index([matterPartyId])
+  @@map("proceeding_party")
+}
+
+model MatterAuthorization {
+  id                String          @id @default(uuid())
+  matterId          String
+  powerOfAttorneyId String
+  createdAt         DateTime        @default(now()) @db.Timestamptz(3)
+  createdById       String
+
+  matter            Matter          @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  powerOfAttorney   PowerOfAttorney @relation(fields: [powerOfAttorneyId], references: [id], onDelete: Cascade)
+
+  @@unique([matterId, powerOfAttorneyId])
+  @@index([powerOfAttorneyId])
+  @@map("matter_authorization")
+}
+
+model OfficeSettings {
+  id          String   @id @default("singleton")
+  officeName  String
+  lawyerName  String?
+  phone       String?
+  email       String?
+  address     String?
+  taxNumber   String?
+  currency    String   @default("EGP")
+  timeZone    String   @default("Africa/Cairo")
+  version     Int      @default(1)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+  updatedById String
+
+  @@map("office_settings")
+}
+
+model Court {
+  id             String       @id @default(uuid())
+  name           String
+  nameNormalized String?
+  code           String?
+  circuitTypes String[]     @default([])
+  notes        String?
+  isActive     Boolean      @default(true)
+  version      Int          @default(1)
+  createdAt    DateTime     @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime     @updatedAt @db.Timestamptz(3)
+  createdById  String
+  updatedById  String
+
+  proceedings  Proceeding[]
+
+  @@index([isActive, name])
+  @@unique([nameNormalized])
+  @@map("court")
+}
+
+model PracticeArea {
+  id             String   @id @default(uuid())
+  name           String
+  nameNormalized String?
+  code           String?
+  notes       String?
+  isActive    Boolean  @default(true)
+  version     Int      @default(1)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+  createdById String
+  updatedById String
+
+  matters     Matter[]
+
+  @@index([isActive, name])
+  @@unique([nameNormalized])
+  @@map("practice_area")
+}
+
+model StorageLocation {
+  id             String   @id @default(uuid())
+  name           String
+  nameNormalized String?
+  code           String?
+  notes       String?
+  isActive    Boolean  @default(true)
+  version     Int      @default(1)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+  createdById String
+  updatedById String
+
+  matters     Matter[]
+
+  @@index([isActive, name])
+  @@unique([nameNormalized])
+  @@map("storage_location")
+}
+
+model FileCodeSequence {
+  year      Int      @id
+  nextVal   Int      @default(1)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  @@map("file_code_sequence")
+}
+
+enum HearingStatus {
+  SCHEDULED
+  COMPLETED
+  CANCELLED
+  RESCHEDULED
+}
+
+enum NextDateDisposition {
+  KNOWN
+  NONE
+  UNDETERMINED
+}
+
+enum HearingLinkRelation {
+  ADJOURNED_TO
+  RESCHEDULED_TO
+}
+
+enum TaskPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+enum TaskStatus {
+  OPEN
+  IN_PROGRESS
+  DONE
+  CANCELLED
+}
+
+enum DeadlineStatus {
+  DRAFT
+  CONFIRMED
+  COMPLETED
+  CANCELLED
+}
+
+enum JobType {
+  REMINDER_DELIVERY
+  EXPORT_GENERATE
+}
+
+enum JobRunStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+}
+
+enum ReminderEventType {
+  HEARING
+  DEADLINE
+  TASK
+}
+
+enum ReminderChannel {
+  IN_APP
+}
+
+enum ReminderDeliveryStatus {
+  PENDING
+  PROCESSING
+  SENT
+  FAILED
+  CANCELLED
+}
+
+model Hearing {
+  id                   String         @id @default(uuid())
+  proceedingId         String         @map("proceeding_id")
+  hearingDate          DateTime       @db.Date @map("hearing_date")
+  hearingTime          String?        @map("hearing_time")
+  courtHall            String?        @map("court_hall")
+  purpose              String?        @map("purpose")
+  rollNumber           String?        @map("roll_number")
+  status               HearingStatus  @default(SCHEDULED) @map("status")
+  version              Int            @default(1) @map("version")
+  rescheduleReason     String?        @map("reschedule_reason")
+  cancellationReason   String?        @map("cancellation_reason")
+  supersedesHearingId  String?        @map("supersedes_hearing_id")
+  createdAt            DateTime       @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt            DateTime       @updatedAt @db.Timestamptz(3) @map("updated_at")
+  createdById          String         @map("created_by_id")
+  updatedById          String         @map("updated_by_id")
+
+  proceeding           Proceeding     @relation(fields: [proceedingId], references: [id], onDelete: Cascade)
+  results              HearingResult[]
+  tasks                Task[]
+  linksFrom            HearingLink[]  @relation("HearingLinksFrom")
+  linksTo              HearingLink[]  @relation("HearingLinksTo")
+  supersededBy         Hearing[]      @relation("HearingSupersedes")
+  supersedesHearing    Hearing?       @relation("HearingSupersedes", fields: [supersedesHearingId], references: [id])
+  documents            Document[]
+
+  @@index([proceedingId, hearingDate])
+  @@index([status, hearingDate])
+  @@index([hearingDate])
+  @@index([supersedesHearingId])
+  @@map("hearing")
+}
+
+model HearingResult {
+  id                   String              @id @default(uuid())
+  hearingId            String              @map("hearing_id")
+  decisionDocumentId   String?             @map("decision_document_id")
+  decisionText         String              @map("decision_text")
+  summary              String?             @map("summary")
+  attendance           String?             @map("attendance")
+  notes                String?             @map("notes")
+  correctionReason     String?             @map("correction_reason")
+  nextDateDisposition  NextDateDisposition @map("next_date_disposition")
+  recordedAt           DateTime            @db.Timestamptz(3) @map("recorded_at")
+  revision             Int                 @default(1) @map("revision")
+  supersedesResultId   String?             @map("supersedes_result_id")
+  createdAt            DateTime            @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt            DateTime            @updatedAt @db.Timestamptz(3) @map("updated_at")
+  createdById          String              @map("created_by_id")
+  updatedById          String              @map("updated_by_id")
+
+  hearing              Hearing             @relation(fields: [hearingId], references: [id], onDelete: Cascade)
+  decisionDocument     Document?           @relation("HearingResultDecisionDocument", fields: [decisionDocumentId], references: [id], onDelete: Restrict)
+  supersededBy         HearingResult[]     @relation("HearingResultSupersedes")
+  supersedesResult     HearingResult?      @relation("HearingResultSupersedes", fields: [supersedesResultId], references: [id])
+
+  @@index([decisionDocumentId])
+  @@index([supersedesResultId])
+  @@unique([hearingId, revision])
+  @@map("hearing_result")
+}
+
+model HearingLink {
+  id             String              @id @default(uuid())
+  fromHearingId  String              @map("from_hearing_id")
+  toHearingId    String              @map("to_hearing_id")
+  relation       HearingLinkRelation @map("relation")
+  createdAt      DateTime            @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById    String              @map("created_by_id")
+
+  fromHearing    Hearing             @relation("HearingLinksFrom", fields: [fromHearingId], references: [id], onDelete: Cascade)
+  toHearing      Hearing             @relation("HearingLinksTo", fields: [toHearingId], references: [id], onDelete: Cascade)
+
+  @@unique([fromHearingId, toHearingId, relation])
+  @@index([toHearingId])
+  @@map("hearing_link")
+}
+
+model Task {
+  id            String       @id @default(uuid())
+  matterId      String?      @map("matter_id")
+  proceedingId  String?      @map("proceeding_id")
+  hearingId     String?      @map("hearing_id")
+  deadlineId    String?      @map("deadline_id")
+  title         String       @map("title")
+  details       String?      @map("details")
+  dueDate       DateTime?    @db.Date @map("due_date")
+  dueTime       String?      @map("due_time")
+  priority      TaskPriority @default(NORMAL) @map("priority")
+  status        TaskStatus   @default(OPEN) @map("status")
+  completedAt   DateTime?    @db.Timestamptz(3) @map("completed_at")
+  completedById String?      @map("completed_by_id")
+  version       Int          @default(1) @map("version")
+  createdAt     DateTime     @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt     DateTime     @updatedAt @db.Timestamptz(3) @map("updated_at")
+  createdById   String       @map("created_by_id")
+  updatedById   String       @map("updated_by_id")
+
+  matter        Matter?      @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  proceeding    Proceeding?  @relation(fields: [proceedingId], references: [id], onDelete: SetNull)
+  hearing       Hearing?     @relation(fields: [hearingId], references: [id], onDelete: SetNull)
+  deadline      Deadline?    @relation(fields: [deadlineId], references: [id], onDelete: SetNull)
+
+  @@index([matterId, status])
+  @@index([status, dueDate])
+  @@index([proceedingId])
+  @@index([hearingId])
+  @@index([deadlineId])
+  @@map("task")
+}
+
+model Deadline {
+  id                    String         @id @default(uuid())
+  matterId              String         @map("matter_id")
+  proceedingId          String?        @map("proceeding_id")
+  title                 String         @map("title")
+  dueDate               DateTime?      @db.Date @map("due_date")
+  dueTime               String?        @map("due_time")
+  source                String?        @map("source")
+  basisNotes            String?        @map("basis_notes")
+  sourceDocumentId      String?        @map("source_document_id")
+  status                DeadlineStatus @default(DRAFT) @map("status")
+  confirmedAt           DateTime?      @db.Timestamptz(3) @map("confirmed_at")
+  confirmedById         String?        @map("confirmed_by_id")
+  confirmedByName       String?        @map("confirmed_by_name")
+  dateChangeReason      String?        @map("date_change_reason")
+  completionDescription String?        @map("completion_description")
+  completedDate         DateTime?      @db.Date @map("completed_date")
+  completedAt           DateTime?      @db.Timestamptz(3) @map("completed_at")
+  completedById         String?        @map("completed_by_id")
+  cancellationReason    String?        @map("cancellation_reason")
+  cancelledAt           DateTime?      @db.Timestamptz(3) @map("cancelled_at")
+  version               Int            @default(1) @map("version")
+  createdAt             DateTime       @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt             DateTime       @updatedAt @db.Timestamptz(3) @map("updated_at")
+  createdById           String         @map("created_by_id")
+  updatedById           String         @map("updated_by_id")
+
+  matter                Matter         @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  proceeding            Proceeding?    @relation(fields: [proceedingId], references: [id], onDelete: SetNull)
+  sourceDocument        Document?      @relation("DeadlineSourceDocument", fields: [sourceDocumentId], references: [id], onDelete: SetNull)
+  tasks                 Task[]
+
+  @@index([status, dueDate])
+  @@index([matterId, status])
+  @@index([proceedingId, status])
+  @@index([sourceDocumentId])
+  @@map("deadline")
+}
+
+model JobRun {
+  id               String             @id @default(uuid())
+  jobType          JobType            @default(REMINDER_DELIVERY) @map("job_type")
+  sourceType       String             @default("Hearing") @map("source_type")
+  sourceId         String             @map("source_id")
+  sourceVersion    Int                @default(1) @map("source_version")
+  payloadVersion   Int                @default(1) @map("payload_version")
+  scheduledAt      DateTime           @db.Timestamptz(3) @map("scheduled_at")
+  availableAt      DateTime           @default(now()) @db.Timestamptz(3) @map("available_at")
+  nextAttemptAt    DateTime?          @db.Timestamptz(3) @map("next_attempt_at")
+  leaseUntil       DateTime?          @db.Timestamptz(3) @map("lease_until")
+  lockedBy         String?            @map("locked_by")
+  attemptCount     Int                @default(0) @map("attempt_count")
+  maxAttempts      Int                @default(5) @map("max_attempts")
+  completedAt      DateTime?          @db.Timestamptz(3) @map("completed_at")
+  lastError        String?            @map("last_error")
+  status           JobRunStatus       @default(PENDING) @map("status")
+  deduplicationKey String             @unique @map("deduplication_key")
+  payload          Json               @map("payload")
+  createdAt        DateTime           @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt        DateTime           @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  deliveries       ReminderDelivery[]
+  exportJob        ExportJob?
+
+  @@index([sourceType, sourceId, status])
+  @@index([status, scheduledAt])
+  @@index([status, availableAt, leaseUntil])
+  @@index([jobType, status, updatedAt])
+  @@map("job_run")
+}
+
+model ReminderRule {
+  id           String             @id @default(uuid())
+  eventType    ReminderEventType  @map("event_type")
+  dayOffset    Int                @map("day_offset")
+  reminderTime String             @default("09:00") @map("reminder_time")
+  channel      ReminderChannel    @default(IN_APP) @map("channel")
+  enabled      Boolean            @default(true) @map("enabled")
+  version      Int                @default(1) @map("version")
+  createdAt    DateTime           @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt    DateTime           @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  deliveries   ReminderDelivery[]
+
+  @@unique([eventType, dayOffset, channel])
+  @@index([eventType, enabled])
+  @@map("reminder_rule")
+}
+
+model ReminderDelivery {
+  id              String                 @id @default(uuid())
+  sourceType      String                 @map("source_type")
+  sourceId        String                 @map("source_id")
+  sourceVersion   Int                    @default(1) @map("source_version")
+  ruleId          String?                @map("rule_id")
+  ruleKey         String                 @map("rule_key")
+  scheduledAt     DateTime               @db.Timestamptz(3) @map("scheduled_at")
+  channel         ReminderChannel        @default(IN_APP) @map("channel")
+  recipientUserId String                 @map("recipient_user_id")
+  status          ReminderDeliveryStatus @default(PENDING) @map("status")
+  title           String                 @map("title")
+  body            String                 @map("body")
+  matterId        String?                @map("matter_id")
+  deliveredAt     DateTime?              @db.Timestamptz(3) @map("delivered_at")
+  readAt          DateTime?              @db.Timestamptz(3) @map("read_at")
+  jobRunId        String?                @map("job_run_id")
+  createdAt       DateTime               @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt       DateTime               @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  rule            ReminderRule?          @relation(fields: [ruleId], references: [id], onDelete: SetNull)
+  jobRun          JobRun?                @relation(fields: [jobRunId], references: [id], onDelete: SetNull)
+  matter          Matter?                @relation(fields: [matterId], references: [id], onDelete: SetNull)
+
+  @@unique([sourceType, sourceId, sourceVersion, ruleKey, channel, recipientUserId], map: "reminder_delivery_source_rule_channel_recipient_key")
+  @@index([recipientUserId, status, scheduledAt])
+  @@index([recipientUserId, status, deliveredAt])
+  @@index([status, scheduledAt])
+  @@index([matterId])
+  @@index([ruleId])
+  @@index([jobRunId])
+  @@map("reminder_delivery")
+}
+
+model WorkerHeartbeat {
+  id            String    @id @default("reminder-worker")
+  workerId      String    @map("worker_id")
+  lastPollAt    DateTime  @db.Timestamptz(3) @map("last_poll_at")
+  lastSuccessAt DateTime? @db.Timestamptz(3) @map("last_success_at")
+  lastErrorAt   DateTime? @db.Timestamptz(3) @map("last_error_at")
+  lastError     String?   @map("last_error")
+  restoreMode   Boolean   @default(false) @map("restore_mode")
+  updatedAt     DateTime  @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  @@map("worker_heartbeat")
+}
+
+enum DocumentType {
+  PLEADING
+  MEMORANDUM
+  CONTRACT
+  POA_COPY
+  JUDGMENT
+  EVIDENCE
+  RECEIPT_COPY
+  CORRESPONDENCE
+  ID_COPY
+  OTHER
+}
+
+enum DocumentOriginalPresence {
+  YES
+  NO
+  UNKNOWN
+}
+
+enum DocumentSensitivity {
+  CONFIDENTIAL
+  RESTRICTED
+}
+
+enum DocumentVersionUploadStatus {
+  UPLOADING
+  QUARANTINED
+  READY
+  REJECTED
+  FAILED
+}
+
+enum DocumentScanStatus {
+  PENDING
+  NOT_SCANNED_POLICY
+  CLEAN
+  INFECTED
+  FAILED
+  TIMEOUT
+  STALE_DEFINITIONS
+}
+
+enum UploadAttemptStatus {
+  INITIATED
+  UPLOADED
+  VALIDATING
+  FINALIZED
+  REJECTED
+  FAILED
+  EXPIRED
+}
+
+model Document {
+  id               String                   @id @default(uuid()) @map("id")
+  matterId         String?                  @map("matter_id")
+  partyId          String?                  @map("party_id")
+  proceedingId     String?                  @map("proceeding_id")
+  hearingId        String?                  @map("hearing_id")
+  title            String                   @map("title")
+  titleNormalized  String                   @map("title_normalized")
+  documentType     DocumentType             @map("document_type")
+  documentDate     DateTime?                @db.Date @map("document_date")
+  description      String?                  @map("description")
+  tags             String[]                 @default([]) @map("tags")
+  tagsNormalized   String[]                 @default([]) @map("tags_normalized")
+  originalLocation String?                  @map("original_location")
+  originalPresent  DocumentOriginalPresence @default(UNKNOWN) @map("original_present")
+  sensitivity      DocumentSensitivity      @default(CONFIDENTIAL) @map("sensitivity")
+  currentVersionId String?                  @unique @map("current_version_id")
+  archivedAt       DateTime?                @db.Timestamptz(3) @map("archived_at")
+  version          Int                      @default(1) @map("version")
+  createdAt        DateTime                 @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt        DateTime                 @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+  createdById      String                   @map("created_by_id")
+  updatedById      String                   @map("updated_by_id")
+
+  matter           Matter?                  @relation(fields: [matterId], references: [id], onDelete: Cascade)
+  party            Party?                   @relation(fields: [partyId], references: [id], onDelete: Cascade)
+  proceeding       Proceeding?              @relation(fields: [proceedingId], references: [id], onDelete: SetNull)
+  hearing          Hearing?                 @relation(fields: [hearingId], references: [id], onDelete: SetNull)
+  versions         DocumentVersion[]        @relation("DocumentVersions")
+  currentVersion   DocumentVersion?         @relation("DocumentCurrentVersion", fields: [currentVersionId], references: [id], onDelete: SetNull)
+  uploadAttempts         UploadAttempt[]
+  powersOfAttorney       PowerOfAttorney[]        @relation("PoaDocument")
+  hearingResultDecisions HearingResult[]          @relation("HearingResultDecisionDocument")
+  deadlineSources        Deadline[]               @relation("DeadlineSourceDocument")
+  feeAgreements          FeeAgreement[]           @relation("FeeAgreementDocument")
+  expenses               Expense[]                @relation("ExpenseEvidenceDocument")
+
+  @@index([matterId, createdAt])
+  @@index([partyId, createdAt])
+  @@index([proceedingId])
+  @@index([hearingId])
+  @@index([archivedAt])
+  @@index([titleNormalized])
+  @@index([tags], map: "document_tags_gin_idx", type: Gin)
+  @@index([tagsNormalized], map: "document_tags_normalized_gin_idx", type: Gin)
+  @@map("document")
+}
+
+model DocumentVersion {
+  id                 String                      @id @default(uuid()) @map("id")
+  documentId         String                      @map("document_id")
+  versionNumber      Int                         @map("version_number")
+  objectKey          String                      @unique @map("object_key")
+  originalFilename   String                      @map("original_filename")
+  declaredMime       String?                     @map("declared_mime")
+  detectedMime       String?                     @map("detected_mime")
+  sizeBytes          Int                         @map("size_bytes")
+  sha256             String?                     @map("sha256")
+  uploadStatus       DocumentVersionUploadStatus @map("upload_status")
+  scanStatus         DocumentScanStatus          @default(PENDING) @map("scan_status")
+  scanPolicyCode     String?                     @map("scan_policy_code")
+  scanPolicyVersion  String?                     @map("scan_policy_version")
+  scanCheckedAt      DateTime?                   @db.Timestamptz(3) @map("scan_checked_at")
+  scanError          String?                     @map("scan_error")
+  inlinePreviewSafe  Boolean?                    @map("inline_preview_safe")
+  createdAt          DateTime                    @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById        String                      @map("created_by_id")
+
+  document           Document                    @relation("DocumentVersions", fields: [documentId], references: [id], onDelete: Cascade)
+  currentForDocument Document?                   @relation("DocumentCurrentVersion")
+  uploadAttempt      UploadAttempt?
+  backupPins         BackupFilePin[]
+
+  @@unique([documentId, versionNumber])
+  @@index([sha256])
+  @@index([uploadStatus, createdAt])
+  @@map("document_version")
+}
+
+model UploadAttempt {
+  id                      String                   @id @default(uuid()) @map("id")
+  documentId              String?                  @map("document_id")
+  targetDocumentVersionId String?                  @unique @map("target_document_version_id")
+  expectedDocumentVersion Int?                     @map("expected_document_version")
+  idempotencyRecordId     String                   @unique @map("idempotency_record_id")
+  actorId                 String                   @map("actor_id")
+  matterId                String?                  @map("matter_id")
+  partyId                 String?                  @map("party_id")
+  proceedingId            String?                  @map("proceeding_id")
+  hearingId               String?                  @map("hearing_id")
+  title                   String                   @map("title")
+  documentType            DocumentType             @map("document_type")
+  documentDate            DateTime?                @db.Date @map("document_date")
+  description             String?                  @map("description")
+  tags                    String[]                 @default([]) @map("tags")
+  originalLocation        String?                  @map("original_location")
+  originalPresent         DocumentOriginalPresence @default(UNKNOWN) @map("original_present")
+  sensitivity             DocumentSensitivity      @default(CONFIDENTIAL) @map("sensitivity")
+  originalFilename        String                   @map("original_filename")
+  declaredMime            String                   @map("declared_mime")
+  expectedSizeBytes       Int                      @map("expected_size_bytes")
+  quarantineKey           String                   @unique @map("quarantine_key")
+  bytesWritten            Int                      @default(0) @map("bytes_written")
+  sha256                  String?                  @map("sha256")
+  status                  UploadAttemptStatus      @default(INITIATED) @map("status")
+  failureReason           String?                  @map("failure_reason")
+  expiresAt               DateTime                 @db.Timestamptz(3) @map("expires_at")
+  finalizedAt             DateTime?                @db.Timestamptz(3) @map("finalized_at")
+  createdAt               DateTime                 @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt               DateTime                 @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  idempotencyRecord       IdempotencyRecord        @relation(fields: [idempotencyRecordId], references: [id], onDelete: Restrict)
+  document                Document?                @relation(fields: [documentId], references: [id], onDelete: SetNull)
+  targetDocumentVersion   DocumentVersion?         @relation(fields: [targetDocumentVersionId], references: [id], onDelete: SetNull)
+
+  @@index([documentId])
+  @@index([status, expiresAt])
+  @@index([actorId, createdAt])
+  @@map("upload_attempt")
+}
+
+model BackupFilePin {
+  id                String          @id @default(uuid()) @map("id")
+  backupId          String          @map("backup_id")
+  documentVersionId String          @map("document_version_id")
+  pinnedAt          DateTime        @default(now()) @db.Timestamptz(3) @map("pinned_at")
+  releasedAt        DateTime?       @db.Timestamptz(3) @map("released_at")
+
+  documentVersion   DocumentVersion @relation(fields: [documentVersionId], references: [id], onDelete: Restrict)
+
+  @@unique([backupId, documentVersionId])
+  @@index([documentVersionId, releasedAt])
+  @@map("backup_file_pin")
+}
+
+enum MoneyAccountType {
+  CASH_CLEARING
+  FEE_RECEIVABLE
+  FEE_BASIS
+  EXPENSE_RECEIVABLE
+  CLIENT_ADVANCE
+  OPENING_BRIDGE
+}
+
+enum MoneyTransactionKind {
+  FEE_CHARGE
+  FEE_PAYMENT
+  REIMBURSABLE_EXPENSE
+  EXPENSE_REIMBURSEMENT
+  ADVANCE_RECEIPT
+  ADVANCE_SPEND
+  ADVANCE_TO_FEE
+  MIXED_RECEIPT
+  REFUND
+  REVERSAL
+  OPENING_BALANCE
+  FEE_ADJUSTMENT
+}
+
+enum MoneyTransactionStatus {
+  DRAFT
+  POSTED
+}
+
+enum MoneyLineSide {
+  DEBIT
+  CREDIT
+}
+
+enum MoneyAllocationAction {
+  APPLY
+  RELEASE
+}
+
+enum FeeAgreementStatus {
+  DRAFT
+  APPROVED
+  CANCELLED
+}
+
+enum FeeChargingMethod {
+  FIXED
+  INSTALLMENTS
+  HOURLY_ESTIMATE
+  OTHER
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  INSTAPAY
+  CHEQUE
+  WALLET
+  OTHER
+}
+
+model MoneyAccount {
+  id                  String           @id @default(uuid()) @map("id")
+  type                MoneyAccountType @map("type")
+  matterId            String?          @map("matter_id")
+  clientMatterPartyId String?          @map("client_matter_party_id")
+  cashMethod          PaymentMethod?   @map("cash_method")
+  currency            String           @default("EGP") @map("currency")
+  createdAt           DateTime         @default(now()) @db.Timestamptz(3) @map("created_at")
+
+  matter              Matter?          @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  clientMatterParty   MatterParty?     @relation(fields: [clientMatterPartyId], references: [id], onDelete: Restrict)
+  lines               MoneyLine[]
+
+  @@index([matterId, clientMatterPartyId])
+  @@index([clientMatterPartyId])
+  @@index([type])
+  @@map("money_account")
+}
+
+model MoneyTransaction {
+  id                    String                 @id @default(uuid()) @map("id")
+  kind                  MoneyTransactionKind   @map("kind")
+  status                MoneyTransactionStatus @default(POSTED) @map("status")
+  transactionDate       DateTime               @db.Date @map("transaction_date")
+  currency              String                 @default("EGP") @map("currency")
+  totalAmountPiastres   BigInt                 @map("total_amount_piastres")
+  paymentMethod         PaymentMethod?         @map("payment_method")
+  reference             String?                @map("reference")
+  description           String                 @map("description")
+  matterId              String?                @map("matter_id")
+  payerPartyId          String?                @map("payer_party_id")
+  payeePartyId          String?                @map("payee_party_id")
+  idempotencyRecordId   String?                @unique @map("idempotency_record_id")
+  postedById            String?                @map("posted_by_id")
+  postedAt              DateTime?              @db.Timestamptz(3) @map("posted_at")
+  reversalOfId          String?                @unique @map("reversal_of_id")
+  refundOfId            String?                @map("refund_of_id")
+  reason                String?                @map("reason")
+  createdAt             DateTime               @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById           String                 @map("created_by_id")
+
+  matter                Matter?                @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  payerParty            Party?                 @relation("MoneyTransactionPayer", fields: [payerPartyId], references: [id], onDelete: Restrict)
+  payeeParty            Party?                 @relation("MoneyTransactionPayee", fields: [payeePartyId], references: [id], onDelete: Restrict)
+  idempotencyRecord     IdempotencyRecord?     @relation(fields: [idempotencyRecordId], references: [id], onDelete: Restrict)
+  reversalOf            MoneyTransaction?      @relation("TransactionReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy            MoneyTransaction?      @relation("TransactionReversal")
+  refundOf              MoneyTransaction?      @relation("TransactionRefund", fields: [refundOfId], references: [id], onDelete: Restrict)
+  refunds               MoneyTransaction[]     @relation("TransactionRefund")
+  lines                 MoneyLine[]
+  adjustmentAllocations MoneyAllocation[]      @relation("AdjustmentTransactionAllocations")
+  receipt               Receipt?
+  approvedFeeAgreement  FeeAgreement?          @relation("FeeAgreementTransaction")
+  expenses              Expense[]
+  advanceApplicationReversals AdvanceApplication[] @relation("AdvanceApplicationReversalTransaction")
+
+  @@index([matterId, transactionDate])
+  @@index([kind, status, transactionDate])
+  @@index([status, transactionDate(sort: Desc), createdAt(sort: Desc)])
+  @@index([payerPartyId])
+  @@index([payeePartyId])
+  @@index([refundOfId])
+  @@map("money_transaction")
+}
+
+model MoneyLine {
+  id                    String            @id @default(uuid()) @map("id")
+  transactionId         String            @map("transaction_id")
+  accountId             String            @map("account_id")
+  side                  MoneyLineSide     @map("side")
+  amountPiastres        BigInt            @map("amount_piastres")
+  currency              String            @default("EGP") @map("currency")
+  matterId              String?           @map("matter_id")
+  clientMatterPartyId   String?           @map("client_matter_party_id")
+  originalLineId        String?           @map("original_line_id")
+  description           String?           @map("description")
+  createdAt             DateTime          @default(now()) @db.Timestamptz(3) @map("created_at")
+
+  transaction           MoneyTransaction  @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  account               MoneyAccount      @relation(fields: [accountId], references: [id], onDelete: Restrict)
+  matter                Matter?           @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  clientMatterParty     MatterParty?      @relation(fields: [clientMatterPartyId], references: [id], onDelete: Restrict)
+  originalLine          MoneyLine?        @relation("MoneyLineOriginal", fields: [originalLineId], references: [id], onDelete: Restrict)
+  derivedLines          MoneyLine[]       @relation("MoneyLineOriginal")
+  feeCharge             FeeCharge?
+  expense               Expense?
+  settlementAllocations MoneyAllocation[] @relation("SettlementAllocations")
+  receivableAllocations MoneyAllocation[] @relation("ReceivableAllocations")
+  advanceSourceApplications AdvanceApplication[] @relation("AdvanceSourceCreditLine")
+  advanceDebitApplications  AdvanceApplication[] @relation("AdvanceDebitLine")
+  advanceTargetApplications AdvanceApplication[] @relation("AdvanceTargetLine")
+
+  @@index([accountId, transactionId])
+  @@index([transactionId])
+  @@index([matterId, clientMatterPartyId])
+  @@index([clientMatterPartyId])
+  @@index([originalLineId])
+  @@map("money_line")
+}
+
+model FeeAgreement {
+  id                    String             @id @default(uuid()) @map("id")
+  matterId              String             @map("matter_id")
+  clientMatterPartyId   String             @map("client_matter_party_id")
+  description           String             @map("description")
+  totalAmountPiastres   BigInt             @map("total_amount_piastres")
+  currency              String             @default("EGP") @map("currency")
+  agreementDate         DateTime           @db.Date @map("agreement_date")
+  chargingMethod        FeeChargingMethod  @map("charging_method")
+  agreementDocumentId   String?            @map("agreement_document_id")
+  status                FeeAgreementStatus @default(DRAFT) @map("status")
+  approvedTransactionId String?            @unique @map("approved_transaction_id")
+  approvedAt            DateTime?          @db.Timestamptz(3) @map("approved_at")
+  approvedById          String?            @map("approved_by_id")
+  cancelledAt           DateTime?          @db.Timestamptz(3) @map("cancelled_at")
+  cancelledReason       String?            @map("cancelled_reason")
+  notes                 String?            @map("notes")
+  version               Int                @default(1) @map("version")
+  createdAt             DateTime           @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt             DateTime           @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+  createdById           String             @map("created_by_id")
+  updatedById           String             @map("updated_by_id")
+
+  matter                Matter             @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  clientMatterParty     MatterParty        @relation(fields: [clientMatterPartyId], references: [id], onDelete: Restrict)
+  agreementDocument     Document?          @relation("FeeAgreementDocument", fields: [agreementDocumentId], references: [id], onDelete: Restrict)
+  approvedTransaction   MoneyTransaction?  @relation("FeeAgreementTransaction", fields: [approvedTransactionId], references: [id], onDelete: Restrict)
+  charges               FeeCharge[]
+
+  @@index([matterId, status])
+  @@index([clientMatterPartyId, status])
+  @@index([agreementDocumentId])
+  @@index([createdAt(sort: Desc)])
+  @@index([status, createdAt(sort: Desc)])
+  @@map("fee_agreement")
+}
+
+model FeeCharge {
+  id                  String       @id @default(uuid()) @map("id")
+  feeAgreementId      String       @map("fee_agreement_id")
+  matterId            String       @map("matter_id")
+  clientMatterPartyId String       @map("client_matter_party_id")
+  installmentNumber   Int          @default(1) @map("installment_number")
+  description         String       @map("description")
+  dueDate             DateTime?    @db.Date @map("due_date")
+  amountPiastres      BigInt       @map("amount_piastres")
+  currency            String       @default("EGP") @map("currency")
+  receivableLineId    String       @unique @map("receivable_line_id")
+  createdAt           DateTime     @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById         String       @map("created_by_id")
+
+  feeAgreement        FeeAgreement @relation(fields: [feeAgreementId], references: [id], onDelete: Restrict)
+  matter              Matter       @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  clientMatterParty   MatterParty  @relation(fields: [clientMatterPartyId], references: [id], onDelete: Restrict)
+  receivableLine      MoneyLine    @relation(fields: [receivableLineId], references: [id], onDelete: Restrict)
+
+  @@unique([feeAgreementId, installmentNumber])
+  @@index([matterId, clientMatterPartyId])
+  @@index([clientMatterPartyId])
+  @@index([dueDate])
+  @@map("fee_charge")
+}
+
+model MoneyAllocation {
+  id                      String                @id @default(uuid()) @map("id")
+  settlementLineId        String                @map("settlement_line_id")
+  receivableLineId        String                @map("receivable_line_id")
+  amountPiastres          BigInt                @map("amount_piastres")
+  currency                String                @default("EGP") @map("currency")
+  action                  MoneyAllocationAction @default(APPLY) @map("action")
+  releasesAllocationId    String?               @map("releases_allocation_id")
+  adjustmentTransactionId String?               @map("adjustment_transaction_id")
+  createdAt               DateTime              @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById             String                @map("created_by_id")
+
+  settlementLine          MoneyLine             @relation("SettlementAllocations", fields: [settlementLineId], references: [id], onDelete: Restrict)
+  receivableLine          MoneyLine             @relation("ReceivableAllocations", fields: [receivableLineId], references: [id], onDelete: Restrict)
+  releasesAllocation      MoneyAllocation?      @relation("AllocationRelease", fields: [releasesAllocationId], references: [id], onDelete: Restrict)
+  releasedBy              MoneyAllocation[]     @relation("AllocationRelease")
+  adjustmentTransaction   MoneyTransaction?     @relation("AdjustmentTransactionAllocations", fields: [adjustmentTransactionId], references: [id], onDelete: Restrict)
+
+  @@index([receivableLineId])
+  @@index([settlementLineId])
+  @@index([releasesAllocationId])
+  @@index([adjustmentTransactionId])
+  @@map("money_allocation")
+}
+
+model ReceiptSequence {
+  year      Int      @id @map("year")
+  nextVal   Int      @default(1) @map("next_val")
+  updatedAt DateTime @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  @@map("receipt_sequence")
+}
+
+model Receipt {
+  id             String           @id @default(uuid()) @map("id")
+  transactionId  String           @unique @map("transaction_id")
+  receiptNumber  String           @unique @map("receipt_number")
+  year           Int              @map("year")
+  paymentMethod  PaymentMethod    @map("payment_method")
+  payerName      String           @map("payer_name")
+  amountPiastres BigInt           @map("amount_piastres")
+  currency       String           @default("EGP") @map("currency")
+  issuedAt       DateTime         @default(now()) @db.Timestamptz(3) @map("issued_at")
+  issuedById     String           @map("issued_by_id")
+  headerSnapshot Json             @map("header_snapshot")
+
+  transaction    MoneyTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+
+  @@index([year, receiptNumber])
+  @@index([issuedAt])
+  @@map("receipt")
+}
+
+enum ExpenseFunding {
+  LAWYER
+  CLIENT_ADVANCE
+}
+
+enum ExpenseCategory {
+  COURT_FEES
+  BAILIFF_FEES
+  EXPERT_FEES
+  PHOTOCOPY_PRINTING
+  CERTIFICATES_EXTRACTS
+  TRANSPORTATION
+  PUBLICATION_FEES
+  TRANSLATION_FEES
+  OTHER_MATTER_EXPENSE
+}
+
+model Expense {
+  id                  String          @id @default(uuid()) @map("id")
+  expenseGroupId      String          @map("expense_group_id")
+  matterId            String          @map("matter_id")
+  proceedingId        String?         @map("proceeding_id")
+  clientMatterPartyId String          @map("client_matter_party_id")
+  description         String          @map("description")
+  category            ExpenseCategory @map("category")
+  expenseDate         DateTime        @db.Date @map("expense_date")
+  amountPiastres      BigInt          @map("amount_piastres")
+  currency            String          @default("EGP") @map("currency")
+  funding             ExpenseFunding  @map("funding")
+  reimbursable        Boolean         @map("reimbursable")
+  evidenceDocumentId  String?         @map("evidence_document_id")
+  transactionId       String          @map("transaction_id")
+  ledgerLineId        String          @unique @map("ledger_line_id")
+  createdAt           DateTime        @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById         String          @map("created_by_id")
+
+  matter              Matter           @relation(fields: [matterId], references: [id], onDelete: Restrict)
+  proceeding          Proceeding?      @relation(fields: [proceedingId], references: [id], onDelete: Restrict)
+  clientMatterParty   MatterParty      @relation(fields: [clientMatterPartyId], references: [id], onDelete: Restrict)
+  evidenceDocument    Document?        @relation("ExpenseEvidenceDocument", fields: [evidenceDocumentId], references: [id], onDelete: Restrict)
+  transaction         MoneyTransaction @relation(fields: [transactionId], references: [id], onDelete: Restrict)
+  ledgerLine          MoneyLine        @relation(fields: [ledgerLineId], references: [id], onDelete: Restrict)
+
+  @@unique([expenseGroupId, funding])
+  @@index([matterId, expenseDate])
+  @@index([matterId, clientMatterPartyId])
+  @@index([clientMatterPartyId])
+  @@index([proceedingId])
+  @@index([evidenceDocumentId])
+  @@index([transactionId])
+  @@map("expense")
+}
+
+model AdvanceApplication {
+  id                        String    @id @default(uuid()) @map("id")
+  advanceSourceCreditLineId String    @map("advance_source_credit_line_id")
+  advanceDebitLineId        String    @map("advance_debit_line_id")
+  targetLineId              String    @map("target_line_id")
+  amountPiastres            BigInt    @map("amount_piastres")
+  currency                  String    @default("EGP") @map("currency")
+  reversalOfId              String?   @unique @map("reversal_of_id")
+  reversalTransactionId     String?   @map("reversal_transaction_id")
+  createdAt                 DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById               String    @map("created_by_id")
+
+  advanceSourceCreditLine   MoneyLine @relation("AdvanceSourceCreditLine", fields: [advanceSourceCreditLineId], references: [id], onDelete: Restrict)
+  advanceDebitLine          MoneyLine @relation("AdvanceDebitLine", fields: [advanceDebitLineId], references: [id], onDelete: Restrict)
+  targetLine                MoneyLine @relation("AdvanceTargetLine", fields: [targetLineId], references: [id], onDelete: Restrict)
+  reversalOf                AdvanceApplication?  @relation("AdvanceApplicationReversal", fields: [reversalOfId], references: [id], onDelete: Restrict)
+  reversedBy                AdvanceApplication?  @relation("AdvanceApplicationReversal")
+  reversalTransaction       MoneyTransaction?    @relation("AdvanceApplicationReversalTransaction", fields: [reversalTransactionId], references: [id], onDelete: Restrict)
+
+  @@index([advanceSourceCreditLineId])
+  @@index([advanceDebitLineId])
+  @@index([targetLineId])
+  @@index([reversalTransactionId])
+  @@map("advance_application")
+}
+
+enum ExportReportType {
+  HEARING_LIST
+  MATTER_SUMMARY
+  ADMINISTRATIVE_RECEIPT
+  CLIENT_STATEMENT
+  MATTER_ARCHIVE_ZIP
+}
+
+enum ExportFormat {
+  PDF
+  CSV
+  ZIP
+}
+
+enum ExportJobStatus {
+  QUEUED
+  GENERATING
+  READY
+  FAILED
+  EXPIRED
+  CANCELLED
+}
+
+model ExportJob {
+  id                  String           @id @default(uuid()) @map("id")
+  reportType          ExportReportType @map("report_type")
+  format              ExportFormat     @map("format")
+  status              ExportJobStatus  @default(QUEUED) @map("status")
+  requestedById       String           @map("requested_by_id")
+  requestedByName     String           @map("requested_by_name")
+  requestedSessionId  String?          @map("requested_session_id")
+  scope               Json             @map("scope")
+  filterSummary       String           @map("filter_summary")
+  storageKey          String?          @unique @map("storage_key")
+  fileName            String?          @map("file_name")
+  mimeType            String?          @map("mime_type")
+  sizeBytes           Int?             @map("size_bytes")
+  sha256              String?          @map("sha256")
+  idempotencyRecordId String?          @unique @map("idempotency_record_id")
+  jobRunId            String?          @unique @map("job_run_id")
+  attemptCount        Int              @default(0) @map("attempt_count")
+  lastError           String?          @map("last_error")
+  readyAt             DateTime?        @db.Timestamptz(3) @map("ready_at")
+  expiresAt           DateTime?        @db.Timestamptz(3) @map("expires_at")
+  cleanedUpAt         DateTime?        @db.Timestamptz(3) @map("cleaned_up_at")
+  createdAt           DateTime         @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt           DateTime         @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  requestedBy         User             @relation(fields: [requestedById], references: [id], onDelete: Restrict)
+  idempotencyRecord   IdempotencyRecord? @relation(fields: [idempotencyRecordId], references: [id], onDelete: SetNull)
+  jobRun              JobRun?          @relation(fields: [jobRunId], references: [id], onDelete: SetNull)
+
+  @@index([requestedById, createdAt(sort: Desc)])
+  @@index([status, expiresAt])
+  @@index([status, createdAt])
+  @@map("export_job")
+}
+
+enum ImportBatchStatus {
+  DRAFT
+  VALIDATED
+  COMMITTED
+  PARTIALLY_COMMITTED
+  FAILED
+  EXPIRED
+}
+
+enum ImportApprovalMode {
+  ALL_OR_NOTHING
+  VALID_ONLY
+}
+
+enum ImportRowStatus {
+  PENDING
+  INVALID
+  COMMITTED
+  SKIPPED
+}
+
+enum ImportEntityType {
+  PARTY
+  MATTER
+  PROCEEDING
+  HEARING
+}
+
+model ImportBatch {
+  id                   String              @id @default(uuid()) @map("id")
+  sourceNamespace      String              @map("source_namespace")
+  templateType         String              @default("V1_LIMITED_SINGLE_FILE_MATTERS") @map("template_type")
+  templateVersion      String              @default("1.0") @map("template_version")
+  originalFilename     String              @map("original_filename")
+  fileSha256           String              @map("file_sha256")
+  fileSizeBytes        Int                 @map("file_size_bytes")
+  stagingStorageKey    String?             @unique @map("staging_storage_key")
+  columnMapping        Json                @map("column_mapping")
+  status               ImportBatchStatus   @default(VALIDATED) @map("status")
+  approvalMode         ImportApprovalMode? @map("approval_mode")
+  totalRows            Int                 @default(0) @map("total_rows")
+  validRows            Int                 @default(0) @map("valid_rows")
+  invalidRows          Int                 @default(0) @map("invalid_rows")
+  duplicateRows        Int                 @default(0) @map("duplicate_rows")
+  committedRows        Int                 @default(0) @map("committed_rows")
+  skippedRows          Int                 @default(0) @map("skipped_rows")
+  draftRecordRows      Int                 @default(0) @map("draft_record_rows")
+  commitIdempotencyKey String?             @map("commit_idempotency_key")
+  commitPayloadHash    String?             @map("commit_payload_hash")
+  commitLeaseUntil     DateTime?           @db.Timestamptz(3) @map("commit_lease_until")
+  idempotencyRecordId  String?             @unique @map("idempotency_record_id")
+  ownerId              String              @map("owner_id")
+  ownerName            String              @map("owner_name")
+  previewedAt          DateTime            @default(now()) @db.Timestamptz(3) @map("previewed_at")
+  committedAt          DateTime?           @db.Timestamptz(3) @map("committed_at")
+  closedAt             DateTime?           @db.Timestamptz(3) @map("closed_at")
+  expiresAt                DateTime            @db.Timestamptz(3) @map("expires_at")
+  stagingCleanedUpAt       DateTime?           @db.Timestamptz(3) @map("staging_cleaned_up_at")
+  stagingPayloadRedactedAt DateTime?           @db.Timestamptz(3) @map("staging_payload_redacted_at")
+  rolledBackAt             DateTime?           @db.Timestamptz(3) @map("rolled_back_at")
+  rollbackReason       String?             @map("rollback_reason")
+  lastError            String?             @map("last_error")
+  version              Int                 @default(1) @map("version")
+  createdAt            DateTime            @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt            DateTime            @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  owner                User                @relation(fields: [ownerId], references: [id], onDelete: Restrict)
+  idempotencyRecord    IdempotencyRecord?  @relation(fields: [idempotencyRecordId], references: [id], onDelete: SetNull)
+  rows                 ImportRow[]
+  sourceLinks          ImportSourceLink[]
+
+  @@index([ownerId, createdAt(sort: Desc)])
+  @@index([status, expiresAt])
+  @@index([sourceNamespace, createdAt(sort: Desc)])
+  @@map("import_batch")
+}
+
+model ImportRow {
+  id                        String           @id @default(uuid()) @map("id")
+  batchId                   String           @map("batch_id")
+  rowNumber                 Int              @map("row_number")
+  sourceRowId               String           @map("source_row_id")
+  entityType                ImportEntityType @default(MATTER) @map("entity_type")
+  rowHash                   String           @map("row_hash")
+  isDuplicateInBatch        Boolean          @default(false) @map("is_duplicate_in_batch")
+  rawPayload                Json?            @map("raw_payload")
+  normalizedPayload         Json?            @map("normalized_payload")
+  transformations           Json?            @map("transformations")
+  errors                    Json             @default("[]") @map("errors")
+  warnings                  Json             @default("[]") @map("warnings")
+  similarPartyCandidates    Json?            @map("similar_party_candidates")
+  partyResolution           Json?            @map("party_resolution")
+  willCreateDraftMatter     Boolean          @default(false) @map("will_create_draft_matter")
+  willCreateDraftProceeding Boolean          @default(false) @map("will_create_draft_proceeding")
+  status                    ImportRowStatus  @default(PENDING) @map("status")
+  outcomeCode               String?          @map("outcome_code")
+  resultPartyId             String?          @map("result_party_id")
+  resultMatterId            String?          @map("result_matter_id")
+  resultProceedingId        String?          @map("result_proceeding_id")
+  resultHearingId           String?          @map("result_hearing_id")
+  committedAt               DateTime?        @db.Timestamptz(3) @map("committed_at")
+  createdAt                 DateTime         @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt                 DateTime         @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  batch                     ImportBatch      @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  sourceLinks               ImportSourceLink[]
+
+  @@unique([batchId, rowNumber])
+  @@index([batchId, status])
+  @@index([batchId, sourceRowId])
+  @@map("import_row")
+}
+
+model ImportSourceLink {
+  id              String           @id @default(uuid()) @map("id")
+  sourceNamespace String           @map("source_namespace")
+  entityType      ImportEntityType @map("entity_type")
+  sourceRowId     String           @map("source_row_id")
+  targetId        String           @map("target_id")
+  payloadHash     String           @map("payload_hash")
+  importBatchId   String           @map("import_batch_id")
+  importRowId     String           @map("import_row_id")
+  createdAt       DateTime         @default(now()) @db.Timestamptz(3) @map("created_at")
+  createdById     String           @map("created_by_id")
+
+  batch           ImportBatch      @relation(fields: [importBatchId], references: [id], onDelete: Restrict)
+  row             ImportRow        @relation(fields: [importRowId], references: [id], onDelete: Restrict)
+
+  @@unique([sourceNamespace, entityType, sourceRowId])
+  @@index([targetId])
+  @@index([importBatchId])
+  @@index([importRowId])
+  @@map("import_source_link")
+}
+
+enum BackupRunStatus {
+  RUNNING
+  DRAINING
+  SNAPSHOTTING
+  PINNED
+  UPLOADING
+  VERIFYING
+  SUCCEEDED
+  FAILED
+  ABANDONED
+  RECONCILED
+}
+
+enum BackupRepositoryTarget {
+  R2
+  USB
+  LOCAL
+}
+
+enum RestoreDrillStatus {
+  STARTED
+  VERIFIED
+  FAILED
+  REJECTED
+}
+
+model BackupRun {
+  id                   String                 @id @default(uuid()) @map("id")
+  backupId             String                 @unique @map("backup_id")
+  status               BackupRunStatus        @default(RUNNING) @map("status")
+  ownerToken           String                 @map("owner_token")
+  startedAt            DateTime               @default(now()) @db.Timestamptz(3) @map("started_at")
+  writeGateOpenedAt    DateTime?              @db.Timestamptz(3) @map("write_gate_opened_at")
+  writeGateClosedAt    DateTime?              @db.Timestamptz(3) @map("write_gate_closed_at")
+  measuredDowntimeMs   Int?                   @map("measured_downtime_ms")
+  snapshotConsistentAt DateTime?              @db.Timestamptz(3) @map("snapshot_consistent_at")
+  completedAt          DateTime?              @db.Timestamptz(3) @map("completed_at")
+  appReleaseVersion    String?                @map("app_release_version")
+  gitRevision          String?                @map("git_revision")
+  schemaMigrationCount Int?                   @map("schema_migration_count")
+  latestMigrationName  String?                @map("latest_migration_name")
+  repositoryTarget     BackupRepositoryTarget @default(LOCAL) @map("repository_target")
+  dumpObjectKey        String?                @map("dump_object_key")
+  dumpSizeBytes        BigInt?                @map("dump_size_bytes")
+  dumpSha256           String?                @map("dump_sha256")
+  manifestObjectKey    String?                @map("manifest_object_key")
+  manifestSizeBytes    BigInt?                @map("manifest_size_bytes")
+  manifestSha256       String?                @map("manifest_sha256")
+  documentVersionCount Int                    @default(0) @map("document_version_count")
+  pinnedFileCount      Int                    @default(0) @map("pinned_file_count")
+  pinnedTotalBytes     BigInt                 @default(0) @map("pinned_total_bytes")
+  resticSnapshotId     String?                @map("restic_snapshot_id")
+  requiredKeyIds       String[]               @default([]) @map("required_key_ids")
+  verifiedAt           DateTime?              @db.Timestamptz(3) @map("verified_at")
+  verifiedReadData     Boolean                @default(false) @map("verified_read_data")
+  pinsReleasedAt       DateTime?              @db.Timestamptz(3) @map("pins_released_at")
+  reconciledAt         DateTime?              @db.Timestamptz(3) @map("reconciled_at")
+  reconciliationNote   String?                @map("reconciliation_note")
+  errorCode            String?                @map("error_code")
+  createdAt            DateTime               @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt            DateTime               @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  @@index([status, startedAt(sort: Desc)])
+  @@index([completedAt(sort: Desc)])
+  @@index([verifiedAt(sort: Desc)])
+  @@map("backup_run")
+}
+
+model SystemMaintenanceGate {
+  id            String    @id @default("backup-write-gate") @map("id")
+  active        Boolean   @default(false) @map("active")
+  reasonCode    String?   @map("reason_code")
+  ownerBackupId String?   @map("owner_backup_id")
+  ownerToken    String?   @map("owner_token")
+  lockedAt      DateTime? @db.Timestamptz(3) @map("locked_at")
+  expiresAt     DateTime? @db.Timestamptz(3) @map("expires_at")
+  updatedAt     DateTime  @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  @@map("system_maintenance_gate")
+}
+
+model RestoreVerificationRecord {
+  id                      String             @id @default(uuid()) @map("id")
+  drillId                 String             @unique @map("drill_id")
+  backupId                String             @map("backup_id")
+  resticSnapshotId        String?            @map("restic_snapshot_id")
+  status                  RestoreDrillStatus @default(STARTED) @map("status")
+  verifiedAt              DateTime?          @db.Timestamptz(3) @map("verified_at")
+  snapshotConsistentAt    DateTime?          @db.Timestamptz(3) @map("snapshot_consistent_at")
+  incidentAt              DateTime?          @db.Timestamptz(3) @map("incident_at")
+  hostReadyAt             DateTime?          @db.Timestamptz(3) @map("host_ready_at")
+  restoreStartedAt        DateTime?          @db.Timestamptz(3) @map("restore_started_at")
+  recoveryCompletedAt     DateTime?          @db.Timestamptz(3) @map("recovery_completed_at")
+  rpoGapSeconds           Int?               @map("rpo_gap_seconds")
+  rtoDurationSeconds      Int?               @map("rto_duration_seconds")
+  manifestFileCount       Int                @default(0) @map("manifest_file_count")
+  verifiedFileCount       Int                @default(0) @map("verified_file_count")
+  identitiesVerifiedCount Int                @default(0) @map("identities_verified_count")
+  oldSessionsRevoked      Boolean            @default(false) @map("old_sessions_revoked")
+  jobsBlockedVerified     Boolean            @default(false) @map("jobs_blocked_verified")
+  errorCode               String?            @map("error_code")
+  createdAt               DateTime           @default(now()) @db.Timestamptz(3) @map("created_at")
+
+  @@index([status, verifiedAt(sort: Desc)])
+  @@index([backupId])
+  @@map("restore_verification_record")
+}
+
+model RestoreDrillEvidence {
+  id                         String    @id @default(uuid()) @map("id")
+  drillId                    String    @unique @map("drill_id")
+  scriptDurationSeconds      Int?      @map("script_duration_seconds")
+  rpoTargetMet               Boolean?  @map("rpo_target_met")
+  rtoTargetMet               Boolean?  @map("rto_target_met")
+  appLoginVerified           Boolean   @default(false) @map("app_login_verified")
+  recoveryCodeVerified       Boolean   @default(false) @map("recovery_code_verified")
+  oldSessionRejectedVerified Boolean   @default(false) @map("old_session_rejected_verified")
+  pdfAndFinanceVerified      Boolean   @default(false) @map("pdf_and_finance_verified")
+  sourceEnvironment          String?   @map("source_environment")
+  reportedAt                 DateTime? @db.Timestamptz(3) @map("reported_at")
+  reportedByActorId          String?   @map("reported_by_actor_id")
+  eventTimestamp             DateTime  @db.Timestamptz(3) @map("event_timestamp")
+  createdAt                  DateTime  @default(now()) @db.Timestamptz(3) @map("created_at")
+  updatedAt                  DateTime  @default(now()) @updatedAt @db.Timestamptz(3) @map("updated_at")
+
+  @@index([eventTimestamp(sort: Desc)])
+  @@map("restore_drill_evidence")
+}

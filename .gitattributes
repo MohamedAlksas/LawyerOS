@@ -15,3 +15,4 @@
 *.jpg binary
 *.jpeg binary
 *.pdf binary
+tests/fixtures/t19-r1-c6a7495/** text eol=lf

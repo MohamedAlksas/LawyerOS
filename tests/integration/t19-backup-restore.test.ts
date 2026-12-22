@@ -46,6 +46,13 @@ import {
   validateTestEnvironment,
 } from '../helpers/test-db';
 import { buildSyntheticPdf } from '../helpers/synthetic-files';
+import {
+  LEGACY_C6A7495_COMMIT,
+  LEGACY_C6A7495_LATEST_MIGRATION,
+  LEGACY_C6A7495_MIGRATION_COUNT,
+  LEGACY_C6A7495_PINS,
+  materializeLegacyC6a7495Producer,
+} from '../helpers/t19-r1-c6a7495-producer';
 import { runCoordinatedBackup } from '../../ops/scripts/run-backup.mjs';
 import {
   certifyRestoredEnvironment as certifyRestoredEnvironmentRaw,
@@ -3140,7 +3147,6 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       // Restore ACTUAL oldest surviving snapshot directly (zero fallback to staging/latest)
       const oldDstStorage = path.join(f05Dir, 'old-dst-storage');
       const f05DrillId = `drill-f05-oldest-${Date.now()}`;
-      const nowIso = new Date().toISOString();
       const rstOld = await runCleanRestore({
         targetDbUrl: oldDstUrl,
         sourceDbUrl: oldSrcUrl,
@@ -4003,8 +4009,34 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       'utf8'
     );
 
-    const runComposePrune = (extraEnv: Record<string, string>) =>
-      spawnSync(
+    const runComposePrune = (extraEnv: Record<string, string | undefined>) => {
+      const envObj: NodeJS.ProcessEnv = {
+        ...process.env,
+        LAWOFFICE_ENV_FILE: path.resolve(REPO_ROOT, 'ops/env/prod.env.example'),
+        LAWOFFICE_SECRETS_DIR: bSecrets,
+        LAWOFFICE_RUNTIME_IMAGE: 'lawoffice-dummy:test',
+        LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
+        APP_IMAGE: 'lawoffice-dummy:test',
+        WORKER_IMAGE: 'lawoffice-dummy:test',
+        CLAMAV_IMAGE: 'clamav/clamav:test',
+        POSTGRES_IMAGE: 'postgres:16.8-alpine',
+        RESTIC_REPOSITORY: '/local-repo',
+        RESTORE_MODE: 'false',
+        RETENTION_DRY_RUN: 'true',
+        KEEP_DAILY: '14',
+        KEEP_WEEKLY: '8',
+        KEEP_MONTHLY: '12',
+        BACKUP_OFFICE_ID: '',
+        BACKUP_ENV: '',
+        BACKUP_SET_NAME: '',
+        BACKUP_SET_ID: '',
+        BACKUP_HOST_ID: '',
+      };
+      for (const [k, v] of Object.entries(extraEnv)) {
+        if (v === undefined) delete envObj[k];
+        else envObj[k] = v;
+      }
+      return spawnSync(
         'docker',
         [
           'compose',
@@ -4017,34 +4049,13 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         ],
         {
           cwd: REPO_ROOT,
-          env: {
-            ...process.env,
-            LAWOFFICE_ENV_FILE: path.resolve(REPO_ROOT, 'ops/env/prod.env.example'),
-            LAWOFFICE_SECRETS_DIR: bSecrets,
-            LAWOFFICE_RUNTIME_IMAGE: 'lawoffice-dummy:test',
-            LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
-            APP_IMAGE: 'lawoffice-dummy:test',
-            WORKER_IMAGE: 'lawoffice-dummy:test',
-            CLAMAV_IMAGE: 'clamav/clamav:test',
-            POSTGRES_IMAGE: 'postgres:16.8-alpine',
-            RESTIC_REPOSITORY: '/local-repo',
-            RESTORE_MODE: 'false',
-            RETENTION_DRY_RUN: 'true',
-            KEEP_DAILY: '14',
-            KEEP_WEEKLY: '8',
-            KEEP_MONTHLY: '12',
-            BACKUP_OFFICE_ID: '',
-            BACKUP_ENV: '',
-            BACKUP_SET_NAME: '',
-            BACKUP_SET_ID: '',
-            BACKUP_HOST_ID: '',
-            ...extraEnv,
-          },
+          env: envObj,
           encoding: 'utf8',
           timeout: 120_000,
           windowsHide: true,
         }
       );
+    };
 
     const listIds = () => {
       const r = runRestic({ repo: bRepo, password: resticPassword, args: ['snapshots', '--json'] });
@@ -4054,11 +4065,31 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
     try {
       const beforeIds = listIds();
+      const restoreTrueEnvFile = path.join(bDir, 'restore-true.env');
+      fs.writeFileSync(restoreTrueEnvFile, 'RESTORE_MODE=true\n', 'utf8');
 
-      // 1. RESTORE_MODE=true exits non-zero and leaves repository untouched (full 64-char IDs)
-      const rmBlocked = runComposePrune({ RESTORE_MODE: 'true' });
-      expect(rmBlocked.status).not.toBe(0);
-      expect(`${rmBlocked.stdout}\n${rmBlocked.stderr}`).toContain('RESTORE_MODE_ACTIVE');
+      // 1a. Conflict: prod.env.example has RESTORE_MODE=false while shell sets RESTORE_MODE=true -> RESTORE_MODE_CONFLICT
+      const rmConflict = runComposePrune({ RESTORE_MODE: 'true' });
+      expect(rmConflict.status).not.toBe(0);
+      expect(`${rmConflict.stdout}\n${rmConflict.stderr}`).toContain('RESTORE_MODE_CONFLICT');
+      expect(listIds()).toEqual(beforeIds);
+
+      // 1b. Active (file=true, shell absent) -> RESTORE_MODE_ACTIVE and repository untouched
+      const rmBlockedFileOnly = runComposePrune({
+        LAWOFFICE_ENV_FILE: restoreTrueEnvFile,
+        RESTORE_MODE: undefined,
+      });
+      expect(rmBlockedFileOnly.status).not.toBe(0);
+      expect(`${rmBlockedFileOnly.stdout}\n${rmBlockedFileOnly.stderr}`).toContain('RESTORE_MODE_ACTIVE');
+      expect(listIds()).toEqual(beforeIds);
+
+      // 1c. Active (file=true, shell=true) -> RESTORE_MODE_ACTIVE and repository untouched
+      const rmBlockedBoth = runComposePrune({
+        LAWOFFICE_ENV_FILE: restoreTrueEnvFile,
+        RESTORE_MODE: 'true',
+      });
+      expect(rmBlockedBoth.status).not.toBe(0);
+      expect(`${rmBlockedBoth.stdout}\n${rmBlockedBoth.stderr}`).toContain('RESTORE_MODE_ACTIVE');
       expect(listIds()).toEqual(beforeIds);
 
       // 2. Default identity dry-run parity vs runRetentionPolicy.
@@ -4430,4 +4461,1246 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       else process.env.RESTORE_MODE = prevRestoreMode;
     }
   }, 240_000);
+
+  it('T19 R3-01: unifies RESTORE_MODE across merged Compose, guarded maintenance containers, entrypoint.sh, and Node CLIs', async () => {
+    const r3Dir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t19-r3-01-${process.pid}-${Date.now()}-`));
+    createdTempDirs.push(r3Dir);
+    const r3Repo = path.join(r3Dir, 'repo');
+    const r3Secrets = path.join(r3Dir, 'secrets');
+    const r3Stage = path.join(r3Dir, 'stage');
+    const r3Storage = path.join(r3Dir, 'storage');
+    const canaryBin = path.join(r3Dir, 'canary-bin');
+    const canaryHits = path.join(r3Dir, 'canary-hits');
+    const envDir = path.join(r3Dir, 'envs');
+    fs.mkdirSync(r3Secrets, { recursive: true });
+    fs.mkdirSync(r3Stage, { recursive: true });
+    fs.mkdirSync(r3Storage, { recursive: true });
+    fs.mkdirSync(canaryBin, { recursive: true });
+    fs.mkdirSync(canaryHits, { recursive: true });
+    fs.mkdirSync(envDir, { recursive: true });
+
+    fs.writeFileSync(path.join(r3Secrets, 'restic_password.txt'), `${resticPassword}\n`, 'utf8');
+    fs.writeFileSync(path.join(r3Secrets, 'postgres_password.txt'), 'synthetic-dummy-pg-pw\n', 'utf8');
+
+    // Initialize disposable restic repo with 1 synthetic snapshot for ordinary non-restore dry-run
+    ensureLocalResticRepoInitialized({ repo: r3Repo, password: resticPassword });
+    const payloadDir = path.join(r3Dir, 'payload');
+    fs.mkdirSync(payloadDir, { recursive: true });
+    fs.writeFileSync(path.join(payloadDir, 'ok.txt'), 'r3-01-synthetic', 'utf8');
+    const seedSnap = runRestic({
+      repo: r3Repo,
+      password: resticPassword,
+      mounts: [{ hostPath: payloadDir, containerPath: '/src', mode: 'ro' }],
+      args: ['backup', '/src', '--host', 'lawoffice-default-prod', '--tag', 'backup-set:lawoffice-default:prod:primary'],
+      hostArgs: ['backup', payloadDir, '--host', 'lawoffice-default-prod', '--tag', 'backup-set:lawoffice-default:prod:primary'],
+    });
+    expect(seedSnap.status, seedSnap.stderr).toBe(0);
+
+    // Canary executables: if ANY blocked/conflicting guard ever lets pg_dump or restic run, they write a hit marker!
+    for (const binName of ['pg_dump', 'restic']) {
+      const binPath = path.join(canaryBin, binName);
+      fs.writeFileSync(
+        binPath,
+        `#!/bin/sh\nprintf '%s\\n' "${binName}" > "/canary-hits/${binName}.hit"\nexit 97\n`,
+        { encoding: 'utf8', mode: 0o755 }
+      );
+    }
+
+    const writeEnvFile = (name: string, content: string): string => {
+      const p = path.join(envDir, name);
+      fs.writeFileSync(p, content, 'utf8');
+      return p;
+    };
+    const fTrue = writeEnvFile('true.env', 'RESTORE_MODE=true\n');
+    const fFalse = writeEnvFile('false.env', 'RESTORE_MODE=false\n');
+    const fAbsent = writeEnvFile('absent.env', 'SYNTHETIC_KEY=value\n');
+    const fBomTrue = writeEnvFile('bom-true.env', '\uFEFFRESTORE_MODE=true\n');
+    const fDup = writeEnvFile('dup.env', 'RESTORE_MODE=true\nRESTORE_MODE=false\n');
+    const fMalformed = writeEnvFile('malformed.env', 'RESTORE_MODE=maybe\n');
+    const fDir = path.join(envDir, 'dir-as-env');
+    fs.mkdirSync(fDir);
+
+    const linuxUserLine =
+      process.platform === 'linux' &&
+      typeof process.getuid === 'function' &&
+      typeof process.getgid === 'function'
+        ? [`    user: "${process.getuid()}:${process.getgid()}"`]
+        : [];
+
+    const normCanaryBin = canaryBin.replace(/\\/g, '/');
+    const normCanaryHits = canaryHits.replace(/\\/g, '/');
+    const normRepo = r3Repo.replace(/\\/g, '/');
+    const normSec = r3Secrets.replace(/\\/g, '/');
+    const canaryOverride = path.join(r3Dir, 'canary-override.yml');
+    const realOverride = path.join(r3Dir, 'real-override.yml');
+    fs.writeFileSync(
+      canaryOverride,
+      [
+        'services:',
+        '  pg-tools:',
+        ...linuxUserLine,
+        '    environment:',
+        '      PATH: /canary-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        '    volumes:',
+        `      - "${normCanaryBin}:/canary-bin:ro"`,
+        `      - "${normCanaryHits}:/canary-hits:rw"`,
+        '  restic-backup:',
+        ...linuxUserLine,
+        '    environment:',
+        '      PATH: /canary-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        '      RESTIC_REPOSITORY: /local-repo',
+        '    volumes:',
+        `      - "${normCanaryBin}:/canary-bin:ro"`,
+        `      - "${normCanaryHits}:/canary-hits:rw"`,
+        `      - "${normRepo}:/local-repo"`,
+        '  restic-prune:',
+        ...linuxUserLine,
+        '    environment:',
+        '      PATH: /canary-bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        '      RESTIC_REPOSITORY: /local-repo',
+        '    volumes:',
+        `      - "${normCanaryBin}:/canary-bin:ro"`,
+        `      - "${normCanaryHits}:/canary-hits:rw"`,
+        `      - "${normRepo}:/local-repo"`,
+        'secrets:',
+        '  postgres_password:',
+        `    file: "${normSec}/postgres_password.txt"`,
+        '  restic_password:',
+        `    file: "${normSec}/restic_password.txt"`,
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+    fs.writeFileSync(
+      realOverride,
+      [
+        'services:',
+        '  restic-prune:',
+        ...linuxUserLine,
+        '    environment:',
+        '      RESTIC_REPOSITORY: /local-repo',
+        '    volumes:',
+        `      - "${normRepo}:/local-repo"`,
+        'secrets:',
+        '  restic_password:',
+        `    file: "${normSec}/restic_password.txt"`,
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const composeProject = `t19-r301-${process.pid}-${Date.now()}`;
+    const baseComposeEnv = (envFile: string, shellRestore: string | undefined, extra: Record<string, string | undefined> = {}) => {
+      const e: NodeJS.ProcessEnv = {
+        ...process.env,
+        LAWOFFICE_ENV_FILE: envFile,
+        LAWOFFICE_SECRETS_DIR: r3Secrets,
+        BACKUP_STAGE_DIR: r3Stage,
+        DOCUMENTS_STORAGE_DIR: r3Storage,
+        LAWOFFICE_RUNTIME_IMAGE: 'lawoffice-dummy:test',
+        LAWOFFICE_MIGRATOR_IMAGE: 'lawoffice-dummy:test',
+        APP_IMAGE: 'lawoffice-dummy:test',
+        WORKER_IMAGE: 'lawoffice-dummy:test',
+        CLAMAV_IMAGE: 'clamav/clamav:test',
+        POSTGRES_IMAGE: 'postgres:16.8-alpine',
+        RESTIC_REPOSITORY: '/local-repo',
+        RETENTION_DRY_RUN: 'true',
+      };
+      if (shellRestore === undefined) delete e.RESTORE_MODE;
+      else e.RESTORE_MODE = shellRestore;
+      for (const [k, v] of Object.entries(extra)) {
+        if (v === undefined) delete e[k];
+        else e[k] = v;
+      }
+      return e;
+    };
+
+    const matrixResults: Array<{ caseName: string; service: string; exitCode: number | null; code: string }> = [];
+
+    try {
+      // 1. Merged Compose config across all 7 matrix rows (dummy images; never prints full env values)
+      const configRows: Array<[string, string, string | undefined, string]> = [
+        ['file=true,shell=absent', fTrue, undefined, '__UNSET__'],
+        ['file=false,shell=true', fFalse, 'true', 'true'],
+        ['file=true,shell=false', fTrue, 'false', 'false'],
+        ['file=true,shell=true', fTrue, 'true', 'true'],
+        ['file=false,shell=absent', fFalse, undefined, '__UNSET__'],
+        ['file=false,shell=false', fFalse, 'false', 'false'],
+        ['file=absent,shell=true', fAbsent, 'true', 'true'],
+      ];
+      for (const [rowName, envFile, shellVal, expectedShellFwd] of configRows) {
+        const cfgRes = spawnSync(
+          'docker',
+          [
+            'compose', '-p', composeProject,
+            '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+            '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+            '--profile', 'backup', '--profile', 'backup-prune',
+            'config', '--format', 'json',
+          ],
+          { cwd: REPO_ROOT, env: baseComposeEnv(envFile, shellVal), encoding: 'utf8', timeout: 60_000, windowsHide: true }
+        );
+        expect(cfgRes.status, `compose config failed for ${rowName}: ${cfgRes.stderr}`).toBe(0);
+        const cfg = JSON.parse(cfgRes.stdout) as {
+          services: Record<string, { environment?: Record<string, string>; volumes?: Array<{ target: string; read_only?: boolean }> }>;
+        };
+        for (const svc of ['app', 'worker', 'pg-tools', 'restic-backup', 'restic-prune']) {
+          const svcEnv = cfg.services[svc]?.environment ?? {};
+          expect(svcEnv.LAWOFFICE_SHELL_RESTORE_MODE, `${rowName} ${svc}`).toBe(expectedShellFwd);
+          expect(svcEnv.LAWOFFICE_RESTORE_MODE_FILE, `${rowName} ${svc}`).toBe('/run/lawoffice/restore-mode.env');
+          const rmVol = (cfg.services[svc]?.volumes ?? []).find((v) => v.target === '/run/lawoffice/restore-mode.env');
+          expect(rmVol?.read_only, `${rowName} ${svc} mount ro`).toBe(true);
+          if (svc === 'pg-tools' || svc === 'restic-backup' || svc === 'restic-prune') {
+            expect(svcEnv.SYNTHETIC_KEY, `${rowName} ${svc} must not copy env_file`).toBeUndefined();
+            expect(svcEnv.BETTER_AUTH_SECRET, `${rowName} ${svc} must not leak app secret`).toBeUndefined();
+            expect(svcEnv.PARTY_IDENTITY_ENCRYPTION_KEY, `${rowName} ${svc} must not leak enc key`).toBeUndefined();
+          }
+        }
+      }
+
+      // 2. Real guarded entry points for ALL 3 maintenance services with canary binaries (ZERO invocations!)
+      const blockedCases: Array<[string, string, string | undefined, string]> = [
+        ['file=true,shell=absent', fTrue, undefined, 'RESTORE_MODE_ACTIVE'],
+        ['file=false,shell=true', fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
+        ['file=true,shell=false', fTrue, 'false', 'RESTORE_MODE_CONFLICT'],
+        ['file=true,shell=true', fTrue, 'true', 'RESTORE_MODE_ACTIVE'],
+        ['file=absent,shell=true', fAbsent, 'true', 'RESTORE_MODE_ACTIVE'],
+        ['bom-file=true,shell=absent', fBomTrue, undefined, 'RESTORE_MODE_ACTIVE'],
+        ['dup-entries', fDup, undefined, 'CONTRADICTORY_RESTORE_MODE'],
+        ['malformed-file', fMalformed, undefined, 'INVALID_RESTORE_MODE'],
+        ['dir-as-env-file', fDir, undefined, 'UNREADABLE_RESTORE_MODE_FILE'],
+      ];
+      for (const svc of ['pg-tools', 'restic-backup', 'restic-prune'] as const) {
+        const profile = svc === 'restic-prune' ? 'backup-prune' : 'backup';
+        for (const [caseName, envFile, shellVal, expectedCode] of blockedCases) {
+          for (const f of fs.readdirSync(canaryHits)) fs.unlinkSync(path.join(canaryHits, f));
+          const r = spawnSync(
+            'docker',
+            [
+              'compose', '-p', composeProject,
+              '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+              '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+              '-f', canaryOverride,
+              '--profile', profile,
+              'run', '--rm', '--no-deps', svc,
+            ],
+            { cwd: REPO_ROOT, env: baseComposeEnv(envFile, shellVal), encoding: 'utf8', timeout: 60_000, windowsHide: true }
+          );
+          expect(r.status, `${svc} ${caseName} must exit non-zero`).not.toBe(0);
+          expect(`${r.stdout}\n${r.stderr}`, `${svc} ${caseName}`).toContain(expectedCode);
+          expect(fs.readdirSync(canaryHits), `${svc} ${caseName} canary must not execute`).toEqual([]);
+          matrixResults.push({ caseName, service: svc, exitCode: r.status, code: expectedCode });
+        }
+      }
+
+      // 3. Ordinary non-restore runs on real restic-prune against disposable repo
+      for (const [caseName, shellVal] of [
+        ['file=false,shell=absent', undefined],
+        ['file=false,shell=false', 'false'],
+      ] as const) {
+        const okRes = spawnSync(
+          'docker',
+          [
+            'compose', '-p', composeProject,
+            '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+            '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+            '-f', realOverride,
+            '--profile', 'backup-prune',
+            'run', '--rm', '--no-deps', 'restic-prune',
+          ],
+          { cwd: REPO_ROOT, env: baseComposeEnv(fFalse, shellVal), encoding: 'utf8', timeout: 60_000, windowsHide: true }
+        );
+        expect(okRes.status, `normal restic-prune ${caseName}: ${okRes.stderr}`).toBe(0);
+        matrixResults.push({ caseName, service: 'restic-prune', exitCode: 0, code: 'OK_DRY_RUN' });
+      }
+
+      // 4. ops/docker/entrypoint.sh for app and worker roles (Alpine container, zero secrets mounted)
+      const entrypointPath = path.resolve(REPO_ROOT, 'ops/docker/entrypoint.sh').replace(/\\/g, '/');
+      for (const role of ['app', 'worker'] as const) {
+        for (const [caseName, envFile, shellVal, expectedMsg] of [
+          ['file=false,shell=true', fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
+          ['file=true,shell=false', fTrue, 'false', 'RESTORE_MODE_CONFLICT'],
+          ['dup-entries', fDup, '__UNSET__', 'CONTRADICTORY_RESTORE_MODE'],
+          ['malformed-file', fMalformed, '__UNSET__', 'INVALID_RESTORE_MODE'],
+          ['dir-as-env-file', fDir, '__UNSET__', 'UNREADABLE_RESTORE_MODE_FILE'],
+          // Valid cases reach require_secret AFTER resolve_restore_mode() passes
+          ['file=true,shell=absent', fTrue, '__UNSET__', "Required secret 'database_url' is missing"],
+          ['bom-file=true,shell=absent', fBomTrue, '__UNSET__', "Required secret 'database_url' is missing"],
+        ] as const) {
+          const er = spawnSync(
+            'docker',
+            [
+              'run', '--rm',
+              '-v', `${entrypointPath}:/entrypoint.sh:ro`,
+              '-v', `${envFile.replace(/\\/g, '/')}:/run/lawoffice/restore-mode.env:ro`,
+              '-e', `LAWOFFICE_SERVICE_ROLE=${role}`,
+              '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
+              '-e', `LAWOFFICE_SHELL_RESTORE_MODE=${shellVal}`,
+              'alpine:latest',
+              'sh', '/entrypoint.sh',
+            ],
+            { encoding: 'utf8', timeout: 60_000, windowsHide: true }
+          );
+          expect(er.status, `entrypoint ${role} ${caseName}`).not.toBe(0);
+          expect(`${er.stdout}\n${er.stderr}`, `entrypoint ${role} ${caseName}`).toContain(expectedMsg);
+        }
+      }
+
+      // 5. Real Node CLI subprocesses (run-backup.mjs, run-retention.mjs, run-restore.mjs)
+      for (const [scriptRel, extraArgs, envFile, shellVal, expectedMsg] of [
+        ['ops/scripts/run-backup.mjs', [], fTrue, undefined, 'RESTORE_MODE_ACTIVE'],
+        ['ops/scripts/run-backup.mjs', [], fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
+        ['ops/scripts/run-retention.mjs', ['--dry-run=true'], fTrue, undefined, 'RESTORE_MODE_ACTIVE'],
+        ['ops/scripts/run-retention.mjs', ['--dry-run=true'], fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
+        ['ops/scripts/run-restore.mjs', [], fFalse, undefined, 'RESTORE_MODE_REQUIRED'],
+        ['ops/scripts/run-restore.mjs', [], fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
+      ] as const) {
+        const childEnv: NodeJS.ProcessEnv = { ...process.env, LAWOFFICE_RESTORE_MODE_FILE: envFile };
+        delete childEnv.RESTORE_MODE;
+        delete childEnv.LAWOFFICE_SHELL_RESTORE_MODE;
+        if (shellVal !== undefined) childEnv.LAWOFFICE_SHELL_RESTORE_MODE = shellVal;
+        const nr = spawnSync(process.execPath, [path.resolve(REPO_ROOT, scriptRel), ...extraArgs], {
+          cwd: REPO_ROOT,
+          env: childEnv,
+          encoding: 'utf8',
+          timeout: 30_000,
+          windowsHide: true,
+        });
+        expect(nr.status, `CLI ${scriptRel}`).not.toBe(0);
+        expect(`${nr.stdout}\n${nr.stderr}`, `CLI ${scriptRel}`).toContain(expectedMsg);
+      }
+
+      console.info(
+        'R3_01_RESTORE_MODE_MATRIX_PROOF',
+        JSON.stringify({
+          configRowsVerified: configRows.length,
+          maintenanceChecksPassed: matrixResults.length,
+          canaryHitsObserved: 0,
+          appWorkerEntrypointsVerified: true,
+          nodeCliSubprocessesVerified: 6,
+          normalNonRestorePruneDryRunPassed: true,
+        })
+      );
+    } finally {
+      spawnSync(
+        'docker',
+        [
+          'compose', '-p', composeProject,
+          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+          '-f', canaryOverride,
+          '--profile', 'backup', '--profile', 'backup-prune',
+          'down', '--remove-orphans',
+        ],
+        { cwd: REPO_ROOT, env: baseComposeEnv(fFalse, 'false'), encoding: 'utf8', timeout: 60_000, windowsHide: true }
+      );
+    }
+  }, 240_000);
+
+  it('T19 R3-02: real uninstrumented run-retention.mjs dry-run flags never prune and live scoped prune removes exact planned IDs', async () => {
+    const r2Dir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t19-r3-02-${process.pid}-${Date.now()}-`));
+    createdTempDirs.push(r2Dir);
+    const r2Repo = path.join(r2Dir, 'repo');
+    const r2Data = path.join(r2Dir, 'data');
+    fs.mkdirSync(r2Data, { recursive: true });
+    fs.writeFileSync(path.join(r2Data, 'payload.txt'), 'r3-02-retention-synthetic', 'utf8');
+    ensureLocalResticRepoInitialized({ repo: r2Repo, password: resticPassword });
+
+    const defHost = 'lawoffice-default-prod';
+    const defTag = 'backup-set:lawoffice-default:prod:primary';
+    const createSnap = (timeIso: string, hostname: string, tags: string[]): string => {
+      const resticTime = timeIso.replace('T', ' ').replace(/\.\d+Z$/, '').replace(/Z$/, '');
+      const baseArgs = ['backup', '--host', hostname, '--time', resticTime, ...tags.flatMap((t) => ['--tag', t]), '--json'];
+      const r = runRestic({
+        repo: r2Repo,
+        password: resticPassword,
+        mounts: [{ hostPath: r2Data, containerPath: '/src', mode: 'ro' }],
+        args: [...baseArgs, '/src'],
+        hostArgs: [...baseArgs, r2Data],
+      });
+      expect(r.status, r.stderr).toBe(0);
+      const summary = r.stdout
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as { message_type?: string; snapshot_id?: string })
+        .find((m) => m.message_type === 'summary');
+      expect(summary?.snapshot_id).toMatch(/^[0-9a-f]{64}$/);
+      return summary!.snapshot_id!;
+    };
+
+    // 20 daily snapshots in default scope -> default 14d/8w/12m policy plans removals
+    const scopedSnaps: ExpectedRetentionInput[] = [];
+    for (let d = 0; d < 20; d += 1) {
+      const timeIso = new Date(Date.UTC(2026, 11, 20 - d, 12, 0, 0)).toISOString();
+      scopedSnaps.push({ id: createSnap(timeIso, defHost, [defTag]), time: timeIso });
+    }
+    const unrelatedId = createSnap('2024-01-05T12:00:00.000Z', 'other-host', ['backup-set:other:prod:primary']);
+    const unclassifiedId = createSnap('2024-01-06T12:00:00.000Z', defHost, ['legacy-manual']);
+    const legacyDoubleId = createSnap('2024-01-07T12:00:00.000Z', 'lawoffice-lawoffice-default-prod', [defTag]);
+
+    const listAllIds = () => {
+      const r = runRestic({ repo: r2Repo, password: resticPassword, args: ['snapshots', '--json'] });
+      expect(r.status).toBe(0);
+      return (JSON.parse(r.stdout) as Array<{ id: string }>).map((s) => s.id).sort();
+    };
+    const beforeIds = listAllIds();
+
+    const makeCliEnv = (extra: Record<string, string | undefined> = {}) => {
+      const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        RESTIC_REPOSITORY: r2Repo,
+        RESTIC_PASSWORD: resticPassword,
+      };
+      delete env.RESTORE_MODE;
+      delete env.LAWOFFICE_SHELL_RESTORE_MODE;
+      delete env.LAWOFFICE_RESTORE_MODE_FILE;
+      delete env.RETENTION_DRY_RUN;
+      for (const [k, v] of Object.entries(extra)) {
+        if (v === undefined) delete env[k];
+        else env[k] = v;
+      }
+      return env;
+    };
+
+    const runCli = (args: string[], extraEnv: Record<string, string | undefined> = {}) =>
+      spawnSync(process.execPath, [path.resolve(REPO_ROOT, 'ops/scripts/run-retention.mjs'), ...args], {
+        cwd: REPO_ROOT,
+        env: makeCliEnv(extraEnv),
+        encoding: 'utf8',
+        timeout: 60_000,
+        windowsHide: true,
+      });
+
+    // Run real uninstrumented subprocesses for every dry-run syntax + npm script forwarding
+    const dryForms: Array<{ label: string; args: string[]; env: Record<string, string> }> = [
+      { label: 'bare', args: ['--dry-run'], env: {} },
+      { label: 'eq-true', args: ['--dry-run=true'], env: {} },
+      { label: 'space-true', args: ['--dry-run', 'true'], env: {} },
+      { label: 'env-only-true', args: [], env: { RETENTION_DRY_RUN: 'true' } },
+    ];
+    let expectedPlannedRemoveIds: string[] = [];
+    for (const df of dryForms) {
+      const res = runCli(df.args, df.env);
+      expect(res.status, `${df.label}: ${res.stderr}`).toBe(0);
+      const out = JSON.parse(res.stdout) as { dryRun: boolean; plannedRemoveIds: string[]; removedSnapshotIds: string[] };
+      expect(out.dryRun, df.label).toBe(true);
+      expect(out.plannedRemoveIds.length, df.label).toBeGreaterThan(0);
+      expect(out.removedSnapshotIds, df.label).toEqual([]);
+      expect(listAllIds(), `${df.label} must not delete snapshots`).toEqual(beforeIds);
+      if (expectedPlannedRemoveIds.length === 0) expectedPlannedRemoveIds = out.plannedRemoveIds;
+      else expect(out.plannedRemoveIds).toEqual(expectedPlannedRemoveIds);
+    }
+
+    // Real uninstrumented npm forwarding
+    const npmCliJs = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    const npmRes = fs.existsSync(npmCliJs)
+      ? spawnSync(process.execPath, [npmCliJs, 'run', 'ops:backup:retention', '--silent', '--', '--dry-run=true'], {
+          cwd: REPO_ROOT,
+          env: makeCliEnv(),
+          encoding: 'utf8',
+          timeout: 60_000,
+          windowsHide: true,
+        })
+      : spawnSync('npm', ['run', 'ops:backup:retention', '--silent', '--', '--dry-run=true'], {
+          cwd: REPO_ROOT,
+          env: makeCliEnv(),
+          encoding: 'utf8',
+          timeout: 60_000,
+          shell: process.platform === 'win32',
+          windowsHide: true,
+        });
+    expect(npmRes.status, `npm forwarding failed: ${npmRes.stderr}`).toBe(0);
+    const npmOut = JSON.parse(npmRes.stdout) as { dryRun: boolean; plannedRemoveIds: string[] };
+    expect(npmOut.dryRun).toBe(true);
+    expect(npmOut.plannedRemoveIds).toEqual(expectedPlannedRemoveIds);
+    expect(listAllIds()).toEqual(beforeIds);
+
+    // Separately intentional live prune on THIS disposable test repo
+    const liveRes = runCli(['--dry-run=false']);
+    expect(liveRes.status, liveRes.stderr).toBe(0);
+    const liveOut = JSON.parse(liveRes.stdout) as {
+      dryRun: boolean;
+      removedSnapshotIds: string[];
+      checkAfterPruneOk: boolean;
+    };
+    expect(liveOut.dryRun).toBe(false);
+    expect(liveOut.checkAfterPruneOk).toBe(true);
+    expect(liveOut.removedSnapshotIds).toEqual(expectedPlannedRemoveIds);
+    const afterIds = listAllIds();
+    expect(afterIds).toEqual(beforeIds.filter((id) => !expectedPlannedRemoveIds.includes(id)).sort());
+    expect(afterIds).toContain(unrelatedId);
+    expect(afterIds).toContain(unclassifiedId);
+    expect(afterIds).toContain(legacyDoubleId);
+
+    // No-removal follow-up dry-run & live run
+    const noOpRes = runCli(['--dry-run=true']);
+    expect(noOpRes.status, noOpRes.stderr).toBe(0);
+    const noOpOut = JSON.parse(noOpRes.stdout) as { plannedRemoveIds: string[]; removedSnapshotIds: string[] };
+    expect(noOpOut.plannedRemoveIds).toEqual([]);
+    expect(noOpOut.removedSnapshotIds).toEqual([]);
+
+    const checkRes = runRestic({ repo: r2Repo, password: resticPassword, args: ['check', '--read-data'] });
+    expect(checkRes.status).toBe(0);
+
+    console.info(
+      'R3_02_RETENTION_DRY_RUN_PROOF',
+      JSON.stringify({
+        dryRunFormsVerified: dryForms.length + 1,
+        beforeCount: beforeIds.length,
+        plannedRemoveCount: expectedPlannedRemoveIds.length,
+        actualRemovedCount: liveOut.removedSnapshotIds.length,
+        afterCount: afterIds.length,
+        unrelatedPreserved: true,
+        unclassifiedPreserved: true,
+        legacyDoublePrefixPreserved: true,
+        checkReadDataOk: true,
+      })
+    );
+  }, 180_000);
+
+  it('T19 R3-03: authentic c6a7495 52-migration backup restores via archival inspection, blocks unverified cert, and handles every failure mode cleanly', async () => {
+    const suffix = `${process.pid}_${Date.now()}`;
+    const r3Dir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t19-r3-03-${suffix}-`));
+    createdTempDirs.push(r3Dir);
+
+    const legacyProducer = materializeLegacyC6a7495Producer({ repoRoot: REPO_ROOT });
+    const src52Name = `lawoffice_t19_r3_src52_${suffix}`;
+    const dstANa = `lawoffice_t19_r3_dsta_${suffix}`;
+    const dstACliName = `lawoffice_t19_r3_dstacli_${suffix}`;
+    const dstBName = `lawoffice_t19_r3_dstb_${suffix}`;
+    const dstNoWaiverName = `lawoffice_t19_r3_nw_${suffix}`;
+    const dstNoKeyName = `lawoffice_t19_r3_nk_${suffix}`;
+    const dstCorruptName = `lawoffice_t19_r3_cr_${suffix}`;
+    const dst51Name = `lawoffice_t19_r3_51_${suffix}`;
+    const dstModernName = `lawoffice_t19_r3_mod_${suffix}`;
+    const dstHookName = `lawoffice_t19_r3_hk_${suffix}`;
+    const dstCert52Name = `lawoffice_t19_r3_c52_${suffix}`;
+    const allDbs = [src52Name, dstANa, dstACliName, dstBName, dstNoWaiverName, dstNoKeyName, dstCorruptName, dst51Name, dstModernName, dstHookName, dstCert52Name];
+    for (const db of allDbs) createdExtraDbNames.push(db);
+
+    const kOldId = 'k-r3-old';
+    const kCurId = 'k-r3-cur';
+    const kOldHex = crypto.randomBytes(32).toString('hex');
+    const kCurHex = crypto.randomBytes(32).toString('hex');
+    const r3ResticPw = `t19-r3-restic-${crypto.randomBytes(10).toString('hex')}`;
+    const r3EscrowPw = `t19-r3-escrow-${crypto.randomBytes(10).toString('hex')}`;
+    const r3Repo = path.join(r3Dir, 'repo');
+    const r3SrcStorage = path.join(r3Dir, 'src-storage');
+    const r3SrcReady = path.join(r3SrcStorage, 'ready');
+    const r3Marker = path.join(r3Dir, 'ops', 'backup-status.json');
+    const r3EscrowFull = path.join(r3Dir, 'escrow-full.json');
+    const r3EscrowNoOld = path.join(r3Dir, 'escrow-missing-old.json');
+    fs.mkdirSync(r3SrcReady, { recursive: true });
+    fs.mkdirSync(path.dirname(r3Marker), { recursive: true });
+    ensureLocalResticRepoInitialized({ repo: r3Repo, password: r3ResticPw });
+
+    let src52Prisma: PrismaClient | null = null;
+    const prevRestoreMode = process.env.RESTORE_MODE;
+    const prevShellRestoreMode = process.env.LAWOFFICE_SHELL_RESTORE_MODE;
+    const prevRestoreFile = process.env.LAWOFFICE_RESTORE_MODE_FILE;
+
+    const countPublicTables = async (dbUrl: string): Promise<number> => {
+      const c = new Client({ connectionString: dbUrl });
+      await c.connect();
+      try {
+        const res = await c.query(
+          `SELECT COUNT(*)::int AS cnt FROM pg_tables WHERE schemaname = 'public'`
+        );
+        return Number(res.rows[0]?.cnt ?? 0);
+      } finally {
+        await c.end().catch(() => {});
+      }
+    };
+
+    try {
+      const src52Url = await createEmptySiblingDb(baseTestDbUrl, src52Name);
+      const dstAUrl = await createEmptySiblingDb(baseTestDbUrl, dstANa);
+      const dstACliUrl = await createEmptySiblingDb(baseTestDbUrl, dstACliName);
+      const dstBUrl = await createEmptySiblingDb(baseTestDbUrl, dstBName);
+      const dstNoWaiverUrl = await createEmptySiblingDb(baseTestDbUrl, dstNoWaiverName);
+      const dstNoKeyUrl = await createEmptySiblingDb(baseTestDbUrl, dstNoKeyName);
+      const dstCorruptUrl = await createEmptySiblingDb(baseTestDbUrl, dstCorruptName);
+      const dst51Url = await createEmptySiblingDb(baseTestDbUrl, dst51Name);
+      const dstModernUrl = await createEmptySiblingDb(baseTestDbUrl, dstModernName);
+      const dstHookUrl = await createEmptySiblingDb(baseTestDbUrl, dstHookName);
+      const dstCert52Url = await createEmptySiblingDb(baseTestDbUrl, dstCert52Name);
+
+      // Deploy ONLY the 52 historical c6a7495 migrations (never HEAD's 53rd migration!)
+      const mig52Res = spawnSync(process.execPath, [PRISMA_CLI, 'migrate', 'deploy'], {
+        cwd: legacyProducer.rootDir,
+        env: { ...process.env, DATABASE_URL: src52Url, NODE_ENV: 'test' },
+        encoding: 'utf8',
+        timeout: 120_000,
+        windowsHide: true,
+      });
+      expect(mig52Res.status, `52-mig deploy failed: ${mig52Res.stderr}`).toBe(0);
+
+      // Prove source DB is genuinely 52 migrations and lacks restore_drill_stage_timing
+      const srcCheck = new Client({ connectionString: src52Url });
+      await srcCheck.connect();
+      try {
+        const mRes = await srcCheck.query(
+          `SELECT "migration_name" FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL AND "rolled_back_at" IS NULL ORDER BY "migration_name" ASC`
+        );
+        expect(mRes.rowCount).toBe(LEGACY_C6A7495_MIGRATION_COUNT);
+        expect(mRes.rows[mRes.rows.length - 1]?.migration_name).toBe(LEGACY_C6A7495_LATEST_MIGRATION);
+        const incRes = await srcCheck.query(
+          `SELECT COUNT(*)::int AS cnt FROM "_prisma_migrations" WHERE "finished_at" IS NULL AND "rolled_back_at" IS NULL`
+        );
+        expect(incRes.rows[0]?.cnt).toBe(0);
+        const tblRes = await srcCheck.query(`SELECT to_regclass('public.restore_drill_stage_timing') AS t`);
+        expect(tblRes.rows[0]?.t).toBeNull();
+      } finally {
+        await srcCheck.end().catch(() => {});
+      }
+
+      // Seed synthetic data on the 52-migration source DB
+      src52Prisma = makePrisma(src52Url);
+      const uId = crypto.randomUUID();
+      const p1Id = crypto.randomUUID();
+      const p2Id = crypto.randomUUID();
+      const pPreSentinelId = crypto.randomUUID();
+      const pPostSentinelId = crypto.randomUUID();
+      const mId = crypto.randomUUID();
+      const mpLocalId = crypto.randomUUID();
+      const cId = crypto.randomUUID();
+      const prId = crypto.randomUUID();
+      const hId = crypto.randomUUID();
+      const dId = crypto.randomUUID();
+      const v1Id = crypto.randomUUID();
+      const v2Id = crypto.randomUUID();
+      const jId = crypto.randomUUID();
+      const remId = crypto.randomUUID();
+      const sessId = crypto.randomUUID();
+
+      await src52Prisma.user.create({
+        data: {
+          id: uId,
+          name: 'محامي تجربة R3-03',
+          email: `owner.r303.${suffix}@synthetic.local`,
+          emailVerified: true,
+          role: 'OWNER',
+          twoFactorEnabled: false,
+          credentialVersion: 1,
+        },
+      });
+      await src52Prisma.party.createMany({
+        data: [
+          { id: p1Id, kind: 'PERSON', name: 'موكل أول R3', nameNormalized: 'موكل اول r3', createdById: uId, updatedById: uId },
+          { id: p2Id, kind: 'PERSON', name: 'موكل ثان R3', nameNormalized: 'موكل ثان r3', createdById: uId, updatedById: uId },
+          { id: pPreSentinelId, kind: 'PERSON', name: 'PRE_SNAPSHOT_SENTINEL_R303', nameNormalized: 'pre_snapshot_sentinel_r303', createdById: uId, updatedById: uId },
+        ],
+      });
+      const ptOld = '28701010101011';
+      const ptCur = '29602020202022';
+      const encOld = encryptPartyIdentity({ plaintext: ptOld, partyId: p1Id, identificationType: 'NATIONAL_ID', keyId: kOldId, overrideKey: kOldHex });
+      const encCur = encryptPartyIdentity({ plaintext: ptCur, partyId: p2Id, identificationType: 'NATIONAL_ID', keyId: kCurId, overrideKey: kCurHex });
+      await src52Prisma.partyIdentity.createMany({
+        data: [
+          { id: crypto.randomUUID(), partyId: p1Id, identificationType: 'NATIONAL_ID', ciphertext: encOld.ciphertext, iv: encOld.iv, authTag: encOld.authTag, keyId: encOld.keyId, encryptionVersion: encOld.encryptionVersion, lastFour: encOld.lastFour, createdById: uId },
+          { id: crypto.randomUUID(), partyId: p2Id, identificationType: 'NATIONAL_ID', ciphertext: encCur.ciphertext, iv: encCur.iv, authTag: encCur.authTag, keyId: encCur.keyId, encryptionVersion: encCur.encryptionVersion, lastFour: encCur.lastFour, createdById: uId },
+        ],
+      });
+      await src52Prisma.matter.create({
+        data: { id: mId, fileCode: `R303-${suffix.slice(-5)}`, title: 'قضية أرشيفية R3-03', kind: 'LITIGATION', status: 'ACTIVE', createdById: uId, updatedById: uId },
+      });
+      await src52Prisma.matterParty.create({
+        data: { id: mpLocalId, matterId: mId, partyId: p1Id, role: 'CLIENT', billingEnabled: true, isPrimaryContact: true, createdById: uId, updatedById: uId },
+      });
+      await src52Prisma.court.create({
+        data: { id: cId, name: 'محكمة الجيزة الابتدائية', nameNormalized: 'محكمه الجيزه الابتدائيه', createdById: uId, updatedById: uId },
+      });
+      await src52Prisma.proceeding.create({
+        data: { id: prId, matterId: mId, courtId: cId, instance: 'FIRST_INSTANCE', status: 'ACTIVE', createdById: uId, updatedById: uId },
+      });
+      await src52Prisma.hearing.create({
+        data: { id: hId, proceedingId: prId, hearingDate: new Date('2026-11-15T00:00:00.000Z'), status: 'SCHEDULED', createdById: uId, updatedById: uId },
+      });
+
+      const v1Bytes = buildSyntheticPdf('R3-03 Legacy v1', 2048);
+      const v2Bytes = buildGenuineMultipagePdf({ title: 'R3-03 Legacy v2', page1Text: 'Legacy Page 1', page2Text: 'Legacy Page 2' });
+      const v1Sha = sha256Buffer(v1Bytes);
+      const v2Sha = sha256Buffer(v2Bytes);
+      const v1ObjKey = `docs/${dId}/v1.pdf`;
+      const v2ObjKey = `docs/${dId}/v2.pdf`;
+      fs.mkdirSync(path.join(r3SrcReady, 'docs', dId), { recursive: true });
+      fs.writeFileSync(path.join(r3SrcReady, v1ObjKey), v1Bytes);
+      fs.writeFileSync(path.join(r3SrcReady, v2ObjKey), v2Bytes);
+
+      await src52Prisma.document.create({
+        data: { id: dId, matterId: mId, title: 'مذكرة أرشيفية R3-03', titleNormalized: 'مذكره ارشيفيه r3-03', documentType: 'MEMORANDUM', createdById: uId, updatedById: uId },
+      });
+      await src52Prisma.documentVersion.createMany({
+        data: [
+          { id: v1Id, documentId: dId, versionNumber: 1, objectKey: v1ObjKey, originalFilename: 'r3-v1.pdf', declaredMime: 'application/pdf', detectedMime: 'application/pdf', sizeBytes: v1Bytes.length, sha256: v1Sha, uploadStatus: 'READY', scanStatus: 'NOT_SCANNED_POLICY', createdById: uId },
+          { id: v2Id, documentId: dId, versionNumber: 2, objectKey: v2ObjKey, originalFilename: 'r3-v2.pdf', declaredMime: 'application/pdf', detectedMime: 'application/pdf', sizeBytes: v2Bytes.length, sha256: v2Sha, uploadStatus: 'READY', scanStatus: 'NOT_SCANNED_POLICY', createdById: uId },
+        ],
+      });
+      await src52Prisma.document.update({ where: { id: dId }, data: { currentVersionId: v2Id } });
+
+      await src52Prisma.jobRun.create({
+        data: { id: jId, jobType: 'REMINDER_DELIVERY', sourceType: 'Hearing', sourceId: hId, scheduledAt: new Date(Date.now() - 3600_000), availableAt: new Date(Date.now() - 3600_000), status: 'PENDING', deduplicationKey: `r303-${hId}`, payload: { sourceVersion: 1 } },
+      });
+      await src52Prisma.reminderDelivery.create({
+        data: { id: remId, sourceType: 'Hearing', sourceId: hId, ruleKey: 'offset_1', scheduledAt: new Date(Date.now() - 3600_000), recipientUserId: uId, status: 'PENDING', title: 'تذكير أرشيفي', body: 'تجريبي', matterId: mId, jobRunId: jId },
+      });
+      await src52Prisma.session.create({
+        data: { id: sessId, userId: uId, token: `r303-tok-${crypto.randomBytes(8).toString('hex')}`, expiresAt: new Date(Date.now() + 86_400_000) },
+      });
+
+      // Separate encrypted key escrow bundles (full vs missing historical key)
+      writeEscrowBundleFile(
+        r3EscrowFull,
+        encryptKeyEscrowBundle({
+          payload: {
+            betterAuthSecret: crypto.randomBytes(32).toString('hex'),
+            partyIdentityKeys: { [kOldId]: kOldHex, [kCurId]: kCurHex },
+            currentKeyId: kCurId,
+          },
+          passphrase: r3EscrowPw,
+        })
+      );
+      writeEscrowBundleFile(
+        r3EscrowNoOld,
+        encryptKeyEscrowBundle({
+          payload: {
+            betterAuthSecret: crypto.randomBytes(32).toString('hex'),
+            partyIdentityKeys: { [kCurId]: kCurHex },
+            currentKeyId: kCurId,
+          },
+          passphrase: r3EscrowPw,
+        })
+      );
+
+      // Run authentic unchanged c6a7495 run-backup.mjs coordinator with ALL release env vars stripped
+      const backupEnv: NodeJS.ProcessEnv = {
+        ...process.env,
+        DATABASE_URL: src52Url,
+        DOCUMENTS_STORAGE_ROOT: r3SrcStorage,
+        RESTIC_REPOSITORY: r3Repo,
+        RESTIC_PASSWORD: r3ResticPw,
+        BACKUP_STATUS_MARKER_PATH: r3Marker,
+        BACKUP_REPOSITORY_TARGET: 'LOCAL',
+      };
+      for (const k of ['APP_RELEASE_VERSION', 'GIT_REVISION', 'NEXT_BUILD_ID', 'BUILD_ARTIFACT_SHA256', 'RESTORE_MODE', 'OPS_DRILL_REPORT_URL', 'LAWOFFICE_SHELL_RESTORE_MODE', 'LAWOFFICE_RESTORE_MODE_FILE']) {
+        delete backupEnv[k];
+      }
+      const bkpRun = spawnSync(process.execPath, [legacyProducer.runBackupPath], {
+        cwd: legacyProducer.rootDir,
+        env: backupEnv,
+        encoding: 'utf8',
+        timeout: 180_000,
+        windowsHide: true,
+      });
+      expect(bkpRun.status, `c6a7495 backup failed: ${bkpRun.stderr}`).toBe(0);
+      const bkpOut = JSON.parse(bkpRun.stdout) as {
+        ok: boolean;
+        backupId: string;
+        resticSnapshotId: string;
+        dumpSha256: string;
+        manifestSha256: string;
+        schemaMigrationCount: number;
+        latestMigrationName: string;
+        requiredKeyIds: string[];
+      };
+      expect(bkpOut.ok).toBe(true);
+      expect(bkpOut.resticSnapshotId).toMatch(/^[0-9a-f]{64}$/);
+      expect(bkpOut.schemaMigrationCount).toBe(LEGACY_C6A7495_MIGRATION_COUNT);
+      expect(bkpOut.latestMigrationName).toBe(LEGACY_C6A7495_LATEST_MIGRATION);
+      expect([...bkpOut.requiredKeyIds].sort()).toEqual([kCurId, kOldId]);
+
+      const markerBytesBefore = fs.readFileSync(r3Marker);
+      const repoCheck = runRestic({ repo: r3Repo, password: r3ResticPw, args: ['check', '--read-data'] });
+      expect(repoCheck.status).toBe(0);
+
+      // Extract a copy of the authentic c6a7495 snapshot bundle for negative manifest/tamper checks
+      const extractedRoot = path.join(r3Dir, 'extracted');
+      fs.mkdirSync(extractedRoot, { recursive: true });
+      const extRes = runRestic({
+        repo: r3Repo,
+        password: r3ResticPw,
+        mounts: [{ hostPath: extractedRoot, containerPath: '/dst', mode: 'rw' }],
+        args: ['restore', bkpOut.resticSnapshotId, '--target', '/dst'],
+        hostArgs: ['restore', bkpOut.resticSnapshotId, '--target', extractedRoot],
+      });
+      expect(extRes.status, extRes.stderr).toBe(0);
+      const findBundleDir = (dir: string): string => {
+        if (fs.existsSync(path.join(dir, 'manifest.json'))) return dir;
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (e.isDirectory()) {
+            const hit = findBundleDir(path.join(dir, e.name));
+            if (hit) return hit;
+          }
+        }
+        return '';
+      };
+      const baseBundleDir = findBundleDir(extractedRoot);
+      expect(baseBundleDir).toBeTruthy();
+      const baseManifest = JSON.parse(fs.readFileSync(path.join(baseBundleDir, 'manifest.json'), 'utf8')) as Record<string, unknown>;
+      expect(baseManifest.appReleaseVersion ?? null).toBeNull();
+      expect(baseManifest.gitRevision ?? null).toBeNull();
+
+      // Add a post-snapshot sentinel to source DB to prove restore comes strictly from the snapshot
+      await src52Prisma.party.create({
+        data: { id: pPostSentinelId, kind: 'PERSON', name: 'POST_SNAPSHOT_SENTINEL_R303', nameNormalized: 'post_snapshot_sentinel_r303', createdById: uId, updatedById: uId },
+      });
+
+      // Enable RESTORE_MODE=true cleanly for current restore calls
+      delete process.env.LAWOFFICE_SHELL_RESTORE_MODE;
+      delete process.env.LAWOFFICE_RESTORE_MODE_FILE;
+      process.env.RESTORE_MODE = 'true';
+
+      // NEGATIVE 1: No waiver -> MISSING_RELEASE_IDENTITY, target DB & storage stay completely empty
+      const nwStorage = path.join(r3Dir, 'nw-storage');
+      await expect(
+        runCleanRestore({
+          targetDbUrl: dstNoWaiverUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: nwStorage,
+          resticRepo: r3Repo,
+          resticPassword: r3ResticPw,
+          snapshotId: bkpOut.resticSnapshotId,
+          escrowBundlePath: r3EscrowFull,
+          escrowPassphrase: r3EscrowPw,
+          drillId: `drill-r303-nw-${suffix}`,
+        })
+      ).rejects.toThrow(/MISSING_RELEASE_IDENTITY/);
+      expect(await countPublicTables(dstNoWaiverUrl)).toBe(0);
+      expect(fs.existsSync(nwStorage) ? fs.readdirSync(nwStorage) : []).toEqual([]);
+
+      // Also verify CLI without waiver
+      const nwCli = spawnSync(
+        process.execPath,
+        [
+          path.resolve(REPO_ROOT, 'ops/scripts/run-restore.mjs'),
+          '--target-storage-root', nwStorage,
+          '--restic-repo', r3Repo,
+          '--snapshot-id', bkpOut.resticSnapshotId,
+          '--escrow-bundle', r3EscrowFull,
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            RESTORE_MODE: 'true',
+            RESTORE_DATABASE_URL: dstNoWaiverUrl,
+            SOURCE_DATABASE_URL: src52Url,
+            RESTIC_PASSWORD: r3ResticPw,
+            KEY_ESCROW_PASSPHRASE: r3EscrowPw,
+          },
+          encoding: 'utf8',
+          timeout: 60_000,
+          windowsHide: true,
+        }
+      );
+      expect(nwCli.status).not.toBe(0);
+      expect(nwCli.stderr).toContain('MISSING_RELEASE_IDENTITY');
+      expect(await countPublicTables(dstNoWaiverUrl)).toBe(0);
+
+      // POSITIVE 1A: Archival Stage 1 via runCleanRestore on Target A
+      const dstAStorage = path.join(r3Dir, 'dsta-storage');
+      const drillAId = `drill-r303-a-${suffix}`;
+      const resA = (await runCleanRestore({
+        targetDbUrl: dstAUrl,
+        sourceDbUrl: src52Url,
+        targetStorageRoot: dstAStorage,
+        resticRepo: r3Repo,
+        resticPassword: r3ResticPw,
+        snapshotId: bkpOut.resticSnapshotId,
+        escrowBundlePath: r3EscrowFull,
+        escrowPassphrase: r3EscrowPw,
+        drillId: drillAId,
+        allowLegacyMissingReleaseMetadata: true,
+      })) as Record<string, unknown>;
+      expect(resA.ok).toBe(true);
+      expect(resA.status).toBe('STARTED');
+      expect(resA.recoveryMode).toBe('ARCHIVAL_LEGACY_INSPECTION');
+      expect(resA.resticSnapshotId).toBe(bkpOut.resticSnapshotId);
+      expect(resA.originalSchemaMigrationCount).toBe(52);
+      expect(resA.originalLatestMigrationName).toBe(LEGACY_C6A7495_LATEST_MIGRATION);
+      expect(resA.destinationSchemaMigrationCount).toBe(53);
+      expect(resA.destinationLatestMigrationName).toBe(T19_MIG_3);
+      expect(resA.destinationSchemaUpgraded).toBe(true);
+      expect(resA.destinationAppliedMigrations).toEqual([T19_MIG_3]);
+      expect(resA.appReleaseVersion).toBeNull();
+      expect(resA.gitRevision).toBeNull();
+      expect(resA.legacyReleaseMetadataWaived).toBe(true);
+      expect(resA.identitiesVerifiedCount).toBe(2);
+      expect(resA.verifiedKeyIds).toEqual([kCurId, kOldId]);
+      expect(resA.revokedSessionsCount).toBe(1);
+      expect(resA.jobsPendingForReview).toBe(1);
+      expect(resA.remindersPendingForReview).toBe(1);
+
+      // Verify Target A DB contents, sentinels, decryption, PDF hashes, sessions, timing persistence, marker unchanged
+      const dstAClient = new Client({ connectionString: dstAUrl });
+      await dstAClient.connect();
+      try {
+        const rec = await dstAClient.query(`SELECT "status"::text AS status, "restic_snapshot_id" FROM "restore_verification_record" WHERE "drill_id" = $1`, [drillAId]);
+        expect(rec.rows[0]?.status).toBe('STARTED');
+        expect(rec.rows[0]?.restic_snapshot_id).toBe(bkpOut.resticSnapshotId);
+
+        const st = await dstAClient.query(
+          `SELECT "manifest_app_release_version", "manifest_git_revision", "legacy_release_metadata_waived", "script_duration_ms", "script_duration_seconds" FROM "restore_drill_stage_timing" WHERE "drill_id" = $1`,
+          [drillAId]
+        );
+        expect(st.rows[0]?.manifest_app_release_version).toBeNull();
+        expect(st.rows[0]?.manifest_git_revision).toBeNull();
+        expect(st.rows[0]?.legacy_release_metadata_waived).toBe(true);
+        expect(Number(st.rows[0]?.script_duration_ms)).toBeGreaterThanOrEqual(0);
+        expect(Number(st.rows[0]?.script_duration_seconds)).toBe(Math.ceil(Number(st.rows[0]?.script_duration_ms) / 1000));
+
+        const preSent = await dstAClient.query(`SELECT COUNT(*)::int AS cnt FROM "party" WHERE "id" = $1`, [pPreSentinelId]);
+        const postSent = await dstAClient.query(`SELECT COUNT(*)::int AS cnt FROM "party" WHERE "id" = $1`, [pPostSentinelId]);
+        expect(preSent.rows[0]?.cnt).toBe(1);
+        expect(postSent.rows[0]?.cnt).toBe(0);
+
+        const sessLeft = await dstAClient.query(`SELECT COUNT(*)::int AS cnt FROM "session"`);
+        expect(sessLeft.rows[0]?.cnt).toBe(0);
+        const cvRow = await dstAClient.query(`SELECT "credentialVersion" FROM "user" WHERE "id" = $1`, [uId]);
+        expect(Number(cvRow.rows[0]?.credentialVersion)).toBe(2);
+
+        const idRows = await dstAClient.query(`SELECT "partyId", "identificationType"::text AS "identificationType", "ciphertext", "iv", "authTag", "keyId", "encryptionVersion" FROM "party_identity"`);
+        const decrypted = idRows.rows.map((row) =>
+          decryptPartyIdentity({
+            ciphertext: row.ciphertext,
+            iv: row.iv,
+            authTag: row.authTag,
+            keyId: row.keyId,
+            encryptionVersion: Number(row.encryptionVersion),
+            partyId: row.partyId,
+            identificationType: row.identificationType,
+            overrideKeys: { [kOldId]: kOldHex, [kCurId]: kCurHex },
+          })
+        );
+        expect(decrypted.sort()).toEqual([ptOld, ptCur].sort());
+      } finally {
+        await dstAClient.end().catch(() => {});
+      }
+      expect(sha256Buffer(fs.readFileSync(path.join(dstAStorage, 'ready', v1ObjKey)))).toBe(v1Sha);
+      expect(sha256Buffer(fs.readFileSync(path.join(dstAStorage, 'ready', v2ObjKey)))).toBe(v2Sha);
+      expect(fs.readFileSync(r3Marker)).toEqual(markerBytesBefore);
+
+      // POSITIVE 1B: Archival Stage 1 via CLI subprocess with --allow-legacy-missing-release-metadata
+      const dstACliStorage = path.join(r3Dir, 'dstacli-storage');
+      const drillACliId = `drill-r303-cli-${suffix}`;
+      const cliOk = spawnSync(
+        process.execPath,
+        [
+          path.resolve(REPO_ROOT, 'ops/scripts/run-restore.mjs'),
+          '--target-storage-root', dstACliStorage,
+          '--restic-repo', r3Repo,
+          '--snapshot-id', bkpOut.resticSnapshotId,
+          '--escrow-bundle', r3EscrowFull,
+          '--drill-id', drillACliId,
+          '--allow-legacy-missing-release-metadata',
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            RESTORE_MODE: 'true',
+            RESTORE_DATABASE_URL: dstACliUrl,
+            SOURCE_DATABASE_URL: src52Url,
+            RESTIC_PASSWORD: r3ResticPw,
+            KEY_ESCROW_PASSPHRASE: r3EscrowPw,
+          },
+          encoding: 'utf8',
+          timeout: 120_000,
+          windowsHide: true,
+        }
+      );
+      expect(cliOk.status, `CLI archival restore failed: ${cliOk.stderr}`).toBe(0);
+      const cliOut = JSON.parse(cliOk.stdout) as Record<string, unknown>;
+      expect(cliOut.recoveryMode).toBe('ARCHIVAL_LEGACY_INSPECTION');
+      expect(cliOut.originalSchemaMigrationCount).toBe(52);
+      expect(cliOut.destinationSchemaMigrationCount).toBe(53);
+      expect(cliOut.legacyReleaseMetadataWaived).toBe(true);
+
+      // NEGATIVE 2 (Target B): Ordinary Stage 2 certification MUST refuse waived snapshot (NOT ReferenceError!)
+      const dstBStorage = path.join(r3Dir, 'dstb-storage');
+      const drillBId = `drill-r303-b-${suffix}`;
+      await runCleanRestore({
+        targetDbUrl: dstBUrl,
+        sourceDbUrl: src52Url,
+        targetStorageRoot: dstBStorage,
+        resticRepo: r3Repo,
+        resticPassword: r3ResticPw,
+        snapshotId: bkpOut.resticSnapshotId,
+        escrowBundlePath: r3EscrowFull,
+        escrowPassphrase: r3EscrowPw,
+        drillId: drillBId,
+        allowLegacyMissingReleaseMetadata: true,
+      });
+      let certErrMsg = '';
+      try {
+        await certifyRestoredEnvironment({
+          targetDbUrl: dstBUrl,
+          drillId: drillBId,
+          recoveryCompletedAt: new Date().toISOString(),
+          observedVerification: {
+            preBackupSessionRejected: { status: 401 },
+            ownerTotpLogin: { ok: true, protectedStatus: 200, restoreModeObserved: true },
+            recoveryCodeLogin: { ok: true, reuseRejectedStatus: 400 },
+            identitiesVerified: { count: 2, keyIdsVerified: [kOldId, kCurId] },
+            hearingDateVerified: { expectedDate: '2026-11-15', observedDate: '2026-11-15' },
+            multipagePdfVerified: { pageCount: 2, sha256Matched: true, historicalVersionVerified: true },
+            financeStatementVerified: {
+              matched: true,
+              feesTotalPiastres: '0',
+              feesPaidPiastres: '0',
+              feesDuePiastres: '0',
+              expensesDuePiastres: '0',
+              advanceAvailablePiastres: '0',
+            },
+            workerBlockedVerified: {
+              reminderClaimed: 0,
+              reminderDelivered: 0,
+              exportClaimed: 0,
+              cleanupDeleted: 0,
+              backupBlockedRestoreMode: true,
+              retentionBlockedRestoreMode: true,
+            },
+          },
+        });
+      } catch (err) {
+        certErrMsg = err instanceof Error ? err.message : String(err);
+      }
+      expect(certErrMsg).toContain('LEGACY_RELEASE_METADATA_CANNOT_CERTIFY_MATCH');
+      expect(certErrMsg).not.toContain('ReferenceError');
+      expect(certErrMsg).not.toContain('dbRestored');
+      const bRec = new Client({ connectionString: dstBUrl });
+      await bRec.connect();
+      try {
+        const sr = await bRec.query(`SELECT "status"::text AS status FROM "restore_verification_record" WHERE "drill_id" = $1`, [drillBId]);
+        expect(sr.rows[0]?.status).not.toBe('VERIFIED');
+      } finally {
+        await bRec.end().catch(() => {});
+      }
+
+      // NEGATIVE 3: Missing historical key rejected before DB restore
+      await expect(
+        runCleanRestore({
+          targetDbUrl: dstNoKeyUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: path.join(r3Dir, 'nk-storage'),
+          resticRepo: r3Repo,
+          resticPassword: r3ResticPw,
+          snapshotId: bkpOut.resticSnapshotId,
+          escrowBundlePath: r3EscrowNoOld,
+          escrowPassphrase: r3EscrowPw,
+          allowLegacyMissingReleaseMetadata: true,
+        })
+      ).rejects.toThrow(/ESCROW_MISSING_REQUIRED_KEY_IDS/);
+      expect(await countPublicTables(dstNoKeyUrl)).toBe(0);
+
+      // NEGATIVE 4: Corrupt PDF checksum rejected before DB restore
+      const corruptBundle = path.join(r3Dir, 'bundle-corrupt');
+      fs.cpSync(baseBundleDir, corruptBundle, { recursive: true });
+      fs.appendFileSync(path.join(corruptBundle, 'files', v1ObjKey), 'CORRUPTED');
+      await expect(
+        runCleanRestore({
+          targetDbUrl: dstCorruptUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: path.join(r3Dir, 'cr-storage'),
+          bundleDir: corruptBundle,
+          escrowBundlePath: r3EscrowFull,
+          escrowPassphrase: r3EscrowPw,
+          allowLegacyMissingReleaseMetadata: true,
+        })
+      ).rejects.toThrow(/FILE_CHECKSUM_MISMATCH|FILE_SIZE_MISMATCH/);
+      expect(await countPublicTables(dstCorruptUrl)).toBe(0);
+
+      // NEGATIVE 5A: Tampered 51-migration history rejected -> UNSUPPORTED_LEGACY_SCHEMA_HISTORY
+      const bundle51 = path.join(r3Dir, 'bundle-51');
+      fs.cpSync(baseBundleDir, bundle51, { recursive: true });
+      const dump51DbName = `lawoffice_t19_r3_mk51_${suffix}`;
+      createdExtraDbNames.push(dump51DbName);
+      const mk51Url = await createEmptySiblingDb(baseTestDbUrl, dump51DbName);
+      const r51Imp = runPgTool({
+        tool: 'pg_restore',
+        dbUrl: mk51Url,
+        args: ['--no-owner', '--no-privileges', '--exit-on-error', '-Fc', '/dump/db.dump'],
+        hostArgs: ['--no-owner', '--no-privileges', '--exit-on-error', '-Fc', path.join(bundle51, 'db.dump')],
+        mounts: [{ hostPath: bundle51, containerPath: '/dump', mode: 'ro' }],
+      });
+      expect(r51Imp.status, r51Imp.stderr).toBe(0);
+      const c51 = new Client({ connectionString: mk51Url });
+      await c51.connect();
+      try {
+        await c51.query(`DELETE FROM "_prisma_migrations" WHERE "migration_name" = $1`, [LEGACY_C6A7495_LATEST_MIGRATION]);
+        const prevRow = await c51.query(`SELECT "migration_name" FROM "_prisma_migrations" ORDER BY "migration_name" DESC LIMIT 1`);
+        const r51Dump = runPgTool({
+          tool: 'pg_dump',
+          dbUrl: mk51Url,
+          args: ['-Fc', '--no-owner', '--no-privileges', '-f', '/stage/db.dump'],
+          hostArgs: ['-Fc', '--no-owner', '--no-privileges', '-f', path.join(bundle51, 'db.dump')],
+          mounts: [{ hostPath: bundle51, containerPath: '/stage', mode: 'rw' }],
+        });
+        expect(r51Dump.status, r51Dump.stderr).toBe(0);
+        const newDumpBytes = fs.readFileSync(path.join(bundle51, 'db.dump'));
+        const m51 = JSON.parse(fs.readFileSync(path.join(bundle51, 'manifest.json'), 'utf8')) as {
+          schemaMigrationCount: number;
+          latestMigrationName: string;
+          dump: { sizeBytes: number; sha256: string };
+        };
+        m51.schemaMigrationCount = 51;
+        m51.latestMigrationName = prevRow.rows[0].migration_name;
+        m51.dump.sizeBytes = newDumpBytes.length;
+        m51.dump.sha256 = sha256Buffer(newDumpBytes);
+        fs.writeFileSync(path.join(bundle51, 'manifest.json'), JSON.stringify(m51, null, 2));
+      } finally {
+        await c51.end().catch(() => {});
+      }
+      await expect(
+        runCleanRestore({
+          targetDbUrl: dst51Url,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: path.join(r3Dir, 'd51-storage'),
+          bundleDir: bundle51,
+          escrowBundlePath: r3EscrowFull,
+          escrowPassphrase: r3EscrowPw,
+          allowLegacyMissingReleaseMetadata: true,
+        })
+      ).rejects.toThrow(/UNSUPPORTED_LEGACY_SCHEMA_HISTORY/);
+
+      // NEGATIVE 5B: Purported modern manifest (non-null release metadata) on 52-migration dump -> RESTORE_SCHEMA_TABLE_MISSING
+      const bundleModernFake = path.join(r3Dir, 'bundle-modern-fake');
+      fs.cpSync(baseBundleDir, bundleModernFake, { recursive: true });
+      const mMod = JSON.parse(fs.readFileSync(path.join(bundleModernFake, 'manifest.json'), 'utf8')) as Record<string, unknown>;
+      mMod.appReleaseVersion = 'rel-purported-modern-1';
+      mMod.gitRevision = 'abcdef1234567890abcdef1234567890abcdef12';
+      fs.writeFileSync(path.join(bundleModernFake, 'manifest.json'), JSON.stringify(mMod, null, 2));
+      await expect(
+        runCleanRestore({
+          targetDbUrl: dstModernUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: path.join(r3Dir, 'mod-storage'),
+          bundleDir: bundleModernFake,
+          escrowBundlePath: r3EscrowFull,
+          escrowPassphrase: r3EscrowPw,
+          allowLegacyMissingReleaseMetadata: false,
+        })
+      ).rejects.toThrow(/RESTORE_SCHEMA_TABLE_MISSING/);
+
+      // NEGATIVE 6: Induced post-import failure cleans copied files, keeps sibling untouched, records FAILED + residualState, rejects dirty retry
+      const hookStorageParent = path.join(r3Dir, 'hook-parent');
+      fs.mkdirSync(hookStorageParent, { recursive: true });
+      const siblingFile = path.join(hookStorageParent, 'unrelated-sibling.txt');
+      fs.writeFileSync(siblingFile, 'do-not-delete', 'utf8');
+      const hookStorage = path.join(hookStorageParent, 'target-storage');
+      const hookDrillId = `drill-r303-hook-${suffix}`;
+      let hookErr: (Error & { residualState?: Record<string, unknown> }) | null = null;
+      try {
+        await runCleanRestore({
+          targetDbUrl: dstHookUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: hookStorage,
+          resticRepo: r3Repo,
+          resticPassword: r3ResticPw,
+          snapshotId: bkpOut.resticSnapshotId,
+          escrowBundlePath: r3EscrowFull,
+          escrowPassphrase: r3EscrowPw,
+          drillId: hookDrillId,
+          allowLegacyMissingReleaseMetadata: true,
+          _afterDbRestoreHook: async () => {
+            throw new Error('INDUCED_POST_IMPORT_ERROR: synthetic hook failure');
+          },
+        });
+      } catch (err) {
+        hookErr = err as Error & { residualState?: Record<string, unknown> };
+      }
+      expect(hookErr?.message).toContain('INDUCED_POST_IMPORT_ERROR');
+      expect(hookErr?.residualState).toMatchObject({
+        dbPopulated: true,
+        filesCleanedUp: true,
+        destinationReusableAsEmpty: false,
+      });
+      expect(fs.existsSync(siblingFile)).toBe(true);
+      expect(fs.existsSync(path.join(hookStorage, 'ready', v1ObjKey))).toBe(false);
+      const hc = new Client({ connectionString: dstHookUrl });
+      await hc.connect();
+      try {
+        const hr = await hc.query(`SELECT "status"::text AS status FROM "restore_verification_record" WHERE "drill_id" = $1`, [hookDrillId]);
+        expect(hr.rows[0]?.status).toBe('FAILED');
+      } finally {
+        await hc.end().catch(() => {});
+      }
+      // Reusing the populated DB must fail closed
+      await expect(
+        runCleanRestore({
+          targetDbUrl: dstHookUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: path.join(r3Dir, 'hook-retry-storage'),
+          resticRepo: r3Repo,
+          resticPassword: r3ResticPw,
+          snapshotId: bkpOut.resticSnapshotId,
+          escrowBundlePath: r3EscrowFull,
+          escrowPassphrase: r3EscrowPw,
+          allowLegacyMissingReleaseMetadata: true,
+        })
+      ).rejects.toThrow(/UNSAFE_RESTORE_DESTINATION/);
+
+      // NEGATIVE 7: certifyRestoredEnvironment on a raw 52-migration DB missing timing table -> MISSING_STAGE_TIMING_TABLE (not 42P01, not ReferenceError!)
+      const r52CertImp = runPgTool({
+        tool: 'pg_restore',
+        dbUrl: dstCert52Url,
+        args: ['--no-owner', '--no-privileges', '--exit-on-error', '-Fc', '/dump/db.dump'],
+        hostArgs: ['--no-owner', '--no-privileges', '--exit-on-error', '-Fc', path.join(baseBundleDir, 'db.dump')],
+        mounts: [{ hostPath: baseBundleDir, containerPath: '/dump', mode: 'ro' }],
+      });
+      expect(r52CertImp.status, r52CertImp.stderr).toBe(0);
+      const c52Cert = new Client({ connectionString: dstCert52Url });
+      const c52DrillId = `drill-r303-c52-${suffix}`;
+      await c52Cert.connect();
+      try {
+        await c52Cert.query(
+          `INSERT INTO "restore_verification_record" ("id", "drill_id", "backup_id", "status", "restore_started_at", "created_at") VALUES ($1, $2, $3, 'STARTED'::"RestoreDrillStatus", CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`,
+          [crypto.randomUUID(), c52DrillId, bkpOut.backupId]
+        );
+      } finally {
+        await c52Cert.end().catch(() => {});
+      }
+      let c52ErrMsg = '';
+      try {
+        await certifyRestoredEnvironment({
+          targetDbUrl: dstCert52Url,
+          drillId: c52DrillId,
+          recoveryCompletedAt: new Date().toISOString(),
+          observedVerification: {},
+        });
+      } catch (err) {
+        c52ErrMsg = err instanceof Error ? err.message : String(err);
+      }
+      expect(c52ErrMsg).toContain('MISSING_STAGE_TIMING_TABLE');
+      expect(c52ErrMsg).not.toContain('42P01');
+      expect(c52ErrMsg).not.toContain('ReferenceError');
+
+      console.info(
+        'R3_03_LEGACY_52_MIGRATION_PROOF',
+        JSON.stringify({
+          sourceCommit: LEGACY_C6A7495_COMMIT,
+          gitHistoryCrossChecked: legacyProducer.gitHistoryCrossChecked,
+          pinnedObjectIds: LEGACY_C6A7495_PINS,
+          snapshotId: bkpOut.resticSnapshotId,
+          backupId: bkpOut.backupId,
+          originalSchemaMigrationCount: resA.originalSchemaMigrationCount,
+          destinationSchemaMigrationCount: resA.destinationSchemaMigrationCount,
+          recoveryMode: resA.recoveryMode,
+          legacyReleaseMetadataWaived: resA.legacyReleaseMetadataWaived,
+          ordinaryCertifyRefused: true,
+          missingTimingTableRefused: true,
+          postImportHookResidualVerified: true,
+        })
+      );
+    } finally {
+      await src52Prisma?.$disconnect().catch(() => {});
+      legacyProducer.cleanup();
+      if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
+      else process.env.RESTORE_MODE = prevRestoreMode;
+      if (prevShellRestoreMode === undefined) delete process.env.LAWOFFICE_SHELL_RESTORE_MODE;
+      else process.env.LAWOFFICE_SHELL_RESTORE_MODE = prevShellRestoreMode;
+      if (prevRestoreFile === undefined) delete process.env.LAWOFFICE_RESTORE_MODE_FILE;
+      else process.env.LAWOFFICE_RESTORE_MODE_FILE = prevRestoreFile;
+    }
+  }, 300_000);
 });

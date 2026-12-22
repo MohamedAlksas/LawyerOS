@@ -1,9 +1,16 @@
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
+import {
+  EnvironmentValidationError,
+  isWorkerDispatchDisabled,
+  validateEnv,
+} from '@/lib/env';
 import {
   evaluateBackupStatus,
   readAndEvaluateBackupMarker,
@@ -19,10 +26,14 @@ import {
   estimateR2StorageProjection,
   isRestoreModeExplicitlyEnabled,
   isRestoreModeValue,
+  parseRestoreModeFromEnvFile as parseRestoreModeFromEnvFileRaw,
+  parseStrictBooleanValue as parseStrictBooleanValueRaw,
   R2_FREE_TIER_BYTES,
   readBuildReleaseIdentity as readBuildReleaseIdentityRaw,
   REQUIRED_MANIFEST_TABLES,
   resolveBackupSetIdentity as resolveBackupSetIdentityRaw,
+  resolveEffectiveRestoreMode as resolveEffectiveRestoreModeRaw,
+  RESTORE_MODE_UNSET_SENTINEL,
   sha256Buffer,
   validateManifestObject as validateManifestObjectRaw,
   validateObjectKey,
@@ -30,6 +41,13 @@ import {
   verifyManifestFilesOnDisk,
   writeBackupStatusMarkerAtomic as writeBackupStatusMarkerAtomicRaw,
 } from '../../ops/scripts/backup-lib.mjs';
+import { parseRetentionCliArgs as parseRetentionCliArgsRaw } from '../../ops/scripts/run-retention.mjs';
+import { parseRestoreCliArgs as parseRestoreCliArgsRaw } from '../../ops/scripts/run-restore.mjs';
+import {
+  LEGACY_C6A7495_COMMIT,
+  LEGACY_C6A7495_PINS,
+  verifyLegacyC6a7495Provenance,
+} from '../helpers/t19-r1-c6a7495-producer';
 import {
   postDrillReport as postDrillReportRaw,
   validateReportUrl,
@@ -1269,9 +1287,23 @@ describe('T19 Round 2 unit: B identity/restore-mode/compose, C sender, D release
     expect(compose).toContain('R2_PRUNE_ACCESS_KEY_ID');
     expect(compose).toContain('R2_PRUNE_SECRET_ACCESS_KEY');
 
-    // Retention & identity wiring on restic-prune
-    expect(compose).toContain('RESTORE_MODE: ${RESTORE_MODE:-false}');
-    expect(compose).toContain('RETENTION_DRY_RUN: ${RETENTION_DRY_RUN:-false}');
+    // Retention & unified RESTORE_MODE wiring across maintenance services (no env_file or app secrets copied)
+    const prodCompose = fs.readFileSync(path.resolve(process.cwd(), 'ops/docker-compose.prod.yml'), 'utf8');
+    expect(prodCompose).toContain('LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}');
+    expect(prodCompose).toContain('LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env');
+    expect(prodCompose).toContain('${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro');
+
+    expect(compose).toContain('LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}');
+    expect(compose).toContain('LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env');
+    expect(compose).toContain('RETENTION_DRY_RUN: ${RETENTION_DRY_RUN-__UNSET__}');
+    expect(compose).toContain('${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro');
+    expect(compose).not.toMatch(/^\s+env_file:/m);
+    expect(compose).not.toContain('BETTER_AUTH_SECRET');
+    expect(compose).not.toContain('PARTY_IDENTITY_ENCRYPTION_KEY');
+    expect(compose).toContain('RESTORE_MODE_CONFLICT');
+    expect(compose).toContain('UNREADABLE_RESTORE_MODE_FILE');
+    expect(compose).toContain('CONTRADICTORY_RESTORE_MODE');
+    expect(compose).toContain('INVALID_RETENTION_DRY_RUN');
     expect(compose).toContain('KEEP_DAILY: ${KEEP_DAILY:-14}');
     expect(compose).toContain('KEEP_WEEKLY: ${KEEP_WEEKLY:-8}');
     expect(compose).toContain('KEEP_MONTHLY: ${KEEP_MONTHLY:-12}');
@@ -1815,5 +1847,446 @@ describe('T19 Round 2 unit: B identity/restore-mode/compose, C sender, D release
     expect(
       reportRestoreDrillSchema.safeParse({ ...baseVerified, totalRecoveryElapsedMs: 9_999 }).success
     ).toBe(false);
+  });
+});
+
+const parseRestoreModeFromEnvFile = parseRestoreModeFromEnvFileRaw as unknown as (filePath: string) => {
+  present: boolean;
+  value: boolean | null;
+};
+const parseStrictBooleanValue = parseStrictBooleanValueRaw as unknown as (raw: unknown, label?: string) => boolean;
+const resolveEffectiveRestoreMode = resolveEffectiveRestoreModeRaw as unknown as (opts?: {
+  env?: Record<string, string | undefined>;
+  envFilePath?: string;
+}) => {
+  effective: boolean;
+  source: 'both' | 'file' | 'shell' | 'default';
+  filePresent: boolean;
+  fileValue: boolean | null;
+  shellPresent: boolean;
+  shellValue: boolean | null;
+};
+const parseRetentionCliArgs = parseRetentionCliArgsRaw as unknown as (
+  argv: string[],
+  env?: Record<string, string | undefined>
+) => {
+  dryRun: boolean;
+  resticRepo?: string;
+  keepDaily: number;
+  keepWeekly: number;
+  keepMonthly: number;
+};
+const parseRestoreCliArgs = parseRestoreCliArgsRaw as unknown as (argv: string[]) => {
+  allowLegacyMissingReleaseMetadata: boolean;
+  resticRepo?: string;
+  snapshotId?: string;
+};
+
+describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
+  const r3TempDirs: string[] = [];
+
+  afterEach(() => {
+    for (const dir of r3TempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  const makeTmp = (prefix: string): string => {
+    const d = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+    r3TempDirs.push(d);
+    return d;
+  };
+
+  it('R3-01: resolveEffectiveRestoreMode enforces the full matrix, __UNSET__ fallback, and strict file/shell parsing', () => {
+    const dir = makeTmp('t19-r3-01-unit-');
+    const writeEnv = (name: string, content: string): string => {
+      const p = path.join(dir, name);
+      fs.writeFileSync(p, content, 'utf8');
+      return p;
+    };
+
+    const fTrue = writeEnv('true.env', 'RESTORE_MODE=true\n');
+    const fFalse = writeEnv('false.env', 'RESTORE_MODE=false\n');
+    const fAbsent = writeEnv('absent.env', 'OTHER_VAR=hello\n');
+
+    // Full 8-row matrix (file x shell)
+    expect(resolveEffectiveRestoreMode({ envFilePath: fTrue, env: {} })).toMatchObject({
+      effective: true,
+      source: 'file',
+      filePresent: true,
+      fileValue: true,
+      shellPresent: false,
+    });
+    expect(() =>
+      resolveEffectiveRestoreMode({ envFilePath: fFalse, env: { LAWOFFICE_SHELL_RESTORE_MODE: 'true' } })
+    ).toThrow(/RESTORE_MODE_CONFLICT/);
+    expect(() =>
+      resolveEffectiveRestoreMode({ envFilePath: fTrue, env: { LAWOFFICE_SHELL_RESTORE_MODE: 'false' } })
+    ).toThrow(/RESTORE_MODE_CONFLICT/);
+    expect(
+      resolveEffectiveRestoreMode({ envFilePath: fTrue, env: { LAWOFFICE_SHELL_RESTORE_MODE: 'YES' } })
+    ).toMatchObject({ effective: true, source: 'both', fileValue: true, shellValue: true });
+    expect(resolveEffectiveRestoreMode({ envFilePath: fFalse, env: {} })).toMatchObject({
+      effective: false,
+      source: 'file',
+      fileValue: false,
+      shellPresent: false,
+    });
+    expect(
+      resolveEffectiveRestoreMode({ envFilePath: fFalse, env: { LAWOFFICE_SHELL_RESTORE_MODE: 'off' } })
+    ).toMatchObject({ effective: false, source: 'both', fileValue: false, shellValue: false });
+    expect(
+      resolveEffectiveRestoreMode({ envFilePath: fAbsent, env: { LAWOFFICE_SHELL_RESTORE_MODE: '1' } })
+    ).toMatchObject({ effective: true, source: 'shell', filePresent: false, shellValue: true });
+    expect(
+      resolveEffectiveRestoreMode({ envFilePath: fAbsent, env: { LAWOFFICE_SHELL_RESTORE_MODE: RESTORE_MODE_UNSET_SENTINEL } })
+    ).toMatchObject({ effective: false, source: 'default', filePresent: false, shellPresent: false });
+
+    // CP1b P1 regression: __UNSET__ sentinel must NEVER silently drop direct RESTORE_MODE=true
+    expect(
+      resolveEffectiveRestoreMode({
+        envFilePath: fAbsent,
+        env: { LAWOFFICE_SHELL_RESTORE_MODE: RESTORE_MODE_UNSET_SENTINEL, RESTORE_MODE: 'true' },
+      })
+    ).toMatchObject({ effective: true, source: 'shell', shellPresent: true, shellValue: true });
+    expect(
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_SHELL_RESTORE_MODE: RESTORE_MODE_UNSET_SENTINEL, RESTORE_MODE: 'true' },
+      })
+    ).toMatchObject({ effective: true, source: 'shell', shellPresent: true, shellValue: true });
+
+    // Valid formatting variations: CRLF, export, spaces, quotes, no trailing newline, single leading UTF-8 BOM
+    expect(parseRestoreModeFromEnvFile(writeEnv('bom.env', '\uFEFFRESTORE_MODE=true\n'))).toEqual({
+      present: true,
+      value: true,
+    });
+    expect(parseRestoreModeFromEnvFile(writeEnv('crlf-export.env', '  export   RESTORE_MODE = "YES"  \r\n'))).toEqual({
+      present: true,
+      value: true,
+    });
+    expect(parseRestoreModeFromEnvFile(writeEnv('sq-off.env', "RESTORE_MODE='  OFF  '"))).toEqual({
+      present: true,
+      value: false,
+    });
+
+    // Strict rejections
+    for (const [label, body, re] of [
+      ['empty.env', 'RESTORE_MODE=\n', /INVALID_RESTORE_MODE/],
+      ['quoted-empty.env', 'RESTORE_MODE=""\n', /INVALID_RESTORE_MODE/],
+      ['typo.env', 'RESTORE_MODE=maybe\n', /INVALID_RESTORE_MODE/],
+      ['inline-comment.env', 'RESTORE_MODE=true # comment\n', /INVALID_RESTORE_MODE/],
+      ['unclosed-quote.env', 'RESTORE_MODE="true\n', /INVALID_RESTORE_MODE/],
+      ['mismatched-quote.env', "RESTORE_MODE=\"true'\n", /INVALID_RESTORE_MODE/],
+      ['trailing-after-quote.env', 'RESTORE_MODE="true" # trailing\n', /INVALID_RESTORE_MODE/],
+      ['embedded-cr.env', 'RESTORE_MODE=tr\rue\n', /INVALID_RESTORE_MODE/],
+      ['cr-only-delim.env', 'RESTORE_MODE=true\rFOO=bar\n', /INVALID_RESTORE_MODE/],
+      ['dup-same.env', 'RESTORE_MODE=true\nRESTORE_MODE=true\n', /CONTRADICTORY_RESTORE_MODE/],
+      ['dup-diff.env', 'RESTORE_MODE=true\nexport RESTORE_MODE=false\n', /CONTRADICTORY_RESTORE_MODE/],
+    ] as const) {
+      expect(() => parseRestoreModeFromEnvFile(writeEnv(label, body)), label).toThrow(re);
+    }
+
+    // Directory, missing file, and symlink rejections
+    const subDir = path.join(dir, 'dir-as-env');
+    fs.mkdirSync(subDir);
+    expect(() => parseRestoreModeFromEnvFile(subDir)).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+    expect(() => parseRestoreModeFromEnvFile(path.join(dir, 'missing.env'))).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+
+    const linkPath = path.join(dir, 'symlink.env');
+    let symlinkCreated = false;
+    try {
+      fs.symlinkSync(fTrue, linkPath);
+      symlinkCreated = true;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (process.platform !== 'win32' || (code !== 'EPERM' && code !== 'EACCES')) {
+        throw err;
+      }
+    }
+    if (symlinkCreated) {
+      expect(() => parseRestoreModeFromEnvFile(linkPath)).toThrow(/UNREADABLE_RESTORE_MODE_FILE/);
+    }
+
+    // Multiline and empty explicit shell values
+    expect(() => parseStrictBooleanValue('', 'RESTORE_MODE')).toThrow(/INVALID_RESTORE_MODE/);
+    expect(() => parseStrictBooleanValue('true\nfalse', 'RESTORE_MODE')).toThrow(/INVALID_RESTORE_MODE/);
+
+    // src/lib/env.ts integration: preserves RESTORE_MODE='yes' rejection while validating LAWOFFICE_SHELL_RESTORE_MODE
+    const baseAppEnv = {
+      NODE_ENV: 'development',
+      DATABASE_URL: 'postgresql://user:pass@127.0.0.1:5432/law_dev',
+      BETTER_AUTH_SECRET: 'synthetic_development_secret_32_bytes_minimum_length_required',
+    };
+    expect(() => validateEnv({ ...baseAppEnv, RESTORE_MODE: 'yes' })).toThrowError(EnvironmentValidationError);
+    expect(() =>
+      validateEnv({ ...baseAppEnv, RESTORE_MODE: 'false', LAWOFFICE_SHELL_RESTORE_MODE: 'true' })
+    ).toThrowError(EnvironmentValidationError);
+    expect(
+      validateEnv({ ...baseAppEnv, RESTORE_MODE: 'false', LAWOFFICE_SHELL_RESTORE_MODE: RESTORE_MODE_UNSET_SENTINEL })
+    ).toBeDefined();
+    expect(isWorkerDispatchDisabled({ RESTORE_MODE: 'false', LAWOFFICE_SHELL_RESTORE_MODE: 'true' })).toBe(true);
+    expect(
+      isWorkerDispatchDisabled({ RESTORE_MODE: 'false', LAWOFFICE_SHELL_RESTORE_MODE: RESTORE_MODE_UNSET_SENTINEL })
+    ).toBe(false);
+  });
+
+  it('R3-02: run-retention.mjs subprocess strictly parses dry-run flags, rejects invalid/conflicting inputs with zero restic calls, and preserves npm forwarding', () => {
+    const dir = makeTmp('t19-r3-02-unit-');
+    const preloadPath = path.join(dir, 'intercept-restic.mjs');
+    const logPath = path.join(dir, 'restic-calls.json');
+
+    // Intercept child_process.spawnSync before importing run-retention.mjs; fail exit 99 if unexpected --prune runs.
+    fs.writeFileSync(
+      preloadPath,
+      [
+        "import childProcess from 'node:child_process';",
+        "import fs from 'node:fs';",
+        "import { syncBuiltinESMExports } from 'node:module';",
+        '',
+        'const logFile = process.env.T19_PROBE_LOG;',
+        "const allowPrune = process.env.T19_ALLOW_PRUNE === '1';",
+        'const calls = [];',
+        'const persist = () => { if (logFile) fs.writeFileSync(logFile, JSON.stringify(calls)); };',
+        'childProcess.spawnSync = (cmd, args = [], opts = {}) => {',
+        '  const argv = Array.isArray(args) ? args.map(String) : [];',
+        '  calls.push({ cmd: String(cmd), args: argv });',
+        '  persist();',
+        "  if (argv.includes('forget') && argv.includes('--prune') && !allowPrune) {",
+        '    process.exit(99);',
+        '  }',
+        "  if (argv.includes('snapshots')) {",
+        "    return { status: 0, stdout: '[]', stderr: '', pid: 1, output: [null, '[]', ''], signal: null };",
+        '  }',
+        "  return { status: 0, stdout: '[]', stderr: '', pid: 1, output: [null, '[]', ''], signal: null };",
+        '};',
+        'syncBuiltinESMExports();',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const preloadUrl = pathToFileURL(preloadPath).href;
+    const runRetentionSubprocess = (
+      cliArgs: string[],
+      extraEnv: Record<string, string | undefined>,
+      allowPrune = false
+    ) => {
+      if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+      const childEnv: NodeJS.ProcessEnv = { NODE_ENV: 'test' };
+      for (const key of ['PATH', 'SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'HOME', 'USERPROFILE', 'PATHEXT', 'ComSpec']) {
+        const val = process.env[key];
+        if (val !== undefined) childEnv[key] = val;
+      }
+      childEnv.RESTIC_REPOSITORY = '/synthetic/disposable-repo';
+      childEnv.RESTIC_PASSWORD = 'synthetic-probe-password-000';
+      childEnv.T19_PROBE_LOG = logPath;
+      childEnv.T19_ALLOW_PRUNE = allowPrune ? '1' : '0';
+      for (const [k, v] of Object.entries(extraEnv)) {
+        if (v === undefined) delete childEnv[k];
+        else childEnv[k] = v;
+      }
+      const res = spawnSync(
+        process.execPath,
+        ['--import', preloadUrl, path.resolve(process.cwd(), 'ops/scripts/run-retention.mjs'), ...cliArgs],
+        { cwd: process.cwd(), env: childEnv, encoding: 'utf8', windowsHide: true, timeout: 30_000 }
+      );
+      const calls = fs.existsSync(logPath)
+        ? (JSON.parse(fs.readFileSync(logPath, 'utf8')) as Array<{ cmd: string; args: string[] }>)
+        : [];
+      const forgetCalls = calls.filter((c) => c.args.includes('forget'));
+      return { status: res.status, stderr: res.stderr, stdout: res.stdout, calls, forgetCalls };
+    };
+
+    // Every true/dry-run form MUST select --dry-run and NEVER --prune
+    const dryCases: Array<{ label: string; args: string[]; env: Record<string, string> }> = [
+      { label: 'bare', args: ['--dry-run'], env: {} },
+      { label: 'eq-true', args: ['--dry-run=true'], env: {} },
+      { label: 'space-true', args: ['--dry-run', 'true'], env: {} },
+      { label: 'env-only-true', args: [], env: { RETENTION_DRY_RUN: 'true' } },
+      { label: 'upper-true', args: ['--dry-run=TRUE'], env: {} },
+      { label: 'padded-true', args: ['--dry-run', '  true  '], env: {} },
+      { label: 'eq-1', args: ['--dry-run=1'], env: {} },
+      { label: 'eq-yes', args: ['--dry-run=yes'], env: {} },
+      { label: 'match-true', args: ['--dry-run=true'], env: { RETENTION_DRY_RUN: '1' } },
+    ];
+    for (const tc of dryCases) {
+      const out = runRetentionSubprocess(tc.args, tc.env, false);
+      expect(out.status, `${tc.label}: ${out.stderr}`).toBe(0);
+      expect(out.forgetCalls.length, tc.label).toBe(1);
+      expect(out.forgetCalls[0].args, tc.label).toContain('--dry-run');
+      expect(out.forgetCalls[0].args, tc.label).not.toContain('--prune');
+      const parsed = JSON.parse(out.stdout) as { dryRun: boolean };
+      expect(parsed.dryRun, tc.label).toBe(true);
+    }
+
+    // With a non-empty snapshot stub, prove the exact argv passed to `restic forget`
+    fs.writeFileSync(
+      preloadPath,
+      fs.readFileSync(preloadPath, 'utf8').replace(
+        "return { status: 0, stdout: '[]', stderr: '', pid: 1, output: [null, '[]', ''], signal: null };\n  }",
+        `const snap = JSON.stringify([{ id: 'a'.repeat(64), time: '2026-12-01T00:00:00Z', hostname: 'lawoffice-default-prod', tags: ['backup-set:lawoffice-default:prod:primary'] }]);\n    return { status: 0, stdout: snap, stderr: '', pid: 1, output: [null, snap, ''], signal: null };\n  }`
+      ),
+      'utf8'
+    );
+
+    for (const tc of dryCases) {
+      const out = runRetentionSubprocess(tc.args, tc.env, false);
+      expect(out.status, `non-empty ${tc.label}: ${out.stderr}`).toBe(0);
+      expect(out.forgetCalls.length, `forget call expected for ${tc.label}`).toBe(1);
+      expect(out.forgetCalls[0].args, tc.label).toContain('--dry-run');
+      expect(out.forgetCalls[0].args, tc.label).not.toContain('--prune');
+    }
+
+    // Intentional false / default cases MUST select --prune when allowPrune=true
+    const pruneCases: Array<{ label: string; args: string[]; env: Record<string, string> }> = [
+      { label: 'eq-false', args: ['--dry-run=false'], env: {} },
+      { label: 'space-false', args: ['--dry-run', 'false'], env: {} },
+      { label: 'eq-0', args: ['--dry-run=0'], env: {} },
+      { label: 'eq-no', args: ['--dry-run=no'], env: {} },
+      { label: 'eq-off', args: ['--dry-run=off'], env: {} },
+      { label: 'default-unset', args: [], env: {} },
+      { label: 'match-false', args: ['--dry-run=false'], env: { RETENTION_DRY_RUN: 'off' } },
+    ];
+    for (const tc of pruneCases) {
+      const out = runRetentionSubprocess(tc.args, tc.env, true);
+      expect(out.status, `${tc.label}: ${out.stderr}`).toBe(0);
+      expect(out.forgetCalls.length, tc.label).toBe(1);
+      expect(out.forgetCalls[0].args, tc.label).toContain('--prune');
+      expect(out.forgetCalls[0].args, tc.label).not.toContain('--dry-run');
+    }
+
+    // Invalid, empty, misleading, duplicate, conflicting, secret, and RESTORE_MODE=true cases -> ZERO restic calls
+    const rejectCases: Array<{ label: string; args: string[]; env: Record<string, string>; errRe: RegExp }> = [
+      { label: 'eq-typo', args: ['--dry-run=typo'], env: {}, errRe: /INVALID_RETENTION_DRY_RUN/ },
+      { label: 'space-typo', args: ['--dry-run', 'typo'], env: {}, errRe: /INVALID_RETENTION_DRY_RUN/ },
+      { label: 'eq-empty', args: ['--dry-run='], env: {}, errRe: /INVALID_RETENTION_DRY_RUN/ },
+      { label: 'space-empty', args: ['--dry-run', ''], env: {}, errRe: /INVALID_RETENTION_DRY_RUN/ },
+      { label: 'dryrun', args: ['--dryrun'], env: {}, errRe: /INVALID_RETENTION_CLI_OPTION/ },
+      { label: 'dry_run', args: ['--dry_run'], env: {}, errRe: /INVALID_RETENTION_CLI_OPTION/ },
+      { label: 'single-dash', args: ['-dry-run'], env: {}, errRe: /INVALID_RETENTION_CLI_OPTION/ },
+      { label: 'no-dry-run', args: ['--no-dry-run'], env: {}, errRe: /INVALID_RETENTION_CLI_OPTION/ },
+      { label: 'prune-flag', args: ['--prune'], env: {}, errRe: /INVALID_RETENTION_CLI_OPTION/ },
+      { label: 'dup-bare', args: ['--dry-run', '--dry-run'], env: {}, errRe: /DUPLICATE_RETENTION_FLAG/ },
+      { label: 'dup-tf', args: ['--dry-run=true', '--dry-run=false'], env: {}, errRe: /DUPLICATE_RETENTION_FLAG/ },
+      { label: 'dup-ft', args: ['--dry-run=false', '--dry-run=true'], env: {}, errRe: /DUPLICATE_RETENTION_FLAG/ },
+      { label: 'env-typo', args: [], env: { RETENTION_DRY_RUN: 'typo' }, errRe: /INVALID_RETENTION_DRY_RUN/ },
+      { label: 'env-empty', args: [], env: { RETENTION_DRY_RUN: '' }, errRe: /INVALID_RETENTION_DRY_RUN/ },
+      { label: 'env-multiline', args: [], env: { RETENTION_DRY_RUN: 'true\nfalse' }, errRe: /INVALID_RETENTION_DRY_RUN/ },
+      { label: 'conflict-tf', args: ['--dry-run=true'], env: { RETENTION_DRY_RUN: 'false' }, errRe: /CONFLICTING_RETENTION_DRY_RUN/ },
+      { label: 'conflict-ft', args: ['--dry-run=false'], env: { RETENTION_DRY_RUN: 'true' }, errRe: /CONFLICTING_RETENTION_DRY_RUN/ },
+      { label: 'restore-mode-dominant', args: ['--dry-run=true'], env: { RESTORE_MODE: 'true' }, errRe: /RESTORE_MODE_ACTIVE/ },
+      {
+        label: 'restore-mode-sentinel-direct',
+        args: ['--dry-run=true'],
+        env: { LAWOFFICE_SHELL_RESTORE_MODE: RESTORE_MODE_UNSET_SENTINEL, RESTORE_MODE: 'true' },
+        errRe: /RESTORE_MODE_ACTIVE/,
+      },
+      { label: 'secret-flag', args: ['--restic-password=leak'], env: {}, errRe: /FORBIDDEN_SECRET_CLI_FLAG/ },
+    ];
+    for (const tc of rejectCases) {
+      const out = runRetentionSubprocess(tc.args, tc.env, false);
+      expect(out.status, `${tc.label} should fail`).not.toBe(0);
+      expect(out.stderr, tc.label).toMatch(tc.errRe);
+      expect(out.calls.length, `${tc.label} must make zero restic calls`).toBe(0);
+    }
+
+    // Direct parser sanity
+    expect(parseRetentionCliArgs(['--dry-run=true'], { RETENTION_DRY_RUN: 'yes' }).dryRun).toBe(true);
+
+    // Verify `npm run ops:backup:retention -- --dry-run=true` forwards arguments cleanly
+    if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+    const npmCliJs = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    const npmCmd = process.platform === 'win32' && !fs.existsSync(npmCliJs) ? 'npm.cmd' : 'npm';
+    const npmEnv = {
+      ...process.env,
+      NODE_OPTIONS: `--import=${preloadUrl}`,
+      RESTIC_REPOSITORY: '/synthetic/disposable-repo',
+      RESTIC_PASSWORD: 'synthetic-probe-password-000',
+      T19_PROBE_LOG: logPath,
+      T19_ALLOW_PRUNE: '0',
+    };
+    const npmRes = fs.existsSync(npmCliJs)
+      ? spawnSync(process.execPath, [npmCliJs, 'run', 'ops:backup:retention', '--', '--dry-run=true'], {
+          cwd: process.cwd(),
+          env: npmEnv,
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 30_000,
+        })
+      : spawnSync(npmCmd, ['run', 'ops:backup:retention', '--', '--dry-run=true'], {
+          cwd: process.cwd(),
+          env: npmEnv,
+          encoding: 'utf8',
+          windowsHide: true,
+          shell: process.platform === 'win32',
+          timeout: 30_000,
+        });
+    expect(npmRes.status, `npm forwarding failed: ${npmRes.error?.message ?? npmRes.stderr}`).toBe(0);
+    const npmCalls = JSON.parse(fs.readFileSync(logPath, 'utf8')) as Array<{ args: string[] }>;
+    const npmForget = npmCalls.filter((c) => c.args.includes('forget'));
+    expect(npmForget.length).toBe(1);
+    expect(npmForget[0].args).toContain('--dry-run');
+    expect(npmForget[0].args).not.toContain('--prune');
+  });
+
+  it('R3-03: verifies pinned c6a7495 fixture provenance, detects tampering, and enforces strict parseRestoreCliArgs', () => {
+    const dir = makeTmp('t19-r3-03-unit-');
+    const verified = verifyLegacyC6a7495Provenance({ repoRoot: process.cwd() });
+    expect(verified.provenance.sourceCommit).toBe(LEGACY_C6A7495_COMMIT);
+    expect(verified.verifiedObjectIds).toEqual(LEGACY_C6A7495_PINS);
+
+    // Tamper detection on a copied fixture file
+    const tamperedFixture = path.join(dir, 'fixture-bad');
+    fs.cpSync(path.resolve(process.cwd(), 'tests/fixtures/t19-r1-c6a7495'), tamperedFixture, { recursive: true });
+    const rbPath = path.join(tamperedFixture, 'run-backup.mjs');
+    fs.appendFileSync(rbPath, '\n// tampered\n');
+    expect(() =>
+      verifyLegacyC6a7495Provenance({
+        repoRoot: process.cwd(),
+        fixtureDir: tamperedFixture,
+        crossCheckGitHistory: false,
+      })
+    ).toThrow(/LEGACY_FIXTURE_BLOB_MISMATCH/);
+
+    // Tamper detection on a copied migrations tree
+    const tamperedMigs = path.join(dir, 'migs-bad');
+    fs.cpSync(path.resolve(process.cwd(), 'prisma/migrations'), tamperedMigs, { recursive: true });
+    fs.writeFileSync(path.join(tamperedMigs, 'migration_lock.toml'), '# tampered\n');
+    expect(() =>
+      verifyLegacyC6a7495Provenance({
+        repoRoot: process.cwd(),
+        migrationsSourceDir: tamperedMigs,
+        crossCheckGitHistory: false,
+      })
+    ).toThrow(/LEGACY_MIGRATIONS_TREE_MISMATCH/);
+
+    // Strict parseRestoreCliArgs checks
+    for (const argv of [
+      ['--allow-legacy-missing-release-metadata'],
+      ['--allow-legacy-missing-release-metadata=true'],
+      ['--allow-legacy-missing-release-metadata', 'true'],
+      ['--allow-legacy-missing-release-metadata=1'],
+      ['--allow-legacy-missing-release-metadata=yes'],
+    ]) {
+      expect(parseRestoreCliArgs(argv).allowLegacyMissingReleaseMetadata).toBe(true);
+    }
+    for (const argv of [
+      ['--allow-legacy-missing-release-metadata=false'],
+      ['--allow-legacy-missing-release-metadata=0'],
+      ['--allow-legacy-missing-release-metadata=no'],
+      ['--allow-legacy-missing-release-metadata=off'],
+    ]) {
+      expect(parseRestoreCliArgs(argv).allowLegacyMissingReleaseMetadata).toBe(false);
+    }
+    for (const [argv, re] of [
+      [['--allow-legacy-missing-release-metadata=typo'], /INVALID_ALLOW_LEGACY_MISSING_RELEASE_METADATA/],
+      [['--allow-legacy-missing-release-metadata='], /INVALID_ALLOW_LEGACY_MISSING_RELEASE_METADATA/],
+      [['--allow-legacy-missing-release-metadata=true', '--allow-legacy-missing-release-metadata=false'], /DUPLICATE_RESTORE_FLAG/],
+      [['--_afterDbRestoreHook=foo'], /INVALID_RESTORE_CLI_OPTION/],
+      [['positional'], /INVALID_RESTORE_CLI_OPTION/],
+      [['--restic-password=secret'], /FORBIDDEN_SECRET_CLI_FLAG/],
+    ] as const) {
+      expect(() => parseRestoreCliArgs([...argv])).toThrow(re);
+    }
   });
 });
