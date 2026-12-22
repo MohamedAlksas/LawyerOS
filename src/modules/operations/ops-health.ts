@@ -9,6 +9,10 @@ import {
   isWorkerDispatchDisabled,
   resolveBackupMarkerPath,
 } from '@/lib/env';
+import {
+  readVerifiedBuildReleaseIdentity,
+  type VerifiedBuildReleaseIdentity,
+} from '@/lib/release-identity';
 import { resolveSafeStorageRoot } from '@/modules/documents/document-storage';
 import { evaluateDocumentScanPolicy } from '@/modules/documents/scan-policy';
 import { assertAuthorized } from '@/modules/identity/authorize';
@@ -189,6 +193,7 @@ export interface LastRestoreDrillSummary {
   hostReadyAt: string | null;
   rpoGapSeconds: number | null;
   rtoDurationSeconds: number | null;
+  scriptDurationMs: number | null;
   scriptDurationSeconds: number | null;
   rpoTargetMet: boolean | null;
   rtoTargetMet: boolean | null;
@@ -213,6 +218,7 @@ export interface AuthorizedOperationalStatus {
   cairoFormatted: string;
   timezone: typeof CAIRO_TIMEZONE;
   releaseVersion: string | null;
+  releaseIdentity: VerifiedBuildReleaseIdentity;
   restoreMode: boolean;
   reminderDispatchDisabled: boolean;
   operationalStatus: OperationalOverallStatus;
@@ -845,6 +851,8 @@ async function fetchBackupOpsDetailsBounded(now: Date): Promise<{
           jobs_blocked_verified: boolean;
           error_code: string | null;
           script_duration_seconds: number | null;
+          script_duration_ms: number | null;
+          stage_script_duration_seconds: number | null;
           rpo_target_met: boolean | null;
           rto_target_met: boolean | null;
           app_login_verified: boolean | null;
@@ -872,6 +880,8 @@ async function fetchBackupOpsDetailsBounded(now: Date): Promise<{
           r."jobs_blocked_verified",
           r."error_code",
           e."script_duration_seconds",
+          t."script_duration_ms",
+          t."script_duration_seconds" AS "stage_script_duration_seconds",
           e."rpo_target_met",
           e."rto_target_met",
           e."app_login_verified",
@@ -882,6 +892,7 @@ async function fetchBackupOpsDetailsBounded(now: Date): Promise<{
           e."source_environment"
         FROM "restore_verification_record" r
         LEFT JOIN "restore_drill_evidence" e ON e."drill_id" = r."drill_id"
+        LEFT JOIN "restore_drill_stage_timing" t ON t."drill_id" = r."drill_id"
         WHERE r."status"::text IN ('VERIFIED', 'FAILED', 'REJECTED')
         ORDER BY
           COALESCE(e."event_timestamp", r."verified_at", r."recovery_completed_at", r."restore_started_at", r."created_at") DESC,
@@ -936,6 +947,11 @@ async function fetchBackupOpsDetailsBounded(now: Date): Promise<{
           }
         : null;
 
+    const hasExactStageTiming =
+      drillRow !== null &&
+      drillRow.script_duration_ms !== null &&
+      drillRow.script_duration_ms !== undefined;
+
     const lastRestoreDrill: LastRestoreDrillSummary | null = drillRow
       ? {
           drillId: drillRow.drill_id,
@@ -951,7 +967,13 @@ async function fetchBackupOpsDetailsBounded(now: Date): Promise<{
           hostReadyAt: drillRow.host_ready_at ? new Date(drillRow.host_ready_at).toISOString() : null,
           rpoGapSeconds: drillRow.rpo_gap_seconds,
           rtoDurationSeconds: drillRow.rto_duration_seconds,
-          scriptDurationSeconds: drillRow.script_duration_seconds,
+          scriptDurationMs: hasExactStageTiming ? Number(drillRow.script_duration_ms) : null,
+          scriptDurationSeconds: hasExactStageTiming
+            ? drillRow.stage_script_duration_seconds !== null &&
+              drillRow.stage_script_duration_seconds !== undefined
+              ? Number(drillRow.stage_script_duration_seconds)
+              : Math.ceil(Number(drillRow.script_duration_ms) / 1000)
+            : drillRow.script_duration_seconds,
           rpoTargetMet: drillRow.rpo_target_met,
           rtoTargetMet: drillRow.rto_target_met,
           rpoTargetSeconds: RPO_TARGET_SECONDS,
@@ -987,6 +1009,7 @@ export async function getAuthorizedOperationalStatus(
   assertAuthorized(actor, 'READ_OPERATIONS');
 
   const config = readOpsConfigSafely();
+  const releaseIdentity = readVerifiedBuildReleaseIdentity();
   const now = new Date();
 
   const [dbReadiness, summary, backupOps] = await Promise.all([
@@ -999,7 +1022,10 @@ export async function getAuthorizedOperationalStatus(
     observedAtUtc: now.toISOString(),
     cairoFormatted: formatCairoInstantArabic(now),
     timezone: CAIRO_TIMEZONE,
-    releaseVersion: config.releaseVersion,
+    releaseVersion:
+      config.releaseVersion ??
+      (releaseIdentity.buildVerified ? releaseIdentity.appReleaseVersion : null),
+    releaseIdentity,
     restoreMode: isRestoreModeEnvActive(),
     reminderDispatchDisabled: isWorkerDispatchDisabled(),
     operationalStatus: summary.operationalStatus,

@@ -48,7 +48,9 @@ export const reportRestoreDrillSchema = z
     verifiedAt: isoDateTimeOffsetSchema.nullable().optional(),
     rpoGapSeconds: z.number().int().min(0).nullable().optional(),
     rtoDurationSeconds: z.number().int().min(0).nullable().optional(),
+    scriptDurationMs: z.number().int().min(0).nullable().optional(),
     scriptDurationSeconds: z.number().int().min(0).nullable().optional(),
+    totalRecoveryElapsedMs: z.number().int().min(0).nullable().optional(),
     rpoTargetMet: z.boolean().nullable().optional(),
     rtoTargetMet: z.boolean().nullable().optional(),
     manifestFileCount: z.number().int().min(0),
@@ -163,13 +165,33 @@ export const reportRestoreDrillSchema = z
           }
         }
 
-        const scriptDurationMs = recoveryCompletedMs - restoreStartedMs;
-        if (scriptDurationMs >= 0) {
-          const maxScriptSec = Math.ceil(scriptDurationMs / 1000);
+        const restoreElapsedMs = recoveryCompletedMs - restoreStartedMs;
+        if (restoreElapsedMs >= 0) {
+          const maxScriptSec = Math.ceil(restoreElapsedMs / 1000);
           if (data.scriptDurationSeconds < 0 || data.scriptDurationSeconds > maxScriptSec) {
             fail(
               'scriptDurationSeconds',
               'scriptDurationSeconds must be between 0 and recoveryCompletedAt - restoreStartedAt'
+            );
+          }
+          if (
+            data.scriptDurationMs !== undefined &&
+            data.scriptDurationMs !== null &&
+            data.scriptDurationMs > restoreElapsedMs
+          ) {
+            fail(
+              'scriptDurationMs',
+              'scriptDurationMs must be <= recoveryCompletedAt - restoreStartedAt'
+            );
+          }
+          if (
+            data.totalRecoveryElapsedMs !== undefined &&
+            data.totalRecoveryElapsedMs !== null &&
+            data.totalRecoveryElapsedMs !== restoreElapsedMs
+          ) {
+            fail(
+              'totalRecoveryElapsedMs',
+              'totalRecoveryElapsedMs must equal recoveryCompletedAt - restoreStartedAt when VERIFIED'
             );
           }
         }
@@ -199,6 +221,33 @@ export const reportRestoreDrillSchema = z
       if (data.verifiedAt !== undefined && data.verifiedAt !== null) {
         fail('verifiedAt', 'verifiedAt must be null when status is not VERIFIED');
       }
+    }
+
+    if (data.scriptDurationMs !== undefined && data.scriptDurationMs !== null) {
+      const expectedScriptSec = Math.ceil(data.scriptDurationMs / 1000);
+      if (
+        data.scriptDurationSeconds === undefined ||
+        data.scriptDurationSeconds === null ||
+        data.scriptDurationSeconds !== expectedScriptSec
+      ) {
+        fail(
+          'scriptDurationSeconds',
+          'scriptDurationSeconds must equal Math.ceil(scriptDurationMs / 1000) when scriptDurationMs is provided'
+        );
+      }
+    }
+
+    if (
+      data.totalRecoveryElapsedMs !== undefined &&
+      data.totalRecoveryElapsedMs !== null &&
+      data.scriptDurationMs !== undefined &&
+      data.scriptDurationMs !== null &&
+      data.totalRecoveryElapsedMs < data.scriptDurationMs
+    ) {
+      fail(
+        'totalRecoveryElapsedMs',
+        'totalRecoveryElapsedMs must be >= scriptDurationMs'
+      );
     }
   });
 
@@ -580,6 +629,7 @@ function canonicalDrillSnapshot(input: {
   verifiedAt: string | null;
   rpoGapSeconds: number | null;
   rtoDurationSeconds: number | null;
+  scriptDurationMs: number | null;
   scriptDurationSeconds: number | null;
   rpoTargetMet: boolean | null;
   rtoTargetMet: boolean | null;
@@ -639,6 +689,7 @@ export async function recordReportedRestoreDrill(
     verifiedAt: toIsoOrNull(verifiedAt),
     rpoGapSeconds: data.rpoGapSeconds ?? null,
     rtoDurationSeconds: data.rtoDurationSeconds ?? null,
+    scriptDurationMs: data.scriptDurationMs ?? null,
     scriptDurationSeconds: data.scriptDurationSeconds ?? null,
     rpoTargetMet: data.rpoTargetMet ?? null,
     rtoTargetMet: data.rtoTargetMet ?? null,
@@ -658,9 +709,10 @@ export async function recordReportedRestoreDrill(
   const checkExisting = async (
     tx: Prisma.TransactionClient | PrismaClient
   ): Promise<ReportRestoreDrillResult | null> => {
-    const [existingRecord, existingEvidence] = await Promise.all([
+    const [existingRecord, existingEvidence, existingStageTiming] = await Promise.all([
       tx.restoreVerificationRecord.findUnique({ where: { drillId: data.drillId } }),
       tx.restoreDrillEvidence.findUnique({ where: { drillId: data.drillId } }),
+      tx.restoreDrillStageTiming.findUnique({ where: { drillId: data.drillId } }),
     ]);
 
     if (!existingRecord && !existingEvidence) {
@@ -684,6 +736,7 @@ export async function recordReportedRestoreDrill(
       verifiedAt: toIsoOrNull(existingRecord.verifiedAt),
       rpoGapSeconds: existingRecord.rpoGapSeconds,
       rtoDurationSeconds: existingRecord.rtoDurationSeconds,
+      scriptDurationMs: existingStageTiming?.scriptDurationMs ?? null,
       scriptDurationSeconds: existingEvidence.scriptDurationSeconds,
       rpoTargetMet: existingEvidence.rpoTargetMet,
       rtoTargetMet: existingEvidence.rtoTargetMet,
@@ -779,6 +832,22 @@ export async function recordReportedRestoreDrill(
         },
       });
 
+      if (
+        data.scriptDurationMs !== undefined &&
+        data.scriptDurationMs !== null &&
+        data.scriptDurationSeconds !== undefined &&
+        data.scriptDurationSeconds !== null
+      ) {
+        await tx.restoreDrillStageTiming.create({
+          data: {
+            drillId: data.drillId,
+            stage1CompletedAt: new Date(restoreStartedAt.getTime() + data.scriptDurationMs),
+            scriptDurationMs: data.scriptDurationMs,
+            scriptDurationSeconds: data.scriptDurationSeconds,
+          },
+        });
+      }
+
       await recordAuditEvent(tx, {
         userId: actor.id,
         action: 'REPORT_RESTORE_DRILL',
@@ -790,7 +859,9 @@ export async function recordReportedRestoreDrill(
           status: data.status,
           rpoGapSeconds: data.rpoGapSeconds ?? null,
           rtoDurationSeconds: data.rtoDurationSeconds ?? null,
+          scriptDurationMs: data.scriptDurationMs ?? null,
           scriptDurationSeconds: data.scriptDurationSeconds ?? null,
+          totalRecoveryElapsedMs: data.totalRecoveryElapsedMs ?? null,
           rpoTargetMet: data.rpoTargetMet ?? null,
           rtoTargetMet: data.rtoTargetMet ?? null,
           manifestFileCount: data.manifestFileCount,
