@@ -281,6 +281,19 @@ function computeExpectedRetentionSets(
     }
   }
 
+  // Match restic 0.17.3 bucket behavior: when any active keep-* bucket is still unfilled
+  // (seen < limit), restic retains the oldest snapshot in the scoped list as well.
+  if (sorted.length > 0) {
+    const oldest = sorted[sorted.length - 1]!;
+    if (
+      (policy.keepDaily > 0 && dailySeen.size < policy.keepDaily) ||
+      (policy.keepWeekly > 0 && weeklySeen.size < policy.keepWeekly) ||
+      (policy.keepMonthly > 0 && monthlySeen.size < policy.keepMonthly)
+    ) {
+      keepSet.add(oldest.id);
+    }
+  }
+
   const keepIds = snapshots.map((s) => s.id).filter((id) => keepSet.has(id)).sort();
   const removeIds = snapshots.map((s) => s.id).filter((id) => !keepSet.has(id)).sort();
   return { keepIds, removeIds };
