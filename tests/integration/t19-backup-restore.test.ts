@@ -4291,6 +4291,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         escrowBundlePath: escrowPath,
         escrowPassphrase,
         drillId: eDrillId,
+        incidentAt: verifiedBackupResult.snapshotConsistentAt,
+        hostReadyAt: verifiedBackupResult.snapshotConsistentAt,
       });
       await new Promise((r) => setTimeout(r, 1_500));
       const eCert = await certifyRestoredEnvironment({
