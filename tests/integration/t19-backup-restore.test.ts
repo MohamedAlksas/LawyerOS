@@ -1043,6 +1043,18 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         expect(
           (await r1Client.query(`SELECT COUNT(*)::int AS cnt FROM "restore_drill_stage_timing" WHERE "drill_id" = 'drill-r1-existing'`)).rows[0].cnt
         ).toBe(0);
+        // Verify LEFT JOIN read matching ops-health.ts preserves scriptDurationSeconds=14 and keeps scriptDurationMs=null (never fabricated)
+        const r1JoinRes = await r1Client.query(
+          `SELECT e."script_duration_seconds", t."script_duration_ms", t."script_duration_seconds" AS "stage_script_duration_seconds"
+           FROM "restore_verification_record" r
+           LEFT JOIN "restore_drill_evidence" e ON e."drill_id" = r."drill_id"
+           LEFT JOIN "restore_drill_stage_timing" t ON t."drill_id" = r."drill_id"
+           WHERE r."drill_id" = 'drill-r1-existing'`
+        );
+        expect(r1JoinRes.rowCount).toBe(1);
+        expect(r1JoinRes.rows[0].script_duration_ms).toBeNull();
+        expect(r1JoinRes.rows[0].stage_script_duration_seconds).toBeNull();
+        expect(Number(r1JoinRes.rows[0].script_duration_seconds)).toBe(14);
       } finally {
         await r1Client.end().catch(() => {});
       }
@@ -2676,6 +2688,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         const oid = crypto.randomUUID();
         const pid = crypto.randomUUID();
         const mid = crypto.randomUUID();
+        const mpLocalId = crypto.randomUUID();
         const did = crypto.randomUUID();
         const v1id = crypto.randomUUID();
         const v2id = crypto.randomUUID();
@@ -2683,10 +2696,12 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         const cid = crypto.randomUUID();
         const procId = crypto.randomUUID();
         const v1BytesLocal = Buffer.from(`%PDF-1.4\noldest-v1-${opts.sentinelPartyName}\n%%EOF\n`, 'utf8');
+        const p1Text = `F05 P1 ${opts.sentinelPartyName}`;
+        const p2Text = `F05 P2 ${opts.sentinelPartyName}`;
         const v2BytesLocal = buildGenuineMultipagePdf({
           title: 'F05 Survivor Brief',
-          page1Text: `F05 P1 ${opts.sentinelPartyName}`,
-          page2Text: `F05 P2 ${opts.sentinelPartyName}`,
+          page1Text: p1Text,
+          page2Text: p2Text,
         });
         const v1KeyLocal = `docs/${did}/v1.pdf`;
         const v2KeyLocal = `docs/${did}/v2.pdf`;
@@ -2747,11 +2762,22 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
             id: mid,
             fileCode: `F05-${crypto.randomBytes(3).toString('hex')}`,
             title: opts.sentinelPartyName,
-            titleNormalized: opts.sentinelPartyName.toLowerCase(),
             kind: 'LITIGATION',
+            status: 'ACTIVE',
             createdById: oid,
             updatedById: oid,
-            parties: { create: { partyId: pid, role: 'CLIENT', createdById: oid, updatedById: oid } },
+          },
+        });
+        await p.matterParty.create({
+          data: {
+            id: mpLocalId,
+            matterId: mid,
+            partyId: pid,
+            role: 'CLIENT',
+            billingEnabled: true,
+            isPrimaryContact: true,
+            createdById: oid,
+            updatedById: oid,
           },
         });
         await p.court.create({
@@ -2803,6 +2829,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
             versionNumber: 1,
             objectKey: v1KeyLocal,
             originalFilename: 'v1.pdf',
+            declaredMime: 'application/pdf',
+            detectedMime: 'application/pdf',
             sizeBytes: v1BytesLocal.length,
             sha256: sha256Buffer(v1BytesLocal),
             uploadStatus: 'READY',
@@ -2817,6 +2845,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
             versionNumber: 2,
             objectKey: v2KeyLocal,
             originalFilename: 'v2.pdf',
+            declaredMime: 'application/pdf',
+            detectedMime: 'application/pdf',
             sizeBytes: v2BytesLocal.length,
             sha256: sha256Buffer(v2BytesLocal),
             uploadStatus: 'READY',
@@ -2838,8 +2868,43 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
             payload: { sourceVersion: 1 },
           },
         });
+
+        // Obtain a real signed pre-backup session cookie so Stage 2 verifies pre-backup session revocation over HTTP
+        const seedOpsDir = path.join(storageRoot, 'ops');
+        fs.mkdirSync(seedOpsDir, { recursive: true });
+        let preSessionCookie = '';
+        const srcSeedApp = await startIsolatedAppServer({
+          databaseUrl: dbUrl,
+          storageRoot,
+          betterAuthSecret,
+          partyIdentityKeys: { [opts.keyId]: opts.keyHex },
+          currentKeyId: opts.keyId,
+          partyIdempotencySecret: betterAuthSecret,
+          restoreMode: false,
+          opsDir: seedOpsDir,
+        });
+        try {
+          const loginRes = await obtainSessionCookieViaHttp({
+            baseUrl: srcSeedApp.baseUrl,
+            email,
+            password: pass,
+            totpSecret: totp,
+          });
+          expect(loginRes.ok, `seed login failed for ${opts.sentinelPartyName}`).toBe(true);
+          preSessionCookie = loginRes.cookieHeader;
+        } finally {
+          await srcSeedApp.stop().catch(() => {});
+        }
+
         return {
+          ownerEmail: email,
+          ownerPassword: pass,
+          ownerTotpSecret: totp,
+          ownerRecoveryCode: rc[0]!,
+          preBackupSessionCookie: preSessionCookie,
           partyId: pid,
+          matterId: mid,
+          matterPartyId: mpLocalId,
           docId: did,
           v1Id: v1id,
           v2Id: v2id,
@@ -2847,6 +2912,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           v2Key: v2KeyLocal,
           v1Sha: sha256Buffer(v1BytesLocal),
           v2Sha: sha256Buffer(v2BytesLocal),
+          p1Text,
+          p2Text,
           hearingId: hid,
         };
       } finally {
@@ -3115,6 +3182,111 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       expect(sha256Buffer(fs.readFileSync(path.join(oldDstStorage, 'ready', oldMeta.v1Key)))).toBe(oldMeta.v1Sha);
       expect(sha256Buffer(fs.readFileSync(path.join(oldDstStorage, 'ready', oldMeta.v2Key)))).toBe(oldMeta.v2Sha);
 
+      // REAL Stage 2 verification against restored oldest snapshot (isolated Next.js server + verifyRestoredAppHttp + RESTORE_MODE checks)
+      const f05OpsDir = path.join(f05Dir, 'old-ops');
+      fs.mkdirSync(f05OpsDir, { recursive: true });
+      const f05MarkerPath = path.join(f05OpsDir, 'backup-status.json');
+      const f05MarkerBytes = Buffer.from(
+        JSON.stringify({
+          schemaVersion: 1,
+          lastAttemptStatus: 'SUCCESS',
+          lastAttemptAt: '2026-12-22T08:00:00.000Z',
+          lastHealthyBackupAt: '2026-12-22T08:00:00.000Z',
+          backupId: oldBundle.backupId,
+          repository: 'local',
+        }),
+        'utf8'
+      );
+      fs.writeFileSync(f05MarkerPath, f05MarkerBytes);
+
+      const f05Storage = createLocalDocumentStorage(oldDstStorage);
+      const f05Rem = await runReminderWorkerTick({ prismaClient: rstPrisma, workerId: 'f05-oldest' });
+      const f05Exp = await runExportWorkerTick({ prisma: rstPrisma, workerId: 'f05-oldest' });
+      const f05ExpClean = await cleanupExpiredExports({ prisma: rstPrisma, storageRoot: oldDstStorage });
+      const f05ImpClean = await cleanupExpiredImportStaging({ prismaOverride: rstPrisma });
+      const f05UpClean = await cleanupExpiredUploadAttempts(f05Storage, { prismaOverride: rstPrisma });
+      const f05DocClean = await reconcileAndCleanupDocumentStorage(f05Storage, { prismaOverride: rstPrisma });
+      expect(f05Rem.restoreMode).toBe(true);
+      expect(f05Exp.restoreMode).toBe(true);
+      await expect(
+        runCoordinatedBackup({
+          databaseUrl: oldDstUrl,
+          storageRoot: oldDstStorage,
+          resticRepo: f05Repo,
+          resticPassword,
+          appReleaseVersion: relId.appReleaseVersion,
+          gitRevision: relId.gitRevision,
+        })
+      ).rejects.toThrow(/RESTORE_MODE_ACTIVE/);
+      expect(() =>
+        runRetentionPolicy({ resticRepo: f05Repo, resticPassword, dryRun: true, ...targetIdentity })
+      ).toThrow(/RESTORE_MODE_ACTIVE/);
+
+      let oldestApp: Awaited<ReturnType<typeof startIsolatedAppServer>> | null = null;
+      let observedOldest: Record<string, unknown>;
+      try {
+        oldestApp = await startIsolatedAppServer({
+          databaseUrl: oldDstUrl,
+          storageRoot: oldDstStorage,
+          betterAuthSecret,
+          partyIdentityKeys: { [kOldestId]: kOldestHex },
+          currentKeyId: kOldestId,
+          partyIdempotencySecret: betterAuthSecret,
+          restoreMode: true,
+          opsDir: f05OpsDir,
+        });
+        observedOldest = await verifyRestoredAppHttp({
+          baseUrl: oldestApp.baseUrl,
+          ownerEmail: oldMeta.ownerEmail,
+          ownerPassword: oldMeta.ownerPassword,
+          totpSecret: oldMeta.ownerTotpSecret,
+          recoveryCode: oldMeta.ownerRecoveryCode,
+          preBackupSessionCookie: oldMeta.preBackupSessionCookie,
+          expectedDocument: {
+            documentId: oldMeta.docId,
+            currentSha256: oldMeta.v2Sha,
+            historicalVersionId: oldMeta.v1Id,
+            historicalSha256: oldMeta.v1Sha,
+            expectedTextTokens: [oldMeta.p1Text, oldMeta.p2Text],
+          },
+          expectedStatement: {
+            matterId: oldMeta.matterId,
+            partyId: oldMeta.partyId,
+            clientMatterPartyId: oldMeta.matterPartyId,
+            feesTotalPiastres: '0',
+            feesPaidPiastres: '0',
+            feesDuePiastres: '0',
+            expensesDuePiastres: '0',
+            advanceAvailablePiastres: '0',
+          },
+          expectedIdentities: [{ keyId: kOldestId }],
+          expectedHearing: {
+            hearingId: oldMeta.hearingId,
+            expectedDate: '2026-10-30',
+          },
+          expectedReleaseIdentity: {
+            appReleaseVersion: relId.appReleaseVersion,
+            gitRevision: relId.gitRevision,
+            nextBuildId: relId.nextBuildId ?? null,
+            buildArtifactSha256: relId.buildArtifactSha256 ?? null,
+          },
+          workerBlockedVerified: {
+            reminderClaimed: f05Rem.claimedCount,
+            reminderDelivered: f05Rem.deliveredCount,
+            exportClaimed: f05Exp.claimedCount,
+            cleanupDeleted:
+              f05ExpClean.deletedFilesCount +
+              f05ImpClean.deletedFilesCount +
+              f05UpClean.deletedQuarantineCount +
+              f05DocClean.deletedKeys.length,
+            backupBlockedRestoreMode: true,
+            retentionBlockedRestoreMode: true,
+          },
+        });
+      } finally {
+        await oldestApp?.stop().catch(() => {});
+      }
+
       // Stage 2 certification against restored oldest snapshot (confirm STARTED -> VERIFIED)
       expect((await rstPrisma.restoreVerificationRecord.findUnique({ where: { drillId: f05DrillId } }))?.status).toBe('STARTED');
       const certOldest = await certifyRestoredEnvironment({
@@ -3122,35 +3294,23 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         drillId: f05DrillId,
         incidentAt: rstOld.snapshotConsistentAt,
         hostReadyAt: rstOld.snapshotConsistentAt,
-        recoveryCompletedAt: nowIso,
-        observedVerification: {
-          preBackupSessionRejected: { status: 401 },
-          ownerTotpLogin: { ok: true, protectedStatus: 200, restoreModeObserved: true },
-          recoveryCodeLogin: { ok: true, reuseRejectedStatus: 400 },
-          identitiesVerified: { count: 1, keyIdsVerified: [kOldestId] },
-          hearingDateVerified: { expectedDate: '2026-10-30', observedDate: '2026-10-30' },
-          multipagePdfVerified: { pageCount: 2, sha256Matched: true, historicalVersionVerified: true },
-          financeStatementVerified: {
-            matched: true,
-            feesTotalPiastres: '0',
-            feesPaidPiastres: '0',
-            feesDuePiastres: '0',
-            expensesDuePiastres: '0',
-            advanceAvailablePiastres: '0',
-          },
-          releaseIdentityVerified: makeReleaseIdentityProof(relId),
-          workerBlockedVerified: {
-            reminderClaimed: 0,
-            reminderDelivered: 0,
-            exportClaimed: 0,
-            cleanupDeleted: 0,
-            backupBlockedRestoreMode: true,
-            retentionBlockedRestoreMode: true,
-          },
-        },
+        recoveryCompletedAt: new Date().toISOString(),
+        observedVerification: observedOldest,
       });
       expect(certOldest.status).toBe('VERIFIED');
       expect((await rstPrisma.restoreVerificationRecord.findUnique({ where: { drillId: f05DrillId } }))?.status).toBe('VERIFIED');
+      expect(fs.readFileSync(f05MarkerPath).equals(f05MarkerBytes)).toBe(true);
+      console.info(
+        'F05_OLDEST_SURVIVOR_PROOF',
+        JSON.stringify({
+          expectedOldestRetainedId,
+          actualOldestSurvivingId,
+          restoredSnapshotId: rstOld.resticSnapshotId,
+          oldestTimestamp: survivingScoped[0]!.time,
+          oldestBundleBackupId: oldBundle.backupId,
+          stage2Verified: true,
+        })
+      );
     } finally {
       await rstPrisma?.$disconnect().catch(() => {});
       if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
@@ -3620,33 +3780,11 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         `);
 
         const slowBackupId = `bkp-r2a-slow-${iter}-${Date.now()}`;
-        const writerRacePromise = (async () => {
-          await new Promise((r) => setTimeout(r, 1_450));
-          const origParty = await srcPrisma.party.findUnique({ where: { id: party1Id } });
-          const origName = origParty!.name;
-          let outcome: 'BLOCKED' | 'COMMITTED' = 'COMMITTED';
-          try {
-            await srcPrisma.$transaction(async (tx) => {
-              await assertWritesAllowedInTx(tx, { lockWaitMs: 300 });
-              await tx.party.update({
-                where: { id: party1Id },
-                data: { name: `${origName}-race-${iter}` },
-              });
-            });
-          } catch (err) {
-            if (err instanceof MaintenanceWriteBlockedError || /55P03|lock timeout|BACKUP_MAINTENANCE_ACTIVE/i.test(String(err))) {
-              outcome = 'BLOCKED';
-            } else {
-              throw err;
-            }
-          }
-          // Restore name if writer committed only AFTER backup tx rolled back
-          if (outcome === 'COMMITTED') {
-            await srcPrisma.party.update({ where: { id: party1Id }, data: { name: origName } });
-          }
-          return outcome;
-        })();
+        const origPartyBefore = await srcPrisma.party.findUnique({ where: { id: party1Id } });
+        const origPartyName = origPartyBefore!.name;
 
+        const pollClient = new Client({ connectionString: srcDbUrl });
+        await pollClient.connect();
         let backupErr: unknown = null;
         const backupPromise = runCoordinatedBackup({
           backupId: slowBackupId,
@@ -3665,10 +3803,78 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           return null;
         });
 
-        const [bkpRes, writerOutcome] = await Promise.all([backupPromise, writerRacePromise]);
-        expect(bkpRes, `iteration ${iter} should have aborted`).toBeNull();
+        let writerOutcome: 'BLOCKED' | 'COMMITTED' | 'NOT_TRIGGERED' = 'NOT_TRIGGERED';
+        try {
+          // Deterministic barrier: wait until BOTH (a) backup_file_pin INSERT is actively sleeping
+          // AND (b) system_maintenance_gate has passed expires_at while still active.
+          const pollDeadline = Date.now() + 30_000;
+          let barrierMet = false;
+          while (Date.now() < pollDeadline) {
+            const stateRes = await pollClient.query(
+              `SELECT
+                 EXISTS (
+                   SELECT 1 FROM pg_stat_activity
+                   WHERE datname = current_database()
+                     AND pid <> pg_backend_pid()
+                     AND state = 'active'
+                     AND (wait_event = 'PgSleep' OR query ILIKE '%backup_file_pin%')
+                 ) AS pin_sleeping,
+                 EXISTS (
+                   SELECT 1 FROM "system_maintenance_gate"
+                   WHERE "id" = 'backup-write-gate'
+                     AND "active" = true
+                     AND "owner_backup_id" = $1
+                     AND "expires_at" <= clock_timestamp()
+                 ) AS gate_expired`,
+              [slowBackupId]
+            );
+            if (stateRes.rows[0]?.pin_sleeping === true && stateRes.rows[0]?.gate_expired === true) {
+              barrierMet = true;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 40));
+          }
+          expect(barrierMet, `iteration ${iter}: deterministic slow-pin expired-gate barrier not reached`).toBe(true);
+
+          try {
+            await srcPrisma.$transaction(async (tx) => {
+              await assertWritesAllowedInTx(tx, { lockWaitMs: 300 });
+              await tx.party.update({
+                where: { id: party1Id },
+                data: { name: `${origPartyName}-race-${iter}` },
+              });
+            });
+            writerOutcome = 'COMMITTED';
+          } catch (err) {
+            if (
+              err instanceof MaintenanceWriteBlockedError ||
+              /55P03|lock timeout|BACKUP_MAINTENANCE_ACTIVE/i.test(String(err))
+            ) {
+              writerOutcome = 'BLOCKED';
+            } else {
+              throw err;
+            }
+          }
+
+          // Party row MUST NOT have been mutated prematurely during the pause
+          expect((await srcPrisma.party.findUnique({ where: { id: party1Id } }))?.name).toBe(origPartyName);
+        } finally {
+          await pollClient.end().catch(() => {});
+          await backupPromise;
+        }
+
+        expect(backupErr, `iteration ${iter} should have aborted`).toBeTruthy();
         expect(String(backupErr)).toMatch(/BACKUP_GATE_OWNERSHIP_LOST|BACKUP_GATE_EXPIRED/);
-        expect(['BLOCKED', 'COMMITTED']).toContain(writerOutcome);
+        expect(writerOutcome).toBe('BLOCKED');
+
+        // After abort/rollback, a fresh writer commits cleanly
+        const postAbortName = `${origPartyName}-post-abort-${iter}`;
+        await srcPrisma.$transaction(async (tx) => {
+          await assertWritesAllowedInTx(tx, { lockWaitMs: 500 });
+          await tx.party.update({ where: { id: party1Id }, data: { name: postAbortName } });
+        });
+        expect((await srcPrisma.party.findUnique({ where: { id: party1Id } }))?.name).toBe(postAbortName);
+        await srcPrisma.party.update({ where: { id: party1Id }, data: { name: origPartyName } });
 
         // Partial pins from aborted run rolled back; unrelated pin intact; prior healthy marker preserved
         expect(await srcPrisma.backupFilePin.count({ where: { backupId: slowBackupId } })).toBe(0);
@@ -3680,7 +3886,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         expect(m.lastHealthyBackupAt).toBe(priorHealthyAt);
         expect(m.lastAttemptStatus).toBe('FAILED');
 
-        // Drop trigger -> immediate clean retry succeeds and records non-zero measuredDowntimeMs
+        // Drop trigger -> immediate clean retry succeeds and measures actual gate hold duration
         await ddlClient.query(`DROP TRIGGER IF EXISTS t19_r2a_delay_pin_trg ON "backup_file_pin"`);
         const retryOk = await runCoordinatedBackup({
           backupId: `bkp-r2a-ok-${iter}-${Date.now()}`,
@@ -3694,7 +3900,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           verifyReadData: true,
         });
         expect(retryOk.ok).toBe(true);
-        expect(retryOk.measuredDowntimeMs).toBeGreaterThanOrEqual(0);
+        expect(retryOk.measuredDowntimeMs).toBeGreaterThan(0);
         // Reset healthy marker for next iteration
         fs.writeFileSync(
           slowMarker,
@@ -3763,13 +3969,17 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const unclassifiedId = createDated('2024-07-01T12:00:00.000Z', 'lawoffice-default-prod', ['legacy-no-set']);
 
     const customTag = 'backup-set:cairo:staging:daily-1';
+    const customSnapshotIds: string[] = [];
     for (let m = 0; m < 14; m++) {
-      createDated(new Date(Date.UTC(2026, 10 - m, 10, 12, 0, 0)).toISOString(), 'lawoffice-cairo-staging', [customTag]);
+      customSnapshotIds.push(
+        createDated(new Date(Date.UTC(2026, 10 - m, 10, 12, 0, 0)).toISOString(), 'lawoffice-cairo-staging', [customTag])
+      );
     }
 
     const overridePath = path.join(bDir, 'override.yml');
     const normRepo = bRepo.replace(/\\/g, '/');
     const normSec = bSecrets.replace(/\\/g, '/');
+    const composeProject = `t19-r2b-${process.pid}-${Date.now()}`;
     fs.writeFileSync(
       overridePath,
       [
@@ -3792,6 +4002,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         'docker',
         [
           'compose',
+          '-p', composeProject,
           '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
           '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
           '-f', overridePath,
@@ -3833,54 +4044,101 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       return (JSON.parse(r.stdout) as Array<{ id: string }>).map((s) => s.id).sort();
     };
 
-    const beforeIds = listIds();
+    try {
+      const beforeIds = listIds();
 
-    // 1. RESTORE_MODE=true exits non-zero and leaves repository untouched
-    const rmBlocked = runComposePrune({ RESTORE_MODE: 'true' });
-    expect(rmBlocked.status).not.toBe(0);
-    expect(`${rmBlocked.stdout}\n${rmBlocked.stderr}`).toContain('RESTORE_MODE_ACTIVE');
-    expect(listIds()).toEqual(beforeIds);
+      // 1. RESTORE_MODE=true exits non-zero and leaves repository untouched (full 64-char IDs)
+      const rmBlocked = runComposePrune({ RESTORE_MODE: 'true' });
+      expect(rmBlocked.status).not.toBe(0);
+      expect(`${rmBlocked.stdout}\n${rmBlocked.stderr}`).toContain('RESTORE_MODE_ACTIVE');
+      expect(listIds()).toEqual(beforeIds);
 
-    // 2. Default identity dry-run parity vs runRetentionPolicy
-    const defPolicy = runRetentionPolicy({ resticRepo: bRepo, resticPassword, dryRun: true });
-    const defComposeDry = runComposePrune({ RETENTION_DRY_RUN: 'true' });
-    expect(defComposeDry.status, `default dry-run failed: ${defComposeDry.stderr}`).toBe(0);
-    for (const id of defPolicy.plannedRemoveIds) {
-      expect(defComposeDry.stdout).toContain(id.slice(0, 8));
+      // 2. Default identity dry-run parity vs runRetentionPolicy.
+      // Note: restic forget --dry-run (without --json) emits 8-char short IDs in human table output;
+      // full 64-char ID parity is verified via runRetentionPolicy({ dryRun: true }) and post-prune restic snapshots --json below.
+      const defPolicy = runRetentionPolicy({ resticRepo: bRepo, resticPassword, dryRun: true });
+      const defComposeDry = runComposePrune({ RETENTION_DRY_RUN: 'true' });
+      expect(defComposeDry.status, `default dry-run failed: ${defComposeDry.stderr}`).toBe(0);
+      const defRemoveSection = defComposeDry.stdout.split(/remove\s+\d+\s+snapshots?:/i)[1] ?? '';
+      expect(defRemoveSection.length, 'expected remove section in default restic forget --dry-run output').toBeGreaterThan(0);
+      for (const id of defPolicy.plannedRemoveIds) {
+        expect(defRemoveSection).toContain(id.slice(0, 8));
+      }
+      for (const untouchedId of [legacyDoubleId, sameHostUnrelId, unclassifiedId, ...customSnapshotIds]) {
+        expect(defRemoveSection).not.toContain(untouchedId.slice(0, 8));
+      }
+
+      // 3. Custom identity dry-run parity vs runRetentionPolicy
+      const custPolicy = runRetentionPolicy({
+        resticRepo: bRepo,
+        resticPassword,
+        dryRun: true,
+        officeId: 'cairo',
+        environment: 'staging',
+        setName: 'daily-1',
+      });
+      const custComposeDry = runComposePrune({
+        RETENTION_DRY_RUN: 'true',
+        BACKUP_OFFICE_ID: 'cairo',
+        BACKUP_ENV: 'staging',
+        BACKUP_SET_NAME: 'daily-1',
+      });
+      expect(custComposeDry.status, `custom dry-run failed: ${custComposeDry.stderr}`).toBe(0);
+      const custRemoveSection = custComposeDry.stdout.split(/remove\s+\d+\s+snapshots?:/i)[1] ?? '';
+      expect(custRemoveSection.length, 'expected remove section in custom restic forget --dry-run output').toBeGreaterThan(0);
+      for (const id of custPolicy.plannedRemoveIds) {
+        expect(custRemoveSection).toContain(id.slice(0, 8));
+      }
+      for (const defId of defPolicy.plannedKeepIds) {
+        expect(custRemoveSection).not.toContain(defId.slice(0, 8));
+      }
+
+      // 4. Live scoped prune asserts EXACT FULL 64-char survivor set equality
+      const liveCompose = runComposePrune({ RETENTION_DRY_RUN: 'false' });
+      expect(liveCompose.status, `live compose prune failed: ${liveCompose.stderr}`).toBe(0);
+      const afterIds = listIds();
+      const expectedSurvivors = beforeIds.filter((id) => !defPolicy.plannedRemoveIds.includes(id)).sort();
+      expect(afterIds).toEqual(expectedSurvivors);
+      expect(afterIds).toContain(legacyDoubleId);
+      expect(afterIds).toContain(sameHostUnrelId);
+      expect(afterIds).toContain(unclassifiedId);
+      for (const keepId of defPolicy.plannedKeepIds) {
+        expect(afterIds).toContain(keepId);
+      }
+      for (const customId of customSnapshotIds) {
+        expect(afterIds).toContain(customId);
+      }
+      const checkRes = runRestic({ repo: bRepo, password: resticPassword, args: ['check', '--read-data'] });
+      expect(checkRes.status).toBe(0);
+    } finally {
+      spawnSync(
+        'docker',
+        [
+          'compose',
+          '-p', composeProject,
+          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+          '-f', overridePath,
+          '--profile', 'backup-prune',
+          'down', '--remove-orphans',
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: {
+            ...process.env,
+            LAWOFFICE_ENV_FILE: path.resolve(REPO_ROOT, 'ops/env/prod.env.example'),
+            LAWOFFICE_SECRETS_DIR: bSecrets,
+            APP_IMAGE: 'lawoffice-dummy:test',
+            WORKER_IMAGE: 'lawoffice-dummy:test',
+            CLAMAV_IMAGE: 'clamav/clamav:test',
+            POSTGRES_IMAGE: 'postgres:16.8-alpine',
+          },
+          encoding: 'utf8',
+          timeout: 60_000,
+          windowsHide: true,
+        }
+      );
     }
-
-    // 3. Custom identity dry-run parity vs runRetentionPolicy
-    const custPolicy = runRetentionPolicy({
-      resticRepo: bRepo,
-      resticPassword,
-      dryRun: true,
-      officeId: 'cairo',
-      environment: 'staging',
-      setName: 'daily-1',
-    });
-    const custComposeDry = runComposePrune({
-      RETENTION_DRY_RUN: 'true',
-      BACKUP_OFFICE_ID: 'cairo',
-      BACKUP_ENV: 'staging',
-      BACKUP_SET_NAME: 'daily-1',
-    });
-    expect(custComposeDry.status, `custom dry-run failed: ${custComposeDry.stderr}`).toBe(0);
-    for (const id of custPolicy.plannedRemoveIds) {
-      expect(custComposeDry.stdout).toContain(id.slice(0, 8));
-    }
-
-    // 4. Live scoped prune preserves legacy double-prefix, same-host-unrelated, unclassified, and custom set
-    const liveCompose = runComposePrune({ RETENTION_DRY_RUN: 'false' });
-    expect(liveCompose.status, `live compose prune failed: ${liveCompose.stderr}`).toBe(0);
-    const afterIds = listIds();
-    expect(afterIds).toContain(legacyDoubleId);
-    expect(afterIds).toContain(sameHostUnrelId);
-    expect(afterIds).toContain(unclassifiedId);
-    for (const rmId of defPolicy.plannedRemoveIds) {
-      expect(afterIds).not.toContain(rmId);
-    }
-    const checkRes = runRestic({ repo: bRepo, password: resticPassword, args: ['check', '--read-data'] });
-    expect(checkRes.status).toBe(0);
   }, 240_000);
 
   it('T19 R2-D & E: rejects placeholder/missing release identity, blocks legacy waiver certification, detects mismatch/stale build, and keeps Stage 1 ms immutable across delayed Stage 2', async () => {
