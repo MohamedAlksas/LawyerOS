@@ -3135,7 +3135,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           escrowBundlePath: missingKeyEscrow,
           escrowPassphrase,
         })
-      ).rejects.toThrow(/MISSING_IDENTITY_KEY/);
+      ).rejects.toThrow(/ESCROW_MISSING_REQUIRED_KEY_IDS/);
 
       // Restore ACTUAL oldest surviving snapshot directly (zero fallback to staging/latest)
       const oldDstStorage = path.join(f05Dir, 'old-dst-storage');
@@ -4085,13 +4085,25 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         BACKUP_SET_NAME: 'daily-1',
       });
       expect(custComposeDry.status, `custom dry-run failed: ${custComposeDry.stderr}`).toBe(0);
-      const custRemoveSection = custComposeDry.stdout.split(/remove\s+\d+\s+snapshots?:/i)[1] ?? '';
-      expect(custRemoveSection.length, 'expected remove section in custom restic forget --dry-run output').toBeGreaterThan(0);
-      for (const id of custPolicy.plannedRemoveIds) {
-        expect(custRemoveSection).toContain(id.slice(0, 8));
-      }
-      for (const defId of defPolicy.plannedKeepIds) {
-        expect(custRemoveSection).not.toContain(defId.slice(0, 8));
+      if (custPolicy.plannedRemoveIds.length > 0) {
+        const custRemoveSection = custComposeDry.stdout.split(/remove\s+\d+\s+snapshots?:/i)[1] ?? '';
+        expect(custRemoveSection.length, 'expected remove section in custom restic forget --dry-run output').toBeGreaterThan(0);
+        for (const id of custPolicy.plannedRemoveIds) {
+          expect(custRemoveSection).toContain(id.slice(0, 8));
+        }
+        for (const defId of defPolicy.plannedKeepIds) {
+          expect(custRemoveSection).not.toContain(defId.slice(0, 8));
+        }
+      } else {
+        expect(custComposeDry.stdout).not.toMatch(/remove\s+\d+\s+snapshots?:/i);
+        const custKeepSection = custComposeDry.stdout.split(/keep\s+\d+\s+snapshots?:/i)[1] ?? '';
+        expect(custKeepSection.length, 'expected keep section in custom restic forget --dry-run output').toBeGreaterThan(0);
+        for (const id of custPolicy.plannedKeepIds) {
+          expect(custKeepSection).toContain(id.slice(0, 8));
+        }
+        for (const defId of defPolicy.plannedKeepIds) {
+          expect(custKeepSection).not.toContain(defId.slice(0, 8));
+        }
       }
 
       // 4. Live scoped prune asserts EXACT FULL 64-char survivor set equality
