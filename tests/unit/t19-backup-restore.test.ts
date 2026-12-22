@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -7,22 +8,33 @@ import {
   evaluateBackupStatus,
   readAndEvaluateBackupMarker,
 } from '@/modules/operations/ops-health';
+import { readVerifiedBuildReleaseIdentity } from '@/lib/release-identity';
 import {
   assertBundleRootEntries,
   assertNoSecretCliFlags as assertNoSecretCliFlagsRaw,
   assertSafeRestoreDestination as assertSafeRestoreDestinationRaw,
   buildAndVerifyManifest as buildAndVerifyManifestRaw,
+  computeBuildArtifactDigest as computeBuildArtifactDigestRaw,
   computeRecoveryTimings as computeRecoveryTimingsRaw,
   estimateR2StorageProjection,
+  isRestoreModeExplicitlyEnabled,
+  isRestoreModeValue,
   R2_FREE_TIER_BYTES,
+  readBuildReleaseIdentity as readBuildReleaseIdentityRaw,
   REQUIRED_MANIFEST_TABLES,
   resolveBackupSetIdentity as resolveBackupSetIdentityRaw,
   sha256Buffer,
-  validateManifestObject,
+  validateManifestObject as validateManifestObjectRaw,
   validateObjectKey,
+  validateReleaseIdentity as validateReleaseIdentityRaw,
   verifyManifestFilesOnDisk,
   writeBackupStatusMarkerAtomic as writeBackupStatusMarkerAtomicRaw,
 } from '../../ops/scripts/backup-lib.mjs';
+import {
+  postDrillReport as postDrillReportRaw,
+  validateReportUrl,
+} from '../../ops/scripts/drill-t19-backup-restore.mjs';
+import { writeBuildReleaseIdentity as writeBuildReleaseIdentityRaw } from '../../ops/scripts/write-build-release-identity.mjs';
 import { reportRestoreDrillSchema } from '@/modules/operations/restore-control-service';
 import {
   decryptKeyEscrowBundle as decryptKeyEscrowBundleRaw,
@@ -68,6 +80,7 @@ const computeRecoveryTimings = computeRecoveryTimingsRaw as unknown as (opts?: R
   incidentAt: string | null;
   hostReadyAt: string | null;
   restoreStartedAt: string | null;
+  stage1CompletedAt: string | null;
   recoveryCompletedAt: string | null;
   rpoGapMs: number | null;
   rpoGapSeconds: number | null;
@@ -77,9 +90,63 @@ const computeRecoveryTimings = computeRecoveryTimingsRaw as unknown as (opts?: R
   rtoDurationSeconds: number | null;
   rtoTargetSeconds: number;
   rtoTargetMet: boolean | null;
+  totalRecoveryElapsedMs: number | null;
+  totalRecoveryElapsedSeconds: number | null;
   scriptDurationMs: number | null;
   scriptDurationSeconds: number | null;
 };
+const validateManifestObject = validateManifestObjectRaw as unknown as (
+  manifest: Record<string, unknown>,
+  options?: { allowLegacyMissingReleaseMetadata?: boolean }
+) => boolean;
+const validateReleaseIdentity = validateReleaseIdentityRaw as unknown as (input?: Record<string, unknown>) => {
+  appReleaseVersion: string;
+  gitRevision: string;
+  nextBuildId: string | null;
+  buildArtifactSha256: string | null;
+};
+const computeBuildArtifactDigest = computeBuildArtifactDigestRaw as unknown as (appDir?: string) => {
+  nextBuildId: string;
+  buildArtifactSha256: string;
+  hashedFiles: string[];
+};
+const readBuildReleaseIdentity = readBuildReleaseIdentityRaw as unknown as (appDir?: string) => {
+  schemaVersion: number;
+  appReleaseVersion: string;
+  gitRevision: string;
+  nextBuildId: string;
+  buildArtifactSha256: string;
+  hashedFiles: string[];
+  builtAtUtc: string | null;
+};
+const writeBuildReleaseIdentity = writeBuildReleaseIdentityRaw as unknown as (opts?: Record<string, unknown>) => {
+  schemaVersion: number;
+  appReleaseVersion: string;
+  gitRevision: string;
+  nextBuildId: string;
+  buildArtifactSha256: string;
+  hashedFiles: string[];
+  builtAtUtc: string;
+};
+const postDrillReport = postDrillReportRaw as unknown as (opts: {
+  reportUrl: string;
+  reportToken: string;
+  payload: Record<string, unknown>;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+  fetchImpl?: typeof fetch;
+}) => Promise<{
+  attempted: boolean;
+  ok: boolean;
+  status: number | null;
+  idempotentReplay: boolean;
+  displacedLatest: boolean;
+  drillId?: string;
+  eventTimestamp?: string;
+  error?: string;
+}>;
+const TEST_APP_RELEASE_VERSION = 'rel-test-1234567890ab';
+const TEST_GIT_REVISION = '1234567890abcdef1234567890abcdef12345678';
 const resolveBackupSetIdentity = resolveBackupSetIdentityRaw as unknown as (opts?: Record<string, unknown>) => {
   officeId: string;
   environment: string;
@@ -100,8 +167,10 @@ function makeCompleteTableCounts(overrides: Record<string, number> = {}): Record
 function makeValidManifestMeta(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     snapshotConsistentAt: '2026-12-21T12:00:00.000Z',
-    schemaMigrationCount: 52,
-    latestMigrationName: '20261221010000_t19_restore_drill_evidence',
+    appReleaseVersion: TEST_APP_RELEASE_VERSION,
+    gitRevision: TEST_GIT_REVISION,
+    schemaMigrationCount: 53,
+    latestMigrationName: '20261222000000_t19_restore_stage_metrics',
     tableCounts: makeCompleteTableCounts({ document: 1, document_version: 2 }),
     dump: { file: 'db.dump', sizeBytes: 123, sha256: 'a'.repeat(64) },
     ...overrides,
@@ -342,6 +411,7 @@ describe('T19 unit: Manifest validation & safety guards', () => {
       buildAndVerifyManifest({
         backupId: 'bkp-dup-key',
         storageReadyRoot: readyRoot,
+        meta: makeValidManifestMeta(),
         dbEntries: [
           { documentVersionId: 'v1', documentId: 'd1', versionNumber: 1, objectKey: 'docs/ok.pdf', sizeBytes: bytes.length, sha256: sha },
           { documentVersionId: 'v2', documentId: 'd1', versionNumber: 2, objectKey: 'docs/ok.pdf', sizeBytes: bytes.length, sha256: sha },
@@ -356,8 +426,10 @@ describe('T19 unit: Manifest validation & safety guards', () => {
         backupId: 'bkp-dup-ver',
         generatedAtUtc: '2026-12-21T12:00:00.000Z',
         snapshotConsistentAt: '2026-12-21T12:00:00.000Z',
-        schemaMigrationCount: 52,
-        latestMigrationName: '20261221010000_t19_restore_drill_evidence',
+        appReleaseVersion: TEST_APP_RELEASE_VERSION,
+        gitRevision: TEST_GIT_REVISION,
+        schemaMigrationCount: 53,
+        latestMigrationName: '20261222000000_t19_restore_stage_metrics',
         tableCounts: makeCompleteTableCounts(),
         dump: { file: 'db.dump', sizeBytes: 123, sha256: 'a'.repeat(64) },
         requiredKeyIds: [],
@@ -375,6 +447,7 @@ describe('T19 unit: Manifest validation & safety guards', () => {
       buildAndVerifyManifest({
         backupId: 'bkp-missing',
         storageReadyRoot: readyRoot,
+        meta: makeValidManifestMeta(),
         dbEntries: [
           { documentVersionId: 'v1', documentId: 'd1', versionNumber: 1, objectKey: 'docs/absent.pdf', sizeBytes: 10, sha256: 'a'.repeat(64) },
         ],
@@ -386,6 +459,7 @@ describe('T19 unit: Manifest validation & safety guards', () => {
       buildAndVerifyManifest({
         backupId: 'bkp-size',
         storageReadyRoot: readyRoot,
+        meta: makeValidManifestMeta(),
         dbEntries: [
           { documentVersionId: 'v1', documentId: 'd1', versionNumber: 1, objectKey: 'docs/ok.pdf', sizeBytes: bytes.length + 5, sha256: sha },
         ],
@@ -397,6 +471,7 @@ describe('T19 unit: Manifest validation & safety guards', () => {
       buildAndVerifyManifest({
         backupId: 'bkp-sha',
         storageReadyRoot: readyRoot,
+        meta: makeValidManifestMeta(),
         dbEntries: [
           { documentVersionId: 'v1', documentId: 'd1', versionNumber: 1, objectKey: 'docs/ok.pdf', sizeBytes: bytes.length, sha256: '0'.repeat(64) },
         ],
@@ -418,6 +493,7 @@ describe('T19 unit: Manifest validation & safety guards', () => {
         buildAndVerifyManifest({
           backupId: 'bkp-symlink',
           storageReadyRoot: readyRoot,
+          meta: makeValidManifestMeta(),
           dbEntries: [
             { documentVersionId: 'v1', documentId: 'd1', versionNumber: 1, objectKey: 'docs/link.pdf', sizeBytes: bytes.length, sha256: sha },
           ],
@@ -431,6 +507,7 @@ describe('T19 unit: Manifest validation & safety guards', () => {
       buildAndVerifyManifest({
         backupId: 'bkp-dir',
         storageReadyRoot: readyRoot,
+        meta: makeValidManifestMeta(),
         dbEntries: [
           { documentVersionId: 'v1', documentId: 'd1', versionNumber: 1, objectKey: 'docs/a-dir.pdf', sizeBytes: 0, sha256: sha },
         ],
@@ -691,6 +768,8 @@ describe('T19 unit: Restore destination isolation, R2 estimator & forward-safe m
       validateManifestObject({
         schemaVersion: 1,
         backupId: 'bkp-dump-trav',
+        appReleaseVersion: TEST_APP_RELEASE_VERSION,
+        gitRevision: TEST_GIT_REVISION,
         requiredKeyIds: [],
         dump: { file: '../escape.dump', sizeBytes: 10, sha256: 'a'.repeat(64) },
         files: [],
@@ -719,21 +798,26 @@ describe('T19 unit: Restore destination isolation, R2 estimator & forward-safe m
     expect(large.estimatedMonthlyUsdAt12m).toBeGreaterThan(0);
   });
 
-  it('pins both T19 forward-safe migrations while preserving default T18 strict compatibility checks', () => {
+  it('pins all three T19 forward-safe migrations while preserving default T18 strict compatibility checks', () => {
     const t19Pin1 = REVIEWED_FORWARD_SAFE_MIGRATIONS['20261221000000_t19_backup_runs_and_gate'];
     const t19Pin2 = REVIEWED_FORWARD_SAFE_MIGRATIONS['20261221010000_t19_restore_drill_evidence'];
+    const t19Pin3 = REVIEWED_FORWARD_SAFE_MIGRATIONS['20261222000000_t19_restore_stage_metrics'];
     expect(t19Pin1).toBeTruthy();
     expect(t19Pin2).toBeTruthy();
+    expect(t19Pin3).toBeTruthy();
     const sqlText1 = fs.readFileSync(path.resolve(process.cwd(), t19Pin1.path), 'utf8');
     const sqlText2 = fs.readFileSync(path.resolve(process.cwd(), t19Pin2.path), 'utf8');
+    const sqlText3 = fs.readFileSync(path.resolve(process.cwd(), t19Pin3.path), 'utf8');
     expect(verifyAdditiveForwardSafeSql(sqlText1, t19Pin1).ok).toBe(true);
     expect(verifyAdditiveForwardSafeSql(sqlText2, t19Pin2).ok).toBe(true);
+    expect(verifyAdditiveForwardSafeSql(sqlText3, t19Pin3).ok).toBe(true);
 
     // Negative SQL controls
     expect(() => verifyAdditiveForwardSafeSql('DROP TABLE "party";', t19Pin1)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
     expect(() => verifyAdditiveForwardSafeSql('TRUNCATE TABLE "backup_run";', t19Pin1)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
     expect(() => verifyAdditiveForwardSafeSql('ALTER TABLE "party" ADD COLUMN "x" TEXT;', t19Pin1)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
     expect(() => verifyAdditiveForwardSafeSql('CREATE TABLE "rogue" ("id" TEXT);', t19Pin2)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
+    expect(() => verifyAdditiveForwardSafeSql('CREATE TABLE "rogue" ("id" TEXT);', t19Pin3)).toThrow(/FORWARD_SAFE_SQL_REJECTED/);
 
     // Verify default verifyMigrationCompatibility still rejects T19 migrations without opt-in
     const targetDir = path.join(makeTempDir('t19-baseline-'), 'rel-a');
@@ -743,13 +827,14 @@ describe('T19 unit: Restore destination isolation, R2 estimator & forward-safe m
       ...baselineInfo.migrations.map((m: { name: string; sha256: string }) => ({ name: m.name, checksum: m.sha256 })),
       { name: t19Pin1.name, checksum: t19Pin1.sha256 },
       { name: t19Pin2.name, checksum: t19Pin2.sha256 },
+      { name: t19Pin3.name, checksum: t19Pin3.sha256 },
     ];
 
     expect(() =>
       verifyMigrationCompatibility({ baselineInfo, appliedMigrations: allApplied })
     ).toThrow(/INCOMPATIBLE_MIGRATION_ABSENT/);
 
-    // With explicit allowlist, both T19 migrations pass with allMatched: false & forwardSafeAppliedCount: 2
+    // With explicit allowlist, all three T19 migrations pass with allMatched: false & forwardSafeAppliedCount: 3
     const ok = verifyMigrationCompatibility({
       baselineInfo,
       appliedMigrations: allApplied,
@@ -758,9 +843,9 @@ describe('T19 unit: Restore destination isolation, R2 estimator & forward-safe m
     });
     expect(ok).toEqual({
       ok: true,
-      checkedCount: 52,
+      checkedCount: 53,
       baselineMigrationCount: 50,
-      forwardSafeAppliedCount: 2,
+      forwardSafeAppliedCount: 3,
       allMatched: false,
     });
   });
@@ -874,7 +959,7 @@ describe('T19 unit: F04 recovery timing math, F05 backup-set identity & F08 dril
         officeId: 'lawoffice-default',
         environment: 'prod',
         setName: 'primary',
-        hostId: 'lawoffice-lawoffice-default-prod',
+        hostId: 'lawoffice-default-prod',
         backupSetId: 'lawoffice-default:prod:primary',
         backupSetTag: 'backup-set:lawoffice-default:prod:primary',
       });
@@ -1033,6 +1118,702 @@ describe('T19 unit: F04 recovery timing math, F05 backup-set identity & F08 dril
         verifiedAt: null,
         errorCode: 'raw secret leak',
       }).success
+    ).toBe(false);
+  });
+});
+
+describe('T19 Round 2 unit: B identity/restore-mode/compose, C sender, D release identity, E Stage 1 duration', () => {
+  function withBackupEnv(overrides: Record<string, string | undefined>, fn: () => void) {
+    const keys = [
+      'BACKUP_OFFICE_ID',
+      'BACKUP_ENV',
+      'BACKUP_SET_NAME',
+      'BACKUP_SET_ID',
+      'BACKUP_HOST_ID',
+      'APP_RELEASE_VERSION',
+      'GIT_REVISION',
+    ];
+    const prev: Record<string, string | undefined> = {};
+    for (const k of keys) {
+      prev[k] = process.env[k];
+      delete process.env[k];
+    }
+    for (const [k, v] of Object.entries(overrides)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    try {
+      fn();
+    } finally {
+      for (const k of keys) {
+        if (prev[k] === undefined) delete process.env[k];
+        else process.env[k] = prev[k];
+      }
+    }
+  }
+
+  it('B: enforces backup-set identity precedence, conflicts, whitespace handling, and default hostId without double prefix', () => {
+    withBackupEnv({}, () => {
+      // Custom components without lawoffice- prefix add lawoffice- prefix to default hostId
+      expect(
+        resolveBackupSetIdentity({ officeId: 'cairo', environment: 'staging', setName: 'daily-1' })
+      ).toEqual({
+        officeId: 'cairo',
+        environment: 'staging',
+        setName: 'daily-1',
+        hostId: 'lawoffice-cairo-staging',
+        backupSetId: 'cairo:staging:daily-1',
+        backupSetTag: 'backup-set:cairo:staging:daily-1',
+      });
+
+      // Explicit backupSetId agrees with matching trimmed components
+      expect(
+        resolveBackupSetIdentity({
+          backupSetId: 'firm-a:prod:archive',
+          officeId: ' firm-a ',
+          environment: 'prod',
+          setName: 'archive',
+        })
+      ).toMatchObject({
+        officeId: 'firm-a',
+        environment: 'prod',
+        setName: 'archive',
+        backupSetId: 'firm-a:prod:archive',
+        hostId: 'lawoffice-firm-a-prod',
+      });
+
+      // Conflicting explicit args throw CONFLICTING_BACKUP_SET_IDENTITY
+      expect(() =>
+        resolveBackupSetIdentity({ backupSetId: 'firm-a:prod:archive', officeId: 'firm-b' })
+      ).toThrow(/CONFLICTING_BACKUP_SET_IDENTITY/);
+      expect(() =>
+        resolveBackupSetIdentity({ backupSetId: 'firm-a:prod:archive', environment: 'staging' })
+      ).toThrow(/CONFLICTING_BACKUP_SET_IDENTITY/);
+      expect(() =>
+        resolveBackupSetIdentity({ backupSetId: 'firm-a:prod:archive', setName: 'daily' })
+      ).toThrow(/CONFLICTING_BACKUP_SET_IDENTITY/);
+
+      // Whitespace-only explicit args throw INVALID_BACKUP_*
+      expect(() => resolveBackupSetIdentity({ backupSetId: '   ' })).toThrow(/INVALID_BACKUP_SET_ID/);
+      expect(() => resolveBackupSetIdentity({ officeId: '   ' })).toThrow(/INVALID_BACKUP_OFFICE_ID/);
+      expect(() => resolveBackupSetIdentity({ environment: '   ' })).toThrow(/INVALID_BACKUP_ENV/);
+      expect(() => resolveBackupSetIdentity({ setName: '   ' })).toThrow(/INVALID_BACKUP_SET_NAME/);
+      expect(() => resolveBackupSetIdentity({ hostId: '   ' })).toThrow(/INVALID_BACKUP_HOST_ID/);
+    });
+
+    // Conflicting env vars (BACKUP_SET_ID + BACKUP_OFFICE_ID / BACKUP_ENV / BACKUP_SET_NAME) throw
+    withBackupEnv({ BACKUP_SET_ID: 'firm-a:prod:archive', BACKUP_OFFICE_ID: 'firm-b' }, () => {
+      expect(() => resolveBackupSetIdentity()).toThrow(/CONFLICTING_BACKUP_SET_IDENTITY/);
+    });
+    withBackupEnv({ BACKUP_SET_ID: 'firm-a:prod:archive', BACKUP_ENV: 'staging' }, () => {
+      expect(() => resolveBackupSetIdentity()).toThrow(/CONFLICTING_BACKUP_SET_IDENTITY/);
+    });
+    withBackupEnv({ BACKUP_SET_ID: 'firm-a:prod:archive', BACKUP_SET_NAME: 'secondary' }, () => {
+      expect(() => resolveBackupSetIdentity()).toThrow(/CONFLICTING_BACKUP_SET_IDENTITY/);
+    });
+
+    // Matching env vars succeed
+    withBackupEnv({ BACKUP_SET_ID: 'firm-a:prod:archive', BACKUP_OFFICE_ID: 'firm-a' }, () => {
+      expect(resolveBackupSetIdentity().backupSetId).toBe('firm-a:prod:archive');
+    });
+
+    // Whitespace-only env vars fall back to defaults cleanly
+    withBackupEnv(
+      {
+        BACKUP_OFFICE_ID: '   ',
+        BACKUP_ENV: '  ',
+        BACKUP_SET_NAME: '   ',
+        BACKUP_SET_ID: '   ',
+        BACKUP_HOST_ID: '   ',
+      },
+      () => {
+        expect(resolveBackupSetIdentity()).toEqual({
+          officeId: 'lawoffice-default',
+          environment: 'prod',
+          setName: 'primary',
+          hostId: 'lawoffice-default-prod',
+          backupSetId: 'lawoffice-default:prod:primary',
+          backupSetTag: 'backup-set:lawoffice-default:prod:primary',
+        });
+      }
+    );
+  });
+
+  it('B: differentiates fail-closed isRestoreModeValue from strict isRestoreModeExplicitlyEnabled', () => {
+    for (const val of ['1', 'true', 'TRUE', 'yes', 'YES', 'typo']) {
+      expect(isRestoreModeValue(val)).toBe(true);
+    }
+    for (const val of ['', '   ', 'false', 'FALSE', '0', 'no', 'NO', 'off', 'OFF', undefined, null]) {
+      expect(isRestoreModeValue(val)).toBe(false);
+    }
+    expect(isRestoreModeValue(true)).toBe(true);
+    expect(isRestoreModeValue(false)).toBe(false);
+
+    for (const val of ['1', 'true', 'TRUE', 'yes', 'YES', true]) {
+      expect(isRestoreModeExplicitlyEnabled(val)).toBe(true);
+    }
+    for (const val of ['', '   ', 'false', '0', 'no', 'off', 'typo', false, undefined, null]) {
+      expect(isRestoreModeExplicitlyEnabled(val)).toBe(false);
+    }
+  });
+
+  it('B: verifies ops/docker-compose.backup.yml wires RESTORE_MODE, BACKUP_*, RETENTION_DRY_RUN, KEEP_*, and distinct R2_* credentials', () => {
+    const composePath = path.resolve(process.cwd(), 'ops/docker-compose.backup.yml');
+    const compose = fs.readFileSync(composePath, 'utf8');
+
+    // Separate R2 credentials for write, read, and prune
+    expect(compose).toContain('R2_WRITE_ACCESS_KEY_ID');
+    expect(compose).toContain('R2_WRITE_SECRET_ACCESS_KEY');
+    expect(compose).toContain('R2_READ_ACCESS_KEY_ID');
+    expect(compose).toContain('R2_READ_SECRET_ACCESS_KEY');
+    expect(compose).toContain('R2_PRUNE_ACCESS_KEY_ID');
+    expect(compose).toContain('R2_PRUNE_SECRET_ACCESS_KEY');
+
+    // Retention & identity wiring on restic-prune
+    expect(compose).toContain('RESTORE_MODE: ${RESTORE_MODE:-false}');
+    expect(compose).toContain('RETENTION_DRY_RUN: ${RETENTION_DRY_RUN:-false}');
+    expect(compose).toContain('KEEP_DAILY: ${KEEP_DAILY:-14}');
+    expect(compose).toContain('KEEP_WEEKLY: ${KEEP_WEEKLY:-8}');
+    expect(compose).toContain('KEEP_MONTHLY: ${KEEP_MONTHLY:-12}');
+    expect(compose).toContain('BACKUP_OFFICE_ID: ${BACKUP_OFFICE_ID:-}');
+    expect(compose).toContain('BACKUP_ENV: ${BACKUP_ENV:-}');
+    expect(compose).toContain('BACKUP_SET_NAME: ${BACKUP_SET_NAME:-}');
+    expect(compose).toContain('BACKUP_HOST_ID: ${BACKUP_HOST_ID:-}');
+    expect(compose).toContain('BACKUP_SET_ID: ${BACKUP_SET_ID:-}');
+    expect(compose).toContain('CONFLICTING_BACKUP_SET_IDENTITY');
+    expect(compose).toContain('RESTORE_MODE_ACTIVE');
+    expect(compose).toContain('lawoffice-default');
+    expect(compose).toContain('--group-by host');
+    expect(compose).toContain('reject_multiline');
+  });
+
+  it('C: validateReportUrl enforces https for remote hosts, allows loopback http, and rejects credentials/query/hash', () => {
+    expect(validateReportUrl('https://monitor.office.example/')).toBe('https://monitor.office.example');
+    expect(validateReportUrl('http://127.0.0.1:3000///')).toBe('http://127.0.0.1:3000');
+    expect(validateReportUrl('http://localhost:3000')).toBe('http://localhost:3000');
+    expect(validateReportUrl('http://[::1]:3000')).toBe('http://[::1]:3000');
+
+    expect(() => validateReportUrl('http://example.com')).toThrow(/INVALID_REPORT_URL/);
+    expect(() => validateReportUrl('ftp://127.0.0.1:3000')).toThrow(/INVALID_REPORT_URL/);
+    expect(() => validateReportUrl('https://user:pass@monitor.example')).toThrow(/credentials/i);
+    expect(() => validateReportUrl('https://monitor.example?foo=bar')).toThrow(/query/i);
+    expect(() => validateReportUrl('https://monitor.example#frag')).toThrow(/fragment/i);
+    expect(() => validateReportUrl('')).toThrow(/INVALID_REPORT_URL/);
+  });
+
+  it('C: postDrillReport verifies strict ACKs, blocks redirects without forwarding Bearer token, rejects oversize/HTML/bad JSON/mismatches/timeouts', async () => {
+    const token = 't19-sender-test-token-0123456789abcdef';
+    const basePayload = {
+      drillId: 'drill-c-001',
+      status: 'VERIFIED',
+      verifiedAt: '2026-12-22T12:00:00.000Z',
+    };
+
+    type MockMode =
+      | 'ok-201-displaced'
+      | 'ok-201-stale'
+      | 'ok-200-replay'
+      | 'html-200'
+      | 'ok-false-201'
+      | 'redirect-302'
+      | 'bad-replay-200'
+      | 'bad-replay-201'
+      | 'bad-drill-id'
+      | 'bad-status'
+      | 'bad-ts'
+      | 'bad-json'
+      | 'no-ct'
+      | 'oversize'
+      | 'slow-header'
+      | 'slow-body';
+    let mode: MockMode = 'ok-201-displaced';
+    let redirectTargetAuthHeader: string | undefined;
+    let redirectTargetHits = 0;
+
+    const redirectTarget = http.createServer((req, res) => {
+      redirectTargetHits += 1;
+      redirectTargetAuthHeader = req.headers.authorization;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    await new Promise<void>((resolve) => redirectTarget.listen(0, '127.0.0.1', () => resolve()));
+    const targetPort = (redirectTarget.address() as { port: number }).port;
+
+    const server = http.createServer((req, res) => {
+      req.resume();
+      req.on('end', () => {
+        if (mode === 'ok-201-displaced') {
+          res.writeHead(201, { 'Content-Type': 'application/json; charset=utf-8' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: false,
+              displacedLatest: true,
+              drillId: basePayload.drillId,
+              status: 'VERIFIED',
+              eventTimestamp: '2026-12-22T12:00:00.000Z',
+            })
+          );
+          return;
+        }
+        if (mode === 'ok-201-stale') {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: false,
+              displacedLatest: false,
+              drillId: basePayload.drillId,
+              status: 'VERIFIED',
+              eventTimestamp: '2026-12-22T12:00:00.000Z',
+            })
+          );
+          return;
+        }
+        if (mode === 'ok-200-replay') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: true,
+              displacedLatest: false,
+              drillId: basePayload.drillId,
+              status: 'VERIFIED',
+              eventTimestamp: '2026-12-22T12:00:00.000Z',
+            })
+          );
+          return;
+        }
+        if (mode === 'html-200') {
+          res.writeHead(200, { 'Content-Type': 'text/html' });
+          res.end('<html><body>Login</body></html>');
+          return;
+        }
+        if (mode === 'ok-false-201') {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: false, idempotentReplay: false, displacedLatest: false }));
+          return;
+        }
+        if (mode === 'redirect-302') {
+          res.writeHead(302, { Location: `http://127.0.0.1:${targetPort}/stolen` });
+          res.end();
+          return;
+        }
+        if (mode === 'bad-replay-200') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: false,
+              displacedLatest: false,
+              drillId: basePayload.drillId,
+              status: 'VERIFIED',
+              eventTimestamp: '2026-12-22T12:00:00.000Z',
+            })
+          );
+          return;
+        }
+        if (mode === 'bad-replay-201') {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: true,
+              displacedLatest: false,
+              drillId: basePayload.drillId,
+              status: 'VERIFIED',
+              eventTimestamp: '2026-12-22T12:00:00.000Z',
+            })
+          );
+          return;
+        }
+        if (mode === 'bad-drill-id') {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: false,
+              displacedLatest: true,
+              drillId: 'other-drill',
+              status: 'VERIFIED',
+              eventTimestamp: '2026-12-22T12:00:00.000Z',
+            })
+          );
+          return;
+        }
+        if (mode === 'bad-status') {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: false,
+              displacedLatest: true,
+              drillId: basePayload.drillId,
+              status: 'FAILED',
+              eventTimestamp: '2026-12-22T12:00:00.000Z',
+            })
+          );
+          return;
+        }
+        if (mode === 'bad-ts') {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              ok: true,
+              idempotentReplay: false,
+              displacedLatest: true,
+              drillId: basePayload.drillId,
+              status: 'VERIFIED',
+              eventTimestamp: '2026-12-22T12:05:00.000Z',
+            })
+          );
+          return;
+        }
+        if (mode === 'bad-json') {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end('{not-json');
+          return;
+        }
+        if (mode === 'no-ct') {
+          res.writeHead(201);
+          res.end(JSON.stringify({ ok: true }));
+          return;
+        }
+        if (mode === 'oversize') {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ ok: true, pad: 'x'.repeat(20_000) }));
+          return;
+        }
+        if (mode === 'slow-header') {
+          setTimeout(() => {
+            if (!res.headersSent && !res.destroyed) {
+              res.writeHead(201, { 'Content-Type': 'application/json' });
+              res.end('{}');
+            }
+          }, 500).unref();
+          return;
+        }
+        if (mode === 'slow-body') {
+          res.writeHead(201, { 'Content-Type': 'application/json' });
+          res.write('{"ok":');
+          setTimeout(() => {
+            if (!res.destroyed) res.end('true}');
+          }, 500).unref();
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as { port: number }).port;
+    const reportUrl = `http://127.0.0.1:${port}`;
+
+    try {
+      // Valid cases
+      mode = 'ok-201-displaced';
+      expect(await postDrillReport({ reportUrl, reportToken: token, payload: basePayload })).toMatchObject({
+        ok: true,
+        status: 201,
+        idempotentReplay: false,
+        displacedLatest: true,
+      });
+
+      // Non-Z offset expected matches canonical UTC observed
+      expect(
+        await postDrillReport({
+          reportUrl,
+          reportToken: token,
+          payload: { ...basePayload, verifiedAt: '2026-12-22T14:00:00.000+02:00' },
+        })
+      ).toMatchObject({ ok: true, status: 201 });
+
+      mode = 'ok-201-stale';
+      expect(await postDrillReport({ reportUrl, reportToken: token, payload: basePayload })).toMatchObject({
+        ok: true,
+        status: 201,
+        displacedLatest: false,
+      });
+
+      mode = 'ok-200-replay';
+      expect(await postDrillReport({ reportUrl, reportToken: token, payload: basePayload })).toMatchObject({
+        ok: true,
+        status: 200,
+        idempotentReplay: true,
+      });
+
+      // Negative cases
+      const negatives: Array<{ nextMode: MockMode; errPattern: RegExp }> = [
+        { nextMode: 'html-200', errPattern: /NON_JSON/ },
+        { nextMode: 'no-ct', errPattern: /NON_JSON/ },
+        { nextMode: 'ok-false-201', errPattern: /INVALID_ACK/ },
+        { nextMode: 'redirect-302', errPattern: /REDIRECT_REJECTED/ },
+        { nextMode: 'bad-replay-200', errPattern: /INVALID_ACK/ },
+        { nextMode: 'bad-replay-201', errPattern: /INVALID_ACK/ },
+        { nextMode: 'bad-drill-id', errPattern: /drillId mismatch/ },
+        { nextMode: 'bad-status', errPattern: /status mismatch/ },
+        { nextMode: 'bad-ts', errPattern: /eventTimestamp mismatch/ },
+        { nextMode: 'bad-json', errPattern: /INVALID_JSON/ },
+        { nextMode: 'oversize', errPattern: /RESPONSE_TOO_LARGE/ },
+      ];
+      for (const neg of negatives) {
+        mode = neg.nextMode;
+        const r = await postDrillReport({ reportUrl, reportToken: token, payload: basePayload });
+        expect(r.ok, `Expected failure for mode=${neg.nextMode}`).toBe(false);
+        expect(r.error).toMatch(neg.errPattern);
+      }
+
+      // Redirect target was NEVER contacted and NEVER received Bearer token
+      expect(redirectTargetHits).toBe(0);
+      expect(redirectTargetAuthHeader).toBeUndefined();
+
+      // Slow-header and slow-body timeouts
+      mode = 'slow-header';
+      const sh = await postDrillReport({ reportUrl, reportToken: token, payload: basePayload, timeoutMs: 120 });
+      expect(sh.ok).toBe(false);
+      expect(sh.error).toBe('REPORT_DELIVERY_TIMEOUT');
+
+      mode = 'slow-body';
+      const sb = await postDrillReport({ reportUrl, reportToken: token, payload: basePayload, timeoutMs: 120 });
+      expect(sb.ok).toBe(false);
+      expect(sb.error).toBe('REPORT_DELIVERY_TIMEOUT');
+    } finally {
+      server.closeAllConnections?.();
+      redirectTarget.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise<void>((resolve) => redirectTarget.close(() => resolve()));
+    }
+  });
+
+  it('D: enforces strict release identity validation, legacy waiver bounds, and env-independent build verification', () => {
+    // Reject placeholders, malformed versions, invalid SHAs
+    for (const badVer of ['', '   ', 'dev', 'development', 'unknown', 'latest', 'local', 'null', '0.0.0', ' 1.0.0']) {
+      expect(() =>
+        validateReleaseIdentity({ appReleaseVersion: badVer, gitRevision: TEST_GIT_REVISION })
+      ).toThrow(/RELEASE_IDENTITY/);
+    }
+    for (const badSha of ['', '   ', 'unknown', '1234', 'A'.repeat(40), '0'.repeat(40), ` ${TEST_GIT_REVISION}`]) {
+      expect(() =>
+        validateReleaseIdentity({ appReleaseVersion: TEST_APP_RELEASE_VERSION, gitRevision: badSha })
+      ).toThrow(/RELEASE_IDENTITY/);
+    }
+
+    // Legacy waiver requires BOTH appReleaseVersion === null && gitRevision === null
+    const baseManifest = {
+      schemaVersion: 1,
+      backupId: 'bkp-legacy-waiver',
+      generatedAtUtc: '2026-12-21T12:00:00.000Z',
+      snapshotConsistentAt: '2026-12-21T12:00:00.000Z',
+      schemaMigrationCount: 52,
+      latestMigrationName: '20261221010000_t19_restore_drill_evidence',
+      tableCounts: makeCompleteTableCounts(),
+      dump: { file: 'db.dump', sizeBytes: 123, sha256: 'a'.repeat(64) },
+      requiredKeyIds: [],
+      documentVersionCount: 0,
+      totalBytes: '0',
+      files: [],
+    };
+    expect(() =>
+      validateManifestObject({ ...baseManifest, appReleaseVersion: null, gitRevision: null })
+    ).toThrow(/MISSING_RELEASE_IDENTITY/);
+    expect(
+      validateManifestObject(
+        { ...baseManifest, appReleaseVersion: null, gitRevision: null },
+        { allowLegacyMissingReleaseMetadata: true }
+      )
+    ).toBe(true);
+    // One null / one set rejected even with waiver
+    expect(() =>
+      validateManifestObject(
+        { ...baseManifest, appReleaseVersion: TEST_APP_RELEASE_VERSION, gitRevision: null },
+        { allowLegacyMissingReleaseMetadata: true }
+      )
+    ).toThrow(/MISSING_RELEASE_IDENTITY/);
+    expect(() =>
+      validateManifestObject(
+        { ...baseManifest, appReleaseVersion: null, gitRevision: TEST_GIT_REVISION },
+        { allowLegacyMissingReleaseMetadata: true }
+      )
+    ).toThrow(/MISSING_RELEASE_IDENTITY/);
+    // Placeholder non-null rejected even with waiver
+    expect(() =>
+      validateManifestObject(
+        { ...baseManifest, appReleaseVersion: 'dev', gitRevision: TEST_GIT_REVISION },
+        { allowLegacyMissingReleaseMetadata: true }
+      )
+    ).toThrow(/INVALID_RELEASE_IDENTITY/);
+
+    // Synthetic build dir verification + tamper/stale/missing/symlink + env-var independence
+    const appDir = makeTempDir('t19-rel-app-');
+    expect(readVerifiedBuildReleaseIdentity(appDir)).toMatchObject({
+      available: false,
+      buildVerified: false,
+      errorCode: 'MISSING_RELEASE_IDENTITY',
+    });
+
+    fs.mkdirSync(path.join(appDir, '.next'), { recursive: true });
+    fs.writeFileSync(path.join(appDir, 'package.json'), JSON.stringify({ name: 'synth', version: '1.2.3' }), 'utf8');
+    fs.writeFileSync(path.join(appDir, '.next/BUILD_ID'), 'build-synth-001\n', 'utf8');
+    fs.writeFileSync(path.join(appDir, '.next/build-manifest.json'), JSON.stringify({ pages: {} }), 'utf8');
+
+    const written = writeBuildReleaseIdentity({
+      appDir,
+      appReleaseVersion: TEST_APP_RELEASE_VERSION,
+      gitRevision: TEST_GIT_REVISION,
+    });
+    expect(written.nextBuildId).toBe('build-synth-001');
+    expect(computeBuildArtifactDigest(appDir).buildArtifactSha256).toBe(written.buildArtifactSha256);
+    expect(readBuildReleaseIdentity(appDir).buildArtifactSha256).toBe(written.buildArtifactSha256);
+
+    // Env-var independence: bogus APP_RELEASE_VERSION / GIT_REVISION are completely ignored
+    withBackupEnv({ APP_RELEASE_VERSION: 'bogus-env-ver', GIT_REVISION: 'f'.repeat(40) }, () => {
+      const verified = readVerifiedBuildReleaseIdentity(appDir);
+      expect(verified).toEqual({
+        available: true,
+        buildVerified: true,
+        appReleaseVersion: TEST_APP_RELEASE_VERSION,
+        gitRevision: TEST_GIT_REVISION,
+        nextBuildId: 'build-synth-001',
+        buildArtifactSha256: written.buildArtifactSha256,
+        errorCode: null,
+      });
+    });
+
+    // Tampered manifest file -> STALE_BUILD_ARTIFACT
+    fs.writeFileSync(path.join(appDir, '.next/build-manifest.json'), JSON.stringify({ pages: { '/tampered': [] } }), 'utf8');
+    expect(() => readBuildReleaseIdentity(appDir)).toThrow(/STALE_BUILD_ARTIFACT/);
+    expect(readVerifiedBuildReleaseIdentity(appDir)).toMatchObject({
+      available: true,
+      buildVerified: false,
+      errorCode: 'STALE_BUILD_ARTIFACT',
+    });
+
+    // Restore manifest, tamper BUILD_ID -> STALE_BUILD_ARTIFACT
+    fs.writeFileSync(path.join(appDir, '.next/build-manifest.json'), JSON.stringify({ pages: {} }), 'utf8');
+    fs.writeFileSync(path.join(appDir, '.next/BUILD_ID'), 'build-synth-002\n', 'utf8');
+    expect(() => readBuildReleaseIdentity(appDir)).toThrow(/STALE_BUILD_ARTIFACT/);
+    expect(readVerifiedBuildReleaseIdentity(appDir)).toMatchObject({
+      available: true,
+      buildVerified: false,
+      errorCode: 'STALE_BUILD_ARTIFACT',
+    });
+
+    // Symlink check (skipped gracefully when OS denies unprivileged symlinks)
+    const symDir = makeTempDir('t19-rel-sym-');
+    const outsideId = path.join(makeTempDir('t19-rel-out-'), 'release-identity.json');
+    fs.writeFileSync(outsideId, JSON.stringify(written), 'utf8');
+    fs.mkdirSync(path.join(symDir, '.next'), { recursive: true });
+    let symCreated = false;
+    try {
+      fs.symlinkSync(outsideId, path.join(symDir, '.next/release-identity.json'));
+      symCreated = true;
+    } catch {
+      // Windows without symlink privilege
+    }
+    if (symCreated) {
+      expect(readVerifiedBuildReleaseIdentity(symDir)).toMatchObject({
+        buildVerified: false,
+        errorCode: 'SYMLINK_REJECTED',
+      });
+    }
+  });
+
+  it('E: enforces Stage 1 millisecond rounding boundaries (0,1,999,1000,1001,4491), delayed Stage 2 separation, and schema invariants', () => {
+    const startMs = Date.parse('2026-12-22T10:00:00.000Z');
+    const cases: Array<[number, number]> = [
+      [0, 0],
+      [1, 1],
+      [999, 1],
+      [1000, 1],
+      [1001, 2],
+      [4491, 5],
+    ];
+    for (const [ms, expectedSec] of cases) {
+      const stage1At = new Date(startMs + ms).toISOString();
+      const recoveryDoneAt = new Date(startMs + ms + 60_000).toISOString();
+      const timing = computeRecoveryTimings({
+        snapshotConsistentAt: new Date(startMs - 60_000).toISOString(),
+        incidentAt: new Date(startMs - 30_000).toISOString(),
+        hostReadyAt: new Date(startMs - 10_000).toISOString(),
+        restoreStartedAt: new Date(startMs).toISOString(),
+        stage1CompletedAt: stage1At,
+        recoveryCompletedAt: recoveryDoneAt,
+        requireMeasuredTimings: true,
+      });
+      expect(timing.scriptDurationMs).toBe(ms);
+      expect(timing.scriptDurationSeconds).toBe(expectedSec);
+      expect(timing.totalRecoveryElapsedMs).toBe(ms + 60_000);
+      expect(timing.totalRecoveryElapsedSeconds).toBe(Math.ceil((ms + 60_000) / 1000));
+    }
+
+    // requireMeasuredTimings: true WITHOUT stage1CompletedAt falls back cleanly without throwing
+    const noStage1 = computeRecoveryTimings({
+      snapshotConsistentAt: new Date(startMs - 60_000).toISOString(),
+      incidentAt: new Date(startMs - 30_000).toISOString(),
+      hostReadyAt: new Date(startMs - 10_000).toISOString(),
+      restoreStartedAt: new Date(startMs).toISOString(),
+      recoveryCompletedAt: new Date(startMs + 5_000).toISOString(),
+      requireMeasuredTimings: true,
+    });
+    expect(noStage1.stage1CompletedAt).toBeNull();
+    expect(noStage1.scriptDurationMs).toBe(5_000);
+    expect(noStage1.scriptDurationSeconds).toBe(5);
+
+    // Reversed stage1CompletedAt rejected
+    expect(() =>
+      computeRecoveryTimings({
+        restoreStartedAt: new Date(startMs).toISOString(),
+        stage1CompletedAt: new Date(startMs - 1).toISOString(),
+      })
+    ).toThrow(/REVERSED_RECOVERY_TIMESTAMP/);
+    expect(() =>
+      computeRecoveryTimings({
+        restoreStartedAt: new Date(startMs).toISOString(),
+        stage1CompletedAt: new Date(startMs + 5_000).toISOString(),
+        recoveryCompletedAt: new Date(startMs + 4_999).toISOString(),
+      })
+    ).toThrow(/REVERSED_RECOVERY_TIMESTAMP/);
+
+    // Schema ms invariants
+    const baseVerified = {
+      drillId: 'drill-e-ms-001',
+      backupId: 'bkp-e-ms-001',
+      resticSnapshotId: 'snap12345678',
+      status: 'VERIFIED' as const,
+      snapshotConsistentAt: new Date(startMs - 60_000).toISOString(),
+      incidentAt: new Date(startMs - 30_000).toISOString(),
+      hostReadyAt: new Date(startMs - 10_000).toISOString(),
+      restoreStartedAt: new Date(startMs).toISOString(),
+      recoveryCompletedAt: new Date(startMs + 10_000).toISOString(),
+      verifiedAt: new Date(startMs + 10_000).toISOString(),
+      rpoGapSeconds: 30,
+      rtoDurationSeconds: 20,
+      scriptDurationMs: 4491,
+      scriptDurationSeconds: 5,
+      totalRecoveryElapsedMs: 10_000,
+      rpoTargetMet: true,
+      rtoTargetMet: true,
+      manifestFileCount: 1,
+      verifiedFileCount: 1,
+      identitiesVerifiedCount: 1,
+      oldSessionsRevoked: true,
+      jobsBlockedVerified: true,
+      appLoginVerified: true,
+      recoveryCodeVerified: true,
+      oldSessionRejectedVerified: true,
+      pdfAndFinanceVerified: true,
+      sourceEnvironment: 'DISPOSABLE_RESTORE_DRILL' as const,
+      errorCode: null,
+    };
+    expect(reportRestoreDrillSchema.safeParse(baseVerified).success).toBe(true);
+    expect(reportRestoreDrillSchema.safeParse({ ...baseVerified, scriptDurationMs: null }).success).toBe(true);
+    expect(reportRestoreDrillSchema.safeParse({ ...baseVerified, scriptDurationSeconds: 4 }).success).toBe(false);
+    expect(
+      reportRestoreDrillSchema.safeParse({
+        ...baseVerified,
+        scriptDurationMs: 10_001,
+        scriptDurationSeconds: 11,
+      }).success
+    ).toBe(false);
+    expect(
+      reportRestoreDrillSchema.safeParse({ ...baseVerified, totalRecoveryElapsedMs: 9_999 }).success
     ).toBe(false);
   });
 });

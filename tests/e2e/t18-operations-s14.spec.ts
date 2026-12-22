@@ -19,6 +19,25 @@ import { snapshotStorage } from '../helpers/t04-storage';
 import { buildSyntheticPdf } from '../helpers/synthetic-files';
 import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
 import { parseRunbookBackupMarkerExamples } from '../../ops/scripts/t18-verify-helpers.mjs';
+import { postDrillReport as postDrillReportRaw } from '../../ops/scripts/drill-t19-backup-restore.mjs';
+
+const postDrillReport = postDrillReportRaw as unknown as (opts: {
+  reportUrl: string;
+  reportToken: string;
+  payload: Record<string, unknown>;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+  fetchImpl?: typeof fetch;
+}) => Promise<{
+  attempted: boolean;
+  ok: boolean;
+  status: number | null;
+  idempotentReplay: boolean;
+  displacedLatest: boolean;
+  drillId?: string;
+  eventTimestamp?: string;
+  error?: string;
+}>;
 
 const EVIDENCE_DIR = path.resolve(process.cwd(), 'test-results/t18/evidence');
 
@@ -725,12 +744,28 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
         await unauthCtx.close();
       }
 
-      // 1. Report real VERIFIED drill with rpoTargetMet=true, rtoTargetMet=false (4h + 5s), Stage 1 scriptDurationSeconds=18
+      // 1. Report real VERIFIED drill via postDrillReport sender (rpoTargetMet=true, rtoTargetMet=false, Stage 1 scriptDurationMs=17491 -> 18s)
       const recDone = new Date(now.getTime() - 2 * 60_000);
       const hostReady = new Date(recDone.getTime() - (14_405 * 1000));
       const restoreStart = new Date(recDone.getTime() - 60_000);
       const incident = new Date(hostReady.getTime() - 10_000);
       const snapConsistent = new Date(incident.getTime() - 45_000);
+
+      const configuredBearer = process.env.OPS_DRILL_REPORT_TOKEN?.trim() ?? '';
+      const senderToken =
+        configuredBearer.length >= 32 ? configuredBearer : 'e2e-session-bridged-token-0123456789abcdef';
+      const cookies = await page.context().cookies(origin);
+      const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+      const senderFetchImpl: typeof fetch | undefined =
+        configuredBearer.length >= 32
+          ? undefined
+          : (input, init) => {
+              const headers = new Headers(init?.headers);
+              headers.delete('authorization');
+              headers.set('Origin', origin);
+              headers.set('Cookie', cookieHeader);
+              return fetch(input, { ...init, headers });
+            };
 
       const verifiedPayload = {
         drillId: verifiedDrillId,
@@ -745,7 +780,9 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
         verifiedAt: recDone.toISOString(),
         rpoGapSeconds: 45,
         rtoDurationSeconds: 14_405,
+        scriptDurationMs: 17_491,
         scriptDurationSeconds: 18,
+        totalRecoveryElapsedMs: 60_000,
         rpoTargetMet: true,
         rtoTargetMet: false,
         manifestFileCount: 4,
@@ -760,27 +797,34 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
         sourceEnvironment: 'DISPOSABLE_RESTORE_DRILL',
         errorCode: null,
       };
-      const postVerified = await page.request.post('/api/operations/restore-drills', {
-        headers: { Origin: origin },
-        data: verifiedPayload,
+      const postVerified = await postDrillReport({
+        reportUrl: origin,
+        reportToken: senderToken,
+        payload: verifiedPayload,
+        fetchImpl: senderFetchImpl,
       });
-      expect(postVerified.status()).toBe(201);
-      const verifiedResJson = await postVerified.json();
-      expect(verifiedResJson.idempotentReplay).toBe(false);
+      expect(postVerified.ok, `postDrillReport VERIFIED failed: ${postVerified.error}`).toBe(true);
+      expect(postVerified.status).toBe(201);
+      expect(postVerified.idempotentReplay).toBe(false);
 
-      // 2. Idempotent replay returns 200
-      const replayVerified = await page.request.post('/api/operations/restore-drills', {
-        headers: { Origin: origin },
-        data: verifiedPayload,
+      // 2. Idempotent replay via postDrillReport returns 200
+      const replayVerified = await postDrillReport({
+        reportUrl: origin,
+        reportToken: senderToken,
+        payload: verifiedPayload,
+        fetchImpl: senderFetchImpl,
       });
-      expect(replayVerified.status()).toBe(200);
-      expect((await replayVerified.json()).idempotentReplay).toBe(true);
+      expect(replayVerified.ok).toBe(true);
+      expect(replayVerified.status).toBe(200);
+      expect(replayVerified.idempotentReplay).toBe(true);
 
-      // 3. Stale older drill reported later MUST NOT displace the newer drill on GET /api/operations/status
+      // 3. Stale older drill reported later via postDrillReport MUST NOT displace the newer drill on GET /api/operations/status
       const staleDone = new Date(now.getTime() - 2 * 3600_000);
-      const postStale = await page.request.post('/api/operations/restore-drills', {
-        headers: { Origin: origin },
-        data: {
+      const postStale = await postDrillReport({
+        reportUrl: origin,
+        reportToken: senderToken,
+        fetchImpl: senderFetchImpl,
+        payload: {
           ...verifiedPayload,
           drillId: staleDrillId,
           snapshotConsistentAt: new Date(staleDone.getTime() - 120_000).toISOString(),
@@ -791,19 +835,24 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
           verifiedAt: staleDone.toISOString(),
           rpoGapSeconds: 30,
           rtoDurationSeconds: 60,
+          scriptDurationMs: 11_200,
           scriptDurationSeconds: 12,
+          totalRecoveryElapsedMs: 30_000,
           rpoTargetMet: true,
           rtoTargetMet: true,
         },
       });
-      expect(postStale.status()).toBe(201);
-      expect((await postStale.json()).displacedLatest).toBe(false);
+      expect(postStale.ok).toBe(true);
+      expect(postStale.status).toBe(201);
+      expect(postStale.displacedLatest).toBe(false);
 
       const statusAfterStale = await page.request.get('/api/operations/status');
       expect(statusAfterStale.status()).toBe(200);
       const statusTextAfterStale = await statusAfterStale.text();
       const statusJsonAfterStale = JSON.parse(statusTextAfterStale);
       expect(statusJsonAfterStale.lastRestoreDrill?.drillId).toBe(verifiedDrillId);
+      expect(statusJsonAfterStale.lastRestoreDrill?.scriptDurationMs).toBe(17_491);
+      expect(statusJsonAfterStale.lastRestoreDrill?.scriptDurationSeconds).toBe(Math.ceil(17_491 / 1000));
       expect(statusTextAfterStale).not.toContain('ownerToken');
       expect(statusTextAfterStale).not.toContain(canaryMatterTitle);
       expect(statusTextAfterStale).not.toContain(opsDir!);
@@ -850,11 +899,13 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
         fullPage: true,
       });
 
-      // 5. Post newer FAILED drill with 64-char errorCode and verify wrapping at normal + 200% zoom
+      // 5. Post newer FAILED drill via postDrillReport with 64-char errorCode and verify wrapping at normal + 200% zoom
       const failStartedAt = new Date(now.getTime() - 30_000);
-      const postFailed = await page.request.post('/api/operations/restore-drills', {
-        headers: { Origin: origin },
-        data: {
+      const postFailed = await postDrillReport({
+        reportUrl: origin,
+        reportToken: senderToken,
+        fetchImpl: senderFetchImpl,
+        payload: {
           drillId: failedDrillId,
           backupId,
           resticSnapshotId: 'snap12345678',
@@ -874,7 +925,8 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
           errorCode: longDrillErrorCode,
         },
       });
-      expect(postFailed.status()).toBe(201);
+      expect(postFailed.ok, `postDrillReport FAILED failed: ${postFailed.error}`).toBe(true);
+      expect(postFailed.status).toBe(201);
 
       await page.goto('/settings/operations');
       await expect(page.getByTestId('ops-restore-drill-badge')).toContainText('فاشلة');
@@ -905,6 +957,7 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
       await prisma.auditEvent.deleteMany({
         where: { action: 'REPORT_RESTORE_DRILL', entityId: { in: allDrillIds } },
       }).catch(() => {});
+      await prisma.restoreDrillStageTiming.deleteMany({ where: { drillId: { in: allDrillIds } } }).catch(() => {});
       await prisma.restoreDrillEvidence.deleteMany({ where: { drillId: { in: allDrillIds } } }).catch(() => {});
       await prisma.restoreVerificationRecord.deleteMany({ where: { drillId: { in: allDrillIds } } }).catch(() => {});
       await prisma.backupRun.deleteMany({ where: { backupId } }).catch(() => {});
