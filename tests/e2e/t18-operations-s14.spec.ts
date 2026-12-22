@@ -18,10 +18,10 @@ import { expectNoPageOverflow, expectTouchTarget, expectVisibleFocus } from '../
 import { snapshotStorage } from '../helpers/t04-storage';
 import { buildSyntheticPdf } from '../helpers/synthetic-files';
 import { cleanupTrackedFixtures, createValidatedTestPool } from '../helpers/test-db';
+import { pathToFileURL } from 'node:url';
 import { parseRunbookBackupMarkerExamples } from '../../ops/scripts/t18-verify-helpers.mjs';
-import { postDrillReport as postDrillReportRaw } from '../../ops/scripts/drill-t19-backup-restore.mjs';
 
-const postDrillReport = postDrillReportRaw as unknown as (opts: {
+type PostDrillReportFn = (opts: {
   reportUrl: string;
   reportToken: string;
   payload: Record<string, unknown>;
@@ -38,6 +38,17 @@ const postDrillReport = postDrillReportRaw as unknown as (opts: {
   eventTimestamp?: string;
   error?: string;
 }>;
+
+let cachedPostDrillReport: PostDrillReportFn | null = null;
+async function loadPostDrillReport(): Promise<PostDrillReportFn> {
+  if (!cachedPostDrillReport) {
+    const modUrl = pathToFileURL(path.resolve(process.cwd(), 'ops/scripts/drill-t19-backup-restore.mjs')).href;
+    const dynamicImport = new Function('u', 'return import(u)') as (u: string) => Promise<{ postDrillReport: PostDrillReportFn }>;
+    const mod = await dynamicImport(modUrl);
+    cachedPostDrillReport = mod.postDrillReport;
+  }
+  return cachedPostDrillReport;
+}
 
 const EVIDENCE_DIR = path.resolve(process.cwd(), 'test-results/t18/evidence');
 
@@ -745,6 +756,7 @@ test.describe('T18 E2E: Operations Status (S14), Auth Boundaries & ADR 0003 Uplo
       }
 
       // 1. Report real VERIFIED drill via postDrillReport sender (rpoTargetMet=true, rtoTargetMet=false, Stage 1 scriptDurationMs=17491 -> 18s)
+      const postDrillReport = await loadPostDrillReport();
       const recDone = new Date(now.getTime() - 2 * 60_000);
       const hostReady = new Date(recDone.getTime() - (14_405 * 1000));
       const restoreStart = new Date(recDone.getTime() - 60_000);
