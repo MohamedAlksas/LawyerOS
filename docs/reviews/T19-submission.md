@@ -1,12 +1,89 @@
 # LawOffice OS — T19 Submission & Evidence Report
 
-- **Task ID:** `T19` (`docs/tasks/T19.md`) — Correction Round 2 (`A`–`F` / `F01`, `F03`, `F04`, `F05`, `F06`, `F08`)
+- **Task ID:** `T19` (`docs/tasks/T19.md`) — Correction Round 3 (`R3-01`, `R3-02`, `R3-03` + Dual Recovery Proofs)
 - **Base commit (`origin/main`):** `fd2e78a9804d5b23424ad2e575bb1066e4128864` (T18 PR #37 and Diwan UI PR #38 merged into `main`)
 - **Branch / Upstream:** `feature/t19-backup-restore` / `origin/feature/t19-backup-restore`
-- **Draft PR:** `https://github.com/MohamedAlksas/LawyerOS/pull/39` (`OPEN`, `isDraft: true` — kept open and draft; no merge, no auto-merge, no deploy)
+- **Draft PR:** `https://github.com/MohamedAlksas/LawyerOS/pull/39` (`OPEN`, `isDraft: true`, `autoMergeRequest: null` — kept open and draft; no merge, no auto-merge, no deploy, no T20 work)
 - **Round 0 Reviewed HEAD:** `6724e3fe730852aec895152dab741aa5e21963a4`
-- **Round 1 Reviewed HEAD:** `c6a7495b24daa9fc3313b0e49abcfca275d15239` (implementation `3bb22313393e135baf73a6e23fdca71f8a90e264`)
-- **Round 2 Tested Implementation SHA:** `412aaccc20325ab391230624b2aa793c7d8bb602` _(full contiguous suites ran at `4f482a47d9c983baa31a8e734726fee3a4629223`; `412aaccc` adds a `+7/-0` Linux UID/GID parity fix solely in `T19 R2-B`'s temp Compose `override.yml` in `tests/integration/t19-backup-restore.test.ts`; the report-only commit immediately following records this update; final pushed SHA and live GitHub Actions rollup are reported in PR #39 and the final handoff to avoid a self-referencing commit loop.)_
+- **Round 1 Reviewed HEAD (pinned historical 52-migration producer):** `c6a7495b24daa9fc3313b0e49abcfca275d15239` (implementation `3bb22313393e135baf73a6e23fdca71f8a90e264`)
+- **Round 2 Reviewed HEAD:** `9c0299f318a21f52f916be3b4e4be9f8cb82a4bf` (implementation `412aaccc20325ab391230624b2aa793c7d8bb602`)
+- **Round 3 Tested Implementation SHA:** `0a37e685b230d471cd5501b185d5d4757ca5507c` _(the report-only commit immediately following records this update; final pushed SHA and live GitHub Actions rollup are reported in PR #39 and the final handoff to avoid a self-referencing commit loop.)_
+
+> **Correction Notice (Round 2 → Round 3, `2026-12-22`):** Independent review of Round 2 (`9c0299f`) reported three P1 defects (`R3-01`, `R3-02`, `R3-03`). Round 2, Round 1, and Round 0 evidence are preserved below as historical record; the Round 3 sections immediately below supersede any earlier claim where behavior or metrics changed.
+
+---
+
+## Round 3 (`2026-12-22`) — P1 Corrections `R3-01`, `R3-02`, `R3-03` & Dual Recovery Proofs
+
+### Round 3 Checkpoints on `feature/t19-backup-restore`
+
+- `001dadf9287a15a56163f6eb4f58fc11ac408b09` — **CP1 (DevOps):** Unified `RESTORE_MODE` resolver and POSIX shell guards (`backup-lib.mjs`, `run-backup.mjs`, `run-retention.mjs`, `ops/docker-compose.prod.yml` `app`/`worker` only, `ops/docker-compose.backup.yml` all 3 maintenance services with zero `env_file:` / app secrets, `ops/docker/entrypoint.sh`, `src/lib/env.ts`, `src/modules/operations/ops-health.ts`, `ops/runbooks/backup-and-recovery.md`); strict `parseRetentionCliArgs` in `run-retention.mjs` (`R3-01`, `R3-02`).
+- `d042609d655af21da76b0f3d4ca5819936e9adf4` — **CP1b (DevOps — Review 1 reconciliation):** Fixed P1 `__UNSET__` fallback dropping direct `RESTORE_MODE=true`, P2 embedded bare-CR regex check, P2 single leading UTF-8 BOM stripping across all three parsers (`backup-lib.mjs`, `entrypoint.sh`, all 3 Compose guards), and `src/lib/env.ts` vocabulary boundary documentation (verified `21/21` in pinned Alpine BusyBox `ash`).
+- `5c17abaefaf6a90c6692b291eca901b5fcf8f57d` — **CP2 (DB Reliability Lead):** Unified `RESTORE_MODE` and strict `parseRestoreCliArgs` in `ops/scripts/run-restore.mjs`; exact schema provenance verification (Case A modern fail-closed `RESTORE_SCHEMA_TABLE_MISSING`, Case B recognized 52-migration legacy archival path validating Steps 5b–5g **before** bounded destination-only forward-safe migration `20261222000000_t19_restore_stage_metrics`, Case C waived 53-migration no-DDL); honest return provenance fields; defensive `MISSING_STAGE_TIMING_TABLE` in `certifyRestoredEnvironment`; `residualState` / `RESTORE_RESIDUAL_STATE` reporting; non-CLI `_afterDbRestoreHook` seam; Section 8 runbook update (`R3-03`).
+- `be6ffd77048a9c80b5a94be5d1e28ad792dc5b96` — **CP2b (DB Reliability Lead — Review 2 reconciliation):** Removed out-of-scope `residualState` block from `certifyRestoredEnvironment`'s `catch` block (P1 `ReferenceError` caught by both reviewers), added `fileCleanupFailed` tracking for `residualState.filesCleanedUp` (P2), redacted PostgreSQL URL credentials in Prisma CLI error output (P3), and clarified return-only schema provenance in runbook Section 8 (P3).
+- `eb50a70a11ef9ed0d484446442523fc317d61b68` — **CP3 (Test Automation):** Exported verbatim `c6a7495` historical producer fixtures (`tests/fixtures/t19-r1-c6a7495/{run-backup.mjs,backup-lib.mjs,schema.prisma,provenance.json}`), added `.gitattributes` LF pin, added shallow-CI-safe provenance verifier (`tests/helpers/t19-r1-c6a7495-producer.ts`), updated `tests/unit/t19-backup-restore.test.ts` (`22/22`) and `T19 R2-B` in `tests/integration/t19-backup-restore.test.ts`, removed unused `nowIso` lint warning, and added permanent `T19 R3-01`, `T19 R3-02`, and `T19 R3-03` integration regressions.
+- `0a37e685b230d471cd5501b185d5d4757ca5507c` — **CP3b (Test Automation — Review 3 reconciliation):** Replaced unpinned `alpine:latest` in `T19 R3-01` with `PINNED_POSTGRES_IMAGE` (P2) and added `prisma/migrations/**/*.sql text eol=lf` in `.gitattributes` (P3).
+
+### Round 3 P1 Findings Matrix
+
+| ID | Before (`9c0299f`) | Root Cause | After (`0a37e68`) & Changed Paths | Checkpoints | Regression Test(s) | Independent Reviewers | Disposition |
+|---|---|---|---|---|---|---|---|
+| **R3-01** | `file=true, shell=absent` rendered `app`/`worker` `true` vs maintenance `false` (`RETENTION_DRY_RUN=false`); `file=false, shell=true` rendered `app`/`worker` `false` vs maintenance `true`. | `app`/`worker` loaded `LAWOFFICE_ENV_FILE` while maintenance services read Compose shell interpolation defaulting to `false`. | Shared strict `resolveEffectiveRestoreMode` + `parseRestoreModeFromEnvFile` (leading UTF-8 BOM strip, bare-CR reject, duplicate/contradictory reject, `__UNSET__` fallback, `RESTORE_MODE_CONFLICT` on mismatch) wired into `app`/`worker` (`ops/docker-compose.prod.yml`, `ops/docker/entrypoint.sh`, `src/lib/env.ts`, `src/modules/operations/ops-health.ts`), all 3 maintenance services (`ops/docker-compose.backup.yml`, read-only `/run/lawoffice/restore-mode.env` mount only — zero `env_file:` / app secrets), `run-backup.mjs`, `run-retention.mjs`, and `run-restore.mjs`. | `001dadf`, `d042609`, `eb50a70`, `0a37e68` | Unit `R3-01` (8-row matrix, BOM/CR/symlink/`__UNSET__`/`env.ts`) + Integration `T19 R3-01` (`configRowsVerified: 7`, `maintenanceChecksPassed: 29`, `canaryHitsObserved: 0`, `appWorkerEntrypointsVerified: true`, `nodeCliSubprocessesVerified: 6`) + updated `T19 R2-B` | DB Reliability, Test Automation, DevOps | `CLOSED / VERIFIED` |
+| **R3-02** | Only bare `--dry-run` chose `--dry-run`; `--dry-run=true`, `--dry-run true`, `--dry-run=typo`, and env-only `RETENTION_DRY_RUN=true` all chose `--prune`. | Generic `parseCliFlags` returned strings for valued flags while `run-retention.mjs` checked `flags['dry-run'] === true`. | Strict `parseRetentionCliArgs(argv, env)` scans raw `argv` before credential use or storage calls, supports `--dry-run`, `--dry-run=true`, `--dry-run true`, `RETENTION_DRY_RUN=true` (and strict false/case/whitespace variants), rejects invalid/empty/misleading/duplicate/conflicting inputs with nonzero exit and 0 `restic` calls, keeps `RESTORE_MODE` dominant even with `--dry-run`, and preserves `14`/`8`/`12` policy and scoping (`ops/scripts/run-retention.mjs`, `ops/runbooks/backup-and-recovery.md`). | `001dadf`, `eb50a70` | Unit `R3-02` (subprocess preload exiting `99` on unexpected `--prune`, incl. `npm run ops:backup:retention -- ...`) + Integration `T19 R3-02` (`dryRunFormsVerified: 5`, `beforeCount: 23`, `plannedRemoveCount: 4`, `actualRemovedCount: 4`, `afterCount: 19`, `checkReadDataOk: true`) | DB Reliability, Test Automation, DevOps | `CLOSED / VERIFIED` |
+| **R3-03** | Genuine `c6a7495` 52-migration backup (`bkp-20261222T161223Z-191d088b`, `c197ea7fb25dfd18b680942c6a913702397fcb0e312fbaae962c2a921838bbf1`) restored with `allowLegacyMissingReleaseMetadata: true` failed with `migrations: 52, timing_table: null, versions: 2, state: FAILED, error_code: RESTORE_FAILED` (PG `42P01`). | `run-restore.mjs` inserted into `restore_drill_stage_timing` (introduced in migration 53) on an untouched 52-migration dump; R2-D test modified metadata on a 53-migration bundle. | Strict provenance-checked Case A/B/C handling in `ops/scripts/run-restore.mjs`: rejects missing table on modern dumps (`RESTORE_SCHEMA_TABLE_MISSING`); for waived exact 52-migration legacy dumps, runs all original checks (Steps 5b–5g) on the untouched 52-migration DB **before** executing bounded destination-only pinned additive migration 53; persists `manifest_* = NULL` & `legacy_release_metadata_waived = true`; refuses ordinary Stage 2 certification (`LEGACY_RELEASE_METADATA_CANNOT_CERTIFY_MATCH`); guards `certifyRestoredEnvironment` (`MISSING_STAGE_TIMING_TABLE`, no `42P01`/`ReferenceError`); reports honest `residualState` (`filesCleanedUp` tracks actual unlink/rmdir errors). | `5c17aba`, `be6ffd7`, `eb50a70` | Unit `R3-03` (pinned 4 Git object IDs, tamper tests, `parseRestoreCliArgs`) + Integration `T19 R3-03` (genuine `c6a7495` 52-migration producer, archival Stage 1 via API & CLI, Target B Stage 2 refusal, missing key, corrupt PDF, 51-mig dump, fake modern 52-mig dump, `_afterDbRestoreHook` residual state + dirty retry reject, 52-mig cert guard) | DevOps, Test Automation, DB Reliability | `CLOSED / VERIFIED` |
+
+### Round 3 Dual Recovery Proofs (`0a37e685b230d471cd5501b185d5d4757ca5507c`)
+
+1. **Proof 1 — Genuine Historical `c6a7495` 52-Migration Archival Recovery (`T19 R3-03`, non-certified inspection `STARTED`):**
+   - Producer commit: `c6a7495b24daa9fc3313b0e49abcfca275d15239` (`gitHistoryCrossChecked: true`, shallow-CI-safe blob/tree SHA-1 checks verified).
+   - Verified Git object IDs: `ops/scripts/run-backup.mjs`=`6aca867c6aef18afb10a29692adb754e37116bdd`, `ops/scripts/backup-lib.mjs`=`ab5b78120ec51ea82db7ffce9365dd401b3a2d73`, `prisma/migrations`=`9eeda6f52ad42f063226dd2598a425073eb53e5`, `prisma/schema.prisma`=`77b0d0c1bbc65994bdcad0bb199aa425e45f8537`.
+   - Snapshot / Backup ID: `ef9060d2cd43aec78e97ee93d4a5daca9f99d0b94f9d376a3a5b11e75eee766b` / `bkp-20261222T171905Z-86f30547`
+   - Schema provenance: `originalSchemaMigrationCount: 52` → `destinationSchemaMigrationCount: 53`, `recoveryMode: "ARCHIVAL_LEGACY_INSPECTION"`, `legacyReleaseMetadataWaived: true`, `manifest_* = NULL`.
+   - Negative proofs passed: `ordinaryCertifyRefused: true`, `missingTimingTableRefused: true`, `postImportHookResidualVerified: true`, missing key, corrupt PDF, 51-migration history, fake modern 52-migration dump.
+   - _Note (honest scope):_ `F02` inherited `SNAPSHOTTING` run/gate reconciliation is verified in the dedicated `F02` integration test (53-migration schema); `T19 R3-03` verifies sessions, queued jobs/reminders, pre/post sentinels, both PDF hashes, both key plaintexts, and marker invariance on the genuine 52-migration dump.
+2. **Proof 2 — Oldest Retained Modern Snapshot Full Recovery (`T19 F05`, Stage 2 `VERIFIED`):**
+   - Triple equality: `expectedOldestRetainedId` === `actualOldestSurvivingId` === `restoredSnapshotId` === `02f1cf30c14554250d886371d9158aefd095adf87a74ffd0c49543be0f6b3e4c`
+   - `oldestTimestamp`: `2025-12-15T12:00:00Z` | `oldestBundleBackupId`: `bkp-20261222T171119Z-11ccf3a9` | `survivingCount`: `29` | `removedCount`: `9` | `stage2Verified`: `true`.
+3. **Latest Modern Lost-Host Drill (`ops:drill:t19` at `0a37e685b230d471cd5501b185d5d4757ca5507c`):**
+   - `drillId`: `drill-20261222T170549Z-ea46b0` (`VERIFIED`, `LOCAL_SAME_HOST_DISPOSABLE_CONTAINERS`)
+   - `backupId`: `bkp-20261222T170604Z-1053f744` | `resticSnapshotId`: `c46a5a4ad16e1e17e9372efb2700a932882f625a6648724f83efd1a705ff83fc`
+   - Build-baked release identity: `rel-0.1.0-0a37e685b230` / `nextBuildId: kJj-NRzYxh1flSmt2C4vM` / `buildArtifactSha256: 0e185ba9fb6a317abee8c6ef2de42d4c3bca607514025366470c150862a8e27a`
+   - Timing: `measuredDowntimeMs: 2441`, `scriptDurationMs: 6150`, `scriptDurationSeconds: 7`, `totalRecoveryElapsedMs: 44388`, `rpoGapSeconds: 15` (target `<= 86400`), `rtoDurationSeconds: 45` (target `<= 14400`), `backupMarkerUnchangedAfterRestore: true` (`SHA-256: 2a87c9d62d3801d0925d34aa31dfa79c5a3ebab2efd4fb27a89eebb62e7e1804`).
+
+### Agency Agent Evidence (Round 3 — 3 Distinct Canonical Native Children)
+
+All 3 canonical profiles passed `PREFLIGHT_OK` with exact SHA-256 matches against `docs/AGENCY_AGENT_ROUTING.json` and zero drift, reading `.agents/skills/lawoffice-delivery/SKILL.md`, `.agents/skills/lawoffice-security-operations/SKILL.md`, and `.agents/skills/lawoffice-testing/SKILL.md`:
+
+| Role | Canonical Profile | Native Conversation ID | Definition Path | Profile Path & SHA-256 | Authored / Reviewed Checkpoints | Findings & Reconciliation | Final Verdict |
+|---|---|---|---|---|---|---|---|
+| DB Reliability Lead | `agency-database-reliability-engineer` | `ae9bd9d4-5a60-41fe-a6a5-8bd54d99a1c1` | `.agents/agents/agency-database-reliability-engineer.md` | `.agents/skills/engineering-database-reliability-engineer/SKILL.md` (`c17d3c559d25049697f19a76852661d531430a900208b4a5aefcdd2d9944547e`) | Authored `5c17aba`, `be6ffd7`. Reviewed `001dadf` (`CHANGES_REQUIRED` → fixed in `d042609`), `d042609` (`APPROVED`), `eb50a70` (`APPROVED`). | Flagged BOM bypass & `env.ts` vocab boundary on CP1; reconciled CP2 P1 `certifyRestoredEnvironment` `ReferenceError`, P2 `fileCleanupFailed`, P3 URL redaction & runbook note in `be6ffd7`. | `APPROVED` |
+| DevOps Specialist | `agency-devops-automator` | `57b0da13-d1a8-4f30-acfd-c37a017f14c4` | `.agents/agents/agency-devops-automator.md` | `.agents/skills/engineering-devops-automator/SKILL.md` (`90538c1e472410eeb408b3ab99accfa3aa6ff723f4af2cb2bcb0bb59f98e209e`) | Authored `001dadf`, `d042609`. Reviewed `5c17aba` (`CHANGES_REQUIRED` → fixed in `be6ffd7`), `be6ffd7` (`APPROVED`), `eb50a70` (`CHANGES_REQUIRED` → fixed in `0a37e68`), `0a37e68` (`APPROVED`). | Reconciled `__UNSET__`, embedded CR, BOM (`21/21` BusyBox `ash`), caught CP2 P1 `ReferenceError` & P2 `filesCleanedUp`, caught CP3 P2 `alpine:latest` (`0a37e68`). | `APPROVED` |
+| Test Automation Specialist | `agency-test-automation-engineer` | `f1087c20-5893-4676-8d59-ee5127789b73` | `.agents/agents/agency-test-automation-engineer.md` | `.agents/skills/testing-test-automation-engineer/SKILL.md` (`af5a9b7ef8ecedf45988ae39ee169050b036037466a4d7fc4bf476fad847cab4`) | Authored `eb50a70`, `0a37e68`. Reviewed `001dadf` (`CHANGES_REQUIRED` → fixed in `d042609`), `d042609` (`APPROVED`), `5c17aba` (`CHANGES_REQUIRED` → fixed in `be6ffd7`), `be6ffd7` (`APPROVED`). | Caught CP1 P1 `__UNSET__` drop, P2 CR regex, P3 BOM, and CP2 P1 `ReferenceError`; delivered `c6a7495` fixture, shallow-CI provenance verifier, `R3-01`/`R3-02`/`R3-03` tests, and pinned `PINNED_POSTGRES_IMAGE` fix. | `APPROVED` |
+
+### Round 3 Local Verification Summary (`0a37e685b230d471cd5501b185d5d4757ca5507c`)
+
+| Command | Result | Exit |
+|---|---|---|
+| `git diff --check` & `git diff --check origin/main...HEAD` | Clean (`0.1s` each) | `0` |
+| `docker compose -f ops/docker-compose.prod.yml -f ops/docker-compose.backup.yml --profile backup --profile backup-prune config --quiet` | Valid (`0.2s`) | `0` |
+| `npm run lint` | `0` errors, `4` pre-existing unrelated warnings (`59.9s`) | `0` |
+| `npm run typecheck` | Clean (`10.3s`) | `0` |
+| `npm test` | `46/46` files, `683/683` tests (`140.95s`) | `0` |
+| `node node_modules/vitest/vitest.mjs run tests/unit/t19-backup-restore.test.ts --retry=0` | `22/22` passed (`8.22s`) | `0` |
+| `npm run build` | Clean, `0` Turbopack warnings, `rel-0.1.0-0a37e685b230` (`44.4s`) | `0` |
+| `node node_modules/vitest/vitest.mjs run tests/integration/t19-backup-restore.test.ts --retry=0` | `18/18` passed (`766.32s`, all 4 proof lines captured) | `0` |
+| `node node_modules/vitest/vitest.mjs run tests/integration/startup-process.test.ts --retry=0` | `3/3` passed (`6.40s`, reused build `kJj-NRzYxh1flSmt2C4vM`) | `0` |
+| `npm run ops:drill:t19` | `VERIFIED` (`drill-20261222T170549Z-ea46b0`, `87.8s`) | `0` |
+| `npm run test:e2e:t18 -- --workers=1 --retries=0` | `11/11` passed (`142.1s`, 6 fresh S14 screenshots at `1440`/`768`/`390`) | `0` |
+| `scripts/Validate-AntigravityKit.ps1` | `PASS` (`23` cards, `7` skills, `0` issues; whitespace rewrite reverted) | `0` |
+| `scripts/Validate-AgencyAgentRouting.ps1 -VerifyInstalled` | `NOT RUN` locally (`pwsh` 7 unavailable; runs in Ubuntu CI `validate-planning`) | — |
+| `npm run test:integration` (full 50-file suite) / `npm run test:e2e` (all 8 shards) / `npm run ops:verify:t18` (`amd64`/`arm64`) | Verified on Ubuntu CI (Windows local PTY limit prevents `ops:verify:t18` R08) | — |
+
+---
+
+## Historical Round 2 (`2026-12-22`) — Residual Fixes `A`–`E` & Oldest-Survivor Recovery Proof `F`
+
+- **Round 2 Tested Implementation SHA:** `412aaccc20325ab391230624b2aa793c7d8bb602` _(full contiguous suites ran at `4f482a47d9c983baa31a8e734726fee3a4629223`; `412aaccc` adds a `+7/-0` Linux UID/GID parity fix solely in `T19 R2-B`'s temp Compose `override.yml` in `tests/integration/t19-backup-restore.test.ts`.)_
 
 > **Correction Notice (Round 1 → Round 2, `2026-12-22`):** Independent recheck of Round 1 (`c6a7495`) identified five residual defects (`A`–`E`) and required a true oldest-retained-snapshot recovery proof (`F`) after real retention and pruning. Round 1 and Round 0 evidence are preserved below as historical record; the Round 2 sections immediately below supersede any Round 1 claim where behavior or metrics changed.
 
