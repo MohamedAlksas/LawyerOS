@@ -10,8 +10,9 @@ import {
   assertNoSecretCliFlags,
   assertSafeRestoreDestination,
   computeRecoveryTimings,
-  isRestoreModeValue,
+  isRestoreModeExplicitlyEnabled,
   parseCliFlags,
+  parseStrictIsoTimestamp,
   readSecretEnvOrFile,
   REQUIRED_MANIFEST_TABLES,
   resolveContainedFile,
@@ -229,7 +230,7 @@ function validateObservedVerificationProof(observed, expectedIdentityCount, expe
 }
 
 export async function runCleanRestore(opts) {
-  if (!isRestoreModeValue(process.env.RESTORE_MODE)) {
+  if (!isRestoreModeExplicitlyEnabled(process.env.RESTORE_MODE)) {
     throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be explicitly set before running restore');
   }
   const targetDbUrl = opts.targetDbUrl;
@@ -847,7 +848,7 @@ export async function certifyRestoredEnvironment({
   recoveryCompletedAt,
   allowLegacyReleaseCertification = false,
 }) {
-  if (!isRestoreModeValue(process.env.RESTORE_MODE)) {
+  if (!isRestoreModeExplicitlyEnabled(process.env.RESTORE_MODE)) {
     throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be enabled during restore certification');
   }
   if (!drillId || typeof drillId !== 'string' || !drillId.trim()) {
@@ -928,6 +929,16 @@ export async function certifyRestoredEnvironment({
       allowLegacyReleaseCertification
     );
 
+    if (stageTimingRow && restoreStartedAt !== undefined && restoreStartedAt !== null) {
+      const overrideRestoreStartedAt = parseStrictIsoTimestamp(restoreStartedAt, 'restoreStartedAt');
+      const persistedAnchorMs = new Date(row.restore_started_at).getTime();
+      if (overrideRestoreStartedAt.getTime() !== persistedAnchorMs) {
+        throw new Error(
+          `STAGE_TIMING_ANCHOR_MISMATCH: caller restoreStartedAt (${overrideRestoreStartedAt.toISOString()}) does not match Stage 1 anchor (${new Date(persistedAnchorMs).toISOString()})`
+        );
+      }
+    }
+
     const timings = computeRecoveryTimings({
       snapshotConsistentAt: snapshotConsistentAt ?? row.snapshot_consistent_at,
       incidentAt: incidentAt ?? row.incident_at,
@@ -975,39 +986,61 @@ export async function certifyRestoredEnvironment({
         throw new Error('RESTORE_DRILL_INVALID_STATE: drill record changed during certification');
       }
 
-      await client.query(
-        `INSERT INTO "restore_drill_evidence" (
-           "id", "drill_id", "script_duration_seconds",
-           "rpo_target_met", "rto_target_met",
-           "app_login_verified", "recovery_code_verified",
-           "old_session_rejected_verified", "pdf_and_finance_verified",
-           "event_timestamp", "created_at", "updated_at"
-         ) VALUES (
-           $1, $2, $3,
-           $4, $5,
-           true, true,
-           true, true,
-           $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-         )
-         ON CONFLICT ("drill_id") DO UPDATE SET
-           "script_duration_seconds" = COALESCE("restore_drill_evidence"."script_duration_seconds", EXCLUDED."script_duration_seconds"),
-           "rpo_target_met" = EXCLUDED."rpo_target_met",
-           "rto_target_met" = EXCLUDED."rto_target_met",
-           "app_login_verified" = true,
-           "recovery_code_verified" = true,
-           "old_session_rejected_verified" = true,
-           "pdf_and_finance_verified" = true,
-           "event_timestamp" = EXCLUDED."event_timestamp",
-           "updated_at" = CURRENT_TIMESTAMP`,
-        [
-          crypto.randomUUID(),
-          drillId,
-          evidenceScriptDurationSeconds,
-          timings.rpoTargetMet,
-          timings.rtoTargetMet,
-          timings.recoveryCompletedAtDate,
-        ]
-      );
+      const evidenceUpsertSql = stageTimingRow
+        ? `INSERT INTO "restore_drill_evidence" (
+             "id", "drill_id", "script_duration_seconds",
+             "rpo_target_met", "rto_target_met",
+             "app_login_verified", "recovery_code_verified",
+             "old_session_rejected_verified", "pdf_and_finance_verified",
+             "event_timestamp", "created_at", "updated_at"
+           ) VALUES (
+             $1, $2, $3,
+             $4, $5,
+             true, true,
+             true, true,
+             $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+           )
+           ON CONFLICT ("drill_id") DO UPDATE SET
+             "script_duration_seconds" = EXCLUDED."script_duration_seconds",
+             "rpo_target_met" = EXCLUDED."rpo_target_met",
+             "rto_target_met" = EXCLUDED."rto_target_met",
+             "app_login_verified" = true,
+             "recovery_code_verified" = true,
+             "old_session_rejected_verified" = true,
+             "pdf_and_finance_verified" = true,
+             "event_timestamp" = EXCLUDED."event_timestamp",
+             "updated_at" = CURRENT_TIMESTAMP`
+        : `INSERT INTO "restore_drill_evidence" (
+             "id", "drill_id", "script_duration_seconds",
+             "rpo_target_met", "rto_target_met",
+             "app_login_verified", "recovery_code_verified",
+             "old_session_rejected_verified", "pdf_and_finance_verified",
+             "event_timestamp", "created_at", "updated_at"
+           ) VALUES (
+             $1, $2, $3,
+             $4, $5,
+             true, true,
+             true, true,
+             $6, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+           )
+           ON CONFLICT ("drill_id") DO UPDATE SET
+             "script_duration_seconds" = COALESCE("restore_drill_evidence"."script_duration_seconds", EXCLUDED."script_duration_seconds"),
+             "rpo_target_met" = EXCLUDED."rpo_target_met",
+             "rto_target_met" = EXCLUDED."rto_target_met",
+             "app_login_verified" = true,
+             "recovery_code_verified" = true,
+             "old_session_rejected_verified" = true,
+             "pdf_and_finance_verified" = true,
+             "event_timestamp" = EXCLUDED."event_timestamp",
+             "updated_at" = CURRENT_TIMESTAMP`;
+      await client.query(evidenceUpsertSql, [
+        crypto.randomUUID(),
+        drillId,
+        evidenceScriptDurationSeconds,
+        timings.rpoTargetMet,
+        timings.rtoTargetMet,
+        timings.recoveryCompletedAtDate,
+      ]);
       await client.query('COMMIT');
 
       const responseStage1CompletedAt = stageTimingRow

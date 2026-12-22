@@ -57,7 +57,14 @@ export function isRestoreModeValue(raw) {
   if (raw === undefined || raw === null) return false;
   if (typeof raw === 'boolean') return raw;
   const norm = String(raw).trim().toLowerCase();
-  return norm !== '' && norm !== 'false' && norm !== '0';
+  return norm !== '' && norm !== 'false' && norm !== '0' && norm !== 'no' && norm !== 'off';
+}
+
+export function isRestoreModeExplicitlyEnabled(raw) {
+  if (raw === undefined || raw === null) return false;
+  if (typeof raw === 'boolean') return raw;
+  const norm = String(raw).trim().toLowerCase();
+  return norm === 'true' || norm === '1' || norm === 'yes';
 }
 
 export function computeLegacyDoublePrefixHostId({
@@ -139,6 +146,7 @@ function lstatContainedPathNoSymlink(rootDir, relPosix) {
   const resolvedRoot = path.resolve(rootDir);
   const parts = relPosix.split('/');
   let cursor = resolvedRoot;
+  let lastStat = null;
   for (let i = 0; i < parts.length; i++) {
     const seg = parts[i];
     if (!seg || seg === '.' || seg === '..') {
@@ -164,8 +172,9 @@ function lstatContainedPathNoSymlink(rootDir, relPosix) {
     } else if (!stat.isFile()) {
       throw new Error(`INVALID_BUILD_ARTIFACT: "${relPosix}" must be a regular file`);
     }
+    lastStat = stat;
   }
-  return { exists: true, fullPath: cursor, stat: fs.lstatSync(cursor) };
+  return { exists: true, fullPath: cursor, stat: lastStat };
 }
 
 export function computeBuildArtifactDigest(appDir = path.resolve(import.meta.dirname, '../..')) {
@@ -664,9 +673,24 @@ export function resolveBackupSetIdentity({
       );
     }
   } else {
-    resolvedOfficeId = String(officeId ?? process.env.BACKUP_OFFICE_ID ?? 'lawoffice-default').trim();
-    resolvedEnvironment = String(environment ?? process.env.BACKUP_ENV ?? 'prod').trim();
-    resolvedSetName = String(setName ?? process.env.BACKUP_SET_NAME ?? 'primary').trim();
+    const envOfficeId = process.env.BACKUP_OFFICE_ID !== undefined ? String(process.env.BACKUP_OFFICE_ID).trim() : '';
+    const envEnvironment = process.env.BACKUP_ENV !== undefined ? String(process.env.BACKUP_ENV).trim() : '';
+    const envSetName = process.env.BACKUP_SET_NAME !== undefined ? String(process.env.BACKUP_SET_NAME).trim() : '';
+    resolvedOfficeId = hasExplicitOfficeArg
+      ? String(officeId).trim()
+      : envOfficeId !== ''
+        ? envOfficeId
+        : 'lawoffice-default';
+    resolvedEnvironment = hasExplicitEnvArg
+      ? String(environment).trim()
+      : envEnvironment !== ''
+        ? envEnvironment
+        : 'prod';
+    resolvedSetName = hasExplicitSetNameArg
+      ? String(setName).trim()
+      : envSetName !== ''
+        ? envSetName
+        : 'primary';
     if (!BACKUP_SET_COMPONENT_RE.test(resolvedOfficeId)) {
       throw new Error(`INVALID_BACKUP_OFFICE_ID: "${resolvedOfficeId}"`);
     }

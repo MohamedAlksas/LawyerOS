@@ -38,9 +38,21 @@ const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
 
 function resolveGateLockTimeoutMs(rawOption, gateTtlMs) {
   if (rawOption !== undefined) {
+    if (typeof rawOption === 'boolean' || rawOption === null) {
+      throw new Error(
+        'INVALID_GATE_LOCK_TIMEOUT_MS: gateLockTimeoutMs must be a finite integer between 100 and 60000'
+      );
+    }
+    if (typeof rawOption === 'string' && !/^\s*[0-9]+\s*$/.test(rawOption)) {
+      throw new Error(
+        'INVALID_GATE_LOCK_TIMEOUT_MS: gateLockTimeoutMs must be a finite integer between 100 and 60000'
+      );
+    }
     const num = Number(rawOption);
-    if (!Number.isFinite(num) || !Number.isInteger(num) || num < 100) {
-      throw new Error('INVALID_GATE_LOCK_TIMEOUT_MS: gateLockTimeoutMs must be a finite integer >= 100');
+    if (!Number.isFinite(num) || !Number.isInteger(num) || num < 100 || num > 60_000) {
+      throw new Error(
+        'INVALID_GATE_LOCK_TIMEOUT_MS: gateLockTimeoutMs must be a finite integer between 100 and 60000'
+      );
     }
     return num;
   }
@@ -1005,9 +1017,17 @@ export async function runCoordinatedBackup(opts) {
     await stopHeartbeat();
     const effectiveErr = ownershipLostError ?? err;
     const errorCode = sanitizeErrorCode(deriveErrorCode(effectiveErr));
+    let releaseClosedAtOnFail = null;
     if (gateAcquired && !gateClosed) {
       try {
-        await releaseGateFenced(client, { backupId, ownerToken, lockTimeoutMs: gateLockTimeoutMs });
+        const relFailRes = await releaseGateFenced(client, {
+          backupId,
+          ownerToken,
+          lockTimeoutMs: gateLockTimeoutMs,
+        });
+        if (relFailRes.released) {
+          releaseClosedAtOnFail = relFailRes.closedAt;
+        }
         gateClosed = true;
       } catch {
         // TTL expiry + reconcile-backups remain the safety net
@@ -1020,14 +1040,14 @@ export async function runCoordinatedBackup(opts) {
           `UPDATE "backup_run"
            SET "status" = 'FAILED',
                "error_code" = $3,
-               "completed_at" = CURRENT_TIMESTAMP,
-               "write_gate_closed_at" = COALESCE("write_gate_closed_at", CURRENT_TIMESTAMP),
-               "updated_at" = CURRENT_TIMESTAMP
+               "completed_at" = clock_timestamp(),
+               "write_gate_closed_at" = COALESCE("write_gate_closed_at", $5, clock_timestamp()),
+               "updated_at" = clock_timestamp()
            WHERE "backup_id" = $1
              AND "owner_token" = $2
              AND "status"::text = ANY($4::text[])
            RETURNING "id"`,
-          [backupId, ownerToken, errorCode, ACTIVE_STATUSES]
+          [backupId, ownerToken, errorCode, ACTIVE_STATUSES, releaseClosedAtOnFail]
         );
         runMarkedFailed = failRes.rowCount === 1;
       } catch {
@@ -1076,7 +1096,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     markerPath: flags['marker-path'] ?? process.env.BACKUP_STATUS_MARKER_PATH,
     repositoryTarget: flags.target ?? process.env.BACKUP_REPOSITORY_TARGET ?? 'LOCAL',
     drainTimeoutMs: flags['drain-timeout-ms'] ? Number(flags['drain-timeout-ms']) : undefined,
-    gateLockTimeoutMs: flags['gate-lock-timeout-ms'] ? Number(flags['gate-lock-timeout-ms']) : undefined,
+    gateLockTimeoutMs:
+      flags['gate-lock-timeout-ms'] !== undefined ? flags['gate-lock-timeout-ms'] : undefined,
     appDir: flags['app-dir'],
     verifyReadData: flags['skip-read-data'] !== true,
     officeId: flags['office-id'],
