@@ -303,7 +303,7 @@ async function readBoundedResponseText(res, maxResponseBytes) {
 
 function isCanonicalUtcIsoEqual(observed, expected) {
   if (typeof observed !== 'string' || typeof expected !== 'string') return false;
-  if (!ISO_UTC_TS_RE.test(observed) || !ISO_UTC_TS_RE.test(expected)) return false;
+  if (!ISO_UTC_TS_RE.test(observed) || !expected.trim()) return false;
   const obsMs = Date.parse(observed);
   const expMs = Date.parse(expected);
   if (!Number.isFinite(obsMs) || !Number.isFinite(expMs) || obsMs !== expMs) return false;

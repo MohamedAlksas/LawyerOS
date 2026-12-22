@@ -31,6 +31,14 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
+        nl="$$(printf '\nX')"
+        nl="$${nl%X}"
+        case "$${RESTORE_MODE:-}" in
+          *"$$nl"*)
+            printf '%s\n' 'RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is invalid/multiline' >&2
+            exit 1
+            ;;
+        esac
         norm_restore="$$(printf '%s' "$${RESTORE_MODE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//')"
         case "$$norm_restore" in
           ""|"false"|"0"|"no"|"off") ;;
@@ -79,6 +87,14 @@ services:
       - "/bin/sh"
       - "-ec"
       - |
+        nl="$$(printf '\nX')"
+        nl="$${nl%X}"
+        case "$${RESTORE_MODE:-}" in
+          *"$$nl"*)
+            printf '%s\n' 'RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is invalid/multiline' >&2
+            exit 1
+            ;;
+        esac
         norm_restore="$$(printf '%s' "$${RESTORE_MODE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//')"
         case "$$norm_restore" in
           ""|"false"|"0"|"no"|"off") ;;
@@ -152,6 +168,26 @@ services:
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
+        nl="$$(printf '\nX')"
+        nl="$${nl%X}"
+        reject_multiline() {
+          case "$$2" in
+            *"$$nl"*)
+              printf '%s\n' "INVALID_$$1: multiline value is not permitted" >&2
+              exit 1
+              ;;
+          esac
+        }
+        reject_multiline RESTORE_MODE "$${RESTORE_MODE:-}"
+        reject_multiline RETENTION_DRY_RUN "$${RETENTION_DRY_RUN:-}"
+        reject_multiline KEEP_DAILY "$${KEEP_DAILY:-}"
+        reject_multiline KEEP_WEEKLY "$${KEEP_WEEKLY:-}"
+        reject_multiline KEEP_MONTHLY "$${KEEP_MONTHLY:-}"
+        reject_multiline BACKUP_OFFICE_ID "$${BACKUP_OFFICE_ID:-}"
+        reject_multiline BACKUP_ENV "$${BACKUP_ENV:-}"
+        reject_multiline BACKUP_SET_NAME "$${BACKUP_SET_NAME:-}"
+        reject_multiline BACKUP_SET_ID "$${BACKUP_SET_ID:-}"
+        reject_multiline BACKUP_HOST_ID "$${BACKUP_HOST_ID:-}"
         trim() {
           printf '%s' "$$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//'
         }

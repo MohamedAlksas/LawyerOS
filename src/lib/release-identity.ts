@@ -81,7 +81,7 @@ function lstatContainedPathNoSymlink(
   rootDir: string,
   relPosix: string
 ): { exists: boolean; fullPath: string; stat: fs.Stats | null } {
-  const resolvedRoot = path.resolve(rootDir);
+  const resolvedRoot = path.resolve(/*turbopackIgnore: true*/ rootDir);
   const parts = relPosix.split('/');
   let cursor = resolvedRoot;
   let lastStat: fs.Stats | null = null;
@@ -94,7 +94,7 @@ function lstatContainedPathNoSymlink(
         `Unsafe path segment in "${relPosix}"`
       );
     }
-    cursor = path.join(cursor, seg);
+    cursor = path.join(/*turbopackIgnore: true*/ cursor, seg);
     let stat: fs.Stats;
     try {
       stat = fs.lstatSync(cursor);
@@ -306,7 +306,7 @@ export function readVerifiedBuildReleaseIdentity(
 ): VerifiedBuildReleaseIdentity {
   let identityFilePresent = false;
   try {
-    const resolvedAppDir = path.resolve(appDir);
+    const resolvedAppDir = path.resolve(/*turbopackIgnore: true*/ appDir);
     const info = lstatContainedPathNoSymlink(resolvedAppDir, '.next/release-identity.json');
     if (!info.exists) {
       return unverified(false, 'MISSING_RELEASE_IDENTITY');

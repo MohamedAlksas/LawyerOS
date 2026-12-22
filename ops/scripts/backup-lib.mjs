@@ -635,10 +635,14 @@ export function resolveBackupSetIdentity({
     throw new Error(`INVALID_BACKUP_SET_NAME: "${String(setName ?? '').trim()}"`);
   }
 
+  const envOfficeId = process.env.BACKUP_OFFICE_ID !== undefined ? String(process.env.BACKUP_OFFICE_ID).trim() : '';
+  const envEnvironment = process.env.BACKUP_ENV !== undefined ? String(process.env.BACKUP_ENV).trim() : '';
+  const envSetName = process.env.BACKUP_SET_NAME !== undefined ? String(process.env.BACKUP_SET_NAME).trim() : '';
   const envSetId = process.env.BACKUP_SET_ID !== undefined ? String(process.env.BACKUP_SET_ID).trim() : '';
+  const usingEnvSetId = !hasExplicitSetIdArg && !hasExplicitComponents && envSetId !== '';
   const rawExplicitSetId = hasExplicitSetIdArg
     ? String(backupSetId ?? '').trim()
-    : !hasExplicitComponents && envSetId !== ''
+    : usingEnvSetId
       ? envSetId
       : undefined;
 
@@ -672,10 +676,39 @@ export function resolveBackupSetIdentity({
         `CONFLICTING_BACKUP_SET_IDENTITY: setName "${String(setName).trim()}" disagrees with backupSetId "${resolvedBackupSetId}"`
       );
     }
+    if (usingEnvSetId) {
+      if (envOfficeId !== '') {
+        if (!BACKUP_SET_COMPONENT_RE.test(envOfficeId)) {
+          throw new Error(`INVALID_BACKUP_OFFICE_ID: "${envOfficeId}"`);
+        }
+        if (envOfficeId !== resolvedOfficeId) {
+          throw new Error(
+            `CONFLICTING_BACKUP_SET_IDENTITY: BACKUP_OFFICE_ID "${envOfficeId}" disagrees with BACKUP_SET_ID "${resolvedBackupSetId}"`
+          );
+        }
+      }
+      if (envEnvironment !== '') {
+        if (!BACKUP_SET_COMPONENT_RE.test(envEnvironment)) {
+          throw new Error(`INVALID_BACKUP_ENV: "${envEnvironment}"`);
+        }
+        if (envEnvironment !== resolvedEnvironment) {
+          throw new Error(
+            `CONFLICTING_BACKUP_SET_IDENTITY: BACKUP_ENV "${envEnvironment}" disagrees with BACKUP_SET_ID "${resolvedBackupSetId}"`
+          );
+        }
+      }
+      if (envSetName !== '') {
+        if (!BACKUP_SET_COMPONENT_RE.test(envSetName)) {
+          throw new Error(`INVALID_BACKUP_SET_NAME: "${envSetName}"`);
+        }
+        if (envSetName !== resolvedSetName) {
+          throw new Error(
+            `CONFLICTING_BACKUP_SET_IDENTITY: BACKUP_SET_NAME "${envSetName}" disagrees with BACKUP_SET_ID "${resolvedBackupSetId}"`
+          );
+        }
+      }
+    }
   } else {
-    const envOfficeId = process.env.BACKUP_OFFICE_ID !== undefined ? String(process.env.BACKUP_OFFICE_ID).trim() : '';
-    const envEnvironment = process.env.BACKUP_ENV !== undefined ? String(process.env.BACKUP_ENV).trim() : '';
-    const envSetName = process.env.BACKUP_SET_NAME !== undefined ? String(process.env.BACKUP_SET_NAME).trim() : '';
     resolvedOfficeId = hasExplicitOfficeArg
       ? String(officeId).trim()
       : envOfficeId !== ''
