@@ -24,10 +24,12 @@ services:
       PGUSER: ${BACKUP_DB_USER:-lawoffice_owner}
       LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
       LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
+      LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: /run/lawoffice/env-restore-mode.env
       TZ: UTC
     volumes:
       - ${BACKUP_STAGE_DIR:-./backup-stage}:/stage
       - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/env-restore-mode.env:ro
       - ./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro
     secrets:
       - postgres_password
@@ -67,6 +69,7 @@ services:
       AWS_DEFAULT_REGION: auto
       LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
       LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
+      LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: /run/lawoffice/env-restore-mode.env
       BACKUP_OFFICE_ID: ${BACKUP_OFFICE_ID:-}
       BACKUP_ENV: ${BACKUP_ENV:-}
       BACKUP_SET_NAME: ${BACKUP_SET_NAME:-}
@@ -76,6 +79,7 @@ services:
       - ${BACKUP_STAGE_DIR:-./backup-stage}:/backup-bundle:ro
       - ${DOCUMENTS_STORAGE_DIR:-./storage}:/storage:ro
       - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/env-restore-mode.env:ro
       - ./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro
     secrets:
       - restic_password
@@ -141,6 +145,7 @@ services:
       AWS_DEFAULT_REGION: auto
       LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
       LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
+      LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: /run/lawoffice/env-restore-mode.env
       RETENTION_DRY_RUN: ${RETENTION_DRY_RUN-__UNSET__}
       KEEP_DAILY: ${KEEP_DAILY:-14}
       KEEP_WEEKLY: ${KEEP_WEEKLY:-8}
@@ -152,6 +157,7 @@ services:
       BACKUP_SET_ID: ${BACKUP_SET_ID:-}
     volumes:
       - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/env-restore-mode.env:ro
       - ./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro
     secrets:
       - restic_password

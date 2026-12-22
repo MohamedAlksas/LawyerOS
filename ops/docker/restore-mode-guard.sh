@@ -31,6 +31,129 @@ _rm_parse_bool() {
   esac
 }
 
+_lawoffice_parse_restore_mode_file() {
+  _rm_pf_path="$1"
+  _rm_pf_present=0
+  _rm_pf_val=""
+
+  if [ -z "${_rm_pf_path}" ]; then
+    printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: LAWOFFICE_RESTORE_MODE_FILE is empty' >&2
+    exit 1
+  fi
+  if [ -L "${_rm_pf_path}" ] || [ ! -f "${_rm_pf_path}" ] || [ ! -r "${_rm_pf_path}" ]; then
+    printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: env file must be a readable regular non-symlink file' >&2
+    exit 1
+  fi
+
+  _rm_line_no=0
+  _rm_count=0
+  while IFS= read -r _rm_line || [ -n "${_rm_line}" ]; do
+    _rm_line_no=$((_rm_line_no + 1))
+    if [ "${_rm_line_no}" -eq 1 ]; then
+      _rm_line="${_rm_line#"${_rm_bom}"}"
+    fi
+    # Strip a single trailing CR (CRLF); any remaining CR is an embedded/bare CR -> fail closed.
+    _rm_line="${_rm_line%"${_rm_cr}"}"
+    case "${_rm_line}" in
+      *"${_rm_cr}"*)
+        printf '%s\n' 'INVALID_RESTORE_MODE: multiline or CR value is not permitted' >&2
+        exit 1
+        ;;
+    esac
+
+    _rm_start="$(printf '%s' "${_rm_line}" | sed 's/^[[:blank:]]*//')"
+    case "${_rm_start}" in
+      ""|'#'*) continue ;;
+    esac
+
+    _rm_body="${_rm_start}"
+    case "${_rm_start}" in
+      export[[:blank:]]*)
+        _rm_body="$(printf '%s' "${_rm_start}" | sed 's/^export[[:blank:]][[:blank:]]*//')"
+        ;;
+    esac
+
+    _rm_is_key=0
+    _rm_rest=""
+    case "${_rm_body}" in
+      RESTORE_MODE)
+        _rm_is_key=1
+        _rm_rest=""
+        ;;
+      RESTORE_MODE[A-Za-z0-9_]*)
+        _rm_is_key=0
+        ;;
+      RESTORE_MODE*)
+        _rm_is_key=1
+        _rm_rest="${_rm_body#RESTORE_MODE}"
+        ;;
+    esac
+    [ "${_rm_is_key}" -eq 1 ] || continue
+
+    _rm_rest_trim="$(printf '%s' "${_rm_rest}" | sed 's/^[[:blank:]]*//')"
+    case "${_rm_rest_trim}" in
+      =*)
+        _rm_rhs="${_rm_rest_trim#=}"
+        ;;
+      :*)
+        _rm_rhs="${_rm_rest_trim#:}"
+        ;;
+      *)
+        printf '%s\n' 'INVALID_RESTORE_MODE: malformed RESTORE_MODE declaration in env file' >&2
+        exit 1
+        ;;
+    esac
+
+    _rm_count=$((_rm_count + 1))
+    if [ "${_rm_count}" -gt 1 ]; then
+      printf '%s\n' 'CONTRADICTORY_RESTORE_MODE: multiple RESTORE_MODE entries found in env file' >&2
+      exit 1
+    fi
+
+    _rm_val="$(_rm_trim_blanks "${_rm_rhs}")"
+    case "${_rm_val}" in
+      \"*\")
+        if [ "${#_rm_val}" -lt 2 ]; then
+          printf '%s\n' 'INVALID_RESTORE_MODE: unclosed quote in env file' >&2
+          exit 1
+        fi
+        _rm_inner="${_rm_val#\"}"
+        _rm_inner="${_rm_inner%\"}"
+        case "${_rm_inner}" in
+          *\"*)
+            printf '%s\n' 'INVALID_RESTORE_MODE: unexpected quote or trailing content in env file' >&2
+            exit 1
+            ;;
+        esac
+        _rm_val="${_rm_inner}"
+        ;;
+      \'*\')
+        if [ "${#_rm_val}" -lt 2 ]; then
+          printf '%s\n' 'INVALID_RESTORE_MODE: unclosed quote in env file' >&2
+          exit 1
+        fi
+        _rm_inner="${_rm_val#\'}"
+        _rm_inner="${_rm_inner%\'}"
+        case "${_rm_inner}" in
+          *\'*)
+            printf '%s\n' 'INVALID_RESTORE_MODE: unexpected quote or trailing content in env file' >&2
+            exit 1
+            ;;
+        esac
+        _rm_val="${_rm_inner}"
+        ;;
+      \"*|\'*|*\"|*\')
+        printf '%s\n' 'INVALID_RESTORE_MODE: multiline or unclosed quote in env file' >&2
+        exit 1
+        ;;
+    esac
+
+    _rm_parse_bool "${_rm_val}" "env file"
+    _rm_pf_val="${_rm_pb_out}"
+    _rm_pf_present=1
+  done < "${_rm_pf_path}"
+}
+
 resolve_lawoffice_restore_mode() {
   _rm_require_file=0
   _rm_block_msg=""
@@ -65,6 +188,8 @@ resolve_lawoffice_restore_mode() {
 
   _rm_file_present=0
   _rm_file_val=""
+  _rm_mode_file=""
+  _rm_mode_file_set=0
 
   if [ "${_rm_require_file}" -eq 1 ] && [ "${LAWOFFICE_RESTORE_MODE_FILE+set}" != "set" ]; then
     printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: LAWOFFICE_RESTORE_MODE_FILE is not set' >&2
@@ -73,122 +198,39 @@ resolve_lawoffice_restore_mode() {
 
   if [ "${LAWOFFICE_RESTORE_MODE_FILE+set}" = "set" ]; then
     _rm_mode_file="${LAWOFFICE_RESTORE_MODE_FILE}"
-    if [ -z "${_rm_mode_file}" ]; then
-      printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: LAWOFFICE_RESTORE_MODE_FILE is empty' >&2
-      exit 1
-    fi
-    if [ -L "${_rm_mode_file}" ] || [ ! -f "${_rm_mode_file}" ] || [ ! -r "${_rm_mode_file}" ]; then
-      printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: env file must be a readable regular non-symlink file' >&2
-      exit 1
-    fi
+    _rm_mode_file_set=1
+    _lawoffice_parse_restore_mode_file "${_rm_mode_file}"
+    _rm_file_present="${_rm_pf_present}"
+    _rm_file_val="${_rm_pf_val}"
+  fi
 
-    _rm_line_no=0
-    _rm_count=0
-    while IFS= read -r _rm_line || [ -n "${_rm_line}" ]; do
-      _rm_line_no=$((_rm_line_no + 1))
-      if [ "${_rm_line_no}" -eq 1 ]; then
-        _rm_line="${_rm_line#"${_rm_bom}"}"
+  if [ "${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE+set}" = "set" ] && [ -n "${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE}" ]; then
+    _rm_sec_file="${LAWOFFICE_RESTORE_MODE_SECONDARY_FILE}"
+    if [ -L "${_rm_sec_file}" ] || [ ! -f "${_rm_sec_file}" ] || [ ! -r "${_rm_sec_file}" ]; then
+      printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: secondary env file must be a readable regular non-symlink file' >&2
+      exit 1
+    fi
+    _rm_skip_sec=0
+    if [ "${_rm_mode_file_set}" -eq 1 ]; then
+      if [ "${_rm_sec_file}" = "${_rm_mode_file}" ]; then
+        _rm_skip_sec=1
+      elif [ "${_rm_sec_file}" -ef "${_rm_mode_file}" ] 2>/dev/null; then
+        _rm_skip_sec=1
       fi
-      # Strip a single trailing CR (CRLF); any remaining CR is an embedded/bare CR -> fail closed.
-      _rm_line="${_rm_line%"${_rm_cr}"}"
-      case "${_rm_line}" in
-        *"${_rm_cr}"*)
-          printf '%s\n' 'INVALID_RESTORE_MODE: multiline or CR value is not permitted' >&2
-          exit 1
-          ;;
-      esac
-
-      _rm_start="$(printf '%s' "${_rm_line}" | sed 's/^[[:blank:]]*//')"
-      case "${_rm_start}" in
-        ""|'#'*) continue ;;
-      esac
-
-      _rm_body="${_rm_start}"
-      case "${_rm_start}" in
-        export[[:blank:]]*)
-          _rm_body="$(printf '%s' "${_rm_start}" | sed 's/^export[[:blank:]][[:blank:]]*//')"
-          ;;
-      esac
-
-      _rm_is_key=0
-      _rm_rest=""
-      case "${_rm_body}" in
-        RESTORE_MODE)
-          _rm_is_key=1
-          _rm_rest=""
-          ;;
-        RESTORE_MODE[A-Za-z0-9_]*)
-          _rm_is_key=0
-          ;;
-        RESTORE_MODE*)
-          _rm_is_key=1
-          _rm_rest="${_rm_body#RESTORE_MODE}"
-          ;;
-      esac
-      [ "${_rm_is_key}" -eq 1 ] || continue
-
-      _rm_rest_trim="$(printf '%s' "${_rm_rest}" | sed 's/^[[:blank:]]*//')"
-      case "${_rm_rest_trim}" in
-        =*)
-          _rm_rhs="${_rm_rest_trim#=}"
-          ;;
-        :*)
-          _rm_rhs="${_rm_rest_trim#:}"
-          ;;
-        *)
-          printf '%s\n' 'INVALID_RESTORE_MODE: malformed RESTORE_MODE declaration in env file' >&2
-          exit 1
-          ;;
-      esac
-
-      _rm_count=$((_rm_count + 1))
-      if [ "${_rm_count}" -gt 1 ]; then
-        printf '%s\n' 'CONTRADICTORY_RESTORE_MODE: multiple RESTORE_MODE entries found in env file' >&2
+    fi
+    if [ "${_rm_skip_sec}" -eq 0 ]; then
+      _lawoffice_parse_restore_mode_file "${_rm_sec_file}"
+      _rm_sec_present="${_rm_pf_present}"
+      _rm_sec_val="${_rm_pf_val}"
+      if [ "${_rm_file_present}" -eq 1 ] && [ "${_rm_sec_present}" -eq 1 ] && [ "${_rm_file_val}" != "${_rm_sec_val}" ]; then
+        printf '%s\n' 'RESTORE_MODE_CONFLICT: primary RESTORE_MODE file disagrees with secondary env file RESTORE_MODE' >&2
         exit 1
       fi
-
-      _rm_val="$(_rm_trim_blanks "${_rm_rhs}")"
-      case "${_rm_val}" in
-        \"*\")
-          if [ "${#_rm_val}" -lt 2 ]; then
-            printf '%s\n' 'INVALID_RESTORE_MODE: unclosed quote in env file' >&2
-            exit 1
-          fi
-          _rm_inner="${_rm_val#\"}"
-          _rm_inner="${_rm_inner%\"}"
-          case "${_rm_inner}" in
-            *\"*)
-              printf '%s\n' 'INVALID_RESTORE_MODE: unexpected quote or trailing content in env file' >&2
-              exit 1
-              ;;
-          esac
-          _rm_val="${_rm_inner}"
-          ;;
-        \'*\')
-          if [ "${#_rm_val}" -lt 2 ]; then
-            printf '%s\n' 'INVALID_RESTORE_MODE: unclosed quote in env file' >&2
-            exit 1
-          fi
-          _rm_inner="${_rm_val#\'}"
-          _rm_inner="${_rm_inner%\'}"
-          case "${_rm_inner}" in
-            *\'*)
-              printf '%s\n' 'INVALID_RESTORE_MODE: unexpected quote or trailing content in env file' >&2
-              exit 1
-              ;;
-          esac
-          _rm_val="${_rm_inner}"
-          ;;
-        \"*|\'*|*\"|*\')
-          printf '%s\n' 'INVALID_RESTORE_MODE: multiline or unclosed quote in env file' >&2
-          exit 1
-          ;;
-      esac
-
-      _rm_parse_bool "${_rm_val}" "env file"
-      _rm_file_val="${_rm_pb_out}"
-      _rm_file_present=1
-    done < "${_rm_mode_file}"
+      if [ "${_rm_file_present}" -eq 0 ] && [ "${_rm_sec_present}" -eq 1 ]; then
+        _rm_file_present=1
+        _rm_file_val="${_rm_sec_val}"
+      fi
+    fi
   fi
 
   _rm_shell_present=0
