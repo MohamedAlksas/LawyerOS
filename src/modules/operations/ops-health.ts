@@ -786,12 +786,21 @@ function readScanPolicySafely() {
   }
 }
 
-function isRestoreModeEnvActive(): boolean {
-  const raw = process.env.RESTORE_MODE;
+function isRestoreModeValueActive(raw: string | undefined): boolean {
   if (!raw) return false;
+  if (raw.includes('\r') || raw.includes('\n')) return true;
   const norm = raw.trim().toLowerCase();
-  if (!norm || norm === 'false' || norm === '0') return false;
+  if (!norm || norm === 'false' || norm === '0' || norm === 'no' || norm === 'off') return false;
   return true;
+}
+
+function isRestoreModeEnvActive(): boolean {
+  const shellRaw = process.env.LAWOFFICE_SHELL_RESTORE_MODE;
+  const shellActive =
+    shellRaw !== undefined &&
+    shellRaw !== '__UNSET__' &&
+    isRestoreModeValueActive(shellRaw);
+  return isRestoreModeValueActive(process.env.RESTORE_MODE) || shellActive;
 }
 
 const RPO_TARGET_SECONDS = 24 * 3600;

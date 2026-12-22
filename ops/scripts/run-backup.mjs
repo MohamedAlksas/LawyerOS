@@ -13,13 +13,13 @@ import {
   BACKUP_RUN_LOCK_NS,
   buildAndVerifyManifest,
   ensureLocalResticRepoInitializedAsync,
-  isRestoreModeValue,
   parseCliFlags,
   readBuildReleaseIdentity,
   readSecretEnvOrFile,
   REQUIRED_MANIFEST_TABLES,
   resolveBackupSetIdentity,
   resolveContainedFile,
+  resolveEffectiveRestoreMode,
   runPgToolAsync,
   runResticAsync,
   sanitizeBackupId,
@@ -244,7 +244,7 @@ async function drainInFlight(client, { drainTimeoutMs, pollIntervalMs = 100 }) {
 }
 
 export async function runCoordinatedBackup(opts) {
-  if (isRestoreModeValue(process.env.RESTORE_MODE)) {
+  if (resolveEffectiveRestoreMode().effective) {
     throw new Error('RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled');
   }
   const databaseUrl = opts.databaseUrl;

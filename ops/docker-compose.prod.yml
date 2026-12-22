@@ -152,6 +152,8 @@ services:
     cpus: 1.0
     environment:
       LAWOFFICE_SERVICE_ROLE: app
+      LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
+      LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
     env_file:
       - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}
     secrets:
@@ -164,6 +166,7 @@ services:
     volumes:
       - lawoffice_storage:/var/lib/lawoffice/storage
       - lawoffice_ops:/var/lib/lawoffice/ops:ro
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -201,6 +204,8 @@ services:
     cpus: 1.0
     environment:
       LAWOFFICE_SERVICE_ROLE: worker
+      LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
+      LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
     env_file:
       - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}
     secrets:
@@ -213,6 +218,7 @@ services:
     volumes:
       - lawoffice_storage:/var/lib/lawoffice/storage
       - lawoffice_ops:/var/lib/lawoffice/ops:ro
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro
     depends_on:
       postgres:
         condition: service_healthy

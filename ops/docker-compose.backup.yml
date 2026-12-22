@@ -22,10 +22,12 @@ services:
       PGPORT: "5432"
       PGDATABASE: ${POSTGRES_DB:-lawoffice_prod}
       PGUSER: ${BACKUP_DB_USER:-lawoffice_owner}
-      RESTORE_MODE: ${RESTORE_MODE:-false}
+      LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
+      LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
       TZ: UTC
     volumes:
       - ${BACKUP_STAGE_DIR:-./backup-stage}:/stage
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro
     secrets:
       - postgres_password
     entrypoint: ["/bin/sh", "-ec"]
@@ -33,20 +35,153 @@ services:
       - |
         nl="$$(printf '\nX')"
         nl="$${nl%X}"
-        case "$${RESTORE_MODE:-}" in
-          *"$$nl"*)
-            printf '%s\n' 'RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is invalid/multiline' >&2
+        cr="$$(printf '\r')"
+        mode_file="$${LAWOFFICE_RESTORE_MODE_FILE:-}"
+        if [ -z "$$mode_file" ]; then
+          printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: LAWOFFICE_RESTORE_MODE_FILE is empty' >&2
+          exit 1
+        fi
+        if [ -L "$$mode_file" ] || [ ! -f "$$mode_file" ] || [ ! -r "$$mode_file" ]; then
+          printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: env file must be a readable regular non-symlink file' >&2
+          exit 1
+        fi
+        rm_file_present=0
+        rm_file_val=""
+        rm_count=0
+        while IFS= read -r rm_line || [ -n "$$rm_line" ]; do
+          rm_line="$${rm_line%"$$cr"}"
+          rm_start="$$(printf '%s' "$$rm_line" | sed 's/^[[:blank:]]*//')"
+          case "$$rm_start" in
+            ""|'#'*) continue ;;
+          esac
+          rm_matched=0
+          rm_rhs=""
+          case "$$rm_start" in
+            RESTORE_MODE=*)
+              rm_matched=1
+              rm_rhs="$${rm_start#RESTORE_MODE=}"
+              ;;
+            RESTORE_MODE[[:blank:]]*=*)
+              rm_prefix="$${rm_start%%=*}"
+              rm_prefix="$$(printf '%s' "$$rm_prefix" | sed 's/[[:blank:]]*$$//')"
+              if [ "$$rm_prefix" = "RESTORE_MODE" ]; then
+                rm_matched=1
+                rm_rhs="$${rm_start#*=}"
+              fi
+              ;;
+            export[[:blank:]]*)
+              rm_after="$$(printf '%s' "$$rm_start" | sed 's/^export[[:blank:]][[:blank:]]*//')"
+              case "$$rm_after" in
+                RESTORE_MODE=*)
+                  rm_matched=1
+                  rm_rhs="$${rm_after#RESTORE_MODE=}"
+                  ;;
+                RESTORE_MODE[[:blank:]]*=*)
+                  rm_prefix="$${rm_after%%=*}"
+                  rm_prefix="$$(printf '%s' "$$rm_prefix" | sed 's/[[:blank:]]*$$//')"
+                  if [ "$$rm_prefix" = "RESTORE_MODE" ]; then
+                    rm_matched=1
+                    rm_rhs="$${rm_after#*=}"
+                  fi
+                  ;;
+              esac
+              ;;
+          esac
+          [ "$$rm_matched" -eq 1 ] || continue
+          rm_count=$$((rm_count + 1))
+          if [ "$$rm_count" -gt 1 ]; then
+            printf '%s\n' 'CONTRADICTORY_RESTORE_MODE: multiple RESTORE_MODE entries found in env file' >&2
             exit 1
-            ;;
-        esac
-        norm_restore="$$(printf '%s' "$${RESTORE_MODE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//')"
-        case "$$norm_restore" in
-          ""|"false"|"0"|"no"|"off") ;;
-          *)
-            printf '%s\n' 'RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled' >&2
-            exit 1
-            ;;
-        esac
+          fi
+          case "$$rm_rhs" in
+            *"$$cr"*)
+              printf '%s\n' 'INVALID_RESTORE_MODE: multiline or CR value is not permitted' >&2
+              exit 1
+              ;;
+          esac
+          rm_val="$$(printf '%s' "$$rm_rhs" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//')"
+          case "$$rm_val" in
+            \"*\")
+              if [ "$${#rm_val}" -lt 2 ]; then
+                printf '%s\n' 'INVALID_RESTORE_MODE: unclosed quote in env file' >&2
+                exit 1
+              fi
+              rm_inner="$${rm_val#\"}"
+              rm_inner="$${rm_inner%\"}"
+              case "$$rm_inner" in
+                *\"*)
+                  printf '%s\n' 'INVALID_RESTORE_MODE: unexpected quote or trailing content in env file' >&2
+                  exit 1
+                  ;;
+              esac
+              rm_val="$$rm_inner"
+              ;;
+            \'*\')
+              if [ "$${#rm_val}" -lt 2 ]; then
+                printf '%s\n' 'INVALID_RESTORE_MODE: unclosed quote in env file' >&2
+                exit 1
+              fi
+              rm_inner="$${rm_val#\'}"
+              rm_inner="$${rm_inner%\'}"
+              case "$$rm_inner" in
+                *\'*)
+                  printf '%s\n' 'INVALID_RESTORE_MODE: unexpected quote or trailing content in env file' >&2
+                  exit 1
+                  ;;
+              esac
+              rm_val="$$rm_inner"
+              ;;
+            \"*|\'*|*\"|*\')
+              printf '%s\n' 'INVALID_RESTORE_MODE: multiline or unclosed quote in env file' >&2
+              exit 1
+              ;;
+          esac
+          rm_norm="$$(printf '%s' "$$rm_val" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//' | tr '[:upper:]' '[:lower:]')"
+          case "$$rm_norm" in
+            true|1|yes) rm_file_val="true" ;;
+            false|0|no|off) rm_file_val="false" ;;
+            *)
+              printf '%s\n' 'INVALID_RESTORE_MODE: unrecognized value in env file' >&2
+              exit 1
+              ;;
+          esac
+          rm_file_present=1
+        done < "$$mode_file"
+        rm_shell_raw="$${LAWOFFICE_SHELL_RESTORE_MODE-__UNSET__}"
+        rm_shell_present=0
+        rm_shell_val=""
+        if [ "$$rm_shell_raw" != "__UNSET__" ]; then
+          case "$$rm_shell_raw" in
+            *"$$nl"*|*"$$cr"*)
+              printf '%s\n' 'INVALID_RESTORE_MODE: multiline shell value is not permitted' >&2
+              exit 1
+              ;;
+          esac
+          rm_shell_norm="$$(printf '%s' "$$rm_shell_raw" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//' | tr '[:upper:]' '[:lower:]')"
+          case "$$rm_shell_norm" in
+            true|1|yes) rm_shell_val="true" ;;
+            false|0|no|off) rm_shell_val="false" ;;
+            *)
+              printf '%s\n' 'INVALID_RESTORE_MODE: unrecognized shell value' >&2
+              exit 1
+              ;;
+          esac
+          rm_shell_present=1
+        fi
+        if [ "$$rm_file_present" -eq 1 ] && [ "$$rm_shell_present" -eq 1 ] && [ "$$rm_file_val" != "$$rm_shell_val" ]; then
+          printf '%s\n' 'RESTORE_MODE_CONFLICT: env file RESTORE_MODE disagrees with shell RESTORE_MODE' >&2
+          exit 1
+        fi
+        rm_effective="false"
+        if [ "$$rm_file_present" -eq 1 ]; then
+          rm_effective="$$rm_file_val"
+        elif [ "$$rm_shell_present" -eq 1 ]; then
+          rm_effective="$$rm_shell_val"
+        fi
+        if [ "$$rm_effective" = "true" ]; then
+          printf '%s\n' 'RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled' >&2
+          exit 1
+        fi
         PGPASSWORD="$$(cat /run/secrets/postgres_password)"
         export PGPASSWORD
         exec pg_dump -Fc --no-owner --no-privileges -f /stage/db.dump
@@ -72,7 +207,8 @@ services:
       AWS_ACCESS_KEY_ID: ${R2_WRITE_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${R2_WRITE_SECRET_ACCESS_KEY:-}
       AWS_DEFAULT_REGION: auto
-      RESTORE_MODE: ${RESTORE_MODE:-false}
+      LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
+      LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
       BACKUP_OFFICE_ID: ${BACKUP_OFFICE_ID:-}
       BACKUP_ENV: ${BACKUP_ENV:-}
       BACKUP_SET_NAME: ${BACKUP_SET_NAME:-}
@@ -81,6 +217,7 @@ services:
     volumes:
       - ${BACKUP_STAGE_DIR:-./backup-stage}:/backup-bundle:ro
       - ${DOCUMENTS_STORAGE_DIR:-./storage}:/storage:ro
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro
     secrets:
       - restic_password
     entrypoint:
@@ -89,20 +226,153 @@ services:
       - |
         nl="$$(printf '\nX')"
         nl="$${nl%X}"
-        case "$${RESTORE_MODE:-}" in
-          *"$$nl"*)
-            printf '%s\n' 'RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is invalid/multiline' >&2
+        cr="$$(printf '\r')"
+        mode_file="$${LAWOFFICE_RESTORE_MODE_FILE:-}"
+        if [ -z "$$mode_file" ]; then
+          printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: LAWOFFICE_RESTORE_MODE_FILE is empty' >&2
+          exit 1
+        fi
+        if [ -L "$$mode_file" ] || [ ! -f "$$mode_file" ] || [ ! -r "$$mode_file" ]; then
+          printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: env file must be a readable regular non-symlink file' >&2
+          exit 1
+        fi
+        rm_file_present=0
+        rm_file_val=""
+        rm_count=0
+        while IFS= read -r rm_line || [ -n "$$rm_line" ]; do
+          rm_line="$${rm_line%"$$cr"}"
+          rm_start="$$(printf '%s' "$$rm_line" | sed 's/^[[:blank:]]*//')"
+          case "$$rm_start" in
+            ""|'#'*) continue ;;
+          esac
+          rm_matched=0
+          rm_rhs=""
+          case "$$rm_start" in
+            RESTORE_MODE=*)
+              rm_matched=1
+              rm_rhs="$${rm_start#RESTORE_MODE=}"
+              ;;
+            RESTORE_MODE[[:blank:]]*=*)
+              rm_prefix="$${rm_start%%=*}"
+              rm_prefix="$$(printf '%s' "$$rm_prefix" | sed 's/[[:blank:]]*$$//')"
+              if [ "$$rm_prefix" = "RESTORE_MODE" ]; then
+                rm_matched=1
+                rm_rhs="$${rm_start#*=}"
+              fi
+              ;;
+            export[[:blank:]]*)
+              rm_after="$$(printf '%s' "$$rm_start" | sed 's/^export[[:blank:]][[:blank:]]*//')"
+              case "$$rm_after" in
+                RESTORE_MODE=*)
+                  rm_matched=1
+                  rm_rhs="$${rm_after#RESTORE_MODE=}"
+                  ;;
+                RESTORE_MODE[[:blank:]]*=*)
+                  rm_prefix="$${rm_after%%=*}"
+                  rm_prefix="$$(printf '%s' "$$rm_prefix" | sed 's/[[:blank:]]*$$//')"
+                  if [ "$$rm_prefix" = "RESTORE_MODE" ]; then
+                    rm_matched=1
+                    rm_rhs="$${rm_after#*=}"
+                  fi
+                  ;;
+              esac
+              ;;
+          esac
+          [ "$$rm_matched" -eq 1 ] || continue
+          rm_count=$$((rm_count + 1))
+          if [ "$$rm_count" -gt 1 ]; then
+            printf '%s\n' 'CONTRADICTORY_RESTORE_MODE: multiple RESTORE_MODE entries found in env file' >&2
             exit 1
-            ;;
-        esac
-        norm_restore="$$(printf '%s' "$${RESTORE_MODE:-}" | tr '[:upper:]' '[:lower:]' | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//')"
-        case "$$norm_restore" in
-          ""|"false"|"0"|"no"|"off") ;;
-          *)
-            printf '%s\n' 'RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled' >&2
-            exit 1
-            ;;
-        esac
+          fi
+          case "$$rm_rhs" in
+            *"$$cr"*)
+              printf '%s\n' 'INVALID_RESTORE_MODE: multiline or CR value is not permitted' >&2
+              exit 1
+              ;;
+          esac
+          rm_val="$$(printf '%s' "$$rm_rhs" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//')"
+          case "$$rm_val" in
+            \"*\")
+              if [ "$${#rm_val}" -lt 2 ]; then
+                printf '%s\n' 'INVALID_RESTORE_MODE: unclosed quote in env file' >&2
+                exit 1
+              fi
+              rm_inner="$${rm_val#\"}"
+              rm_inner="$${rm_inner%\"}"
+              case "$$rm_inner" in
+                *\"*)
+                  printf '%s\n' 'INVALID_RESTORE_MODE: unexpected quote or trailing content in env file' >&2
+                  exit 1
+                  ;;
+              esac
+              rm_val="$$rm_inner"
+              ;;
+            \'*\')
+              if [ "$${#rm_val}" -lt 2 ]; then
+                printf '%s\n' 'INVALID_RESTORE_MODE: unclosed quote in env file' >&2
+                exit 1
+              fi
+              rm_inner="$${rm_val#\'}"
+              rm_inner="$${rm_inner%\'}"
+              case "$$rm_inner" in
+                *\'*)
+                  printf '%s\n' 'INVALID_RESTORE_MODE: unexpected quote or trailing content in env file' >&2
+                  exit 1
+                  ;;
+              esac
+              rm_val="$$rm_inner"
+              ;;
+            \"*|\'*|*\"|*\')
+              printf '%s\n' 'INVALID_RESTORE_MODE: multiline or unclosed quote in env file' >&2
+              exit 1
+              ;;
+          esac
+          rm_norm="$$(printf '%s' "$$rm_val" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//' | tr '[:upper:]' '[:lower:]')"
+          case "$$rm_norm" in
+            true|1|yes) rm_file_val="true" ;;
+            false|0|no|off) rm_file_val="false" ;;
+            *)
+              printf '%s\n' 'INVALID_RESTORE_MODE: unrecognized value in env file' >&2
+              exit 1
+              ;;
+          esac
+          rm_file_present=1
+        done < "$$mode_file"
+        rm_shell_raw="$${LAWOFFICE_SHELL_RESTORE_MODE-__UNSET__}"
+        rm_shell_present=0
+        rm_shell_val=""
+        if [ "$$rm_shell_raw" != "__UNSET__" ]; then
+          case "$$rm_shell_raw" in
+            *"$$nl"*|*"$$cr"*)
+              printf '%s\n' 'INVALID_RESTORE_MODE: multiline shell value is not permitted' >&2
+              exit 1
+              ;;
+          esac
+          rm_shell_norm="$$(printf '%s' "$$rm_shell_raw" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//' | tr '[:upper:]' '[:lower:]')"
+          case "$$rm_shell_norm" in
+            true|1|yes) rm_shell_val="true" ;;
+            false|0|no|off) rm_shell_val="false" ;;
+            *)
+              printf '%s\n' 'INVALID_RESTORE_MODE: unrecognized shell value' >&2
+              exit 1
+              ;;
+          esac
+          rm_shell_present=1
+        fi
+        if [ "$$rm_file_present" -eq 1 ] && [ "$$rm_shell_present" -eq 1 ] && [ "$$rm_file_val" != "$$rm_shell_val" ]; then
+          printf '%s\n' 'RESTORE_MODE_CONFLICT: env file RESTORE_MODE disagrees with shell RESTORE_MODE' >&2
+          exit 1
+        fi
+        rm_effective="false"
+        if [ "$$rm_file_present" -eq 1 ]; then
+          rm_effective="$$rm_file_val"
+        elif [ "$$rm_shell_present" -eq 1 ]; then
+          rm_effective="$$rm_shell_val"
+        fi
+        if [ "$$rm_effective" = "true" ]; then
+          printf '%s\n' 'RESTORE_MODE_ACTIVE: backups are blocked while RESTORE_MODE is enabled' >&2
+          exit 1
+        fi
         exec restic "$$@"
       - "--"
     command: ["snapshots"]
@@ -153,8 +423,9 @@ services:
       AWS_ACCESS_KEY_ID: ${R2_PRUNE_ACCESS_KEY_ID:-}
       AWS_SECRET_ACCESS_KEY: ${R2_PRUNE_SECRET_ACCESS_KEY:-}
       AWS_DEFAULT_REGION: auto
-      RESTORE_MODE: ${RESTORE_MODE:-false}
-      RETENTION_DRY_RUN: ${RETENTION_DRY_RUN:-false}
+      LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}
+      LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env
+      RETENTION_DRY_RUN: ${RETENTION_DRY_RUN-__UNSET__}
       KEEP_DAILY: ${KEEP_DAILY:-14}
       KEEP_WEEKLY: ${KEEP_WEEKLY:-8}
       KEEP_MONTHLY: ${KEEP_MONTHLY:-12}
@@ -163,6 +434,8 @@ services:
       BACKUP_SET_NAME: ${BACKUP_SET_NAME:-}
       BACKUP_HOST_ID: ${BACKUP_HOST_ID:-}
       BACKUP_SET_ID: ${BACKUP_SET_ID:-}
+    volumes:
+      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro
     secrets:
       - restic_password
     entrypoint: ["/bin/sh", "-ec"]
@@ -170,16 +443,161 @@ services:
       - |
         nl="$$(printf '\nX')"
         nl="$${nl%X}"
+        cr="$$(printf '\r')"
+        mode_file="$${LAWOFFICE_RESTORE_MODE_FILE:-}"
+        if [ -z "$$mode_file" ]; then
+          printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: LAWOFFICE_RESTORE_MODE_FILE is empty' >&2
+          exit 1
+        fi
+        if [ -L "$$mode_file" ] || [ ! -f "$$mode_file" ] || [ ! -r "$$mode_file" ]; then
+          printf '%s\n' 'UNREADABLE_RESTORE_MODE_FILE: env file must be a readable regular non-symlink file' >&2
+          exit 1
+        fi
+        rm_file_present=0
+        rm_file_val=""
+        rm_count=0
+        while IFS= read -r rm_line || [ -n "$$rm_line" ]; do
+          rm_line="$${rm_line%"$$cr"}"
+          rm_start="$$(printf '%s' "$$rm_line" | sed 's/^[[:blank:]]*//')"
+          case "$$rm_start" in
+            ""|'#'*) continue ;;
+          esac
+          rm_matched=0
+          rm_rhs=""
+          case "$$rm_start" in
+            RESTORE_MODE=*)
+              rm_matched=1
+              rm_rhs="$${rm_start#RESTORE_MODE=}"
+              ;;
+            RESTORE_MODE[[:blank:]]*=*)
+              rm_prefix="$${rm_start%%=*}"
+              rm_prefix="$$(printf '%s' "$$rm_prefix" | sed 's/[[:blank:]]*$$//')"
+              if [ "$$rm_prefix" = "RESTORE_MODE" ]; then
+                rm_matched=1
+                rm_rhs="$${rm_start#*=}"
+              fi
+              ;;
+            export[[:blank:]]*)
+              rm_after="$$(printf '%s' "$$rm_start" | sed 's/^export[[:blank:]][[:blank:]]*//')"
+              case "$$rm_after" in
+                RESTORE_MODE=*)
+                  rm_matched=1
+                  rm_rhs="$${rm_after#RESTORE_MODE=}"
+                  ;;
+                RESTORE_MODE[[:blank:]]*=*)
+                  rm_prefix="$${rm_after%%=*}"
+                  rm_prefix="$$(printf '%s' "$$rm_prefix" | sed 's/[[:blank:]]*$$//')"
+                  if [ "$$rm_prefix" = "RESTORE_MODE" ]; then
+                    rm_matched=1
+                    rm_rhs="$${rm_after#*=}"
+                  fi
+                  ;;
+              esac
+              ;;
+          esac
+          [ "$$rm_matched" -eq 1 ] || continue
+          rm_count=$$((rm_count + 1))
+          if [ "$$rm_count" -gt 1 ]; then
+            printf '%s\n' 'CONTRADICTORY_RESTORE_MODE: multiple RESTORE_MODE entries found in env file' >&2
+            exit 1
+          fi
+          case "$$rm_rhs" in
+            *"$$cr"*)
+              printf '%s\n' 'INVALID_RESTORE_MODE: multiline or CR value is not permitted' >&2
+              exit 1
+              ;;
+          esac
+          rm_val="$$(printf '%s' "$$rm_rhs" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//')"
+          case "$$rm_val" in
+            \"*\")
+              if [ "$${#rm_val}" -lt 2 ]; then
+                printf '%s\n' 'INVALID_RESTORE_MODE: unclosed quote in env file' >&2
+                exit 1
+              fi
+              rm_inner="$${rm_val#\"}"
+              rm_inner="$${rm_inner%\"}"
+              case "$$rm_inner" in
+                *\"*)
+                  printf '%s\n' 'INVALID_RESTORE_MODE: unexpected quote or trailing content in env file' >&2
+                  exit 1
+                  ;;
+              esac
+              rm_val="$$rm_inner"
+              ;;
+            \'*\')
+              if [ "$${#rm_val}" -lt 2 ]; then
+                printf '%s\n' 'INVALID_RESTORE_MODE: unclosed quote in env file' >&2
+                exit 1
+              fi
+              rm_inner="$${rm_val#\'}"
+              rm_inner="$${rm_inner%\'}"
+              case "$$rm_inner" in
+                *\'*)
+                  printf '%s\n' 'INVALID_RESTORE_MODE: unexpected quote or trailing content in env file' >&2
+                  exit 1
+                  ;;
+              esac
+              rm_val="$$rm_inner"
+              ;;
+            \"*|\'*|*\"|*\')
+              printf '%s\n' 'INVALID_RESTORE_MODE: multiline or unclosed quote in env file' >&2
+              exit 1
+              ;;
+          esac
+          rm_norm="$$(printf '%s' "$$rm_val" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//' | tr '[:upper:]' '[:lower:]')"
+          case "$$rm_norm" in
+            true|1|yes) rm_file_val="true" ;;
+            false|0|no|off) rm_file_val="false" ;;
+            *)
+              printf '%s\n' 'INVALID_RESTORE_MODE: unrecognized value in env file' >&2
+              exit 1
+              ;;
+          esac
+          rm_file_present=1
+        done < "$$mode_file"
+        rm_shell_raw="$${LAWOFFICE_SHELL_RESTORE_MODE-__UNSET__}"
+        rm_shell_present=0
+        rm_shell_val=""
+        if [ "$$rm_shell_raw" != "__UNSET__" ]; then
+          case "$$rm_shell_raw" in
+            *"$$nl"*|*"$$cr"*)
+              printf '%s\n' 'INVALID_RESTORE_MODE: multiline shell value is not permitted' >&2
+              exit 1
+              ;;
+          esac
+          rm_shell_norm="$$(printf '%s' "$$rm_shell_raw" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//' | tr '[:upper:]' '[:lower:]')"
+          case "$$rm_shell_norm" in
+            true|1|yes) rm_shell_val="true" ;;
+            false|0|no|off) rm_shell_val="false" ;;
+            *)
+              printf '%s\n' 'INVALID_RESTORE_MODE: unrecognized shell value' >&2
+              exit 1
+              ;;
+          esac
+          rm_shell_present=1
+        fi
+        if [ "$$rm_file_present" -eq 1 ] && [ "$$rm_shell_present" -eq 1 ] && [ "$$rm_file_val" != "$$rm_shell_val" ]; then
+          printf '%s\n' 'RESTORE_MODE_CONFLICT: env file RESTORE_MODE disagrees with shell RESTORE_MODE' >&2
+          exit 1
+        fi
+        rm_effective="false"
+        if [ "$$rm_file_present" -eq 1 ]; then
+          rm_effective="$$rm_file_val"
+        elif [ "$$rm_shell_present" -eq 1 ]; then
+          rm_effective="$$rm_shell_val"
+        fi
+        if [ "$$rm_effective" = "true" ]; then
+          printf '%s\n' 'RESTORE_MODE_ACTIVE: retention/prune is blocked while RESTORE_MODE is enabled' >&2
+          exit 1
+        fi
         reject_multiline() {
           case "$$2" in
-            *"$$nl"*)
+            *"$$nl"*|*"$$cr"*)
               printf '%s\n' "INVALID_$$1: multiline value is not permitted" >&2
               exit 1
               ;;
           esac
         }
-        reject_multiline RESTORE_MODE "$${RESTORE_MODE:-}"
-        reject_multiline RETENTION_DRY_RUN "$${RETENTION_DRY_RUN:-}"
         reject_multiline KEEP_DAILY "$${KEEP_DAILY:-}"
         reject_multiline KEEP_WEEKLY "$${KEEP_WEEKLY:-}"
         reject_multiline KEEP_MONTHLY "$${KEEP_MONTHLY:-}"
@@ -189,25 +607,23 @@ services:
         reject_multiline BACKUP_SET_ID "$${BACKUP_SET_ID:-}"
         reject_multiline BACKUP_HOST_ID "$${BACKUP_HOST_ID:-}"
         trim() {
-          printf '%s' "$$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$$//'
+          printf '%s' "$$1" | sed 's/^[[:blank:]]*//;s/[[:blank:]]*$$//'
         }
-        norm_restore="$$(trim "$${RESTORE_MODE:-}" | tr '[:upper:]' '[:lower:]')"
-        case "$$norm_restore" in
-          ""|"false"|"0"|"no"|"off") ;;
-          *)
-            printf '%s\n' 'RESTORE_MODE_ACTIVE: retention/prune is blocked while RESTORE_MODE is enabled' >&2
-            exit 1
-            ;;
-        esac
-        norm_dry="$$(trim "$${RETENTION_DRY_RUN:-false}" | tr '[:upper:]' '[:lower:]')"
-        case "$$norm_dry" in
-          "true"|"1"|"yes") MODE_FLAG="--dry-run" ;;
-          ""|"false"|"0"|"no"|"off") MODE_FLAG="--prune" ;;
-          *)
-            printf '%s\n' "INVALID_RETENTION_DRY_RUN: $$RETENTION_DRY_RUN" >&2
-            exit 1
-            ;;
-        esac
+        dry_raw="$${RETENTION_DRY_RUN-__UNSET__}"
+        if [ "$$dry_raw" = "__UNSET__" ]; then
+          MODE_FLAG="--prune"
+        else
+          reject_multiline RETENTION_DRY_RUN "$$dry_raw"
+          norm_dry="$$(trim "$$dry_raw" | tr '[:upper:]' '[:lower:]')"
+          case "$$norm_dry" in
+            true|1|yes) MODE_FLAG="--dry-run" ;;
+            false|0|no|off) MODE_FLAG="--prune" ;;
+            *)
+              printf '%s\n' 'INVALID_RETENTION_DRY_RUN: unrecognized boolean value' >&2
+              exit 1
+              ;;
+          esac
+        fi
         KEEP_DAILY_VAL="$$(trim "$${KEEP_DAILY:-14}")"
         KEEP_WEEKLY_VAL="$$(trim "$${KEEP_WEEKLY:-8}")"
         KEEP_MONTHLY_VAL="$$(trim "$${KEEP_MONTHLY:-12}")"

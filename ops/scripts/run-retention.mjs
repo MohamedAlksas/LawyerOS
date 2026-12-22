@@ -1,15 +1,168 @@
 #!/usr/bin/env node
 import { pathToFileURL } from 'node:url';
 import {
-  assertNoSecretCliFlags,
   computeLegacyDoublePrefixHostId,
   estimateR2StorageProjection,
-  isRestoreModeValue,
-  parseCliFlags,
+  parseStrictBooleanValue,
   readSecretEnvOrFile,
   resolveBackupSetIdentity,
+  resolveEffectiveRestoreMode,
   runRestic,
 } from './backup-lib.mjs';
+
+const FORBIDDEN_RETENTION_SECRET_FLAGS = new Set([
+  'restic-password',
+  'restic-prune-password',
+]);
+const ALLOWED_RETENTION_BOOLEAN_FLAGS = new Map([
+  ['dry-run', 'RETENTION_DRY_RUN'],
+  ['skip-read-data', 'SKIP_READ_DATA'],
+]);
+const ALLOWED_RETENTION_VALUE_FLAGS = new Set([
+  'restic-repo',
+  'keep-daily',
+  'keep-weekly',
+  'keep-monthly',
+  'current-bytes',
+  'office-id',
+  'backup-env',
+  'set-name',
+  'backup-host-id',
+  'backup-set-id',
+]);
+const NUMERIC_RETENTION_FLAGS = new Set([
+  'keep-daily',
+  'keep-weekly',
+  'keep-monthly',
+  'current-bytes',
+]);
+const NON_NEGATIVE_INT_RE = /^[0-9]+$/;
+
+export function parseRetentionCliArgs(argv, env = process.env) {
+  if (!Array.isArray(argv)) {
+    throw new Error('INVALID_RETENTION_CLI_OPTION: argv must be an array');
+  }
+  const seenFlags = new Set();
+  const values = {};
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (typeof token !== 'string') {
+      throw new Error('INVALID_RETENTION_CLI_OPTION: non-string argument');
+    }
+    if (!token.startsWith('--')) {
+      throw new Error(`INVALID_RETENTION_CLI_OPTION: unexpected argument "${token.slice(0, 64)}"`);
+    }
+    if (token === '--' || token.startsWith('--=')) {
+      throw new Error(`INVALID_RETENTION_CLI_OPTION: malformed option "${token.slice(0, 64)}"`);
+    }
+
+    const eq = token.indexOf('=');
+    const hasInlineValue = eq > 0;
+    const name = hasInlineValue ? token.slice(2, eq) : token.slice(2);
+    if (!name) {
+      throw new Error(`INVALID_RETENTION_CLI_OPTION: malformed option "${token.slice(0, 64)}"`);
+    }
+
+    if (FORBIDDEN_RETENTION_SECRET_FLAGS.has(name)) {
+      throw new Error(
+        `FORBIDDEN_SECRET_CLI_FLAG: --${name} is forbidden on argv; pass secrets via environment variables or *_FILE secret paths`
+      );
+    }
+
+    if (seenFlags.has(name)) {
+      throw new Error(`DUPLICATE_RETENTION_FLAG: --${name} was supplied more than once`);
+    }
+
+    if (ALLOWED_RETENTION_BOOLEAN_FLAGS.has(name)) {
+      const label = ALLOWED_RETENTION_BOOLEAN_FLAGS.get(name);
+      seenFlags.add(name);
+      if (hasInlineValue) {
+        values[name] = parseStrictBooleanValue(token.slice(eq + 1), label);
+      } else if (i + 1 < argv.length && !String(argv[i + 1]).startsWith('--')) {
+        values[name] = parseStrictBooleanValue(argv[i + 1], label);
+        i += 1;
+      } else {
+        values[name] = true;
+      }
+      continue;
+    }
+
+    if (ALLOWED_RETENTION_VALUE_FLAGS.has(name)) {
+      seenFlags.add(name);
+      let rawVal;
+      if (hasInlineValue) {
+        rawVal = token.slice(eq + 1);
+      } else if (i + 1 < argv.length && !String(argv[i + 1]).startsWith('--')) {
+        rawVal = argv[i + 1];
+        i += 1;
+      } else {
+        throw new Error(`INVALID_RETENTION_CLI_OPTION: --${name} requires a value`);
+      }
+      if (typeof rawVal !== 'string' || rawVal.includes('\r') || rawVal.includes('\n')) {
+        throw new Error(`INVALID_RETENTION_CLI_OPTION: --${name} value cannot be multiline`);
+      }
+      const trimmedVal = rawVal.trim();
+      if (trimmedVal.length === 0) {
+        throw new Error(`INVALID_RETENTION_CLI_OPTION: --${name} requires a non-empty value`);
+      }
+      if (NUMERIC_RETENTION_FLAGS.has(name)) {
+        if (!NON_NEGATIVE_INT_RE.test(trimmedVal)) {
+          throw new Error(
+            `INVALID_RETENTION_CLI_OPTION: --${name} must be a non-negative integer`
+          );
+        }
+        const num = Number(trimmedVal);
+        if (!Number.isSafeInteger(num)) {
+          throw new Error(
+            `INVALID_RETENTION_CLI_OPTION: --${name} exceeds safe integer bounds`
+          );
+        }
+        values[name] = num;
+      } else {
+        values[name] = trimmedVal;
+      }
+      continue;
+    }
+
+    throw new Error(`INVALID_RETENTION_CLI_OPTION: unknown option "--${name.slice(0, 64)}"`);
+  }
+
+  const hasCliDryRun = Object.hasOwn(values, 'dry-run');
+  const cliDryRun = hasCliDryRun ? values['dry-run'] : null;
+
+  const hasEnvDryRun =
+    env !== null &&
+    typeof env === 'object' &&
+    Object.hasOwn(env, 'RETENTION_DRY_RUN') &&
+    env.RETENTION_DRY_RUN !== undefined;
+  const envDryRun = hasEnvDryRun
+    ? parseStrictBooleanValue(env.RETENTION_DRY_RUN, 'RETENTION_DRY_RUN')
+    : null;
+
+  if (hasCliDryRun && hasEnvDryRun && cliDryRun !== envDryRun) {
+    throw new Error(
+      `CONFLICTING_RETENTION_DRY_RUN: CLI --dry-run (${cliDryRun}) disagrees with RETENTION_DRY_RUN (${envDryRun})`
+    );
+  }
+
+  const dryRun = hasCliDryRun ? cliDryRun : hasEnvDryRun ? envDryRun : false;
+
+  return {
+    resticRepo: values['restic-repo'],
+    keepDaily: values['keep-daily'] ?? 14,
+    keepWeekly: values['keep-weekly'] ?? 8,
+    keepMonthly: values['keep-monthly'] ?? 12,
+    dryRun,
+    checkReadData: values['skip-read-data'] !== true,
+    currentBytes: values['current-bytes'] ?? 0,
+    officeId: values['office-id'],
+    environment: values['backup-env'],
+    setName: values['set-name'],
+    backupHostId: values['backup-host-id'],
+    backupSetId: values['backup-set-id'],
+  };
+}
 
 function snapshotIdOf(snap) {
   const raw = snap?.id ?? snap?.short_id ?? '';
@@ -142,8 +295,11 @@ export function runRetentionPolicy({
   backupHostId,
   backupSetId,
 }) {
-  if (isRestoreModeValue(process.env.RESTORE_MODE)) {
+  if (resolveEffectiveRestoreMode().effective) {
     throw new Error('RESTORE_MODE_ACTIVE: retention/prune is blocked while RESTORE_MODE is enabled');
+  }
+  if (typeof dryRun !== 'boolean') {
+    throw new Error('INVALID_RETENTION_DRY_RUN: dryRun must be a boolean');
   }
   if (!Number.isInteger(keepDaily) || keepDaily < 0) {
     throw new Error(`INVALID_RETENTION_POLICY: keepDaily must be a non-negative integer`);
@@ -268,25 +424,38 @@ export function runRetentionPolicy({
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const flags = parseCliFlags(process.argv.slice(2));
-  assertNoSecretCliFlags(flags, ['restic-password', 'restic-prune-password']);
   try {
+    if (resolveEffectiveRestoreMode().effective) {
+      throw new Error('RESTORE_MODE_ACTIVE: retention/prune is blocked while RESTORE_MODE is enabled');
+    }
+    const parsed = parseRetentionCliArgs(process.argv.slice(2), process.env);
+    if (typeof parsed.dryRun !== 'boolean') {
+      throw new Error('INVALID_RETENTION_DRY_RUN: dryRun must be a boolean');
+    }
+    resolveBackupSetIdentity({
+      officeId: parsed.officeId,
+      environment: parsed.environment,
+      setName: parsed.setName,
+      hostId: parsed.backupHostId,
+      backupSetId: parsed.backupSetId,
+    });
     const res = runRetentionPolicy({
-      resticRepo: flags['restic-repo'] ?? process.env.RESTIC_PRUNE_REPOSITORY ?? process.env.RESTIC_REPOSITORY,
+      resticRepo:
+        parsed.resticRepo ?? process.env.RESTIC_PRUNE_REPOSITORY ?? process.env.RESTIC_REPOSITORY,
       resticPassword:
         readSecretEnvOrFile('RESTIC_PRUNE_PASSWORD', 'RESTIC_PRUNE_PASSWORD_FILE') ??
         readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
-      keepDaily: flags['keep-daily'] !== undefined ? Number(flags['keep-daily']) : 14,
-      keepWeekly: flags['keep-weekly'] !== undefined ? Number(flags['keep-weekly']) : 8,
-      keepMonthly: flags['keep-monthly'] !== undefined ? Number(flags['keep-monthly']) : 12,
-      dryRun: flags['dry-run'] === true,
-      checkReadData: flags['skip-read-data'] !== true,
-      currentBytes: flags['current-bytes'] !== undefined ? Number(flags['current-bytes']) : 0,
-      officeId: flags['office-id'],
-      environment: flags['backup-env'],
-      setName: flags['set-name'],
-      backupHostId: flags['backup-host-id'],
-      backupSetId: flags['backup-set-id'],
+      keepDaily: parsed.keepDaily,
+      keepWeekly: parsed.keepWeekly,
+      keepMonthly: parsed.keepMonthly,
+      dryRun: parsed.dryRun,
+      checkReadData: parsed.checkReadData,
+      currentBytes: parsed.currentBytes,
+      officeId: parsed.officeId,
+      environment: parsed.environment,
+      setName: parsed.setName,
+      backupHostId: parsed.backupHostId,
+      backupSetId: parsed.backupSetId,
     });
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');
   } catch (err) {

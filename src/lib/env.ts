@@ -461,6 +461,7 @@ const baseEnvSchema = z.object({
   PARTY_IDENTITY_PREVIOUS_KEYS: z.string().optional(),
   TRUSTED_PROXY_IPS: z.string().optional(),
   RESTORE_MODE: z.string().optional(),
+  LAWOFFICE_SHELL_RESTORE_MODE: z.string().optional(),
   REMINDER_DISPATCH_DISABLED: z.string().optional(),
   WORKER_POLL_INTERVAL_MS: z.preprocess(
     (value) => (typeof value === 'string' && value.trim() === '' ? undefined : value),
@@ -531,13 +532,55 @@ const baseEnvSchema = z.object({
     const raw = env[flagKey];
     if (raw !== undefined && raw.trim().length > 0) {
       const norm = raw.trim().toLowerCase();
-      if (norm !== 'true' && norm !== 'false' && norm !== '1' && norm !== '0') {
+      if (raw.includes('\r') || raw.includes('\n') || (norm !== 'true' && norm !== 'false' && norm !== '1' && norm !== '0')) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [flagKey],
           message: `${flagKey} must be a boolean string ("true", "false", "1", or "0")`,
         });
       }
+    }
+  }
+  let parsedShellRestore: boolean | null = null;
+  if (
+    env.LAWOFFICE_SHELL_RESTORE_MODE !== undefined &&
+    env.LAWOFFICE_SHELL_RESTORE_MODE !== '__UNSET__'
+  ) {
+    const rawShell = env.LAWOFFICE_SHELL_RESTORE_MODE;
+    const normShell = rawShell.trim().toLowerCase();
+    if (rawShell.includes('\r') || rawShell.includes('\n')) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['LAWOFFICE_SHELL_RESTORE_MODE'],
+        message: 'LAWOFFICE_SHELL_RESTORE_MODE must not contain newlines',
+      });
+    } else if (normShell === 'true' || normShell === '1' || normShell === 'yes') {
+      parsedShellRestore = true;
+    } else if (normShell === 'false' || normShell === '0' || normShell === 'no' || normShell === 'off') {
+      parsedShellRestore = false;
+    } else {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['LAWOFFICE_SHELL_RESTORE_MODE'],
+        message:
+          'LAWOFFICE_SHELL_RESTORE_MODE must be "__UNSET__" or a boolean string ("true", "false", "1", "0", "yes", "no", or "off")',
+      });
+    }
+  }
+  if (parsedShellRestore !== null && env.RESTORE_MODE !== undefined && env.RESTORE_MODE.trim().length > 0) {
+    const normRestore = env.RESTORE_MODE.trim().toLowerCase();
+    const parsedEnvRestore =
+      normRestore === 'true' || normRestore === '1'
+        ? true
+        : normRestore === 'false' || normRestore === '0'
+          ? false
+          : null;
+    if (parsedEnvRestore !== null && parsedEnvRestore !== parsedShellRestore) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['LAWOFFICE_SHELL_RESTORE_MODE'],
+        message: 'RESTORE_MODE conflicts with LAWOFFICE_SHELL_RESTORE_MODE',
+      });
     }
   }
 
@@ -799,8 +842,9 @@ export function validateStartupEnv(): AppEnv {
 
 function isTruthyFlag(val: string | undefined): boolean {
   if (!val) return false;
+  if (val.includes('\r') || val.includes('\n')) return true;
   const norm = val.trim().toLowerCase();
-  if (!norm || norm === 'false' || norm === '0') return false;
+  if (!norm || norm === 'false' || norm === '0' || norm === 'no' || norm === 'off') return false;
   // Fail-closed: any non-empty unrecognized value disables worker dispatch safely.
   return true;
 }
@@ -812,8 +856,14 @@ function isTruthyFlag(val: string | undefined): boolean {
 export function isWorkerDispatchDisabled(
   envOverride: Record<string, string | undefined> = process.env
 ): boolean {
+  const shellRestore = envOverride.LAWOFFICE_SHELL_RESTORE_MODE;
+  const shellRestoreActive =
+    shellRestore !== undefined &&
+    shellRestore !== '__UNSET__' &&
+    isTruthyFlag(shellRestore);
   return (
     isTruthyFlag(envOverride.RESTORE_MODE) ||
+    shellRestoreActive ||
     isTruthyFlag(envOverride.REMINDER_DISPATCH_DISABLED)
   );
 }

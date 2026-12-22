@@ -53,6 +53,8 @@ export const PLACEHOLDER_RELEASE_VALUES = new Set([
 const MAX_RELEASE_IDENTITY_BYTES = 16_384;
 const NEXT_BUILD_ID_RE = /^[^\s\x00-\x1f\x7f]{1,128}$/;
 
+export const RESTORE_MODE_UNSET_SENTINEL = '__UNSET__';
+
 export function isRestoreModeValue(raw) {
   if (raw === undefined || raw === null) return false;
   if (typeof raw === 'boolean') return raw;
@@ -65,6 +67,188 @@ export function isRestoreModeExplicitlyEnabled(raw) {
   if (typeof raw === 'boolean') return raw;
   const norm = String(raw).trim().toLowerCase();
   return norm === 'true' || norm === '1' || norm === 'yes';
+}
+
+export function parseStrictBooleanValue(raw, label = 'BOOLEAN') {
+  if (typeof raw === 'boolean') return raw;
+  if (typeof raw !== 'string') {
+    throw new Error(`INVALID_${label}: expected boolean or string value`);
+  }
+  if (raw.includes('\r') || raw.includes('\n')) {
+    throw new Error(`INVALID_${label}: multiline value is not permitted`);
+  }
+  const norm = raw.trim().toLowerCase();
+  if (norm === 'true' || norm === '1' || norm === 'yes') return true;
+  if (norm === 'false' || norm === '0' || norm === 'no' || norm === 'off') return false;
+  throw new Error(`INVALID_${label}: unrecognized boolean value`);
+}
+
+export function parseRestoreModeFromEnvFile(filePath) {
+  if (typeof filePath !== 'string' || filePath.trim().length === 0) {
+    throw new Error('UNREADABLE_RESTORE_MODE_FILE: env file path is empty or invalid');
+  }
+  const resolved = path.resolve(filePath.trim());
+  let stat;
+  try {
+    stat = fs.lstatSync(resolved);
+  } catch {
+    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot stat ${resolved}`);
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: ${resolved} must be a regular non-symlink file`);
+  }
+  let content;
+  try {
+    content = fs.readFileSync(resolved, 'utf8');
+  } catch {
+    throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot read ${resolved}`);
+  }
+
+  const lines = content.split('\n');
+  let count = 0;
+  let parsedValue = null;
+
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    const trimmedStart = line.replace(/^[ \t]+/, '');
+    if (trimmedStart.length === 0 || trimmedStart.startsWith('#')) {
+      continue;
+    }
+    const match = trimmedStart.match(/^(?:export[ \t]+)?RESTORE_MODE[ \t]*=(.*)$/);
+    if (!match) {
+      continue;
+    }
+    count += 1;
+    if (count > 1) {
+      throw new Error('CONTRADICTORY_RESTORE_MODE: multiple RESTORE_MODE entries found in env file');
+    }
+    const rhsRaw = match[1] ?? '';
+    if (rhsRaw.includes('\r') || rhsRaw.includes('\n')) {
+      throw new Error('INVALID_RESTORE_MODE: multiline or CR value is not permitted');
+    }
+    const rhs = rhsRaw.replace(/^[ \t]+|[ \t]+$/g, '');
+    let valueText = rhs;
+    if (rhs.startsWith('"') || rhs.startsWith("'")) {
+      const quote = rhs[0];
+      if (rhs.length < 2 || !rhs.endsWith(quote)) {
+        throw new Error('INVALID_RESTORE_MODE: multiline or unclosed quoted value is not permitted');
+      }
+      const inner = rhs.slice(1, -1);
+      if (inner.includes(quote)) {
+        throw new Error('INVALID_RESTORE_MODE: unexpected quote or trailing content in env file');
+      }
+      valueText = inner;
+    } else if (rhs.endsWith('"') || rhs.endsWith("'")) {
+      throw new Error('INVALID_RESTORE_MODE: mismatched quote in env file');
+    }
+    parsedValue = parseStrictBooleanValue(valueText, 'RESTORE_MODE');
+  }
+
+  if (count === 0) {
+    return { present: false, value: null };
+  }
+  return { present: true, value: parsedValue };
+}
+
+export function resolveEffectiveRestoreMode({ env = process.env, envFilePath } = {}) {
+  const hasDirectShell = Object.hasOwn(env, 'RESTORE_MODE') && env.RESTORE_MODE !== undefined;
+  const hasForwardedShell =
+    Object.hasOwn(env, 'LAWOFFICE_SHELL_RESTORE_MODE') &&
+    env.LAWOFFICE_SHELL_RESTORE_MODE !== undefined &&
+    env.LAWOFFICE_SHELL_RESTORE_MODE !== RESTORE_MODE_UNSET_SENTINEL;
+
+  const directVal = hasDirectShell ? parseStrictBooleanValue(env.RESTORE_MODE, 'RESTORE_MODE') : null;
+  const forwardedVal = hasForwardedShell
+    ? parseStrictBooleanValue(env.LAWOFFICE_SHELL_RESTORE_MODE, 'RESTORE_MODE')
+    : null;
+
+  if (hasDirectShell && hasForwardedShell && directVal !== forwardedVal) {
+    throw new Error(
+      `RESTORE_MODE_CONFLICT: RESTORE_MODE (${directVal}) disagrees with LAWOFFICE_SHELL_RESTORE_MODE (${forwardedVal})`
+    );
+  }
+
+  let targetFile;
+  if (envFilePath !== undefined) {
+    targetFile = envFilePath;
+  } else if (
+    Object.hasOwn(env, 'LAWOFFICE_RESTORE_MODE_FILE') &&
+    env.LAWOFFICE_RESTORE_MODE_FILE !== undefined
+  ) {
+    targetFile = env.LAWOFFICE_RESTORE_MODE_FILE;
+  } else if (
+    Object.hasOwn(env, 'LAWOFFICE_ENV_FILE') &&
+    env.LAWOFFICE_ENV_FILE !== undefined &&
+    env.LAWOFFICE_ENV_FILE !== ''
+  ) {
+    targetFile = env.LAWOFFICE_ENV_FILE;
+  }
+
+  const fileResult =
+    targetFile !== undefined
+      ? parseRestoreModeFromEnvFile(targetFile)
+      : { present: false, value: null };
+
+  const hasShellSentinel = Object.hasOwn(env, 'LAWOFFICE_SHELL_RESTORE_MODE');
+  const shellPresent = hasShellSentinel ? hasForwardedShell : hasDirectShell;
+  const shellValue = hasShellSentinel
+    ? hasForwardedShell
+      ? forwardedVal
+      : null
+    : hasDirectShell
+      ? directVal
+      : null;
+
+  // Also reject direct RESTORE_MODE disagreeing with file when no forwarded shell var was set.
+  if (fileResult.present && hasDirectShell && directVal !== fileResult.value) {
+    throw new Error(
+      `RESTORE_MODE_CONFLICT: env file RESTORE_MODE (${fileResult.value}) disagrees with RESTORE_MODE (${directVal})`
+    );
+  }
+  if (fileResult.present && hasForwardedShell && forwardedVal !== fileResult.value) {
+    throw new Error(
+      `RESTORE_MODE_CONFLICT: env file RESTORE_MODE (${fileResult.value}) disagrees with shell RESTORE_MODE (${forwardedVal})`
+    );
+  }
+
+  if (fileResult.present && shellPresent) {
+    return {
+      effective: fileResult.value,
+      source: 'both',
+      filePresent: true,
+      fileValue: fileResult.value,
+      shellPresent: true,
+      shellValue,
+    };
+  }
+  if (fileResult.present) {
+    return {
+      effective: fileResult.value,
+      source: 'file',
+      filePresent: true,
+      fileValue: fileResult.value,
+      shellPresent: false,
+      shellValue: null,
+    };
+  }
+  if (shellPresent) {
+    return {
+      effective: shellValue,
+      source: 'shell',
+      filePresent: false,
+      fileValue: null,
+      shellPresent: true,
+      shellValue,
+    };
+  }
+  return {
+    effective: false,
+    source: 'default',
+    filePresent: false,
+    fileValue: null,
+    shellPresent: false,
+    shellValue: null,
+  };
 }
 
 export function computeLegacyDoublePrefixHostId({

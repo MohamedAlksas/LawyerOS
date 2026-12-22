@@ -27,8 +27,27 @@ Every backup snapshot is tagged with an explicit, stable host and backup-set ide
 - `BACKUP_HOST_ID` (default `${officeId}-${environment}` when `officeId` already starts with `lawoffice-`, else `lawoffice-${officeId}-${environment}`; default `lawoffice-default-prod` — never double-prefixed `lawoffice-lawoffice-default-prod`)
 
 `run-backup.mjs` passes `--host <hostId>` and `--tag backup-set:<backupSetId>` on both native and Docker `restic` invocations and records `backupSetId` and `backupHostId` in `manifest.json`.
-`ops/docker-compose.backup.yml` resolves `BACKUP_SET_ID` and `BACKUP_HOST_ID` using the exact same defaults, precedence, whitespace trimming, conflict rejection, and regex validation inside `restic-prune`, enforces `RESTORE_MODE` fail-closed before invoking `pg_dump` or `restic` in `pg-tools`, `restic-backup`, and `restic-prune`, and supports `RETENTION_DRY_RUN=true` (`--dry-run`) vs `false` (`--prune`, rejecting unrecognized values).
-`run-retention.mjs` uses the shared `isRestoreModeValue` guard before any `restic` invocation, scopes `restic forget` with `--host <hostId> --tag backup-set:<backupSetId> --group-by host`, and **never** removes:
+`ops/docker-compose.backup.yml` resolves `BACKUP_SET_ID` and `BACKUP_HOST_ID` using the exact same defaults, precedence, whitespace trimming, conflict rejection, and regex validation inside `restic-prune`.
+All five services (`app`, `worker`, `pg-tools`, `restic-backup`, and `restic-prune`) enforce a single unified `RESTORE_MODE` contract:
+- **Inputs:** the read-only mounted env file (`LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env`, sourced from `${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}` without copying `env_file` or application secrets into maintenance containers) and the host shell value forwarded as `LAWOFFICE_SHELL_RESTORE_MODE=${RESTORE_MODE-__UNSET__}`.
+- **Strict boolean vocabulary (case-insensitive, trimmed):** `true`, `1`, `yes` → `true`; `false`, `0`, `no`, `off` → `false`. Explicit empty values, typos, multiline/CR values, unclosed/mismatched quotes, duplicate/contradictory `RESTORE_MODE=` lines, or unreadable/symlink/directory env files fail closed before reading secrets or calling `pg_dump` / `restic` / app startup.
+- **Conflict rejection & defaults:** When both file and shell specify `RESTORE_MODE` and disagree (`file=false, shell=true` or `file=true, shell=false`), startup/execution exits non-zero with `RESTORE_MODE_CONFLICT`. When only one source sets `RESTORE_MODE`, that value governs. When neither sets it, `RESTORE_MODE` defaults to `false`.
+- **Host file readability:** On Linux hosts, ensure the env file mounted read-only at `/run/lawoffice/restore-mode.env` is a regular non-symlink file readable by the container user (for `app` and `worker`, UID `10001`).
+- **Recreating running services:** Changing `RESTORE_MODE` in `LAWOFFICE_ENV_FILE` or the shell requires recreating already-running `app` and `worker` containers so the preflight runs cleanly:
+  ```bash
+  docker compose -f ops/docker-compose.prod.yml up -d --no-build --force-recreate app worker
+  ```
+- **Maintenance dry-run safety:** `restic-prune` forwards `RETENTION_DRY_RUN=${RETENTION_DRY_RUN-__UNSET__}` (genuinely unset defaults to `--prune`; explicit `true`/`1`/`yes` selects `--dry-run`; explicit `false`/`0`/`no`/`off` selects `--prune`; explicit empty string or unrecognized values exit non-zero with `INVALID_RETENTION_DRY_RUN`).
+
+`run-retention.mjs` enforces `resolveEffectiveRestoreMode()` **first** (so `RESTORE_MODE=true` always blocks retention with `RESTORE_MODE_ACTIVE`, even when `--dry-run` is requested), then parses CLI flags strictly via `parseRetentionCliArgs()` before reading credentials or invoking `restic`:
+- **Dry-run syntax:** bare `--dry-run`, `--dry-run=true`, `--dry-run true`, `--dry-run=1`, `--dry-run=yes`, or `false`/`0`/`no`/`off` forms (trimmed, case-insensitive). Any typo, empty value (`--dry-run=` or `--dry-run ""`), duplicate flag, unknown/misleading option (`--dryrun`, `--dry_run`, `-dry-run`, `--no-dry-run`, `--prune`, `--live`), positional argument, or secret CLI flag fails closed before touching storage.
+- **Env precedence (`RETENTION_DRY_RUN`):** when both CLI `--dry-run` and `RETENTION_DRY_RUN` are set and disagree, the CLI fails closed with `CONFLICTING_RETENTION_DRY_RUN`. When only one is set, that boolean governs; when neither is set, `dryRun` defaults to `false` (scheduled live retention). Explicit empty/malformed `RETENTION_DRY_RUN` fails with `INVALID_RETENTION_DRY_RUN`.
+- **Safe dry-run examples:**
+  ```bash
+  node ops/scripts/run-retention.mjs --dry-run --restic-repo "$RESTIC_REPOSITORY"
+  RETENTION_DRY_RUN=true node ops/scripts/run-retention.mjs --restic-repo "$RESTIC_REPOSITORY"
+  ```
+`run-retention.mjs` scopes `restic forget` with `--host <hostId> --tag backup-set:<backupSetId> --group-by host`, and **never** removes:
 - **Unclassified legacy snapshots** (snapshots without any `backup-set:*` tag) — reported in `unclassifiedSnapshotIds` for conservative manual operator review before any deletion decision.
 - **Unrelated backup-set snapshots** (snapshots with a different `backup-set:*` tag or host) — reported in `unrelatedSnapshotIds`.
 - **Legacy host-mismatch snapshots** (snapshots carrying the matching `backup-set:<backupSetId>` tag but a different host, specifically including legacy double-prefix `lawoffice-lawoffice-default-prod`) — strictly kept inside `unrelatedSnapshotIds` and additionally surfaced in `legacyHostMismatchSnapshotIds` for manual operator review (never automatically pruned).
@@ -93,7 +112,7 @@ Restore verification is strictly split into **two stages (F06)** so script-only 
 
 ### Stage 1 — Data, Files, Key Recovery & Atomic Snapshot Reconciliation (`STARTED`)
 1. Provision a **clean, empty** host/database and **empty** private storage root (never overwrite an active DB). Record `hostReadyAt` when the clean replacement host/database becomes ready.
-2. Set `RESTORE_MODE=true` (blocks outbound dispatch, jobs, cleanup, backup scheduling, and retention pruning).
+2. Set `RESTORE_MODE=true` in `LAWOFFICE_ENV_FILE` (and leave shell `RESTORE_MODE` unset or matching `true` so no `RESTORE_MODE_CONFLICT` is raised), then recreate already-running `app` and `worker` containers (`docker compose -f ops/docker-compose.prod.yml up -d --no-build --force-recreate app worker`). `RESTORE_MODE=true` blocks outbound dispatch, jobs, cleanup, backup scheduling, and retention pruning across all five services and CLIs.
 3. Verify escrow bundle independently (`npm run ops:key-escrow -- verify --bundle <path>`).
 4. Run `npm run ops:restore` with `RESTORE_DATABASE_URL` / `RESTORE_DATABASE_URL_FILE`, `RESTIC_PASSWORD` / `RESTIC_PASSWORD_FILE`, and `KEY_ESCROW_PASSPHRASE` / `KEY_ESCROW_PASSPHRASE_FILE` set via environment or secret files, plus non-secret flags `--target-storage-root`, `--restic-repo`, `--snapshot-id`, `--escrow-bundle`, `--incident-at`, and `--host-ready-at`.
    - Fails closed before modifying destination if manifest, bundle root entries, dump checksum, any file byte length/SHA-256, extra unlisted file, or any required `keyId` is missing/corrupt.
