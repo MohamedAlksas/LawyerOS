@@ -54,6 +54,7 @@ import {
   assertPlannedRemovalsWithinInventory,
   buildIsolatedResticCliEnv,
   buildIsolatedTestEnv,
+  RESTIC_ENV_KEYS_TO_PIN,
   verifyComposeResticTargetMount,
 } from '../helpers/t19-test-isolation';
 import {
@@ -2082,6 +2083,7 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
       if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
       const fakeRepoDir = path.join(dir, 'synthetic-repo');
       fs.mkdirSync(fakeRepoDir, { recursive: true });
+      const pinnedUpper = new Set<string>(RESTIC_ENV_KEYS_TO_PIN);
       const { env: childEnv, verifiedRepo } = buildIsolatedResticCliEnv({
         repoPath: fakeRepoDir,
         ownedRoot: dir,
@@ -2090,15 +2092,7 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
           T19_PROBE_LOG: logPath,
           T19_ALLOW_PRUNE: allowPrune ? '1' : '0',
           ...Object.fromEntries(
-            Object.entries(extraEnv).filter(
-              ([k]) =>
-                k !== 'RESTIC_REPOSITORY' &&
-                k !== 'RESTIC_PRUNE_REPOSITORY' &&
-                k !== 'RESTIC_PASSWORD' &&
-                k !== 'RESTIC_PRUNE_PASSWORD' &&
-                k !== 'RESTIC_PASSWORD_FILE' &&
-                k !== 'RESTIC_PRUNE_PASSWORD_FILE'
-            )
+            Object.entries(extraEnv).filter(([k]) => !pinnedUpper.has(k.toUpperCase()))
           ),
         },
       });
@@ -2489,12 +2483,34 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
         extra: { RESTIC_PRUNE_REPOSITORY: decoyRepo },
       })
     ).toThrow(/RESTIC_PIN_OVERRIDE_FORBIDDEN/);
+    expect(() =>
+      buildIsolatedResticCliEnv({
+        baseEnv: poisonedEnv,
+        repoPath: validRepo,
+        ownedRoot: root,
+        password: 'fixture-only-password',
+        extra: { restic_prune_repository: decoyRepo },
+      })
+    ).toThrow(/RESTIC_PIN_OVERRIDE_FORBIDDEN/);
+    expect(() =>
+      buildIsolatedResticCliEnv({
+        baseEnv: poisonedEnv,
+        repoPath: validRepo,
+        ownedRoot: root,
+        password: 'fixture-only-password',
+        extra: { restic_password_file: decoyPwFile },
+      })
+    ).toThrow(/RESTIC_PIN_OVERRIDE_FORBIDDEN/);
 
     // 4. verifyComposeResticTargetMount
     const okCfg = {
       services: {
         'restic-prune': {
-          environment: { RESTIC_REPOSITORY: '/local-repo' },
+          environment: {
+            RESTIC_REPOSITORY: '/local-repo',
+            RESTIC_PASSWORD_FILE: '/run/secrets/restic_password',
+            AWS_DEFAULT_REGION: 'auto',
+          },
           volumes: [{ type: 'bind', source: validRepo, target: '/local-repo' }],
         },
       },
@@ -2515,21 +2531,45 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
         ownedRoot: root,
       })
     ).toThrow(/COMPOSE_RESTIC_MOUNT_SOURCE_MISMATCH/);
+    for (const [badKey, badVal] of [
+      ['AWS_ACCESS_KEY_ID', 'LEAK'],
+      ['AWS_SESSION_TOKEN', 'LEAKTOKEN'],
+      ['RESTIC_PRUNE_REPOSITORY', decoyRepo],
+      ['R2_PRUNE_ACCESS_KEY_ID', 'LEAKR2'],
+      ['RESTIC_PASSWORD', 'LEAKPW'],
+      ['RESTIC_PRUNE_PASSWORD_FILE', decoyPwFile],
+    ] as const) {
+      expect(
+        () =>
+          verifyComposeResticTargetMount({
+            configJson: {
+              services: {
+                'restic-prune': {
+                  environment: { RESTIC_REPOSITORY: '/local-repo', [badKey]: badVal },
+                  volumes: [{ type: 'bind', source: validRepo, target: '/local-repo' }],
+                },
+              },
+            },
+            serviceName: 'restic-prune',
+          }),
+        `should reject ${badKey}`
+      ).toThrow(/COMPOSE_UNEXPECTED_CLOUD_CREDENTIAL/);
+    }
     expect(() =>
       verifyComposeResticTargetMount({
         configJson: {
           services: {
             'restic-prune': {
-              environment: { RESTIC_REPOSITORY: '/local-repo', AWS_ACCESS_KEY_ID: 'LEAK' },
-              volumes: [{ type: 'bind', source: validRepo, target: '/local-repo' }],
+              environment: { RESTIC_REPOSITORY: '/local-repo' },
+              volumes: [{ type: 'bind', source: validRepo, target: '/local-repo', read_only: true }],
             },
           },
         },
         serviceName: 'restic-prune',
       })
-    ).toThrow(/COMPOSE_UNEXPECTED_CLOUD_CREDENTIAL/);
+    ).toThrow(/COMPOSE_RESTIC_MOUNT_READ_ONLY/);
 
-    // 5. assertPlannedRemovalsWithinInventory blocks foreign IDs BEFORE live prune callback runs
+    // 5. assertPlannedRemovalsWithinInventory blocks foreign/duplicate IDs BEFORE live prune callback runs
     const idA = '1'.repeat(64);
     const idB = '2'.repeat(64);
     const idUnrel = '3'.repeat(64);
@@ -2547,6 +2587,7 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
     };
     expect(() => runGuarded([idForeign], [idA, idB, idUnrel])).toThrow(/FOREIGN_SNAPSHOT_ID_IN_PRUNE_PLAN/);
     expect(() => runGuarded([idUnrel], [idA, idB, idUnrel])).toThrow(/FOREIGN_SNAPSHOT_ID_IN_PRUNE_PLAN/);
+    expect(() => runGuarded([idA, idA], [idA, idB, idUnrel])).toThrow(/DUPLICATE_SNAPSHOT_ID_IN_PRUNE_PLAN/);
     expect(() => runGuarded([idA], [idA, idB])).toThrow(/RESTIC_INVENTORY_CHANGED_BEFORE_PRUNE/);
     expect(() => runGuarded([idA, idB], [idA, idB, idUnrel])).toThrow(/PRUNE_PLAN_MISMATCH/);
     expect(livePruneCalls).toBe(0);
@@ -2569,7 +2610,7 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
         'const expectedRepo = process.env.T19_EXPECTED_REPO;',
         'const otherRepo = process.env.T19_OTHER_REPO;',
         'const otherSecret = process.env.T19_OTHER_SECRET;',
-        'const normPath = (p) => String(p || "").replace(/\\\\/g, "/").replace(/\\/+$/, "").toLowerCase();',
+        'const normPath = (p) => { const n = String(p || "").replace(/\\\\/g, "/").replace(/\\/+$/, ""); return process.platform === "win32" ? n.toLowerCase() : n; };',
         'const extractRepo = (cmd, argv, e) => {',
         '  if (String(cmd) === "docker") {',
         '    for (let i = 0; i < argv.length - 1; i += 1) {',

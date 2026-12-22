@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -72,6 +73,8 @@ export const RESTIC_ENV_KEYS_TO_PIN = [
   'RESTIC_PASSWORD_FILE',
   'RESTIC_PRUNE_PASSWORD_FILE',
 ] as const;
+
+const RESTIC_ENV_KEYS_TO_PIN_UPPER = new Set<string>(RESTIC_ENV_KEYS_TO_PIN);
 
 function normalizeForCompare(p: string): string {
   const normalized = path.resolve(p).replace(/\\/g, '/').replace(/\/+$/, '');
@@ -302,6 +305,27 @@ export function assertLocalDockerContext(env: Record<string, string | undefined>
   }
 }
 
+/**
+ * Verifies both Docker environment variables and the active Docker CLI context endpoint are local.
+ */
+export function assertActiveDockerContextIsLocal(env: Record<string, string | undefined> = process.env): string {
+  assertLocalDockerContext(env);
+  const res = spawnSync('docker', ['context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], {
+    env: buildIsolatedTestEnv({ baseEnv: env }),
+    encoding: 'utf8',
+    timeout: 15_000,
+    windowsHide: true,
+  });
+  if (res.status !== 0) {
+    throw new Error(`DOCKER_CONTEXT_INSPECT_FAILED: exit ${String(res.status)} ${String(res.stderr ?? '').trim()}`);
+  }
+  const endpoint = String(res.stdout ?? '').trim();
+  if (endpoint && !isLocalDockerHost(endpoint)) {
+    throw new Error(`NON_LOCAL_DOCKER_CONTEXT: refusing active Docker context endpoint "${endpoint}"`);
+  }
+  return endpoint;
+}
+
 function isForbiddenInheritedEnvKey(key: string): boolean {
   const upper = key.toUpperCase();
   if (FORBIDDEN_ENV_EXACT_UPPER.has(upper)) return true;
@@ -410,7 +434,7 @@ export function buildIsolatedResticCliEnv(
 
   if (opts.extra) {
     for (const [key, val] of Object.entries(opts.extra)) {
-      if (RESTIC_ENV_KEYS_TO_PIN.includes(key as (typeof RESTIC_ENV_KEYS_TO_PIN)[number])) {
+      if (RESTIC_ENV_KEYS_TO_PIN_UPPER.has(key.toUpperCase())) {
         throw new Error(`RESTIC_PIN_OVERRIDE_FORBIDDEN: extra cannot override pinned key "${key}"`);
       }
       if (val === undefined) {
@@ -430,16 +454,29 @@ export interface VerifyComposeResticTargetMountOptions {
   expectedHostRepo?: string;
   ownedRoot?: string;
   expectedContainerPath?: string;
+  requireWritable?: boolean;
 }
+
+const FORBIDDEN_COMPOSE_ENV_EXACT_UPPER = new Set([
+  'AWS_ACCESS_KEY_ID',
+  'AWS_SECRET_ACCESS_KEY',
+  'AWS_SESSION_TOKEN',
+  'RESTIC_PRUNE_REPOSITORY',
+  'RESTIC_PASSWORD',
+  'RESTIC_PRUNE_PASSWORD',
+  'RESTIC_PRUNE_PASSWORD_FILE',
+]);
 
 /**
  * Verifies rendered `docker compose config --format json` output binds the expected disposable
- * local repository path with no ambient AWS/R2 credentials.
+ * local repository path with no ambient AWS/R2/prune credentials.
+ * Allows static Compose defaults such as `AWS_DEFAULT_REGION=auto` and mounted `RESTIC_PASSWORD_FILE`.
  */
 export function verifyComposeResticTargetMount(
   opts: VerifyComposeResticTargetMountOptions
 ): { hostRepo: string | null; containerPath: string } {
   const expectedContainerPath = opts.expectedContainerPath ?? '/local-repo';
+  const requireWritable = opts.requireWritable ?? true;
   const services = (opts.configJson?.services ?? {}) as Record<
     string,
     {
@@ -457,11 +494,13 @@ export function verifyComposeResticTargetMount(
       `COMPOSE_RESTIC_REPO_MISMATCH: ${opts.serviceName}.environment.RESTIC_REPOSITORY is "${String(env.RESTIC_REPOSITORY)}", expected "${expectedContainerPath}"`
     );
   }
-  for (const credKey of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY'] as const) {
-    const val = env[credKey];
-    if (typeof val === 'string' && val.trim().length > 0) {
+  for (const [envKey, rawVal] of Object.entries(env)) {
+    const upper = envKey.toUpperCase();
+    const val = typeof rawVal === 'string' ? rawVal.trim() : '';
+    if (!val) continue;
+    if (FORBIDDEN_COMPOSE_ENV_EXACT_UPPER.has(upper) || upper.startsWith('R2_')) {
       throw new Error(
-        `COMPOSE_UNEXPECTED_CLOUD_CREDENTIAL: ${opts.serviceName} unexpectedly contains ${credKey}`
+        `COMPOSE_UNEXPECTED_CLOUD_CREDENTIAL: ${opts.serviceName} unexpectedly contains ${envKey}`
       );
     }
   }
@@ -476,6 +515,11 @@ export function verifyComposeResticTargetMount(
   if (repoMount.type && repoMount.type !== 'bind') {
     throw new Error(
       `COMPOSE_RESTIC_MOUNT_NOT_BIND: ${opts.serviceName} mount targeting "${expectedContainerPath}" has type "${repoMount.type}"`
+    );
+  }
+  if (requireWritable && repoMount.read_only === true) {
+    throw new Error(
+      `COMPOSE_RESTIC_MOUNT_READ_ONLY: ${opts.serviceName} mount targeting "${expectedContainerPath}" must be writable`
     );
   }
 
@@ -550,7 +594,12 @@ export function assertPlannedRemovalsWithinInventory(
 
   const beforeSet = new Set(opts.beforeIds);
   const scopedSet = new Set(opts.scopedIds);
+  const seenPlanned = new Set<string>();
   for (const id of opts.plannedRemoveIds) {
+    if (seenPlanned.has(id)) {
+      throw new Error(`DUPLICATE_SNAPSHOT_ID_IN_PRUNE_PLAN: duplicate snapshot "${id}" in plannedRemoveIds`);
+    }
+    seenPlanned.add(id);
     if (!beforeSet.has(id) || !scopedSet.has(id)) {
       throw new Error(
         `FOREIGN_SNAPSHOT_ID_IN_PRUNE_PLAN: snapshot "${id}" is not in both beforeIds and scopedIds`

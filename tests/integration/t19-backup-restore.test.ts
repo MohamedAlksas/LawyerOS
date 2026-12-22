@@ -55,6 +55,7 @@ import {
   materializeLegacyC6a7495Producer,
 } from '../helpers/t19-r1-c6a7495-producer';
 import {
+  assertActiveDockerContextIsLocal,
   assertDisposableLocalResticRepo,
   assertPlannedRemovalsWithinInventory,
   buildIsolatedResticCliEnv,
@@ -1875,7 +1876,23 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const verifiedTc07Repo = assertDisposableLocalResticRepo(resticRepo, workRoot);
     const tc07BeforeRes = runRestic({ repo: verifiedTc07Repo, password: resticPassword, args: ['snapshots', '--json'] });
     expect(tc07BeforeRes.status).toBe(0);
-    const tc07BeforeIds = (JSON.parse(tc07BeforeRes.stdout) as Array<{ id: string }>).map((s) => s.id).sort();
+    const tc07BeforeSnaps = JSON.parse(tc07BeforeRes.stdout) as Array<{
+      id: string;
+      time: string;
+      hostname: string;
+      tags?: string[];
+    }>;
+    const tc07BeforeIds = tc07BeforeSnaps.map((s) => s.id).sort();
+    const tc07DefaultScoped = tc07BeforeSnaps.filter(
+      (s) =>
+        s.hostname === 'lawoffice-default-prod' &&
+        (s.tags ?? []).includes('backup-set:lawoffice-default:prod:primary')
+    );
+    const tc07Expected = computeExpectedRetentionSets(tc07DefaultScoped, {
+      keepDaily: 14,
+      keepWeekly: 8,
+      keepMonthly: 12,
+    });
     const tc07Dry = runRetentionPolicy({
       resticRepo: verifiedTc07Repo,
       resticPassword,
@@ -1886,11 +1903,15 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       checkReadData: false,
       currentBytes: ver1Bytes.length + ver2Bytes.length,
     });
+    const tc07CurrentRes = runRestic({ repo: verifiedTc07Repo, password: resticPassword, args: ['snapshots', '--json'] });
+    expect(tc07CurrentRes.status).toBe(0);
+    const tc07CurrentIds = (JSON.parse(tc07CurrentRes.stdout) as Array<{ id: string }>).map((s) => s.id).sort();
     assertPlannedRemovalsWithinInventory({
       beforeIds: tc07BeforeIds,
-      scopedIds: [...tc07Dry.plannedKeepIds, ...tc07Dry.plannedRemoveIds],
+      scopedIds: tc07DefaultScoped.map((s) => s.id),
       plannedRemoveIds: tc07Dry.plannedRemoveIds,
-      currentIds: tc07BeforeIds,
+      expectedRemoveIds: tc07Expected.removeIds,
+      currentIds: tc07CurrentIds,
     });
 
     const retention = runRetentionPolicy({
@@ -3980,8 +4001,14 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
   }, 300_000);
 
   it('T19 R2-B: executes rendered ops/docker-compose.backup.yml restic-prune service (RESTORE_MODE block, dry-run parity, scoped live prune)', async () => {
-    const dockerCheck = spawnSync('docker', ['version'], { encoding: 'utf8', timeout: 10_000, windowsHide: true });
+    const dockerCheck = spawnSync('docker', ['version'], {
+      env: buildIsolatedTestEnv({ forCompose: true }),
+      encoding: 'utf8',
+      timeout: 10_000,
+      windowsHide: true,
+    });
     expect(dockerCheck.status, 'Docker must be available to verify rendered compose restic-prune').toBe(0);
+    assertActiveDockerContextIsLocal();
 
     const bDir = path.join(workRoot, 'r2-b-compose');
     const bRepo = path.join(bDir, 'repo');
@@ -4017,9 +4044,19 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
     // Seed default-identity (lawoffice-default-prod), custom-identity, legacy double-prefix, same-host-unrelated, unclassified
     const defaultTag = 'backup-set:lawoffice-default:prod:primary';
+    const defaultScopedSnaps: ExpectedRetentionInput[] = [];
     for (let m = 0; m < 15; m++) {
-      createDated(new Date(Date.UTC(2026, 10 - m, 15, 12, 0, 0)).toISOString(), 'lawoffice-default-prod', [defaultTag]);
+      const timeIso = new Date(Date.UTC(2026, 10 - m, 15, 12, 0, 0)).toISOString();
+      defaultScopedSnaps.push({
+        id: createDated(timeIso, 'lawoffice-default-prod', [defaultTag]),
+        time: timeIso,
+      });
     }
+    const expectedDef = computeExpectedRetentionSets(defaultScopedSnaps, {
+      keepDaily: 14,
+      keepWeekly: 8,
+      keepMonthly: 12,
+    });
     const legacyDoubleId = createDated('2024-05-01T12:00:00.000Z', 'lawoffice-lawoffice-default-prod', [defaultTag]);
     const sameHostUnrelId = createDated('2024-06-01T12:00:00.000Z', 'lawoffice-default-prod', ['backup-set:other:prod:primary']);
     const unclassifiedId = createDated('2024-07-01T12:00:00.000Z', 'lawoffice-default-prod', ['legacy-no-set']);
@@ -4190,7 +4227,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       // 2. Default identity dry-run parity vs runRetentionPolicy.
       // Note: restic forget --dry-run (without --json) emits 8-char short IDs in human table output;
       // full 64-char ID parity is verified via runRetentionPolicy({ dryRun: true }) and post-prune restic snapshots --json below.
-      const defPolicy = runRetentionPolicy({ resticRepo: bRepo, resticPassword, dryRun: true });
+      const defPolicy = runRetentionPolicy({ resticRepo: verifiedBRepo, resticPassword, dryRun: true });
       const defComposeDry = runComposePrune({ RETENTION_DRY_RUN: 'true' });
       expect(defComposeDry.status, `default dry-run failed: ${defComposeDry.stderr}`).toBe(0);
       const defRemoveSection = defComposeDry.stdout.split(/remove\s+\d+\s+snapshots?:/i)[1] ?? '';
@@ -4242,8 +4279,9 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       // 4. Live scoped prune asserts EXACT FULL 64-char survivor set equality (verify inventory & scope first)
       assertPlannedRemovalsWithinInventory({
         beforeIds,
-        scopedIds: [...defPolicy.plannedKeepIds, ...defPolicy.plannedRemoveIds],
+        scopedIds: defaultScopedSnaps.map((s) => s.id),
         plannedRemoveIds: defPolicy.plannedRemoveIds,
+        expectedRemoveIds: expectedDef.removeIds,
         currentIds: listIds(),
       });
       const liveCompose = runComposePrune({ RETENTION_DRY_RUN: 'false' });
@@ -4566,6 +4604,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
   }, 240_000);
 
   it('T19 R3-01: unifies RESTORE_MODE across merged Compose, guarded maintenance containers, entrypoint.sh, and Node CLIs', async () => {
+    assertActiveDockerContextIsLocal();
     const r3Dir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-t19-r3-01-${process.pid}-${Date.now()}-`));
     createdTempDirs.push(r3Dir);
     const r3Repo = path.join(r3Dir, 'repo');
@@ -4840,7 +4879,12 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
               PINNED_POSTGRES_IMAGE,
               '/entrypoint.sh',
             ],
-            { encoding: 'utf8', timeout: 60_000, windowsHide: true }
+            {
+              env: buildIsolatedTestEnv({ forCompose: true }),
+              encoding: 'utf8',
+              timeout: 60_000,
+              windowsHide: true,
+            }
           );
           expect(er.status, `entrypoint ${role} ${caseName}`).not.toBe(0);
           expect(`${er.stdout}\n${er.stderr}`, `entrypoint ${role} ${caseName}`).toContain(expectedMsg);
@@ -5011,7 +5055,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         'const expectedRepo = process.env.T19_EXPECTED_REPO;',
         'const decoyRepo = process.env.T19_DECOY_REPO;',
         'const decoyPw = process.env.T19_DECOY_PW;',
-        'const normPath = (p) => String(p || "").replace(/\\\\/g, "/").replace(/\\/+$/, "").toLowerCase();',
+        'const normPath = (p) => { const n = String(p || "").replace(/\\\\/g, "/").replace(/\\/+$/, ""); return process.platform === "win32" ? n.toLowerCase() : n; };',
         'const extractRepo = (cmd, argv, e) => {',
         '  if (String(cmd) === "docker") {',
         '    for (let i = 0; i < argv.length - 1; i += 1) {',
@@ -5140,6 +5184,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
 
     // Real uninstrumented npm forwarding with explicit --restic-repo
     const npmCliJs = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    const npmFallbackQuote = (arg: string) => (process.platform === 'win32' && /\s/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg);
     const npmRes = fs.existsSync(npmCliJs)
       ? spawnSync(
           process.execPath,
@@ -5154,7 +5199,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         )
       : spawnSync(
           'npm',
-          ['run', 'ops:backup:retention', '--silent', '--', '--dry-run=true', '--restic-repo', verifiedFixtureRepo],
+          ['run', 'ops:backup:retention', '--silent', '--', '--dry-run=true', '--restic-repo', npmFallbackQuote(verifiedFixtureRepo)],
           {
             cwd: REPO_ROOT,
             env: makeCliEnv(),
