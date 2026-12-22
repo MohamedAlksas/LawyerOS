@@ -4656,7 +4656,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       const binPath = path.join(canaryBin, binName);
       fs.writeFileSync(
         binPath,
-        `#!/bin/sh\nprintf '%s\\n' "${binName}" > "/canary-hits/${binName}.hit"\nexit 97\n`,
+        `#!/bin/sh\nprintf 'CANARY:%s\\n' "${binName}"\nprintf '%s\\n' "${binName}" > "/canary-hits/${binName}.hit"\nexit 97\n`,
         { encoding: 'utf8', mode: 0o755 }
       );
     }
@@ -4669,11 +4669,28 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const fTrue = writeEnvFile('true.env', 'RESTORE_MODE=true\n');
     const fFalse = writeEnvFile('false.env', 'RESTORE_MODE=false\n');
     const fAbsent = writeEnvFile('absent.env', 'SYNTHETIC_KEY=value\n');
+    const fColonTrue = writeEnvFile('colon-true.env', 'RESTORE_MODE: true\n');
+    const fColonEmpty = writeEnvFile('colon-empty.env', 'RESTORE_MODE:\n');
+    const fColonMaybe = writeEnvFile('colon-maybe.env', 'RESTORE_MODE: maybe\n');
+    const fBare = writeEnvFile('bare.env', 'RESTORE_MODE\n');
     const fBomTrue = writeEnvFile('bom-true.env', '\uFEFFRESTORE_MODE=true\n');
     const fDup = writeEnvFile('dup.env', 'RESTORE_MODE=true\nRESTORE_MODE=false\n');
+    const fDupMixed = writeEnvFile('dup-mixed.env', 'RESTORE_MODE=false\nRESTORE_MODE: true\n');
     const fMalformed = writeEnvFile('malformed.env', 'RESTORE_MODE=maybe\n');
     const fDir = path.join(envDir, 'dir-as-env');
     fs.mkdirSync(fDir);
+
+    // Dummy secret files for verifying actual app/worker exported RESTORE_MODE from entrypoint.sh
+    const dummyAppSecrets = path.join(r3Dir, 'app-dummy-secrets');
+    fs.mkdirSync(dummyAppSecrets, { recursive: true });
+    for (const sName of [
+      'database_url',
+      'better_auth_secret',
+      'party_identity_encryption_key',
+      'party_idempotency_secret',
+    ]) {
+      fs.writeFileSync(path.join(dummyAppSecrets, sName), `synthetic-${sName}-value\n`, 'utf8');
+    }
 
     const linuxUserLine =
       process.platform === 'linux' &&
@@ -4810,39 +4827,160 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         }
       }
 
-      // 2. Real guarded entry points for ALL 3 maintenance services with canary binaries (ZERO invocations!)
-      const blockedCases: Array<[string, string, string | undefined, string]> = [
-        ['file=true,shell=absent', fTrue, undefined, 'RESTORE_MODE_ACTIVE'],
-        ['file=false,shell=true', fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
-        ['file=true,shell=false', fTrue, 'false', 'RESTORE_MODE_CONFLICT'],
-        ['file=true,shell=true', fTrue, 'true', 'RESTORE_MODE_ACTIVE'],
-        ['file=absent,shell=true', fAbsent, 'true', 'RESTORE_MODE_ACTIVE'],
-        ['bom-file=true,shell=absent', fBomTrue, undefined, 'RESTORE_MODE_ACTIVE'],
-        ['dup-entries', fDup, undefined, 'CONTRADICTORY_RESTORE_MODE'],
-        ['malformed-file', fMalformed, undefined, 'INVALID_RESTORE_MODE'],
-        ['dir-as-env-file', fDir, undefined, 'UNREADABLE_RESTORE_MODE_FILE'],
+      // 2. Real guarded entry points for ALL 3 maintenance services with canary binaries (ZERO hits on blocked!)
+      const blockedCases: Array<{
+        name: string;
+        envFile: string | undefined;
+        shellVal: string | undefined;
+        directVal: string | undefined;
+        expectedCode: string;
+        extraEnv?: Record<string, string | undefined>;
+      }> = [
+        // Core 7-row R4-01 matrix (blocked rows)
+        { name: 'colon-file=true,shell=absent', envFile: fColonTrue, shellVal: undefined, directVal: undefined, expectedCode: 'RESTORE_MODE_ACTIVE' },
+        { name: 'file=absent,shell=absent,direct=true', envFile: fAbsent, shellVal: undefined, directVal: 'true', expectedCode: 'RESTORE_MODE_ACTIVE' },
+        { name: 'file=absent,shell=__UNSET__,direct=true', envFile: fAbsent, shellVal: '__UNSET__', directVal: 'true', expectedCode: 'RESTORE_MODE_ACTIVE' },
+        { name: 'file=false,shell=absent,direct=true', envFile: fFalse, shellVal: undefined, directVal: 'true', expectedCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'file=true,shell=absent,direct=false', envFile: fTrue, shellVal: undefined, directVal: 'false', expectedCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'file=absent,shell=true,direct=false', envFile: fAbsent, shellVal: 'true', directVal: 'false', expectedCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'file=true,shell=absent', envFile: fTrue, shellVal: undefined, directVal: undefined, expectedCode: 'RESTORE_MODE_ACTIVE' },
+        { name: 'file=true,shell=true', envFile: fTrue, shellVal: 'true', directVal: undefined, expectedCode: 'RESTORE_MODE_ACTIVE' },
+        { name: 'file=false,shell=true', envFile: fFalse, shellVal: 'true', directVal: undefined, expectedCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'file=true,shell=false', envFile: fTrue, shellVal: 'false', directVal: undefined, expectedCode: 'RESTORE_MODE_CONFLICT' },
+        { name: 'file=absent,shell=true', envFile: fAbsent, shellVal: 'true', directVal: undefined, expectedCode: 'RESTORE_MODE_ACTIVE' },
+        // Malformed / duplicate / edge cases
+        { name: 'bom-file=true,shell=absent', envFile: fBomTrue, shellVal: undefined, directVal: undefined, expectedCode: 'RESTORE_MODE_ACTIVE' },
+        { name: 'dup-entries', envFile: fDup, shellVal: undefined, directVal: undefined, expectedCode: 'CONTRADICTORY_RESTORE_MODE' },
+        { name: 'dup-mixed-sep', envFile: fDupMixed, shellVal: undefined, directVal: undefined, expectedCode: 'CONTRADICTORY_RESTORE_MODE' },
+        { name: 'malformed-file', envFile: fMalformed, shellVal: undefined, directVal: undefined, expectedCode: 'INVALID_RESTORE_MODE' },
+        { name: 'colon-maybe', envFile: fColonMaybe, shellVal: undefined, directVal: undefined, expectedCode: 'INVALID_RESTORE_MODE' },
+        { name: 'colon-empty', envFile: fColonEmpty, shellVal: undefined, directVal: undefined, expectedCode: 'INVALID_RESTORE_MODE' },
+        { name: 'bare-key', envFile: fBare, shellVal: undefined, directVal: undefined, expectedCode: 'INVALID_RESTORE_MODE' },
+        { name: 'direct-sentinel', envFile: fAbsent, shellVal: undefined, directVal: '__UNSET__', expectedCode: 'INVALID_RESTORE_MODE' },
+        { name: 'dir-as-env-file', envFile: fDir, shellVal: undefined, directVal: undefined, expectedCode: 'UNREADABLE_RESTORE_MODE_FILE' },
+        // Dual-file LAWOFFICE_RESTORE_MODE_HOST_FILE vs LAWOFFICE_ENV_FILE cases
+        {
+          name: 'dual-conflict',
+          envFile: fTrue,
+          shellVal: undefined,
+          directVal: undefined,
+          expectedCode: 'RESTORE_MODE_CONFLICT',
+          extraEnv: { LAWOFFICE_RESTORE_MODE_HOST_FILE: fFalse },
+        },
+        {
+          name: 'dual-secondary-only-active',
+          envFile: fTrue,
+          shellVal: undefined,
+          directVal: undefined,
+          expectedCode: 'RESTORE_MODE_ACTIVE',
+          extraEnv: { LAWOFFICE_RESTORE_MODE_HOST_FILE: fAbsent },
+        },
+        {
+          name: 'host-only-active',
+          envFile: undefined,
+          shellVal: undefined,
+          directVal: undefined,
+          expectedCode: 'RESTORE_MODE_ACTIVE',
+          extraEnv: { LAWOFFICE_ENV_FILE: undefined, LAWOFFICE_RESTORE_MODE_HOST_FILE: fTrue },
+        },
       ];
+
+      // Verify host-only Compose config mounts narrow host file at BOTH targets and NOT prod.env
+      const hostOnlyCfgRes = spawnSync(
+        'docker',
+        [
+          'compose', '-p', composeProject,
+          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+          '--profile', 'backup', '--profile', 'backup-prune',
+          'config', '--format', 'json',
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: baseComposeEnv(fFalse, undefined, { LAWOFFICE_ENV_FILE: undefined, LAWOFFICE_RESTORE_MODE_HOST_FILE: fTrue }),
+          encoding: 'utf8',
+          timeout: 60_000,
+          windowsHide: true,
+        }
+      );
+      expect(hostOnlyCfgRes.status, `host-only compose config failed: ${hostOnlyCfgRes.stderr}`).toBe(0);
+      const hostOnlyCfg = JSON.parse(hostOnlyCfgRes.stdout) as {
+        services: Record<string, { volumes?: Array<{ source?: string; target?: string; read_only?: boolean }> }>;
+      };
+      const normHostTrue = fs.realpathSync(fTrue).replace(/\\/g, '/').toLowerCase();
+      for (const svc of ['pg-tools', 'restic-backup', 'restic-prune']) {
+        const vols = hostOnlyCfg.services[svc]?.volumes ?? [];
+        for (const tgt of ['/run/lawoffice/restore-mode.env', '/run/lawoffice/env-restore-mode.env']) {
+          const m = vols.find((v) => v.target === tgt);
+          expect(m?.read_only, `host-only ${svc} ${tgt} ro`).toBe(true);
+          const normSrc = (m?.source ?? '').replace(/\\/g, '/').toLowerCase();
+          expect(normSrc, `host-only ${svc} ${tgt} source`).toBe(normHostTrue);
+          expect(normSrc).not.toContain('prod.env');
+        }
+      }
+
       for (const svc of ['pg-tools', 'restic-backup', 'restic-prune'] as const) {
         const profile = svc === 'restic-prune' ? 'backup-prune' : 'backup';
-        for (const [caseName, envFile, shellVal, expectedCode] of blockedCases) {
+        for (const tc of blockedCases) {
           for (const f of fs.readdirSync(canaryHits)) fs.unlinkSync(path.join(canaryHits, f));
-          const r = spawnSync(
-            'docker',
-            [
-              'compose', '-p', composeProject,
-              '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
-              '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
-              '-f', canaryOverride,
-              '--profile', profile,
-              'run', '--rm', '--no-deps', svc,
-            ],
-            { cwd: REPO_ROOT, env: baseComposeEnv(envFile, shellVal), encoding: 'utf8', timeout: 60_000, windowsHide: true }
-          );
-          expect(r.status, `${svc} ${caseName} must exit non-zero`).not.toBe(0);
-          expect(`${r.stdout}\n${r.stderr}`, `${svc} ${caseName}`).toContain(expectedCode);
-          expect(fs.readdirSync(canaryHits), `${svc} ${caseName} canary must not execute`).toEqual([]);
-          matrixResults.push({ caseName, service: svc, exitCode: r.status, code: expectedCode });
+          const runArgs = [
+            'compose', '-p', composeProject,
+            '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+            '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+            '-f', canaryOverride,
+            '--profile', profile,
+            'run', '--rm', '--no-deps',
+          ];
+          if (tc.directVal !== undefined) {
+            runArgs.push('-e', `RESTORE_MODE=${tc.directVal}`);
+          }
+          runArgs.push(svc);
+          const r = spawnSync('docker', runArgs, {
+            cwd: REPO_ROOT,
+            env: baseComposeEnv(tc.envFile ?? fAbsent, tc.shellVal, tc.extraEnv),
+            encoding: 'utf8',
+            timeout: 60_000,
+            windowsHide: true,
+          });
+          expect(r.status, `${svc} ${tc.name} must exit non-zero`).not.toBe(0);
+          expect(`${r.stdout}\n${r.stderr}`, `${svc} ${tc.name}`).toContain(tc.expectedCode);
+          expect(fs.readdirSync(canaryHits), `${svc} ${tc.name} canary must not execute`).toEqual([]);
+          matrixResults.push({ caseName: tc.name, service: svc, exitCode: r.status, code: tc.expectedCode });
         }
+      }
+
+      // 2b. Positive canary controls: allowed non-restore runs MUST reach canary (exit 97 + hit marker!)
+      let canaryControlHits = 0;
+      for (const [svc, caseName, envFile, shellVal, directVal, extraEnv] of [
+        ['pg-tools', 'control-file=false,shell=absent', fFalse, undefined, undefined, undefined],
+        ['restic-backup', 'control-file=false,shell=absent', fFalse, undefined, undefined, undefined],
+        ['restic-prune', 'control-file=false,shell=absent', fFalse, undefined, undefined, undefined],
+        ['restic-prune', 'control-file=false,shell=false', fFalse, 'false', 'false', undefined],
+        ['restic-prune', 'host-only-control', fFalse, undefined, undefined, { LAWOFFICE_ENV_FILE: undefined, LAWOFFICE_RESTORE_MODE_HOST_FILE: fFalse }],
+      ] as const) {
+        const profile = svc === 'restic-prune' ? 'backup-prune' : 'backup';
+        for (const f of fs.readdirSync(canaryHits)) fs.unlinkSync(path.join(canaryHits, f));
+        const runArgs = [
+          'compose', '-p', composeProject,
+          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.prod.yml'),
+          '-f', path.resolve(REPO_ROOT, 'ops/docker-compose.backup.yml'),
+          '-f', canaryOverride,
+          '--profile', profile,
+          'run', '--rm', '--no-deps',
+        ];
+        if (directVal !== undefined) runArgs.push('-e', `RESTORE_MODE=${directVal}`);
+        runArgs.push(svc);
+        const cr = spawnSync('docker', runArgs, {
+          cwd: REPO_ROOT,
+          env: baseComposeEnv(envFile, shellVal, extraEnv),
+          encoding: 'utf8',
+          timeout: 60_000,
+          windowsHide: true,
+        });
+        expect(cr.status, `canary control ${svc} ${caseName}: ${cr.stderr}`).toBe(97);
+        const hits = fs.readdirSync(canaryHits);
+        expect(hits.length, `canary control ${svc} ${caseName} must hit`).toBe(1);
+        canaryControlHits += 1;
       }
 
       // 3. Ordinary non-restore runs on real restic-prune against disposable repo
@@ -4866,57 +5004,100 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         matrixResults.push({ caseName, service: 'restic-prune', exitCode: 0, code: 'OK_DRY_RUN' });
       }
 
-      // 4. ops/docker/entrypoint.sh for app and worker roles (Alpine container, zero secrets mounted)
+      // 4. ops/docker/entrypoint.sh for app and worker roles (with restore-mode-guard.sh mounted)
       const entrypointPath = path.resolve(REPO_ROOT, 'ops/docker/entrypoint.sh').replace(/\\/g, '/');
+      const guardPath = path.resolve(REPO_ROOT, 'ops/docker/restore-mode-guard.sh').replace(/\\/g, '/');
       for (const role of ['app', 'worker'] as const) {
-        for (const [caseName, envFile, shellVal, expectedMsg] of [
-          ['file=false,shell=true', fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
-          ['file=true,shell=false', fTrue, 'false', 'RESTORE_MODE_CONFLICT'],
-          ['dup-entries', fDup, '__UNSET__', 'CONTRADICTORY_RESTORE_MODE'],
-          ['malformed-file', fMalformed, '__UNSET__', 'INVALID_RESTORE_MODE'],
-          ['dir-as-env-file', fDir, '__UNSET__', 'UNREADABLE_RESTORE_MODE_FILE'],
-          // Valid cases reach require_secret AFTER resolve_restore_mode() passes
-          ['file=true,shell=absent', fTrue, '__UNSET__', "Required secret 'database_url' is missing"],
-          ['bom-file=true,shell=absent', fBomTrue, '__UNSET__', "Required secret 'database_url' is missing"],
+        for (const [caseName, envFile, shellVal, directVal, expectedMsg] of [
+          ['file=false,shell=true', fFalse, 'true', undefined, 'RESTORE_MODE_CONFLICT'],
+          ['file=true,shell=false', fTrue, 'false', undefined, 'RESTORE_MODE_CONFLICT'],
+          ['file=true,direct=false', fTrue, '__UNSET__', 'false', 'RESTORE_MODE_CONFLICT'],
+          ['file=false,direct=true', fFalse, '__UNSET__', 'true', 'RESTORE_MODE_CONFLICT'],
+          ['dup-entries', fDup, '__UNSET__', undefined, 'CONTRADICTORY_RESTORE_MODE'],
+          ['dup-mixed-sep', fDupMixed, '__UNSET__', undefined, 'CONTRADICTORY_RESTORE_MODE'],
+          ['malformed-file', fMalformed, '__UNSET__', undefined, 'INVALID_RESTORE_MODE'],
+          ['colon-empty', fColonEmpty, '__UNSET__', undefined, 'INVALID_RESTORE_MODE'],
+          ['bare-key', fBare, '__UNSET__', undefined, 'INVALID_RESTORE_MODE'],
+          ['direct-sentinel', fAbsent, '__UNSET__', '__UNSET__', 'INVALID_RESTORE_MODE'],
+          ['dir-as-env-file', fDir, '__UNSET__', undefined, 'UNREADABLE_RESTORE_MODE_FILE'],
+          // Valid cases reach require_secret AFTER resolve_lawoffice_restore_mode() passes
+          ['file=true,shell=absent', fTrue, '__UNSET__', undefined, "Required secret 'database_url' is missing"],
+          ['colon-file=true,shell=absent', fColonTrue, '__UNSET__', undefined, "Required secret 'database_url' is missing"],
+          ['bom-file=true,shell=absent', fBomTrue, '__UNSET__', undefined, "Required secret 'database_url' is missing"],
         ] as const) {
-          const er = spawnSync(
-            'docker',
-            [
-              'run', '--rm',
-              '-v', `${entrypointPath}:/entrypoint.sh:ro`,
-              '-v', `${envFile.replace(/\\/g, '/')}:/run/lawoffice/restore-mode.env:ro`,
-              '-e', `LAWOFFICE_SERVICE_ROLE=${role}`,
-              '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
-              '-e', `LAWOFFICE_SHELL_RESTORE_MODE=${shellVal}`,
-              '--entrypoint', 'sh',
-              PINNED_POSTGRES_IMAGE,
-              '/entrypoint.sh',
-            ],
-            {
-              env: buildIsolatedTestEnv({ forCompose: true }),
-              encoding: 'utf8',
-              timeout: 60_000,
-              windowsHide: true,
-            }
-          );
+          const dockerArgs = [
+            'run', '--rm',
+            '-v', `${entrypointPath}:/entrypoint.sh:ro`,
+            '-v', `${guardPath}:/restore-mode-guard.sh:ro`,
+            '-v', `${envFile.replace(/\\/g, '/')}:/run/lawoffice/restore-mode.env:ro`,
+            '-e', `LAWOFFICE_SERVICE_ROLE=${role}`,
+            '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
+            '-e', `LAWOFFICE_SHELL_RESTORE_MODE=${shellVal}`,
+          ];
+          if (directVal !== undefined) dockerArgs.push('-e', `RESTORE_MODE=${directVal}`);
+          dockerArgs.push('--entrypoint', 'sh', PINNED_POSTGRES_IMAGE, '/entrypoint.sh');
+          const er = spawnSync('docker', dockerArgs, {
+            env: buildIsolatedTestEnv({ forCompose: true }),
+            encoding: 'utf8',
+            timeout: 60_000,
+            windowsHide: true,
+          });
           expect(er.status, `entrypoint ${role} ${caseName}`).not.toBe(0);
           expect(`${er.stdout}\n${er.stderr}`, `entrypoint ${role} ${caseName}`).toContain(expectedMsg);
+        }
+
+        // Verify actual exported RESTORE_MODE for app/worker with synthetic dummy secrets mounted
+        for (const [caseName, envFile, shellVal, directVal, expectedEffective] of [
+          ['effective-colon-true', fColonTrue, '__UNSET__', undefined, 'EFFECTIVE=true'],
+          ['effective-direct-true', fAbsent, '__UNSET__', 'true', 'EFFECTIVE=true'],
+          ['effective-eq-false', fFalse, '__UNSET__', undefined, 'EFFECTIVE=false'],
+        ] as const) {
+          const dockerArgs = [
+            'run', '--rm',
+            '-v', `${entrypointPath}:/entrypoint.sh:ro`,
+            '-v', `${guardPath}:/restore-mode-guard.sh:ro`,
+            '-v', `${envFile.replace(/\\/g, '/')}:/run/lawoffice/restore-mode.env:ro`,
+            '-v', `${dummyAppSecrets.replace(/\\/g, '/')}:/run/secrets:ro`,
+            '-e', `LAWOFFICE_SERVICE_ROLE=${role}`,
+            '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
+            '-e', `LAWOFFICE_SHELL_RESTORE_MODE=${shellVal}`,
+          ];
+          if (directVal !== undefined) dockerArgs.push('-e', `RESTORE_MODE=${directVal}`);
+          dockerArgs.push(
+            '--entrypoint', 'sh',
+            PINNED_POSTGRES_IMAGE,
+            '/entrypoint.sh',
+            'sh', '-c', 'printf "EFFECTIVE=%s\\n" "$RESTORE_MODE"'
+          );
+          const effRes = spawnSync('docker', dockerArgs, {
+            env: buildIsolatedTestEnv({ forCompose: true }),
+            encoding: 'utf8',
+            timeout: 60_000,
+            windowsHide: true,
+          });
+          expect(effRes.status, `entrypoint effective ${role} ${caseName}: ${effRes.stderr}`).toBe(0);
+          expect(effRes.stdout, `entrypoint effective ${role} ${caseName}`).toContain(expectedEffective);
         }
       }
 
       // 5. Real Node CLI subprocesses (run-backup.mjs, run-retention.mjs, run-restore.mjs)
-      for (const [scriptRel, extraArgs, envFile, shellVal, expectedMsg] of [
-        ['ops/scripts/run-backup.mjs', [], fTrue, undefined, 'RESTORE_MODE_ACTIVE'],
-        ['ops/scripts/run-backup.mjs', [], fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
-        ['ops/scripts/run-retention.mjs', ['--dry-run=true'], fTrue, undefined, 'RESTORE_MODE_ACTIVE'],
-        ['ops/scripts/run-retention.mjs', ['--dry-run=true'], fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
-        ['ops/scripts/run-restore.mjs', [], fFalse, undefined, 'RESTORE_MODE_REQUIRED'],
-        ['ops/scripts/run-restore.mjs', [], fFalse, 'true', 'RESTORE_MODE_CONFLICT'],
+      for (const [scriptRel, extraArgs, envFile, shellVal, directVal, expectedMsg] of [
+        ['ops/scripts/run-backup.mjs', [], fTrue, undefined, undefined, 'RESTORE_MODE_ACTIVE'],
+        ['ops/scripts/run-backup.mjs', [], fColonTrue, undefined, undefined, 'RESTORE_MODE_ACTIVE'],
+        ['ops/scripts/run-backup.mjs', [], fFalse, 'true', undefined, 'RESTORE_MODE_CONFLICT'],
+        ['ops/scripts/run-backup.mjs', [], fTrue, undefined, 'false', 'RESTORE_MODE_CONFLICT'],
+        ['ops/scripts/run-retention.mjs', ['--dry-run=true'], fTrue, undefined, undefined, 'RESTORE_MODE_ACTIVE'],
+        ['ops/scripts/run-retention.mjs', ['--dry-run=true'], fColonTrue, undefined, undefined, 'RESTORE_MODE_ACTIVE'],
+        ['ops/scripts/run-retention.mjs', ['--dry-run=true'], fFalse, 'true', undefined, 'RESTORE_MODE_CONFLICT'],
+        ['ops/scripts/run-retention.mjs', ['--dry-run=true'], fTrue, undefined, 'false', 'RESTORE_MODE_CONFLICT'],
+        ['ops/scripts/run-restore.mjs', [], fFalse, undefined, undefined, 'RESTORE_MODE_REQUIRED'],
+        ['ops/scripts/run-restore.mjs', [], fFalse, 'true', undefined, 'RESTORE_MODE_CONFLICT'],
+        ['ops/scripts/run-restore.mjs', ['--target-storage-root', path.join(r3Dir, 'cli-restore-missing-db')], fColonTrue, undefined, undefined, 'INVALID_DATABASE_URL'],
       ] as const) {
         const childEnv = buildIsolatedTestEnv({
           extra: {
             LAWOFFICE_RESTORE_MODE_FILE: envFile,
-            RESTORE_MODE: undefined,
+            RESTORE_MODE: directVal,
             LAWOFFICE_SHELL_RESTORE_MODE: shellVal,
           },
         });
@@ -4931,6 +5112,19 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         expect(`${nr.stdout}\n${nr.stderr}`, `CLI ${scriptRel}`).toContain(expectedMsg);
       }
 
+      console.info(
+        'R4_01_RESTORE_MODE_MATRIX_PROOF',
+        JSON.stringify({
+          configRowsVerified: configRows.length,
+          hostOnlyMountVerified: true,
+          blockedMaintenanceChecksPassed: matrixResults.filter((m) => m.code !== 'OK_DRY_RUN').length,
+          blockedCanaryHitsObserved: 0,
+          allowedCanaryControlsHit: canaryControlHits,
+          appWorkerEffectiveModesVerified: true,
+          nodeCliSubprocessesVerified: 11,
+          normalNonRestorePruneDryRunPassed: true,
+        })
+      );
       console.info(
         'R3_01_RESTORE_MODE_MATRIX_PROOF',
         JSON.stringify({
@@ -5323,7 +5517,16 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const dstModernName = `lawoffice_t19_r3_mod_${suffix}`;
     const dstHookName = `lawoffice_t19_r3_hk_${suffix}`;
     const dstCert52Name = `lawoffice_t19_r3_c52_${suffix}`;
-    const allDbs = [src52Name, dstANa, dstACliName, dstBName, dstNoWaiverName, dstNoKeyName, dstCorruptName, dst51Name, dstModernName, dstHookName, dstCert52Name];
+    const dstAtomicName = `lawoffice_t19_r403_atm_${suffix}`;
+    const dstAtomicCliName = `lawoffice_t19_r403_acli_${suffix}`;
+    const dstPartialName = `lawoffice_t19_r403_prt_${suffix}`;
+    const dstUnknownName = `lawoffice_t19_r403_unk_${suffix}`;
+    const dstFreshName = `lawoffice_t19_r403_fr_${suffix}`;
+    const allDbs = [
+      src52Name, dstANa, dstACliName, dstBName, dstNoWaiverName, dstNoKeyName,
+      dstCorruptName, dst51Name, dstModernName, dstHookName, dstCert52Name,
+      dstAtomicName, dstAtomicCliName, dstPartialName, dstUnknownName, dstFreshName,
+    ];
     for (const db of allDbs) createdExtraDbNames.push(db);
 
     const kOldId = 'k-r3-old';
@@ -5372,6 +5575,11 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       const dstModernUrl = await createEmptySiblingDb(baseTestDbUrl, dstModernName);
       const dstHookUrl = await createEmptySiblingDb(baseTestDbUrl, dstHookName);
       const dstCert52Url = await createEmptySiblingDb(baseTestDbUrl, dstCert52Name);
+      const dstAtomicUrl = await createEmptySiblingDb(baseTestDbUrl, dstAtomicName);
+      const dstAtomicCliUrl = await createEmptySiblingDb(baseTestDbUrl, dstAtomicCliName);
+      const dstPartialUrl = await createEmptySiblingDb(baseTestDbUrl, dstPartialName);
+      const dstUnknownUrl = await createEmptySiblingDb(baseTestDbUrl, dstUnknownName);
+      const dstFreshUrl = await createEmptySiblingDb(baseTestDbUrl, dstFreshName);
 
       // Deploy ONLY the 52 historical c6a7495 migrations (never HEAD's 53rd migration!)
       const mig52Res = spawnSync(process.execPath, [PRISMA_CLI, 'migrate', 'deploy'], {
@@ -5681,6 +5889,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       expect(resA.revokedSessionsCount).toBe(1);
       expect(resA.jobsPendingForReview).toBe(1);
       expect(resA.remindersPendingForReview).toBe(1);
+      expect(resA.reconciledInheritedBackupId).toBe(bkpOut.backupId);
+      expect(resA.reconciledInheritedGate).toBe(true);
 
       // Verify Target A DB contents, sentinels, decryption, PDF hashes, sessions, timing persistence, marker unchanged
       const dstAClient = new Client({ connectionString: dstAUrl });
@@ -5965,12 +6175,17 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
       }
       expect(hookErr?.message).toContain('INDUCED_POST_IMPORT_ERROR');
       expect(hookErr?.residualState).toMatchObject({
+        failurePhase: 'POST_IMPORT',
+        dbState: 'POPULATED',
         dbPopulated: true,
+        dbStateUncertain: false,
+        storageState: 'CLEANED_UP',
         filesCleanedUp: true,
         destinationReusableAsEmpty: false,
       });
       expect(fs.existsSync(siblingFile)).toBe(true);
       expect(fs.existsSync(path.join(hookStorage, 'ready', v1ObjKey))).toBe(false);
+      expect(fs.readFileSync(r3Marker)).toEqual(markerBytesBefore);
       const hc = new Client({ connectionString: dstHookUrl });
       await hc.connect();
       try {
@@ -5993,6 +6208,288 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           allowLegacyMissingReleaseMetadata: true,
         })
       ).rejects.toThrow(/UNSAFE_RESTORE_DESTINATION/);
+
+      // R4-03 REGRESSIONS: pre-import, atomic rollback (fn + CLI), non-atomic partial import, unavailable inspection, fresh target recovery
+      const installFailIndexTrigger = async (dbUrl: string) => {
+        const c = new Client({ connectionString: dbUrl });
+        await c.connect();
+        try {
+          await c.query(`
+            CREATE OR REPLACE FUNCTION t19_r403_fail_create_index()
+            RETURNS event_trigger
+            LANGUAGE plpgsql
+            AS $$
+            BEGIN
+              IF tg_tag = 'CREATE INDEX' THEN
+                RAISE EXCEPTION 'TEST_INDEX_CREATION_FAILURE: deterministic R4-03 mid-import fault';
+              END IF;
+            END;
+            $$;
+            CREATE EVENT TRIGGER review_fail_index
+              ON ddl_command_start
+              WHEN TAG IN ('CREATE INDEX')
+              EXECUTE FUNCTION t19_r403_fail_create_index();
+          `);
+        } finally {
+          await c.end().catch(() => {});
+        }
+      };
+      const dropFailIndexTrigger = async (dbUrl: string) => {
+        const c = new Client({ connectionString: dbUrl });
+        await c.connect();
+        try {
+          await c.query(`DROP EVENT TRIGGER IF EXISTS review_fail_index`);
+          await c.query(`DROP FUNCTION IF EXISTS t19_r403_fail_create_index()`);
+        } finally {
+          await c.end().catch(() => {});
+        }
+      };
+
+      // R4-03 (1) PRE_IMPORT failure (missing escrow key before pg_restore)
+      let preImportErr: (Error & { residualState?: Record<string, unknown> }) | null = null;
+      try {
+        await runCleanRestore({
+          targetDbUrl: dstNoKeyUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: path.join(r3Dir, 'r403-pre-storage'),
+          resticRepo: r3Repo,
+          resticPassword: r3ResticPw,
+          snapshotId: bkpOut.resticSnapshotId,
+          escrowBundlePath: r3EscrowNoOld,
+          escrowPassphrase: r3EscrowPw,
+          allowLegacyMissingReleaseMetadata: true,
+        });
+      } catch (err) {
+        preImportErr = err as Error & { residualState?: Record<string, unknown> };
+      }
+      expect(preImportErr?.residualState).toMatchObject({
+        failurePhase: 'PRE_IMPORT',
+        dbState: 'CLEAN',
+        dbPopulated: false,
+        dbStateUncertain: false,
+        dbInspectionStatus: 'NOT_NEEDED',
+        destinationReusableAsEmpty: true,
+      });
+
+      // R4-03 (2a) Default atomic --single-transaction rollback on CREATE INDEX fault (function)
+      await installFailIndexTrigger(dstAtomicUrl);
+      let atomicErr: (Error & { errorCode?: string; residualState?: Record<string, unknown> }) | null = null;
+      try {
+        await runCleanRestore({
+          targetDbUrl: dstAtomicUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: path.join(r3Dir, 'r403-atomic-storage'),
+          resticRepo: r3Repo,
+          resticPassword: r3ResticPw,
+          snapshotId: bkpOut.resticSnapshotId,
+          escrowBundlePath: r3EscrowFull,
+          escrowPassphrase: r3EscrowPw,
+          allowLegacyMissingReleaseMetadata: true,
+        });
+      } catch (err) {
+        atomicErr = err as Error & { errorCode?: string; residualState?: Record<string, unknown> };
+      } finally {
+        await dropFailIndexTrigger(dstAtomicUrl).catch(() => {});
+      }
+      expect(atomicErr?.errorCode).toBe('PG_RESTORE_FAILED');
+      expect(atomicErr?.message).toContain('TEST_INDEX_CREATION_FAILURE');
+      const atomicActualTables = await countPublicTables(dstAtomicUrl);
+      expect(atomicActualTables).toBe(0);
+      expect(atomicErr?.residualState).toMatchObject({
+        failurePhase: 'IMPORT_FAILED',
+        atomicImportRequested: true,
+        atomicRollbackVerified: true,
+        dbState: 'CLEAN',
+        dbPopulated: false,
+        dbStateUncertain: false,
+        dbInspectionStatus: 'VERIFIED_CLEAN',
+        observedPublicTableCount: 0,
+        observedResidualObjectDelta: 0,
+        destinationReusableAsEmpty: true,
+      });
+
+      // R4-03 (2b) Default atomic --single-transaction rollback through REAL CLI
+      await installFailIndexTrigger(dstAtomicCliUrl);
+      let atomicCliRes: ReturnType<typeof spawnSync>;
+      try {
+        atomicCliRes = spawnSync(
+          process.execPath,
+          [
+            path.resolve(REPO_ROOT, 'ops/scripts/run-restore.mjs'),
+            '--target-storage-root', path.join(r3Dir, 'r403-atomic-cli-storage'),
+            '--restic-repo', verifiedR3Repo,
+            '--snapshot-id', bkpOut.resticSnapshotId,
+            '--escrow-bundle', r3EscrowFull,
+            '--allow-legacy-missing-release-metadata',
+          ],
+          {
+            cwd: REPO_ROOT,
+            env: buildIsolatedResticCliEnv({
+              repoPath: verifiedR3Repo,
+              ownedRoot: r3Dir,
+              password: r3ResticPw,
+              extra: {
+                RESTORE_MODE: 'true',
+                RESTORE_DATABASE_URL: dstAtomicCliUrl,
+                SOURCE_DATABASE_URL: src52Url,
+                KEY_ESCROW_PASSPHRASE: r3EscrowPw,
+              },
+            }).env,
+            encoding: 'utf8',
+            timeout: 120_000,
+            windowsHide: true,
+          }
+        );
+      } finally {
+        await dropFailIndexTrigger(dstAtomicCliUrl).catch(() => {});
+      }
+      expect(atomicCliRes.status).toBe(1);
+      expect(String(atomicCliRes.stderr)).toContain('TEST_INDEX_CREATION_FAILURE');
+      const cliResidualLine = String(atomicCliRes.stderr)
+        .split(/\r?\n/)
+        .find((l) => l.startsWith('RESTORE_RESIDUAL_STATE: '));
+      expect(cliResidualLine, 'CLI must emit RESTORE_RESIDUAL_STATE JSON').toBeTruthy();
+      const cliResidual = JSON.parse(cliResidualLine!.slice('RESTORE_RESIDUAL_STATE: '.length)) as Record<string, unknown>;
+      expect(cliResidual).toMatchObject({
+        failurePhase: 'IMPORT_FAILED',
+        atomicImportRequested: true,
+        atomicRollbackVerified: true,
+        dbState: 'CLEAN',
+        dbPopulated: false,
+        dbInspectionStatus: 'VERIFIED_CLEAN',
+        observedPublicTableCount: 0,
+        destinationReusableAsEmpty: true,
+      });
+      expect(await countPublicTables(dstAtomicCliUrl)).toBe(0);
+
+      // R4-03 (3) Non-atomic mid-import partial failure -> POPULATED, non-reusable, dirty retry rejected, fresh DB succeeds
+      await installFailIndexTrigger(dstPartialUrl);
+      let partialErr: (Error & { errorCode?: string; residualState?: Record<string, unknown> }) | null = null;
+      try {
+        await runCleanRestore({
+          targetDbUrl: dstPartialUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: path.join(r3Dir, 'r403-partial-storage'),
+          resticRepo: r3Repo,
+          resticPassword: r3ResticPw,
+          snapshotId: bkpOut.resticSnapshotId,
+          escrowBundlePath: r3EscrowFull,
+          escrowPassphrase: r3EscrowPw,
+          allowLegacyMissingReleaseMetadata: true,
+          _pgRestoreSingleTransaction: false,
+        });
+      } catch (err) {
+        partialErr = err as Error & { errorCode?: string; residualState?: Record<string, unknown> };
+      } finally {
+        await dropFailIndexTrigger(dstPartialUrl).catch(() => {});
+      }
+      expect(partialErr?.errorCode).toBe('PG_RESTORE_FAILED');
+      expect(partialErr?.message).toContain('TEST_INDEX_CREATION_FAILURE');
+      const partialActualTables = await countPublicTables(dstPartialUrl);
+      expect(partialActualTables).toBeGreaterThanOrEqual(50);
+      expect(partialErr?.residualState).toMatchObject({
+        failurePhase: 'IMPORT_FAILED',
+        atomicImportRequested: false,
+        atomicRollbackVerified: false,
+        dbState: 'POPULATED',
+        dbPopulated: true,
+        dbStateUncertain: false,
+        dbInspectionStatus: 'VERIFIED_POPULATED',
+        observedPublicTableCount: partialActualTables,
+        destinationReusableAsEmpty: false,
+      });
+      // Dirty retry must be rejected
+      await expect(
+        runCleanRestore({
+          targetDbUrl: dstPartialUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: path.join(r3Dir, 'r403-partial-retry-storage'),
+          resticRepo: r3Repo,
+          resticPassword: r3ResticPw,
+          snapshotId: bkpOut.resticSnapshotId,
+          escrowBundlePath: r3EscrowFull,
+          escrowPassphrase: r3EscrowPw,
+          allowLegacyMissingReleaseMetadata: true,
+        })
+      ).rejects.toThrow(/UNSAFE_RESTORE_DESTINATION/);
+      // Fresh empty DB succeeds
+      const freshRes = (await runCleanRestore({
+        targetDbUrl: dstFreshUrl,
+        sourceDbUrl: src52Url,
+        targetStorageRoot: path.join(r3Dir, 'r403-fresh-storage'),
+        resticRepo: r3Repo,
+        resticPassword: r3ResticPw,
+        snapshotId: bkpOut.resticSnapshotId,
+        escrowBundlePath: r3EscrowFull,
+        escrowPassphrase: r3EscrowPw,
+        drillId: `drill-r403-fresh-${suffix}`,
+        allowLegacyMissingReleaseMetadata: true,
+      })) as Record<string, unknown>;
+      expect(freshRes.ok).toBe(true);
+      expect(fs.readFileSync(r3Marker)).toEqual(markerBytesBefore);
+
+      // R4-03 (4) Unavailable post-failure inspection -> UNKNOWN, credential redacted, non-reusable
+      await installFailIndexTrigger(dstUnknownUrl);
+      const closedPort = await new Promise<number>((resolve, reject) => {
+        const srv = http.createServer();
+        srv.once('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+          const addr = srv.address();
+          const p = typeof addr === 'object' && addr ? addr.port : 0;
+          srv.close(() => resolve(p));
+        });
+      });
+      const inspectSecret = 'synth-inspect-secret-99';
+      let unknownErr: (Error & { errorCode?: string; residualState?: Record<string, unknown> }) | null = null;
+      try {
+        await runCleanRestore({
+          targetDbUrl: dstUnknownUrl,
+          sourceDbUrl: src52Url,
+          targetStorageRoot: path.join(r3Dir, 'r403-unknown-storage'),
+          resticRepo: r3Repo,
+          resticPassword: r3ResticPw,
+          snapshotId: bkpOut.resticSnapshotId,
+          escrowBundlePath: r3EscrowFull,
+          escrowPassphrase: r3EscrowPw,
+          allowLegacyMissingReleaseMetadata: true,
+          _inspectDestinationDbUrl: `postgresql://inspectuser:${inspectSecret}@127.0.0.1:${closedPort}/unreachable_db`,
+        });
+      } catch (err) {
+        unknownErr = err as Error & { errorCode?: string; residualState?: Record<string, unknown> };
+      } finally {
+        await dropFailIndexTrigger(dstUnknownUrl).catch(() => {});
+      }
+      expect(unknownErr?.errorCode).toBe('PG_RESTORE_FAILED');
+      expect(unknownErr?.residualState).toMatchObject({
+        failurePhase: 'IMPORT_FAILED',
+        dbState: 'UNKNOWN',
+        dbPopulated: null,
+        dbStateUncertain: true,
+        dbInspectionStatus: 'UNAVAILABLE',
+        destinationReusableAsEmpty: false,
+      });
+      expect(String(unknownErr?.message ?? '')).not.toContain(inspectSecret);
+      expect(String(unknownErr?.stack ?? '')).not.toContain(inspectSecret);
+      expect(JSON.stringify(unknownErr?.residualState ?? {})).not.toContain(inspectSecret);
+
+      console.info(
+        'R4_03_PARTIAL_IMPORT_STATE_PROOF',
+        JSON.stringify({
+          preImportCleanVerified: true,
+          atomicRollbackActualTables: atomicActualTables,
+          atomicRollbackReusable: true,
+          atomicCliResidualVerified: true,
+          nonAtomicPartialActualTables: partialActualTables,
+          nonAtomicPartialReusable: false,
+          dirtyDestinationRejected: true,
+          freshDestinationSucceeded: true,
+          unavailableInspectionState: unknownErr?.residualState?.dbState,
+          unavailableInspectionReusable: false,
+          credentialsRedacted: true,
+          postImportHookResidualVerified: true,
+          markerUnchanged: true,
+        })
+      );
 
       // NEGATIVE 7: certifyRestoredEnvironment on a raw 52-migration DB missing timing table -> MISSING_STAGE_TIMING_TABLE (not 42P01, not ReferenceError!)
       const r52CertImp = runPgTool({
@@ -6041,6 +6538,8 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
           destinationSchemaMigrationCount: resA.destinationSchemaMigrationCount,
           recoveryMode: resA.recoveryMode,
           legacyReleaseMetadataWaived: resA.legacyReleaseMetadataWaived,
+          reconciledInheritedBackupId: resA.reconciledInheritedBackupId,
+          reconciledInheritedGate: resA.reconciledInheritedGate,
           ordinaryCertifyRefused: true,
           missingTimingTableRefused: true,
           postImportHookResidualVerified: true,
@@ -6049,6 +6548,9 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     } finally {
       await src52Prisma?.$disconnect().catch(() => {});
       legacyProducer.cleanup();
+      for (const db of allDbs) {
+        await dropSiblingDb(baseTestDbUrl, db);
+      }
       if (prevRestoreMode === undefined) delete process.env.RESTORE_MODE;
       else process.env.RESTORE_MODE = prevRestoreMode;
       if (prevShellRestoreMode === undefined) delete process.env.LAWOFFICE_SHELL_RESTORE_MODE;

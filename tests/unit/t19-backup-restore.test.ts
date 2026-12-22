@@ -1298,20 +1298,31 @@ describe('T19 Round 2 unit: B identity/restore-mode/compose, C sender, D release
 
     // Retention & unified RESTORE_MODE wiring across maintenance services (no env_file or app secrets copied)
     const prodCompose = fs.readFileSync(path.resolve(process.cwd(), 'ops/docker-compose.prod.yml'), 'utf8');
+    const guardSh = fs.readFileSync(path.resolve(process.cwd(), 'ops/docker/restore-mode-guard.sh'), 'utf8');
     expect(prodCompose).toContain('LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}');
     expect(prodCompose).toContain('LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env');
-    expect(prodCompose).toContain('${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro');
+    expect(prodCompose).toContain(
+      '${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro'
+    );
 
     expect(compose).toContain('LAWOFFICE_SHELL_RESTORE_MODE: ${RESTORE_MODE-__UNSET__}');
     expect(compose).toContain('LAWOFFICE_RESTORE_MODE_FILE: /run/lawoffice/restore-mode.env');
+    expect(compose).toContain('LAWOFFICE_RESTORE_MODE_SECONDARY_FILE: /run/lawoffice/env-restore-mode.env');
     expect(compose).toContain('RETENTION_DRY_RUN: ${RETENTION_DRY_RUN-__UNSET__}');
-    expect(compose).toContain('${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro');
+    expect(compose).toContain(
+      '${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro'
+    );
+    expect(compose).toContain(
+      '${LAWOFFICE_ENV_FILE:-${LAWOFFICE_RESTORE_MODE_HOST_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/env-restore-mode.env:ro'
+    );
+    expect(compose).toContain('./docker/restore-mode-guard.sh:/run/lawoffice/restore-mode-guard.sh:ro');
     expect(compose).not.toMatch(/^\s+env_file:/m);
     expect(compose).not.toContain('BETTER_AUTH_SECRET');
     expect(compose).not.toContain('PARTY_IDENTITY_ENCRYPTION_KEY');
-    expect(compose).toContain('RESTORE_MODE_CONFLICT');
-    expect(compose).toContain('UNREADABLE_RESTORE_MODE_FILE');
-    expect(compose).toContain('CONTRADICTORY_RESTORE_MODE');
+    expect(guardSh).toContain('RESTORE_MODE_CONFLICT');
+    expect(guardSh).toContain('UNREADABLE_RESTORE_MODE_FILE');
+    expect(guardSh).toContain('CONTRADICTORY_RESTORE_MODE');
+    expect(guardSh).toContain('INVALID_RESTORE_MODE');
     expect(compose).toContain('INVALID_RETENTION_DRY_RUN');
     expect(compose).toContain('KEEP_DAILY: ${KEEP_DAILY:-14}');
     expect(compose).toContain('KEEP_WEEKLY: ${KEEP_WEEKLY:-8}');
@@ -1964,7 +1975,7 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
       })
     ).toMatchObject({ effective: true, source: 'shell', shellPresent: true, shellValue: true });
 
-    // Valid formatting variations: CRLF, export, spaces, quotes, no trailing newline, single leading UTF-8 BOM
+    // Valid formatting variations: CRLF, export, spaces, quotes, colon syntax, no trailing newline, single leading UTF-8 BOM
     expect(parseRestoreModeFromEnvFile(writeEnv('bom.env', '\uFEFFRESTORE_MODE=true\n'))).toEqual({
       present: true,
       value: true,
@@ -1977,10 +1988,78 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
       present: true,
       value: false,
     });
+    expect(parseRestoreModeFromEnvFile(writeEnv('colon-true.env', 'RESTORE_MODE: true\n'))).toEqual({
+      present: true,
+      value: true,
+    });
+    expect(parseRestoreModeFromEnvFile(writeEnv('colon-false.env', 'RESTORE_MODE: false\n'))).toEqual({
+      present: true,
+      value: false,
+    });
+    expect(parseRestoreModeFromEnvFile(writeEnv('colon-quoted.env', 'RESTORE_MODE: "YES"\n'))).toEqual({
+      present: true,
+      value: true,
+    });
+    expect(parseRestoreModeFromEnvFile(writeEnv('colon-export.env', 'export RESTORE_MODE: true\n'))).toEqual({
+      present: true,
+      value: true,
+    });
+    expect(parseRestoreModeFromEnvFile(writeEnv('similar-prefix.env', 'RESTORE_MODE_FOO=1\n'))).toEqual({
+      present: false,
+      value: null,
+    });
+
+    // R4-01 pairwise conflict matrix across file, forwarded shell, and direct RESTORE_MODE
+    expect(() =>
+      resolveEffectiveRestoreMode({ envFilePath: fFalse, env: { RESTORE_MODE: 'true' } })
+    ).toThrow(/RESTORE_MODE_CONFLICT/);
+    expect(() =>
+      resolveEffectiveRestoreMode({ envFilePath: fTrue, env: { RESTORE_MODE: 'false' } })
+    ).toThrow(/RESTORE_MODE_CONFLICT/);
+    expect(() =>
+      resolveEffectiveRestoreMode({
+        envFilePath: fAbsent,
+        env: { LAWOFFICE_SHELL_RESTORE_MODE: 'true', RESTORE_MODE: 'false' },
+      })
+    ).toThrow(/RESTORE_MODE_CONFLICT/);
+    expect(() =>
+      resolveEffectiveRestoreMode({
+        envFilePath: fAbsent,
+        env: { RESTORE_MODE: RESTORE_MODE_UNSET_SENTINEL },
+      })
+    ).toThrow(/INVALID_RESTORE_MODE/);
+
+    // R4-01 dual-file LAWOFFICE_RESTORE_MODE_HOST_FILE vs LAWOFFICE_ENV_FILE
+    expect(
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: fTrue, LAWOFFICE_ENV_FILE: fTrue },
+      })
+    ).toMatchObject({ effective: true, source: 'file', fileValue: true });
+    expect(() =>
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: fFalse, LAWOFFICE_ENV_FILE: fTrue },
+      })
+    ).toThrow(/RESTORE_MODE_CONFLICT/);
+    expect(
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: fAbsent, LAWOFFICE_ENV_FILE: fTrue },
+      })
+    ).toMatchObject({ effective: true, source: 'file', fileValue: true });
+    expect(
+      resolveEffectiveRestoreMode({
+        env: { LAWOFFICE_RESTORE_MODE_HOST_FILE: fTrue },
+      })
+    ).toMatchObject({ effective: true, source: 'file', fileValue: true });
 
     // Strict rejections
     for (const [label, body, re] of [
       ['empty.env', 'RESTORE_MODE=\n', /INVALID_RESTORE_MODE/],
+      ['colon-empty.env', 'RESTORE_MODE:\n', /INVALID_RESTORE_MODE/],
+      ['colon-maybe.env', 'RESTORE_MODE: maybe\n', /INVALID_RESTORE_MODE/],
+      ['bare.env', 'RESTORE_MODE\n', /INVALID_RESTORE_MODE/],
+      ['bare-export.env', 'export RESTORE_MODE\n', /INVALID_RESTORE_MODE/],
+      ['space-sep.env', 'RESTORE_MODE true\n', /INVALID_RESTORE_MODE/],
+      ['sentinel.env', 'RESTORE_MODE=__UNSET__\n', /INVALID_RESTORE_MODE/],
       ['quoted-empty.env', 'RESTORE_MODE=""\n', /INVALID_RESTORE_MODE/],
       ['typo.env', 'RESTORE_MODE=maybe\n', /INVALID_RESTORE_MODE/],
       ['inline-comment.env', 'RESTORE_MODE=true # comment\n', /INVALID_RESTORE_MODE/],
@@ -1988,9 +2067,11 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
       ['mismatched-quote.env', "RESTORE_MODE=\"true'\n", /INVALID_RESTORE_MODE/],
       ['trailing-after-quote.env', 'RESTORE_MODE="true" # trailing\n', /INVALID_RESTORE_MODE/],
       ['embedded-cr.env', 'RESTORE_MODE=tr\rue\n', /INVALID_RESTORE_MODE/],
+      ['double-cr.env', 'RESTORE_MODE=true\r\r\n', /INVALID_RESTORE_MODE/],
       ['cr-only-delim.env', 'RESTORE_MODE=true\rFOO=bar\n', /INVALID_RESTORE_MODE/],
       ['dup-same.env', 'RESTORE_MODE=true\nRESTORE_MODE=true\n', /CONTRADICTORY_RESTORE_MODE/],
       ['dup-diff.env', 'RESTORE_MODE=true\nexport RESTORE_MODE=false\n', /CONTRADICTORY_RESTORE_MODE/],
+      ['dup-mixed-sep.env', 'RESTORE_MODE=false\nRESTORE_MODE: true\n', /CONTRADICTORY_RESTORE_MODE/],
     ] as const) {
       expect(() => parseRestoreModeFromEnvFile(writeEnv(label, body)), label).toThrow(re);
     }
@@ -2313,6 +2394,8 @@ describe('T19 Round 3 — R3-01, R3-02, and R3-03 unit regressions', () => {
       [['--allow-legacy-missing-release-metadata='], /INVALID_ALLOW_LEGACY_MISSING_RELEASE_METADATA/],
       [['--allow-legacy-missing-release-metadata=true', '--allow-legacy-missing-release-metadata=false'], /DUPLICATE_RESTORE_FLAG/],
       [['--_afterDbRestoreHook=foo'], /INVALID_RESTORE_CLI_OPTION/],
+      [['--_pgRestoreSingleTransaction=false'], /INVALID_RESTORE_CLI_OPTION/],
+      [['--_inspectDestinationDbUrl=postgres://invalid'], /INVALID_RESTORE_CLI_OPTION/],
       [['positional'], /INVALID_RESTORE_CLI_OPTION/],
       [['--restic-password=secret'], /FORBIDDEN_SECRET_CLI_FLAG/],
     ] as const) {
