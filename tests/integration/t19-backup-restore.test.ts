@@ -3979,11 +3979,18 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
     const normRepo = bRepo.replace(/\\/g, '/');
     const normSec = bSecrets.replace(/\\/g, '/');
     const composeProject = `t19-r2b-${process.pid}-${Date.now()}`;
+    const linuxUserLine =
+      process.platform === 'linux' &&
+      typeof process.getuid === 'function' &&
+      typeof process.getgid === 'function'
+        ? [`    user: "${process.getuid()}:${process.getgid()}"`]
+        : [];
     fs.writeFileSync(
       overridePath,
       [
         'services:',
         '  restic-prune:',
+        ...linuxUserLine,
         '    environment:',
         '      RESTIC_REPOSITORY: /local-repo',
         '    volumes:',
