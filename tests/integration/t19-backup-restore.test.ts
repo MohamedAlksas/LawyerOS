@@ -2527,7 +2527,10 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         incidentAt: incident1.toISOString(),
         hostReadyAt: new Date(Date.now() - 10 * 60_000).toISOString(),
       });
-      const recDone1 = new Date(Date.now());
+      const recDone1 = new Date(Math.max(Date.now(), incident1.getTime() + 1_000));
+      const certHostReady1 = new Date(
+        Math.min(new Date(res1.restoreStartedAt).getTime(), recDone1.getTime() - 10 * 60_000)
+      );
       const f04Rel = getTestReleaseIdentity();
       const validProof = {
         preBackupSessionRejected: { status: 401 },
@@ -2560,7 +2563,7 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
         observedVerification: validProof,
         snapshotConsistentAt: res1.snapshotConsistentAt,
         incidentAt: incident1.toISOString(),
-        hostReadyAt: new Date(recDone1.getTime() - 10 * 60_000).toISOString(),
+        hostReadyAt: certHostReady1.toISOString(),
         restoreStartedAt: res1.restoreStartedAt,
         recoveryCompletedAt: recDone1.toISOString(),
       });
