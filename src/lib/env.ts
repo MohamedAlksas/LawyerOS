@@ -528,6 +528,9 @@ const baseEnvSchema = z.object({
       });
     }
   }
+  // Direct validateEnv() accepts only "true"|"false"|"1"|"0" for RESTORE_MODE/REMINDER_DISPATCH_DISABLED
+  // (preserving T10/audit contracts). Inside containers, ops/docker/entrypoint.sh accepts and normalizes
+  // "true"|"1"|"yes" and "false"|"0"|"no"|"off" to canonical "true"|"false" before node executes.
   for (const flagKey of ['RESTORE_MODE', 'REMINDER_DISPATCH_DISABLED'] as const) {
     const raw = env[flagKey];
     if (raw !== undefined && raw.trim().length > 0) {

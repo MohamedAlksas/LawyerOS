@@ -68,8 +68,14 @@ resolve_restore_mode() {
       echo "UNREADABLE_RESTORE_MODE_FILE: env file must be a readable regular non-symlink file" >&2
       exit 1
     fi
+    rm_bom="$(printf '\357\273\277')"
+    rm_line_no=0
     rm_count=0
     while IFS= read -r rm_line || [ -n "${rm_line}" ]; do
+      rm_line_no=$((rm_line_no + 1))
+      if [ "${rm_line_no}" -eq 1 ]; then
+        rm_line="${rm_line#"${rm_bom}"}"
+      fi
       rm_line="${rm_line%"${rm_cr}"}"
       rm_start="$(printf '%s' "${rm_line}" | sed 's/^[[:blank:]]*//')"
       case "${rm_start}" in

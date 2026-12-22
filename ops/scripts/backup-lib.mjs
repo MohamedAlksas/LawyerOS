@@ -104,17 +104,23 @@ export function parseRestoreModeFromEnvFile(filePath) {
     throw new Error(`UNREADABLE_RESTORE_MODE_FILE: cannot read ${resolved}`);
   }
 
-  const lines = content.split('\n');
+  if (content.startsWith('\uFEFF')) {
+    content = content.slice(1);
+  }
+  const normalizedLf = content.replace(/\r\n/g, '\n');
+  if (normalizedLf.includes('\r')) {
+    throw new Error('INVALID_RESTORE_MODE: multiline or CR value is not permitted');
+  }
+  const lines = normalizedLf.split('\n');
   let count = 0;
   let parsedValue = null;
 
-  for (const rawLine of lines) {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+  for (const line of lines) {
     const trimmedStart = line.replace(/^[ \t]+/, '');
     if (trimmedStart.length === 0 || trimmedStart.startsWith('#')) {
       continue;
     }
-    const match = trimmedStart.match(/^(?:export[ \t]+)?RESTORE_MODE[ \t]*=(.*)$/);
+    const match = trimmedStart.match(/^(?:export[ \t]+)?RESTORE_MODE[ \t]*=([\s\S]*)$/);
     if (!match) {
       continue;
     }
@@ -189,15 +195,8 @@ export function resolveEffectiveRestoreMode({ env = process.env, envFilePath } =
       ? parseRestoreModeFromEnvFile(targetFile)
       : { present: false, value: null };
 
-  const hasShellSentinel = Object.hasOwn(env, 'LAWOFFICE_SHELL_RESTORE_MODE');
-  const shellPresent = hasShellSentinel ? hasForwardedShell : hasDirectShell;
-  const shellValue = hasShellSentinel
-    ? hasForwardedShell
-      ? forwardedVal
-      : null
-    : hasDirectShell
-      ? directVal
-      : null;
+  const shellPresent = hasForwardedShell || hasDirectShell;
+  const shellValue = hasForwardedShell ? forwardedVal : hasDirectShell ? directVal : null;
 
   // Also reject direct RESTORE_MODE disagreeing with file when no forwarded shell var was set.
   if (fileResult.present && hasDirectShell && directVal !== fileResult.value) {
