@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -6,16 +7,16 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import {
+  areDbUrlsSameTarget,
   assertBundleRootEntries,
-  assertNoSecretCliFlags,
   assertSafeRestoreDestination,
   computeRecoveryTimings,
-  isRestoreModeExplicitlyEnabled,
-  parseCliFlags,
+  parseStrictBooleanValue,
   parseStrictIsoTimestamp,
   readSecretEnvOrFile,
   REQUIRED_MANIFEST_TABLES,
   resolveContainedFile,
+  resolveEffectiveRestoreMode,
   runPgTool,
   runRestic,
   sanitizeErrorCode,
@@ -25,10 +26,296 @@ import {
   verifyManifestFilesOnDisk,
 } from './backup-lib.mjs';
 import { decryptKeyEscrowBundle, readEscrowBundleFile } from './key-escrow.mjs';
+import {
+  REVIEWED_FORWARD_SAFE_MIGRATIONS,
+  verifyAdditiveForwardSafeSql,
+} from './release-baseline.mjs';
 
 const { Client } = pg;
 const ACTIVE_BACKUP_STATUSES = ['RUNNING', 'DRAINING', 'SNAPSHOTTING', 'PINNED', 'UPLOADING', 'VERIFYING'];
 const NON_NEGATIVE_INT_STRING_RE = /^(?:0|[1-9][0-9]*)$/;
+const LEGACY_52_MIGRATION_COUNT = 52;
+const LEGACY_52_LATEST_MIGRATION = '20261221010000_t19_restore_drill_evidence';
+const STAGE_METRICS_MIGRATION_NAME = '20261222000000_t19_restore_stage_metrics';
+const EXPECTED_UPGRADED_MIGRATION_COUNT = 53;
+const REPO_ROOT = path.resolve(import.meta.dirname, '../..');
+const FORBIDDEN_RESTORE_SECRET_FLAGS = new Set([
+  'target-database-url',
+  'source-database-url',
+  'restic-password',
+  'escrow-passphrase',
+]);
+const ALLOWED_RESTORE_BOOLEAN_FLAGS = new Map([
+  ['allow-legacy-missing-release-metadata', 'ALLOW_LEGACY_MISSING_RELEASE_METADATA'],
+]);
+const ALLOWED_RESTORE_VALUE_FLAGS = new Set([
+  'target-storage-root',
+  'source-storage-root',
+  'restic-repo',
+  'snapshot-id',
+  'bundle-dir',
+  'escrow-bundle',
+  'drill-id',
+  'incident-at',
+  'host-ready-at',
+]);
+
+export function parseRestoreCliArgs(argv) {
+  if (!Array.isArray(argv)) {
+    throw new Error('INVALID_RESTORE_CLI_OPTION: argv must be an array');
+  }
+  const seenFlags = new Set();
+  const values = {};
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (typeof token !== 'string') {
+      throw new Error('INVALID_RESTORE_CLI_OPTION: non-string argument');
+    }
+    if (!token.startsWith('--')) {
+      throw new Error(`INVALID_RESTORE_CLI_OPTION: unexpected argument "${token.slice(0, 64)}"`);
+    }
+    if (token === '--' || token.startsWith('--=')) {
+      throw new Error(`INVALID_RESTORE_CLI_OPTION: malformed option "${token.slice(0, 64)}"`);
+    }
+
+    const eq = token.indexOf('=');
+    const hasInlineValue = eq > 0;
+    const name = hasInlineValue ? token.slice(2, eq) : token.slice(2);
+    if (!name) {
+      throw new Error(`INVALID_RESTORE_CLI_OPTION: malformed option "${token.slice(0, 64)}"`);
+    }
+
+    if (FORBIDDEN_RESTORE_SECRET_FLAGS.has(name)) {
+      throw new Error(
+        `FORBIDDEN_SECRET_CLI_FLAG: --${name} is forbidden on argv; pass secrets via environment variables or *_FILE secret paths`
+      );
+    }
+
+    if (seenFlags.has(name)) {
+      throw new Error(`DUPLICATE_RESTORE_FLAG: --${name} was supplied more than once`);
+    }
+
+    if (ALLOWED_RESTORE_BOOLEAN_FLAGS.has(name)) {
+      const label = ALLOWED_RESTORE_BOOLEAN_FLAGS.get(name);
+      seenFlags.add(name);
+      if (hasInlineValue) {
+        values[name] = parseStrictBooleanValue(token.slice(eq + 1), label);
+      } else if (i + 1 < argv.length && !String(argv[i + 1]).startsWith('--')) {
+        values[name] = parseStrictBooleanValue(argv[i + 1], label);
+        i += 1;
+      } else {
+        values[name] = true;
+      }
+      continue;
+    }
+
+    if (ALLOWED_RESTORE_VALUE_FLAGS.has(name)) {
+      seenFlags.add(name);
+      let rawVal;
+      if (hasInlineValue) {
+        rawVal = token.slice(eq + 1);
+      } else if (i + 1 < argv.length && !String(argv[i + 1]).startsWith('--')) {
+        rawVal = argv[i + 1];
+        i += 1;
+      } else {
+        throw new Error(`INVALID_RESTORE_CLI_OPTION: --${name} requires a value`);
+      }
+      if (typeof rawVal !== 'string' || rawVal.includes('\r') || rawVal.includes('\n')) {
+        throw new Error(`INVALID_RESTORE_CLI_OPTION: --${name} value cannot be multiline`);
+      }
+      const trimmedVal = rawVal.trim();
+      if (trimmedVal.length === 0) {
+        throw new Error(`INVALID_RESTORE_CLI_OPTION: --${name} requires a non-empty value`);
+      }
+      values[name] = trimmedVal;
+      continue;
+    }
+
+    throw new Error(`INVALID_RESTORE_CLI_OPTION: unknown option "--${name.slice(0, 64)}"`);
+  }
+
+  return {
+    targetStorageRoot: values['target-storage-root'],
+    sourceStorageRoot: values['source-storage-root'],
+    resticRepo: values['restic-repo'],
+    snapshotId: values['snapshot-id'],
+    bundleDir: values['bundle-dir'],
+    escrowBundlePath: values['escrow-bundle'],
+    drillId: values['drill-id'],
+    incidentAt: values['incident-at'],
+    hostReadyAt: values['host-ready-at'],
+    allowLegacyMissingReleaseMetadata: values['allow-legacy-missing-release-metadata'] === true,
+  };
+}
+
+function readRepoMigrationNames(migrationsDir) {
+  const entries = fs.readdirSync(migrationsDir, { withFileTypes: true });
+  const names = [];
+  for (const entry of entries) {
+    const entryPath = path.join(migrationsDir, entry.name);
+    const stat = fs.lstatSync(entryPath);
+    if (stat.isSymbolicLink()) {
+      throw new Error(`UNSUPPORTED_LEGACY_SCHEMA_HISTORY: symlink rejected in prisma/migrations (${entry.name})`);
+    }
+    if (!stat.isDirectory()) continue;
+    const sqlPath = path.join(entryPath, 'migration.sql');
+    if (!fs.existsSync(sqlPath)) continue;
+    const sqlStat = fs.lstatSync(sqlPath);
+    if (sqlStat.isSymbolicLink() || !sqlStat.isFile()) {
+      throw new Error(
+        `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: migration.sql must be a regular non-symlink file (${entry.name})`
+      );
+    }
+    names.push(entry.name);
+  }
+  names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return names;
+}
+
+function verifyLegacy52UpgradePlan({
+  allowLegacyMissingReleaseMetadata,
+  appliedMigrationNames,
+  recTbl,
+  evTbl,
+  migrationsDir = path.join(REPO_ROOT, 'prisma', 'migrations'),
+}) {
+  if (allowLegacyMissingReleaseMetadata !== true) {
+    throw new Error(
+      'UNSUPPORTED_LEGACY_SCHEMA_HISTORY: explicit allowLegacyMissingReleaseMetadata=true is required for 52-migration archival upgrade'
+    );
+  }
+  const actualLatestMig =
+    appliedMigrationNames.length > 0 ? appliedMigrationNames[appliedMigrationNames.length - 1] : null;
+  if (
+    appliedMigrationNames.length !== LEGACY_52_MIGRATION_COUNT ||
+    actualLatestMig !== LEGACY_52_LATEST_MIGRATION
+  ) {
+    throw new Error(
+      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: expected ${LEGACY_52_MIGRATION_COUNT} migrations ending at ${LEGACY_52_LATEST_MIGRATION}, got count=${appliedMigrationNames.length} latest=${actualLatestMig}`
+    );
+  }
+  if (!recTbl || !evTbl) {
+    throw new Error(
+      'UNSUPPORTED_LEGACY_SCHEMA_HISTORY: legacy dump is missing required restore_verification_record or restore_drill_evidence table'
+    );
+  }
+  if (!fs.existsSync(migrationsDir) || fs.lstatSync(migrationsDir).isSymbolicLink()) {
+    throw new Error('UNSUPPORTED_LEGACY_SCHEMA_HISTORY: prisma/migrations directory is missing or unsafe');
+  }
+  const repoMigrations = readRepoMigrationNames(migrationsDir);
+  if (repoMigrations.length !== EXPECTED_UPGRADED_MIGRATION_COUNT) {
+    throw new Error(
+      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: expected ${EXPECTED_UPGRADED_MIGRATION_COUNT} repository migrations, found ${repoMigrations.length}`
+    );
+  }
+  for (let i = 0; i < LEGACY_52_MIGRATION_COUNT; i += 1) {
+    if (repoMigrations[i] !== appliedMigrationNames[i]) {
+      throw new Error(
+        `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: migration history mismatch at index ${i} (db=${appliedMigrationNames[i]}, repo=${repoMigrations[i]})`
+      );
+    }
+  }
+  const pendingMigration = repoMigrations[LEGACY_52_MIGRATION_COUNT];
+  if (pendingMigration !== STAGE_METRICS_MIGRATION_NAME) {
+    throw new Error(
+      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: unexpected pending migration "${pendingMigration}" (expected "${STAGE_METRICS_MIGRATION_NAME}")`
+    );
+  }
+  const pin = REVIEWED_FORWARD_SAFE_MIGRATIONS[STAGE_METRICS_MIGRATION_NAME];
+  if (!pin) {
+    throw new Error(
+      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: missing reviewed pin for "${STAGE_METRICS_MIGRATION_NAME}"`
+    );
+  }
+  const pendingSqlPath = path.join(migrationsDir, STAGE_METRICS_MIGRATION_NAME, 'migration.sql');
+  const pendingSqlBytes = fs.readFileSync(pendingSqlPath);
+  const actualSha256 = crypto.createHash('sha256').update(pendingSqlBytes).digest('hex');
+  if (actualSha256 !== pin.sha256) {
+    throw new Error(
+      `UNSUPPORTED_LEGACY_SCHEMA_HISTORY: "${STAGE_METRICS_MIGRATION_NAME}" SHA-256 mismatch (expected ${pin.sha256}, got ${actualSha256})`
+    );
+  }
+  verifyAdditiveForwardSafeSql(pendingSqlBytes.toString('utf8'), pin);
+  return {
+    pendingMigrationName: STAGE_METRICS_MIGRATION_NAME,
+    pendingMigrationSha256: actualSha256,
+  };
+}
+
+function buildPrismaMigrateChildEnv(targetDbUrl) {
+  const allowKeys = [
+    'PATH',
+    'HOME',
+    'TMPDIR',
+    'TEMP',
+    'TMP',
+    'LANG',
+    'LC_ALL',
+    'TZ',
+    'SystemRoot',
+    'WINDIR',
+    'LOCALAPPDATA',
+    'APPDATA',
+    'USERPROFILE',
+    'PATHEXT',
+    'ComSpec',
+    'LD_LIBRARY_PATH',
+    'NODE_EXTRA_CA_CERTS',
+    'SSL_CERT_FILE',
+    'SSL_CERT_DIR',
+  ];
+  const childEnv = { DATABASE_URL: targetDbUrl };
+  for (const key of allowKeys) {
+    if (process.env[key] !== undefined) {
+      childEnv[key] = process.env[key];
+    }
+  }
+  return childEnv;
+}
+
+function runBoundedDestinationMigration(targetDbUrl, sourceDbUrl) {
+  if (sourceDbUrl && areDbUrlsSameTarget(targetDbUrl, sourceDbUrl)) {
+    throw new Error('UNSAFE_RESTORE_DESTINATION: refusing to run migration against source database URL');
+  }
+  const prismaCliPath = path.join(REPO_ROOT, 'node_modules', 'prisma', 'build', 'index.js');
+  if (!fs.existsSync(prismaCliPath)) {
+    throw new Error('LEGACY_UPGRADE_FAILED: Prisma CLI not found at node_modules/prisma/build/index.js');
+  }
+  const res = spawnSync(process.execPath, [prismaCliPath, 'migrate', 'deploy'], {
+    cwd: REPO_ROOT,
+    env: buildPrismaMigrateChildEnv(targetDbUrl),
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 120_000,
+  });
+  if (res.error) {
+    throw new Error(`LEGACY_UPGRADE_FAILED: prisma migrate deploy failed to spawn (${res.error.message})`);
+  }
+  if (res.status !== 0) {
+    const detail = String(res.stderr || res.stdout || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+    throw new Error(`LEGACY_UPGRADE_FAILED: prisma migrate deploy exited ${res.status} (${detail})`);
+  }
+}
+
+async function queryMigrationState(client) {
+  const migRes = await client.query(
+    `SELECT "migration_name"
+     FROM "_prisma_migrations"
+     WHERE "finished_at" IS NOT NULL AND "rolled_back_at" IS NULL
+     ORDER BY "migration_name" ASC`
+  );
+  const incompleteRes = await client.query(
+    `SELECT COUNT(*)::bigint AS cnt
+     FROM "_prisma_migrations"
+     WHERE "finished_at" IS NULL AND "rolled_back_at" IS NULL`
+  );
+  const incompleteCount = Number(incompleteRes.rows[0]?.cnt ?? 0);
+  const appliedMigrationNames = migRes.rows.map((r) => r.migration_name);
+  const latestMigrationName =
+    appliedMigrationNames.length > 0 ? appliedMigrationNames[appliedMigrationNames.length - 1] : null;
+  return { appliedMigrationNames, latestMigrationName, incompleteCount };
+}
 
 function validateObservedReleaseIdentity(observed, stageTimingRow, allowLegacyReleaseCertification) {
   if (stageTimingRow?.legacy_release_metadata_waived === true) {
@@ -230,7 +517,7 @@ function validateObservedVerificationProof(observed, expectedIdentityCount, expe
 }
 
 export async function runCleanRestore(opts) {
-  if (!isRestoreModeExplicitlyEnabled(process.env.RESTORE_MODE)) {
+  if (!resolveEffectiveRestoreMode().effective) {
     throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be explicitly set before running restore');
   }
   const targetDbUrl = opts.targetDbUrl;
@@ -424,6 +711,11 @@ export async function runCleanRestore(opts) {
       allowLegacyMissingReleaseMetadata: opts.allowLegacyMissingReleaseMetadata === true,
     });
 
+    // Optional internal test seam (never exposed via CLI flags) for deterministic post-import failure tests
+    if (typeof opts._afterDbRestoreHook === 'function') {
+      await opts._afterDbRestoreHook({ targetDbUrl, targetReadyRoot, drillId });
+    }
+
     // 5. Post-restore integrity checks BEFORE reconciliation or certification
     const client = new Client({ connectionString: targetDbUrl });
     await client.connect();
@@ -434,15 +726,23 @@ export async function runCleanRestore(opts) {
     let remindersPendingCount = 0;
     let reconciledInheritedBackupId = null;
     let reconciledInheritedGate = false;
+    let originalSchemaMigrationCount = 0;
+    let originalLatestMigrationName = null;
+    let destinationSchemaMigrationCount = 0;
+    let destinationLatestMigrationName = null;
+    let destinationSchemaUpgraded = false;
+    const destinationAppliedMigrations = [];
+    let needsLegacyTimingUpgrade = false;
     try {
-      // 5a. Verify restored schema migration count and latest migration name match manifest
-      const migRes = await client.query(
-        `SELECT "migration_name" FROM "_prisma_migrations" WHERE "finished_at" IS NOT NULL ORDER BY "migration_name" ASC`
-      );
-      const appliedMigrationNames = migRes.rows.map((r) => r.migration_name);
-      const actualLatestMig = appliedMigrationNames.length > 0
-        ? appliedMigrationNames[appliedMigrationNames.length - 1]
-        : null;
+      // 5a. Verify restored schema migration provenance & unfinished-migration absence BEFORE any destination DDL
+      const initialMigs = await queryMigrationState(client);
+      if (initialMigs.incompleteCount > 0) {
+        throw new Error(
+          `RESTORE_FAILED_MIGRATIONS_PRESENT: restored database has ${initialMigs.incompleteCount} unfinished/failed Prisma migration(s)`
+        );
+      }
+      const appliedMigrationNames = initialMigs.appliedMigrationNames;
+      const actualLatestMig = initialMigs.latestMigrationName;
       if (
         appliedMigrationNames.length !== manifest.schemaMigrationCount ||
         actualLatestMig !== manifest.latestMigrationName
@@ -450,6 +750,34 @@ export async function runCleanRestore(opts) {
         throw new Error(
           `RESTORE_MIGRATION_MISMATCH: expected count=${manifest.schemaMigrationCount} latest=${manifest.latestMigrationName}, got count=${appliedMigrationNames.length} latest=${actualLatestMig}`
         );
+      }
+      originalSchemaMigrationCount = appliedMigrationNames.length;
+      originalLatestMigrationName = actualLatestMig;
+      destinationSchemaMigrationCount = originalSchemaMigrationCount;
+      destinationLatestMigrationName = originalLatestMigrationName;
+
+      const tblExistRes = await client.query(
+        `SELECT
+           to_regclass('public.restore_verification_record') AS rec_tbl,
+           to_regclass('public.restore_drill_evidence') AS ev_tbl,
+           to_regclass('public.restore_drill_stage_timing') AS timing_tbl`
+      );
+      const { rec_tbl: recTbl, ev_tbl: evTbl, timing_tbl: timingTbl } = tblExistRes.rows[0] ?? {};
+      if (!legacyReleaseMetadataWaived) {
+        if (!timingTbl) {
+          throw new Error(
+            'RESTORE_SCHEMA_TABLE_MISSING: purported modern snapshot is missing restore_drill_stage_timing'
+          );
+        }
+      } else if (!timingTbl) {
+        // Validate recognized 52-migration upgrade plan now, but DO NOT migrate until Steps 5b-5g pass on the untouched dump
+        verifyLegacy52UpgradePlan({
+          allowLegacyMissingReleaseMetadata: opts.allowLegacyMissingReleaseMetadata === true,
+          appliedMigrationNames,
+          recTbl,
+          evTbl,
+        });
+        needsLegacyTimingUpgrade = true;
       }
 
       // 5b. Check ALL required tables AND every tableCounts entry match manifest
@@ -667,6 +995,30 @@ export async function runCleanRestore(opts) {
       await client.query(`DELETE FROM "verification"`);
       await client.query(`UPDATE "user" SET "credentialVersion" = "credentialVersion" + 1`);
 
+      // 5h. Only AFTER all original 52-migration validations pass, run bounded destination-only forward-safe upgrade
+      if (needsLegacyTimingUpgrade) {
+        runBoundedDestinationMigration(targetDbUrl, opts.sourceDbUrl);
+        const postUpgradeMigs = await queryMigrationState(client);
+        const postTblRes = await client.query(
+          `SELECT to_regclass('public.restore_drill_stage_timing') AS timing_tbl`
+        );
+        const postTimingTbl = postTblRes.rows[0]?.timing_tbl ?? null;
+        if (
+          postUpgradeMigs.incompleteCount > 0 ||
+          postUpgradeMigs.appliedMigrationNames.length !== EXPECTED_UPGRADED_MIGRATION_COUNT ||
+          postUpgradeMigs.latestMigrationName !== STAGE_METRICS_MIGRATION_NAME ||
+          !postTimingTbl
+        ) {
+          throw new Error(
+            `LEGACY_UPGRADE_FAILED: post-upgrade verification failed (count=${postUpgradeMigs.appliedMigrationNames.length}, latest=${postUpgradeMigs.latestMigrationName}, incomplete=${postUpgradeMigs.incompleteCount}, timingTable=${Boolean(postTimingTbl)})`
+          );
+        }
+        destinationSchemaMigrationCount = postUpgradeMigs.appliedMigrationNames.length;
+        destinationLatestMigrationName = postUpgradeMigs.latestMigrationName;
+        destinationSchemaUpgraded = true;
+        destinationAppliedMigrations.push(STAGE_METRICS_MIGRATION_NAME);
+      }
+
       // 6. Stage 1 record ONLY: status remains 'STARTED' until certifyRestoredEnvironment verifies observed runtime proof!
       const stage1CompletedAt = new Date();
       const scriptDurationMs = Math.max(0, stage1CompletedAt.getTime() - restoreStartedAt.getTime());
@@ -755,6 +1107,7 @@ export async function runCleanRestore(opts) {
       return {
         ok: true,
         status: 'STARTED',
+        recoveryMode: legacyReleaseMetadataWaived ? 'ARCHIVAL_LEGACY_INSPECTION' : 'STANDARD_RECOVERY',
         drillId,
         backupId: manifest.backupId,
         resticSnapshotId: opts.snapshotId ?? null,
@@ -765,6 +1118,12 @@ export async function runCleanRestore(opts) {
         stage1CompletedAt: stage1CompletedAt.toISOString(),
         scriptDurationMs,
         scriptDurationSeconds,
+        originalSchemaMigrationCount,
+        originalLatestMigrationName,
+        destinationSchemaMigrationCount,
+        destinationLatestMigrationName,
+        destinationSchemaUpgraded,
+        destinationAppliedMigrations,
         appReleaseVersion: manifest.appReleaseVersion ?? null,
         gitRevision: manifest.gitRevision ?? null,
         nextBuildId: manifest.nextBuildId ?? null,
@@ -835,7 +1194,18 @@ export async function runCleanRestore(opts) {
         await failClient.end().catch(() => {});
       }
     }
-    throw Object.assign(err instanceof Error ? err : new Error(String(err)), { errorCode });
+    const residualState = {
+      dbPopulated: dbRestored,
+      filesCleanedUp: copiedIntoTarget,
+      destinationReusableAsEmpty: !dbRestored,
+      recoveryAction: dbRestored
+        ? 'Provision a new clean empty database and empty storage directory before retrying restore; do not reuse a populated destination.'
+        : 'Destination remains clean; fix the reported error and retry restore.',
+    };
+    const baseMessage = err instanceof Error ? err.message : String(err);
+    const enhancedError = new Error(`${baseMessage} | ${residualState.recoveryAction}`);
+    if (err instanceof Error && err.stack) enhancedError.stack = err.stack;
+    throw Object.assign(enhancedError, { errorCode, residualState });
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }
@@ -852,7 +1222,7 @@ export async function certifyRestoredEnvironment({
   recoveryCompletedAt,
   allowLegacyReleaseCertification = false,
 }) {
-  if (!isRestoreModeExplicitlyEnabled(process.env.RESTORE_MODE)) {
+  if (!resolveEffectiveRestoreMode().effective) {
     throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be enabled during restore certification');
   }
   if (!drillId || typeof drillId !== 'string' || !drillId.trim()) {
@@ -876,6 +1246,15 @@ export async function certifyRestoredEnvironment({
     row = recRes.rows[0];
     if (row.status !== 'STARTED') {
       throw new Error(`RESTORE_DRILL_INVALID_STATE: expected STARTED, got ${row.status}`);
+    }
+
+    const timingTblRes = await client.query(
+      `SELECT to_regclass('public.restore_drill_stage_timing') AS timing_tbl`
+    );
+    if (!timingTblRes.rows[0]?.timing_tbl) {
+      throw new Error(
+        'MISSING_STAGE_TIMING_TABLE: restore_drill_stage_timing table is missing; cannot certify without stage timing schema'
+      );
     }
 
     const stageTimingRes = await client.query(
@@ -1108,34 +1487,51 @@ export async function certifyRestoredEnvironment({
         )
         .catch(() => {});
     }
-    throw Object.assign(err instanceof Error ? err : new Error(String(err)), { errorCode });
+    const residualState = {
+      dbPopulated: dbRestored,
+      filesCleanedUp: copiedIntoTarget,
+      destinationReusableAsEmpty: !dbRestored,
+      recoveryAction: dbRestored
+        ? 'Provision a new clean empty database and empty storage directory before retrying restore; do not reuse a populated destination.'
+        : 'Destination remains clean; fix the reported error and retry restore.',
+    };
+    const baseMessage = err instanceof Error ? err.message : String(err);
+    const enhancedError = new Error(`${baseMessage} | ${residualState.recoveryAction}`);
+    if (err instanceof Error && err.stack) enhancedError.stack = err.stack;
+    throw Object.assign(enhancedError, { errorCode, residualState });
   } finally {
     await client.end().catch(() => {});
   }
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
-  const flags = parseCliFlags(process.argv.slice(2));
-  assertNoSecretCliFlags(flags, ['target-database-url', 'source-database-url', 'restic-password', 'escrow-passphrase']);
-  runCleanRestore({
-    targetDbUrl: readSecretEnvOrFile('RESTORE_DATABASE_URL', 'RESTORE_DATABASE_URL_FILE'),
-    sourceDbUrl: readSecretEnvOrFile('SOURCE_DATABASE_URL', 'SOURCE_DATABASE_URL_FILE'),
-    targetStorageRoot: flags['target-storage-root'] ?? process.env.RESTORE_STORAGE_ROOT,
-    sourceStorageRoot: flags['source-storage-root'] ?? process.env.SOURCE_STORAGE_ROOT,
-    resticRepo: flags['restic-repo'] ?? process.env.RESTIC_REPOSITORY,
-    resticPassword: readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
-    snapshotId: flags['snapshot-id'] ?? process.env.RESTIC_SNAPSHOT_ID,
-    bundleDir: flags['bundle-dir'],
-    escrowBundlePath: flags['escrow-bundle'] ?? process.env.KEY_ESCROW_BUNDLE_PATH,
-    escrowPassphrase: readSecretEnvOrFile('KEY_ESCROW_PASSPHRASE', 'KEY_ESCROW_PASSPHRASE_FILE'),
-    drillId: flags['drill-id'],
-    incidentAt: flags['incident-at'],
-    hostReadyAt: flags['host-ready-at'],
-    allowLegacyMissingReleaseMetadata: flags['allow-legacy-missing-release-metadata'] === true,
-  })
-    .then((res) => process.stdout.write(JSON.stringify(res, null, 2) + '\n'))
-    .catch((err) => {
-      process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
-      process.exitCode = 1;
+  (async () => {
+    const parsed = parseRestoreCliArgs(process.argv.slice(2));
+    if (!resolveEffectiveRestoreMode().effective) {
+      throw new Error('RESTORE_MODE_REQUIRED: RESTORE_MODE=true must be explicitly set before running restore');
+    }
+    const res = await runCleanRestore({
+      targetDbUrl: readSecretEnvOrFile('RESTORE_DATABASE_URL', 'RESTORE_DATABASE_URL_FILE'),
+      sourceDbUrl: readSecretEnvOrFile('SOURCE_DATABASE_URL', 'SOURCE_DATABASE_URL_FILE'),
+      targetStorageRoot: parsed.targetStorageRoot ?? process.env.RESTORE_STORAGE_ROOT,
+      sourceStorageRoot: parsed.sourceStorageRoot ?? process.env.SOURCE_STORAGE_ROOT,
+      resticRepo: parsed.resticRepo ?? process.env.RESTIC_REPOSITORY,
+      resticPassword: readSecretEnvOrFile('RESTIC_PASSWORD', 'RESTIC_PASSWORD_FILE'),
+      snapshotId: parsed.snapshotId ?? process.env.RESTIC_SNAPSHOT_ID,
+      bundleDir: parsed.bundleDir,
+      escrowBundlePath: parsed.escrowBundlePath ?? process.env.KEY_ESCROW_BUNDLE_PATH,
+      escrowPassphrase: readSecretEnvOrFile('KEY_ESCROW_PASSPHRASE', 'KEY_ESCROW_PASSPHRASE_FILE'),
+      drillId: parsed.drillId,
+      incidentAt: parsed.incidentAt,
+      hostReadyAt: parsed.hostReadyAt,
+      allowLegacyMissingReleaseMetadata: parsed.allowLegacyMissingReleaseMetadata,
     });
+    process.stdout.write(JSON.stringify(res, null, 2) + '\n');
+  })().catch((err) => {
+    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    if (err && typeof err === 'object' && err.residualState) {
+      process.stderr.write(`RESTORE_RESIDUAL_STATE: ${JSON.stringify(err.residualState)}\n`);
+    }
+    process.exitCode = 1;
+  });
 }
