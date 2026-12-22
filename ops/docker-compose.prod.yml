@@ -166,7 +166,7 @@ services:
     volumes:
       - lawoffice_storage:/var/lib/lawoffice/storage
       - lawoffice_ops:/var/lib/lawoffice/ops:ro
-      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -218,7 +218,7 @@ services:
     volumes:
       - lawoffice_storage:/var/lib/lawoffice/storage
       - lawoffice_ops:/var/lib/lawoffice/ops:ro
-      - ${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}:/run/lawoffice/restore-mode.env:ro
+      - ${LAWOFFICE_RESTORE_MODE_HOST_FILE:-${LAWOFFICE_ENV_FILE:-/etc/lawoffice/prod.env}}:/run/lawoffice/restore-mode.env:ro
     depends_on:
       postgres:
         condition: service_healthy

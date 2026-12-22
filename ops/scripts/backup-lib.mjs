@@ -120,9 +120,13 @@ export function parseRestoreModeFromEnvFile(filePath) {
     if (trimmedStart.length === 0 || trimmedStart.startsWith('#')) {
       continue;
     }
-    const match = trimmedStart.match(/^(?:export[ \t]+)?RESTORE_MODE[ \t]*=([\s\S]*)$/);
-    if (!match) {
+    const body = trimmedStart.replace(/^export[ \t]+/, '');
+    if (!/^RESTORE_MODE(?:$|[^A-Za-z0-9_])/.test(body)) {
       continue;
+    }
+    const match = body.match(/^RESTORE_MODE[ \t]*[:=]([\s\S]*)$/);
+    if (!match) {
+      throw new Error('INVALID_RESTORE_MODE: malformed RESTORE_MODE declaration in env file');
     }
     count += 1;
     if (count > 1) {
@@ -168,47 +172,65 @@ export function resolveEffectiveRestoreMode({ env = process.env, envFilePath } =
     ? parseStrictBooleanValue(env.LAWOFFICE_SHELL_RESTORE_MODE, 'RESTORE_MODE')
     : null;
 
-  if (hasDirectShell && hasForwardedShell && directVal !== forwardedVal) {
-    throw new Error(
-      `RESTORE_MODE_CONFLICT: RESTORE_MODE (${directVal}) disagrees with LAWOFFICE_SHELL_RESTORE_MODE (${forwardedVal})`
-    );
-  }
-
-  let targetFile;
+  let fileResult = { present: false, value: null };
   if (envFilePath !== undefined) {
-    targetFile = envFilePath;
+    fileResult = parseRestoreModeFromEnvFile(envFilePath);
   } else if (
     Object.hasOwn(env, 'LAWOFFICE_RESTORE_MODE_FILE') &&
     env.LAWOFFICE_RESTORE_MODE_FILE !== undefined
   ) {
-    targetFile = env.LAWOFFICE_RESTORE_MODE_FILE;
-  } else if (
-    Object.hasOwn(env, 'LAWOFFICE_ENV_FILE') &&
-    env.LAWOFFICE_ENV_FILE !== undefined &&
-    env.LAWOFFICE_ENV_FILE !== ''
-  ) {
-    targetFile = env.LAWOFFICE_ENV_FILE;
+    fileResult = parseRestoreModeFromEnvFile(env.LAWOFFICE_RESTORE_MODE_FILE);
+  } else {
+    const hasHostModeFile =
+      Object.hasOwn(env, 'LAWOFFICE_RESTORE_MODE_HOST_FILE') &&
+      env.LAWOFFICE_RESTORE_MODE_HOST_FILE !== undefined &&
+      String(env.LAWOFFICE_RESTORE_MODE_HOST_FILE).trim() !== '';
+    const hasEnvFile =
+      Object.hasOwn(env, 'LAWOFFICE_ENV_FILE') &&
+      env.LAWOFFICE_ENV_FILE !== undefined &&
+      String(env.LAWOFFICE_ENV_FILE).trim() !== '';
+
+    if (hasHostModeFile && hasEnvFile) {
+      const hostResolved = path.resolve(String(env.LAWOFFICE_RESTORE_MODE_HOST_FILE).trim());
+      const envResolved = path.resolve(String(env.LAWOFFICE_ENV_FILE).trim());
+      if (hostResolved === envResolved) {
+        fileResult = parseRestoreModeFromEnvFile(hostResolved);
+      } else {
+        const hostRes = parseRestoreModeFromEnvFile(hostResolved);
+        const envRes = parseRestoreModeFromEnvFile(envResolved);
+        if (hostRes.present && envRes.present && hostRes.value !== envRes.value) {
+          throw new Error(
+            `RESTORE_MODE_CONFLICT: LAWOFFICE_RESTORE_MODE_HOST_FILE RESTORE_MODE (${hostRes.value}) disagrees with LAWOFFICE_ENV_FILE RESTORE_MODE (${envRes.value})`
+          );
+        }
+        fileResult = hostRes.present ? hostRes : envRes.present ? envRes : { present: false, value: null };
+      }
+    } else if (hasHostModeFile) {
+      fileResult = parseRestoreModeFromEnvFile(String(env.LAWOFFICE_RESTORE_MODE_HOST_FILE).trim());
+    } else if (hasEnvFile) {
+      fileResult = parseRestoreModeFromEnvFile(String(env.LAWOFFICE_ENV_FILE).trim());
+    }
   }
 
-  const fileResult =
-    targetFile !== undefined
-      ? parseRestoreModeFromEnvFile(targetFile)
-      : { present: false, value: null };
-
-  const shellPresent = hasForwardedShell || hasDirectShell;
-  const shellValue = hasForwardedShell ? forwardedVal : hasDirectShell ? directVal : null;
-
-  // Also reject direct RESTORE_MODE disagreeing with file when no forwarded shell var was set.
-  if (fileResult.present && hasDirectShell && directVal !== fileResult.value) {
-    throw new Error(
-      `RESTORE_MODE_CONFLICT: env file RESTORE_MODE (${fileResult.value}) disagrees with RESTORE_MODE (${directVal})`
-    );
-  }
+  // Pairwise conflict checks after all supplied inputs have been independently validated.
   if (fileResult.present && hasForwardedShell && forwardedVal !== fileResult.value) {
     throw new Error(
       `RESTORE_MODE_CONFLICT: env file RESTORE_MODE (${fileResult.value}) disagrees with shell RESTORE_MODE (${forwardedVal})`
     );
   }
+  if (fileResult.present && hasDirectShell && directVal !== fileResult.value) {
+    throw new Error(
+      `RESTORE_MODE_CONFLICT: env file RESTORE_MODE (${fileResult.value}) disagrees with RESTORE_MODE (${directVal})`
+    );
+  }
+  if (hasForwardedShell && hasDirectShell && forwardedVal !== directVal) {
+    throw new Error(
+      `RESTORE_MODE_CONFLICT: shell RESTORE_MODE (${forwardedVal}) disagrees with RESTORE_MODE (${directVal})`
+    );
+  }
+
+  const shellPresent = hasForwardedShell || hasDirectShell;
+  const shellValue = hasForwardedShell ? forwardedVal : hasDirectShell ? directVal : null;
 
   if (fileResult.present && shellPresent) {
     return {
