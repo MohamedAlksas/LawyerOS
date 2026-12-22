@@ -32,6 +32,118 @@ import {
 } from './release-baseline.mjs';
 
 const { Client } = pg;
+const INSPECT_DB_TIMEOUT_MS = 10_000;
+const DB_URL_CRED_RE = /\b(postgres(?:ql)?):\/\/([^:@/\s]+):([^@/\s]+)@/gi;
+
+function redactDatabaseCredentials(text) {
+  return String(text ?? '').replace(DB_URL_CRED_RE, '$1://[REDACTED]:[REDACTED]@');
+}
+
+async function queryDestinationDbCatalogCounts(client, preBaseline = null) {
+  const tblRes = await client.query(
+    `SELECT COUNT(*)::bigint AS cnt
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p')`
+  );
+  const relRes = await client.query(
+    `SELECT COUNT(*)::bigint AS cnt
+     FROM pg_class c
+     JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relkind IN ('v', 'm', 'S', 'f')`
+  );
+  const typeRes = await client.query(
+    `SELECT COUNT(*)::bigint AS cnt
+     FROM pg_type t
+     JOIN pg_namespace n ON n.oid = t.typnamespace
+     WHERE n.nspname = 'public'
+       AND t.typtype IN ('e', 'd', 'c', 'r', 'm')
+       AND (
+         t.typrelid = 0
+         OR EXISTS (
+           SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c'
+         )
+       )`
+  );
+  const procRes = await client.query(
+    `SELECT COUNT(*)::bigint AS cnt
+     FROM pg_proc p
+     JOIN pg_namespace n ON n.oid = p.pronamespace
+     WHERE n.nspname = 'public'`
+  );
+  const schemaRes = await client.query(
+    `SELECT COUNT(*)::bigint AS cnt
+     FROM pg_namespace
+     WHERE nspname NOT LIKE 'pg_%'
+       AND nspname NOT IN ('information_schema', 'public')`
+  );
+  const recordTblRes = await client.query(
+    `SELECT (to_regclass('public.restore_verification_record') IS NOT NULL) AS exists`
+  );
+
+  const publicTableCount = Number(tblRes.rows[0]?.cnt ?? 0);
+  const publicRelationAndTypeCount =
+    Number(relRes.rows[0]?.cnt ?? 0) +
+    Number(typeRes.rows[0]?.cnt ?? 0) +
+    Number(procRes.rows[0]?.cnt ?? 0);
+  const nonSystemSchemaCount = Number(schemaRes.rows[0]?.cnt ?? 0);
+  const hasRestoreVerificationRecordTable = recordTblRes.rows[0]?.exists === true;
+
+  const residualObjectDelta = preBaseline
+    ? Math.max(
+        0,
+        (publicTableCount - preBaseline.publicTableCount) +
+          (publicRelationAndTypeCount - preBaseline.publicRelationAndTypeCount) +
+          (nonSystemSchemaCount - preBaseline.nonSystemSchemaCount)
+      )
+    : publicTableCount + publicRelationAndTypeCount + nonSystemSchemaCount;
+
+  return {
+    publicTableCount,
+    publicRelationAndTypeCount,
+    nonSystemSchemaCount,
+    hasRestoreVerificationRecordTable,
+    residualObjectDelta,
+  };
+}
+
+export async function inspectDestinationDbState(connectionString, preBaseline = null) {
+  const client = new Client({
+    connectionString,
+    connectionTimeoutMillis: INSPECT_DB_TIMEOUT_MS,
+  });
+  try {
+    await client.connect();
+    await client.query(`SET statement_timeout = ${INSPECT_DB_TIMEOUT_MS}`);
+    const counts = await queryDestinationDbCatalogCounts(client, preBaseline);
+    if (counts.publicTableCount > 0 || counts.residualObjectDelta > 0) {
+      return {
+        status: 'VERIFIED_POPULATED',
+        dbState: 'POPULATED',
+        publicTableCount: counts.publicTableCount,
+        residualObjectDelta: counts.residualObjectDelta,
+        hasRestoreVerificationRecordTable: counts.hasRestoreVerificationRecordTable,
+      };
+    }
+    return {
+      status: 'VERIFIED_CLEAN',
+      dbState: 'CLEAN',
+      publicTableCount: 0,
+      residualObjectDelta: 0,
+      hasRestoreVerificationRecordTable: counts.hasRestoreVerificationRecordTable,
+    };
+  } catch {
+    return {
+      status: 'UNAVAILABLE',
+      dbState: 'UNKNOWN',
+      publicTableCount: null,
+      residualObjectDelta: null,
+      hasRestoreVerificationRecordTable: false,
+    };
+  } finally {
+    await client.end().catch(() => {});
+  }
+}
 const ACTIVE_BACKUP_STATUSES = ['RUNNING', 'DRAINING', 'SNAPSHOTTING', 'PINNED', 'UPLOADING', 'VERIFYING'];
 const NON_NEGATIVE_INT_STRING_RE = /^(?:0|[1-9][0-9]*)$/;
 const LEGACY_52_MIGRATION_COUNT = 52;
@@ -553,16 +665,16 @@ export async function runCleanRestore(opts) {
     opts.drillId ??
     `drill-${restoreStartedAt.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z')}-${crypto.randomBytes(3).toString('hex')}`;
 
-  // Pre-check destination DB is clean (no existing public tables or empty)
+  // Pre-check destination DB is clean (no existing public tables or empty) and capture catalog baseline
+  const atomicImportRequested = opts._pgRestoreSingleTransaction !== false;
+  const inspectDbUrl = opts._inspectDestinationDbUrl ?? targetDbUrl;
+  let preBaseline = null;
   const preClient = new Client({ connectionString: targetDbUrl });
   await preClient.connect();
   try {
-    const tblRes = await preClient.query(
-      `SELECT COUNT(*)::bigint AS cnt FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'`
-    );
-    const tableCount = Number(tblRes.rows[0]?.cnt ?? 0);
-    if (tableCount > 0 && opts.allowExistingEmptyTables !== true) {
-      throw new Error(`UNSAFE_RESTORE_DESTINATION: target DB already has ${tableCount} tables`);
+    preBaseline = await queryDestinationDbCatalogCounts(preClient, null);
+    if (preBaseline.publicTableCount > 0 && opts.allowExistingEmptyTables !== true) {
+      throw new Error(`UNSAFE_RESTORE_DESTINATION: target DB already has ${preBaseline.publicTableCount} tables`);
     }
   } finally {
     await preClient.end().catch(() => {});
@@ -571,6 +683,8 @@ export async function runCleanRestore(opts) {
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), `lawoffice-restore-${drillId}-`));
   let bundleDir = null;
   let manifest = null;
+  let failurePhase = 'PRE_IMPORT';
+  let importAttempted = false;
   let dbRestored = false;
   let copiedIntoTarget = false;
   let createdTargetRootDir = false;
@@ -666,18 +780,28 @@ export async function runCleanRestore(opts) {
       requiredKeyIds: manifest.requiredKeyIds,
     });
 
-    // 3. Restore PostgreSQL dump to clean destination DB
+    // 3. Restore PostgreSQL dump to clean destination DB (atomic --single-transaction by default)
+    importAttempted = true;
+    failurePhase = 'IMPORT_FAILED';
+    const pgRestoreBaseArgs = [
+      '--no-owner',
+      '--no-privileges',
+      '--exit-on-error',
+      ...(atomicImportRequested ? ['--single-transaction'] : []),
+      '-Fc',
+    ];
     const restoreDbRes = runPgTool({
       tool: 'pg_restore',
       dbUrl: targetDbUrl,
-      args: ['--no-owner', '--no-privileges', '--exit-on-error', '-Fc', `/dump/${path.basename(dumpPath)}`],
-      hostArgs: ['--no-owner', '--no-privileges', '--exit-on-error', '-Fc', dumpPath],
+      args: [...pgRestoreBaseArgs, `/dump/${path.basename(dumpPath)}`],
+      hostArgs: [...pgRestoreBaseArgs, dumpPath],
       mounts: [{ hostPath: path.dirname(dumpPath), containerPath: '/dump', mode: 'ro' }],
     });
     if (restoreDbRes.status !== 0) {
       throw new Error(`PG_RESTORE_FAILED: ${restoreDbRes.stderr || restoreDbRes.stdout}`);
     }
     dbRestored = true;
+    failurePhase = 'POST_IMPORT';
 
     // 4. Copy verified immutable files into clean target storage root (tracking created paths for safe rollback)
     if (!fs.existsSync(targetReadyRoot)) {
@@ -1153,14 +1277,14 @@ export async function runCleanRestore(opts) {
     // Remove ONLY files/dirs created by THIS restore invocation (never delete pre-existing dirs!)
     let fileCleanupFailed = false;
     if (copiedIntoTarget) {
-      for (const f of createdTargetFiles.reverse()) {
+      for (const f of [...createdTargetFiles].reverse()) {
         try {
           if (fs.existsSync(f)) fs.unlinkSync(f);
         } catch {
           fileCleanupFailed = true;
         }
       }
-      for (const d of createdTargetDirs.reverse()) {
+      for (const d of [...createdTargetDirs].reverse()) {
         try {
           if (fs.existsSync(d) && fs.readdirSync(d).length === 0) fs.rmdirSync(d);
         } catch {
@@ -1175,9 +1299,58 @@ export async function runCleanRestore(opts) {
         }
       }
     }
-    // Record FAILED with redacted errorCode only when restored DB schema already exists
-    if (dbRestored && manifest?.backupId) {
-      const failClient = new Client({ connectionString: targetDbUrl });
+
+    // Independently verify destination storage state after cleanup
+    let targetVerifiedEmpty = true;
+    if (copiedIntoTarget) {
+      for (const f of createdTargetFiles) {
+        try {
+          if (fs.existsSync(f)) {
+            targetVerifiedEmpty = false;
+            break;
+          }
+        } catch {
+          targetVerifiedEmpty = false;
+          break;
+        }
+      }
+      if (targetVerifiedEmpty) {
+        try {
+          if (fs.existsSync(targetReadyRoot) && fs.readdirSync(targetReadyRoot).length > 0) {
+            targetVerifiedEmpty = false;
+          }
+        } catch {
+          targetVerifiedEmpty = false;
+        }
+      }
+    }
+    const storageState = !copiedIntoTarget
+      ? 'CLEAN'
+      : !fileCleanupFailed && targetVerifiedEmpty
+        ? 'CLEANED_UP'
+        : 'RESIDUAL_OR_UNKNOWN';
+
+    // Independently inspect destination DB from a fresh connection whenever import was attempted
+    const dbInspection = importAttempted
+      ? await inspectDestinationDbState(inspectDbUrl, preBaseline)
+      : {
+          status: 'NOT_NEEDED',
+          dbState: 'CLEAN',
+          publicTableCount: 0,
+          residualObjectDelta: 0,
+          hasRestoreVerificationRecordTable: false,
+        };
+
+    // Record FAILED with redacted errorCode only when independent inspection confirms populated evidence table
+    if (
+      dbInspection.dbState === 'POPULATED' &&
+      dbInspection.hasRestoreVerificationRecordTable &&
+      manifest?.backupId
+    ) {
+      const failClient = new Client({
+        connectionString: targetDbUrl,
+        connectionTimeoutMillis: INSPECT_DB_TIMEOUT_MS,
+      });
       try {
         await failClient.connect();
         await failClient.query(
@@ -1191,22 +1364,44 @@ export async function runCleanRestore(opts) {
           [crypto.randomUUID(), drillId, manifest.backupId, opts.snapshotId ?? null, restoreStartedAt, errorCode]
         );
       } catch {
-        // Ignore when restore failed before schema existed
+        // Ignore when recording FAILED evidence is not possible
       } finally {
         await failClient.end().catch(() => {});
       }
     }
+
+    const atomicRollbackVerified =
+      importAttempted && !dbRestored && atomicImportRequested && dbInspection.status === 'VERIFIED_CLEAN';
+    const dbState = dbInspection.dbState;
+    const destinationReusableAsEmpty =
+      dbState === 'CLEAN' &&
+      (storageState === 'CLEAN' || storageState === 'CLEANED_UP') &&
+      (failurePhase === 'PRE_IMPORT' || dbInspection.status === 'VERIFIED_CLEAN');
     const residualState = {
-      dbPopulated: dbRestored,
-      filesCleanedUp: copiedIntoTarget && !fileCleanupFailed,
-      destinationReusableAsEmpty: !dbRestored,
-      recoveryAction: dbRestored
-        ? 'Provision a new clean empty database and empty storage directory before retrying restore; do not reuse a populated destination.'
-        : 'Destination remains clean; fix the reported error and retry restore.',
+      failurePhase,
+      atomicImportRequested,
+      atomicRollbackVerified,
+      dbState,
+      dbPopulated: dbState === 'POPULATED' ? true : dbState === 'CLEAN' ? false : null,
+      dbStateUncertain: dbState === 'UNKNOWN',
+      dbInspectionStatus: dbInspection.status,
+      observedPublicTableCount: dbInspection.publicTableCount,
+      observedResidualObjectDelta: dbInspection.residualObjectDelta,
+      storageState,
+      filesCleanedUp: copiedIntoTarget && storageState === 'CLEANED_UP',
+      destinationReusableAsEmpty,
+      recoveryAction:
+        destinationReusableAsEmpty && failurePhase === 'PRE_IMPORT'
+          ? 'Destination remains clean (import did not start); fix the reported error and retry restore.'
+          : destinationReusableAsEmpty && atomicRollbackVerified
+            ? 'Atomic PostgreSQL restore rolled back and independent post-failure inspection verified 0 public tables and clean storage; fix the reported error before retrying restore.'
+            : dbState === 'UNKNOWN' || storageState === 'RESIDUAL_OR_UNKNOWN'
+              ? 'Destination state could not be verified clean after failure (UNKNOWN/residual); treat as potentially populated and provision a new clean empty database and empty storage directory before retrying restore.'
+              : 'Provision a new clean empty database and empty storage directory before retrying restore; do not reuse a populated destination.',
     };
-    const baseMessage = err instanceof Error ? err.message : String(err);
+    const baseMessage = redactDatabaseCredentials(err instanceof Error ? err.message : String(err));
     const enhancedError = new Error(`${baseMessage} | ${residualState.recoveryAction}`);
-    if (err instanceof Error && err.stack) enhancedError.stack = err.stack;
+    if (err instanceof Error && err.stack) enhancedError.stack = redactDatabaseCredentials(err.stack);
     throw Object.assign(enhancedError, { errorCode, residualState });
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
@@ -1519,7 +1714,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     });
     process.stdout.write(JSON.stringify(res, null, 2) + '\n');
   })().catch((err) => {
-    process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
+    process.stderr.write(`${redactDatabaseCredentials(err instanceof Error ? err.message : String(err))}\n`);
     if (err && typeof err === 'object' && err.residualState) {
       process.stderr.write(`RESTORE_RESIDUAL_STATE: ${JSON.stringify(err.residualState)}\n`);
     }
