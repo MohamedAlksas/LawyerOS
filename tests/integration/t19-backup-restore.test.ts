@@ -74,6 +74,7 @@ import {
   BACKUP_GATE_LOCK_KEY,
   BACKUP_GATE_LOCK_NS,
   ensureLocalResticRepoInitialized,
+  PINNED_POSTGRES_IMAGE,
   readBuildReleaseIdentity as readBuildReleaseIdentityRaw,
   runPgTool as runPgToolRaw,
   runRestic as runResticRaw,
@@ -4736,8 +4737,9 @@ describe('T19 Integration: Consistent backup, key escrow, clean RESTORE_MODE rec
               '-e', `LAWOFFICE_SERVICE_ROLE=${role}`,
               '-e', 'LAWOFFICE_RESTORE_MODE_FILE=/run/lawoffice/restore-mode.env',
               '-e', `LAWOFFICE_SHELL_RESTORE_MODE=${shellVal}`,
-              'alpine:latest',
-              'sh', '/entrypoint.sh',
+              '--entrypoint', 'sh',
+              PINNED_POSTGRES_IMAGE,
+              '/entrypoint.sh',
             ],
             { encoding: 'utf8', timeout: 60_000, windowsHide: true }
           );
